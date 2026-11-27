@@ -196,9 +196,10 @@ describe.skipIf(!posix)('R1-11: the executable lookup anchored at the work tree 
       const out = await createRunner()(['izzy-r111-tool'], { cwd: app, repo: found! });
       // the real path is what runs: $0 names it, not the link the PATH entry holds
       expect(out).toEqual({ code: 0, stderr: `${path.join(outside, 'izzy-r111-real')}\n` });
-      // the control: anchored at the root below the top, the sibling folder counts as outside and its tool runs
+      // Codex re-check 3 S1-5: anchored at the root below the top, the runner finds the work tree around it itself, so the
+      // sibling folder counts as inside there too and its tool never runs
       const control = await createRunner()(['izzy-r111-tool'], { cwd: app, repo: app });
-      expect(control.code).toBe(9);
+      expect(control).toEqual({ code: 0, stderr: `${path.join(outside, 'izzy-r111-real')}\n` });
     } finally {
       for (const d of [outside, linked]) rmSync(d, { recursive: true, force: true });
     }

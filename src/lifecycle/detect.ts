@@ -4,11 +4,11 @@
 // and assertPackageDir on the config's value before its first use) and sync (assertPackageDir on the config's value) gate
 // it before they use it, and so must every later lifecycle command. The CI workflow renderer and the config schema accept
 // more than this gate does (any isRepoPath); the commands never hand them more (PR #21 review).
-import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Adapter } from '../core/adapter.js';
-import { readTextCapped } from '../core/safe-fs.js';
+import { readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
 import type { PackageManager } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { escapeControls } from './plan/diff.js';
@@ -267,13 +267,26 @@ type Marker = { file: string; patterns: string[] } | { file: string; unreadable:
 // `workspaces`, a list or `{ packages: [...] }`), null when it declares none. Read with plain reads, capped: the folder
 // may be above the repository.
 async function markerAt(dir: string, kind: 'pnpm' | 'package'): Promise<Marker | null> {
-  const file = path.join(dir, kind === 'pnpm' ? 'pnpm-workspace.yaml' : 'package.json');
+  const name = kind === 'pnpm' ? 'pnpm-workspace.yaml' : 'package.json';
+  const file = path.join(dir, name);
   const st = await lstat(file).catch(() => null);
   if (st === null) return null;
-  if (!st.isFile() || st.size > MARKER_CAP) return { file, unreadable: `isn't a plain file of at most ${MARKER_CAP} bytes` };
+  const unreadable = { file, unreadable: `isn't a plain file of at most ${MARKER_CAP} bytes` };
+  if (!st.isFile() || st.size > MARKER_CAP) return unreadable;
+  // Codex re-check 3 S3-9: the cap holds on the descriptor read itself (readBytesCapped, contained in `dir`, no-follow),
+  // so a marker swapped or grown after the lstat above costs at most MARKER_CAP + 1 bytes; the lstat only names the case
+  let bytes: Uint8Array;
+  try {
+    const read = await readBytesCapped(dir, name, MARKER_CAP);
+    if (read.tooLarge) return unreadable;
+    bytes = read.bytes;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    return unreadable;
+  }
   let data: unknown;
   try {
-    const text = await readFile(file, 'utf8');
+    const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
     data = kind === 'pnpm' ? parseYaml(text, { maxAliasCount: 0 }) : JSON.parse(text);
   } catch {
     return kind === 'pnpm' ? { file, unreadable: "doesn't parse" } : null; // an unparsable package.json declares nothing npm would read
@@ -286,21 +299,74 @@ async function markerAt(dir: string, kind: 'pnpm' | 'package'): Promise<Marker |
   return { file, patterns: list as string[] };
 }
 
-function segmentsMatch(pattern: readonly string[], rel: readonly string[]): boolean {
-  if (pattern.length === 0) return rel.length === 0;
-  if (pattern[0] === '**') return segmentsMatch(pattern.slice(1), rel) || (rel.length > 0 && segmentsMatch(pattern, rel.slice(1)));
-  if (rel.length === 0) return false;
-  const one = new RegExp(`^${pattern[0]!.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
-  return one.test(rel[0]!) && segmentsMatch(pattern.slice(1), rel.slice(1));
+// Codex re-check 3 S1-9, S2-6, S3-8, S4-9: the workspace matcher does bounded work whatever the pattern. Invariant: each
+// (pattern position, path position) pair is decided at most once, and a segment's `*` wildcards are matched without
+// backtracking, so a match costs at most (pattern segments + 1) x (path segments + 1) pair decisions, each at most
+// (segment length + 1) x (name length + 1) character steps. `steps` counts the character steps (tests read it).
+
+// One path segment against one pattern segment whose only wildcard is `*` (never `/`): the classic two-pointer match,
+// which retries only from the last `*`, so it is O(pattern x name) at worst, never exponential.
+function segmentMatch(pattern: string, name: string, work: { steps: number }): boolean {
+  let p = 0;
+  let n = 0;
+  let star = -1;
+  let mark = 0;
+  while (n < name.length) {
+    work.steps++;
+    if (p < pattern.length && pattern[p] !== '*' && pattern[p] === name[n]) {
+      p++;
+      n++;
+    } else if (p < pattern.length && pattern[p] === '*') {
+      star = p++;
+      mark = n;
+    } else if (star !== -1) {
+      p = star + 1;
+      n = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === '*') p++;
+  return p === pattern.length;
+}
+
+/** Whether the `/`-split `rel` matches the workspace pattern's segments (literal, `*` within a segment, `**` across). */
+export function segmentsMatch(pattern: readonly string[], rel: readonly string[], work: { steps: number } = { steps: 0 }): boolean {
+  const pat = pattern.filter((s, i) => s !== '**' || pattern[i - 1] !== '**'); // adjacent globstars are one
+  const width = rel.length + 1;
+  const seen = new Uint8Array((pat.length + 1) * width); // 0 undecided, 1 no, 2 yes
+  const at = (i: number, j: number): boolean => {
+    const k = i * width + j;
+    if (seen[k] !== 0) return seen[k] === 2;
+    let yes: boolean;
+    if (i === pat.length) yes = j === rel.length;
+    else if (pat[i] === '**') yes = at(i + 1, j) || (j < rel.length && at(i, j + 1));
+    else yes = j < rel.length && segmentMatch(pat[i]!, rel[j]!, work) && at(i + 1, j + 1);
+    seen[k] = yes ? 2 : 1;
+    return yes;
+  };
+  return at(0, 0);
 }
 
 type Listing = { dir: string; file: string } | { file: string; undecided: string } | null;
-// The nearest workspace above packageDir that lists it (pnpm: the nearest pnpm-workspace.yaml decides; npm and Yarn: each
-// package.json with `workspaces` on the way up to `/`), or why izzy-ds can't tell.
-async function listingWorkspace(root: string, packageDir: string, kind: 'pnpm' | 'package'): Promise<Listing> {
+// How each tool finds the workspace it installs into, from the folder it starts in:
+// - 'pnpm': the nearest pnpm-workspace.yaml above decides, listed or not;
+// - 'yarn-classic': the nearest package.json with `workspaces`, the start folder's own included, decides (Codex re-check
+//   3 S3-2; Yarn 1's findWorkspaceRoot returns it when it lists the start folder, else none, and never looks further:
+//   ledger codex3/a/red/S3-2-yarn-probe.txt, Yarn 1.22.22 rewrote apps/web/yarn.lock with an outer root listing apps/web
+//   and apps/package.json declaring a workspace without it); the start folder's own declaration makes it its own root;
+// - 'package' (npm, Yarn Berry): each package.json with `workspaces` on the way up to `/`.
+type Lookup = 'pnpm' | 'yarn-classic' | 'package';
+const lookupOf = (pm: PackageManager): Lookup => (pm === 'pnpm' ? 'pnpm' : pm === 'yarn-classic' ? 'yarn-classic' : 'package');
+// The workspace above packageDir that the tool's lookup (above) picks and that lists it, or why izzy-ds can't tell.
+async function listingWorkspace(root: string, packageDir: string, kind: Lookup): Promise<Listing> {
   const start = path.join(await realpath(root), ...(packageDir === '.' ? [] : packageDir.split('/')));
+  if (kind === 'yarn-classic') {
+    const own = await markerAt(start, 'package');
+    if (own !== null) return 'unreadable' in own ? { file: own.file, undecided: own.unreadable } : null;
+  }
   for (let dir = path.dirname(start); ; dir = path.dirname(dir)) {
-    const marker = await markerAt(dir, kind);
+    const marker = await markerAt(dir, kind === 'pnpm' ? 'pnpm' : 'package');
     if (marker !== null) {
       if ('unreadable' in marker) return { file: marker.file, undecided: marker.unreadable };
       const rel = path.relative(dir, start).split(path.sep);
@@ -308,7 +374,7 @@ async function listingWorkspace(root: string, packageDir: string, kind: 'pnpm' |
       if (bad !== undefined) return { file: marker.file, undecided: `has a package pattern izzy-ds can't match (${escapeControls(bad)})` };
       const listed = marker.patterns.some((p) => segmentsMatch(p.replace(/^\.\//, '').replace(/\/+$/, '').split('/'), rel));
       if (listed) return { dir, file: marker.file };
-      if (kind === 'pnpm') return null;
+      if (kind !== 'package') return null;
     }
     if (path.dirname(dir) === dir) return null;
   }
@@ -324,7 +390,7 @@ const toolOf = (pm: PackageManager) => (pm === 'npm' ? 'npm' : pm === 'pnpm' ? '
 export async function installLockfile(root: string, packageDir: string, pm: PackageManager): Promise<{ lockfile: string } | { conflict: string }> {
   const own = packageDir === '.' ? LOCKFILE_OF[pm] : `${packageDir}/${LOCKFILE_OF[pm]}`;
   if (pm === 'npm' && packageDir !== '.') return { lockfile: own };
-  const ws = await listingWorkspace(root, packageDir, pm === 'pnpm' ? 'pnpm' : 'package');
+  const ws = await listingWorkspace(root, packageDir, lookupOf(pm));
   if (ws === null) return { lockfile: own };
   const real = await realpath(root);
   const shown = (abs: string) => {
@@ -363,6 +429,12 @@ async function memberOfWorkspace(root: string, packageDir: string): Promise<Pack
     const wsDir = at === '' ? '.' : at.split(path.sep).join('/');
     const info = await detectPackageManager(root, wsDir);
     if ((kind === 'pnpm') !== (info.pm === 'pnpm')) continue;
+    // the workspace this lookup found must be the one the tool itself picks (Yarn 1 stops at the nearest declaration):
+    // else the install in packageDir makes a lockfile of its own there, which the plan would never name
+    if (lookupOf(info.pm) !== kind) {
+      const picked = await listingWorkspace(root, packageDir, lookupOf(info.pm));
+      if (picked === null || !('dir' in picked) || picked.dir !== ws.dir) continue;
+    }
     if (info.pm === 'npm') {
       const where = wsDir === '.' ? 'the repository root (package.json)' : `${wsDir} (${wsDir}/package.json)`;
       throw new PackageManagerError(
@@ -384,7 +456,31 @@ async function memberOfWorkspace(root: string, packageDir: string): Promise<Pack
  * Returns the package dir's absolute path as checked (under the root's real path), the one folder the install starts in
  * or names.
  */
-export async function assertInstallTarget(root: string, packageDir: string, pm: PackageManager): Promise<string> {
+/**
+ * The lockfile a plan approved for its install: the repo-relative path it named and backed up (the plan's `reads`, with
+ * its digest in `base`), and every digest that file may hold right before this launch (the base digest; on a resume after
+ * the install already ran, also the one its recorded result holds).
+ */
+export interface ApprovedLockfile {
+  path: string;
+  digests: readonly string[];
+}
+
+// Codex re-check 3 S1-1, S2-4, S3-1, S4-1. Invariant: an install starts only when the lockfile detection picks right now
+// is the very path the plan approved and backed up, holding one of the digests it approved. Checked here, the one place
+// every launch (first run and resume) passes right before it starts; any other state is refused, never handled.
+function assertApprovedLockfile(now: string, approved: ApprovedLockfile, held: string | null, stale: (why: string) => PlanError): void {
+  if (now !== approved.path) {
+    throw stale(
+      `the install in this package now rewrites ${escapeControls(now)}, but the plan named and backed up ${escapeControls(approved.path)} (a workspace that lists the package changed)`,
+    );
+  }
+  if (held === null || !approved.digests.includes(held)) {
+    throw stale(`${escapeControls(now)} changed since the plan was made, and the install would rewrite it without a backup of what it holds now`);
+  }
+}
+
+export async function assertInstallTarget(root: string, packageDir: string, pm: PackageManager, approved?: ApprovedLockfile): Promise<string> {
   const stale = (why: string) => new PlanError('stale', `${why}; plan the command again`);
   const problem = packageDirProblem(packageDir);
   if (problem !== null) throw stale(problem);
@@ -417,5 +513,9 @@ export async function assertInstallTarget(root: string, packageDir: string, pm: 
   if (now.conflict !== undefined) throw stale(now.conflict);
   const rewritten = await lstat(path.join(await realpath(root), ...now.lockfile.split('/'))).catch(() => null);
   if (rewritten === null || !rewritten.isFile()) throw stale(`${escapeControls(now.lockfile)} isn't a plain file any more`);
+  if (approved !== undefined) {
+    const held = await readBytesSafe(root, now.lockfile).then(sha256, () => null);
+    assertApprovedLockfile(now.lockfile, approved, held, stale);
+  }
   return dir;
 }

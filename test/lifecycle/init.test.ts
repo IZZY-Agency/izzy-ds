@@ -237,19 +237,19 @@ describe('printed commands', { timeout: SLOW }, () => {
     const r = repo();
     const first = io(r.root, r.env);
     expect(await initCommand({}, first, { adapters: [] })).toBe(0);
-    expect(first.stdout.join('')).toContain(`after approval run npx izzy-ds@${VERSION} apply --plan ${printedWord((await readPlan(r.root)).digest)}.`);
+    expect(first.stdout.join('')).toContain(`next: npx izzy-ds@${VERSION} apply --plan ${printedWord((await readPlan(r.root)).digest)}\n`);
 
     installKit(r.root);
     const second = io(r.root, r.env);
     expect(await initCommand({}, second, { adapters: [] })).toBe(0);
-    expect(second.stdout.join('')).toContain(`after approval run ${win ? '.\\node_modules\\.bin\\izzy-ds.cmd' : './node_modules/.bin/izzy-ds'} apply --plan ${printedWord((await readPlan(r.root)).digest)}.`);
+    expect(second.stdout.join('')).toContain(`next: ${win ? '.\\node_modules\\.bin\\izzy-ds.cmd' : './node_modules/.bin/izzy-ds'} apply --plan ${printedWord((await readPlan(r.root)).digest)}\n`);
     expect(second.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json \(\d+ steps, 0 conflicts\)\. Show \.izzy-ds\/plan\.diff to the developer;/);
 
     const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
     installKit(w.root, 'web');
     const third = io(w.root, w.env);
     expect(await initCommand({ packageDir: 'web' }, third, { adapters: [] })).toBe(0);
-    expect(third.stdout.join('')).toContain(`after approval run ${win ? '.\\web\\node_modules\\.bin\\izzy-ds.cmd' : 'web/node_modules/.bin/izzy-ds'} apply --plan ${printedWord((await readPlan(w.root)).digest)}.`);
+    expect(third.stdout.join('')).toContain(`next: ${win ? '.\\web\\node_modules\\.bin\\izzy-ds.cmd' : 'web/node_modules/.bin/izzy-ds'} apply --plan ${printedWord((await readPlan(w.root)).digest)}\n`);
   });
 });
 

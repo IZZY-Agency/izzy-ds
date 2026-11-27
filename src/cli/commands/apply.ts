@@ -12,7 +12,7 @@ import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, printingFrom, rollbackPending, type ApplyOptions } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
-import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
+import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { loadJournal } from '../../lifecycle/plan/journal.js';
@@ -130,10 +130,13 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     if (confirmedPlan !== undefined && plan !== null && plan.digest !== confirmedPlan) {
       // another planning run replaced the plan the developer reviewed (R4-1): nothing is applied
       const cli = await printedCli(root, plan.packageDir, deps.pkgRoot, io.root);
+      // Codex re-check 3 S4-3: the plan and diff named as the reader's shell reaches them (readerPath), the same checkout
+      // the rooted retry names
+      const [planAt, diffAt] = await Promise.all([readerPath(root, io.root, PLAN_PATH), readerPath(root, io.root, PLAN_DIFF_PATH)]);
       io.err(
         line(
-          `izzy-ds apply: ${PLAN_PATH} is now plan ${plan.digest}, not the plan ${confirmedPlan} this command names (another planning run replaced it), ` +
-            `so nothing was applied; read ${PLAN_DIFF_PATH} again, then run ${cli} apply --plan ${printedWord(plan.digest)}`,
+          `izzy-ds apply: ${planAt} is now plan ${plan.digest}, not the plan ${confirmedPlan} this command names (another planning run replaced it), ` +
+            `so nothing was applied; read ${diffAt} again, then run ${cli} apply --plan ${printedWord(plan.digest)}`,
         ),
       );
       return 2;

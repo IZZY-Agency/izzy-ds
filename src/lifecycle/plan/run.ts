@@ -16,6 +16,7 @@ import { packageRoot } from '../../core/package-root.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from './diff.js';
+import { enclosingCheckouts } from '../user-dir.js';
 import { isKitAuthoredPath } from './paths.js';
 import { OwnershipError } from './ownership.js';
 import { PlanError, type LifecycleCommand } from './types.js';
@@ -59,10 +60,20 @@ export const ONLY_DELETE = '--only-delete=';
 export const onlyDeleteArg = (paths: readonly string[]): string => `${ONLY_DELETE}${paths.join(',')}`;
 /** The paths an `--only-delete=` value names (`''`: none). */
 export const onlyDeletePaths = (value: string): string[] => (value === '' ? [] : value.split(','));
-function onlyDeleteProblem(value: string): string | null {
-  const paths = onlyDeletePaths(value);
-  const bad = paths.find((p, i) => !isKitAuthoredPath(p) || !p.startsWith('dist/') || paths.indexOf(p) !== i);
-  return bad === undefined ? null : `--only-delete names kit-authored paths under dist/, each once, not ${JSON.stringify(bad)}`;
+/**
+ * Why an `--only-delete=` value isn't allowed, or null. Codex re-check 3 S1-10: one pass, a repeat found through a set, so
+ * the check costs one path-rule check per named path (`work.paths` counts them; tests read it), never paths squared.
+ */
+export function onlyDeleteProblem(value: string, work: { paths: number } = { paths: 0 }): string | null {
+  const seen = new Set<string>();
+  for (const p of onlyDeletePaths(value)) {
+    work.paths++;
+    if (!isKitAuthoredPath(p) || !p.startsWith('dist/') || seen.has(p)) {
+      return `--only-delete names kit-authored paths under dist/, each once, not ${JSON.stringify(p)}`;
+    }
+    seen.add(p);
+  }
+  return null;
 }
 const sameArgs = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 // A repo-relative POSIX path (no '..', empty, '.' or '\' segment, not absolute) that can't be read as a flag.
@@ -193,22 +204,37 @@ const isInside = (dir: string, p: string): boolean => {
 
 // PATH without the entries a repo could plant a program in: relative ones (`.`, '' and the like resolve against the
 // working directory) and any inside the repo, by spelling or by real path (`node_modules/.bin`, a committed `bin/`).
-async function outsidePath(value: string | undefined, repo: string): Promise<string[]> {
-  const realRepo = await realpath(repo).catch(() => path.resolve(repo));
+async function outsidePath(value: string | undefined, repo: string, anchors: readonly string[]): Promise<string[]> {
   const kept: string[] = [];
   for (const entry of (value ?? '').split(path.delimiter)) {
-    if (entry === '' || !path.isAbsolute(entry) || isInside(path.resolve(repo), entry) || isInside(realRepo, entry)) continue;
+    if (entry === '' || !path.isAbsolute(entry) || isInside(path.resolve(repo), entry) || insideAny(anchors, entry)) continue;
     const real = await realpath(entry).catch(() => null);
-    if (real !== null && !isInside(realRepo, real)) kept.push(entry);
+    if (real !== null && !insideAny(anchors, real)) kept.push(entry);
   }
   return kept;
+}
+
+const insideAny = (anchors: readonly string[], p: string): boolean => anchors.some((a) => isInside(a, p));
+
+// Codex re-check 3 S1-5. Invariant: no program is found, and no PATH entry kept, whose path lies in any checkout that
+// holds `repo`: its own folder and work tree, and every checkout its `.git` file links it into (a linked worktree's main
+// checkout, a submodule's superproject, however that one holds its git dir: user-dir's enclosingCheckouts), each as a
+// real path. The runner computes them itself, so every launch has them whatever its caller passed as `repo`.
+async function lookupAnchors(repo: string): Promise<string[]> {
+  const realRepo = await realpath(repo).catch(() => path.resolve(repo));
+  const anchors = [realRepo];
+  for (const top of await enclosingCheckouts(realRepo)) {
+    const real = await realpath(top).catch(() => top);
+    if (!anchors.includes(real)) anchors.push(real);
+  }
+  return anchors;
 }
 
 // The real path of the first `name` on `dirs` that is an executable file (with a PATHEXT extension on Windows) whose real
 // path is outside the repo (`realRepo`), or null: a global tool that links back into the checkout is skipped (Codex A1-13),
 // as a PATH folder inside it is (outsidePath). The real path is what is spawned (R1-11), so a link swapped after the check
 // can't lead the spawn somewhere the check never looked.
-async function findProgram(name: string, dirs: readonly string[], env: NodeJS.ProcessEnv, realRepo: string): Promise<string | null> {
+async function findProgram(name: string, dirs: readonly string[], env: NodeJS.ProcessEnv, anchors: readonly string[]): Promise<string | null> {
   const exts = process.platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter((e) => e !== '') : [''];
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -216,7 +242,7 @@ async function findProgram(name: string, dirs: readonly string[], env: NodeJS.Pr
       try {
         if (!(await stat(file)).isFile()) continue;
         const real = await realpath(file);
-        if (isInside(realRepo, real)) continue;
+        if (insideAny(anchors, real)) continue;
         if (process.platform !== 'win32') await access(real, constants.X_OK);
         return real;
       } catch {
@@ -334,10 +360,11 @@ export function createRunner(pkgRoot?: string): CommandRunner {
     const [bin, ...args] = argv;
     if (bin === undefined) return { code: 127, stderr: 'no command' };
     const key = pathKey(process.env);
-    const dirs = await outsidePath(process.env[key], repo);
+    const anchors = await lookupAnchors(repo);
+    const dirs = await outsidePath(process.env[key], repo, anchors);
     const env = childEnv(process.env, dirs);
     if (bin === 'izzy-ds') return spawnOnce(process.execPath, [path.join(pkgRoot ?? packageRoot(), 'dist', 'cli', 'index.js'), ...args], cwd, env);
-    const file = await findProgram(bin, dirs, env, await realpath(repo).catch(() => path.resolve(repo)));
+    const file = await findProgram(bin, dirs, env, anchors);
     if (file === null) return { code: 127, stderr: `${bin} was not found on PATH (outside the repo)` };
     return spawnOnce(file, args, cwd, env);
   };

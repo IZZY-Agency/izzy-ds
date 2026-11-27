@@ -70,7 +70,7 @@ describe('the printed apply names the reviewed plan (R4-1)', { timeout: 60_000 }
     const first = fakeIO(b, env);
     expect(await initCommand({}, first, { adapters: [] })).toBe(0);
     const reviewed = (await readPlan(b)).digest;
-    expect(first.stdout.join('')).toContain(`apply --plan ${printedWord(reviewed)}.`);
+    expect(first.stdout.join('')).toContain(`apply --plan ${printedWord(reviewed)}\n`);
     // a second planning run replaces the pair (here init again: a new createdAt, so a new digest)
     expect(await initCommand({}, fakeIO(b, env), { adapters: [] })).toBe(0);
     const now = (await readPlan(b)).digest;

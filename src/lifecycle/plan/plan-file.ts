@@ -217,18 +217,21 @@ async function assertStillPlannable(root: string, plan: Plan, from: PrintedFrom)
 export async function assertDiffOfPlan(root: string, plan: Plan, pkgRoot?: string, cwd?: string): Promise<void> {
   const from: PrintedFrom = { ...(pkgRoot === undefined ? {} : { pkgRoot }), ...(cwd === undefined ? {} : { cwd }) };
   const again = async () => `${await planAgain(root, plan, from)}, and read the ${PLAN_DIFF_PATH} it writes`;
-  let text: string;
+  // Codex re-check 3 S1-11. Invariant: the stored diff's bytes equal the UTF-8 encoding of the preview rendered now; no
+  // decoding stands between them, so an invalid byte that decodes to U+FFFD never passes for the character it replaced
+  let stored: Uint8Array;
   try {
-    text = await readTextSafe(root, PLAN_DIFF_PATH);
+    stored = await readBytesSafe(root, PLAN_DIFF_PATH);
   } catch (e) {
     if (!isMissing(e) && !isDirectoryRead(e)) throw e;
     throw new PlanError('stale', `${PLAN_DIFF_PATH} is missing, so nobody has read what ${PLAN_PATH} changes; ${await again()}`);
   }
-  const first = text.slice(0, text.indexOf('\n') === -1 ? text.length : text.indexOf('\n'));
-  if (first !== planDiffHeader(plan)) {
+  const bytes = Buffer.from(stored.buffer, stored.byteOffset, stored.byteLength);
+  const header = Buffer.from(`${planDiffHeader(plan)}\n`, 'utf8');
+  if (!bytes.subarray(0, header.length).equals(header) && !bytes.equals(header.subarray(0, header.length - 1))) {
     throw new PlanError('stale', `${PLAN_DIFF_PATH} is not the diff of ${PLAN_PATH} (plan ${plan.digest}): another planning run, or one stopped part way, replaced one of them; ${await again()}`);
   }
-  if (text !== (await renderPlanDiff(root, plan))) {
+  if (!bytes.equals(Buffer.from(await renderPlanDiff(root, plan), 'utf8'))) {
     throw new PlanError('stale', `${PLAN_DIFF_PATH} doesn't show what ${PLAN_PATH} (plan ${plan.digest}) changes: it was edited or cut short, or a file it shows changed since; ${await again()}`);
   }
 }

@@ -84,7 +84,29 @@ export async function launcherRuns(root: string, packageDir: string, platform: N
   } catch {
     return false; // a launcher that can't be read as a plain file in the checkout: nothing izzy-ds can vouch for
   }
-  return head.replaceAll('\\', '/').includes(`izzy-ds/${parts.join('/')}`);
+  return wrapperReaches(head, path.join(modules, '.bin'), target);
+}
+
+// Codex re-check 3 S3-7. Invariant: a wrapper launcher counts only when every path in it that ends in the package's bin
+// (`…izzy-ds/<bin>`, either slash) resolves, from the `.bin` folder its `$basedir` / `%~dp0` / `%dp0%` stands for, to the
+// real path of the installed bin script itself; at least one must. A stale wrapper into an old virtual-store copy
+// (`$basedir/../.pnpm/izzy-ds@<old>/node_modules/izzy-ds/<bin>`) ends the same way but reaches another file: refused.
+async function wrapperReaches(head: string, binDir: string, target: string): Promise<boolean> {
+  const want = await realOr(target);
+  const suffix = `izzy-ds/${path.relative(path.join(binDir, '..', 'izzy-ds'), target).split(path.sep).join('/')}`;
+  // quotes dropped first: pnpm 12 writes `"$basedir_abs"/'../.pnpm/…/index.js'`, one word in two quoted parts
+  const tokens = head.replaceAll('\\', '/').replace(/["'`]/g, '').split(/\s+/);
+  const named = tokens.filter((t) => t.endsWith(suffix));
+  if (named.length === 0) return false;
+  const bin = binDir.split(path.sep).join('/');
+  for (const t of named) {
+    // the folder the wrapper stands in: `$basedir` (and pnpm's `$basedir_abs`, `$basedir_win`), cmd-shim's `%~dp0` and
+    // `%dp0%`, and pnpm's `# cmd-shim-target=<path relative to it>` record
+    const based = t.replace(/^(?:\$\{?basedir(?:_abs|_win)?\}?|%~dp0|%dp0%)(?=\/)/, bin).replace(/^cmd-shim-target=(?!\/)/, `${bin}/`);
+    if (based === t && !path.isAbsolute(t)) return false; // a path relative to nothing the wrapper names
+    if ((await realOr(path.resolve(based))) !== want) return false;
+  }
+  return true;
 }
 
 /**
@@ -161,9 +183,30 @@ export async function runnableCli(root: string, packageDir: string, pkgRoot?: st
   const shell = opts.shell ?? printShell();
   const found = await cliCommand(root, packageDir, pkgRoot);
   const abs = path.resolve(root);
-  const bin = found === localCli(packageDir) ? launcherAt(abs, packageDir, shell) : found;
+  if (found !== localCli(packageDir)) {
+    // typed from anywhere: neutral whenever an izzy-ds install could be picked, at the root or above it (S1-7, S3-6, S4-10)
+    if (await localIzzyAbove(root)) return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
+    return opts.selectRoot === true ? `${found} --root ${printedWord(abs, shell)}` : found;
+  }
+  const bin = launcherAt(abs, packageDir, shell);
   return opts.selectRoot === true ? `${bin} --root ${printedWord(abs, shell)}` : bin;
 }
+
+// Codex re-check 3 S1-7, S3-6, S4-10. Invariant: a printed npx fallback runs the pinned version from npm's cache or the
+// registry, wherever it is typed. npm exec runs the local project's izzy-ds when its version matches (ledger
+// codex/b/red/A2-1-npx-probe.txt), launcher broken or not, and it finds the local project from the folder the command
+// is typed in, up. So whenever a `node_modules/izzy-ds` entry is at or above that folder, the fallback is printed as
+// `npx --prefix=/ izzy-ds@<v> --root <the real root>` (npm then looks for the local project at `/`; the shell's folder
+// stays the command's, so the root is named): neutralNpx. Else plain `npx izzy-ds@<v>`, which then can't pick one.
+// One check, in printedCli and runnableCli, the two forms a reader runs.
+export async function localIzzyAbove(folder: string): Promise<boolean> {
+  for (let at = await realOr(folder); ; at = path.dirname(at)) {
+    if ((await lstat(path.join(at, 'node_modules', 'izzy-ds')).catch(() => null)) !== null) return true;
+    if (path.dirname(at) === at) return false;
+  }
+}
+/** The neutral pinned form (see localIzzyAbove), naming `realRoot`, quoted for `shell`. */
+export const neutralNpx = (version: string, realRoot: string, shell: PrintShell): string => `npx --prefix=/ izzy-ds@${version} --root ${printedWord(realRoot, shell)}`;
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
@@ -178,6 +221,15 @@ export function asPrinted(step: string, plain: string | readonly string[], print
   if (plains.length === 0) return step;
   const alternatives = [...new Set(plains)].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
   return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )`, 'g'), () => printed);
+}
+
+/**
+ * A repo file a message tells the reader in `cwd` to read (Codex re-check 3 S4-3). Invariant: a reader whose shell is in
+ * another folder than the root gets the file's absolute path, so a relative `.izzy-ds/plan.diff` never resolves to the
+ * reader's own checkout's file; at the root (or `cwd` undefined) it stays repo-relative.
+ */
+export async function readerPath(root: string, cwd: string | undefined, rel: string): Promise<string> {
+  return (await shellElsewhere(root, cwd)) ? path.join(await realOr(root), ...rel.split('/')) : rel;
 }
 
 /** True when `cwd`, the folder of the shell that reads a command's output, is not the project root (as real paths). */
@@ -205,7 +257,12 @@ export async function printedCli(
   const shell = opts.shell ?? printShell();
   const flag = await rootFlag(root, cwd, shell);
   const found = await cliCommand(root, packageDir, pkgRoot);
-  if (found !== localCli(packageDir)) return `${found}${flag}`;
+  if (found !== localCli(packageDir)) {
+    // the folder the command is typed in (the reader's, else the root): an izzy-ds install at or above it could be the one
+    // npm exec picks (localIzzyAbove)
+    if (await localIzzyAbove(cwd ?? root)) return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
+    return `${found}${flag}`;
+  }
   if (flag === '' && opts.absolute !== true) return shell === 'posix' ? found : launcherAt('.', packageDir, shell);
   return `${launcherAt(await realOr(root), packageDir, shell)}${flag}`;
 }
