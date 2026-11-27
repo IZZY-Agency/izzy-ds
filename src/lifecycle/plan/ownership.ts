@@ -1015,6 +1015,24 @@ function journalUndo(step: { path: string; before: string; after: string }, jour
       if (edit.reverse !== undefined && applyReversal(step.before, edit.reverse) === step.after) return 'ok';
     }
   }
+  // Codex review A2-13: a key the kit set again later (init's pin, then update's) is undone by one json-unset of the
+  // value it holds now, with the containers any of those edits created (`created` united): init made devDependencies,
+  // the later pin found it there and recorded none
+  const unsets = new Map<string, Extract<Reversal, { kind: 'json-unset' }>[]>();
+  for (const entry of journal.entries) {
+    for (const edit of entry.edits) {
+      if (edit.path !== step.path || edit.reverse?.kind !== 'json-unset') continue;
+      const key = JSON.stringify(edit.reverse.pointer);
+      unsets.set(key, [...(unsets.get(key) ?? []), edit.reverse]);
+    }
+  }
+  for (const group of unsets.values()) {
+    if (group.length < 2) continue;
+    const created = group.flatMap((r) => r.created ?? []);
+    for (const r of group) {
+      if (applyReversal(step.before, { kind: 'json-unset', pointer: r.pointer, value: r.value, created }) === step.after) return 'ok';
+    }
+  }
   return adds ? 'adds' : 'none';
 }
 
