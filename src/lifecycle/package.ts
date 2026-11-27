@@ -94,16 +94,25 @@ export async function launcherRuns(root: string, packageDir: string, platform: N
 async function wrapperReaches(head: string, binDir: string, target: string): Promise<boolean> {
   const want = await realOr(target);
   const suffix = `izzy-ds/${path.relative(path.join(binDir, '..', 'izzy-ds'), target).split(path.sep).join('/')}`;
+  // T3-11. Invariant: only the script's own lines count: a comment line (`#`, `REM`, `::`) is metadata and never names the
+  // bin; and a base-dir variable stands for the `.bin` folder only when the script assigns it (`basedir=…`, `SET dp0=…`),
+  // `%~dp0` being the batch shell's own. A path through an unassigned variable reaches nothing.
+  const lines = head.replaceAll('\\', '/').split(/\r?\n/).filter((l) => !/^\s*(?:#|rem(?:\s|$)|::)/i.test(l));
+  const code = lines.join('\n');
+  const assigned = (name: string): boolean => new RegExp(`^\\s*(?:export\\s+|set\\s+"?)?${name}=`, 'im').test(code);
   // quotes dropped first: pnpm 12 writes `"$basedir_abs"/'../.pnpm/…/index.js'`, one word in two quoted parts
-  const tokens = head.replaceAll('\\', '/').replace(/["'`]/g, '').split(/\s+/);
+  const tokens = code.replace(/["'`]/g, '').split(/\s+/);
   const named = tokens.filter((t) => t.endsWith(suffix));
   if (named.length === 0) return false;
   const bin = binDir.split(path.sep).join('/');
   for (const t of named) {
     // the folder the wrapper stands in: `$basedir` (and pnpm's `$basedir_abs`, `$basedir_win`), cmd-shim's `%~dp0` and
-    // `%dp0%`, and pnpm's `# cmd-shim-target=<path relative to it>` record
-    const based = t.replace(/^(?:\$\{?basedir(?:_abs|_win)?\}?|%~dp0|%dp0%)(?=\/)/, bin).replace(/^cmd-shim-target=(?!\/)/, `${bin}/`);
-    if (based === t && !path.isAbsolute(t)) return false; // a path relative to nothing the wrapper names
+    // `%dp0%`
+    const m = /^(?:\$\{?(basedir(?:_abs|_win)?)\}?|%~dp0|%(dp0)%)(?=\/)/.exec(t);
+    if (m !== null && m[1] !== undefined && !assigned(m[1])) return false;
+    if (m !== null && m[2] !== undefined && !assigned(m[2])) return false;
+    const based = m === null ? t : bin + t.slice(m[0].length);
+    if (m === null && !path.isAbsolute(t)) return false; // a path relative to nothing the wrapper names
     if ((await realOr(path.resolve(based))) !== want) return false;
   }
   return true;
