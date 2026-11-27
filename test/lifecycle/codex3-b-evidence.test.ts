@@ -13,6 +13,7 @@ import { kitVersion } from '../../src/lifecycle/package.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { cliAt } from './helpers/printed.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -78,7 +79,7 @@ describe.skipIf(!posix)('S1-6, S2-5, S3-5, S4-4: an install that rewrote its loc
     writeFileSync(at('package-lock.json'), INSTALLED); // test input: the team's own install while it is stopped
     const resumed = fakeRunner();
     expect(await failure(applyPlan(f.root, applyOpts(f, plan, { runner: resumed.runner })))).toBe(
-      `package-lock.json changed while the apply was interrupted; run npx izzy-ds@${kitVersion()} apply --rollback, then plan again`,
+      `package-lock.json changed while the apply was interrupted; run ${cliAt(f.root)} apply --rollback, then plan again`,
     );
     expect(resumed.calls).toEqual([]);
   });

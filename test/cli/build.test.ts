@@ -12,6 +12,7 @@ import { createTokensGenerator } from '../../src/tokens/generator.js';
 import { fixtureAdapter } from '../fixtures/tokens/fixture-output.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 let root: string;
@@ -95,7 +96,7 @@ describe('izzy-ds build', () => {
     expect(code).toBe(2);
     expect(out).toEqual([]);
     expect(err).toEqual([
-      `izzy-ds build: .izzy-ds/config.json not found; set the project up with npx izzy-ds@${VERSION} init\n`,
+      `izzy-ds build: .izzy-ds/config.json not found; set the project up with ${cliAt(root)} init\n`,
     ]);
   });
 

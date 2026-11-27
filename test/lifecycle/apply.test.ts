@@ -26,6 +26,7 @@ import { readTree } from './helpers/tree.js';
 import { tempDir } from '../helpers/temp.js';
 import { withLockfile, withPlannedReads } from './helpers/apply-fixture.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
+import { cliAt } from './helpers/printed.js';
 
 // Every repo, file, plan, journal, config and command below is a test input. Every test keeps the per-user records
 // (plan record, pending record) under its own XDG_CONFIG_HOME, never the real profile.
@@ -252,7 +253,7 @@ describe('applyPlan', () => {
     await rm(path.join(root, PLAN_PATH));
     const err = await applyPlan(root, opts(plan)).catch((e: unknown) => e);
     expect(err).toMatchObject({ name: 'PlanError', code: 'missing' });
-    expect((err as Error).message).toMatch(/run npx izzy-ds@\S+ apply --rollback/);
+    expect((err as Error).message).toMatch(/run npx --prefix=\/ izzy-ds@\S+ --root \S+ apply --rollback/);
   });
 
   it("lists a managed block's host in created only when it was absent at plan time", async () => {
@@ -387,7 +388,7 @@ describe('applyPlan', () => {
     const err = await applyPlan(root, opts(plan)).catch((e: unknown) => e);
     expect(err).toMatchObject({ name: 'PlanError', code: 'stale' });
     expect((err as Error).message).toContain('docs/b.md');
-    expect((err as Error).message).toMatch(/run npx izzy-ds@\S+ apply --rollback/);
+    expect((err as Error).message).toMatch(/run npx --prefix=\/ izzy-ds@\S+ --root \S+ apply --rollback/);
     expect(await readTree(root)).toEqual(before);
   });
 
@@ -517,7 +518,7 @@ describe('applyPlan', () => {
       const plan = await planned(draft('init', [{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: '## Design system' }], { kitBlocks: { [blockKey('AGENTS.md', 'izzy-ds')]: '## Design system' } }));
       const before = await readTree(root);
       const err = await applyPlan(root, opts(plan)).catch((e: unknown) => e);
-      expect(err).toMatchObject({ name: 'PlanError', code: 'invalid', message: `izzy-ds init would replace edited text in AGENTS.md; review the diff and re-run with --yes: npx izzy-ds@${kitVersion()} apply --yes --plan ${printedWord(plan.digest)}` });
+      expect(err).toMatchObject({ name: 'PlanError', code: 'invalid', message: `izzy-ds init would replace edited text in AGENTS.md; review the diff and re-run with --yes: ${cliAt(root)} apply --yes --plan ${printedWord(plan.digest)}` });
       expect(await readTree(root)).toEqual(before);
       expect((await applyPlan(root, opts(plan, { consented: true }))).status).toBe('applied');
       expect(readFileSync(path.join(root, 'AGENTS.md'), 'utf8')).toContain('## Design system');

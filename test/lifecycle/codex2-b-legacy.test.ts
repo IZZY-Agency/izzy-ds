@@ -15,6 +15,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { cliAt } from './helpers/printed.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -30,7 +31,6 @@ afterEach(async () => {
 const editA: ApplyStep = { kind: 'integrate', path: 'docs/a.md', before: 'a\n', after: 'A\n', description: 'change a' };
 const editB: ApplyStep = { kind: 'integrate', path: 'docs/b.md', before: 'b\n', after: 'B\n', description: 'change b' };
 const read = (rel: string) => readFileSync(path.join(f.root, ...rel.split('/')), 'utf8');
-const CLI = `npx izzy-ds@${kitVersion()}`;
 
 // both steps applied and the journal's final entry saved, pending cleared: a successful apply stopped before its clean-up
 async function finishedBeforeCleanUp(legacy: boolean): Promise<Plan> {
@@ -71,7 +71,7 @@ describe.skipIf(process.platform === 'win32')('R2-8: an older record whose apply
     expect(said).toBe(
       `${JOURNAL_PATH} lists the apply ${plan.digest} as applied, but its per-user record, from an older izzy-ds, can't show that the apply finished, and ` +
         `${dir} still holds the copies from before it, so izzy-ds changed nothing: if that apply finished, move ${dir} out of the repo, ` +
-        `then run ${CLI} apply --rollback, which clears its record; to undo it instead, delete the entry ${plan.digest} from ${JOURNAL_PATH}, then run ${CLI} apply --rollback, ` +
+        `then run ${cliAt(f.root)} apply --rollback, which clears its record; to undo it instead, delete the entry ${plan.digest} from ${JOURNAL_PATH}, then run ${cliAt(f.root)} apply --rollback, ` +
         'which restores the copies',
     );
     expect([read('docs/a.md'), read('docs/b.md')]).toEqual(['A\n', 'B\n']);

@@ -40,7 +40,7 @@ describe('resuming after a completed step whose file was put back (A2-12)', () =
     await doneFirst(plan);
     writeFileSync(path.join(f.root, 'docs/x.md'), 'x\n'); // test input: someone puts docs/x.md back while it is stopped
     await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toThrow(
-      /^docs\/x\.md no longer holds what the apply wrote to it before it was interrupted; run npx izzy-ds@\S+ apply --rollback, then plan again$/,
+      /^docs\/x\.md no longer holds what the apply wrote to it before it was interrupted; run npx --prefix=\/ izzy-ds@\S+ --root \S+ apply --rollback, then plan again$/,
     );
     expect([read('docs/x.md'), read('docs/y.md')]).toEqual(['x\n', 'y\n']);
     const journal = await loadJournal(f.root);

@@ -497,7 +497,9 @@ The `izzy-ds` skill carries the longer playbooks (init, adopt, new component, to
 
 Decided: a **CLI for the repeatable steps and a skill for the decisions**. Entry is either the command or one line pasted into any agent:
 
-> Set up izzy-ds in this project: run `npx izzy-ds@0.1.0 init` and follow its instructions.
+> Set up izzy-ds in this project: run `npx --prefix=/ izzy-ds@0.1.0 init` and follow its instructions.
+
+(`--prefix=/`: npm looks for no local project, so the version named is fetched from the registry or npm's cache, never an izzy-ds already in or around the checkout. Every npx fallback the CLI prints has this form, with `--root <the project root>`.)
 
 The README always shows the **exact current version**, never `@latest`, so the prompt someone copies runs the code that was released and reviewed.
 

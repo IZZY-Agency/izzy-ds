@@ -16,6 +16,7 @@ import { kitVersion } from '../../src/lifecycle/package.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { cliAt } from './helpers/printed.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -113,7 +114,7 @@ describe.skipIf(!posix)('T2-6, T3-7, T4-5: a lockfile put back to its plan-time 
     writeFileSync(at('package-lock.json'), FIXTURE_LOCKFILE); // test input: the team restores the old lockfile while stopped
     const resumed = fakeRunner();
     expect(await failure(applyPlan(f.root, applyOpts(f, plan, { runner: resumed.runner })))).toBe(
-      `package-lock.json no longer holds what the apply wrote to it before it was interrupted; run npx izzy-ds@${kitVersion()} apply --rollback, then plan again`,
+      `package-lock.json no longer holds what the apply wrote to it before it was interrupted; run ${cliAt(f.root)} apply --rollback, then plan again`,
     );
     expect(resumed.calls).toEqual([]);
     expect(read('docs/x.md')).toBe('x\n');

@@ -23,9 +23,11 @@ describe('printedCli and asPrinted', () => {
     const root = path.join(fs.realpathSync.native(tempDir('izzy-ds-printed-')), "B it's");
     const sub = path.join(root, 'src');
     fs.mkdirSync(sub, { recursive: true });
-    expect(await printedCli(root, '.', pkgRoot, root)).toBe('npx izzy-ds@0.1.0');
-    expect(await printedCli(root, '.', pkgRoot, undefined)).toBe('npx izzy-ds@0.1.0');
-    expect(await printedCli(root, '.', pkgRoot, sub)).toBe(`npx izzy-ds@0.1.0 --root ${printedWord(root)}`);
+    // Codex re-check 4 T3-10 (ruling, option a): no local install, so the neutral pinned form, naming the root, wherever typed
+    const neutral = `npx --prefix=/ izzy-ds@0.1.0 --root ${printedWord(root)}`;
+    expect(await printedCli(root, '.', pkgRoot, root)).toBe(neutral);
+    expect(await printedCli(root, '.', pkgRoot, undefined)).toBe(neutral);
+    expect(await printedCli(root, '.', pkgRoot, sub)).toBe(neutral);
     installKit(root, '0.1.0');
     expect(await printedCli(root, '.', pkgRoot, root)).toBe(win ? '.\\node_modules\\.bin\\izzy-ds.cmd' : './node_modules/.bin/izzy-ds');
     const printed = await printedCli(root, '.', pkgRoot, sub);
@@ -42,7 +44,7 @@ describe('printedCli and asPrinted', () => {
     const child = path.join(top, 'child');
     fs.mkdirSync(path.join(child, '.izzy-ds'), { recursive: true }); // an unconfigured folder with a first plan's state folder
     expect(await namesRoot(child, child)).toBe(true);
-    expect(await printedCli(child, '.', pkgRoot, child)).toBe(`npx izzy-ds@0.1.0 --root ${printedWord(child)}`);
+    expect(await printedCli(child, '.', pkgRoot, child)).toBe(`npx --prefix=/ izzy-ds@0.1.0 --root ${printedWord(child)}`);
     expect(await namesRoot(top, top)).toBe(false);
     fs.writeFileSync(path.join(child, '.izzy-ds', 'config.json'), '{}\n'); // configured: the walk finds it first
     expect(await namesRoot(child, child)).toBe(false);
@@ -72,8 +74,8 @@ describe('printedCli for an injected shell, on any platform (R1-10, R3-11, R4-12
     const root = path.join(fs.realpathSync.native(tempDir('izzy-ds-printed-')), "B it's");
     const sub = path.join(root, 'src');
     fs.mkdirSync(sub, { recursive: true });
-    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'powershell' })).toBe(`npx izzy-ds@0.1.0 --root '${root.replaceAll("'", "''")}'`);
-    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'posix' })).toBe(`npx izzy-ds@0.1.0 --root ${shellWord(root)}`);
+    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'powershell' })).toBe(`npx --prefix=/ izzy-ds@0.1.0 --root '${root.replaceAll("'", "''")}'`);
+    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'posix' })).toBe(`npx --prefix=/ izzy-ds@0.1.0 --root ${shellWord(root)}`);
     installKit(root, '0.1.0');
     const ps = `'${path.win32.join(root, 'node_modules', '.bin', 'izzy-ds.cmd').replaceAll("'", "''")}'`;
     expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'powershell' })).toBe(`& ${ps} --root '${root.replaceAll("'", "''")}'`);

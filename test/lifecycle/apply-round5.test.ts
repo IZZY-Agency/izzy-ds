@@ -10,7 +10,7 @@ import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/t
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
-import { CLI } from './helpers/printed.js';
+import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 5 (task-3-round5.md), rows 3 and 4, with the round-4 re-reviewer's repros X2, X3 and X6. Every repo,
 // folder, link, FIFO, plan and file below is a test input.
@@ -32,10 +32,10 @@ const swapIn = () =>
     await rename(path.join(f.root, 'teamdir'), path.join(f.root, 'newdir'));
     return 1;
   });
-const NEWDIR_LEFT =
+const NEWDIR_LEFT = () =>
   "step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore newdir/new.md: " +
   "its folder newdir isn't the one the apply created; newdir: it isn't the folder the apply created; izzy-ds left it as it is; " +
-  `run ${CLI} apply --rollback`; // round 10, row 1: the way out, which always finishes after a stop
+  `run ${cliAt(f.root)} apply --rollback`; // round 10, row 1: the way out, which always finishes after a stop
 
 // Once the folders are back where the apply left them, --rollback finishes: the created file and folder go, the team's stay.
 async function putBackAndRollBack(): Promise<void> {
@@ -55,7 +55,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a folder the apply created
     await applyStepAt(f.root, plan, 0, applyOpts(f, plan)); // the killed run: newdir/new.md written, its step not saved done
     const err = await applyPlan(f.root, applyOpts(f, plan, { runner: swapIn().runner })).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
-    expect((err as Error).message).toBe(NEWDIR_LEFT);
+    expect((err as Error).message).toBe(NEWDIR_LEFT());
     expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe(TEAM);
     expect((await loadJournal(f.root)).pending).not.toBeNull();
     await putBackAndRollBack();
@@ -66,7 +66,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a folder the apply created
     const plan = await planned(f, draft('init', [createNew, failingRun], { packageManager: 'npm' }));
     const err = await applyPlan(f.root, applyOpts(f, plan, { runner: swapIn().runner })).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
-    expect((err as Error).message).toBe(NEWDIR_LEFT);
+    expect((err as Error).message).toBe(NEWDIR_LEFT());
     expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe(TEAM);
     expect((await loadJournal(f.root)).pending).not.toBeNull();
     await putBackAndRollBack();
@@ -111,7 +111,7 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
     }
     const fifo = (abs: string) => execFileSync('mkfifo', [abs]);
     const real = () => realpathSync.native(f.root);
-    const refusal = (rel: string, what: string) => `${rel} is ${what}; restore it, then run ${CLI} apply --rollback`;
+    const refusal = (rel: string, what: string) => `${rel} is ${what}; restore it, then run ${cliAt(f.root)} apply --rollback`;
     interface Case {
       name: string;
       rel: (plan: Plan) => string;
@@ -295,7 +295,7 @@ describe.skipIf(process.platform === 'win32')('a folder is recorded before it st
       const listed = `${NOT_RECORDED}${why === 'holds files' ? '; it holds files izzy-ds never wrote' : ''}; izzy-ds left it as it is`;
       expect((err as Error).message).toBe(
         `step 1 failed: newdir wasn't there when the apply began, and izzy-ds has no record of making it${refused}; ` +
-          `the rollback is not finished: it restored nothing but couldn't restore ${listed}; run ${CLI} apply --rollback`,
+          `the rollback is not finished: it restored nothing but couldn't restore ${listed}; run ${cliAt(f.root)} apply --rollback`,
       );
       expect(existsSync(path.join(f.root, 'newdir/new.md'))).toBe(false);
       expect(readdirSync(path.join(f.root, 'newdir')).sort()).toEqual(Object.keys(files));

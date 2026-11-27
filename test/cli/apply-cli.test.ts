@@ -27,6 +27,7 @@ import { testConfig } from '../support/fixtures.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
 
 const HOME_URL = 'vendor/home'; // test input: where the consumer holds its copy of the fixture home
 const TAG = 'izzy-ds-home@0.1.0'; // test input
@@ -193,7 +194,7 @@ describe("a sync plan's next line", { timeout: 60_000 }, () => {
     const c = consumer('.');
     const planned = cliIO(c.root, c.env);
     expect(await syncCommand({}, planned)).toBe(0);
-    const cli = await cliCommand(c.root, '.');
+    const cli = cliAt(c.root); // no install here: the neutral pinned form (T3-10 ruling)
     // the apply names the plan sync wrote (Codex re-check R4-1)
     expect(planned.stdout.join('')).toContain(`next: ${cli} apply --plan ${printedWord((await readPlan(c.root)).digest)}\n`);
 

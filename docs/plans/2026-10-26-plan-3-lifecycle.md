@@ -36,7 +36,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - **Registries.** A task registers a generator or a core check by editing the array literal in `src/build/generators.ts` or `src/check/core-checks.ts`: one import line and one array entry. Importing a module never registers anything. Tests that need an extra entry push it and remove it in `afterEach`.
 - **Test support.** Tests reuse Plan 2's `test/support/` (`makeRepo`, `removeRepo`, `writeRepoFile`, `fakeIO`, `stubAdapter`, `testConfig`) unchanged. Plan 2's `StubInit` can't set `detect`, `scan` or `installSteps`, so Plan 3 adds its own test helper `test/lifecycle/helpers/adapter-stub.ts` (Task 1), which wraps `stubAdapter`.
 - **Package reads.** Every Plan 3 function that reads the izzy-ds package's own files (`package.json`, `templates/`, `skills/`, `dist/`, `native-dist/`) takes an optional `pkgRoot` parameter defaulting to Plan 0's `packageRoot()`, and passes it on to what it calls (`finalizePlan`, `kitVersion`, `cliCommand`). A planner takes it in `deps`, `applyPlan` in `ApplyOptions`. Tests pass a temp package root made with `makeRepo` (a `package.json` with `"name": "izzy-ds"` and a test-input `version`, plus the files the test needs). The one function that reads the repo's *installed* copy, `computeTrustSnapshot`, keeps its own default (Task 17).
-- **Printed commands.** Every next-step command the CLI prints (what to run next, or how to fix a problem) names a pinned izzy-ds: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` when that install is at the running version, and `npx izzy-ds@<exact kitVersion()> <cmd>` before it is. Output never contains an unversioned `npx izzy-ds`. That covers command output, plan `next` and `notes` lines, the adoption report, and hook and `doctor` messages. Task 2's `cliCommand` builds the prefix. The AGENTS.md block (Task 5) and the skill (Task 18) are fixed documentation: they write `npx izzy-ds <cmd>` as shorthand, and each says to run the form the CLI prints.
+- **Printed commands.** Every next-step command the CLI prints (what to run next, or how to fix a problem) names a pinned izzy-ds: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` when that install is at the running version, and before it is, the neutral pinned form `npx --prefix=/ izzy-ds@<exact kitVersion()> --root <the real root> <cmd>` (Codex re-check 4 T3-10 ruling, 2026-11-27: always this form, wherever it is typed; `--prefix=/` makes npm look for a local project at `/`, so it never runs an izzy-ds install in or around the folder the command is typed in, and the shell's folder stays the command's, so the root is named). Output never contains an unversioned `npx izzy-ds`. Task 2's `cliCommand` returns the stored form (`npx izzy-ds@<v>`, no absolute path) and `printedCli` turns it into the printed one. That covers command output, plan `next` and `notes` lines, the adoption report, and hook and `doctor` messages. Task 2's `cliCommand` builds the prefix. The AGENTS.md block (Task 5) and the skill (Task 18) are fixed documentation: they write `npx izzy-ds <cmd>` as shorthand, and each says to run the form the CLI prints.
 - **Dates.** Every planner takes `createdAt` in its options: the planning run's time, a full UTC ISO 8601 string, which the CLI passes as `planningTime(io)` (`io.now()`, a `CommandIO` clock beside `today()`, injectable in tests; the clock when an IO has none). `finalizePlan` stores it as `Plan.createdAt`, so two planning runs never share a digest (PR #21 review: a plan reverted, or rolled back, and planned again the same day is a new plan). `applyPlan` stamps `JournalEntry.appliedAt`, a UTC `YYYY-MM-DD` date, from `ApplyOptions.today`, and `applyCommand` passes `io.today`.
 - Each command file exports `<name>Command(opts, io: CommandIO, deps?) → Promise<0 | 1 | 2>` (Plan 2 `src/cli/command-io.ts`) and `register(program)`. `register` uses Plan 2's `exitOverride` pattern, so usage errors exit 2.
 - Every writing command (`init`, `adopt`, `sync`, `update`, `migrate`, `remove`) writes only `.izzy-ds/plan.json` and `.izzy-ds/plan.diff`, and changes nothing else (spec §9). There are two exceptions:
@@ -48,7 +48,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - Commands come only from code. A `run` step must match the allowlist in Task 3. Token, spec and home data never supply commands, hook commands, executable paths or tool arguments (spec §9.6).
 - Hooks run only in trusted repos, through the project-installed, pinned `<packageDir>/node_modules/izzy-ds/dist/cli/index.js`, never `npx …@latest`. They run the edit tier only, through `runCheck(…, { readOnly: true })`: never Gradle, Xcode, build plugins or package scripts. They always exit 0 (spec §8, §9.6).
 - `izzy-ds trust` records trust only when stdin is a TTY, so an agent can't re-trust a repo by itself.
-- Install prompts and the README name the exact version (`npx izzy-ds@0.1.0 init`), never `@latest` (spec §9).
+- Install prompts and the README name the exact version (`npx --prefix=/ izzy-ds@0.1.0 init`, the registry-only form: npm looks for no local project, so an izzy-ds already in the checkout is never what runs), never `@latest` (spec §9).
 - impeccable is installed, never copied, with `npx impeccable@<compat.tools.impeccable> install -y --providers=<list> --scope=project`. These flags were verified in impeccable 4.7.0's README. The `install --project` flag in spec §9.1 step 2 does not exist in that release, so Task 4 amends that line of the spec to the verified form.
 - A home artifact is data only. Every file must be a regular blob (git mode `100644`) with one of the extensions `.json`, `.md`, `.css`, `.swift`, `.kt` or `.xml`, and no symlinks, submodules or executable bits. Consumers mirror it in Plan 0's `homeLayout` shape (spec §9.4).
 - In a home or `both` repo, `DESIGN.md` and `.impeccable/design.json` are written only by `izzy-ds build`. Build keeps the DESIGN.md prose and the sidecar's `components` and `narrative`, which belong to impeccable. No lifecycle plan step may touch either file.
@@ -2050,7 +2050,7 @@ All use `lifecycleStub`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture
   - with `pnpm-lock.yaml` and a `packageManager` field, the last step is `['pnpm','install']`
   - with `--package-dir web` and only `web/package-lock.json`, the devDependency step is on `web/package.json`, the last step is `['npm','--prefix','web','install']`, and `plan.packageDir` is `'web'`
   - a repo with no lockfile returns 2, with the no-lockfile message
-- Printed commands (Global Constraints). `initCommand` in a repo without `node_modules/izzy-ds` prints `npx izzy-ds@<kitVersion()> apply --plan <digest>`. With `node_modules/izzy-ds/package.json` at `kitVersion()` it prints `./node_modules/.bin/izzy-ds apply --plan <digest>`, and with `--package-dir web` and `web/node_modules/izzy-ds/package.json` at `kitVersion()` it prints `web/node_modules/.bin/izzy-ds apply --plan <digest>` (Codex re-check R4-1: the apply names the plan whose diff was read, and refuses any other). No stdout, stderr, `next` or `notes` line in any test of this file matches `/npx izzy-ds(?!@\d)/`.
+- Printed commands (Global Constraints). `initCommand` in a repo without `node_modules/izzy-ds` prints `npx --prefix=/ izzy-ds@<kitVersion()> --root <the real root> apply --plan <digest>`. With `node_modules/izzy-ds/package.json` at `kitVersion()` it prints `./node_modules/.bin/izzy-ds apply --plan <digest>`, and with `--package-dir web` and `web/node_modules/izzy-ds/package.json` at `kitVersion()` it prints `web/node_modules/.bin/izzy-ds apply --plan <digest>` (Codex re-check R4-1: the apply names the plan whose diff was read, and refuses any other). No stdout, stderr, `next` or `notes` line in any test of this file matches `/npx izzy-ds(?!@\d)/`.
 - `planSetup` in a `both` repo without `PRODUCT.md` throws `PlanError('invalid')` with `run /impeccable init first`.
 - `planSetup` with `mode: 'init'`, role `both`, on the fixture source:
   - the config is created with every scope `strict` and `outputs` equal to the built platforms
@@ -2143,7 +2143,7 @@ export async function planLevelChange(root: string, change: { scope: Scope; to: 
 - `--level ios=baseline --reason "Sergey: emulator job flaky this week"` on an `ios` platform at `observe`, with the kit `.izzy-ds/ios/swiftlint.yml` as `swiftlintConfigYaml('warning')` (a stub ios adapter, `installSteps` returning the matching `create`s): the plan's steps are exactly the config `integrate` and no `create` for it, because the content is unchanged. Lowering `ios` from `strict` to `baseline` (test input: the kit file holds the `error` severity and matches the manifest digest) plans exactly the config `integrate` and a kit `create` of `.izzy-ds/ios/swiftlint.yml` whose `contents` equal `swiftlintConfigYaml('warning')`: seven `severity: warning` lines, no `severity: error`. A level change on `web` plans no `.izzy-ds/ios/` step and never calls the ios adapter's `installSteps`.
 - `--level ios=strict` without `--reason` returns 2 naming `--reason`. With `--reason "Sergey: baseline is empty"` (a test input) it returns 2 with the Task 23 message.
 - `--home <fixture>#izzy-ds-home@0.1.0 --locales en --source-locale en --a11y AA` plans a consumer config at `observe` whose `home` is the fetched pin, plus the mirror (a fake `GitRunner`).
-- The report's next step and the printed line name `npx izzy-ds@<kitVersion()> adopt --propose` in a repo without `node_modules/izzy-ds`, and no output matches `/npx izzy-ds(?!@\d)/`.
+- The report's next step and the printed line name `npx --prefix=/ izzy-ds@<kitVersion()> --root <the real root> adopt --propose` in a repo without `node_modules/izzy-ds`, and no output matches `/npx izzy-ds(?!@\d)/`.
 - Two phase flags return 2.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -2496,14 +2496,14 @@ license: MIT AND CC-BY-4.0
      - Show `.izzy-ds/plan.diff`, including its hooks section, and get approval before `npx izzy-ds apply`.
      - Never run `izzy-ds trust`.
      - Never edit generated files, or `.izzy-ds/{baseline,journal,manifest}.json`.
-     - Use exact versions. Run izzy-ds the way the CLI's last printed line names it: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` once installed, `npx izzy-ds@<version> <cmd>` before. The playbooks write `npx izzy-ds <cmd>` for short, which runs the installed copy only when `packageDir` is `.`.
+     - Use exact versions. Run izzy-ds the way the CLI's last printed line names it: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` once installed, `npx --prefix=/ izzy-ds@<version> --root <root> <cmd>` before. The playbooks write `npx izzy-ds <cmd>` for short, which runs the installed copy only when `packageDir` is `.`.
      - Never invent content.
   3. Which playbook to use. `new-component.md` holds the definition of done, and its review step links `unslop.md`.
   4. A command table: `init`, `adopt`, `apply`, `sync`, `update`, `migrate`, `doctor`, `remove`, `trust`, `build`, `check` and `attest`.
   5. A closing credits line: `unslop.md` adapts [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)) and is licensed CC BY 4.0; the rest of the skill is MIT. The line is here because `CREDITS.md` isn't copied into projects.
 - **Playbooks.** Each step names its exact command.
   - `init.md` (spec §9.1):
-    1. `npx izzy-ds@<version> init`, show the diff, get approval, then the `apply --plan <digest>` command init printed.
+    1. `npx --prefix=/ izzy-ds@<version> init`, show the diff, get approval, then the `apply --plan <digest>` command init printed.
     2. `/impeccable init`.
     3. Set up the brand through impeccable new-work or an existing brand file, into `.izzy-ds/adoption/proposal.json` per `reference/proposal.md`. Map every appearance the product has. One is enough, and every mapped appearance must name the same tokens.
     4. `npx izzy-ds init --page`; the developer approves on the page.
@@ -2660,7 +2660,7 @@ git commit -m "feat(dist): Claude Code plugin marketplace with impeccable depend
   - `--check` exits 1 and lists each mismatch.
   - With no native files yet (0.1), it writes `{ version: 1, files: {} }`.
   - Plan 3 creates the script so that 0.1 can release; Plans 5–6 then modify it rather than create it.
-- `scripts/check-release-version.mjs <tag>` exits 1 unless the tag is `v<version>`, and `<version>` matches `package.json`, `plugins/izzy-ds/.claude-plugin/plugin.json` and the README's `npx izzy-ds@<version> init` line.
+- `scripts/check-release-version.mjs <tag>` exits 1 unless the tag is `v<version>`, and `<version>` matches `package.json`, `plugins/izzy-ds/.claude-plugin/plugin.json` and the README's `npx --prefix=/ izzy-ds@<version> init` line.
 
 - `release.yml`, exactly:
 
@@ -2751,7 +2751,7 @@ jobs:
   5. Set publishing access to "Require two-factor authentication and disallow tokens".
   6. For every release, bump the version in `package.json`, `plugins/izzy-ds/.claude-plugin/plugin.json` and `README.md` together.
 - **The README `## Install` section**, each line naming the exact current version:
-  - `> Set up izzy-ds in this project: run \`npx izzy-ds@<version> init\` and follow its instructions.` (spec §9)
+  - `> Set up izzy-ds in this project: run \`npx --prefix=/ izzy-ds@<version> init\` and follow its instructions.` (spec §9)
   - `npx skills add IZZY-Agency/izzy-ds --skill izzy-ds`, with a note that this route tracks the repo, not a pinned release
   - the plugin route: `claude plugin marketplace add pbakaus/impeccable`, then `claude plugin marketplace add IZZY-Agency/izzy-ds@v<version>`, then `claude plugin install izzy-ds@izzy-ds`. The `owner/repo@ref` pinning form was verified in the plugin CLI reference.
   - a `### Requirements` line: Node ≥ 22.20 on macOS, Linux or Windows. npm, pnpm or Yarn, with Yarn Berry on `nodeLinker: node-modules` or `pnpm`. pnpm and Yarn need an exact `packageManager` field. Bun isn't supported in 0.1.
@@ -2771,7 +2771,7 @@ jobs:
 - `write-native-manifest.mjs`, run on a temp dir with two test-input files, writes their sha256s. After one of them changes, `--check` exits 1 and names it.
 - `` check-release-version.mjs v${version} `` exits 0 on the current tree, where `version` is read from `package.json` in the test, and `v9.9.9` exits 1.
 - The checkout and setup-node `uses:` values in `release.yml` and in `ci.yml` equal `ACTION_PINS.checkout.uses` and `ACTION_PINS.setupNode.uses` (Task 6), so a pin bump can't miss a file.
-- The README contains `npx izzy-ds@<package version> init`, no `@latest`, and the sentence `Bun isn't supported in 0.1`.
+- The README contains `npx --prefix=/ izzy-ds@<package version> init`, no `@latest`, and the sentence `Bun isn't supported in 0.1`.
 
 - [ ] **Step 2: Run them to verify they fail**
 

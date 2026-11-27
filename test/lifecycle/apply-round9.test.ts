@@ -8,7 +8,7 @@ import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { CLI } from './helpers/printed.js';
+import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 9 (task-3-round9.md), the round-8 re-reviewer's repros (r8-review/repros.md in the ledger). Every repo,
 // folder, plan and file below is a test input. IR1 depends on inode reuse, so it is run in the Linux container too, on
@@ -59,7 +59,7 @@ describe.skipIf(process.platform === 'win32')('row 1: a placed folder whose birt
     }
     expect((r as Error).message).toBe(
       "step 1 failed: its folder newdir isn't the one the apply created; izzy-ds writes nothing into it; the rollback is not finished: it restored nothing " +
-        `but couldn't restore newdir: it isn't the folder the apply created; izzy-ds left it as it is; run ${CLI} apply --rollback`,
+        `but couldn't restore newdir: it isn't the folder the apply created; izzy-ds left it as it is; run ${cliAt(f.root)} apply --rollback`,
     );
     expect(readdirSync(at('newdir'))).toEqual(['team.md']);
     // the way out it names (round 10, row 1): the team's folder is kept and listed, and the rollback finishes

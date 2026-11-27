@@ -185,7 +185,7 @@ function launcherAt(base: string, packageDir: string, shell: PrintShell): string
  * The izzy-ds prefix for a next step the developer runs from wherever they are (Codex review A1-9): cliCommand's form,
  * with the project's own install as an absolute path (`./node_modules/.bin` resolves only at the root, not from the
  * subfolder a command was run in), and, with `selectRoot`, `--root <the project root>` after it, so the step works on the
- * project it was planned for. The npx form stays as it is: it runs this version anywhere. Quoted for `shell` (re-check
+ * project it was planned for. Without that install, the neutral npx form (neutralNpx), which names the root itself. Quoted for `shell` (re-check
  * R1-10: PowerShell on Windows, with the `.cmd` launcher).
  */
 export async function runnableCli(root: string, packageDir: string, pkgRoot?: string, opts: { selectRoot?: boolean; shell?: PrintShell } = {}): Promise<string> {
@@ -193,28 +193,23 @@ export async function runnableCli(root: string, packageDir: string, pkgRoot?: st
   const found = await cliCommand(root, packageDir, pkgRoot);
   const abs = path.resolve(root);
   if (found !== localCli(packageDir)) {
-    // typed from anywhere: neutral whenever an izzy-ds install could be picked, at the root or above it (S1-7, S3-6, S4-10)
-    if (await localIzzyAbove(root)) return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
-    return opts.selectRoot === true ? `${found} --root ${printedWord(abs, shell)}` : found;
+    // typed from anywhere: always the neutral pinned form (S1-7, S3-6, S4-10; ruling on T3-10)
+    return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
   }
   const bin = launcherAt(abs, packageDir, shell);
   return opts.selectRoot === true ? `${bin} --root ${printedWord(abs, shell)}` : bin;
 }
 
-// Codex re-check 3 S1-7, S3-6, S4-10. Invariant: a printed npx fallback runs the pinned version from npm's cache or the
-// registry, wherever it is typed. npm exec runs the local project's izzy-ds when its version matches (ledger
-// codex/b/red/A2-1-npx-probe.txt), launcher broken or not, and it finds the local project from the folder the command
-// is typed in, up. So whenever a `node_modules/izzy-ds` entry is at or above that folder, the fallback is printed as
-// `npx --prefix=/ izzy-ds@<v> --root <the real root>` (npm then looks for the local project at `/`; the shell's folder
-// stays the command's, so the root is named): neutralNpx. Else plain `npx izzy-ds@<v>`, which then can't pick one.
-// One check, in printedCli and runnableCli, the two forms a reader runs.
-export async function localIzzyAbove(folder: string): Promise<boolean> {
-  for (let at = await realOr(folder); ; at = path.dirname(at)) {
-    if ((await lstat(path.join(at, 'node_modules', 'izzy-ds')).catch(() => null)) !== null) return true;
-    if (path.dirname(at) === at) return false;
-  }
-}
-/** The neutral pinned form (see localIzzyAbove), naming `realRoot`, quoted for `shell`. */
+// Codex re-check 3 S1-7, S3-6, S4-10, re-check 4 T3-10 (ruling, option a). Invariant: a printed npx fallback runs the
+// pinned version from npm's cache or the registry, wherever it is typed. npm exec runs the local project's izzy-ds when
+// its version matches (ledger codex/b/red/A2-1-npx-probe.txt), launcher broken or not, and it finds the local project
+// from the folder the command is typed in, up, or one nested below where no check made at print time can see it. So the
+// fallback is always printed as `npx --prefix=/ izzy-ds@<v> --root <the real root>`: npm then looks for the local
+// project at `/`, and the shell's folder stays the command's, so the root is named. printedCli and runnableCli, the two
+// forms a reader runs, both print it.
+// Limit (T4-7, refuted as a defect): npm puts the typed folder's node_modules/.bin on PATH for every npx run, so a broken
+// `node` there is reached by any printed form short of changing folder, and breaks every npm script in that checkout too.
+/** The neutral pinned form, naming `realRoot`, quoted for `shell`. */
 export const neutralNpx = (version: string, realRoot: string, shell: PrintShell): string => `npx --prefix=/ izzy-ds@${version} --root ${printedWord(realRoot, shell)}`;
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -267,10 +262,8 @@ export async function printedCli(
   const flag = await rootFlag(root, cwd, shell);
   const found = await cliCommand(root, packageDir, pkgRoot);
   if (found !== localCli(packageDir)) {
-    // the folder the command is typed in (the reader's, else the root): an izzy-ds install at or above it could be the one
-    // npm exec picks (localIzzyAbove)
-    if (await localIzzyAbove(cwd ?? root)) return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
-    return `${found}${flag}`;
+    // always the neutral pinned form: an izzy-ds install npm exec could pick may be anywhere around the folder it is typed in
+    return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
   }
   if (flag === '' && opts.absolute !== true) return shell === 'posix' ? found : launcherAt('.', packageDir, shell);
   return `${launcherAt(await realOr(root), packageDir, shell)}${flag}`;

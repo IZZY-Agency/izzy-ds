@@ -3,6 +3,7 @@
 // Every home here is a real git repository made in a temp folder from labelled test inputs (the basic token fixture,
 // the fixture specs and the PRODUCT.md written below), placed inside the consumer so the pin's URL is a relative path:
 // nothing reaches the network. Owners, team files, planted blocks and hostile trees are test inputs too.
+import { cliAt } from './helpers/printed.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -187,7 +188,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(out).toContain(`in ${path.join(root, '.izzy-ds', 'plan.json')} (the diff is in ${path.join(root, '.izzy-ds', 'plan.diff')})`);
     // quoted for the reader's shell (R4-12: on Windows the drive colon and backslashes make PowerShell's quotes), and naming
     // the plan sync wrote (R4-1)
-    expect(out).toContain(`next: npx izzy-ds@${kitVersion()} --root ${printedWord(root)} apply --plan ${printedWord((await readPlan(c.root)).digest)}\n`);
+    expect(out).toContain(`next: ${cliAt(root)} apply --plan ${printedWord((await readPlan(c.root)).digest)}\n`);
   });
 
   it('plans a create for every listed file and the artifact; after apply the mirror loads, the root copies match and the home check passes', async () => {
@@ -481,7 +482,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(planned.code).toBe(0);
     const out = planned.io.stdout.join('\n');
     expect(planned.io.stdout.every((s) => s.endsWith('\n'))).toBe(true); // PR #21 review: one line per line, as init and apply print
-    expect(out).toContain(`${await cliCommand(c.root, '.')} apply`);
+    expect(out).toContain(`${cliAt(c.root)} apply`); // no install: the neutral pinned form (T3-10 ruling)
     expect(out).not.toMatch(/npx izzy-ds(?!@\d)/);
     expect((await readPlan(c.root)).next).toEqual([]); // Plan.next is what to do after the plan is applied: nothing for sync
   });

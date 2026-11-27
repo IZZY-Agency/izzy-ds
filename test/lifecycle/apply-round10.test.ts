@@ -12,7 +12,7 @@ import { PLAN_DIFF_PATH, PLAN_PATH, type ApplyStep, type Plan } from '../../src/
 import { applyLockPath, checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
-import { CLI } from './helpers/printed.js';
+import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 10 (task-3-round10.md), the round-9 re-reviewer's repros (r9-review/repros.md in the ledger). Every repo,
 // folder, plan, lock and file below is a test input. After a stop, `--rollback` always finishes in one run: what it can't
@@ -177,16 +177,16 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
         const rest = 'the rollback is not finished: it restored nothing but couldn\'t restore';
         const target = action === 'linked' ? realpathSync.native(at('.claude/skills/real')) : '';
         const expected = gone
-          ? `step 2 failed: its folder ${D} is gone; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} is gone; run ${CLI} apply --rollback`
+          ? `step 2 failed: its folder ${D} is gone; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} is gone; run ${cliAt(f.root)} apply --rollback`
           : action === 'case-renamed'
             ? `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: ` +
-              `it now resolves to .claude/skills/IZZY-DS/old.md, not to the folder it was in when the apply began; run ${CLI} apply --rollback`
+              `it now resolves to .claude/skills/IZZY-DS/old.md, not to the folder it was in when the apply began; run ${cliAt(f.root)} apply --rollback`
             : action === 'linked'
               ? `step 2 failed: update may not create ${D}/new.md: a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link ` +
                 `redirects them (rule kit-through-link); ${rest} ${D}/old.md: it now resolves to .claude/skills/real/old.md, not to the folder it was in when the ` +
-                `apply began (through the symlink ${D}, which leads to ${target}); run ${CLI} apply --rollback`
+                `apply began (through the symlink ${D}, which leads to ${target}); run ${cliAt(f.root)} apply --rollback`
               : `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} ` +
-                `isn't the one that was there when the apply began; run ${CLI} apply --rollback`;
+                `isn't the one that was there when the apply began; run ${cliAt(f.root)} apply --rollback`;
         expect(message(r)).toBe(expected);
         // the way out it names
         expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(p2Rollback(plan, action, 1, fx));
@@ -219,7 +219,7 @@ describe.skipIf(process.platform === 'win32')('row 1 (M-2): a folder or a link a
     mkdirSync(at('docs/new/a.md'));
     writeFileSync(at('docs/new/a.md/inner.md'), TEAM);
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
-      `docs/new/a.md changed while the apply was interrupted ("docs/new/a.md" is a directory, not a regular file); run ${CLI} apply --rollback, then plan again`,
+      `docs/new/a.md changed while the apply was interrupted ("docs/new/a.md" is a directory, not a regular file); run ${cliAt(f.root)} apply --rollback, then plan again`,
     );
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [kept('docs/new/a.md', 'it is now a folder')], false));
     expect(read('docs/new/a.md/inner.md')).toBe(TEAM);
@@ -319,7 +319,7 @@ describe.skipIf(process.platform === 'win32')('row 2 (the documented limit): a r
     writeFileSync(at('docs/new/a.md'), TEAM);
     // either way the inode went: the resume reads the planned path first, and the team's file there is no state the apply
     // left it in, so it refuses before it looks at a folder
-    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(`docs/new/a.md changed while the apply was interrupted; run ${CLI} apply --rollback, then plan again`);
+    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(`docs/new/a.md changed while the apply was interrupted; run ${cliAt(f.root)} apply --rollback, then plan again`);
     expect(read('docs/new/a.md')).toBe(TEAM);
     // the way out it names
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
@@ -468,20 +468,20 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${process.getuid!()} began, with its record in ` +
     `${path.join(realpathSync.native(path.dirname(userStateDir(f.env))), 'izzy-ds')}${why}; izzy-ds finishes a transaction only as the uid that began it, from that ` +
     'record, so nothing was changed: if izzy-ds ran in a container or on another machine, finish it there; if that run, container or machine is gone for good, ' +
-    `run ${CLI} apply --rollback --adopt`;
+    `run ${cliAt(f.root)} apply --rollback --adopt`;
   const lost = (plan: Plan, why: string): Way => ({ message: lostText(plan, why), fix: async () => expect(await adoptPending(f.root, f.env)).toEqual(['docs/x.md']) });
 
   it('.izzy-ds is a link: restore the folder', async () => {
     await base();
     const target = linkAway('.izzy-ds');
-    await follow([{ message: `.izzy-ds is a link to ${target}; restore the folder, then run ${CLI} apply --rollback`, fix: putBack('.izzy-ds') }], ['docs/x.md']);
+    await follow([{ message: `.izzy-ds is a link to ${target}; restore the folder, then run ${cliAt(f.root)} apply --rollback`, fix: putBack('.izzy-ds') }], ['docs/x.md']);
   });
 
   for (const rel of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, PLAN_DIFF_PATH]) {
     it(`${rel} is a link: restore it`, async () => {
       await base();
       const target = linkAway(rel);
-      await follow([{ message: `${rel} is a link to ${target}; restore it, then run ${CLI} apply --rollback`, fix: putBack(rel) }], ['docs/x.md']);
+      await follow([{ message: `${rel} is a link to ${target}; restore it, then run ${cliAt(f.root)} apply --rollback`, fix: putBack(rel) }], ['docs/x.md']);
     });
   }
 
@@ -493,7 +493,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       fs.rmdirSync(at(MANIFEST_PATH));
       renameSync(aside(MANIFEST_PATH), at(MANIFEST_PATH));
     };
-    await follow([{ message: `${MANIFEST_PATH} is not a regular file; restore it, then run ${CLI} apply --rollback`, fix }], ['docs/x.md']);
+    await follow([{ message: `${MANIFEST_PATH} is not a regular file; restore it, then run ${cliAt(f.root)} apply --rollback`, fix }], ['docs/x.md']);
   });
 
   for (const [what, text] of [
@@ -511,7 +511,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       } catch (e) {
         why = `${JOURNAL_PATH} is not valid JSON: ${(e as Error).message}`;
       }
-      await follow([{ message: `${why}; restore it, then run ${CLI} apply --rollback`, fix: () => writeFileSync(at(JOURNAL_PATH), was) }], ['docs/x.md']);
+      await follow([{ message: `${why}; restore it, then run ${cliAt(f.root)} apply --rollback`, fix: () => writeFileSync(at(JOURNAL_PATH), was) }], ['docs/x.md']);
     });
   }
 
@@ -777,7 +777,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     const plan = await base();
     const target = linkAway('.izzy-ds');
     const run = () => applyPlan(f.root, applyOpts(f, plan));
-    await follow([{ message: `.izzy-ds is a link to ${target}; restore the folder, then run ${CLI} apply --rollback`, fix: putBack('.izzy-ds') }], ['docs/x.md'], run);
+    await follow([{ message: `.izzy-ds is a link to ${target}; restore the folder, then run ${cliAt(f.root)} apply --rollback`, fix: putBack('.izzy-ds') }], ['docs/x.md'], run);
   });
 
   // Round 12, row 2: the rollback a resume names now finishes in one run, keeping docs/x.md
@@ -798,7 +798,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     writeFileSync(at(backupPath(plan.digest, 'docs/x.md')), 'planted\n');
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
       `${backupPath(plan.digest, 'docs/x.md')} doesn't hold the copy izzy-ds made of docs/x.md before applying; izzy-ds resumes an apply only while it can still ` +
-        `undo it, so it changed nothing; run ${CLI} apply --rollback`,
+        `undo it, so it changed nothing; run ${cliAt(f.root)} apply --rollback`,
     );
     await keeps(CHANGED);
   });
@@ -813,7 +813,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     }).runner;
     const why = `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(f.root)}/docs-team)`;
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))))).toBe(
-      `step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore docs/x.md: ${why}; run ${CLI} apply --rollback`,
+      `step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore docs/x.md: ${why}; run ${cliAt(f.root)} apply --rollback`,
     );
     const copy = backupPath(plan.digest, 'docs/x.md');
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
@@ -837,11 +837,11 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     }).runner;
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))))).toBe(
       `step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore docs/x.md: it now resolves to docs-team/x.md, ` +
-        `not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))}); run ${CLI} apply --rollback`,
+        `not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))}); run ${cliAt(f.root)} apply --rollback`,
     );
     rmSync(at(PLAN_PATH));
     const copy = backupPath(plan.digest, 'docs/x.md');
-    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(`plan.json is gone while an apply is pending; run ${CLI} apply --rollback`);
+    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(`plan.json is gone while an apply is pending; run ${cliAt(f.root)} apply --rollback`);
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       finished(
         plan,

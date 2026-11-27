@@ -8,6 +8,7 @@ import { build } from 'tsdown';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 // Resolved from this file, not the cwd, so the test passes wherever vitest is started. An absolute config path
@@ -106,7 +107,7 @@ describe('cli exit codes', () => {
       execFileSync('git', ['init', '-q'], { cwd: repo });
       const sub = path.join(repo, 'app', 'src');
       mkdirSync(sub, { recursive: true });
-      const message = `.izzy-ds/config.json not found (searched ${sub}, ${path.join(repo, 'app')}, ${repo}); set the project up with npx izzy-ds@${VERSION} init`;
+      const message = `.izzy-ds/config.json not found (searched ${sub}, ${path.join(repo, 'app')}, ${repo}); set the project up with ${cliAt(sub)} init`;
       const build = runIn(sub, 'build');
       expect([build.status, build.stdout, build.stderr]).toEqual([2, '', `izzy-ds build: ${message}\n`]);
       const check = runIn(sub, 'check', '--stage', 'freshness');

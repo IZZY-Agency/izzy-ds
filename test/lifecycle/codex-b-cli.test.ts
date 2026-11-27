@@ -11,7 +11,7 @@ import { applyCommand } from '../../src/cli/commands/apply.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun } from './helpers/follow.js';
-import { pinned } from './helpers/printed.js';
+import { cliAt, pinned } from './helpers/printed.js';
 import { installKit } from './helpers/install-kit.js';
 
 // Codex whole-branch review, group b: A2-1 (a way out that changes identity never names the checkout's executable) and
@@ -79,17 +79,18 @@ describe.skipIf(!posix)('A2-1: a way out run as another uid names a pinned izzy-
 describe.skipIf(!posix)('A2-11: a way out printed to a shell in another project names the root it is for', () => {
   // B's owner meets B's stopped apply under another per-user folder: the way out names B's record folder, and B's root
   const other = (f: Fixture) => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
-  const way = (f: Fixture, plan: Plan, flag: string) =>
+  // Codex re-check 4 T3-10 (ruling): the npx fallback is always the neutral form, which names the root wherever it is read
+  const way = (f: Fixture, plan: Plan) =>
     `.izzy-ds/journal.json records an apply in progress (${plan.digest}) that uid ${me} began, with its record in ${stateOf(f.env)}; izzy-ds finishes a ` +
     `transaction only as the uid that began it, from that record, so nothing was changed: run env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} ` +
-    `npx izzy-ds@${kitVersion()}${flag} apply --rollback; ${ELSEWHERE}`;
+    `${cliAt(f.root)} apply --rollback; ${ELSEWHERE}`;
   it('from A, B stopped: the printed rollback, followed from A, rolls back B and leaves A pending', { timeout: 180_000 }, async () => {
     await stopped(a);
     const planB = await stopped(b);
     locksOfStoppedRun(userStateDir(a.env));
     locksOfStoppedRun(userStateDir(b.env));
     const said = await message(printingFrom(a.root, () => rollbackPending(b.root, other(b))));
-    expect(said).toBe(way(b, planB, ` --root ${realpathSync.native(b.root)}`));
+    expect(said).toBe(way(b, planB));
     // followed as printed, from A's folder
     // the first hop prints the message from a file (the walk maps a printed izzy-ds in a command line it runs)
     const said1 = path.join(b.home, 'said.txt');
@@ -105,12 +106,12 @@ describe.skipIf(!posix)('A2-11: a way out printed to a shell in another project 
     const planB = await stopped(b);
     const io = { ...fakeIO(a.root, other(b)), findRoot: async () => b.root };
     expect(await applyCommand({ rollback: true }, io)).toBe(2);
-    expect(io.stderr.join('')).toBe(`izzy-ds apply: ${way(b, planB, ` --root ${realpathSync.native(b.root)}`)}\n`);
+    expect(io.stderr.join('')).toBe(`izzy-ds apply: ${way(b, planB)}\n`);
   });
 
-  it('from the root itself, or outside printingFrom: no --root', async () => {
+  it('from the root itself, or outside printingFrom: the same neutral form, naming the root', async () => {
     const planB = await stopped(b);
-    expect(await message(printingFrom(b.root, () => rollbackPending(b.root, other(b))))).toBe(way(b, planB, ''));
-    expect(await message(rollbackPending(b.root, other(b)))).toBe(way(b, planB, ''));
+    expect(await message(printingFrom(b.root, () => rollbackPending(b.root, other(b))))).toBe(way(b, planB));
+    expect(await message(rollbackPending(b.root, other(b)))).toBe(way(b, planB));
   });
 });

@@ -10,9 +10,10 @@ import { GitError } from '../../src/check/git.js';
 import { ConfigError } from '../../src/core/config.js';
 import { tempDir } from '../helpers/temp.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
-const GUIDE = `set the project up with npx izzy-ds@${VERSION} init`;
+const GUIDE = (start: string) => `set the project up with ${cliAt(start)} init`; // the neutral pinned form, naming the folder searched from (T3-10 ruling)
 let tmp: string;
 beforeEach(() => {
   tmp = realpathSync.native(tempDir('izzy-ds-root-'));
@@ -63,7 +64,7 @@ describe('projectRoot', () => {
     config('outer');
     gitInit(dir('outer', 'repo'));
     const cwd = dir('outer', 'repo', 'src');
-    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${cwd}, ${path.join(tmp, 'outer', 'repo')}); ${GUIDE}`);
+    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${cwd}, ${path.join(tmp, 'outer', 'repo')}); ${GUIDE(cwd)}`);
   });
 
   // Intended: a nested project (a config in a folder below the repo's) is its own project from inside it.
@@ -83,7 +84,7 @@ describe('projectRoot', () => {
     gitInit(dir('outer', 'repo'));
     const cwd = dir('outer', 'repo', 'src');
     vi.stubEnv('GIT_WORK_TREE', path.join(tmp, 'outer', 'REPO'));
-    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${cwd}, ${path.join(tmp, 'outer', 'repo')}); ${GUIDE}`);
+    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${cwd}, ${path.join(tmp, 'outer', 'repo')}); ${GUIDE(cwd)}`);
   });
 
   it("refuses, naming it, when git's work tree top can't be resolved, and never walks on", async () => {
@@ -111,6 +112,6 @@ describe('projectRoot', () => {
     config('plain');
     expect(await projectRoot(dir('plain', 'a', 'b'), undefined)).toBe(path.join(tmp, 'plain'));
     const cwd = dir('none', 'x', 'y');
-    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${upTo(cwd, path.parse(cwd).root).join(', ')}); ${GUIDE}`);
+    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${upTo(cwd, path.parse(cwd).root).join(', ')}); ${GUIDE(cwd)}`);
   });
 });

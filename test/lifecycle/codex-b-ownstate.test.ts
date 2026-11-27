@@ -134,7 +134,7 @@ describe.skipIf(!posix)('A2-9: nothing under a linked .izzy-ds is probed; the st
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
     const m = (err as PlanError).message;
-    expect(m).toMatch(/^\.izzy-ds is a link to .+; restore the folder, then run npx izzy-ds@\S+ apply --rollback$/);
+    expect(m).toMatch(/^\.izzy-ds is a link to .+; restore the folder, then run npx --prefix=\/ izzy-ds@\S+ --root \S+ apply --rollback$/);
     expect(chownOf(m)).toBe('');
   });
 });

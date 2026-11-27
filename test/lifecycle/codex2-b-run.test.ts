@@ -16,6 +16,7 @@ import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { cliAt } from './helpers/printed.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -75,7 +76,7 @@ describe.skipIf(!posix)('R2-3, R3-1: a run step refused before its command start
         // the lockfile is the plan's (in `base`, re-check 3 S1-1): removed by the team, never written by the apply, it is
         // kept and listed as the team's change too
         "izzy-ds left it as it is; package-lock.json: it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply's: " +
-        `izzy-ds left it as it is; run npx izzy-ds@${kitVersion()} apply --rollback`,
+        `izzy-ds left it as it is; run ${cliAt(f.root)} apply --rollback`,
     );
     expect(run.calls).toEqual([]);
     expect(read('docs/b.md')).toBe('the team\n');

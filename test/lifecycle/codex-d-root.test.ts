@@ -13,6 +13,7 @@ import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO } from '../support/repo.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
+import { cliAt } from './helpers/printed.js';
 
 function checkout(name: string): string {
   const root = path.join(fs.realpathSync.native(tempDir('izzy-ds-codex-d-root-')), name);
@@ -37,24 +38,26 @@ describe('init --root from another checkout (A4-4)', { timeout: 60_000 }, () => 
     expect(printed).toContain(`Plan written to ${path.join(b, '.izzy-ds', 'plan.json')} (`);
     expect(printed).toContain(`Show ${path.join(b, '.izzy-ds', 'plan.diff')} to the developer`);
     // Codex re-check 3 S1-8, S3-10: the apply is a line of its own, followed exactly as printed (nothing after it)
-    const line = /^next: (npx izzy-ds@\S+ --root .+ apply --plan \S+)$/m.exec(printed)?.[1];
+    const line = /^next: (npx --prefix=\/ izzy-ds@\S+ --root .+ apply --plan \S+)$/m.exec(printed)?.[1];
     expect(line, printed).toBeDefined();
     const argv = words(line!, a);
-    expect(argv.slice(2)).toEqual(['--root', b, 'apply', '--plan', (await readPlan(b)).digest]);
+    expect(argv.slice(0, 3)).toEqual(['npx', '--prefix=/', expect.stringMatching(/^izzy-ds@/)]);
+    expect(argv.slice(3)).toEqual(['--root', b, 'apply', '--plan', (await readPlan(b)).digest]);
     // followed from A as the CLI runs it (the global --root, then apply's options)
-    const io = { ...fakeIO(a, env), findRoot: () => projectRoot(a, argv[3]) };
+    const io = { ...fakeIO(a, env), findRoot: () => projectRoot(a, argv[4]) };
     const run = fakeRunner();
-    expect(await applyCommand({ yes: true, plan: argv[6]! }, io, { confirm: { isTTY: false, confirm: async () => '' }, runner: run.runner })).toBe(0);
+    expect(await applyCommand({ yes: true, plan: argv[7]! }, io, { confirm: { isTTY: false, confirm: async () => '' }, runner: run.runner })).toBe(0);
     expect(fs.existsSync(path.join(b, '.izzy-ds', 'config.json')) || fs.existsSync(path.join(b, 'AGENTS.md'))).toBe(true);
     expect((await readPlan(a)).digest).toBe(aPlan); // A's own plan is untouched
   });
 
-  it('prints no --root from the project root itself', async () => {
+  // Codex re-check 4 T3-10 (ruling): the npx fallback names the root from the project root too (the neutral form)
+  it('prints the neutral form, naming the root, from the project root itself', async () => {
     const env = { XDG_CONFIG_HOME: tempDir('izzy-ds-user-') };
     const b = checkout('B');
     const out = fakeIO(b, env);
     expect(await initCommand({}, out, { adapters: [], cwd: b })).toBe(0);
-    expect(out.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json .*after approval run the apply below\nnext: npx izzy-ds@\S+ apply --plan '?sha256:[0-9a-f]{64}'?\n/);
-    expect(out.stdout.join('')).not.toContain('--root');
+    expect(out.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json .*after approval run the apply below\nnext: npx --prefix=\/ izzy-ds@\S+ --root \S+ apply --plan '?sha256:[0-9a-f]{64}'?\n/);
+    expect(out.stdout.join('')).toContain(`\nnext: ${cliAt(b)} apply --plan `);
   });
 });

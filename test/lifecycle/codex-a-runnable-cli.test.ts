@@ -24,10 +24,11 @@ describe('the next step a planning command prints (A1-9)', () => {
     expect(runPrinted(`${cli} apply`, sub)).toBe('ran apply\n');
     expect(await runnableCli(root, '.', pkgRoot, { selectRoot: true })).toBe(`${printedExe(bin)} --root ${printedWord(root)}`);
   });
-  it('keeps the npx form, with --root when asked', async () => {
+  // Codex re-check 4 T3-10 (ruling, option a): without the local install, always the neutral pinned form naming the root
+  it('prints the neutral npx form, naming the real root, with or without selectRoot', async () => {
     const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '0.1.0' }) });
     const root = fs.realpathSync.native(await makeRepo({}));
-    expect(await runnableCli(root, '.', pkgRoot)).toBe('npx izzy-ds@0.1.0');
-    expect(await runnableCli(path.join(root, 'apps', '..'), '.', pkgRoot, { selectRoot: true })).toBe(`npx izzy-ds@0.1.0 --root ${printedWord(root)}`);
+    expect(await runnableCli(root, '.', pkgRoot)).toBe(`npx --prefix=/ izzy-ds@0.1.0 --root ${printedWord(root)}`);
+    expect(await runnableCli(path.join(root, 'apps', '..'), '.', pkgRoot, { selectRoot: true })).toBe(`npx --prefix=/ izzy-ds@0.1.0 --root ${printedWord(root)}`);
   });
 });

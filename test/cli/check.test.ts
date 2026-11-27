@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { symlink } from 'node:fs/promises';
 import path from 'node:path';
+import { cliAt } from '../lifecycle/helpers/printed.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BASELINE_PATH, fingerprintAll, loadBaseline, saveBaseline, withAccepted, type BaselineEntry,
@@ -699,7 +700,7 @@ describe('input errors', () => {
     const root = await tracked({});
     const r = await check(root);
     expect(r.code).toBe(2);
-    expect(r.err).toBe(`.izzy-ds/config.json not found; set the project up with npx izzy-ds@${VERSION} init\n`);
+    expect(r.err).toBe(`.izzy-ds/config.json not found; set the project up with ${cliAt(root)} init\n`);
   });
 
   it("an invalid baseline → 2, and err is exactly one line 'baseline error at <field>: …'", async () => {

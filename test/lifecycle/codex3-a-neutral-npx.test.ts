@@ -67,8 +67,19 @@ describe.skipIf(process.platform === 'win32' || !npm)('the printed npx fallback 
     }
   });
 
-  it('a checkout with no izzy-ds at or above it keeps the plain pinned form', async () => {
-    const b = project('B');
-    expect(await printedCli(b, '.', undefined, b)).toBe(`npx izzy-ds@${VERSION}`);
+  // Codex re-check 4 T3-10 (ruling, option a): the neutral form wherever it is typed, whatever the checkout holds; no
+  // check of the layout decides it, so a same-version izzy-ds only nested in another package's node_modules (which npm's
+  // inventory can serve) can't make it the plain form either
+  it('a checkout holding the same-version izzy-ds only nested, and one holding none: the neutral form, naming the root', async () => {
+    const nested = project('N');
+    const pkg = path.join(nested, 'node_modules', 'tool', 'node_modules', 'izzy-ds');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'izzy-ds', version: VERSION })); // test input
+    const plain = project('B');
+    for (const root of [nested, plain]) {
+      for (const line of [await printedCli(root, '.', undefined, root), await printedCli(root, '.', undefined, undefined), await runnableCli(root, '.')]) {
+        expect(line).toBe(`npx --prefix=/ izzy-ds@${VERSION} --root ${root}`);
+      }
+    }
   });
 });

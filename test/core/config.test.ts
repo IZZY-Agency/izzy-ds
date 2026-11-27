@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, policiesOf } from '../../src/core/config.js';
 import { tempDir } from '../helpers/temp.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 const MIN = {
@@ -341,7 +342,7 @@ describe('loadConfig', () => {
   it('points a missing file at izzy-ds init', async () => {
     const err = await loadConfig(root).catch((e: unknown) => e);
     expect((err as ConfigError).message).toBe(
-      `.izzy-ds/config.json not found; set the project up with npx izzy-ds@${VERSION} init`,
+      `.izzy-ds/config.json not found; set the project up with ${cliAt(root)} init`,
     );
   });
 });

@@ -2,6 +2,7 @@
 // package.json, lockfile, PRODUCT.md, owner, proposal and adapter stub here is a labelled test input; token sources
 // come from Plan 1's basic fixture (test/fixtures/tokens/basic), and a consumer's home is a real git repository made
 // from that fixture in a temp folder (nothing reaches the network). Commands run through fake runners.
+import { cliAt } from './helpers/printed.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -233,11 +234,11 @@ describe('planWire', { timeout: SLOW }, () => {
 describe('printed commands', { timeout: SLOW }, () => {
   // the launcher as the developer's shell runs it from the root: PowerShell's `.cmd` path on Windows (Codex re-check R1-10)
   const win = process.platform === 'win32';
-  it('names npx izzy-ds@<version> before the install and the local binary once it is at this version', async () => {
+  it('names the neutral npx izzy-ds@<version> form before the install and the local binary once it is at this version', async () => {
     const r = repo();
     const first = io(r.root, r.env);
     expect(await initCommand({}, first, { adapters: [] })).toBe(0);
-    expect(first.stdout.join('')).toContain(`next: npx izzy-ds@${VERSION} apply --plan ${printedWord((await readPlan(r.root)).digest)}\n`);
+    expect(first.stdout.join('')).toContain(`next: ${cliAt(r.root)} apply --plan ${printedWord((await readPlan(r.root)).digest)}\n`);
 
     installKit(r.root);
     const second = io(r.root, r.env);
@@ -811,7 +812,7 @@ describe('init --page', { timeout: SLOW }, () => {
     const r = repo();
     const out = io(r.root, r.env);
     expect(await initCommand({ page: true }, out, { adapters: [] })).toBe(2);
-    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run npx izzy-ds@${VERSION} init --page\n`);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${cliAt(r.root)} init --page\n`);
     fs.mkdirSync(path.join(r.root, PROPOSAL_PATH), { recursive: true }); // test input: a folder in the proposal's place
     const dir = io(r.root, r.env);
     expect(await initCommand({ page: true }, dir, { adapters: [] })).toBe(2);

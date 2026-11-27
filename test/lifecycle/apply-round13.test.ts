@@ -12,7 +12,7 @@ import { ensureUserStateDir, userStateDir } from '../../src/lifecycle/user-dir.j
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTreeAndFolders as readTree } from './helpers/tree.js';
-import { CLI } from './helpers/printed.js';
+import { cliAt } from './helpers/printed.js';
 import { installKit } from './helpers/install-kit.js';
 
 // Task 3, round 13 (task-3-round13.md), the round-12 re-reviewer's findings (r12-review/findings.md in the ledger). Every
@@ -56,15 +56,15 @@ const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish i
 // round 14, row 9: a folder that isn't here gets the way out by hand too; round 15, row 4: as numbered steps, with exact paths
 // (here for stoppedTwoSteps: docs/x.md edited, docs/new/a.md made)
 // Round 16: where the record can't be reached, the second way out is --adopt, never steps by hand.
-const ADOPT = `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
+const ADOPT = () => `if that run, container or machine is gone for good, run ${cliAt(f.root)} apply --rollback --adopt`;
 const notYours = (subject: string, id: string, dir: string, way: string | null) =>
   `${subject} (${id}) that uid ${me} began, with its record in ${dir}${way === null ? ", which isn't here" : ''}; izzy-ds finishes a transaction only as the ` +
-  `uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${ADOPT}` : `${way}; ${ELSEWHERE}`}`;
+  `uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${ADOPT()}` : `${way}; ${ELSEWHERE}`}`;
 const inJournal = `${JOURNAL_PATH} records an apply in progress`;
 const inStaging = (id: string) => `${stagingDir(id)} holds an apply in progress`;
-const wayOut = (dir: string) => `run env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback`;
-const stoppedApply = (plan: Plan) => `the apply ${plan.digest} stopped before it finished; run ${CLI} apply --rollback`;
-const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run ${CLI} apply --rollback`;
+const wayOut = (dir: string) => `run env XDG_CONFIG_HOME=${path.dirname(dir)} ${cliAt(f.root)} apply --rollback`;
+const stoppedApply = (plan: Plan) => `the apply ${plan.digest} stopped before it finished; run ${cliAt(f.root)} apply --rollback`;
+const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run ${cliAt(f.root)} apply --rollback`;
 
 // A run stopped after its first `n` steps wrote, before the journal recorded them done.
 async function stoppedAfter(plan: Plan, n: number, env: NodeJS.ProcessEnv = f.env): Promise<void> {
@@ -140,7 +140,7 @@ describe.skipIf(!posix)("row 1(b): another run finds the transaction: refused be
     const plan = await planned(as(env), draft('init', [editX]));
     await stoppedAfter(plan, 1, env);
     const dir = stateOf(env);
-    const way = `run env XDG_CONFIG_HOME='${path.dirname(dir).replace(/'/g, `'\\''`)}' ${CLI} apply --rollback`;
+    const way = `run env XDG_CONFIG_HOME='${path.dirname(dir).replace(/'/g, `'\\''`)}' ${cliAt(f.root)} apply --rollback`;
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(notYours(inJournal, plan.digest, dir, way));
     expect(await rollbackPending(f.root, { XDG_CONFIG_HOME: path.dirname(dir) })).toEqual(['docs/x.md']);
   });
@@ -233,7 +233,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a per-user record alone ho
   it("the journal's `pending`: planning names only --rollback", async () => {
     const plan = await stoppedTwoSteps();
     expect(message(await outcome(planned(f, draft('init', [editY], { phase: 'again' }))))).toBe(
-      `an interrupted apply (${plan.digest}) is pending; run ${CLI} apply --rollback`,
+      `an interrupted apply (${plan.digest}) is pending; run ${cliAt(f.root)} apply --rollback`,
     );
   });
 
@@ -337,7 +337,7 @@ describe.skipIf(!posix)('row 6 (N-2): the surviving mutants', () => {
       } else symlinkSync('../docs/state/journal.json', at(JOURNAL_PATH));
       const what = linked === '.izzy-ds' ? `.izzy-ds is a link to ${realpathSync.native(elsewhere)}; restore the folder` : `${JOURNAL_PATH} is a link to ${realpathSync.native(path.join(elsewhere, 'journal.json'))}; restore it`;
       for (const attempt of [() => applyPlan(f.root, applyOpts(f, plan)), () => rollbackPending(f.root, f.env)]) {
-        expect(message(await outcome(attempt()))).toBe(`${what}, then run ${CLI} apply --rollback`);
+        expect(message(await outcome(attempt()))).toBe(`${what}, then run ${cliAt(f.root)} apply --rollback`);
       }
     });
   }

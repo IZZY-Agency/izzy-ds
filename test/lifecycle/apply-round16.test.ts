@@ -13,7 +13,7 @@ import * as userDir from '../../src/lifecycle/user-dir.js';
 import { applyLockPath, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
-import { CLI } from './helpers/printed.js';
+import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 16 (task-3-round16.md), the round-15 re-reviewer's findings (r15-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. "Another run" is the same uid with another per-user folder
@@ -43,7 +43,7 @@ const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 const otherEnv = () => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
 const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync.native(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
-const ADOPT = `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
+const ADOPT = () => `if that run, container or machine is gone for good, run ${cliAt(f.root)} apply --rollback --adopt`;
 const head = (subject: string, id: string, owner: number, dir: string, why: string) =>
   `${subject} an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the uid that began ` +
   'it, from that record, so nothing was changed: ';
@@ -91,7 +91,7 @@ describe.skipIf(!posix)("row 1 (M-1): a staging folder is this run's only when i
     rmSync(at(JOURNAL_PATH));
     const notes: string[] = [];
     const said = message(await outcome(rollbackPending(f.root, f.env, { note: (s) => notes.push(s) })));
-    expect(said).toBe(`${head(inStaging(plan.digest), plan.digest, me, stateOf(f.env), NO_LONGER)}${ELSEWHERE}; ${ADOPT}`);
+    expect(said).toBe(`${head(inStaging(plan.digest), plan.digest, me, stateOf(f.env), NO_LONGER)}${ELSEWHERE}; ${ADOPT()}`);
     expect(read(backupPath(plan.digest, 'docs/x.md'))).toBe('x\n');
     await listedAndKept(plan, message(await outcome(adoptPending(f.root, f.env, { note: (s) => notes.push(s) }))));
     expect(invitesDeleting(notes)).toBe(false);
@@ -104,7 +104,7 @@ describe.skipIf(!posix)("row 1 (M-1): a staging folder is this run's only when i
     writeFileSync(at(JOURNAL_PATH), `${JSON.stringify({ ...j, pending: null }, null, 2)}\n`);
     const notes: string[] = [];
     expect(message(await outcome(rollbackPending(f.root, f.env, { note: (s) => notes.push(s) })))).toBe(
-      `${head(inStaging(plan.digest), plan.digest, me, stateOf(f.env), NO_LONGER)}${ELSEWHERE}; ${ADOPT}`,
+      `${head(inStaging(plan.digest), plan.digest, me, stateOf(f.env), NO_LONGER)}${ELSEWHERE}; ${ADOPT()}`,
     );
     await listedAndKept(plan, message(await outcome(adoptPending(f.root, f.env))));
     expect(invitesDeleting(notes)).toBe(false);
@@ -117,7 +117,7 @@ describe.skipIf(!posix)("row 1 (M-1): a staging folder is this run's only when i
     rmSync(pendingRecordPath(f.env));
     rmSync(at(JOURNAL_PATH));
     const notes: string[] = [];
-    expect(message(await outcome(rollbackPending(f.root, f.env, { note: (s) => notes.push(s) })))).toContain(`; ${ADOPT}`);
+    expect(message(await outcome(rollbackPending(f.root, f.env, { note: (s) => notes.push(s) })))).toContain(`; ${ADOPT()}`);
     await listedAndKept(plan, message(await outcome(adoptPending(f.root, f.env, { note: (s) => notes.push(s) }))));
     expect(invitesDeleting(notes)).toBe(false);
   });
@@ -126,7 +126,7 @@ describe.skipIf(!posix)("row 1 (M-1): a staging folder is this run's only when i
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
     rmSync(at(JOURNAL_PATH));
-    expect(message(await outcome(assertMayPlan(f.root, f.env)))).toContain(ADOPT);
+    expect(message(await outcome(assertMayPlan(f.root, f.env)))).toContain(ADOPT());
     expect(existsSync(at(stagingDir(plan.digest)))).toBe(true);
   });
 
@@ -176,7 +176,7 @@ describe.skipIf(!posix)('row 2 (M-3): --adopt keeps team edits and never follows
     const dir = stateOf(f.env);
     rmSync(f.env.XDG_CONFIG_HOME!, { recursive: true });
     const said = message(await outcome(rollbackPending(f.root, f.env)));
-    expect(said).toBe(`${head(IN_JOURNAL, plan.digest, me, dir, MISSING)}${ELSEWHERE}; ${ADOPT}`);
+    expect(said).toBe(`${head(IN_JOURNAL, plan.digest, me, dir, MISSING)}${ELSEWHERE}; ${ADOPT()}`);
     expect(said).not.toContain('by hand');
     const kept = message(await outcome(adoptPending(f.root, f.env)));
     expect(kept).toContain('docs/x.md: changed since the apply stopped; izzy-ds kept your version');
@@ -212,7 +212,7 @@ describe.skipIf(!posix)("row 3 (M-2, N3): this run's own record first, and a way
     chmodSync(P, 0o777);
     const said = message(await outcome(rollbackPending(f.root, f.env)));
     expect(said.startsWith(head(IN_JOURNAL, plan.digest, me, stateOf(f.env), `, which uid ${me} may not use (${realpathSync.native(P)} can be written by any uid and isn't sticky, so another uid could swap what it holds)`))).toBe(true);
-    expect(said).toContain(ADOPT);
+    expect(said).toContain(ADOPT());
     expect(said).not.toContain(`run env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))}`);
     // its own folder is that one: --adopt names what to set, then from a folder of its own it finishes
     expect(message(await outcome(adoptPending(f.root, f.env)))).toContain("can be written by any uid and isn't sticky");
@@ -255,7 +255,7 @@ describe.skipIf(!posix)("row 4 (N-1): the recorded folder's identity is its dev/
     rmSync(dir, { recursive: true });
     if (!remake(dir, ino, (q) => writeFileSync(q, 'a file\n'))) writeFileSync(dir, 'a file\n'); // its inode where the file system gives it
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
-      `${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), ", which isn't the folder that held it when the apply began")}${ELSEWHERE}; ${ADOPT}`,
+      `${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), ", which isn't the folder that held it when the apply began")}${ELSEWHERE}; ${ADOPT()}`,
     );
   });
 
@@ -272,7 +272,7 @@ describe.skipIf(!posix)("row 4 (N-1): the recorded folder's identity is its dev/
     const why = now.birthtimeNs > 0n && now.birthtimeNs !== was.birthtimeNs ? ", which isn't the folder that held it when the apply began" : NO_LONGER;
     const notes: string[] = [];
     expect(message(await outcome(rollbackPending(f.root, f.env, { note: (n) => notes.push(n) })))).toBe(
-      `${head(inStaging(plan.digest), plan.digest, me, stateOf(f.env), why)}${ELSEWHERE}; ${ADOPT}`,
+      `${head(inStaging(plan.digest), plan.digest, me, stateOf(f.env), why)}${ELSEWHERE}; ${ADOPT()}`,
     );
     expect([invitesDeleting(notes), read(backupPath(plan.digest, 'docs/x.md'))]).toEqual([false, 'x\n']);
     // round 17, row 5: the journal is lost, so no pending ties staging's copy of the steps to a run: --adopt lists the copies,
@@ -316,7 +316,7 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
         const said = message(await outcome(rollbackPending(f.root, f.env)));
         expect(said).toBe(
           `${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), `, which uid ${me} can't read (${realP} can't be entered)`)}make it readable again (chmod u+rwx ${realP}), ` +
-            `then run ${CLI} apply --rollback`,
+            `then run ${cliAt(f.root)} apply --rollback`,
         );
         if (way !== 'the chmod, then --rollback') {
           // round 17, row 9 changes this: --adopt can't check the recorded folder's lock, so it refuses, from any folder,
@@ -324,7 +324,7 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
           const refused = message(await outcome(adoptPending(f.root, otherEnv())));
           expect(refused).toBe(
             `izzy-ds can't tell whether a run of uid ${me} holds this repo's apply lock in ${stateOf(f.env)}, which uid ${me} can't read, so it took nothing over ` +
-              `and nothing was changed: make it readable again (chmod u+rwx ${realP}), then run ${CLI} apply --rollback`,
+              `and nothing was changed: make it readable again (chmod u+rwx ${realP}), then run ${cliAt(f.root)} apply --rollback`,
           );
           expect(message(await outcome(adoptPending(f.root, f.env)))).toBe(refused);
           execFileSync('sh', ['-c', /\((chmod u\+rwx \S+)\)/.exec(refused)![1]!]);
@@ -348,9 +348,9 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
     try {
       const said = message(await outcome(rollbackPending(f.root, otherEnv())));
       expect(said).toContain(`, which uid ${me} can't read (${stateOf(f.env)} can't be entered)`);
-      expect(said).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run ${CLI} apply --rollback`);
+      expect(said).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run ${cliAt(f.root)} apply --rollback`);
       const refused = message(await outcome(adoptPending(f.root, otherEnv())));
-      expect(refused).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run ${CLI} apply --rollback`);
+      expect(refused).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run ${cliAt(f.root)} apply --rollback`);
       execFileSync('sh', ['-c', /\((chmod u\+rwx \S+)\)/.exec(refused)![1]!]);
       expect(sorted(await rollbackPending(f.root, f.env))).toEqual(['docs/new/a.md', 'docs/x.md']);
     } finally {
@@ -405,7 +405,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
     const plan = await stoppedTwoSteps();
     const dir = stateOf(f.env);
     expect(message(await outcome(adoptPending(f.root, otherEnv())))).toBe(
-      `${head(IN_JOURNAL, plan.digest, me, dir, '')}run env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback; ${ELSEWHERE}`,
+      `${head(IN_JOURNAL, plan.digest, me, dir, '')}run env XDG_CONFIG_HOME=${path.dirname(dir)} ${cliAt(f.root)} apply --rollback; ${ELSEWHERE}`,
     );
     expect([existsSync(path.join(f.home, 'other')), read('docs/x.md')]).toEqual([false, 'x2\n']);
   });
@@ -416,7 +416,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
     const lock = applyLockPath(realpathSync.native(f.root), f.env);
     mkdirSync(lock);
     writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.ppid, startedAt: '2026-11-05T09:00:00.000Z', host: hostname() }) + '\n'); // a live process
-    expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(`${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), NO_LONGER)}${ELSEWHERE}; ${ADOPT}`);
+    expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(`${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), NO_LONGER)}${ELSEWHERE}; ${ADOPT()}`);
     expect(message(await outcome(adoptPending(f.root, otherEnv())))).toMatch(/^another izzy-ds apply is running in this repo \(pid \d+, started 2026-11-05T09:00:00.000Z\); /);
     expect([existsSync(path.join(f.home, 'other')), read('docs/x.md')]).toEqual([false, 'x2\n']);
     rmSync(lock, { recursive: true });
@@ -447,7 +447,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
     await saveJournal(f.root, { ...j, pending: older });
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that wasn't started on this machine; izzy-ds resumes or rolls back only its own transactions, ` +
-        `so nothing was changed: ${ELSEWHERE}; ${ADOPT}`,
+        `so nothing was changed: ${ELSEWHERE}; ${ADOPT()}`,
     );
     expect(sorted(await adoptPending(f.root, f.env))).toEqual(['docs/new/a.md', 'docs/x.md']);
     expect([read('docs/x.md'), read('docs/new/a.md'), (await loadJournal(f.root)).pending]).toEqual(['x\n', null, null]);
@@ -462,7 +462,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
     const notes: string[] = [];
     expect(await rollbackPending(f.root, f.env, { note: (n) => notes.push(n) })).toEqual([]);
     expect(notes).toEqual([
-      `${stagingDir(plan.digest)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${CLI} apply --rollback --adopt`,
+      `${stagingDir(plan.digest)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${cliAt(f.root)} apply --rollback --adopt`,
     ]);
     const second = `.izzy-ds/staging/${'e'.repeat(64)}`;
     mkdirSync(at(`${second}/docs`), { recursive: true });

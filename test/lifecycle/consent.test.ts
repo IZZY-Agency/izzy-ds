@@ -13,6 +13,7 @@ import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { installKit } from './helpers/install-kit.js';
 import { printShell, printedWord } from '../../src/lifecycle/shell.js';
+import { cliAt } from './helpers/printed.js';
 
 // The project's own launcher at the root as printedCli prints it for this platform's shell (CI on d9bb97e, Windows: the
 // PowerShell form, `.\node_modules\.bin\izzy-ds.cmd`, the launcher npm writes there; a POSIX shell gets the plain path).
@@ -100,7 +101,7 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
     expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: false }, env)).toEqual({
       kind: 'refuse',
       exitCode: 2,
-      message: `izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: npx izzy-ds@${kitVersion()} apply --yes --plan ${printedWord(unmarked.digest)}`,
+      message: `izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: ${cliAt(root)} apply --yes --plan ${printedWord(unmarked.digest)}`,
     });
     // fix 2b, ruling 5: the command is cliCommand's, the local install once it is at the running version
     installKit(root, kitVersion()); // test input

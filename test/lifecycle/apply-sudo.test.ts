@@ -13,7 +13,7 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, planned, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, transcript, type Followed } from './helpers/follow.js';
-import { CLI, pinned } from './helpers/printed.js';
+import { cliAt, pinned } from './helpers/printed.js';
 
 // Task 3, rounds 11 and 12 (task-3-round11.md, task-3-round12.md): izzy-ds run as root, with real root-owned files. These run
 // only as root (the Linux container of the round's gate), with IZZY_SUDO_TEST_USER=<uid>:<gid> naming the developer's account
@@ -127,7 +127,7 @@ const asRootRefusal = (p: string, owner: number, sudo: boolean) =>
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 const IN_JOURNAL = `${JOURNAL_PATH} records an apply in progress`;
 const inStaging = (id: string) => `${stagingDir(id)} holds an apply in progress`;
-const ADOPT = `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
+const ADOPT = (root: string) => `if that run, container or machine is gone for good, run ${cliAt(root)} apply --rollback --adopt`;
 // round 17, row 3: root's transaction where rule (a) lets root work: --adopt as root, with root's recorded folder
 const rootAdopt = (root: string) => `if that run, container or machine is gone for good, run sudo env XDG_CONFIG_HOME=/root/.config ${pinned(root)} apply --rollback --adopt`;
 // whether the developer can look at `p` (stat): another uid's per-user folder, under a HOME of mode 0700, usually can't be
@@ -137,15 +137,16 @@ const canStat = (p: string) => spawnSync('stat', [p], { uid, gid }).status === 0
 // root's in a checkout rule (a) lets root work in)
 // Round 18 (finding 4): that --adopt is, by default, the owner's own way out with --adopt (only the owner can check its lock)
 const ownersAdopt = (way: string) => `if that run, container or machine is gone for good, ${way.replace(' apply --rollback', ' apply --rollback --adopt')}`;
-const notYours = (subject: string, id: string, owner: number, dir: string, way: string | null, reader?: number, adopt?: string) =>
+// `root`: the checkout, for the --adopt way out when `way` is null
+const notYours = (subject: string, id: string, owner: number, dir: string, way: string | null, reader?: number, adopt?: string, root?: string) =>
   `${subject} (${id}) that ${owner === 0 ? 'root' : `uid ${owner}`} began, with its record in ${dir}${way === null ? ", which isn't here" : reader === undefined ? '' : `, which uid ${reader} can't read`}; ` +
-  `izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${ADOPT}` : reader === undefined ? `${way}; ${ELSEWHERE}` : `${way}; ${ELSEWHERE}; ${adopt ?? ownersAdopt(way)}`}`;
+  `izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${ADOPT(root!)}` : reader === undefined ? `${way}; ${ELSEWHERE}` : `${way}; ${ELSEWHERE}; ${adopt ?? ownersAdopt(way)}`}`;
 // Round 16: a refusal whose second way out is --adopt, with `why` the reason the recorded folder can't be used
-const lostAt = (subject: string, id: string, owner: number, dir: string, why: string) =>
+const lostAt = (subject: string, id: string, owner: number, dir: string, why: string, root: string) =>
   `${subject} (${id}) that ${owner === 0 ? 'root' : `uid ${owner}`} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the uid that ` +
-  `began it, from that record, so nothing was changed: ${ELSEWHERE}; ${ADOPT}`;
+  `began it, from that record, so nothing was changed: ${ELSEWHERE}; ${ADOPT(root)}`;
 // Codex review A2-1: a prefixed way out (another uid) names the pinned form, never the checkout's
-const viaXdg = (prefix: string, dir: string, root: string) => `run ${prefix}env XDG_CONFIG_HOME=${path.dirname(dir)} ${prefix === '' ? CLI : pinned(root)} apply --rollback`;
+const viaXdg = (prefix: string, dir: string, root: string) => `run ${prefix}env XDG_CONFIG_HOME=${path.dirname(dir)} ${prefix === '' ? cliAt(root) : pinned(root)} apply --rollback`;
 // round 14, row 3: the container's accounts by name (sudo -u <name>): the developer, and the two others
 const DEV = 'node';
 // The way out as printed, run through sh by `from` (the developer by default): its prefix (`sudo`, `sudo -u <name>` or
@@ -168,7 +169,7 @@ const ownerAndGroup = (p: string) => [lstatSync(p).uid, lstatSync(p).gid];
 // Round 16: the --adopt way out as printed (`run izzy-ds apply --rollback --adopt`, never with a prefix), through sh as
 // `from` (the developer by default), with `izzy-ds apply --rollback --adopt` as this child's CLI `cli-adopt`.
 function followAdopt(s: Setup, said: string, from = { uid, gid, home: s.g.home }): Out {
-  expect(said.endsWith(`; if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`), said).toBe(true);
+  expect(said.endsWith(`; if that run, container or machine is gone for good, run ${cliAt(s.g.root)} apply --rollback --adopt`), said).toBe(true);
   const node = [process.execPath, '--experimental-transform-types', '--no-warnings', child, JSON.stringify({ step: 'cli-adopt', root: s.g.root })].map(shq).join(' ');
   const r = spawnSync('sh', ['-c', node], { uid: from.uid, gid: from.gid, env: { PATH: process.env.PATH, HOME: from.home }, cwd: from.home, encoding: 'utf8' });
   expect(r.status, `${r.stderr}${r.stdout}`).toBe(0);
@@ -278,7 +279,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
       rmSync(away, { recursive: true });
       renameSync(ctr, away);
       chown(s.g.root, `${uid}:${gid}`);
-      const refusal = notYours(IN_JOURNAL, plan.digest, 0, dir, null);
+      const refusal = notYours(IN_JOURNAL, plan.digest, 0, dir, null, undefined, undefined, s.g.root);
       expect(run(s, 'rollback')).toEqual({ error: refusal });
       expect(run(s, 'apply')).toEqual({ error: refusal });
       expect(run(s, 'plan', { steps: [editX] })).toEqual({ error: refusal });
@@ -312,7 +313,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
     for (const i of [0, 1]) await applyStepAt(s.g.root, plan, i, applyOpts({ ...s.g, env: ctrEnv }, plan));
     rmSync(ctr, { recursive: true, force: true }); // the container, gone for good
     chown(s.g.root, `${uid}:${gid}`);
-    const refusal = notYours(IN_JOURNAL, plan.digest, 0, dir, null);
+    const refusal = notYours(IN_JOURNAL, plan.digest, 0, dir, null, undefined, undefined, s.g.root);
     expect(run(s, 'rollback')).toEqual({ error: refusal });
     expect(followAdopt(s, refusal)).toEqual({ ok: { code: 0, out: 'izzy-ds apply --rollback: restored 2 files\n  docs/new/a.md\n  docs/x.md\n', err: '' } });
     expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new')), await pendingOf(s)]).toEqual(['x\n', false, null]);
@@ -784,7 +785,7 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
     const id = (await pendingOf(s))!.id;
     rmSync(path.join(s.g.root, JOURNAL_PATH));
     rmSync(path.join(s.g.root, stagingDir(id), '.izzy-ds/owner.json'));
-    const named = `izzy-ds apply: ${stagingDir(id)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${CLI} apply --rollback --adopt\n`;
+    const named = `izzy-ds apply: ${stagingDir(id)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${cliAt(s.g.root)} apply --rollback --adopt\n`;
     expect(run(s, 'cli-rollback')).toEqual({ ok: { code: 0, out: `${named}izzy-ds apply --rollback: restored 0 files\n`, err: '' } });
     expect(read(s, `${stagingDir(id)}/docs/x.md`)).toBe('x\n');
     expect([...(run(s, 'rollback', { sudo: 'reset', xdg: null }).ok as string[])].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
@@ -1027,7 +1028,7 @@ describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this mach
     // another per-user folder of the developer's: its record doesn't hold the transaction, so owner.json decides
     const other = path.join(s.g.home, 'other-cfg');
     const r = run(s, 'rollback', { xdg: other });
-    expect(r).toEqual({ error: lostAt(inStaging(id), id, 1001, dir, `, which uid 1001 may not use (${path.dirname(dir)} belongs to uid ${uid})`) });
+    expect(r).toEqual({ error: lostAt(inStaging(id), id, 1001, dir, `, which uid 1001 may not use (${path.dirname(dir)} belongs to uid ${uid})`, s.g.root) });
     expect(r.error).not.toContain(`sudo -u ${DEV}`);
     expect(r.error).not.toContain('XDG_CONFIG_HOME=');
     // the developer's own run: its record holds the transaction, whatever owner.json says (row 1)
@@ -1071,7 +1072,7 @@ describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this mach
     );
     expect(said).toBe(
       `${IN_JOURNAL} (${plan.digest}) that root began, with its record in ${dir}, which no longer holds it; izzy-ds finishes a transaction only as the uid ` +
-        `that began it, from that record, so nothing was changed: ${ELSEWHERE}; ${ADOPT}`,
+        `that began it, from that record, so nothing was changed: ${ELSEWHERE}; ${ADOPT(s.g.root)}`,
     );
     expect(said).not.toContain('Finish or undo it where it started');
     expect([...(await adoptPending(s.g.root, ctrEnv))].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
@@ -1114,7 +1115,7 @@ describe.runIf(realSudo)('round 16: --adopt, followed as printed, and a way out 
       const t = await stopped();
       broken(t as never);
       const said = run(t.s, 'rollback').error!;
-      expect(said).toBe(lostAt(IN_JOURNAL, t.id, uid, t.dir, `, which uid ${uid} may not use (${why(t as never)})`));
+      expect(said).toBe(lostAt(IN_JOURNAL, t.id, uid, t.dir, `, which uid ${uid} may not use (${why(t as never)})`, t.s.g.root));
       expect(said).not.toContain('XDG_CONFIG_HOME=');
       // followed as printed: the developer's own per-user folder is that one, so --adopt names what to set; set, it finishes
       const first = followAdopt(t.s, said);
@@ -1134,7 +1135,7 @@ describe.runIf(realSudo)('round 16: --adopt, followed as printed, and a way out 
     const dev2State = path.join(DEV2.home, '.config', 'izzy-ds');
     rmSync(dev2State, { recursive: true, force: true });
     const said = run(t.s, 'rollback', { as: DEV2, xdg: null }).error!;
-    expect(said).toBe(lostAt(IN_JOURNAL, t.id, DEV2.uid, t.dir, `, which uid ${DEV2.uid} may not use (${t.P} belongs to uid ${uid})`));
+    expect(said).toBe(lostAt(IN_JOURNAL, t.id, DEV2.uid, t.dir, `, which uid ${DEV2.uid} may not use (${t.P} belongs to uid ${uid})`, t.s.g.root));
     expect(said).not.toContain('XDG_CONFIG_HOME=');
     expect(said).not.toContain('chmod');
     expect([existsSync(dev2State), read(t.s, 'docs/x.md')]).toEqual([false, 'x2\n']); // nothing made, nothing changed

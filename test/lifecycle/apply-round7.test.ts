@@ -10,7 +10,7 @@ import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { CLI } from './helpers/printed.js';
+import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 7 (task-3-round7.md), the round-6 re-reviewer's repros (r6-review/repros/r6-review.test.ts in the ledger).
 // Every repo, folder, link, plan and file below is a test input.
@@ -109,7 +109,7 @@ describe.skipIf(process.platform === 'win32')("row 1: a team folder made where t
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
       "step 1 failed: its folder newdir isn't one izzy-ds placed there; izzy-ds writes nothing into it; the rollback is not finished: it restored nothing but " +
-        `couldn't restore newdir: izzy-ds never placed it there; izzy-ds left it as it is; run ${CLI} apply --rollback`,
+        `couldn't restore newdir: izzy-ds never placed it there; izzy-ds left it as it is; run ${cliAt(f.root)} apply --rollback`,
     );
     expect(readdirSync(at('newdir'))).toEqual(['team.md']);
     // the way out it names (round 10, row 1): the folder is kept and listed, and the rollback finishes

@@ -12,7 +12,7 @@ import { assertStateHomeYours, ensureUserStateDir, pendingRecordPath, shellWord,
 import { writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { CLI, pinned } from './helpers/printed.js';
+import { cliAt, pinned } from './helpers/printed.js';
 
 // Task 3, round 15 (task-3-round15.md), the round-14 re-reviewer's findings (r14-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. As in rounds 13 and 14, "another run" here is the same uid with
@@ -53,7 +53,7 @@ const mode = (p: string) => (existsSync(p) ? (lstatSync(p).mode & 0o777).toStrin
 const head = (id: string, owner: number, dir: string, why: string) =>
   `${JOURNAL_PATH} records an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the ` +
   'uid that began it, from that record, so nothing was changed: ';
-const LOST_WAYS = `${ELSEWHERE}; if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
+const LOST_WAYS = () => `${ELSEWHERE}; if that run, container or machine is gone for good, run ${cliAt(f.root)} apply --rollback --adopt`;
 const MISSING = ", which isn't here";
 const ANOTHER = ", which isn't the folder that held it when the apply began";
 const NO_LONGER = ', which no longer holds it';
@@ -208,7 +208,7 @@ describe.skipIf(!posix)('row 3 (M-1, N-3): ownerOf decides whose transaction it 
     const plan = await stoppedTwoSteps(A);
     const dir = stateOf(A);
     rmSync(path.join(f.home, 'tmp-cfg'), { recursive: true });
-    const expected = `${head(plan.digest, me, dir, MISSING)}${LOST_WAYS}`;
+    const expected = `${head(plan.digest, me, dir, MISSING)}${LOST_WAYS()}`;
     expect(message(await outcome(rollbackPending(f.root, A)))).toBe(expected);
     // another per-user folder of the same uid gets the same two ways out; nothing is made by either
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(expected);
@@ -225,10 +225,10 @@ describe.skipIf(!posix)('row 3 (M-1, N-3): ownerOf decides whose transaction it 
     renameSync(path.join(f.home, 'a'), path.join(f.home, 'a.moved'));
     mkdirSync(path.join(f.home, 'b', 'izzy-ds'), { recursive: true, mode: 0o700 });
     symlinkSync(path.join(f.home, 'b'), path.join(f.home, 'a'));
-    const expected = `${head(plan.digest, me, dir, ANOTHER)}${LOST_WAYS}`;
+    const expected = `${head(plan.digest, me, dir, ANOTHER)}${LOST_WAYS()}`;
     const said = message(await outcome(rollbackPending(f.root, A)));
     expect(said).toBe(expected);
-    expect(said).not.toContain(`run env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback`);
+    expect(said).not.toContain(`run env XDG_CONFIG_HOME=${path.dirname(dir)} ${cliAt(f.root)} apply --rollback`);
     expect(message(await outcome(rollbackPending(f.root, { XDG_CONFIG_HOME: path.join(f.home, 'b') })))).toBe(expected);
     // its folder put back where it was: the owner finishes
     rmSync(path.join(f.home, 'a'));
@@ -240,7 +240,7 @@ describe.skipIf(!posix)('row 3 (M-1, N-3): ownerOf decides whose transaction it 
   it("the record gone from a folder that is still the recorded one: the owner gets both ways out, never round 12's \"set pending to null\"", async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
-    const expected = `${head(plan.digest, me, stateOf(f.env), NO_LONGER)}${LOST_WAYS}`;
+    const expected = `${head(plan.digest, me, stateOf(f.env), NO_LONGER)}${LOST_WAYS()}`;
     const said = message(await outcome(rollbackPending(f.root, f.env)));
     expect(said).toBe(expected);
     expect(said).not.toContain('Finish or undo it where it started');
@@ -270,7 +270,7 @@ describe.skipIf(!posix)('row 4 (N-2): --adopt puts the manifest back too, and re
     expect([(await loadJournal(f.root)).pending !== null, read(MANIFEST_PATH) !== manifestBefore]).toEqual([true, true]);
     const dir = stateOf(f.env);
     rmSync(f.env.XDG_CONFIG_HOME!, { recursive: true });
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(`${head(plan.digest, me, dir, MISSING)}${LOST_WAYS}`);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(`${head(plan.digest, me, dir, MISSING)}${LOST_WAYS()}`);
     expect(sorted(await adoptPending(f.root, f.env))).toEqual([`${D}/more/next.md`, `${D}/new.md`, `${D}/old.md`, MANIFEST_PATH]);
     expect([read(MANIFEST_PATH) === manifestBefore, read(`${D}/old.md`), existsSync(at(`${D}/new.md`)), existsSync(at(`${D}/more`)), existsSync(at('.izzy-ds/staging'))]).toEqual([
       true,
@@ -299,7 +299,7 @@ describe.skipIf(!posix)('row 4: from a staging folder alone, --adopt restores wh
     const dir = stateOf(A);
     rmSync(path.join(f.home, 'a'), { recursive: true });
     const said = message(await outcome(rollbackPending(f.root, A)));
-    expect(said).toBe(`${JOURNAL_PATH} records an apply in progress (${id}) that uid ${me} began, with its record in ${dir}${MISSING}; izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${LOST_WAYS}`);
+    expect(said).toBe(`${JOURNAL_PATH} records an apply in progress (${id}) that uid ${me} began, with its record in ${dir}${MISSING}; izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${LOST_WAYS()}`);
     expect(sorted(await adoptPending(f.root, A))).toEqual(['docs/new/a.md', 'docs/x.md']);
     expect([read('docs/x.md'), read('docs/new/a.md'), existsSync(at('docs/new')), existsSync(at('.izzy-ds/staging'))]).toEqual(['x\n', null, false, false]);
   });
@@ -392,7 +392,7 @@ describe.skipIf(!posix)('row 8: tests for the surviving mutants', () => {
   it("V20: SUDO_UID equal to the run's own uid isn't a sudo from another uid: no `sudo -u` named", async () => {
     await stoppedTwoSteps();
     const said = message(await outcome(rollbackPending(f.root, { ...otherEnv(), SUDO_UID: String(me) })));
-    expect(said).toContain(`: run env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} ${CLI} apply --rollback; ${ELSEWHERE}`);
+    expect(said).toContain(`: run env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} ${cliAt(f.root)} apply --rollback; ${ELSEWHERE}`);
     expect(said).not.toContain('sudo -u');
   });
 });
