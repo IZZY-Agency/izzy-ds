@@ -4,8 +4,9 @@
 import { parse as parseYaml } from 'yaml';
 import type { Compat } from '../core/compat.js';
 import { readTextHeadSafe } from '../core/safe-fs.js';
-import { EXACT_VERSION } from './package.js';
-import type { ImpeccableRecord, KitManifest } from './plan/manifest.js';
+import { shellWord } from './shell.js';
+import { isStrictSemver, type ImpeccableRecord, type KitManifest } from './plan/manifest.js';
+import { isMissing } from './errno.js';
 import type { AgentId, ApplyStep, HookListing } from './plan/types.js';
 
 export interface ImpeccableRelease {
@@ -76,13 +77,14 @@ export const IMPECCABLE_SKILL_FILES: Record<AgentId, string> = {
   cursor: '.cursor/skills/impeccable/SKILL.md',
 };
 const MAX_FRONTMATTER = 16 * 1024;
-// A semver version, with its optional prerelease and build: the only shape returned, so a planted value (escape
-// sequences, a long string) never reaches doctor's or update's output.
-const VERSION = EXACT_VERSION; // package.ts's exact semver
-const MAX_VERSION = 64;
 
-function frontmatterVersion(text: string): string | null {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+// The frontmatter's version: the text must open with `---` and hold a closing `---` line ended by a line break, or
+// ending the file. `complete` says the read reached the file's end; a read the 16 KiB limit cut short never takes the
+// buffer's end for the file's, so a cut after the dashes of a longer `---x` line is no closing line (PR #21 review).
+// The version passes manifest.ts's isStrictSemver, the one validator the record uses too, so a planted value (escape
+// sequences, a long string, leading zeros) never reaches a printed message or the manifest.
+function frontmatterVersion(text: string, complete: boolean): string | null {
+  const m = (complete ? /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/ : /^---\r?\n([\s\S]*?)\r?\n---\r?\n/).exec(text);
   if (m === null) return null;
   let doc: unknown;
   try {
@@ -93,16 +95,26 @@ function frontmatterVersion(text: string): string | null {
   const own = (o: unknown, k: string): unknown => (o !== null && typeof o === 'object' && Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined);
   // the Claude Code and Cursor installs write `version:`; the Codex one writes it under `metadata:`
   const v = own(doc, 'version') ?? own(own(doc, 'metadata'), 'version');
-  return typeof v === 'string' && v.length <= MAX_VERSION && VERSION.test(v) ? v : null;
+  return typeof v === 'string' && isStrictSemver(v) ? v : null;
 }
 
-/** The skill version in one agent's SKILL.md (first 16 KB), or null when it is absent, unreadable or has no semver version. */
-export async function readBundleVersion(root: string, agent: AgentId): Promise<string | null> {
+// One agent's SKILL.md: absent (no file), or present with its version (null when it holds none that reads: no
+// frontmatter, no strict SemVer version, or a file izzy-ds doesn't read, such as a link out of the repository).
+async function readBundle(root: string, agent: AgentId): Promise<{ present: boolean; version: string | null }> {
+  let text: string;
   try {
-    return frontmatterVersion(await readTextHeadSafe(root, IMPECCABLE_SKILL_FILES[agent], MAX_FRONTMATTER));
-  } catch {
-    return null; // absent, or not a plain file inside the repo
+    text = await readTextHeadSafe(root, IMPECCABLE_SKILL_FILES[agent], MAX_FRONTMATTER);
+  } catch (e) {
+    return { present: !isMissing(e), version: null };
   }
+  // readTextHeadSafe drops at most 3 bytes of a character the limit cuts, so a text this short is the whole file
+  const complete = Buffer.byteLength(text, 'utf8') + 4 <= MAX_FRONTMATTER;
+  return { present: true, version: frontmatterVersion(text, complete) };
+}
+
+/** The skill version in one agent's SKILL.md (first 16 KB), or null when it is absent, unreadable or has no strict SemVer version. */
+export async function readBundleVersion(root: string, agent: AgentId): Promise<string | null> {
+  return (await readBundle(root, agent)).version;
 }
 
 // readBundleVersion reads the version of the installed skill bundle, not of the impeccable CLI that installed it, and it
@@ -154,21 +166,26 @@ export interface ImpeccableFinding {
  * Compares each agent's installed impeccable skill with what the manifest recorded, never with compat's pin: that is the
  * installer's version, and the bundle it downloads is a different one. One finding per agent that has a record or a skill
  * file, in the order claude-code, codex, cursor. `cli` is the izzy-ds prefix for printed commands (cliCommand); the way
- * out of drift, and the way to record, is the command that runs the install again.
+ * out of drift, and the way to record, is the command that runs the install again (with `--package-dir` for a nested
+ * `packageDir`). A skill file that is there but holds no readable version is reported too, never taken for an absent one.
  */
-export async function checkImpeccableRecord(root: string, manifest: KitManifest, cli: string): Promise<ImpeccableFinding[]> {
+export async function checkImpeccableRecord(root: string, manifest: KitManifest, cli: string, packageDir = '.'): Promise<ImpeccableFinding[]> {
   const findings: ImpeccableFinding[] = [];
+  // the init that repairs it plans the same package: a repository wired from a nested packageDir before scaffold wrote
+  // the config would otherwise plan from '.' (PR #21 review)
+  const dirFlag = packageDir === '.' ? '' : ` --package-dir ${shellWord(packageDir)}`;
   for (const agent of AGENT_ORDER) {
     const recorded = manifest.impeccable?.bundles[agent] ?? null;
-    const onDisk = await readBundleVersion(root, agent);
+    const { present, version: onDisk } = await readBundle(root, agent);
     const file = IMPECCABLE_SKILL_FILES[agent];
-    const again = `run ${cli} init --agents ${agent} to install it again and record it`;
-    if (recorded === null && onDisk === null) continue;
-    if (recorded === onDisk) findings.push({ agent, state: 'ok', recorded, onDisk, message: null });
+    const again = `run ${cli} init${dirFlag} --agents ${agent} to install it again and record it`;
+    if (recorded === null && !present) continue;
+    if (recorded !== null && recorded === onDisk) findings.push({ agent, state: 'ok', recorded, onDisk, message: null });
     else if (recorded === null) {
-      findings.push({ agent, state: 'unrecorded', recorded, onDisk, message: `impeccable ${onDisk} in ${file} is not recorded in the manifest (an older manifest, or installed by hand); ${again}` });
+      const what = onDisk === null ? `impeccable in ${file} holds no readable version and is` : `impeccable ${onDisk} in ${file} is`;
+      findings.push({ agent, state: 'unrecorded', recorded, onDisk, message: `${what} not recorded in the manifest (an older manifest, or installed by hand); ${again}` });
     } else {
-      const now = onDisk === null ? `${file} is missing or holds no version` : `${file} holds ${onDisk}`;
+      const now = !present ? `${file} is missing` : onDisk === null ? `${file} holds no readable version` : `${file} holds ${onDisk}`;
       findings.push({ agent, state: 'drift', recorded, onDisk, message: `impeccable changed since izzy-ds installed it: the manifest recorded ${recorded}, ${now}; ${again}` });
     }
   }
