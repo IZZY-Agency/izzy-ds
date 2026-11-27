@@ -245,17 +245,42 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
 }
 
 /**
- * The check an install runs right before it starts (apply, and a resumed apply): the lockfile detection chose for `pm`
- * is still a plain file at its named place in packageDir, and no npm-shrinkwrap.json has appeared beside it, so the
- * install rewrites only the file the plan named. PlanError('stale') naming the file otherwise.
+ * The check an install runs right before it starts (apply, and a resumed apply: Codex A3-1, re-check R2-5, R3-3, R3-5), by
+ * the rules detection planned it under, so the install rewrites only the lockfile the plan named, in the folder the plan
+ * named: packageDir is still the folder its spelling names (no symlink on any component, not reached through another
+ * spelling, inside the repository); the lockfile detection chose for `pm` is still a plain file there; and detection, run
+ * again (detectPackageManager: no competing lockfile, such as a yarn.lock beside package-lock.json, no
+ * npm-shrinkwrap.json, the same package manager), still chooses `pm`. PlanError('stale') naming what changed otherwise.
+ * Returns the package dir's absolute path as checked (under the root's real path), the one folder the install starts in
+ * or names.
  */
-export async function assertPlainLockfile(root: string, packageDir: string, pm: PackageManager): Promise<void> {
+export async function assertInstallTarget(root: string, packageDir: string, pm: PackageManager): Promise<string> {
+  const stale = (why: string) => new PlanError('stale', `${why}; plan the command again`);
+  const problem = packageDirProblem(packageDir);
+  if (problem !== null) throw stale(problem);
+  const linked = await linkedTo(root, packageDir);
+  if (linked !== null) {
+    throw stale(
+      linked.link
+        ? `packageDir ${packageDir} is a symlink to ${escapeControls(linked.real)} now${linked.inside ? '' : ', outside the repository'}`
+        : `packageDir ${packageDir} is spelled ${escapeControls(linked.real)} on disk now`,
+    );
+  }
   const rel = (name: string) => (packageDir === '.' ? name : `${packageDir}/${name}`);
-  const dir = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')));
+  const dir = path.join(await realpath(root), ...(packageDir === '.' ? [] : packageDir.split('/')));
   const lock = LOCKFILE_OF[pm];
   const st = await lstat(path.join(dir, lock)).catch(() => null);
-  if (st === null || !st.isFile()) throw new PlanError('stale', `${rel(lock)} isn't a plain file any more; plan the command again`);
+  if (st === null || !st.isFile()) throw stale(`${rel(lock)} isn't a plain file any more`);
   if (pm === 'npm' && (await lstat(path.join(dir, SHRINKWRAP)).catch(() => null)) !== null) {
-    throw new PlanError('stale', `${rel(SHRINKWRAP)} is there now and npm would rewrite it instead of ${rel(lock)}; plan the command again`);
+    throw stale(`${rel(SHRINKWRAP)} is there now and npm would rewrite it instead of ${rel(lock)}`);
   }
+  let now: PackageManagerInfo;
+  try {
+    now = await detectPackageManager(root, packageDir);
+  } catch (e) {
+    if (e instanceof PackageManagerError) throw stale(`${rel(lock)} was planned, but now ${e.message}`);
+    throw e;
+  }
+  if (now.pm !== pm) throw stale(`${rel(lock)} was planned for ${pm}, but ${packageDir === '.' ? 'the project' : packageDir} is a ${now.pm} project now`);
+  return dir;
 }

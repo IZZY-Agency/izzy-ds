@@ -1,8 +1,9 @@
 // Codex whole-branch review, group c: detect.ts (A3-1, A3-2, A3-4). Every file, name and path below is a test input.
+import { realpathSync } from 'node:fs';
 import { rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PackageManagerError, assertPackageDir, assertPlainLockfile, detectPackageManager } from '../../src/lifecycle/detect.js';
+import { PackageManagerError, assertPackageDir, assertInstallTarget, detectPackageManager } from '../../src/lifecycle/detect.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 
@@ -39,23 +40,23 @@ describe('A3-1: the lockfile the install rewrites is a plain file at its named p
     expect(err!.message).toBe('web/pnpm-lock.yaml is a symlink; the install rewrites it through the link, so make it a plain file');
   });
 
-  it('assertPlainLockfile passes a plain lockfile and refuses one replaced by a link or removed after planning', async () => {
+  it('assertInstallTarget passes a plain lockfile and refuses one replaced by a link or removed after planning', async () => {
     const root = await repo({ 'package.json': '{"name":"site"}', 'package-lock.json': '{}' });
-    await expect(assertPlainLockfile(root, '.', 'npm')).resolves.toBeUndefined();
+    await expect(assertInstallTarget(root, '.', 'npm')).resolves.toBe(path.join(realpathSync.native(root)));
     const other = await repo({ 'x.json': '{}' });
     await rm(path.join(root, 'package-lock.json'));
-    const gone = await refusal(assertPlainLockfile(root, '.', 'npm'));
+    const gone = await refusal(assertInstallTarget(root, '.', 'npm'));
     expect(gone).toBeInstanceOf(PlanError);
     expect(gone!.message).toBe("package-lock.json isn't a plain file any more; plan the command again");
     await symlink(path.join(other, 'x.json'), path.join(root, 'package-lock.json'));
-    const linked = await refusal(assertPlainLockfile(root, '.', 'npm'));
+    const linked = await refusal(assertInstallTarget(root, '.', 'npm'));
     expect(linked!.message).toBe("package-lock.json isn't a plain file any more; plan the command again");
   });
 
-  it('assertPlainLockfile refuses a lockfile that appeared beside the planned one (npm-shrinkwrap.json)', async () => {
+  it('assertInstallTarget refuses a lockfile that appeared beside the planned one (npm-shrinkwrap.json)', async () => {
     const root = await repo({ 'package.json': '{"name":"site"}', 'package-lock.json': '{}' });
     await writeFile(path.join(root, 'npm-shrinkwrap.json'), '{}');
-    const err = await refusal(assertPlainLockfile(root, '.', 'npm'));
+    const err = await refusal(assertInstallTarget(root, '.', 'npm'));
     expect(err!.message).toBe('npm-shrinkwrap.json is there now and npm would rewrite it instead of package-lock.json; plan the command again');
   });
 });

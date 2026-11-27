@@ -72,7 +72,7 @@ import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } fr
 import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
-import { assertPlainLockfile } from '../detect.js';
+import { assertInstallTarget } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
@@ -124,6 +124,9 @@ interface Context {
   links: AgentLinks; // read again after each run step, which may have made a link (Task 3 review M-4)
   compat: Compat;
   runner: CommandRunner;
+  // the root's work tree top, as assertNoCommittedNodeModules found it: what the runner's executable lookup is anchored at
+  // (re-check R1-11); null outside a work tree, undefined before that check ran (the root then)
+  top?: string | null;
 }
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -2233,44 +2236,65 @@ async function markCompleted(root: string, record: PendingRecord, env: NodeJS.Pr
   return next;
 }
 
+// What each journaled path (and the manifest) holds right before a run step's command starts: its digest, or undefined
+// when its folder leads where izzy-ds reads nothing. recordRunResults compares against it.
+async function resultStates(root: string, record: PendingRecord): Promise<Map<string, string | null | undefined>> {
+  const out = new Map<string, string | null | undefined>();
+  for (const p of Object.keys(record.results ?? {})) out.set(p, await readOrNull(root, p).then(digestOf, () => undefined));
+  return out;
+}
+
 // After a run step's command exits, whatever its exit code (rounds 8 and 9): the state it left each journaled file and the
 // manifest in is one the apply itself left them in, so a rollback after a later stop reverts it rather than taking it for
-// the team's edit. A run killed while the command runs records nothing, so what it changed is a conflict, kept.
-async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
+// the team's edit. A run killed while the command runs records nothing, so what it changed is a conflict, kept. Codex
+// re-check R2-3, R3-1: only a path whose state differs from the one it had right before the command started (`before`,
+// resultStates) is recorded, so an edit the team made before the command started (one izzy-ds never wrote) stays the
+// team's; a path unreadable then or now records nothing (a rollback keeps it, naming the copy). Known limit (round 9, row
+// 4): a change the team makes while the command runs can't be told from the command's, and counts as the apply's.
+async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, before: ReadonlyMap<string, string | null | undefined>): Promise<PendingRecord> {
   const now: [string, string | null][] = [];
-  for (const p of Object.keys(record.results ?? {})) {
-    try {
-      now.push([p, digestOf(await readOrNull(root, p))]);
-    } catch {
-      // its folder now leads where izzy-ds reads nothing: a rollback leaves it, with the reason
-    }
+  for (const [p, was] of before) {
+    if (was === undefined) continue;
+    const is = await readOrNull(root, p).then(digestOf, () => undefined);
+    if (is !== undefined && is !== was) now.push([p, is]);
   }
   return recordResults(root, record, env, now);
 }
 
-async function runStep(ctx: Context, step: RunStep): Promise<void> {
+/**
+ * Everything a run step checks before its command starts (Codex re-check R2-3, R3-1: none of it can fail once the command
+ * is under way, so a refusal here ran nothing and records nothing as the command's): the allowlist, the plan's own walk,
+ * each path argument inside the repo, and for an install the package dir and its lockfile by detection's rules
+ * (assertInstallTarget: R2-5, R3-3, R3-5). Returns the launch, which starts the command in the folder that check
+ * validated and throws on a non-zero exit.
+ */
+async function prepareRun(ctx: Context, step: RunStep): Promise<() => Promise<void>> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
-  for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
-  // Codex review A3-1: the lockfile detection chose is still a plain file at its place right before the install starts (a
-  // resumed apply too, since runStep runs per step), so the install rewrites only the file the plan named
-  if (ctx.plan.packageManager !== null && step.command[0] === PM_COMMANDS[ctx.plan.packageManager].install[0]) {
-    await assertPlainLockfile(ctx.root, ctx.plan.packageDir, ctx.plan.packageManager);
-  }
-  // Codex review A3-3: Corepack picks the package manager from the folder the process starts in, before the manager reads
-  // its dir flag, so the plan's package manager with `<dirFlag> <packageDir>` right after its binary starts in that package
-  // dir (resolved inside the repo), without the two words; the plan, and the allowlist, keep the argv as shown. The
-  // executable lookup stays anchored at the repo root.
-  const pm = ctx.plan.packageManager === null ? null : PM_COMMANDS[ctx.plan.packageManager];
+  const manager = ctx.plan.packageManager;
+  const pm = manager === null ? null : PM_COMMANDS[manager];
   const [bin, flag, dir, ...rest] = step.command;
-  const inPackage = pm !== null && bin === pm.install[0] && flag === pm.dirFlag && dir === ctx.plan.packageDir && dir !== '.';
+  const install = manager !== null && bin === pm!.install[0];
+  // first, so a package dir that became a link is refused naming where it leads
+  const target = install ? await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager) : null;
+  for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
+  // Codex review A3-3: Corepack picks pnpm or Yarn from the folder the process starts in, before the manager reads its dir
+  // flag, so their `<dirFlag> <packageDir>` right after the binary becomes the folder the install starts in (the one
+  // assertInstallTarget checked), without the two words; the plan, and the allowlist, keep the argv as shown. Re-check
+  // R3-2: npm keeps its `--prefix <packageDir>` and starts at the root. Corepack doesn't pick npm, and npm started in a
+  // workspace member without an explicit prefix works on the workspace root, rewriting its lockfile, which the plan never
+  // named; with the prefix it works on the package dir alone.
+  const inPackage = install && manager !== 'npm' && flag === pm!.dirFlag && dir === ctx.plan.packageDir && dir !== '.';
   const argv = inPackage ? [bin!, ...rest] : step.command;
-  const cwd = inPackage ? await resolveInside(ctx.root, dir!) : ctx.root;
-  const { code, stderr } = await ctx.runner(argv, inPackage ? { cwd, repo: ctx.root } : { cwd });
-  if (code !== 0) {
-    const tail = stderr.trim().slice(-2000);
-    throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
-  }
+  const cwd = inPackage ? target! : ctx.root;
+  const repo = ctx.top ?? ctx.root;
+  return async () => {
+    const { code, stderr } = await ctx.runner(argv, { cwd, repo });
+    if (code !== 0) {
+      const tail = stderr.trim().slice(-2000);
+      throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
+    }
+  };
 }
 
 // Writes (or, for null, removes) a file step's result. Right before it, the step's ownership is checked again with
@@ -2482,8 +2506,8 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
     const record = await recordOf(root, journal.pending, env);
     const ctx = await context(root, plan, journal, opts);
     if (step.kind === 'run') {
-      await assertNoCommittedNodeModules(root, step.command);
-      return runStep(ctx, step);
+      ctx.top = await assertNoCommittedNodeModules(root, step.command);
+      return (await prepareRun(ctx, step))();
     }
     await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index), record, env);
   });
@@ -3016,7 +3040,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // one listing per apply (round 2, I-2; round 4, the shared check/git.ts one): nothing in any node_modules folder in the
   // repository is committed
   const firstRun = plan.steps.find((st) => st.kind === 'run');
-  if (firstRun?.kind === 'run') await assertNoCommittedNodeModules(root, firstRun.command);
+  if (firstRun?.kind === 'run') ctx.top = await assertNoCommittedNodeModules(root, firstRun.command);
   if (record === null) await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
   await assertStagingReal(root, plan.digest);
 
@@ -3052,22 +3076,26 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       index = i;
       if (done.has(i)) continue;
       if (step.kind === 'run') {
+        // Codex re-check R2-3, R3-1: every check first; a refusal there started nothing, so the in-process rollback keeps
+        // its write guard (`wrote`) and a file the team saved meanwhile stays theirs
+        const launch = await prepareRun({ ...ctx, journal }, step);
+        // what the command changed in the journaled files is recorded once it exits, whatever its exit code (round 9, row
+        // 3): the apply's own, so a rollback after a later stop reverts it (recordRunResults: against the states right
+        // before it started)
+        const before = await resultStates(root, record);
         ran.push(step.command);
-        // what the command left the journaled files in is recorded once it exits, whatever its exit code (round 9, row 3):
-        // the apply's own, so a rollback after a later stop reverts it. Known limit (round 9, row 4): a change the team
-        // makes while the command runs can't be told from the command's, and counts as the apply's
         unrecordedRun = true;
         try {
-          await runStep({ ...ctx, journal }, step); // re-run on resume: only idempotent installs are allowed
+          await launch(); // re-run on resume: only idempotent installs are allowed
         } catch (e) {
           const failed = record;
-          record = await recordRunResults(root, failed, env).then(
+          record = await recordRunResults(root, failed, env, before).then(
             (r) => ((unrecordedRun = false), r),
             () => failed,
           ); // the step's own failure is what is reported
           throw e;
         }
-        record = await recordRunResults(root, record, env);
+        record = await recordRunResults(root, record, env, before);
         unrecordedRun = false;
         // Codex IMP-1: an impeccable install's bundle, as the install left it, recorded before the step's checkpoint
         const previous = record.impeccable ?? (await loadManifest(root)).impeccable;

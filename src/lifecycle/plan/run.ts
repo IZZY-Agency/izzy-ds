@@ -19,8 +19,10 @@ import { escapeControls } from './diff.js';
 import { OwnershipError } from './ownership.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
-// `cwd`: the folder the child starts in; `repo` (Codex review A3-3): the repository root the executable lookup is anchored at
-// (PATH entries inside it skipped), when the child starts in a folder below it; absent, `cwd` is the repo.
+// `cwd`: the folder the child starts in; `repo` (Codex review A3-3; re-check R1-11): the folder the executable lookup is
+// anchored at (PATH entries, and programs whose real path is, inside it skipped): the work tree's top around the izzy-ds
+// root (assertNoCommittedNodeModules returns it) when there is one, so a folder beside the root in the same checkout is
+// inside too; absent, `cwd`.
 export type CommandRunner = (argv: string[], opts: { cwd: string; repo?: string }) => Promise<{ code: number; stderr: string }>;
 export interface PmCommands {
   install: string[]; // after a package.json edit
@@ -186,9 +188,10 @@ async function outsidePath(value: string | undefined, repo: string): Promise<str
   return kept;
 }
 
-// The first `name` on `dirs` that is an executable file (with a PATHEXT extension on Windows) whose real path is outside
-// the repo (`realRepo`), or null: a global tool that links back into the checkout is skipped (Codex A1-13), as a PATH
-// folder inside it is (outsidePath).
+// The real path of the first `name` on `dirs` that is an executable file (with a PATHEXT extension on Windows) whose real
+// path is outside the repo (`realRepo`), or null: a global tool that links back into the checkout is skipped (Codex A1-13),
+// as a PATH folder inside it is (outsidePath). The real path is what is spawned (R1-11), so a link swapped after the check
+// can't lead the spawn somewhere the check never looked.
 async function findProgram(name: string, dirs: readonly string[], env: NodeJS.ProcessEnv, realRepo: string): Promise<string | null> {
   const exts = process.platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter((e) => e !== '') : [''];
   for (const dir of dirs) {
@@ -196,9 +199,10 @@ async function findProgram(name: string, dirs: readonly string[], env: NodeJS.Pr
       const file = path.join(dir, name + ext);
       try {
         if (!(await stat(file)).isFile()) continue;
-        if (isInside(realRepo, await realpath(file))) continue;
-        if (process.platform !== 'win32') await access(file, constants.X_OK);
-        return file;
+        const real = await realpath(file);
+        if (isInside(realRepo, real)) continue;
+        if (process.platform !== 'win32') await access(real, constants.X_OK);
+        return real;
       } catch {
         // absent or not executable: the next one
       }
@@ -263,13 +267,16 @@ function committedRefusal({ top, entry, count }: Committed, here: string, cmd: s
  * `node_moduleſ` counts. The message names the first tracked path, how many other folders are committed, and the way out
  * (committedRefusal). Which git runs, and the PATH its children see, is check/git.ts's (findGit: never one from an empty
  * or relative PATH entry or a node_modules folder, round 5 row 2). Outside a git work tree nothing is tracked; git
- * failing in one, or not found, is refused, naming why.
+ * failing in one, or not found, is refused, naming why. Returns the root's work tree top (its superprojects followed),
+ * the boundary the runner's executable lookup is anchored at (R1-11), or null outside a git work tree.
  */
-export async function assertNoCommittedNodeModules(root: string, argv: readonly string[]): Promise<void> {
+export async function assertNoCommittedNodeModules(root: string, argv: readonly string[]): Promise<string | null> {
   const cmd = argv.join(' ');
   let found: Committed | null = null;
+  let top: string | null = null;
   try {
     const listed = trackedNodeModulesSync(root);
+    top = listed?.top ?? null;
     const entry = listed?.entries[0];
     if (listed !== null && entry !== undefined) {
       found = { top: listed.top, entry, count: new Set(listed.entries.map(committedPath)).size };
@@ -279,6 +286,7 @@ export async function assertNoCommittedNodeModules(root: string, argv: readonly 
     throw err;
   }
   if (found !== null) throw committedRefusal(found, await realpath(root), cmd);
+  return top;
 }
 
 const STDERR_KEPT = 64 * 1024; // the tail of a command's stderr kept for the error message
