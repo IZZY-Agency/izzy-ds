@@ -506,9 +506,10 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 **Plan, then apply.** Every command that writes (`init`, `adopt`, `sync`, `update`, `migrate`, `remove`) first produces a plan and changes nothing:
 
 - **The plan** goes to `.izzy-ds/plan.json`, with a readable diff alongside. It lists every file to create or modify, every dependency install (including the exact impeccable install command and the hooks it adds), every agent-config change, and every collision with existing files.
-- **Apply** (`izzy-ds apply`) runs only after the user approves the plan. The agent shows the diff and asks.
+- **Apply** (`izzy-ds apply --plan <digest>`, the form `init` and `sync` print, naming the plan whose diff the user read) runs only after the user approves the plan. The agent shows the diff and asks. An apply given `--plan` applies that plan only: a plan another planning run wrote meanwhile is refused.
 - **Collisions** (an existing `AGENTS.md`, `CLAUDE.md`, `.swiftlint.yml`, `detekt.yml` or stylelint/ESLint config) are merged into marked sections or reported as conflicts. They are never overwritten.
 - **Safe to interrupt:** apply stages its writes, keeps a journal, rolls back a partial failure, and is idempotent, so re-running it after an interruption finishes the job without duplicating anything.
+- **Finishing another user's apply:** an interrupted apply is finished only as the uid that began it. When another uid's is pending, izzy-ds prints the command that finishes it as that uid (`sudo -u <name> env XDG_CONFIG_HOME=<folder> env -C / npx --prefix=/ izzy-ds@<version> --root <root> apply --rollback`, or the `sudo` / `setpriv` form). It starts in `/`, so no `node_modules/.bin` of the checkout runs as that uid. `env -C` exists in GNU coreutils (8.28 and later) and in macOS/BSD `env`, but not in busybox, so this way out needs GNU or BSD `env`: Alpine hosts are out of scope for 0.1. Windows gets no sudo way out.
 
 ### 9.1 New project — `izzy-ds init`
 
