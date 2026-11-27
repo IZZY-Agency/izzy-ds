@@ -3229,6 +3229,7 @@ async function keepUntied(root: string, env: NodeJS.ProcessEnv, journal: Journal
 // dropped. Nothing is swept: the folder is kept, or isn't this run's to remove.
 async function finishListed(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv): Promise<PlanError> {
   if (journal.pending?.id === record.id) await writeJournal(root, { ...journal, pending: null }, record.id);
+  await dropPrivateCheckpoint(record.id, env); // T1-2: before the record that claims it
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
   });
@@ -3314,6 +3315,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
       return finishedAfterStop(root, known, await rollBack(root, known, journal, env, true));
     }
     await sweepState(root, null, record === null ? [] : [record], env);
+    if (record !== null) await dropPrivateCheckpoint(record.id, env); // T1-2: before the record that claims it
     // always through the record lock, so a dead run's lock and its leftovers there are swept too (round 2, M-1)
     await updateRecords(root, env, (all, realRoot) => {
       if (record !== null) all.delete(realRoot);

@@ -301,3 +301,20 @@ describe.skipIf(!posix || process.getuid?.() === 0)('T1-2: a staging folder its 
     expect(out).toMatch(/docs\/new\.md: changed since the apply stopped/);
   });
 });
+
+describe.skipIf(!posix)("T1-2: the per-user checkpoint goes with its transaction's record", { timeout: 60_000 }, () => {
+  it('once the apply is recorded, and once a stopped one is rolled back', async () => {
+    await writeRepoFile(f.root, 'docs/a.md', 'a\n');
+    const plan = await planned(f, draft('init', [editA]));
+    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
+    const left = () => readdirSync(path.join(f.home), { recursive: true }).map(String).filter((n) => path.basename(n).startsWith('progress-'));
+    expect(left()).toEqual([]);
+    await writeRepoFile(f.root, 'docs/b.md', 'b\n');
+    const next = await planned(f, draft('init', [editB]));
+    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, next)), progressRename);
+    expect(stop.stopped).toBe(true);
+    expect(left()).toHaveLength(1);
+    expect((await rollback()).out).toBeNull();
+    expect(left()).toEqual([]);
+  });
+});
