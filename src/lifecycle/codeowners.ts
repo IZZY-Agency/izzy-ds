@@ -179,11 +179,37 @@ export function renderCodeownersBlock(input: {
   skipped?: SkippedImplementation[];
 }): string {
   const who = ownersPart(input.owners);
-  const body = [
-    ...patterns(input.implementations, input.consumer).map((p) => `${p} ${who}`),
-    ...(input.skipped ?? []).map((s) => `# ${skippedNote(s)}`),
-  ].join('\n');
+  const pats = patterns(input.implementations, input.consumer);
+  const notes = (input.skipped ?? []).map((s) => `# ${skippedNote(s)}`);
+  // Every line repeats every owner, so 60 KiB of owners over 9,000 paths is over 500 MiB of text (PR #21 re-check R3-7):
+  // the block's UTF-8 size is counted line by line before any of it is built, and rendering stops once it reaches
+  // GitHub's limit, since the block alone would then make the file one GitHub ignores.
+  const whoBytes = Buffer.byteLength(who, 'utf8');
+  let bytes = DIGEST_PREFIX.length + 64 + 1;
+  const over = () => bytes >= CODEOWNERS_MAX_BYTES;
+  for (const p of pats) {
+    bytes += Buffer.byteLength(p, 'utf8') + 1 + whoBytes + 1;
+    if (over()) throw new CodeownersTooLargeError(bytes);
+  }
+  for (const n of notes) {
+    bytes += Buffer.byteLength(n, 'utf8') + 1;
+    if (over()) throw new CodeownersTooLargeError(bytes);
+  }
+  const body = [...pats.map((p) => `${p} ${who}`), ...notes].join('\n');
   return `${DIGEST_PREFIX}${digestOf(body)}\n${body}\n`;
+}
+
+/**
+ * renderCodeownersBlock stopped: the block alone is at least `bytes` bytes, past CODEOWNERS_MAX_BYTES. Callers turn it
+ * into a planning conflict or a BuildError (tooLargeReason's words).
+ */
+export class CodeownersTooLargeError extends Error {
+  readonly bytes: number;
+  constructor(bytes: number) {
+    super(`the izzy-ds CODEOWNERS block would be at least ${bytes} bytes`);
+    this.name = 'CodeownersTooLargeError';
+    this.bytes = bytes;
+  }
 }
 
 
@@ -291,6 +317,10 @@ function tooLargeReason(after: string, then: string): string | null {
   if (bytes < CODEOWNERS_MAX_BYTES) return null;
   return `with the izzy-ds block it would be ${bytes} bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; make it smaller, then ${then} again`;
 }
+// The same for a block renderCodeownersBlock stopped rendering (CodeownersTooLargeError): only the block can shrink.
+function blockTooLargeReason(err: CodeownersTooLargeError, then: string): string {
+  return `the izzy-ds block alone would be at least ${err.bytes} bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; list fewer owners in ${OWNERS_PATH} or give fewer specs an implementation path, then ${then} again`;
+}
 
 // OWNERS_PATH's text, read never past what MAX_OWNERS_CHARS allows (PR #21 review: a cloned repository's huge owners file
 // is never read whole): a UTF-16 unit takes at most 3 bytes of UTF-8 (an astral pair takes 4), so a file past 3 bytes a
@@ -348,13 +378,17 @@ function isKitBlock(content: string, config: Config, specs: readonly Spec[], own
   }
   if (owners.length === 0) return content.split('\n').every((l) => l.trim() === '');
   let allowed: Set<string>;
+  let tail: string;
   try {
-    const who = ownersPart(owners);
-    allowed = new Set(patterns(implementationsOf(config, specs).implementations, config.role === 'consumer').map((p) => `${p} ${who}`));
+    tail = ` ${ownersPart(owners)}`;
+    // the patterns alone, never `<pattern> <owners>` for each (R3-7: that product is what can reach hundreds of MiB)
+    allowed = new Set(patterns(implementationsOf(config, specs).implementations, config.role === 'consumer'));
   } catch {
     return false; // a path or owner the kit can't render: no line of it is the kit's
   }
-  return content.split('\n').every((l) => l.trim() === '' || allowed.has(l));
+  return content
+    .split('\n')
+    .every((l) => l.trim() === '' || (l.endsWith(tail) && allowed.has(l.slice(0, l.length - tail.length))));
 }
 
 // The fixed patterns the kit writes for either role; every other pattern line of a block is an implementation line.
@@ -410,8 +444,14 @@ export async function codeownersSteps(
 ): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string>; conflicts: Conflict[] }> {
   if (owners.length === 0) return { steps: [], notes: [NO_OWNERS_NOTE], kitBlocks: {}, conflicts: [] };
   const specs = parsed(specFiles);
-  const block = renderFor(config, specs, owners);
   const at = await codeownersPath(root);
+  let block: string;
+  try {
+    block = renderFor(config, specs, owners);
+  } catch (err) {
+    if (!(err instanceof CodeownersTooLargeError)) throw err;
+    return { steps: [], notes: [], kitBlocks: {}, conflicts: [{ path: at, reason: blockTooLargeReason(err, 'run the command') }] };
+  }
   // A file that isn't UTF-8 is never judged from a lossy decode: finalizePlan refuses the step ('is not valid UTF-8
   // text; not changed').
   const text = await readUtf8Optional(root, at);
@@ -516,6 +556,7 @@ export async function codeownersFileFor(root: string, config: Config, owners: re
     return [{ path: at, contents }];
   } catch (err) {
     if (err instanceof BuildError) throw err;
+    if (err instanceof CodeownersTooLargeError) throw new BuildError(`${at}: ${blockTooLargeReason(err, 'build')}`, { generator: GENERATOR, path: at });
     throw new BuildError(err instanceof BlockError ? err.message : `${at}: ${err instanceof Error ? err.message : String(err)}`, {
       generator: GENERATOR,
       path: at,
