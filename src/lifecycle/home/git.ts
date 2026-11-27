@@ -20,7 +20,6 @@
 import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fold } from '../../check/files.js';
 import { withHint } from '../../check/hints.js';
 import { remoteGit, type RemoteGitOptions, type RemoteProtocol } from '../../check/git.js';
 import { isGitRef, isHomeUrl } from '../../core/config.js';
@@ -369,14 +368,9 @@ async function fetchInto(
   const listed = Object.keys(artifact.files).sort(byCodePoint);
   if (listed.length > caps.maxFiles)
     throw invalid(`${home} (commit ${commit}): ${ARTIFACT_PATH} lists ${listed.length} files; a home artifact lists at most ${caps.maxFiles}; nothing was planned or written`);
-  // two listed paths a case-insensitive disk would take for one (or for the artifact) can't both be mirrored
-  const folded = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
-  for (const p of listed) {
-    const clash = folded.get(fold(p));
-    if (clash !== undefined) throw refused(p, `and ${clash} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both`);
-    folded.set(fold(p), p);
-    entryOf(p); // every mode is checked before any blob is fetched
-  }
+  // parseArtifact refused a tree a consumer's disk can't hold (artifactTreeProblem: folded duplicates, a file where a
+  // folder must be, a character Windows refuses; R4-9); every mode is checked before any blob is fetched
+  for (const p of listed) entryOf(p);
   const files = await blobs(listed);
   for (const p of listed) {
     const digest = sha256(files.get(p)!);

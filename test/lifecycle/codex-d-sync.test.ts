@@ -178,6 +178,8 @@ describe('the plan text budget counts every copy (A4-12)', { timeout: 120_000 },
       expect.objectContaining({ name: 'PlanError', message: expect.stringContaining(`more than ${mounted} characters of file text`) }),
     );
     const all = plan.steps.reduce((n, s) => n + text(s) + (s.kind === 'managed-block' ? JSON.stringify(s.block).length : 0), 0);
-    expect((await planSync(root, { createdAt: PLANNED }, { env, maxPlanChars: all + 1024 })).steps.length).toBe(plan.steps.length);
+    // since R4-10 the budget also bounds plan.diff (each file with its line prefixes, hunk headers and the files it
+    // replaces), which takes more characters than plan.json's text: a budget with room for both passes
+    expect((await planSync(root, { createdAt: PLANNED }, { env, maxPlanChars: 4 * all + 1_000_000 })).steps.length).toBe(plan.steps.length);
   });
 });

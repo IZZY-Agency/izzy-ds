@@ -28,7 +28,8 @@ import { PlanError, type ApplyStep, type Conflict, type Plan } from '../plan/typ
 import { ARTIFACT_PATH, listedTwin } from './artifact.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
-import { MAX_PLAN_TEXT_CHARS } from './limits.js';
+import { MAX_HOME_FILE_BYTES, MAX_PLAN_TEXT_CHARS } from './limits.js';
+import { assertPlanBudget } from './plan-budget.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
@@ -99,13 +100,15 @@ async function mirroredFiles(root: string): Promise<string[]> {
 }
 
 // What is at `rel`: nothing ('missing', a folder on the way missing too), the bytes of a plain file reached without a
-// symlink on the way, or 'other' (a link, a folder or anything else, at `rel` or on the way to it).
+// symlink on the way, or 'other' (a link, a folder or anything else, at `rel` or on the way to it, or a file larger than any home file).
 async function entryAt(root: string, rel: string): Promise<Uint8Array | 'missing' | 'other'> {
   const parts = rel.split('/');
   for (let i = 1; i <= parts.length; i++) {
     const st = await lstatOf(root, parts.slice(0, i).join('/'));
     if (st === null) return 'missing';
     if (i < parts.length ? !st.isDirectory() : !st.isFile()) return 'other';
+    // a file past a home file's size is never a copy sync wrote, so it is never read whole to be compared (R4-10)
+    if (i === parts.length && st.size > BigInt(MAX_HOME_FILE_BYTES)) return 'other';
   }
   return bytesOf(root, rel);
 }
@@ -165,12 +168,13 @@ export async function syncSteps(
   // the create rewrites; a case-sensitive one holds two, and the old one would be flagged by the home check forever.
   const wanted = new Set([...listed.map((p) => `${HOME_DIR}/${p}`), MOUNTED_ARTIFACT]);
   const byFold = new Map([...wanted].map((p) => [fold(p), p]));
-  const drops: ApplyStep[] = [];
+  const dropped: string[] = [];
   for (const p of await mirroredFiles(root)) {
     if (wanted.has(p)) continue;
     if (await listedTwin(root, p, byFold).catch((err: unknown) => Promise.reject(readFailure(p, err)))) continue;
-    drops.push({ kind: 'delete', path: p, digest: sha256(await bytesOf(root, p)), description: `${p}: the home's artifact no longer lists it` });
+    dropped.push(p);
   }
+  const drop = (p: string, digest: string): ApplyStep => ({ kind: 'delete', path: p, digest, description: `${p}: the home's artifact no longer lists it` });
   const copyDrops: ApplyStep[] = [];
   for (const { at, from } of consumerCopies(config)) {
     if (listedHere(from)) continue;
@@ -183,26 +187,15 @@ export async function syncSteps(
   const specsDir = homeLayout({ role: 'home' }).specs;
   const specFiles = listed.filter((p) => p.startsWith(`${specsDir}/`) && p.endsWith('.md')).map((p) => ({ path: `${HOME_DIR}/${p}`, text: contents(p) }));
   const block = await codeownersSteps(root, config, specFiles, owners);
+  // R4-10 (A4-12): the whole plan's text and its diff, the files it deletes included, counted before any of them is read
+  // whole (a delete's digest is read after the budget passes)
+  const max = limits.maxPlanChars ?? MAX_PLAN_TEXT_CHARS;
+  await assertPlanBudget(root, [...mirror, ...copies, ...dropped.map((p) => drop(p, '')), ...copyDrops, ...block.steps], max);
+  const drops: ApplyStep[] = [];
+  for (const p of dropped) drops.push(drop(p, sha256(await bytesOf(root, p))));
   const steps = [...mirror, ...copies, ...drops, ...copyDrops, ...block.steps];
-  assertPlanText(steps, limits.maxPlanChars ?? MAX_PLAN_TEXT_CHARS);
   // A3-7: a CODEOWNERS the block would push to GitHub's limit is a conflict on its path (codeownersSteps), for the plan
   return { steps, notes: [...notes, ...block.notes], kitBlocks: block.kitBlocks, conflicts: block.conflicts };
-}
-
-// A4-12: the file text of every step, as plan.json escapes it, counted one step at a time before the plan is built, so a
-// home whose files fit the fetch but not a plan (each copy of a file counted) is a PlanError, never a failed stringify.
-function assertPlanText(steps: readonly ApplyStep[], max: number): void {
-  let total = 0;
-  for (const s of steps) {
-    const texts = s.kind === 'create' ? [s.contents] : s.kind === 'managed-block' ? [s.block] : s.kind === 'integrate' ? [s.before, s.after] : [];
-    for (const t of texts) total += JSON.stringify(t).length;
-    if (total > max) {
-      throw new PlanError(
-        'invalid',
-        `the home's files make a plan of more than ${max} characters of file text (each mirrored file, and each copy of it at the root and below packageDir, as plan.json escapes it); nothing was planned or written. Make the home's files smaller`,
-      );
-    }
-  }
 }
 
 const PIN_KEYS = ['url', 'ref', 'commit', 'digest'] as const;
@@ -278,6 +271,8 @@ export async function planSync(
   const sync = await syncSteps(root, fetched, config, owners, 'sync', deps.maxPlanChars === undefined ? {} : { maxPlanChars: deps.maxPlanChars });
   const next: HomePin = { url: pin.url, ref, commit: fetched.commit, digest: fetched.digest };
   const pinStep = homePinStep(configText, next);
+  // the complete plan, the pin's integrate (both config texts) included (R4-10)
+  await assertPlanBudget(root, [...sync.steps, pinStep], deps.maxPlanChars ?? MAX_PLAN_TEXT_CHARS);
   const moved = next.ref !== pin.ref || next.commit !== pin.commit || next.digest !== pin.digest;
   const notes = [
     `home ${pin.url} at ${ref}: commit ${fetched.commit}, artifact ${fetched.digest}${moved ? ` (was ${pin.ref}: commit ${pin.commit}, artifact ${pin.digest})` : ''}`,

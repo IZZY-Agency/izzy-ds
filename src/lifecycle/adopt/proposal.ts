@@ -404,7 +404,25 @@ export function clusterValues(values: ProposalMember[], opts: { colorRadius?: nu
 /** A fresh proposal with the developer's names, tiers, approvals, brand, name and appearances kept from the existing one. */
 export function mergeProposal(fresh: Proposal, existing: Proposal | null): Proposal {
   if (existing === null) return fresh;
-  const old = new Map(existing.clusters.map((c) => [c.id, c]));
+  const old = new Map(existing.clusters.filter((c) => c.kind !== 'fontFamily').map((c) => [c.id, c]));
+  // A font cluster's id is not its identity across versions (PR #21 re-check R4-14): before A4-15 the quoted two-family
+  // stack `"Foo, Bar", serif` and the three-family `Foo, Bar, serif` shared the id `fontFamily:foo, bar, serif`, which
+  // today names the three-family one only. So a saved font cluster is matched by the stack its members hold, each
+  // member keyed as clusterValues keys it now; it carries its choices only when its members agree on one stack and no
+  // other saved cluster claims that stack. A saved cluster that split, or two that claim one stack, carry nothing there,
+  // so the developer approves again.
+  // every stack a saved cluster's members hold, with each cluster holding it and whether that cluster holds it alone
+  const claims = new Map<string, { cluster: ProposalCluster; whole: boolean }[]>();
+  for (const c of existing.clusters) {
+    if (c.kind !== 'fontFamily') continue;
+    const keys = new Set(c.members.map(keyOf));
+    for (const key of keys) {
+      if (key === null) continue;
+      const id = `fontFamily:${key}`;
+      claims.set(id, [...(claims.get(id) ?? []), { cluster: c, whole: keys.size === 1 }]);
+    }
+  }
+  for (const [id, cs] of claims) if (cs.length === 1 && cs[0]!.whole) old.set(id, cs[0]!.cluster);
   return {
     ...fresh,
     name: existing.name ?? fresh.name,
