@@ -16,7 +16,7 @@ import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rmdir
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { mkdirSafe, readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
+import { mkdirSafe, readTextCapped, readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
 import { APPLY_CLAIM_PATH } from './plan/paths.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
@@ -936,19 +936,51 @@ const within = (top: string, p: string) => {
   const rel = path.relative(top, p);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+// The git dir a `.git` file names (`gitdir: <path>`, relative to the folder holding it), as it resolves; null when `.git`
+// at `top` is a folder, or a file that doesn't read as one (a gitfile is one short line: 4 KiB is far past any).
+async function gitFileTarget(top: string): Promise<string | null> {
+  if (!(await lstat(path.join(top, '.git')).catch(() => null))?.isFile()) return null;
+  const read = await readTextCapped(top, '.git', 4096).catch(() => null);
+  const m = read === null || read.tooLarge ? null : /^gitdir: *(.+?)\s*$/m.exec(read.text);
+  if (m === null) return null;
+  const target = path.resolve(top, m[1]!);
+  return realpath(target).catch(() => target);
+}
+// Every checkout that holds `realRoot` (Codex re-check R1-4): the nearest work tree (gitTopOf), then, while that one's
+// `.git` is a file (a submodule, or a linked worktree) whose git dir lies inside the `.git` folder of a folder above it
+// (the superproject's `.git/modules/…`, a main checkout's `.git/worktrees/…`), that folder too, and so on up. A folder
+// above that merely holds an unrelated repository (a dotfiles repo at HOME) isn't one: nothing links the checkout to it.
+async function enclosingCheckouts(realRoot: string): Promise<string[]> {
+  const tops: string[] = [];
+  let at = await gitTopOf(realRoot);
+  while (at !== null && !tops.includes(at)) {
+    tops.push(at);
+    const target = await gitFileTarget(at);
+    if (target === null) break;
+    let outer: string | null = null;
+    for (let up = path.dirname(at); ; up = path.dirname(up)) {
+      if (within(path.join(up, '.git'), target) && (await lstat(path.join(up, '.git')).catch(() => null))?.isDirectory()) {
+        outer = up;
+        break;
+      }
+      if (path.dirname(up) === up) break;
+    }
+    at = outer;
+  }
+  return tops;
+}
 
 /**
  * Throws PlanError('user-dir') when the per-user folder (userStateDir(env)), as written or as it resolves, lies inside
- * the checkout at `realRoot`: the project folder or the git work tree it is in (Codex review A1-3). A CI job whose HOME or
+ * the checkout at `realRoot`: the project folder, the git work tree it is in (Codex review A1-3), or any checkout that
+ * work tree's `.git` file links it into (a submodule's superproject, a linked worktree's main checkout; R1-4). A CI job whose HOME or
  * XDG_CONFIG_HOME is a folder of the checkout would otherwise let the repository's own files stand in for the records
  * that vouch for a plan or a transaction. Asked before any such record is read or made: withApplyLock, and the plan
  * records' readers and writer (consent.ts).
  */
 export async function assertStateDirOutside(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const dir = userStateDir(env);
-  const tops = [realRoot];
-  const top = await gitTopOf(realRoot);
-  if (top !== null) tops.push(top);
+  const tops = [realRoot, ...(await enclosingCheckouts(realRoot))];
   const seen = [path.resolve(dir), await resolvedAsFar(dir)];
   for (const t of tops) {
     if (seen.some((p) => within(t, p))) {
