@@ -225,10 +225,11 @@ describe.skipIf(process.platform === 'win32')('row 5 (Mj): the in-process rollba
   it("a failing apply's rollback stopped right after it clears the journal: an apply refuses until --rollback finishes", async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX, install], { packageManager: 'npm' }));
-    // the journal saves of a failing apply: begin, step 1 done, rolling back, cleared (removed: the apply made it)
-    const journalWritten = (op: string, a: readonly string[]) =>
-      (op === 'rename' && (a[1] ?? '').endsWith(path.join('.izzy-ds', 'journal.json'))) || (op === 'unlink' && (a[0] ?? '').endsWith(path.join('.izzy-ds', 'journal.json')));
-    const r = await stopAt(scope(), { n: 4, after: true }, () => applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => 1).runner })), journalWritten);
+    // the journal saves of a failing apply: begin, rolling back, cleared (removed: the apply made it). The step's
+    // checkpoint is staging's progress file (A2-14), not a journal save, so the stop is picked by what it is: the
+    // journal's one removal, which is the clear.
+    const journalCleared = (op: string, a: readonly string[]) => op === 'unlink' && (a[0] ?? '').endsWith(path.join('.izzy-ds', 'journal.json'));
+    const r = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => 1).runner })), journalCleared);
     expect(r.stopped).toBe(true);
     expect(await pending()).toBeNull();
     expect(read('docs/x.md')).toBe('x\n');

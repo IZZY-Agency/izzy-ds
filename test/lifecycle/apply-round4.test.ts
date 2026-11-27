@@ -106,14 +106,20 @@ describe.skipIf(process.platform === 'win32')('row 3: a folder the apply created
 });
 
 describe('row 5: a failed final journal save never records the plan as applied over a rolled-back tree', () => {
-  // Fails the given journal saves (counted from 1 over this apply) with ENOSPC: writeFileSafe's rename into place.
-  async function withFailingJournalSaves<T>(fail: readonly number[], run: () => Promise<T>): Promise<T> {
+  // Fails, with ENOSPC (writeFileSafe's rename into place), each journal save the predicate picks: it is given the
+  // journal being saved and the saves made so far (failed ones included), so a save is picked by what it holds,
+  // not by how many saves a build happens to make before it.
+  type Saved = { entries: { id: string }[]; pending: { rollingBack?: boolean } | null };
+  async function withFailingJournalSaves<T>(fail: (journal: Saved, before: readonly Saved[]) => boolean, run: () => Promise<T>): Promise<T> {
     const fsp = fs.promises as unknown as { rename: (a: string, b: string) => Promise<void> };
     const real = fsp.rename;
-    let n = 0;
+    const saves: Saved[] = [];
     fsp.rename = async (from, to) => {
-      if (String(to).endsWith(`${path.sep}.izzy-ds${path.sep}journal.json`) && fail.includes(++n)) {
-        throw Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
+      if (String(to).endsWith(`${path.sep}.izzy-ds${path.sep}journal.json`)) {
+        const journal = JSON.parse(readFileSync(from, 'utf8')) as Saved;
+        const picked = fail(journal, saves);
+        saves.push(journal);
+        if (picked) throw Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
       }
       return real(from, to);
     };
@@ -125,6 +131,10 @@ describe('row 5: a failed final journal save never records the plan as applied o
       syncBuiltinESMExports();
     }
   }
+  // the final save: the plan recorded as applied, nothing pending
+  const finalSave = (digest: string) => (j: Saved) => j.pending === null && j.entries.some((e) => e.id === digest);
+  // the rollback's save: nothing pending, after a rolling-back mark was saved
+  const rollbackSave = (j: Saved, before: readonly Saved[]) => j.pending === null && before.some((b) => b.pending?.rollingBack === true);
   // a journal that exists before (an earlier plan applied), so the rollback saves it rather than removing it
   async function second() {
     const first = await planned(f, draft('init', [{ kind: 'create', path: 'docs/first.md', contents: 'first\n', owner: 'project' }]));
@@ -135,8 +145,9 @@ describe('row 5: a failed final journal save never records the plan as applied o
 
   it('the final save fails: the rollback runs on the journal on disk, and the plan is not recorded as applied', async () => {
     const plan = await second();
-    // journal saves: 1 the pending, 2 step 1 done, 3 the final save (fails), 4 the rolling-back mark, 5 the rollback's save
-    const err = await withFailingJournalSaves([3], () => applyPlan(f.root, applyOpts(f, plan))).catch((e: unknown) => e);
+    // the step's checkpoint is staging's progress file (A2-14), so the journal saves are: the pending, the final save
+    // (fails), the rolling-back mark, the rollback's save. The final one is picked by content, whatever its number.
+    const err = await withFailingJournalSaves(finalSave(plan.digest), () => applyPlan(f.root, applyOpts(f, plan))).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     expect(readFileSync(path.join(f.root, 'docs/a.md'), 'utf8')).toBe('a\n');
     const journal = await loadJournal(f.root);
@@ -146,7 +157,11 @@ describe('row 5: a failed final journal save never records the plan as applied o
 
   it("the rollback's save fails too: it says so, keeps pending rolling back on disk, and --rollback finishes", async () => {
     const plan = await second();
-    const err = await withFailingJournalSaves([3, 5], () => applyPlan(f.root, applyOpts(f, plan))).catch((e: unknown) => e);
+    const isFinal = finalSave(plan.digest);
+    const err = await withFailingJournalSaves(
+      (j, before) => isFinal(j) || rollbackSave(j, before),
+      () => applyPlan(f.root, applyOpts(f, plan)),
+    ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     // round 5, row 4: the whole message, so the branch that keeps it (and not "rolling back failed too") is held
     expect((err as Error).message).toBe(

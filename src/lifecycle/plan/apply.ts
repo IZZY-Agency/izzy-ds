@@ -1073,10 +1073,13 @@ export async function assertOwnState(root: string, env: NodeJS.ProcessEnv, uid =
 }
 async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | undefined): Promise<void> {
   if (uid === undefined || process.platform === 'win32') return;
-  // Codex review A2-9: `.izzy-ds` is a real folder (or absent) before anything under it is probed or named in a chown:
-  // through a link, the folders looked at, and the advice, would be another checkout's
-  await assertStateFolderReal(root);
+  // Codex review A2-9: nothing under `.izzy-ds` is probed or named in a chown unless it is a real folder (or absent):
+  // through a link, the folders looked at, and the advice, would be another checkout's. A link or a file there is not
+  // this check's to refuse: it returns with no advice, and the checks that read the state next refuse it as they always
+  // have (the journal read, assertStateFilesReal), each with its own code and remedy.
   const realRoot = await realpath(root);
+  const top = await lstat(path.join(realRoot, '.izzy-ds')).catch(() => null);
+  if (top !== null && !top.isDirectory()) return;
   const found: Owned[] = [];
   let dir: string | null;
   try {

@@ -1,6 +1,6 @@
 // Codex review group b, the ownership pre-check (assertOwnState, rule 1(d): an unclaimed staging folder is never in a
 // chown): A2-7 (the final target list keeps the exclusions), A2-8 (a folder that can't be listed is unknown, whoever owns
-// it), A2-9 (a linked `.izzy-ds` is refused before anything under it is probed), A2-10 (a folder this uid owns is looked
+// it), A2-9 (nothing under a linked `.izzy-ds` is probed; the state checks refuse it), A2-10 (a folder this uid owns is looked
 // into). No test here can chown: as in apply-round18.test.ts, assertOwnState's `uid` stands in for a user who isn't the
 // files' owner, and where a test needs one entry another uid really owns beside this user's own folders, it hard-links a
 // file root owns (/private/etc/hosts, /etc/hosts) into the repo: lstat sees uid 0, and nothing here writes through it.
@@ -9,7 +9,7 @@ import { chmodSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSyn
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { assertOwnState } from '../../src/lifecycle/plan/apply.js';
+import { assertOwnState, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
@@ -97,15 +97,19 @@ describe.skipIf(!posix)("A2-8: this user's own staging that can't be listed is n
   });
 });
 
-describe.skipIf(!posix)('A2-9: a linked .izzy-ds is refused before anything under it is probed', () => {
-  it("names the link, never the other checkout's staging in a chown", async () => {
+describe.skipIf(!posix)('A2-9: nothing under a linked .izzy-ds is probed; the state checks refuse the link', () => {
+  it("the ownership check names nothing (no chown of the other checkout's staging), and --rollback refuses the link", async () => {
     const other = realpathSync.native(tempDir('izzy-ds-other-'));
     reopen.push(() => void rm(other, { recursive: true, force: true }));
     mkdirSync(path.join(other, '.izzy-ds', 'staging'), { recursive: true });
+    // another checkout's staging this user can't list: probed through the link, it would be named (and chowned)
     chmodSync(path.join(other, '.izzy-ds', 'staging'), 0o000);
     reopen.push(() => chmodSync(path.join(other, '.izzy-ds', 'staging'), 0o755));
     symlinkSync(path.join(other, '.izzy-ds'), at('.izzy-ds'));
-    const m = await said(process.getuid!() + 1);
+    expect(await said(process.getuid!() + 1)).toBe('no refusal (undefined)');
+    const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    const m = (err as PlanError).message;
     expect(m).toMatch(/^\.izzy-ds is a link to .+; restore the folder, then run npx izzy-ds@\S+ apply --rollback$/);
     expect(chownOf(m)).toBe('');
   });
