@@ -4,7 +4,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
-import { findPoisonedKey, prettyJson } from '../json.js';
+import { jsonValueProblem, prettyJson } from '../json.js';
 import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, assertStateDirNotFile, directoryInTheWay, fileInTheWay, isDirectoryRead, isProjectEditPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
 import { PlanError, type LifecycleCommand, type Reversal } from './types.js';
@@ -124,8 +124,8 @@ const schema = z.strictObject({
 });
 
 function validate(json: unknown): Journal {
-  const poisoned = findPoisonedKey(json);
-  if (poisoned) throw new PlanError('invalid', `${JOURNAL_PATH}: ${poisoned}: forbidden key`);
+  const problem = jsonValueProblem(json);
+  if (problem) throw new PlanError('invalid', `${JOURNAL_PATH}: ${problem}`);
   const parsed = schema.safeParse(json);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;

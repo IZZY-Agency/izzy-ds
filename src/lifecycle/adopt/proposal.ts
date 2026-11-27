@@ -12,7 +12,7 @@ import { requiredStandardTokens, standardMatch, STANDARD_TOKENS } from '../../co
 import type { Platform } from '../../core/types.js';
 import { RESERVED_SEGMENTS } from '../../tokens/dtcg.js';
 import { APPEARANCES, type Appearance } from '../../tokens/resolver.js';
-import { findPoisonedKey } from '../json.js';
+import { jsonValueProblem } from '../json.js';
 import { PlanError } from '../plan/types.js';
 import type { ScanResult } from './scan.js';
 import { dimensionPx, dtcgValue, fontFamilies, oklabOf, parseColor, srgbHex } from './values.js';
@@ -464,7 +464,7 @@ const proposalSchema = z.strictObject({
 // A proposal is five levels deep (proposal, clusters, cluster, members, member); anything far deeper is not one.
 const MAX_JSON_DEPTH = 32;
 
-// The deepest nesting of `{` and `[` outside strings, in one pass: findPoisonedKey and zod recurse, so a text nested
+// The deepest nesting of `{` and `[` outside strings, in one pass: zod recurses, so a text nested
 // 100 000 levels deep must be refused before either reads it.
 function jsonDepth(text: string): number {
   let depth = 0;
@@ -491,8 +491,8 @@ export function parseProposal(json: string): Proposal {
   } catch (err) {
     throw new PlanError('invalid', `${PROPOSAL_PATH} is not valid JSON: ${(err as Error).message}`);
   }
-  const poisoned = findPoisonedKey(value);
-  if (poisoned !== null) throw new PlanError('invalid', `${PROPOSAL_PATH}: the key ${poisoned} is not allowed`);
+  const problem = jsonValueProblem(value);
+  if (problem !== null) throw new PlanError('invalid', `${PROPOSAL_PATH}: ${problem}`);
   const parsed = proposalSchema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;

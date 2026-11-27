@@ -41,7 +41,7 @@ import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { isRepoPath, mkdirSafe, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
-import { findPoisonedKey, prettyJson } from '../json.js';
+import { jsonValueProblem, prettyJson } from '../json.js';
 import { EXACT_VERSION, cliCommand, kitVersion, localCli } from '../package.js';
 import {
   assertRootMayStart,
@@ -237,7 +237,7 @@ async function readRecords(dir: string, env: NodeJS.ProcessEnv): Promise<Map<str
   } catch {
     json = undefined;
   }
-  const parsed = findPoisonedKey(json) === null ? recordsSchema.safeParse(json) : null;
+  const parsed = jsonValueProblem(json) === null ? recordsSchema.safeParse(json) : null;
   if (!parsed?.success) throw new PlanError('user-dir', `${file} is not a record izzy-ds wrote; delete it and re-run`);
   return new Map(Object.entries(parsed.data.transactions));
 }
@@ -1383,7 +1383,7 @@ async function readSteps(root: string, id: string): Promise<PendingRecord | null
     const abs = path.join(await resolveInside(root, '.'), ...stepsFile(id).split('/'));
     if (!(await lstat(abs).catch(() => null))?.isFile()) return null;
     const json: unknown = JSON.parse(await readTextSafe(root, stepsFile(id)));
-    const parsed = findPoisonedKey(json) === null ? stepsSchema.safeParse(json) : null;
+    const parsed = jsonValueProblem(json) === null ? stepsSchema.safeParse(json) : null;
     if (!parsed?.success || parsed.data.id !== id) return null;
     const t = parsed.data;
     const paths = Object.keys(t.backups).sort();

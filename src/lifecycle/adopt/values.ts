@@ -4,7 +4,7 @@
 import { converter, formatHex, formatHex8, inGamut, parse, toGamut, type Color } from 'culori';
 import type { DtcgType } from '../../core/names.js';
 import { validateValue } from '../../tokens/dtcg.js';
-import { findPoisonedKey } from '../json.js';
+import { jsonValueProblem } from '../json.js';
 
 export type ColorValue = { colorSpace: string; components: (number | 'none')[]; alpha?: number; hex: string };
 export type DimensionValue = { value: number; unit: 'px' };
@@ -128,7 +128,7 @@ const CUBIC_BEZIER = /^cubic-bezier\(([^()]*)\)$/;
 function jsonValue(raw: string): unknown {
   try {
     const v: unknown = JSON.parse(raw);
-    return findPoisonedKey(v) === null ? v : undefined;
+    return jsonValueProblem(v) === null ? v : undefined;
   } catch {
     return undefined;
   }

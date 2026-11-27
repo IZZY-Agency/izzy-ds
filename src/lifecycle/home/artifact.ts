@@ -18,7 +18,7 @@ import type { CheckUnitResult } from '../../core/types.js';
 import { headCommit } from '../../check/git.js';
 import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
-import { findPoisonedKey, prettyJson, readJsonSource } from '../json.js';
+import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
@@ -75,8 +75,8 @@ export function parseArtifact(json: string): HomeArtifact {
   const read = readJsonSource(json);
   if (!read.ok) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} is not readable JSON (${read.reason})`);
   const value: unknown = JSON.parse(json);
-  const poisoned = findPoisonedKey(value);
-  if (poisoned !== null) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} has a forbidden key at ${poisoned}`);
+  const problem = jsonValueProblem(value);
+  if (problem !== null) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH}: ${problem}`);
   const parsed = SCHEMA.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;

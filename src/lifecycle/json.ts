@@ -27,21 +27,40 @@ export function prettyJson(value: unknown): string {
   return JSON.stringify(sortKeys(value), null, 2) + '\n';
 }
 
+// The deepest nesting a plan, journal, manifest or other repository JSON value may have (the depth the kit's JSON readers allow elsewhere).
+export const MAX_JSON_DEPTH = 256;
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-// Dotted path of the first forbidden object key anywhere in a parsed JSON value, or null. Plan, journal and manifest
-// files are refused with such a key: an own "__proto__" would become a prototype the moment code copies it.
-export function findPoisonedKey(value: unknown, at: string[] = []): string | null {
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      const r = findPoisonedKey(value[i], [...at, String(i)]);
-      if (r) return r;
+
+/**
+ * The first problem with a parsed JSON value from the repository, as `<dotted path>: <message>`, or null: a forbidden
+ * key (`__proto__`, `constructor`, `prototype`), or nesting deeper than
+ * MAX_JSON_DEPTH. One iterative walk, each node visited once with a link to its parent (Codex review A1-11: the recursive
+ * findPoisonedKey walk copied the ancestor path at every level, quadratic, and overflowed the stack on a deep value before any check).
+ */
+export function jsonValueProblem(value: unknown): string | null {
+  interface Node { value: unknown; key: string | null; parent: Node | null; depth: number }
+  const pathOf = (n: Node, last?: string): string => {
+    const parts: string[] = last === undefined ? [] : [last];
+    for (let at: Node | null = n; at !== null && at.key !== null; at = at.parent) parts.push(at.key);
+    parts.reverse();
+    return parts.length > 12 ? `${parts.slice(0, 12).join('.')}.…` : parts.join('.') || '(root)';
+  };
+  const stack: Node[] = [{ value, key: null, parent: null, depth: 0 }];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (n.value === null || typeof n.value !== 'object') continue;
+    if (n.depth >= MAX_JSON_DEPTH) return `${pathOf(n)}: nested deeper than ${MAX_JSON_DEPTH} levels`;
+    const children: Node[] = [];
+    if (Array.isArray(n.value)) {
+      for (let i = 0; i < n.value.length; i++) children.push({ value: n.value[i], key: String(i), parent: n, depth: n.depth + 1 });
+    } else {
+      for (const k of Object.keys(n.value)) {
+        if (FORBIDDEN_KEYS.has(k)) return `${pathOf(n, k)}: forbidden key`;
+        children.push({ value: (n.value as Record<string, unknown>)[k], key: k, parent: n, depth: n.depth + 1 });
+      }
     }
-  } else if (value !== null && typeof value === 'object') {
-    for (const k of Object.keys(value)) {
-      if (FORBIDDEN_KEYS.has(k)) return [...at, k].join('.');
-      const r = findPoisonedKey((value as Record<string, unknown>)[k], [...at, k]);
-      if (r) return r;
-    }
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!); // first child on top: source order
   }
   return null;
 }
@@ -71,9 +90,8 @@ export type JsonSpan = { start: number; end: number } & (
   | { kind: 'literal'; value: boolean | null }
 );
 
-// Deeper than any settings or package file; a deeper one is refused rather than walked. Every value counts as a
-// level, the top one included, so 256 is the most a text may nest.
-const MAX_JSON_DEPTH = 256;
+// MAX_JSON_DEPTH (above) is deeper than any settings or package file; a deeper text is refused rather than walked.
+// Every value counts as a level, the top one included, so 256 is the most a text may nest.
 
 class UnreadableJson extends Error {
   constructor(readonly reason: 'duplicate-key' | 'too-deep') {

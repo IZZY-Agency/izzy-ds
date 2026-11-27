@@ -2,7 +2,7 @@
 // file whose digest no longer matches was modified locally and is never overwritten (finalize.ts).
 import { z } from 'zod';
 import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
-import { findPoisonedKey, prettyJson } from '../json.js';
+import { jsonValueProblem, prettyJson } from '../json.js';
 import { MARKER_PATTERN } from './blocks.js';
 import { DIGEST_PATTERN, MANIFEST_PATH, assertStateDirNotFile, directoryInTheWay, fileInTheWay, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { PlanError, type AgentId } from './types.js';
@@ -68,8 +68,8 @@ const schema = z.strictObject({
 });
 
 function validate(json: unknown): KitManifest {
-  const poisoned = findPoisonedKey(json);
-  if (poisoned) throw new PlanError('invalid', `${MANIFEST_PATH}: ${poisoned}: forbidden key`);
+  const problem = jsonValueProblem(json);
+  if (problem) throw new PlanError('invalid', `${MANIFEST_PATH}: ${problem}`);
   const parsed = schema.safeParse(json);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
