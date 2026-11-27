@@ -63,8 +63,8 @@ describe('the install runs only on the lockfile the plan approved (S1-1, S2-4, S
     it(`${name}: refused, naming both lockfiles`, async () => {
       const { root, info, approved, now } = await approvedThen(files, 'web', change);
       expect(now?.lockfile).not.toBe(info.lockfile); // the change really moved what the install rewrites
-      // the lockfile that moved in is a plain file with the right manager: without `approved` the old check let it run
-      await expect(assertInstallTarget(root, 'web', info.pm)).resolves.toBeTypeOf('string');
+      // the lockfile that moved in is a plain file with the right manager: only the approval tells it from the planned one
+      await expect(assertInstallTarget(root, 'web', info.pm, { path: now!.lockfile, digests: [digest(root, now!.lockfile)] })).resolves.toBeTypeOf('string');
       const refused = assertInstallTarget(root, 'web', info.pm, approved);
       await expect(refused).rejects.toMatchObject({ code: 'stale' });
       await expect(refused).rejects.toThrow(`now rewrites ${now!.lockfile}, but the plan named and backed up ${approved.path}`);

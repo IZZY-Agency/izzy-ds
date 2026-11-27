@@ -480,7 +480,7 @@ function assertApprovedLockfile(now: string, approved: ApprovedLockfile, held: s
   }
 }
 
-export async function assertInstallTarget(root: string, packageDir: string, pm: PackageManager, approved?: ApprovedLockfile): Promise<string> {
+export async function assertInstallTarget(root: string, packageDir: string, pm: PackageManager, approved: ApprovedLockfile): Promise<string> {
   const stale = (why: string) => new PlanError('stale', `${why}; plan the command again`);
   const problem = packageDirProblem(packageDir);
   if (problem !== null) throw stale(problem);
@@ -513,9 +513,7 @@ export async function assertInstallTarget(root: string, packageDir: string, pm: 
   if (now.conflict !== undefined) throw stale(now.conflict);
   const rewritten = await lstat(path.join(await realpath(root), ...now.lockfile.split('/'))).catch(() => null);
   if (rewritten === null || !rewritten.isFile()) throw stale(`${escapeControls(now.lockfile)} isn't a plain file any more`);
-  if (approved !== undefined) {
-    const held = await readBytesSafe(root, now.lockfile).then(sha256, () => null);
-    assertApprovedLockfile(now.lockfile, approved, held, stale);
-  }
+  const held = await readBytesSafe(root, now.lockfile).then(sha256, () => null);
+  assertApprovedLockfile(now.lockfile, approved, held, stale);
   return dir;
 }

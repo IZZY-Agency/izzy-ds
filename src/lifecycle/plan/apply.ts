@@ -72,7 +72,7 @@ import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } fr
 import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
-import { assertInstallTarget } from '../detect.js';
+import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
@@ -2481,7 +2481,25 @@ async function recordRunResults(root: string, record: PendingRecord, env: NodeJS
  * same install-target check at the launch boundary (S3-3), and `start`, which starts the command in the folder that check
  * validated and throws on a non-zero exit.
  */
-async function prepareRun(ctx: Context, step: RunStep): Promise<{ recheck: () => Promise<void>; start: () => Promise<void> }> {
+// Codex re-check 3, S1-1, S2-4, S3-1, S4-1: the lockfile `plan` approved for its install, which every launch (first run and
+// resume) hands to assertInstallTarget: the one `base` path no step changes whose name is a lockfile's (the planners put
+// exactly the lockfile detection picked there: wire's and setup's `reads: [lockfile]`), and every digest it may hold right
+// before a launch: its base digest, and each state a run step of this transaction already left it in (`results`, and
+// `byStep` under a run step's index: what recordRunResults recorded once that command exited). A file step's planned
+// result never counts. A plan naming none, or naming it absent, gets no install.
+function approvedLockfile(plan: Plan, record: PendingRecord): ApprovedLockfile {
+  const touched = new Set(plan.steps.flatMap((st) => (stepPath(st) === null ? [] : [stepPath(st)!])));
+  const named = Object.keys(plan.base).filter((p) => LOCKFILE_NAMES.has(path.posix.basename(p)) && !touched.has(p));
+  const lockfile = named.length === 1 ? named[0]! : undefined;
+  const base = lockfile === undefined ? null : plan.base[lockfile];
+  if (lockfile === undefined || base === null || base === undefined) throw new PlanError('stale', 'the plan names no lockfile for its install; plan the command again');
+  const runs = new Set(plan.steps.flatMap((st, i) => (st.kind === 'run' ? [i] : [])));
+  const ran = (record.byStep?.[lockfile] ?? []).filter(([i]) => runs.has(i)).map(([, d]) => d);
+  const digests = [base, ...(resultsOf(record, lockfile) ?? []), ...ran].filter((d): d is string => d !== null);
+  return { path: lockfile, digests: [...new Set(digests)] };
+}
+
+async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): Promise<{ recheck: () => Promise<void>; start: () => Promise<void> }> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   const manager = ctx.plan.packageManager;
@@ -2489,7 +2507,8 @@ async function prepareRun(ctx: Context, step: RunStep): Promise<{ recheck: () =>
   const [bin, flag, dir, ...rest] = step.command;
   const install = manager !== null && bin === pm!.install[0];
   // first, so a package dir that became a link is refused naming where it leads
-  const target = install ? await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager) : null;
+  const approved = install ? approvedLockfile(ctx.plan, record) : null;
+  const target = install ? await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager, approved!) : null;
   for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
   // Codex review A3-3: Corepack picks pnpm or Yarn from the folder the process starts in, before the manager reads its dir
   // flag, so their `<dirFlag> <packageDir>` right after the binary becomes the folder the install starts in (the one
@@ -2508,7 +2527,7 @@ async function prepareRun(ctx: Context, step: RunStep): Promise<{ recheck: () =>
     // command, and, as for every check here, nothing is recorded as the command's
     recheck: async () => {
       if (!install) return;
-      const now = await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager);
+      const now = await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager, approved!);
       if (now !== target) throw new PlanError('stale', `packageDir ${ctx.plan.packageDir} now resolves to ${now}, not ${target!}; plan the command again`);
     },
     start: async () => {
@@ -2801,7 +2820,7 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
     const ctx = await context(root, plan, journal, opts);
     if (step.kind === 'run') {
       ctx.top = await assertNoCommittedNodeModules(root, step.command);
-      const launch = await prepareRun(ctx, step);
+      const launch = await prepareRun(ctx, step, record);
       await launch.recheck();
       return launch.start();
     }
@@ -3401,7 +3420,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       if (step.kind === 'run') {
         // Codex re-check R2-3, R3-1: every check first; a refusal there started nothing, so the in-process rollback keeps
         // its write guard (`wrote`) and a file the team saved meanwhile stays theirs
-        const launch = await prepareRun({ ...ctx, journal }, step);
+        const launch = await prepareRun({ ...ctx, journal }, step, record);
         // what the command changed in the journaled files is recorded once it exits, whatever its exit code (round 9, row
         // 3): the apply's own, so a rollback after a later stop reverts it (recordRunResults: against the states right
         // before it started)

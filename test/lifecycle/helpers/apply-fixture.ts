@@ -66,8 +66,15 @@ export async function withLockfile(root: string, pm: PackageManager, packageDir 
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   });
 }
+// It also names that lockfile in the draft's `reads`, as wire and setup do (`reads: [lockfile]`), when the draft sets none:
+// apply hands the plan's lockfile to every install launch (Codex re-check 3, S1-1), and refuses an install whose plan names
+// none. A draft with its own `reads` keeps them.
 export async function planned(f: Fixture, d: PlanDraft): Promise<Plan> {
-  if (d.packageManager != null && (d.steps ?? []).some((s) => s.kind === 'run')) await withLockfile(f.root, d.packageManager, d.packageDir ?? '.');
+  if (d.packageManager != null && (d.steps ?? []).some((s) => s.kind === 'run')) {
+    await withLockfile(f.root, d.packageManager, d.packageDir ?? '.');
+    const dir = d.packageDir ?? '.';
+    if (d.reads === undefined) d = { ...d, reads: [dir === '.' ? LOCKFILES[d.packageManager] : `${dir}/${LOCKFILES[d.packageManager]}`] };
+  }
   const plan = await finalizePlan(f.root, d, undefined, f.env);
   await recordPlan(f.root, plan, f.env);
   await writePlan(f.root, plan);
