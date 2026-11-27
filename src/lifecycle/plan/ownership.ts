@@ -50,9 +50,8 @@ export const HOOK_HOSTS: readonly string[] = ['.claude/settings.json', '.codex/h
 export const SCHEMA_BEARING: readonly string[] = ['.izzy-ds/config.json', 'specs/**/*.md'];
 
 const ROOT = homeLayout({ role: 'both' });
-// A consumer's generated root copies of the home's files (spec §9.4): only `sync` writes them. With packageDir below
-// the root, DESIGN.md and the sidecar beside it too (consumerCopies, PR #21 review).
-export const CONSUMER_ROOT_COPIES: readonly string[] = [ROOT.product, ROOT.design, ROOT.sidecar];
+// A consumer's generated copies of the home's files (spec §9.4): only `sync` writes them, at the root and, with
+// packageDir below the root, DESIGN.md and the sidecar beside it too (consumerCopies, PR #21 review).
 const consumerCopyPaths = (packageDir: string): string[] => consumerCopies({ packageDir }).map((c) => c.at);
 // In a home or both repo only `izzy-ds build` writes these (Plan 1): they mix generated parts with project prose
 // and impeccable's sidecar sections.
