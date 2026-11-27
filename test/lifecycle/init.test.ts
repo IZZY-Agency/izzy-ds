@@ -1035,16 +1035,17 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     expect(fileSteps(codex)).toEqual(['.codex/hooks.json']);
     expect(codex.conflicts).toEqual([]);
 
-    for (const [over, flag, given, onDisk] of [
-      [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"'],
-      [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"'],
-      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."'],
+    for (const [over, flag, given, onDisk, wayOut] of [
+      [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"', 'pass --locales en,fr,ar'],
+      [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"', 'pass --a11y AA'],
+      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."', 'drop --package-dir'],
     ] as const) {
       const err = await setup(r, over as Partial<SetupOptions>).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
       expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
-      // PR #21 review: update isn't built in this version, so the way out is to drop the flag
-      expect((err as Error).message).toContain(`so drop ${flag}, then run init --scaffold again`);
+      // PR #21 review: update isn't built in this version, so the way out is to drop an optional flag, or to pass a
+      // required one (init --scaffold requires it) with the configured value
+      expect((err as Error).message).toContain(`so ${wayOut}, then run init --scaffold again`);
       expect((err as Error).message).not.toContain(' update');
     }
     expect(read(r.root, CONFIG_PATH)).toBe(config);

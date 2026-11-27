@@ -14,7 +14,7 @@ import { fold } from '../check/files.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
 import { UnsafePathError, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
-import type { Generator, Spec } from '../core/seams.js';
+import type { GeneratedFile, Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
 import { parseSpec } from '../spec/parse.js';
@@ -480,37 +480,46 @@ export const codeownersGenerator: Generator = {
       if (!(err instanceof OwnersError)) throw err;
       throw new BuildError(`${OWNERS_PATH}:${err.line}: ${err.message}`, { generator: GENERATOR, path: OWNERS_PATH, cause: err });
     }
-    if (owners.length === 0) return [];
-    const { specs } = await loadSpecs(root, homeLayout(config).specs);
-    let at: string;
-    try {
-      at = await codeownersPath(root);
-    } catch (err) {
-      if (!(err instanceof PlanError)) throw err;
-      throw new BuildError(err.message.replace(/run the command again$/, 'build again'), { generator: GENERATOR, path: CODEOWNERS_CANDIDATES[0], cause: err });
-    }
-    try {
-      const read = await readUtf8Optional(root, at);
-      if (read === NOT_UTF8) throw new BuildError(`${at}: is not valid UTF-8 text; not changed`, { generator: GENERATOR, path: at });
-      const text = read ?? '';
-      const block = renderCodeownersBlock({ owners, ...implementationsOf(config, specs), consumer: false });
-      const found = findBlock(text, at, CODEOWNERS_MARKER);
-      if (found && !isKitBlock(found.content, config, specs, owners))
-        throw new BuildError(`${at}: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again`, {
-          generator: GENERATOR,
-          path: at,
-        });
-      const contents = upsertBlock(text, at, CODEOWNERS_MARKER, block);
-      const big = tooLargeReason(contents, 'build');
-      if (big !== null) throw new BuildError(`${at}: ${big}`, { generator: GENERATOR, path: at });
-      return [{ path: at, contents }];
-    } catch (err) {
-      if (err instanceof BuildError) throw err;
-      throw new BuildError(err instanceof BlockError ? err.message : `${at}: ${err instanceof Error ? err.message : String(err)}`, {
-        generator: GENERATOR,
-        path: at,
-        cause: err,
-      });
-    }
+    return codeownersFileFor(root, config, owners);
   },
 };
+
+/**
+ * What the CODEOWNERS generator writes for `owners` (none: nothing), with every check it makes: the whole file with
+ * only the block replaced, or a BuildError. setup previews its first build with the owners it plans (PR #21 review),
+ * before the owners file that turns the generator on exists.
+ */
+export async function codeownersFileFor(root: string, config: Config, owners: readonly string[]): Promise<GeneratedFile[]> {
+  if (owners.length === 0) return [];
+  const { specs } = await loadSpecs(root, homeLayout(config).specs);
+  let at: string;
+  try {
+    at = await codeownersPath(root);
+  } catch (err) {
+    if (!(err instanceof PlanError)) throw err;
+    throw new BuildError(err.message.replace(/run the command again$/, 'build again'), { generator: GENERATOR, path: CODEOWNERS_CANDIDATES[0], cause: err });
+  }
+  try {
+    const read = await readUtf8Optional(root, at);
+    if (read === NOT_UTF8) throw new BuildError(`${at}: is not valid UTF-8 text; not changed`, { generator: GENERATOR, path: at });
+    const text = read ?? '';
+    const block = renderCodeownersBlock({ owners: [...owners], ...implementationsOf(config, specs), consumer: false });
+    const found = findBlock(text, at, CODEOWNERS_MARKER);
+    if (found && !isKitBlock(found.content, config, specs, owners))
+      throw new BuildError(`${at}: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again`, {
+        generator: GENERATOR,
+        path: at,
+      });
+    const contents = upsertBlock(text, at, CODEOWNERS_MARKER, block);
+    const big = tooLargeReason(contents, 'build');
+    if (big !== null) throw new BuildError(`${at}: ${big}`, { generator: GENERATOR, path: at });
+    return [{ path: at, contents }];
+  } catch (err) {
+    if (err instanceof BuildError) throw err;
+    throw new BuildError(err instanceof BlockError ? err.message : `${at}: ${err instanceof Error ? err.message : String(err)}`, {
+      generator: GENERATOR,
+      path: at,
+      cause: err,
+    });
+  }
+}
