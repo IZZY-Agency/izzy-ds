@@ -24,6 +24,8 @@ import { kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
 import { fold } from '../../check/files.js';
+import { isProjectEditPath } from '../plan/paths.js';
+import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
 
 export const ARTIFACT_PATH = 'dist/artifact.json';
 export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
@@ -186,6 +188,7 @@ export const homeArtifactGenerator: Generator = {
     const generated = written.files.filter((f) => f.path !== ARTIFACT_PATH);
 
     const hashes = new Map<string, string>();
+    const sizes = new Map<string, number>();
     const names = new Set<string>();
     const take = (rel: string, bytes: string | Uint8Array, who: string) => {
       if (!isAllowedArtifactPath(rel)) {
@@ -199,6 +202,17 @@ export const homeArtifactGenerator: Generator = {
           `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; check it out with LF: add "${rel} text eol=lf" (or "* text eol=lf") to .gitattributes, run git add --renormalize . and check the file out again, then build`,
         );
       }
+      // A4-11: the consumer's own rules, so a release no consumer can install is refused here, naming the path: the plan
+      // engine's class for the mounted copy (sync's creates), UTF-8 text, and the fetch's per-file size
+      if (!isProjectEditPath(`${HOME_DIR}/${rel}`)) {
+        throw new ArtifactError(rel, `${rel} can't be mirrored by a consumer: ${HOME_DIR}/${rel} isn't a path izzy-ds plans (no trailing dot or space, no ':', a ~N short name, a control character, non-NFC text or a letter such as ß whose case fold differs); rename it`);
+      }
+      const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : bytes;
+      if ((typeof bytes === 'string' && !bytes.isWellFormed()) || (typeof bytes !== 'string' && utf8OrNull(bytes) === null)) {
+        throw new ArtifactError(rel, `${rel} isn't UTF-8 text; a consumer installs text files only`);
+      }
+      if (data.byteLength > MAX_HOME_FILE_BYTES) throw new ArtifactError(rel, `${rel} is ${data.byteLength} bytes; a consumer fetches a home file of at most 16 MiB`);
+      sizes.set(rel, data.byteLength);
       hashes.set(rel, sha256(bytes));
     };
     // The DESIGN.md copies below a packageDir (design-md/mirror.ts) repeat the root files for impeccable's lookup in the
@@ -252,7 +266,18 @@ export const homeArtifactGenerator: Generator = {
       inputsDigest: sha256(prettyJson(files)),
       files,
     };
-    return [{ path: ARTIFACT_PATH, contents: prettyJson(artifact) }];
+    const contents = prettyJson(artifact);
+    // the fetch's other caps (A4-11): the files listed, and every mirrored byte with dist/artifact.json's own
+    if (Object.keys(files).length > MAX_HOME_FILES) {
+      throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
+    }
+    let total = Buffer.byteLength(contents, 'utf8');
+    if (total > MAX_HOME_FILE_BYTES) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would be ${total} bytes; a consumer fetches a home file of at most 16 MiB`);
+    for (const rel of Object.keys(files)) {
+      total += sizes.get(rel)!;
+      if (total > MAX_HOME_TOTAL_BYTES) throw new ArtifactError(rel, `${rel} takes the home's files past ${MAX_HOME_TOTAL_BYTES} bytes together, more than a consumer fetches`);
+    }
+    return [{ path: ARTIFACT_PATH, contents }];
   },
 };
 
