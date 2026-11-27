@@ -5,6 +5,7 @@ import { parse as parseYaml } from 'yaml';
 import type { Compat } from '../core/compat.js';
 import { readTextHeadSafe } from '../core/safe-fs.js';
 import { EXACT_VERSION } from './package.js';
+import type { ImpeccableRecord, KitManifest } from './plan/manifest.js';
 import type { AgentId, ApplyStep, HookListing } from './plan/types.js';
 
 export interface ImpeccableRelease {
@@ -96,6 +97,15 @@ function frontmatterVersion(text: string): string | null {
   return typeof v === 'string' && v.length <= MAX_VERSION && VERSION.test(v) ? v : null;
 }
 
+/** The skill version in one agent's SKILL.md (first 16 KB), or null when it is absent, unreadable or has no semver version. */
+export async function readBundleVersion(root: string, agent: AgentId): Promise<string | null> {
+  try {
+    return frontmatterVersion(await readTextHeadSafe(root, IMPECCABLE_SKILL_FILES[agent], MAX_FRONTMATTER));
+  } catch {
+    return null; // absent, or not a plain file inside the repo
+  }
+}
+
 /**
  * The `version` in the frontmatter of the first existing of the claude-code, codex and cursor skill files, or null
  * when none exists, that file has no semver-shaped version in its first 16 KB, or it can't be read (a link leaving the
@@ -103,7 +113,8 @@ function frontmatterVersion(text: string): string | null {
  *
  * This is the version of the installed skill bundle, not of the impeccable CLI that installed it, and it is not
  * comparable to compat.tools.impeccable: `npx impeccable@4.7.0 install` downloads the current skill release, so on
- * 2026-11-26 it wrote skills whose SKILL.md says 4.11.1 (Task 4 fix round 1, the report's open question for the owner).
+ * 2026-11-26 it wrote skills whose SKILL.md says 4.11.1. The manifest records what was installed (`impeccable` in
+ * plan/manifest.ts, written by apply from impeccableRecordAfter) and checkImpeccableRecord compares the files with it.
  */
 export async function installedImpeccableVersion(root: string): Promise<string | null> {
   for (const rel of SKILL_FILES) {
@@ -116,4 +127,69 @@ export async function installedImpeccableVersion(root: string): Promise<string |
     return frontmatterVersion(text);
   }
   return null;
+}
+
+const PROVIDER_AGENT: Record<string, AgentId> = { claude: 'claude-code', codex: 'codex', cursor: 'cursor' };
+const AGENT_ORDER: AgentId[] = ['claude-code', 'codex', 'cursor'];
+
+/** The installer pin and agents of an impeccable install run step's command, or null for any other command. */
+function installOf(command: readonly string[]): { installer: string; agents: AgentId[] } | null {
+  if (command[0] !== 'npx' || !command[1]?.startsWith('impeccable@') || command[2] !== 'install') return null;
+  const flag = command.find((a) => a.startsWith('--providers='));
+  const agents = (flag === undefined ? [] : flag.slice('--providers='.length).split(',')).flatMap((p) => (Object.hasOwn(PROVIDER_AGENT, p) ? [PROVIDER_AGENT[p]!] : []));
+  return { installer: command[1].slice('impeccable@'.length), agents };
+}
+
+/**
+ * The record apply saves in the manifest once the plan's steps ran: when `steps` hold an impeccable install, the installer
+ * pin it ran at and, for every agent it installed, the bundle version now on disk (an agent whose skill holds no readable
+ * version is left out); the agents it did not install keep what `previous` recorded. Without an install step, `previous`.
+ */
+export async function impeccableRecordAfter(root: string, steps: readonly ApplyStep[], previous: ImpeccableRecord | undefined): Promise<ImpeccableRecord | undefined> {
+  let record = previous;
+  for (const step of steps) {
+    const install = step.kind === 'run' ? installOf(step.command) : null;
+    if (install === null) continue;
+    const bundles: ImpeccableRecord['bundles'] = { ...record?.bundles };
+    for (const agent of install.agents) {
+      const found = await readBundleVersion(root, agent);
+      if (found === null) delete bundles[agent];
+      else bundles[agent] = found;
+    }
+    record = { installer: install.installer, bundles };
+  }
+  return record;
+}
+
+export interface ImpeccableFinding {
+  agent: AgentId;
+  state: 'ok' | 'drift' | 'unrecorded';
+  recorded: string | null;
+  onDisk: string | null;
+  message: string | null; // null when ok
+}
+
+/**
+ * Compares each agent's installed impeccable skill with what the manifest recorded, never with compat's pin: that is the
+ * installer's version, and the bundle it downloads is a different one. One finding per agent that has a record or a skill
+ * file, in the order claude-code, codex, cursor. `cli` is the izzy-ds prefix for printed commands (cliCommand); the way
+ * out of drift, and the way to record, is the command that runs the install again.
+ */
+export async function checkImpeccableRecord(root: string, manifest: KitManifest, cli: string): Promise<ImpeccableFinding[]> {
+  const findings: ImpeccableFinding[] = [];
+  for (const agent of AGENT_ORDER) {
+    const recorded = manifest.impeccable?.bundles[agent] ?? null;
+    const onDisk = await readBundleVersion(root, agent);
+    const file = IMPECCABLE_SKILL_FILES[agent];
+    const again = `run ${cli} init --agents ${agent} to install it again and record it`;
+    if (recorded === null && onDisk === null) continue;
+    if (recorded === onDisk) findings.push({ agent, state: 'ok', recorded, onDisk, message: null });
+    else if (recorded === null) {
+      findings.push({ agent, state: 'unrecorded', recorded, onDisk, message: `impeccable ${onDisk} in ${file} is not recorded in the manifest (an older manifest, or installed by hand); ${again}` });
+    } else {
+      const now = onDisk === null ? `${file} is missing or holds no version` : `${file} holds ${onDisk}`;
+      findings.push({ agent, state: 'drift', recorded, onDisk, message: `impeccable changed since izzy-ds installed it: the manifest recorded ${recorded}, ${now}; ${again}` });
+    }
+  }
+  return findings;
 }

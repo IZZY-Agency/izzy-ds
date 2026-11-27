@@ -63,7 +63,8 @@ import {
 import { blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere, plansMadeHere } from './consent.js';
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
-import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type KitManifest } from './manifest.js';
+import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type ImpeccableRecord, type KitManifest } from './manifest.js';
+import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
 import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
@@ -2657,7 +2658,7 @@ async function finishedAfterStop(root: string, record: PendingRecord, outcome: R
 
 // The manifest once the plan is applied: every kit create's digest and source, kit deletes dropped, and every managed
 // block the plan wrote at the digest of what it holds now (an emptied block is dropped).
-function manifestAfter(manifest: KitManifest, plan: Plan, final: ReadonlyMap<string, Bytes | null>, version: string): KitManifest {
+function manifestAfter(manifest: KitManifest, plan: Plan, final: ReadonlyMap<string, Bytes | null>, version: string, impeccable?: ImpeccableRecord): KitManifest {
   const files = new Map(Object.entries(manifest.files));
   const blocks = new Map(Object.entries(manifest.blocks));
   for (const step of plan.steps) {
@@ -2670,7 +2671,7 @@ function manifestAfter(manifest: KitManifest, plan: Plan, final: ReadonlyMap<str
       else blocks.delete(blockKey(step.path, step.marker));
     }
   }
-  return { version: 1, kit: version, files: Object.fromEntries(files), blocks: Object.fromEntries(blocks) };
+  return { version: 1, kit: version, files: Object.fromEntries(files), blocks: Object.fromEntries(blocks), ...(impeccable ?? manifest.impeccable ? { impeccable: (impeccable ?? manifest.impeccable)! } : {}) };
 }
 
 // The journal entry: the plan's integration edits (set-platform-config included, as an edit of the config), the
@@ -2863,7 +2864,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     }
     // 7. the manifest, then the journal entry with pending cleared
     index = null;
-    const manifest = manifestAfter(await loadManifest(root), plan, final, version);
+    // what an impeccable install step left on disk is read now, after every step ran, so the record exists only when the run succeeded
+    const before = await loadManifest(root);
+    const manifest = manifestAfter(before, plan, final, version, await impeccableRecordAfter(root, plan.steps, before.impeccable));
     // the manifest a run step changed is saved with that change kept: recorded first, so a stop right after the save
     // reverts it rather than taking it for the team's (round 8, row 2). Begin recorded the one with no run step's change
     record = await recordResults(root, record, env, [[MANIFEST_PATH, sha256(manifestText(manifest))]]);

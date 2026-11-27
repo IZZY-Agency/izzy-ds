@@ -5,7 +5,8 @@ import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN } from './blocks.js';
 import { DIGEST_PATTERN, MANIFEST_PATH, assertStateDirNotFile, directoryInTheWay, fileInTheWay, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
-import { PlanError } from './types.js';
+import { PlanError, type AgentId } from './types.js';
+import { EXACT_VERSION } from '../package.js';
 import { codeOf } from '../errno.js';
 
 export { MANIFEST_PATH } from './paths.js';
@@ -16,6 +17,15 @@ export interface KitManifest {
   // kit-managed files; source = the create step's Plan 0 `source` (package-relative origin), null when the step had none
   files: Record<string, { digest: string; source: string | null }>;
   blocks: Record<string, string>; // blockKey -> blockDigest
+  // What the impeccable install step left on disk (owner ruling 2026-11-27): `npx impeccable@<pin> install` downloads the
+  // current skill bundle, not the pinned one, so the bundle version is read from the installed skill files after the run
+  // step and recorded per agent, with the installer pin that was run. Absent: nothing recorded (an older manifest, or
+  // impeccable installed by hand).
+  impeccable?: ImpeccableRecord;
+}
+export interface ImpeccableRecord {
+  installer: string; // the pin the install ran at (compat.tools.impeccable)
+  bundles: Partial<Record<AgentId, string>>; // the SKILL.md version each agent's install held afterwards
 }
 
 export function blockKey(path: string, marker: string): string {
@@ -36,11 +46,18 @@ const isBlockKey = (k: string): boolean => {
   return at > 0 && isProjectEditPath(k.slice(0, at)) && !isStatePath(k.slice(0, at)) && MARKER_PATTERN.test(k.slice(at + 1));
 };
 
+const version = z.string().max(64).refine((v) => EXACT_VERSION.test(v), { message: 'must be an exact semver version' });
+const impeccableRecord = z.strictObject({
+  installer: version,
+  bundles: z.strictObject({ 'claude-code': version.optional(), codex: version.optional(), cursor: version.optional() }),
+});
+
 const schema = z.strictObject({
   version: z.literal(1),
   kit: z.string(),
   files: z.record(kitPath, z.strictObject({ digest, source: repoPath.nullable() })),
   blocks: z.record(z.string().refine(isBlockKey, { message: 'must be <repo-relative path>#<marker>, not on a state path' }), digest),
+  impeccable: impeccableRecord.optional(),
 });
 
 function validate(json: unknown): KitManifest {
