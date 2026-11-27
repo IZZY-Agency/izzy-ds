@@ -6,7 +6,7 @@ import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
-import { generateAll, runsFor } from '../build/run-build.js';
+import { generateAll, registryAsWritten, runsFor } from '../build/run-build.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
@@ -20,7 +20,8 @@ import { CONTRAST_NOTE, EXPECTED_PATH, contrastFile, expectedTestFile, pinnedNam
 import { CONTRAST_PATH } from '../tokens/contrast.js';
 import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
-import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners, readOwners } from './codeowners.js';
+import { shellWord } from './shell.js';
+import { OWNERS_PATH, OwnersError, codeownersFileFor, parseOwners, readOwners } from './codeowners.js';
 import { proposePlatformConfig } from './defaults.js';
 import { assertPackageDir, detectPlatforms } from './detect.js';
 import { assertRepoTop } from './repo-top.js';
@@ -200,15 +201,29 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
 /**
  * What the home's first `izzy-ds build` writes, named in its run step so the plan's diff shows it (Task 12 fix round 1:
  * build outputs are generated, not journaled; Task 16 detaches them). The paths come from the generators themselves,
- * run in memory on the planned config; CODEOWNERS is added when this plan creates the owners file that turns its
+ * run in memory on the planned config, and the orphans the build deletes are named after them. CODEOWNERS is added,
+ * and checked as the build checks it (a refusal is a conflict), when this plan creates the owners file that turns its
  * generator on. When the token source is only planned (an approved proposal), the generators can't run yet, and the
  * description names them instead.
  */
-async function buildDescription(root: string, config: Config, ownersPlanned: boolean, conflicts: Conflict[]): Promise<string> {
+async function buildDescription(root: string, config: Config, plannedOwners: readonly string[], conflicts: Conflict[]): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
-  let paths: string[];
+  // The owners this plan creates turn the CODEOWNERS generator on, so it runs here with them and every check it makes,
+  // token source or not (PR #21 review: a block the build refuses was found only by apply, which rolled back).
+  let owned: string[] = [];
   try {
-    paths = (await generateAll(root, config)).map((f) => f.path);
+    owned = (await codeownersFileFor(root, config, plannedOwners)).map((f) => f.path);
+  } catch (e) {
+    if (!(e instanceof BuildError)) throw e;
+    conflicts.push({ path: e.path ?? OWNERS_PATH, reason: `${e.message} (the setup plan's build step would fail)` });
+  }
+  let paths: string[];
+  let deletes: string[];
+  try {
+    // what runBuild writes and removes, by the same step (PR #21 review: the orphans it deletes were not named)
+    const asWritten = await registryAsWritten(root, config, await generateAll(root, config));
+    paths = asWritten.files.map((f) => f.path);
+    deletes = asWritten.orphans.deletable;
   } catch (e) {
     if (!(await exists(root, RESOLVER_PATH))) return `${named} (their paths are known once the planned token source is written)`;
     // the token source is on disk, so the build fails for a real reason, which planning reports before apply (PR #21
@@ -219,11 +234,8 @@ async function buildDescription(root: string, config: Config, ownersPlanned: boo
     }
     throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
-  if (ownersPlanned) {
-    const at = await codeownersPath(root);
-    if (!paths.includes(at)) paths.push(at);
-  }
-  return `Build; it writes ${paths.join(', ')}`;
+  for (const p of owned) if (!paths.includes(p)) paths.push(p);
+  return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
 }
 
 // The config already on disk, when it exists and parses: a re-run plans from it (Task 12 fix round 1). A config that
@@ -243,6 +255,7 @@ const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.l
 
 // A re-run's explicit options must agree with the config on disk: init never edits a config it didn't just create, so
 // a different value is the config's to change, through `update`.
+const REQUIRED_FLAGS = new Set(['--role', '--locales', '--source-locale', '--a11y']);
 function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   const differs: [flag: string, given: string, current: string][] = [];
   const check = (flag: string, given: string | undefined, current: string, same = given === current) => {
@@ -262,7 +275,10 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   if (differs.length === 0) return;
   const [flag, given, current] = differs[0]!;
   // the pin moves only through sync --ref; the other values have no command that changes them in this version
-  const wayOut = flag === '--home' ? `to move the pin, run ${cli} sync --ref <tag>; or drop --home` : `drop ${flag}`;
+  // init --scaffold requires --role, --locales, --source-locale and --a11y, so dropping one fails at once (PR #21
+  // review): for those the way out is the configured value
+  const wayOut =
+    flag === '--home' ? `to move the pin, run ${cli} sync --ref <tag>; or drop --home` : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
   throw new PlanError(
     'invalid',
     `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; init plans from the config it finds, so ${wayOut}, then run init --scaffold again`,
@@ -440,7 +456,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     kitBlocks[blockKey(PRODUCT_PATH, PRODUCT_FACTS_MARKER)] = productFactsBlock(config);
   }
   steps.push(...codeownersBlock);
-  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners !== undefined && owners.length > 0, conflicts) });
+  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners ?? [], conflicts) });
 
   const next = [
     ...(consumer

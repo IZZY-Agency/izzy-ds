@@ -14,13 +14,13 @@ import { fold } from '../check/files.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
 import { UnsafePathError, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
-import type { Generator, Spec } from '../core/seams.js';
+import type { GeneratedFile, Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
 import { parseSpec } from '../spec/parse.js';
 import { BlockError, findBlock, upsertBlock } from './plan/blocks.js';
 import { blockKey } from './plan/manifest.js';
-import { PlanError, type ApplyStep } from './plan/types.js';
+import { PlanError, type ApplyStep, type Conflict } from './plan/types.js';
 import { isMissing } from './errno.js';
 import { utf8OrNull } from './home/git.js';
 
@@ -212,28 +212,64 @@ export async function readOwners(root: string, command: 'init' | 'sync'): Promis
   }
 }
 
+// The entries of `dir`, or null when it is absent.
+async function entriesOf(dir: string) {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
 /**
- * The first CODEOWNERS_CANDIDATES entry under `root` that is a file (or a symlink, which the read then refuses) with
- * exactly that name, else '.github/CODEOWNERS'. A directory is passed over, as GitHub does, and a case-insensitive
- * file system's `.github/codeowners` is not `.github/CODEOWNERS`.
+ * The first CODEOWNERS_CANDIDATES entry under `root` that is a file (or a symlink, which the read then refuses) whose
+ * every path component has exactly that spelling on disk, else '.github/CODEOWNERS'. A directory is passed over, as
+ * GitHub does; on a case-insensitive file system neither `.GitHub/CODEOWNERS` nor `.github/codeowners` is
+ * `.github/CODEOWNERS`, since GitHub matches the name exactly (PR #21 review: the folder was matched by the file system's
+ * rules). With no candidate, a case variant of `.github` or of `.github/CODEOWNERS` in the fallback's way is refused
+ * (PlanError naming it): creating the fallback would write into it, where GitHub never looks.
  */
 export async function codeownersPath(root: string): Promise<string> {
   for (const c of CODEOWNERS_CANDIDATES) {
-    const slash = c.lastIndexOf('/');
-    const dir = slash === -1 ? root : path.join(root, c.slice(0, slash));
-    const name = c.slice(slash + 1);
-    try {
-      const hit = (await readdir(dir, { withFileTypes: true })).find((e) => e.name === name);
-      if (hit && (hit.isFile() || hit.isSymbolicLink())) return c;
-    } catch (err) {
-      if (!isMissing(err)) throw err;
+    const parts = c.split('/');
+    let dir = root;
+    let found = true;
+    for (const [i, name] of parts.entries()) {
+      const hit = (await entriesOf(dir))?.find((e) => e.name === name);
+      const last = i === parts.length - 1;
+      if (!hit || (last ? !(hit.isFile() || hit.isSymbolicLink()) : !hit.isDirectory())) {
+        found = false;
+        break;
+      }
+      dir = path.join(dir, name);
     }
+    if (found) return c;
   }
-  return CODEOWNERS_CANDIDATES[0];
+  const fallback = CODEOWNERS_CANDIDATES[0];
+  const parts = fallback.split('/');
+  let dir = root;
+  for (const [i, name] of parts.entries()) {
+    const entries = await entriesOf(dir);
+    if (entries === null) break;
+    const variant = entries.find((e) => e.name !== name && fold(e.name) === fold(name));
+    if (variant !== undefined && !entries.some((e) => e.name === name)) {
+      const spelled = [...parts.slice(0, i), variant.name].join('/');
+      const meant = parts.slice(0, i + 1).join('/');
+      throw new PlanError(
+        'invalid',
+        `${spelled} is spelled differently from ${meant}, so izzy-ds can't create ${fallback} (GitHub would not read it there); rename ${spelled} to ${meant}, or add a CODEOWNERS file GitHub reads, then run the command again`,
+      );
+    }
+    dir = path.join(dir, name);
+  }
+  return fallback;
 }
 
-// The bytes at `rel` decoded as UTF-8 (a BOM kept), 'invalid' when they aren't UTF-8, or null when there is no file.
-async function readUtf8Optional(root: string, rel: string): Promise<string | 'invalid' | null> {
+// The bytes at `rel` decoded as UTF-8 (a BOM kept), NOT_UTF8 when they aren't UTF-8, or null when there is no file. A
+// unique symbol, so no file's text can be taken for the failure (PR #21 review: a file holding `invalid` was).
+const NOT_UTF8: unique symbol = Symbol('not UTF-8');
+async function readUtf8Optional(root: string, rel: string): Promise<string | typeof NOT_UTF8 | null> {
   let bytes: Uint8Array;
   try {
     bytes = await readBytesSafe(root, rel);
@@ -241,7 +277,19 @@ async function readUtf8Optional(root: string, rel: string): Promise<string | 'in
     if (isMissing(err)) return null;
     throw err;
   }
-  return utf8OrNull(bytes) ?? 'invalid';
+  return utf8OrNull(bytes) ?? NOT_UTF8;
+}
+
+/**
+ * GitHub ignores a CODEOWNERS file of 3 MB or more, its whole set of rules with it (docs.github.com, "About code
+ * owners": "CODEOWNERS files must be under 3 MB in size"). Read as 3,000,000 bytes, the stricter reading of "MB".
+ */
+export const CODEOWNERS_MAX_BYTES = 3_000_000;
+// Why `after` (the whole file with the kit's block in it) can't be written at `at`, or null when it can.
+function tooLargeReason(after: string, then: string): string | null {
+  const bytes = Buffer.byteLength(after, 'utf8');
+  if (bytes < CODEOWNERS_MAX_BYTES) return null;
+  return `with the izzy-ds block it would be ${bytes} bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; make it smaller, then ${then} again`;
 }
 
 // OWNERS_PATH's text, read never past what MAX_OWNERS_CHARS allows (PR #21 review: a cloned repository's huge owners file
@@ -359,8 +407,8 @@ export async function codeownersSteps(
   config: Config,
   specFiles: { path: string; text: string }[],
   owners: string[],
-): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string> }> {
-  if (owners.length === 0) return { steps: [], notes: [NO_OWNERS_NOTE], kitBlocks: {} };
+): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string>; conflicts: Conflict[] }> {
+  if (owners.length === 0) return { steps: [], notes: [NO_OWNERS_NOTE], kitBlocks: {}, conflicts: [] };
   const specs = parsed(specFiles);
   const block = renderFor(config, specs, owners);
   const at = await codeownersPath(root);
@@ -369,7 +417,19 @@ export async function codeownersSteps(
   const text = await readUtf8Optional(root, at);
   let expected = block;
   let onDisk = new Set<string>();
-  if (text !== null && text !== 'invalid') {
+  if (text !== NOT_UTF8) {
+    // the file as the step would leave it must stay under GitHub's limit (PR #21 review); broken markers are left to
+    // finalizePlan, which reports them
+    let after: string | null = null;
+    try {
+      after = upsertBlock(text ?? '', at, CODEOWNERS_MARKER, block);
+    } catch (err) {
+      if (!(err instanceof BlockError)) throw err;
+    }
+    const big = after === null ? null : tooLargeReason(after, 'run the command');
+    if (big !== null) return { steps: [], notes: [], kitBlocks: {}, conflicts: [{ path: at, reason: big }] };
+  }
+  if (text !== null && text !== NOT_UTF8) {
     try {
       const found = findBlock(text, at, CODEOWNERS_MARKER);
       if (found && isKitBlock(found.content, config, specs, owners)) expected = found.content;
@@ -392,6 +452,7 @@ export async function codeownersSteps(
     steps: [{ kind: 'managed-block', path: at, marker: CODEOWNERS_MARKER, block, ...(changes ? { confirm: 'needs-confirmation' as const } : {}) }],
     notes: [...implementationsOf(config, specs).skipped.map(skippedNote), ...change],
     kitBlocks: { [blockKey(at, CODEOWNERS_MARKER)]: expected },
+    conflicts: [],
   };
 }
 
@@ -419,28 +480,46 @@ export const codeownersGenerator: Generator = {
       if (!(err instanceof OwnersError)) throw err;
       throw new BuildError(`${OWNERS_PATH}:${err.line}: ${err.message}`, { generator: GENERATOR, path: OWNERS_PATH, cause: err });
     }
-    if (owners.length === 0) return [];
-    const { specs } = await loadSpecs(root, homeLayout(config).specs);
-    const at = await codeownersPath(root);
-    try {
-      const read = await readUtf8Optional(root, at);
-      if (read === 'invalid') throw new BuildError(`${at}: is not valid UTF-8 text; not changed`, { generator: GENERATOR, path: at });
-      const text = read ?? '';
-      const block = renderCodeownersBlock({ owners, ...implementationsOf(config, specs), consumer: false });
-      const found = findBlock(text, at, CODEOWNERS_MARKER);
-      if (found && !isKitBlock(found.content, config, specs, owners))
-        throw new BuildError(`${at}: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again`, {
-          generator: GENERATOR,
-          path: at,
-        });
-      return [{ path: at, contents: upsertBlock(text, at, CODEOWNERS_MARKER, block) }];
-    } catch (err) {
-      if (err instanceof BuildError) throw err;
-      throw new BuildError(err instanceof BlockError ? err.message : `${at}: ${err instanceof Error ? err.message : String(err)}`, {
-        generator: GENERATOR,
-        path: at,
-        cause: err,
-      });
-    }
+    return codeownersFileFor(root, config, owners);
   },
 };
+
+/**
+ * What the CODEOWNERS generator writes for `owners` (none: nothing), with every check it makes: the whole file with
+ * only the block replaced, or a BuildError. setup previews its first build with the owners it plans (PR #21 review),
+ * before the owners file that turns the generator on exists.
+ */
+export async function codeownersFileFor(root: string, config: Config, owners: readonly string[]): Promise<GeneratedFile[]> {
+  if (owners.length === 0) return [];
+  const { specs } = await loadSpecs(root, homeLayout(config).specs);
+  let at: string;
+  try {
+    at = await codeownersPath(root);
+  } catch (err) {
+    if (!(err instanceof PlanError)) throw err;
+    throw new BuildError(err.message.replace(/run the command again$/, 'build again'), { generator: GENERATOR, path: CODEOWNERS_CANDIDATES[0], cause: err });
+  }
+  try {
+    const read = await readUtf8Optional(root, at);
+    if (read === NOT_UTF8) throw new BuildError(`${at}: is not valid UTF-8 text; not changed`, { generator: GENERATOR, path: at });
+    const text = read ?? '';
+    const block = renderCodeownersBlock({ owners: [...owners], ...implementationsOf(config, specs), consumer: false });
+    const found = findBlock(text, at, CODEOWNERS_MARKER);
+    if (found && !isKitBlock(found.content, config, specs, owners))
+      throw new BuildError(`${at}: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again`, {
+        generator: GENERATOR,
+        path: at,
+      });
+    const contents = upsertBlock(text, at, CODEOWNERS_MARKER, block);
+    const big = tooLargeReason(contents, 'build');
+    if (big !== null) throw new BuildError(`${at}: ${big}`, { generator: GENERATOR, path: at });
+    return [{ path: at, contents }];
+  } catch (err) {
+    if (err instanceof BuildError) throw err;
+    throw new BuildError(err instanceof BlockError ? err.message : `${at}: ${err instanceof Error ? err.message : String(err)}`, {
+      generator: GENERATOR,
+      path: at,
+      cause: err,
+    });
+  }
+}
