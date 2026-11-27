@@ -807,7 +807,8 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
 const CLAIM_NAME = path.posix.basename(APPLY_CLAIM_PATH);
 const STATE_NAME = path.posix.dirname(APPLY_CLAIM_PATH);
 // `name` in the folder `dir` is the claim, or one of its temp, released or takeover siblings.
-const isClaimEntry = (dir: string, name: string) => path.basename(dir) === STATE_NAME && (name === CLAIM_NAME || name.startsWith(`${CLAIM_NAME}.`));
+/** True for the checkout claim `.izzy-ds/apply.lock` or one of its siblings (`apply.lock.*`), as `name` in folder `dir`. */
+export const isClaimEntry = (dir: string, name: string): boolean => path.basename(dir) === STATE_NAME && (name === CLAIM_NAME || name.startsWith(`${CLAIM_NAME}.`));
 
 // Another user's claim: never taken over by this run, and its way out never names a chown or a delete of that user's state.
 const claimForeign = (lock: string, uid: number, owner: LockOwner | null) =>

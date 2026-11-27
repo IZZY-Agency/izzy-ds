@@ -48,6 +48,7 @@ import {
   checkUserStateFile,
   ensureUserStateDir,
   foreignOwned,
+  isClaimEntry,
   mayUse,
   ownershipRefusal,
   applyLockPath,
@@ -1202,7 +1203,10 @@ async function foreignOutside(abs: string, uid: number, skip: ReadonlySet<string
   const found: Owned[] = st.uid !== uid ? [{ path: abs, uid: st.uid, alone: true }] : [];
   // Codex A2-10: a folder this uid owns is looked into too, skipped folders or not: another uid's entry in it is named
   if (!st.isDirectory()) return found;
-  for (const name of (await readdir(abs).catch(() => [] as string[])).sort()) found.push(...(await foreignOutside(path.join(abs, name), uid, skip)));
+  for (const name of (await readdir(abs).catch(() => [] as string[])).sort()) {
+    if (isClaimEntry(abs, name)) continue; // the checkout claim is judged by withApplyLock, never named in a chown (A1-2)
+    found.push(...(await foreignOutside(path.join(abs, name), uid, skip)));
+  }
   return found;
 }
 
