@@ -5,6 +5,7 @@
 // every dependency is a local `file:` package made here as a test input.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import crossSpawn from 'cross-spawn';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
@@ -22,9 +23,12 @@ function tree(files: Record<string, string>): string {
 }
 const json = (v: unknown) => `${JSON.stringify(v)}\n`;
 const tool = (name: string) => spawnSync('sh', ['-c', `command -v ${name}`]).status === 0;
+// through cross-spawn, as the product's runner spawns (run.ts): on Windows `npm` and `pnpm` are `.cmd` shims, which a
+// plain spawnSync can't start (CI on d9bb97e: ENOENT, so no stderr); a spawn error is reported as such
 const run = (cwd: string, argv: string[]) => {
-  const r = spawnSync(argv[0]!, argv.slice(1), { cwd, encoding: 'utf8', env: { ...process.env, CI: '1' } });
-  if (r.status !== 0) throw new Error(`${argv.join(' ')} in ${cwd} exited ${r.status}: ${r.stderr.slice(-800)}`);
+  const r = crossSpawn.sync(argv[0]!, argv.slice(1), { cwd, encoding: 'utf8', env: { ...process.env, CI: '1' } });
+  if (r.error != null) throw new Error(`${argv.join(' ')} in ${cwd} could not start: ${r.error.message}`);
+  if (r.status !== 0) throw new Error(`${argv.join(' ')} in ${cwd} exited ${r.status}: ${String(r.stderr).slice(-800)}`);
 };
 const digest = (root: string, rel: string) => (fs.existsSync(path.join(root, rel)) ? sha256(fs.readFileSync(path.join(root, rel))) : null);
 const LOCKS = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'];

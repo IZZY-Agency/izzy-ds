@@ -12,7 +12,11 @@ import { ensureUserStateDir, planRecordPath } from '../../src/lifecycle/user-dir
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { installKit } from './helpers/install-kit.js';
-import { printedWord } from '../../src/lifecycle/shell.js';
+import { printShell, printedWord } from '../../src/lifecycle/shell.js';
+
+// The project's own launcher at the root as printedCli prints it for this platform's shell (CI on d9bb97e, Windows: the
+// PowerShell form, `.\node_modules\.bin\izzy-ds.cmd`, the launcher npm writes there; a POSIX shell gets the plain path).
+const LOCAL_LAUNCHER = printShell() === 'powershell' ? '.\\node_modules\\.bin\\izzy-ds.cmd' : './node_modules/.bin/izzy-ds';
 
 // Round 8, R7-4: plan.json is repo content, so consent and authorship are recorded per user, outside the repo.
 // Every repo, plan and block below is a test input.
@@ -101,7 +105,7 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
     // fix 2b, ruling 5: the command is cliCommand's, the local install once it is at the running version
     installKit(root, kitVersion()); // test input
     expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: false }, env)).toMatchObject({
-      message: `izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: ./node_modules/.bin/izzy-ds apply --yes --plan ${printedWord(unmarked.digest)}`,
+      message: `izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: ${LOCAL_LAUNCHER} apply --yes --plan ${printedWord(unmarked.digest)}`,
     });
     expect(await applyConfirmation(root, unmarked, { isTTY: true, yes: false }, env)).toMatchObject({ kind: 'ask', answer: 'update' });
     expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: true }, env)).toEqual({ kind: 'none' });
