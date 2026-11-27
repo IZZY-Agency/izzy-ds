@@ -285,8 +285,9 @@ export async function assertStateHomeYours(
 function checkStateDir(dir: string, st: Stats, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, uid: number | undefined): void {
   // a symlinked state folder is refused, never chmod-ed: its target may be anyone's (round 9, M-8)
   if (st.isSymbolicLink()) throw new PlanError('user-dir', `${dir} is a symbolic link; replace it with a folder of your own, then re-run the command`);
-  if (platform === 'win32') return; // no POSIX modes or owners on Windows; the per-user %APPDATA% ACL applies
+  // a file in its place is refused on every platform (Codex review A1-14: on Windows it passed, and planning failed later)
   if (!st.isDirectory()) throw new PlanError('user-dir', `${dir} is not a folder; move it away, then re-run the command`);
+  if (platform === 'win32') return; // no POSIX modes or owners on Windows; the per-user %APPDATA% ACL applies
   if (uid !== undefined && st.uid !== uid) {
     // under sudo, the folder is its owner's: never chowned to root (round 11, row 4)
     if (runsAsRoot(uid)) throw new PlanError('user-dir', runAsOwner(dir, st.uid, env));
@@ -420,6 +421,8 @@ export async function writeUserStateFile(
 
 // How long a rename Windows refuses for a moment is retried.
 const RENAME_RETRY_MS = 10_000;
+// How long one run goes on taking over dead holders' locks at one name (Codex review A1-12): past renameRetrying's own.
+const TAKEOVER_MS = 30_000;
 
 /**
  * rename, retried on Windows while it is refused for a moment (EPERM, EACCES, EBUSY): Windows won't rename an entry
@@ -669,13 +672,20 @@ async function releaseLock(lock: string): Promise<void> {
 
 // Moves a dead holder's lock away (one rename, so no run ever sees it half removed), then removes it. Called only under
 // the lock's takeover lock (takeOver), so no other run moves it at the same time (round 3, row 7).
-async function moveLockAway(lock: string): Promise<void> {
+// A rename that fails while the lock is still the folder judged dead (renameRetrying's retries spent: a Windows sharing
+// violation that lasts) ends the run naming the lock (Codex review A1-12): only a lock that is gone, or another folder
+// now, counts as moved by someone else.
+async function moveLockAway(lock: string, judged: string, what: string): Promise<void> {
   if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // gone (a symlink was refused before)
   const away = lockTemp(lock);
   try {
     await renameRetrying(lock, away);
-  } catch {
-    return; // already gone
+  } catch (e) {
+    const now = await readLockState(lock).catch(() => null);
+    if (now !== null && now.kind === 'owned' && now.id === judged) {
+      throw new PlanError('locked', `${lock} was left by a stopped run but can't be moved away (${codeOf(e) || (e as Error).message}); if no izzy-ds ${what} is running, delete it and re-run`);
+    }
+    return; // gone, or another folder there now: the next read decides
   }
   await removeLockFolder(away).catch(() => undefined); // a leftover is swept once its recorded owner is gone
 }
@@ -692,7 +702,7 @@ async function takeOver(
   await holdLock(stateDir, `${lock}.takeover`, { waitMs: opts.waitMs, what: opts.what, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
     const now = await readLockState(lock);
     if (now.kind === 'owned' && now.id === judged.id && now.owner.pid === judged.owner.pid && now.owner.startedAt === judged.owner.startedAt && ownerGone(now.owner)) {
-      await moveLockAway(lock);
+      await moveLockAway(lock, judged.id, opts.what);
     }
   });
 }
@@ -719,6 +729,7 @@ async function holdLock<T>(
   const temp = lockTemp(lock);
   await mkdir(temp, { mode: 0o700 });
   const deadline = Date.now() + opts.waitMs;
+  let takeoverDeadline: number | undefined;
   try {
     await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n');
     for (let attempt = 0; ; attempt++) {
@@ -730,6 +741,11 @@ async function holdLock<T>(
           // a takeover lock is never taken over: a crash inside a takeover is the only way to leave one (round 3, row 7)
           if (opts.neverTakeOver === true) {
             throw new PlanError('locked', `${lock} was left by a stopped run; if no izzy-ds ${opts.what} is running, delete it and re-run`);
+          }
+          // every takeover of this run within one deadline (A1-12): a lock that stays put is named, never retried for ever
+          takeoverDeadline ??= Date.now() + TAKEOVER_MS;
+          if (Date.now() >= takeoverDeadline) {
+            throw new PlanError('locked', `${lock} was left by a stopped run and is still there after ${TAKEOVER_MS / 1000} s of takeovers; if no izzy-ds ${opts.what} is running, delete it and re-run`);
           }
           await takeOver(stateDir, lock, state, opts);
           continue;
