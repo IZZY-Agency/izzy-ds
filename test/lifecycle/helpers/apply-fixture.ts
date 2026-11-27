@@ -69,12 +69,15 @@ export async function withLockfile(root: string, pm: PackageManager, packageDir 
 // It also names that lockfile in the draft's `reads`, as wire and setup do (`reads: [lockfile]`), when the draft sets none:
 // apply hands the plan's lockfile to every install launch (Codex re-check 3, S1-1), and refuses an install whose plan names
 // none. A draft with its own `reads` keeps them.
+/** `d` with its package manager's lockfile in packageDir named in `reads`, as wire and setup name it, unless `d` sets reads. */
+export function withPlannedReads(d: PlanDraft): PlanDraft {
+  if (d.packageManager == null || d.reads !== undefined || !(d.steps ?? []).some((s) => s.kind === 'run')) return d;
+  const dir = d.packageDir ?? '.';
+  return { ...d, reads: [dir === '.' ? LOCKFILES[d.packageManager] : `${dir}/${LOCKFILES[d.packageManager]}`] };
+}
 export async function planned(f: Fixture, d: PlanDraft): Promise<Plan> {
-  if (d.packageManager != null && (d.steps ?? []).some((s) => s.kind === 'run')) {
-    await withLockfile(f.root, d.packageManager, d.packageDir ?? '.');
-    const dir = d.packageDir ?? '.';
-    if (d.reads === undefined) d = { ...d, reads: [dir === '.' ? LOCKFILES[d.packageManager] : `${dir}/${LOCKFILES[d.packageManager]}`] };
-  }
+  if (d.packageManager != null && (d.steps ?? []).some((s) => s.kind === 'run')) await withLockfile(f.root, d.packageManager, d.packageDir ?? '.');
+  d = withPlannedReads(d);
   const plan = await finalizePlan(f.root, d, undefined, f.env);
   await recordPlan(f.root, plan, f.env);
   await writePlan(f.root, plan);

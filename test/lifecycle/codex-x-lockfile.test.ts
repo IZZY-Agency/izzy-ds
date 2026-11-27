@@ -29,8 +29,12 @@ const swapLockfile = () => {
   rmSync(path.join(f.root, 'package-lock.json'));
   symlinkSync(outside, path.join(f.root, 'package-lock.json'));
 };
-const refusal = (e: unknown) => e instanceof PlanError && e.code === 'stale' && /package-lock\.json isn't a plain file any more/.test(e.message);
-const refusedIn = (e: unknown): boolean => refusal(e) || (e instanceof Error && refusal((e as { cause?: unknown }).cause)) || (e instanceof Error && /package-lock\.json isn't a plain file any more/.test(e.message));
+// Codex re-check 3, S1-1: the plan names its lockfile (in `base`, as every planner does), so the swap is now refused at the
+// first check that reads it: before the begin (the plan is stale), on a resume (it changed while the apply was
+// interrupted), or at the launch (not a plain file); in each, the install never runs
+const SWAPPED = /package-lock\.json (isn't a plain file any more|can't be read as the file it was planned against|changed while the apply was interrupted)/;
+const refusal = (e: unknown) => e instanceof PlanError && SWAPPED.test(e.message);
+const refusedIn = (e: unknown): boolean => refusal(e) || (e instanceof Error && refusal((e as { cause?: unknown }).cause)) || (e instanceof Error && SWAPPED.test(e.message));
 
 describe.skipIf(process.platform === 'win32')('the lockfile checked again before the install (A3-1)', { timeout: 60_000 }, () => {
   it('a lockfile swapped for a link after planning: refused, the install never runs', async () => {

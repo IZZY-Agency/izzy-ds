@@ -24,7 +24,7 @@ import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js'
 import { stubAdapter } from '../support/stub-adapter.js';
 import { readTree } from './helpers/tree.js';
 import { tempDir } from '../helpers/temp.js';
-import { withLockfile } from './helpers/apply-fixture.js';
+import { withLockfile, withPlannedReads } from './helpers/apply-fixture.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
 
 // Every repo, file, plan, journal, config and command below is a test input. Every test keeps the per-user records
@@ -71,7 +71,7 @@ afterEach(async () => {
 // finalizePlan, recordPlan and writePlan: what a planning command does (the digest recorded first, round 8b).
 async function planned(d: PlanDraft, at = root): Promise<Plan> {
   if (d.packageManager != null && (d.steps ?? []).some((s) => s.kind === 'run')) await withLockfile(at, d.packageManager, d.packageDir ?? '.'); // A3-1
-  const plan = await finalizePlan(at, d);
+  const plan = await finalizePlan(at, withPlannedReads(d)); // the lockfile in `reads`, as a planner names it
   await recordPlan(at, plan, env);
   await writePlan(at, plan);
   return plan;

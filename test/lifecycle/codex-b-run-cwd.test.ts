@@ -14,6 +14,7 @@ import { createRunner, type CommandRunner } from '../../src/lifecycle/plan/run.j
 import type { PlanDraft } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
+import { withPlannedReads } from './helpers/apply-fixture.js';
 
 let root = '';
 let home = '';
@@ -37,7 +38,7 @@ async function applyInstall(command: string[], packageDir: string): Promise<{ ar
     packageManager: 'yarn-berry',
     packageDir,
   } as PlanDraft;
-  const plan = await finalizePlan(root, d);
+  const plan = await finalizePlan(root, withPlannedReads(d));
   await recordPlan(root, plan, env);
   await writePlan(root, plan);
   expect(plan.steps).toEqual([expect.objectContaining({ kind: 'run', command })]); // the plan shows the argv as planned

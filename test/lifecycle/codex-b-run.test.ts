@@ -13,6 +13,7 @@ import type { PackageManager } from '../../src/core/seams.js';
 import type { Plan, PlanDraft } from '../../src/lifecycle/plan/types.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
+import { withPlannedReads } from './helpers/apply-fixture.js';
 
 let root = '';
 let home = '';
@@ -50,7 +51,7 @@ describe('an install step whose package dir became a link to another checkout (A
       packageManager: 'npm',
       packageDir: 'apps/web',
     } as PlanDraft;
-    const plan: Plan = await finalizePlan(root, d);
+    const plan: Plan = await finalizePlan(root, withPlannedReads(d));
     await recordPlan(root, plan, env);
     await writePlan(root, plan);
     // the other checkout, outside the repo

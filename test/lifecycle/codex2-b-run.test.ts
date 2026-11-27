@@ -72,6 +72,9 @@ describe.skipIf(!posix)('R2-3, R3-1: a run step refused before its command start
     expect(said).toBe(
       "step 2 failed: package-lock.json isn't a plain file any more; plan the command again; the rollback is not finished: it restored docs/a.md but " +
         "couldn't restore docs/b.md: it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply's: " +
+        // the lockfile is the plan's (in `base`, re-check 3 S1-1): removed by the team, never written by the apply, it is
+        // kept and listed as the team's change too
+        "izzy-ds left it as it is; package-lock.json: it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply's: " +
         `izzy-ds left it as it is; run npx izzy-ds@${kitVersion()} apply --rollback`,
     );
     expect(run.calls).toEqual([]);
@@ -88,11 +91,13 @@ describe.skipIf(!posix)('R2-5, R3-3, R3-5: the install target checked again by d
       await writeRepoFile(f.root, `${dir}/package-lock.json`, FIXTURE_LOCKFILE);
     }
   });
-  const refused = async (change: () => void, why: string) => {
+  // `whole`: the refusal in full, when it comes before the begin (re-check 3 S1-1: the plan's lockfile is in `base`, so a
+  // swap that makes it unreadable as planned is refused as a stale plan, before anything is written)
+  const refused = async (change: () => void, why: string, whole?: string) => {
     const plan = await planned(f, draft('init', [install], { packageManager: 'npm', packageDir: 'web' }));
     change();
     const run = recording();
-    expect(await failure(applyPlan(f.root, applyOpts(f, plan, { runner: run.runner })))).toBe(`step 1 failed: ${why}; plan the command again; the plan was rolled back (nothing needed restoring)`);
+    expect(await failure(applyPlan(f.root, applyOpts(f, plan, { runner: run.runner })))).toBe(whole ?? `step 1 failed: ${why}; plan the command again; the plan was rolled back (nothing needed restoring)`);
     expect(run.calls).toEqual([]);
   };
   it('web replaced by a link to a sibling package inside the checkout, whose lockfile is a plain file', async () => {
@@ -109,7 +114,7 @@ describe.skipIf(!posix)('R2-5, R3-3, R3-5: the install target checked again by d
       await refused(() => {
         renameSync(path.join(f.root, 'web'), path.join(f.root, 'web-old'));
         symlinkSync(outside, path.join(f.root, 'web'));
-      }, `packageDir web is a symlink to ${outside} now, outside the repository`);
+      }, '', `the plan is stale: web/package-lock.json can't be read as the file it was planned against ("web/package-lock.json" resolves outside the root); re-run the command that made it`);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
