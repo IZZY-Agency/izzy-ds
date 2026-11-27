@@ -1,7 +1,7 @@
 // `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It installs
 // impeccable, copies the izzy-ds skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins
 // izzy-ds as a dev dependency and runs the package manager's install. Nothing is written here.
-import { lstat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Adapter } from '../../core/adapter.js';
 import { CONFIG_PATH, parseConfig } from '../../core/config.js';
@@ -21,6 +21,7 @@ import { devDependencyStep, installStep } from './deps.js';
 import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.js';
 import { SKILL_DIRS, skillSteps } from './skill.js';
 import { isMissing } from '../errno.js';
+import { shellWord } from '../shell.js';
 
 export interface WireOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -70,6 +71,27 @@ async function configPackageDir(root: string): Promise<string | null> {
   }
 }
 
+/**
+ * True when `<packageDir>/node_modules/.bin/izzy-ds` (`izzy-ds.cmd` on Windows, as npm, pnpm and Yarn write it there)
+ * is a file, through its link when it is one, and so is the script the installed izzy-ds package's `bin` names: what
+ * localCli runs. A partial install can leave the package's manifest without either (PR #21 review).
+ */
+export async function launcherRuns(root: string, packageDir: string): Promise<boolean> {
+  const modules = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')), 'node_modules');
+  const isFile = (p: string) => stat(p).then((st) => st.isFile(), () => false);
+  if (!(await isFile(path.join(modules, '.bin', process.platform === 'win32' ? 'izzy-ds.cmd' : 'izzy-ds')))) return false;
+  const rel = packageDir === '.' ? 'node_modules/izzy-ds/package.json' : `${packageDir}/node_modules/izzy-ds/package.json`;
+  let bin: unknown;
+  try {
+    bin = (JSON.parse(await readTextSafe(root, rel)) as { bin?: unknown } | null)?.bin;
+  } catch {
+    return false;
+  }
+  const script = typeof bin === 'string' ? bin : bin !== null && typeof bin === 'object' && Object.hasOwn(bin, 'izzy-ds') ? (bin as Record<string, unknown>)['izzy-ds'] : undefined;
+  if (typeof script !== 'string' || script === '' || path.isAbsolute(script) || script.split(/[\\/]/).includes('..')) return false;
+  return isFile(path.join(modules, 'izzy-ds', ...script.split(/[\\/]/)));
+}
+
 /** The wire plan (see the header). `command` is 'init' or Task 13's 'adopt'. */
 export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: WireDeps): Promise<Plan> {
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
@@ -105,7 +127,10 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
 
   const cli = localCli(packageDir);
   // the wire's agent and platform choices carry into setup: the scaffold line names them (setup's own default is defaultAgents)
-  const platforms = opts.platforms === undefined ? '' : ` --platforms ${[...new Set(opts.platforms)].join(',')}`;
+  // one shell word: the platform names are the CLI's fixed list, and an explicit empty selection prints as
+  // `--platforms ''` (PR #21 review), never a bare flag that takes the next word for its value
+  const chosen = opts.platforms === undefined ? null : [...new Set(opts.platforms)].join(',');
+  const platforms = chosen === null ? '' : ` --platforms ${chosen === '' ? "''" : /^[a-z]+(?:,[a-z]+)*$/.test(chosen) ? chosen : shellWord(chosen)}`;
   const scaffold = `${cli} init --scaffold${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}${platforms}`;
   const next = [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
@@ -123,15 +148,20 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   // this skip before it checks, bases and digests the steps, so plan.json holds the steps its digest covers.
   // The impeccable install is done when every chosen agent's skill on disk is the bundle the manifest recorded for it
   // (owner ruling 2026-11-27): a skill nobody recorded, or one that changed since, is installed again, which records it.
+  // Drift is an error and an unrecorded install a note (owner ruling 2026-11-27); this plan is their repair, as it
+  // installs impeccable again for the chosen agents, and each message names the init that repairs the others.
   const cliPrefix = await cliCommand(root, packageDir, deps.pkgRoot);
-  const recorded = new Map((await checkImpeccableRecord(root, await loadManifest(root), cliPrefix)).map((x) => [x.agent, x.state]));
+  const findings = await checkImpeccableRecord(root, await loadManifest(root), cliPrefix, packageDir);
+  const recorded = new Map(findings.map((x) => [x.agent, x.state]));
+  const notes = findings.flatMap((x) => (x.message === null ? [] : [x.state === 'drift' ? `error: ${x.message}` : x.message]));
   const impeccableDone = agents.every((a) => recorded.get(a) === 'ok');
-  const installed = cliPrefix === localCli(packageDir);
+  // the local CLI runs only when its launcher does: a partial install can leave the package's manifest without it
+  const installed = cliPrefix === localCli(packageDir) && (await launcherRuns(root, packageDir));
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) =>
     (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
   return finalizePlan(
     root,
-    { command, phase: 'wire', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })), next, kitBlocks, skip },
+    { command, phase: 'wire', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, notes, hooks: impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })), next, kitBlocks, skip },
     deps.pkgRoot,
     deps.env,
   );

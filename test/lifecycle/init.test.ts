@@ -965,7 +965,16 @@ const installImpeccable = async (r: Repo, bundle = '4.11.1') => {
   write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL.replace('4.11.1', bundle));
   await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
 };
-const installedKit = (dir = '.') => [`${dir === '.' ? '' : `${dir}/`}node_modules/izzy-ds/package.json`, JSON.stringify({ name: 'izzy-ds', version: VERSION })] as const;
+// what the package manager's install leaves: izzy-ds's manifest, its bin script and the launcher localCli runs (PR #21
+// review: a re-run skips the install only when that launcher runs)
+const installKit = (root: string, dir = '.') => {
+  const mods = `${dir === '.' ? '' : `${dir}/`}node_modules`;
+  write(root, `${mods}/izzy-ds/package.json`, JSON.stringify({ name: 'izzy-ds', version: VERSION, bin: { 'izzy-ds': 'dist/cli/index.js' } }));
+  write(root, `${mods}/izzy-ds/dist/cli/index.js`, '#!/usr/bin/env node\n');
+  fs.mkdirSync(path.join(root, mods, '.bin'), { recursive: true });
+  if (process.platform === 'win32') fs.writeFileSync(path.join(root, mods, '.bin/izzy-ds.cmd'), '@ECHO off\r\n');
+  else if (!fs.existsSync(path.join(root, mods, '.bin/izzy-ds'))) fs.symlinkSync('../izzy-ds/dist/cli/index.js', path.join(root, mods, '.bin/izzy-ds'));
+};
 
 describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => {
   it('names --agents in the scaffold line, and setup defaults to the agents whose izzy-ds skill the wire installed', async () => {
@@ -1057,7 +1066,7 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     // a newly chosen agent whose impeccable skill isn't there still gets the impeccable install
     expect(runs(await wire(r, { agents: ['claude-code', 'codex'] }))[0]).toMatch(/^run:npx impeccable@/);
 
-    write(r.root, ...installedKit());
+    installKit(r.root);
     expect(await wire(r, { agents: ['claude-code'] })).toEqual(expect.objectContaining({ steps: [], conflicts: [] }));
     const out = io(r.root, r.env);
     expect(await initCommand({ agents: 'claude-code' }, out, { adapters: [] })).toBe(0);
@@ -1072,7 +1081,7 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
   it('installs impeccable again when its skill is not recorded (an older manifest, a hand install)', async () => {
     const r = repo();
     await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
-    write(r.root, ...installedKit());
+    installKit(r.root);
     write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL); // no record in the manifest
     const plan = await wire(r, { agents: ['claude-code'] });
     expect(stepPaths(plan).filter((p) => p.startsWith('run:'))).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);
@@ -1081,7 +1090,7 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
   it('installs impeccable again when the skill on disk is not the recorded bundle (drift)', async () => {
     const r = repo();
     await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
-    write(r.root, ...installedKit());
+    installKit(r.root);
     await installImpeccable(r);
     expect(await wire(r, { agents: ['claude-code'] })).toEqual(expect.objectContaining({ steps: [], conflicts: [] }));
     write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL.replace('4.11.1', '4.12.0'));
@@ -1092,7 +1101,7 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
   it('a record for one agent does not stand for another that was newly chosen', async () => {
     const r = repo();
     await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
-    write(r.root, ...installedKit());
+    installKit(r.root);
     await installImpeccable(r);
     write(r.root, '.agents/skills/impeccable/SKILL.md', '---\nname: impeccable\nmetadata:\n  version: 4.11.1\n---\n');
     const plan = await wire(r, { agents: ['claude-code', 'codex'] });
@@ -1166,7 +1175,7 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     const r = repo();
     await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
     await installImpeccable(r);
-    write(r.root, ...installedKit());
+    installKit(r.root);
     const runs = (plan: Plan) => stepPaths(plan).filter((p) => p.startsWith('run:'));
     const applyWritten = async () => {
       const plan = await readPlan(r.root); // recomputes the digest: a stale one is PlanError('tampered')
@@ -1201,7 +1210,7 @@ describe('the packageDir gate', { timeout: SLOW }, () => {
 
     // the config's packageDir (test input), with izzy-ds installed there at this version, for the wire and the setup alike
     const r = await fixtureRepo({ [CONFIG_PATH]: JSON.stringify(testConfig({ packageDir: 'my app' }), null, 2) + '\n', 'my app/package.json': PKG, 'my app/package-lock.json': LOCK });
-    write(r.root, ...installedKit('my app'));
+    installKit(r.root, 'my app');
     for (const plan of [() => wire(r), () => setup(r, { packageDir: undefined })]) {
       const err = await plan().catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
@@ -1319,7 +1328,7 @@ describe('fix 2d: a plan from planSetup or planWire round-trips and lists only h
     const noImpeccable = await wire(r, { agents: ['claude-code'] });
     expect(noImpeccable.hooks.filter((h) => h.owner === 'impeccable')).toEqual([]);
     await expectConsistent(r, noImpeccable);
-    write(r.root, ...installedKit());
+    installKit(r.root);
     await expectConsistent(r, await wire(r, { agents: ['claude-code'] }));
   });
 });

@@ -66,8 +66,6 @@ function objectText(style: Style, indent: string, members: [string, string][]): 
   return `{${style.eol}${body.map((b) => inner + b).join(`,${style.eol}`)}${style.eol}${indent}}`;
 }
 
-// The line `at` sits on starts with this much whitespace.
-
 // `text` with `"key": valueText` added to `obj` before member `index` (the end when `index` is the member count).
 // In an empty object the member goes right after the `{` and the object's own inside stays after it, so a reversal
 // that keeps a container's inside (json-unset with `created`, as json-hook-strip does) gives back exactly `{}`,
@@ -95,7 +93,8 @@ function addMember(text: string, obj: ObjectSpan, key: string, valueText: (inden
  * `devDependencies` already has `izzy-ds` as anything but a plain registry semver (exact, `^x.y.z`, `~x.y.z`): a tag,
  * `file:`, `link:`, `workspace:`, `npm:`, git or URL spec is never overwritten. A plain semver is replaced by the exact
  * pin and the description names old and new; the reverse takes the key out as for a new entry (the old range isn't
- * restored). `kitPin` (`update` passes the manifest's kit version) is accepted for Task 14's call and no longer decides.
+ * restored). Three arguments: the file's text, the version to pin, and the packageDir (`update`, Task 14, calls it the
+ * same way; it passes no kit pin, since the existing value's form alone decides).
  */
 export function devDependencyStep(pkgJson: string, version: string, packageDir = '.'): ApplyStep | Conflict {
   const file = manifestPath(packageDir);

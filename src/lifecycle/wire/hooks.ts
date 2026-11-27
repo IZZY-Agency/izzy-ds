@@ -89,8 +89,6 @@ const memberOf = (span: JsonSpan, key: string): JsonSpan | undefined => (span.ki
 const parseAt = (text: string, span: JsonSpan): unknown => JSON.parse(text.slice(span.start, span.end)) as unknown;
 const eolOf = (text: string): string => (text.includes('\r\n') ? '\r\n' : '\n');
 
-// The leading whitespace of the line holding `pos`.
-
 // `value` as JSON text: compact for a one-line context, else 2-space JSON whose lines after the first sit at `indent`.
 function render(value: unknown, multiline: boolean, indent: string, eol: string): string {
   return multiline ? JSON.stringify(value, null, 2).split('\n').join(eol + indent) : JSON.stringify(value);
