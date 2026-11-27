@@ -16,6 +16,7 @@ import { tempDir } from '../helpers/temp.js';
 import { isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
+import { CMD_SHIM } from './helpers/install-kit.js';
 
 const SLOW = 60_000;
 const VERSION = kitVersion();
@@ -53,10 +54,13 @@ async function apply(r: Repo, plan: Plan, onRun: (argv: string[]) => void = () =
 function installKit(root: string, dir: string, parts: { launcher: boolean; script: boolean }): void {
   const mods = path.join(root, ...(dir === '.' ? [] : [dir]), 'node_modules');
   write(mods, 'izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: VERSION, bin: { 'izzy-ds': 'dist/cli/index.js' } }));
-  if (parts.script) write(mods, 'izzy-ds/dist/cli/index.js', '#!/usr/bin/env node\n');
+  if (parts.script) {
+    write(mods, 'izzy-ds/dist/cli/index.js', '#!/usr/bin/env node\n');
+    fs.chmodSync(path.join(mods, 'izzy-ds/dist/cli/index.js'), 0o755); // as a package manager leaves a bin (R3-9)
+  }
   if (parts.launcher) {
     fs.mkdirSync(path.join(mods, '.bin'), { recursive: true });
-    if (process.platform === 'win32') fs.writeFileSync(path.join(mods, '.bin/izzy-ds.cmd'), '@ECHO off\r\n');
+    if (process.platform === 'win32') fs.writeFileSync(path.join(mods, '.bin/izzy-ds.cmd'), CMD_SHIM);
     else fs.symlinkSync('../izzy-ds/dist/cli/index.js', path.join(mods, '.bin/izzy-ds'));
   }
 }

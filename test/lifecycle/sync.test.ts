@@ -25,6 +25,7 @@ import { cliCommand, kitVersion } from '../../src/lifecycle/package.js';
 import { blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { blockKey, MANIFEST_PATH } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 import { withApplyLock } from '../../src/lifecycle/user-dir.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { loadSpecs } from '../../src/spec/load.js';
@@ -184,7 +185,9 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     const out = io.stdout.join('');
     const root = fs.realpathSync.native(c.root);
     expect(out).toContain(`in ${path.join(root, '.izzy-ds', 'plan.json')} (the diff is in ${path.join(root, '.izzy-ds', 'plan.diff')})`);
-    expect(out).toContain(`next: npx izzy-ds@${kitVersion()} --root ${root} apply\n`);
+    // quoted for the reader's shell (R4-12: on Windows the drive colon and backslashes make PowerShell's quotes), and naming
+    // the plan sync wrote (R4-1)
+    expect(out).toContain(`next: npx izzy-ds@${kitVersion()} --root ${printedWord(root)} apply --plan ${printedWord((await readPlan(c.root)).digest)}\n`);
   });
 
   it('plans a create for every listed file and the artifact; after apply the mirror loads, the root copies match and the home check passes', async () => {

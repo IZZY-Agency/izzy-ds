@@ -11,7 +11,8 @@ import { UnsafePathError } from '../../core/safe-fs.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { planSync } from '../../lifecycle/home/sync.js';
 import path from 'node:path';
-import { asPrinted, cliCommand, printedCli, shellElsewhere } from '../../lifecycle/package.js';
+import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
+import { printedWord } from '../../lifecycle/shell.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -29,11 +30,11 @@ export interface SyncDeps {
 
 
 // `cli`: the izzy-ds command this consumer runs, as the shell reading it runs it (package.ts printedCli: from another folder
-// than the root, `<izzy-ds> --root <root>`, the form init and apply's ways out print too; A1-9, A4-4), with `plain`, the
-// prefix plan.next was written with; `root` set when the plan files are named by their absolute paths (the same case).
+// than the root, `<izzy-ds> --root <root>`, the form init and apply's ways out print too; A1-9, A4-4), with `next`,
+// plan.next in that form (printedSteps); `root` set when the plan files are named by their absolute paths (the same case).
 // sync names the apply itself, as init does (Plan.next is what to do after the plan is applied). A plan with nothing to
 // apply names no command, so it needs none.
-function summary(plan: Plan, cli?: { printed: string; plain: string; root: string | null }): string[] {
+function summary(plan: Plan, cli?: { printed: string; next: string[]; root: string | null }): string[] {
   const shown = (rel: string) => (cli?.root == null ? rel : path.join(cli.root, ...rel.split('/')));
   const out: string[] = [];
   if (plan.steps.length === 0 && plan.conflicts.length === 0) {
@@ -53,8 +54,9 @@ function summary(plan: Plan, cli?: { printed: string; plain: string; root: strin
     for (const c of plan.conflicts) out.push(`  ${c.path}: ${c.reason}`);
     return out;
   }
-  if (cli !== undefined) out.push(`next: ${cli.printed} apply`);
-  const next = plan.next.map((n) => (cli === undefined ? n : asPrinted(n, cli.plain, cli.printed)));
+  // the apply names the plan the developer reviews (Codex re-check R4-1): a plan another sync writes meanwhile is refused
+  if (cli !== undefined) out.push(`next: ${cli.printed} apply --plan ${printedWord(plan.digest)}`);
+  const next = cli?.next ?? plan.next;
   if (cli?.root != null && next.some((n, i) => n === plan.next[i])) out.push(`izzy-ds sync: run the other next steps in ${cli.root}`);
   for (const n of next) out.push(`next: ${n}`);
   return out;
@@ -80,7 +82,7 @@ async function syncBody(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps): Pr
     await writePlan(root, plan, io.env); // under the apply lock, the journal and every base digest checked again (A1-1, A1-5)
     const cli = {
       printed: await printedCli(root, plan.packageDir, deps.pkgRoot, io.root),
-      plain: await cliCommand(root, plan.packageDir, deps.pkgRoot),
+      next: await printedSteps(plan.next, root, plan.packageDir, deps.pkgRoot, io.root),
       root: (await shellElsewhere(root, io.root)) ? await realpath(root).catch(() => path.resolve(root)) : null,
     };
     for (const l of summary(plan, cli)) io.out(line(l));

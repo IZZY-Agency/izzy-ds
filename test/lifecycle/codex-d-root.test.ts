@@ -36,14 +36,14 @@ describe('init --root from another checkout (A4-4)', { timeout: 60_000 }, () => 
     const printed = out.stdout.join('');
     expect(printed).toContain(`Plan written to ${path.join(b, '.izzy-ds', 'plan.json')} (`);
     expect(printed).toContain(`Show ${path.join(b, '.izzy-ds', 'plan.diff')} to the developer`);
-    const line = /after approval run (npx izzy-ds@\S+ --root .+ apply)\.\n/.exec(printed)?.[1];
+    const line = /after approval run (npx izzy-ds@\S+ --root .+ apply --plan \S+)\.\n/.exec(printed)?.[1];
     expect(line, printed).toBeDefined();
     const argv = words(line!, a);
-    expect(argv.slice(2)).toEqual(['--root', b, 'apply']);
+    expect(argv.slice(2)).toEqual(['--root', b, 'apply', '--plan', (await readPlan(b)).digest]);
     // followed from A as the CLI runs it (the global --root, then apply's options)
     const io = { ...fakeIO(a, env), findRoot: () => projectRoot(a, argv[3]) };
     const run = fakeRunner();
-    expect(await applyCommand({ yes: true }, io, { confirm: { isTTY: false, confirm: async () => '' }, runner: run.runner })).toBe(0);
+    expect(await applyCommand({ yes: true, plan: argv[6]! }, io, { confirm: { isTTY: false, confirm: async () => '' }, runner: run.runner })).toBe(0);
     expect(fs.existsSync(path.join(b, '.izzy-ds', 'config.json')) || fs.existsSync(path.join(b, 'AGENTS.md'))).toBe(true);
     expect((await readPlan(a)).digest).toBe(aPlan); // A's own plan is untouched
   });
@@ -53,7 +53,7 @@ describe('init --root from another checkout (A4-4)', { timeout: 60_000 }, () => 
     const b = checkout('B');
     const out = fakeIO(b, env);
     expect(await initCommand({}, out, { adapters: [], cwd: b })).toBe(0);
-    expect(out.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json .*after approval run npx izzy-ds@\S+ apply\./);
+    expect(out.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json .*after approval run npx izzy-ds@\S+ apply --plan '?sha256:[0-9a-f]{64}'?\./);
     expect(out.stdout.join('')).not.toContain('--root');
   });
 });
