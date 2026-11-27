@@ -6,6 +6,7 @@
 // user's per-user record (recordPlan, Task 2 round 8), so `izzy-ds apply` applies only a plan this user made here.
 // `--page` writes only under .izzy-ds/adoption/. Exit codes, as sync's: 0 planned (or nothing to apply, or the page
 // written), 1 planned with conflicts (apply refuses it until they are resolved), 2 any error.
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
@@ -20,6 +21,7 @@ import { detectPlatforms } from '../../lifecycle/detect.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { cliCommand } from '../../lifecycle/package.js';
+import { shellWord } from '../../lifecycle/shell.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -51,6 +53,8 @@ export interface InitDeps {
   adapters?: readonly Adapter[];
   git?: GitRunner;
   pkgRoot?: string;
+  // the folder the command was started from (the CLI passes process.cwd()); absent: the project root itself
+  cwd?: string;
 }
 
 const ROLES = ['home', 'consumer', 'both'] as const;
@@ -73,24 +77,37 @@ function required(flag: string, value: string | undefined): string {
 
 const isAbsent = (e: unknown) => isMissing(e) || isDirectoryRead(e);
 
-async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined): Promise<0> {
+async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined, here: string): Promise<0> {
   let text: string;
   await assertPlainAdoptionFolders(root); // A4-2: never through a link to a team folder
   try {
     text = await readTextSafe(root, PROPOSAL_PATH);
   } catch (e) {
     if (!isAbsent(e)) throw e;
-    throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${await cliCommand(root, '.', pkgRoot)} init --page`);
+    throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${here}${await cliCommand(root, '.', pkgRoot)} init --page`);
   }
   const proposal = parseProposal(text);
   const html = renderApprovalPage(proposal, await detectPlatforms(root, adapters));
   await assertPlainAdoptionFolders(root); // again, just before the write
   await writeFileSafe(root, PAGE_PATH, html);
-  io.out(line(`izzy-ds init: wrote ${PAGE_PATH}; open it with the developer to approve the brand, then save their choices to ${PROPOSAL_PATH}`));
+  io.out(line(`izzy-ds init: wrote ${shown(root, here, PAGE_PATH)}; open it with the developer to approve the brand, then save their choices to ${shown(root, here, PROPOSAL_PATH)}`));
   return 0;
 }
 
-async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined): Promise<void> {
+/**
+ * How a printed next step reaches the project it was planned for (PR #21 review, A4-4): '' when the command runs from the
+ * project root, else `cd <root> && ` (shell-quoted), so an `apply` typed where `init --root <dir>` was run applies that
+ * project's plan, never the pending plan of the folder it was typed in. Exported for sync's handoff.
+ */
+export async function inProject(root: string, cwd: string | undefined): Promise<string> {
+  if (cwd === undefined) return '';
+  const [a, b] = await Promise.all([realpath(root).catch(() => path.resolve(root)), realpath(cwd).catch(() => path.resolve(cwd))]);
+  return a === b ? '' : `cd ${shellWord(a)} && `;
+}
+/** A project file's path as the reader at `cwd` can open it: repo-relative from the root, else absolute. */
+const shown = (root: string, here: string, rel: string) => (here === '' ? rel : path.join(root, ...rel.split('/')));
+
+async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, here: string): Promise<void> {
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
     // each step with its own reason (PR #21 review): a CODEOWNERS block that changes who approves implementation paths
@@ -108,7 +125,7 @@ async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string |
   const cli = await cliCommand(root, plan.packageDir, pkgRoot);
   io.out(
     line(
-      `Plan written to ${PLAN_PATH} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${PLAN_DIFF_PATH} to the developer; after approval run ${cli} apply.`,
+      `Plan written to ${shown(root, here, PLAN_PATH)} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${shown(root, here, PLAN_DIFF_PATH)} to the developer; after approval run ${here}${cli} apply.`,
     ),
   );
 }
@@ -119,7 +136,7 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
   try {
     await assertRepoTop(root); // with or without --root (ruling 1); the planners check it too, for adopt
     if (opts.page && opts.scaffold) throw new UsageError('--page and --scaffold are separate steps; run one at a time');
-    if (opts.page) return await page(root, io, adapters, deps.pkgRoot);
+    if (opts.page) return await page(root, io, adapters, deps.pkgRoot, await inProject(root, deps.cwd));
     const packageDir = opts.packageDir;
     let plan: Plan;
     if (opts.scaffold) {
@@ -162,9 +179,11 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
         { adapters, ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}), env: io.env },
       );
     }
+    const here = await inProject(root, deps.cwd);
     if (plan.steps.length === 0 && plan.conflicts.length === 0) {
       io.out(line(`izzy-ds init: ${plan.phase === 'wire' ? 'this repository is already wired' : 'the setup is already in place'}; nothing to apply.`));
       for (const n of plan.notes) io.out(line(`note: ${n}`));
+      if (here !== '' && plan.next.length > 0) io.out(line(`izzy-ds init: run the next steps in ${root} (${here.slice(0, -4)})`));
       for (const n of plan.next) io.out(line(`next: ${n}`));
       return 0;
     }
@@ -172,7 +191,7 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);
     await writePlan(root, plan);
-    await report(root, io, plan, deps.pkgRoot);
+    await report(root, io, plan, deps.pkgRoot, here);
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (
@@ -212,6 +231,6 @@ export function register(program: Command): void {
     .action(async (opts: InitCliOptions, command: Command) => {
       const rootOption = (command.optsWithGlobals() as { root?: string }).root;
       const io = processIO(rootOption);
-      process.exitCode = await initCommand(opts, rootOption === undefined ? io : { ...io, root: path.resolve(rootOption) });
+      process.exitCode = await initCommand(opts, rootOption === undefined ? io : { ...io, root: path.resolve(rootOption) }, { cwd: process.cwd() });
     });
 }
