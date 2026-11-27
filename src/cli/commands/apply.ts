@@ -3,7 +3,7 @@
 // plan.json) and asked through ConfirmDeps; the digest of the plan it showed is what applyPlan applies. `--rollback`
 // undoes an interrupted apply from its staged copies. Exit codes: 0 applied (or nothing to do), 1 the developer
 // declined, 2 any error: a refused, stale, tampered or failed plan, or consent needed without a terminal.
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
@@ -12,18 +12,23 @@ import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, printingFrom, rollbackPending } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
+import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { loadJournal } from '../../lifecycle/plan/journal.js';
 import { assertDiffOfPlan, readPlan } from '../../lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../lifecycle/plan/run.js';
-import { PlanError, type Plan } from '../../lifecycle/plan/types.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
+import { printedWord } from '../../lifecycle/shell.js';
 import { exitCodeTwo, line, plural, processIO, type CommandIO } from '../command-io.js';
 
 export interface ApplyCliOptions {
   yes?: boolean;
   rollback?: boolean;
   adopt?: boolean; // with --rollback (Task 3, round 16): take over a transaction whose record is lost or out of reach
+  // the digest of the plan the developer reviewed (Codex re-check R4-1): init and sync print it in their apply command, and
+  // apply applies that plan only, checked again under the checkout claim (applyPlan's confirmedDigest)
+  plan?: string;
 }
 // How apply asks for consent (Task 16 shares it), modelled on Task 17's TrustDeps.
 export interface ConfirmDeps {
@@ -72,6 +77,9 @@ async function applyRoot(io: CommandIO): Promise<string> {
 
 // The plan's apply already began (the journal's `pending`) or finished (its entries): its files have moved on from what
 // plan.diff shows, and applyPlan resumes it or says it is applied.
+// A plan digest as --plan takes it: `sha256:<64 hex>`, or the 64 hex alone.
+const DIGEST = /^(?:sha256:)?([0-9a-f]{64})$/;
+
 async function underway(root: string, digest: string): Promise<boolean> {
   const journal = await loadJournal(root);
   return journal.pending?.id === digest || journal.entries.some((e) => e.id === digest);
@@ -91,6 +99,16 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       io.err(line('izzy-ds apply: --adopt goes only with --rollback (apply --rollback --adopt)'));
       return 2;
     }
+    if (opts.plan !== undefined && opts.rollback) {
+      io.err(line('izzy-ds apply: --plan goes with an apply, not with --rollback'));
+      return 2;
+    }
+    const reviewed = opts.plan === undefined ? undefined : DIGEST.exec(opts.plan)?.[1];
+    if (opts.plan !== undefined && reviewed === undefined) {
+      io.err(line(`izzy-ds apply: --plan takes the plan digest its planning command printed (sha256:<64 hex>), not ${JSON.stringify(opts.plan)}`));
+      return 2;
+    }
+    const confirmedPlan = reviewed === undefined ? undefined : `sha256:${reviewed}`;
     const root = await applyRoot(io);
     const pkg = deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }; // the printed commands' version (tests)
     if (opts.rollback) {
@@ -109,11 +127,25 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     } catch (e) {
       if (!(e instanceof PlanError && e.code === 'missing')) throw e; // applyPlan says what a missing plan means
     }
+    if (confirmedPlan !== undefined && plan !== null && plan.digest !== confirmedPlan) {
+      // another planning run replaced the plan the developer reviewed (R4-1): nothing is applied
+      const cli = await printedCli(root, plan.packageDir, deps.pkgRoot, io.root);
+      io.err(
+        line(
+          `izzy-ds apply: ${PLAN_PATH} is now plan ${plan.digest}, not the plan ${confirmedPlan} this command names (another planning run replaced it), ` +
+            `so nothing was applied; read ${PLAN_DIFF_PATH} again, then run ${cli} apply --plan ${printedWord(plan.digest)}`,
+        ),
+      );
+      return 2;
+    }
     let consented = opts.yes === true;
+    // how the developer confirmed this plan: at the prompt, or by reading plan.diff (an unmarked plan, or --yes)
+    let prompted = false;
     // a plan with conflicts is refused by applyPlan whatever the answer, so nobody is asked about it
     if (plan !== null && plan.conflicts.length === 0) {
       const confirm = deps.confirm ?? terminalConfirm();
-      const needed = await applyConfirmation(root, plan, { isTTY: confirm.isTTY, yes: consented }, io.env);
+      // the refusal's retry names this root as the shell at io.root runs it (R2-7, R3-4)
+      const needed = await applyConfirmation(root, plan, { isTTY: confirm.isTTY, yes: consented, cwd: io.root, ...pkg }, io.env);
       if (needed.kind === 'refuse') {
         io.err(line(`izzy-ds apply: ${needed.message}`));
         return needed.exitCode;
@@ -129,6 +161,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
           return 1;
         }
         consented = true;
+        prompted = true;
       } else if (!(await underway(root, plan.digest))) {
         // no prompt (an unmarked plan, or --yes): what the developer read is plan.diff, which must be this plan's (Codex
         // review A1-1, A2-3, A4-1); a resumed or already applied plan was read before its apply began
@@ -136,20 +169,30 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       }
     }
 
-    const result = await applyPlan(root, {
-      confirmedDigest: plan?.digest ?? '',
+    // Codex re-check R2-6: the review is checked again where the apply decides to start fresh, under the checkout claim
+    // (applyPlan's `review`, cross item d/2): a transaction seen pending above can roll back before the claim is taken
+    const review = plan !== null && !prompted ? { review: (p: Plan) => assertDiffOfPlan(root, p, deps.pkgRoot) } : {};
+    const applyOpts: Parameters<typeof applyPlan>[1] & { review?: (p: Plan) => Promise<void> } = {
+      confirmedDigest: confirmedPlan ?? plan?.digest ?? '',
       consented,
       env: io.env,
       today: () => io.today(),
       ...(deps.runner ? { runner: deps.runner } : {}),
       ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}),
+      ...review,
       note,
-    });
+    };
+    const result = await applyPlan(root, applyOpts);
     if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
     else if (result.status === 'already-applied') io.out(line('izzy-ds apply: this plan is already applied'));
     else {
       io.out(line(`izzy-ds apply: applied ${plural(result.applied, 'step')}`));
-      for (const n of result.next) io.out(line(n));
+      // plan.next as the shell at io.root runs it now (R1-9, R3-10, R4-3): each izzy-ds step in printedCli's form, with
+      // the install this apply made, and --root when that shell would reach another project; the other steps run at the root
+      const packageDir = plan?.packageDir ?? '.';
+      const next = await printedSteps(result.next, root, packageDir, deps.pkgRoot, io.root);
+      if ((await shellElsewhere(root, io.root)) && next.some((n, i) => n === result.next[i])) io.out(line(`izzy-ds apply: run the other next steps in ${await realpath(root).catch(() => path.resolve(root))}`));
+      for (const n of next) io.out(line(n));
     }
     return 0;
   } catch (e) {
@@ -171,6 +214,7 @@ export function register(program: Command): void {
     .description('apply .izzy-ds/plan.json, the plan a planning command wrote, after you have read .izzy-ds/plan.diff')
     .option('--yes', 'apply without asking, after you have read the plan diff')
     .option('--rollback', 'undo an interrupted apply from the copies it staged')
+    .option('--plan <digest>', 'apply only this plan: the digest its planning command printed')
     .option('--adopt', "with --rollback: take over an interrupted apply whose record is lost or out of reach, then roll it back")
     .exitOverride(exitCodeTwo)
     .action(async (opts: ApplyCliOptions, command: Command) => {

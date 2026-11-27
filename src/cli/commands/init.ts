@@ -20,7 +20,8 @@ import { assertPlainAdoptionFolders, PAGE_PATH, PROPOSAL_PATH, parseProposal } f
 import { detectPlatforms } from '../../lifecycle/detect.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
-import { asPrinted, cliCommand, printedCli, shellElsewhere } from '../../lifecycle/package.js';
+import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
+import { printedWord } from '../../lifecycle/shell.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
@@ -105,9 +106,8 @@ const shown = (root: string, here: boolean, rel: string) => (here ? path.join(ro
 const noteLine = (n: string) => (n.startsWith('error: ') ? n : `note: ${n}`);
 // plan.next, as the reader at `cwd` runs it: an izzy-ds step names the root as `cli` does; a header says where the rest run
 async function nextLines(root: string, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined, who: string): Promise<string[]> {
-  const plain = await cliCommand(root, plan.packageDir, pkgRoot);
-  const printed = await printedCli(root, plan.packageDir, pkgRoot, cwd);
-  const lines = plan.next.map((n) => asPrinted(n, plain, printed));
+  // wire writes its steps with localCli's prefix (they run after its own install), setup with cliCommand's: both rewritten
+  const lines = await printedSteps(plan.next, root, plan.packageDir, pkgRoot, cwd);
   const elsewhere = (await shellElsewhere(root, cwd)) && lines.some((n, i) => n === plan.next[i]);
   return [...(elsewhere ? [`${who}: run the other next steps in ${root}`] : []), ...lines.map((n) => `next: ${n}`)];
 }
@@ -131,7 +131,7 @@ async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string |
   const cli = await printedCli(root, plan.packageDir, pkgRoot, cwd);
   io.out(
     line(
-      `Plan written to ${shown(root, here, PLAN_PATH)} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${shown(root, here, PLAN_DIFF_PATH)} to the developer; after approval run ${cli} apply.`,
+      `Plan written to ${shown(root, here, PLAN_PATH)} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${shown(root, here, PLAN_DIFF_PATH)} to the developer; after approval run ${cli} apply --plan ${printedWord(plan.digest)}.`,
     ),
   );
 }

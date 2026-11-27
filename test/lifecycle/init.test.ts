@@ -48,6 +48,8 @@ import { fakeIO } from '../support/repo.js';
 import { testConfig } from '../support/fixtures.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
+import { CMD_SHIM } from './helpers/install-kit.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 
 const DATE = '2026-11-26'; // test input
 const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time (plan.createdAt)
@@ -229,23 +231,25 @@ describe('planWire', { timeout: SLOW }, () => {
 });
 
 describe('printed commands', { timeout: SLOW }, () => {
+  // the launcher as the developer's shell runs it from the root: PowerShell's `.cmd` path on Windows (Codex re-check R1-10)
+  const win = process.platform === 'win32';
   it('names npx izzy-ds@<version> before the install and the local binary once it is at this version', async () => {
     const r = repo();
     const first = io(r.root, r.env);
     expect(await initCommand({}, first, { adapters: [] })).toBe(0);
-    expect(first.stdout.join('')).toContain(`after approval run npx izzy-ds@${VERSION} apply.`);
+    expect(first.stdout.join('')).toContain(`after approval run npx izzy-ds@${VERSION} apply --plan ${printedWord((await readPlan(r.root)).digest)}.`);
 
     installKit(r.root);
     const second = io(r.root, r.env);
     expect(await initCommand({}, second, { adapters: [] })).toBe(0);
-    expect(second.stdout.join('')).toContain('after approval run ./node_modules/.bin/izzy-ds apply.');
+    expect(second.stdout.join('')).toContain(`after approval run ${win ? '.\\node_modules\\.bin\\izzy-ds.cmd' : './node_modules/.bin/izzy-ds'} apply --plan ${printedWord((await readPlan(r.root)).digest)}.`);
     expect(second.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json \(\d+ steps, 0 conflicts\)\. Show \.izzy-ds\/plan\.diff to the developer;/);
 
     const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
     installKit(w.root, 'web');
     const third = io(w.root, w.env);
     expect(await initCommand({ packageDir: 'web' }, third, { adapters: [] })).toBe(0);
-    expect(third.stdout.join('')).toContain('after approval run web/node_modules/.bin/izzy-ds apply.');
+    expect(third.stdout.join('')).toContain(`after approval run ${win ? '.\\web\\node_modules\\.bin\\izzy-ds.cmd' : 'web/node_modules/.bin/izzy-ds'} apply --plan ${printedWord((await readPlan(w.root)).digest)}.`);
   });
 });
 
@@ -972,8 +976,9 @@ const installKit = (root: string, dir = '.') => {
   const mods = `${dir === '.' ? '' : `${dir}/`}node_modules`;
   write(root, `${mods}/izzy-ds/package.json`, JSON.stringify({ name: 'izzy-ds', version: VERSION, bin: { 'izzy-ds': 'dist/cli/index.js' } }));
   write(root, `${mods}/izzy-ds/dist/cli/index.js`, '#!/usr/bin/env node\n');
+  fs.chmodSync(path.join(root, mods, 'izzy-ds/dist/cli/index.js'), 0o755); // as a package manager leaves a bin (R3-9)
   fs.mkdirSync(path.join(root, mods, '.bin'), { recursive: true });
-  if (process.platform === 'win32') fs.writeFileSync(path.join(root, mods, '.bin/izzy-ds.cmd'), '@ECHO off\r\n');
+  if (process.platform === 'win32') fs.writeFileSync(path.join(root, mods, '.bin/izzy-ds.cmd'), CMD_SHIM);
   else if (!fs.existsSync(path.join(root, mods, '.bin/izzy-ds'))) fs.symlinkSync('../izzy-ds/dist/cli/index.js', path.join(root, mods, '.bin/izzy-ds'));
 };
 

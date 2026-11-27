@@ -16,6 +16,8 @@ import { HOME_DIR } from '../../src/core/layout.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import { cliCommand } from '../../src/lifecycle/package.js';
+import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 import { applyStepAt, beginTransaction } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { PLAN_PATH } from '../../src/lifecycle/plan/types.js';
@@ -192,7 +194,8 @@ describe("a sync plan's next line", { timeout: 60_000 }, () => {
     const planned = cliIO(c.root, c.env);
     expect(await syncCommand({}, planned)).toBe(0);
     const cli = await cliCommand(c.root, '.');
-    expect(planned.stdout.join('')).toContain(`next: ${cli} apply\n`);
+    // the apply names the plan sync wrote (Codex re-check R4-1)
+    expect(planned.stdout.join('')).toContain(`next: ${cli} apply --plan ${printedWord((await readPlan(c.root)).digest)}\n`);
 
     const applied = cliIO(c.root, c.env);
     expect(await applyCommand({}, applied, { confirm: noTTY })).toBe(0);

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
-import { cliCommand } from '../package.js';
+import { printedCli } from '../package.js';
 import { assertStateDirOutside, checkUserStateFile, ensureUserStateDir, mayUse, planRecordPath, userStateDir, userStateDirIfAny, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { BlockError, asFound, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
@@ -118,12 +118,12 @@ export function assertConfirmedPlan(plan: Plan, confirmedDigest: string): void {
  * disk and doesn't hold the step's `expect` text (or has none) needs consent, unless it already holds the step's own
  * `block` (the step replaces nothing then: a resumed apply wrote it). A remove plan always does. It first checks
  * that this machine's user made `plan` (assertPlanMadeHere), so a forged plan's `expect` is never trusted (round 9, M-5).
- * A refusal names `cliCommand(root, plan.packageDir, opts.pkgRoot)` for the command to run (fix 2b).
+ * A refusal names `printedCli(root, plan.packageDir, opts.pkgRoot, opts.cwd)` for the command to run (fix 2b, R3-4).
  */
 export async function applyConfirmation(
   root: string,
   plan: Plan,
-  opts: { isTTY: boolean; yes: boolean; pkgRoot?: string },
+  opts: { isTTY: boolean; yes: boolean; pkgRoot?: string; cwd?: string },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Confirmation> {
   await assertPlanMadeHere(root, plan, env);
@@ -152,6 +152,8 @@ export async function applyConfirmation(
       if (found && (expected === undefined || found.content !== expected)) rederived.add(step);
     }
   }
-  const cli = await cliCommand(root, plan.packageDir, opts.pkgRoot); // the refusal names a pinned izzy-ds (fix 2b)
+  // the refusal names a pinned izzy-ds (fix 2b) as the shell at opts.cwd runs it: with --root when that shell would reach
+  // another project's plan (Codex re-check R2-7, R3-4: from checkout A, `--root ../B apply`'s retry must not apply A's)
+  const cli = await printedCli(root, plan.packageDir, opts.pkgRoot, opts.cwd);
   return confirmationFor(plan, (st) => rederived.has(st) || (st.kind !== 'delete' && 'confirm' in st && st.confirm === 'needs-confirmation'), { isTTY: opts.isTTY, yes: opts.yes, cli, edited: (st) => rederived.has(st) });
 }
