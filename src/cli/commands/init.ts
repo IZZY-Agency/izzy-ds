@@ -12,7 +12,7 @@ import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
 import { GitError } from '../../check/git.js';
 import type { Adapter } from '../../core/adapter.js';
-import { ConfigError } from '../../core/config.js';
+import { ConfigError, loadConfig } from '../../core/config.js';
 import { UnsafePathError, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import type { Platform } from '../../core/types.js';
 import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
@@ -110,6 +110,21 @@ async function nextLines(root: string, plan: Plan, pkgRoot: string | undefined, 
   return [...(elsewhere ? [`${who}: run the other next steps in ${root}`] : []), ...lines.map((n) => `next: ${n}`)];
 }
 
+// T1-9, T3-9. Invariant: every command a planner writes into an error, note or conflict reaches the reader as printedCli
+// renders it (the reader's folder, the root): the planners keep writing cliCommand's form, and this is the one place it is
+// rewritten, for the folder the config names as the package dir and for the one --package-dir gave.
+async function printedTexts(texts: readonly string[], root: string, given: string | undefined, pkgRoot: string | undefined, cwd: string | undefined): Promise<string[]> {
+  const dirs = new Set<string>([given ?? '.']);
+  try {
+    dirs.add((await loadConfig(root)).packageDir);
+  } catch {
+    // no config yet (a first init), or one that doesn't load: the given or default folder is the one
+  }
+  let out = [...texts];
+  for (const dir of dirs) out = await printedSteps(out, root, dir, pkgRoot, cwd);
+  return out;
+}
+
 async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined): Promise<void> {
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
@@ -123,8 +138,9 @@ async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string |
     }
     io.out(await renderPlanDiff(root, { ...plan, steps: marked, notes: [], hooks: [], conflicts: [], next: [] }));
   }
-  for (const n of plan.notes) io.out(line(noteLine(n)));
-  for (const c of plan.conflicts) io.out(line(`conflict: ${c.path}: ${c.reason}`));
+  for (const n of await printedTexts(plan.notes, root, plan.packageDir, pkgRoot, cwd)) io.out(line(noteLine(n)));
+  const reasons = await printedTexts(plan.conflicts.map((c) => c.reason), root, plan.packageDir, pkgRoot, cwd);
+  plan.conflicts.forEach((c, i) => io.out(line(`conflict: ${c.path}: ${reasons[i]}`)));
   const cli = await printedCli(root, plan.packageDir, pkgRoot, cwd);
   // Codex re-check 3 S1-8, S3-10: the apply stands alone on its own `next:` line, as sync prints it, so nothing a reader
   // copies with it (a sentence's period) becomes part of the digest
@@ -191,7 +207,7 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
     }
     if (plan.steps.length === 0 && plan.conflicts.length === 0) {
       io.out(line(`izzy-ds init: ${plan.phase === 'wire' ? 'this repository is already wired' : 'the setup is already in place'}; nothing to apply.`));
-      for (const n of plan.notes) io.out(line(noteLine(n)));
+      for (const n of await printedTexts(plan.notes, root, plan.packageDir, deps.pkgRoot, deps.cwd)) io.out(line(noteLine(n)));
       for (const l of await nextLines(root, plan, deps.pkgRoot, deps.cwd, 'izzy-ds init')) io.out(line(l));
       return 0;
     }
@@ -211,7 +227,8 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
       e instanceof GitError ||
       e instanceof ArtifactError
     ) {
-      io.err(line(`izzy-ds init: ${e.message}`));
+      const [message] = e instanceof PlanError ? await printedTexts([e.message], root, opts.packageDir, deps.pkgRoot, deps.cwd) : [e.message];
+      io.err(line(`izzy-ds init: ${message}`));
       return 2;
     }
     throw e;
