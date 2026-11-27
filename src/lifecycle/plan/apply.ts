@@ -42,7 +42,7 @@ import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { isRepoPath, mkdirSafe, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
-import { cliCommand, kitVersion, localCli } from '../package.js';
+import { EXACT_VERSION, cliCommand, kitVersion, localCli } from '../package.js';
 import {
   assertRootMayStart,
   checkUserStateFile,
@@ -200,6 +200,14 @@ const transactionSchema = z.strictObject({
   // the record dropped) only while this matches it (completedIn); a journal restored or edited to list an interrupted
   // transaction as applied is a stopped apply, rolled back from its copies.
   completed: digestSchema.optional(),
+  // Codex IMP-1: what the impeccable install step left on disk, read right after it succeeded and recorded before its
+  // checkpoint (the journal marking it done), so a resume that skips it records that, never what is on disk by then
+  impeccable: z
+    .strictObject({
+      installer: z.string().max(64).regex(EXACT_VERSION),
+      bundles: z.strictObject({ 'claude-code': z.string().max(64).regex(EXACT_VERSION).optional(), codex: z.string().max(64).regex(EXACT_VERSION).optional(), cursor: z.string().max(64).regex(EXACT_VERSION).optional() }),
+    })
+    .optional(),
 });
 type PendingRecord = z.infer<typeof transactionSchema>;
 // The digest a record's `completed` holds for a journal entry, and whether `journal` lists `record`'s transaction as the
@@ -1065,6 +1073,9 @@ export async function assertOwnState(root: string, env: NodeJS.ProcessEnv, uid =
 }
 async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | undefined): Promise<void> {
   if (uid === undefined || process.platform === 'win32') return;
+  // Codex review A2-9: `.izzy-ds` is a real folder (or absent) before anything under it is probed or named in a chown:
+  // through a link, the folders looked at, and the advice, would be another checkout's
+  await assertStateFolderReal(root);
   const realRoot = await realpath(root);
   const found: Owned[] = [];
   let dir: string | null;
@@ -1078,10 +1089,15 @@ async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | unde
   if (perUser !== null) found.push({ path: dir!, uid: perUser.uid, entry: perUser.path });
   const state = path.join(realRoot, '.izzy-ds');
   const { planted, unlistable, recordRead } = await plantedStagings(realRoot, uid, dir !== null && perUser === null ? dir : null, env);
+  // what no chown may take whole: an unclaimed staging folder, or a folder that can't be listed (Codex A2-7: the final
+  // target list too, the folders derived from the journal's paths included)
+  const excluded = unlistable !== null ? [unlistable.path] : planted.map((o) => o.path);
   if (unlistable !== null) {
     // PR #21 Opus review: another uid's .izzy-ds or staging this run can't list may hold a planted folder, so it is never in
-    // a chown -R: it is named alone, and the next run, able to list it, tells its folders apart
-    found.push(...(await foreignOutside(state, uid, new Set([unlistable.path]))), { ...unlistable, alone: true });
+    // a chown -R: it is named alone, and the next run, able to list it, tells its folders apart. Codex A2-8: this user's own
+    // that can't be listed is never chowned at all: its permission is repaired first (below)
+    found.push(...(await foreignOutside(state, uid, new Set([unlistable.path]))));
+    if (unlistable.mine !== true) found.push({ path: unlistable.path, uid: unlistable.uid, alone: true });
   } else if (planted.length === 0) {
     const inState = await foreignOwned(state, uid, true);
     if (inState !== null) found.push({ path: state, uid: inState.uid, entry: inState.path });
@@ -1092,9 +1108,18 @@ async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | unde
   for (const rel of await createdFolders(root, realRoot, env, dir !== null && perUser === null)) {
     const abs = path.join(realRoot, ...rel.split('/'));
     const st = await lstat(abs).catch(() => null);
-    if (st?.isDirectory() && st.uid !== uid && !found.some((o) => o.alone !== true && within(o.path, abs))) found.push({ path: abs, uid: st.uid });
+    if (!st?.isDirectory() || st.uid === uid || excluded.some((e) => within(e, abs))) continue;
+    if (found.some((o) => o.path === abs || (o.alone !== true && within(o.path, abs)))) continue;
+    found.push({ path: abs, uid: st.uid, ...(excluded.some((e) => within(abs, e)) ? { alone: true as const } : {}) });
   }
   if (found.length === 0) return;
+  if (unlistable?.mine === true) {
+    throw new PlanError(
+      'user-dir',
+      `${unlistable.path} is yours but izzy-ds can't list it, so it can't tell which folders in it hold another uid's copies, and no chown may take ` +
+        `it yet; make it listable (chmod u+rwx ${shellWord(unlistable.path)}), then run the command again`,
+    );
+  }
   const refusal = ownershipRefusal(found, uid, env);
   if (unlistable !== null) {
     throw new PlanError(
@@ -1124,12 +1149,13 @@ async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | unde
   );
 }
 
-// Another uid's folder at `abs` that this run can't list (read and enter): what it holds can't be looked at yet. lstat,
-// never through a link; null when it is absent, a link, not a folder, this uid's, or listable.
-async function unlistableFolder(abs: string, uid: number): Promise<Owned | null> {
+// A folder at `abs` that this run can't list (read and enter): what it holds can't be looked at yet. lstat, never through
+// a link; null when it is absent, a link, not a folder, or listable. Codex A2-8: whoever owns it; `mine` when it is this uid's.
+async function unlistableFolder(abs: string, uid: number): Promise<(Owned & { mine?: true }) | null> {
   const st = await lstat(abs).catch(() => null);
-  if (st === null || !st.isDirectory() || st.uid === uid) return null;
-  return (await access(abs, constants.R_OK | constants.X_OK).then(() => true, () => false)) ? null : { path: abs, uid: st.uid };
+  if (st === null || !st.isDirectory()) return null;
+  if (await access(abs, constants.R_OK | constants.X_OK).then(() => true, () => false)) return null;
+  return { path: abs, uid: st.uid, ...(st.uid === uid ? { mine: true as const } : {}) };
 }
 
 // Each `.izzy-ds/staging/<hex>` folder (a plan digest's 64 hex characters, as sweepState counts them) that holds anything
@@ -1142,7 +1168,7 @@ async function plantedStagings(
   uid: number,
   dir: string | null,
   env: NodeJS.ProcessEnv,
-): Promise<{ planted: Owned[]; unlistable: Owned | null; recordRead: boolean }> {
+): Promise<{ planted: Owned[]; unlistable: (Owned & { mine?: true }) | null; recordRead: boolean }> {
   const unlistable = (await unlistableFolder(path.join(realRoot, '.izzy-ds'), uid)) ?? (await unlistableFolder(path.join(realRoot, ...STAGING_ROOT.split('/')), uid));
   const records = dir === null ? null : await readRecords(dir, env).catch(() => null);
   const recordRead = records !== null;
@@ -1153,6 +1179,8 @@ async function plantedStagings(
     const id = `sha256:${name}`;
     if (!DIGEST_PATTERN.test(id) || id === claimed) continue;
     const abs = path.join(realRoot, ...STAGING_ROOT.split('/'), name);
+    const locked = await unlistableFolder(abs, uid); // Codex A2-8: this user's own that can't be listed hides what it holds
+    if (locked?.mine === true) return { planted: [], unlistable: locked, recordRead };
     const other = await foreignOwned(abs, uid, true);
     if (other !== null) planted.push({ path: abs, uid: other.uid });
   }
@@ -1161,7 +1189,7 @@ async function plantedStagings(
 
 // What another uid owns at or under `abs`, apart from the folders in `skip` and what they hold: each outermost such entry,
 // named whole (chown -R) when no skipped folder is under it, otherwise alone (chown, so what the skipped folder holds stays
-// as it is), with what it holds looked at in turn. In name order; lstat only, never through a link.
+// as it is), with what it holds looked at in turn; a folder this uid owns, with what it holds looked at too. In name order; lstat only, never through a link.
 async function foreignOutside(abs: string, uid: number, skip: ReadonlySet<string>): Promise<Owned[]> {
   if (skip.has(abs)) return [];
   const st = await lstat(abs).catch(() => null);
@@ -1169,7 +1197,8 @@ async function foreignOutside(abs: string, uid: number, skip: ReadonlySet<string
   const holdsSkipped = [...skip].some((s) => s.startsWith(`${abs}${path.sep}`));
   if (st.uid !== uid && !holdsSkipped) return [{ path: abs, uid: st.uid }];
   const found: Owned[] = st.uid !== uid ? [{ path: abs, uid: st.uid, alone: true }] : [];
-  if (!holdsSkipped || !st.isDirectory()) return found;
+  // Codex A2-10: a folder this uid owns is looked into too, skipped folders or not: another uid's entry in it is named
+  if (!st.isDirectory()) return found;
   for (const name of (await readdir(abs).catch(() => [] as string[])).sort()) found.push(...(await foreignOutside(path.join(abs, name), uid, skip)));
   return found;
 }
@@ -2121,6 +2150,17 @@ async function recordResults(root: string, record: PendingRecord, env: NodeJS.Pr
   return next;
 }
 
+// Codex IMP-1: the impeccable record an install step left, in the per-user record, before that step's checkpoint.
+async function recordImpeccable(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, seen: ImpeccableRecord): Promise<PendingRecord> {
+  const next: PendingRecord = { ...record, impeccable: seen };
+  await updateRecords(root, env, (all, realRoot) => {
+    if (all.get(realRoot)?.id === record.id) all.set(realRoot, next);
+  });
+  return next;
+}
+// whether a run step is an impeccable install (impeccable.ts's installOf reads the same shape)
+const impeccableInstall = (command: readonly string[]) => command[0] === 'npx' && command[1]?.startsWith('impeccable@') === true && command[2] === 'install';
+
 // Codex A2-5: the record says its transaction finished as `entry` records it, right before the journal listing it is saved.
 async function markCompleted(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, entry: JournalEntry): Promise<PendingRecord> {
   const next: PendingRecord = { ...record, completed: entryDigest(entry) };
@@ -2961,6 +3001,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         }
         record = await recordRunResults(root, record, env);
         unrecordedRun = false;
+        // Codex IMP-1: an impeccable install's bundle, as the install left it, recorded before the step's checkpoint
+        const previous = record.impeccable ?? (await loadManifest(root)).impeccable;
+        const seen = await impeccableRecordAfter(root, [step], previous);
+        if (seen !== previous && seen !== undefined) record = await recordImpeccable(root, record, env, seen);
         ctx.links = await readAgentLinks(root, { packageDir: plan.packageDir }); // a command may have made a link
       } else {
         const e = expected[i]!;
@@ -2980,13 +3024,22 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     index = null;
     // what an impeccable install step left on disk is read now, after every step ran, so the record exists only when the run succeeded
     const before = await loadManifest(root);
-    const manifest = manifestAfter(before, plan, final, version, await impeccableRecordAfter(root, plan.steps, before.impeccable));
+    // Codex IMP-1: what each install step left, as recorded when it succeeded; a record begun by a build before that
+    // (no observation, an install step in the plan) reads the disk now, as it did
+    const installs = plan.steps.some((st) => st.kind === 'run' && impeccableInstall(st.command));
+    const impeccable = !installs ? before.impeccable : (record.impeccable ?? (await impeccableRecordAfter(root, plan.steps, before.impeccable)));
+    const manifest = manifestAfter(before, plan, final, version, impeccable);
     // the manifest a run step changed is saved with that change kept: recorded first, so a stop right after the save
     // reverts it rather than taking it for the team's (round 8, row 2). Begin recorded the one with no run step's change
-    record = await recordResults(root, record, env, [[MANIFEST_PATH, sha256(manifestText(manifest))]]);
-    wrote.add(MANIFEST_PATH);
-    await saveManifest(root, manifest, tempNameFor(record.id, 'file', MANIFEST_PATH));
-    await ownLikeFolder(root, MANIFEST_PATH);
+    // Codex IMP-7: a manifest the plan leaves as it was (the same contents, compared canonically) keeps its bytes: a compact
+    // or older-formatted one is never rewritten by a plan that changes nothing in it
+    const unchanged = (await readOrNull(root, MANIFEST_PATH)) !== null && canonicalJson(manifest) === canonicalJson(before);
+    if (!unchanged) {
+      record = await recordResults(root, record, env, [[MANIFEST_PATH, sha256(manifestText(manifest))]]);
+      wrote.add(MANIFEST_PATH);
+      await saveManifest(root, manifest, tempNameFor(record.id, 'file', MANIFEST_PATH));
+      await ownLikeFolder(root, MANIFEST_PATH);
+    }
     const entry = await journalEntry(root, plan, expected, (opts.today ?? todayUTC)());
     // saved first, assigned after (round 4, row 5): if the save fails, the rollback works on the journal as it is on disk
     const next: Journal = { ...journal, entries: [...journal.entries, entry], pending: null };
