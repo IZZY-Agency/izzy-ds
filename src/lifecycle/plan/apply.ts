@@ -2764,8 +2764,8 @@ async function begin(
   // holds only an empty folder at its name (stagingHeld): one moved in there, copies and all, is never read or removed.
   // S1-3: from the folder's making to owner.json, a planner with another per-user folder sees a staging folder no owner.json
   // claims, and refuses over it (pendingHere, planning).
-  // S1-3: the checkout claim names the digest from before that first record write until the staging folder exists, so
-  // a stop in between leaves the transaction named in the checkout too (reservedClaim)
+  // S1-3, T1-5: the checkout claim names the digest from before that first record write until the journal's `pending` is
+  // saved, so a stop in between leaves the transaction named in the checkout too (reservedClaim)
   const realRoot = await realpath(root);
   await setClaimReserving(realRoot, { digest: plan.digest, stateDir: await realpath(userStateDir(env)) });
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
@@ -2779,7 +2779,9 @@ async function begin(
     await setClaimReserving(realRoot, null);
     throw e;
   }
-  await setClaimReserving(realRoot, null); // the staging folder now names it
+  // Codex re-check 4, T1-5: the claim keeps naming the digest until the journal's `pending` is saved (below), on every
+  // platform: on Windows no owner.json names the staging folder and pendingHere doesn't look at staging, so a stop after
+  // the folder exists and before the journal save must still leave the transaction named in the checkout
   const made = reserved.made!;
   const held: PendingRecord = { ...record, staging: folderIdOf({ dev: made.dev, ino: made.ino, birthtimeNs: made.birth }) };
   if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
@@ -2811,6 +2813,7 @@ async function begin(
   if (manifest !== null) await copy(() => writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH)));
   if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
   await writeJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest);
+  await setClaimReserving(realRoot, null); // the journal's `pending` now names it
 }
 
 /**
