@@ -1025,9 +1025,12 @@ export async function readBundleVersion(root: string, agent: AgentId): Promise<s
 export async function impeccableRecordAfter(root: string, steps: readonly ApplyStep[], previous?: ImpeccableRecord): Promise<ImpeccableRecord | undefined>;
   // apply calls it after every step ran: the installer pin of an impeccable install run step and, per agent it installed,
   // the bundle version now on disk; saved as `impeccable` in .izzy-ds/manifest.json with the manifest, so rollback covers it
-export async function checkImpeccableRecord(root: string, manifest: KitManifest, cli: string): Promise<ImpeccableFinding[]>;
+export async function checkImpeccableRecord(root: string, manifest: KitManifest, cli: string, packageDir = '.'): Promise<ImpeccableFinding[]>;
   // per agent with a record or a skill: ok (disk == record), drift (names both versions), unrecorded (older manifest or hand
-  // install: says it isn't recorded); drift and unrecorded give `<cli> init --agents <agent>` as the way out, which installs again
+  // install: says it isn't recorded); a present SKILL.md with no readable version is unrecorded with no record and drift with
+  // one; drift and unrecorded give `<cli> init [--package-dir <dir>] --agents <agent>` (the flag for a nested packageDir) as
+  // the way out, which installs again. planWire puts the messages in plan.notes: drift as a note starting `error: `, which
+  // init prints as an error line, unrecorded as a plain note
 
 // wire/deps.ts
 export function devDependencyStep(pkgJson: string, version: string, packageDir?: string, kitPin?: string): ApplyStep | Conflict;   // integrate on '<packageDir>/package.json'
