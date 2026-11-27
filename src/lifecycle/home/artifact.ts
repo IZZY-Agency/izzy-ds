@@ -24,7 +24,7 @@ import { kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
 import { fold } from '../../check/files.js';
-import { isProjectEditPath } from '../plan/paths.js';
+import { mirrorPathProblem } from '../plan/paths.js';
 import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
 
 export const ARTIFACT_PATH = 'dist/artifact.json';
@@ -52,11 +52,20 @@ export class ArtifactError extends Error {
   }
 }
 
-/** A repo path a home artifact may list: `isRepoPath`, no dot segment except `.impeccable/design.json`, a data extension. */
-export function isAllowedArtifactPath(p: string): boolean {
+// `isRepoPath`, no dot segment except `.impeccable/design.json`, a data extension.
+function isDataFilePath(p: string): boolean {
   if (!isRepoPath(p)) return false;
   if (p !== SIDECAR_PATH && p.split('/').some((s) => s.startsWith('.'))) return false;
   return ALLOWED_EXTENSIONS.includes(path.posix.extname(p));
+}
+
+/**
+ * A repo path a home artifact may list: a data file path (`isRepoPath`, no dot segment except `.impeccable/design.json`,
+ * a data extension) that every consumer can mirror (paths.ts mirrorPathProblem; Codex review A1-10), so a home never
+ * publishes a file whose mirror step every consumer's plan refuses.
+ */
+export function isAllowedArtifactPath(p: string): boolean {
+  return isDataFilePath(p) && mirrorPathProblem(p) === null;
 }
 
 const DIGEST = z.string().regex(/^sha256:[0-9a-f]{64}$/, 'must be sha256:<64 lowercase hex characters>');
@@ -191,7 +200,7 @@ export const homeArtifactGenerator: Generator = {
     const sizes = new Map<string, number>();
     const names = new Set<string>();
     const take = (rel: string, bytes: string | Uint8Array, who: string) => {
-      if (!isAllowedArtifactPath(rel)) {
+      if (!isDataFilePath(rel)) {
         throw new ArtifactError(rel, `${who} produced ${JSON.stringify(rel)}, which a home artifact can't hold: only data files (${ALLOWED_EXTENSIONS.join(' ')}) at plain paths`);
       }
       // A4-10: a consumer verifies the bytes git committed, and git may change line endings on commit (core.autocrlf, a
@@ -202,11 +211,10 @@ export const homeArtifactGenerator: Generator = {
           `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; check it out with LF: add "${rel} text eol=lf" (or "* text eol=lf") to .gitattributes, run git add --renormalize . and check the file out again, then build`,
         );
       }
-      // A4-11: the consumer's own rules, so a release no consumer can install is refused here, naming the path: the plan
-      // engine's class for the mounted copy (sync's creates), UTF-8 text, and the fetch's per-file size
-      if (!isProjectEditPath(`${HOME_DIR}/${rel}`)) {
-        throw new ArtifactError(rel, `${rel} can't be mirrored by a consumer: ${HOME_DIR}/${rel} isn't a path izzy-ds plans (no trailing dot or space, no ':', a ~N short name, a control character, non-NFC text or a letter such as ß whose case fold differs); rename it`);
-      }
+      // A4-11: the consumer's own rules, so a release no consumer can install is refused here, naming the path: the one
+      // mirror rule the parser asks too (mirrorPathProblem, A1-10), UTF-8 text, and the fetch's per-file size
+      const mirror = mirrorPathProblem(rel);
+      if (mirror !== null) throw new ArtifactError(rel, `${who} produced ${mirror}`);
       const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : bytes;
       if ((typeof bytes === 'string' && !bytes.isWellFormed()) || (typeof bytes !== 'string' && utf8OrNull(bytes) === null)) {
         throw new ArtifactError(rel, `${rel} isn't UTF-8 text; a consumer installs text files only`);

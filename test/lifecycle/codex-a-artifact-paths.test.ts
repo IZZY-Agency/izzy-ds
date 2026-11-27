@@ -15,9 +15,9 @@ describe('a home file a consumer mirrors (A1-10)', () => {
     }
     for (const p of ['specs/components/button.md', 'tokens/foundation/color.json', 'PRODUCT.md']) expect(mirrorPathProblem(p)).toBeNull();
   });
-  // the home side: `it.fails` until home/artifact.ts's isAllowedArtifactPath asks mirrorPathProblem (pr-review/codex/a/
-  // cross.md, A1-10); the cross change makes it `it`
-  it.fails('is refused by the artifact rule too', () => {
+  // the home side: isAllowedArtifactPath asks mirrorPathProblem (pr-review/codex/a/cross.md, A1-10)
+  it('is refused by the artifact rule too', () => {
     expect(isAllowedArtifactPath('specs/Straße/button.md')).toBe(false);
+    expect(isAllowedArtifactPath('specs/components/button.md')).toBe(true);
   });
 });
