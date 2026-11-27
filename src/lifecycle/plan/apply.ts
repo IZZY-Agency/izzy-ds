@@ -73,7 +73,7 @@ import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPat
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
-import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
+import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
 
@@ -2520,6 +2520,11 @@ async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): P
   const argv = inPackage ? [bin!, ...rest] : step.command;
   const cwd = inPackage ? target! : ctx.root;
   const repo = ctx.top ?? ctx.root;
+  // S3-3 (cross item b/1): the runner's program lookup (PATH entries read, stat, realpath) runs here, before the recheck,
+  // so nothing is awaited between the recheck's last syscall and the spawn; a plain CommandRunner (a test's) has no lookup
+  // to split and is called whole at the start
+  const split = splitOf(ctx.runner);
+  const resolved = split === null ? null : await split.resolve(argv, { cwd, repo });
   return {
     // Codex re-check 3, S3-3: the launch boundary. Whatever ran since the checks above (the pre-run snapshot reads every
     // journaled file), the install target is checked again here; the caller starts the command right after it, with
@@ -2531,7 +2536,8 @@ async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): P
       if (now !== target) throw new PlanError('stale', `packageDir ${ctx.plan.packageDir} now resolves to ${now}, not ${target!}; plan the command again`);
     },
     start: async () => {
-      const { code, stderr } = await ctx.runner(argv, { cwd, repo });
+      // the first statement: the child is forked before anything is awaited (SplitRunner.spawn)
+      const { code, stderr } = await (split === null ? ctx.runner(argv, { cwd, repo }) : split.spawn(resolved!));
       if (code !== 0) {
         const tail = stderr.trim().slice(-2000);
         throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);

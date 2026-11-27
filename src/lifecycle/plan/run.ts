@@ -26,6 +26,31 @@ import { PlanError, type LifecycleCommand } from './types.js';
 // root (assertNoCommittedNodeModules returns it) when there is one, so a folder beside the root in the same checkout is
 // inside too; absent, `cwd`.
 export type CommandRunner = (argv: string[], opts: { cwd: string; repo?: string }) => Promise<{ code: number; stderr: string }>;
+/** A command's outcome: its exit code and the tail of its stderr. */
+export interface CommandOutcome {
+  code: number;
+  stderr: string;
+}
+/**
+ * A command resolved for its spawn (Codex re-check 3, S3-3): the real path of the program, its arguments, folder and
+ * environment; or, when it can't be started (no such program outside the repo), the outcome that says so.
+ */
+export type ResolvedCommand = { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv } | CommandOutcome;
+/**
+ * The runner in two halves (S3-3): `resolve` does every async lookup (PATH entries, stat, realpath), and `spawn` starts the
+ * resolved program synchronously (child_process.spawn forks before it returns), so apply can recheck the launch boundary
+ * between them with nothing awaited between that check and the start. createRunner's CommandRunner carries both; a test's
+ * plain CommandRunner (the seam) is called whole, right after the recheck.
+ */
+export interface SplitRunner {
+  resolve(argv: string[], opts: { cwd: string; repo?: string }): Promise<ResolvedCommand>;
+  spawn(resolved: ResolvedCommand): Promise<CommandOutcome>;
+}
+/** The two halves of `runner` when it has them (createRunner's, or a test's that mirrors it), else null. */
+export const splitOf = (runner: CommandRunner): SplitRunner | null => {
+  const r = runner as CommandRunner & Partial<SplitRunner>;
+  return typeof r.resolve === 'function' && typeof r.spawn === 'function' ? { resolve: r.resolve.bind(r), spawn: r.spawn.bind(r) } : null;
+};
 export interface PmCommands {
   install: string[]; // after a package.json edit
   frozen: string[]; // CI install from the lockfile
@@ -353,21 +378,26 @@ function spawnOnce(file: string, args: string[], cwd: string, env: NodeJS.Proces
  * and the child gets that PATH too (childEnv). So no program is resolved from inside the repo; but an install step runs
  * the project's own install scripts and package-manager config, as `npm install` would. It spawns through cross-spawn
  * with no `shell` option, so a Windows `.cmd` shim is escaped for cmd.exe. Stored paths stay POSIX; `path.join` converts
- * them only here. `pkgRoot` defaults to packageRoot().
+ * them only here. `pkgRoot` defaults to packageRoot(). Called whole it resolves, then spawns; its `resolve` and `spawn`
+ * (SplitRunner) let apply recheck the launch boundary between the two (S3-3).
  */
-export function createRunner(pkgRoot?: string): CommandRunner {
-  return async (argv, { cwd, repo = cwd }) => {
+export function createRunner(pkgRoot?: string): CommandRunner & SplitRunner {
+  const resolve: SplitRunner['resolve'] = async (argv, { cwd, repo = cwd }) => {
     const [bin, ...args] = argv;
     if (bin === undefined) return { code: 127, stderr: 'no command' };
     const key = pathKey(process.env);
     const anchors = await lookupAnchors(repo);
     const dirs = await outsidePath(process.env[key], repo, anchors);
     const env = childEnv(process.env, dirs);
-    if (bin === 'izzy-ds') return spawnOnce(process.execPath, [path.join(pkgRoot ?? packageRoot(), 'dist', 'cli', 'index.js'), ...args], cwd, env);
+    if (bin === 'izzy-ds') return { file: process.execPath, args: [path.join(pkgRoot ?? packageRoot(), 'dist', 'cli', 'index.js'), ...args], cwd, env };
     const file = await findProgram(bin, dirs, env, anchors);
     if (file === null) return { code: 127, stderr: `${bin} was not found on PATH (outside the repo)` };
-    return spawnOnce(file, args, cwd, env);
+    return { file, args, cwd, env };
   };
+  // synchronous up to the fork: spawnOnce's executor calls spawn before it returns; nothing is looked up here
+  const spawnResolved: SplitRunner['spawn'] = (r) => ('file' in r ? spawnOnce(r.file, r.args, r.cwd, r.env) : Promise.resolve({ code: r.code, stderr: r.stderr }));
+  const run: CommandRunner = async (argv, opts) => spawnResolved(await resolve(argv, opts));
+  return Object.assign(run, { resolve, spawn: spawnResolved });
 }
 
 export const defaultRunner: CommandRunner = createRunner();
