@@ -242,17 +242,20 @@ export async function planSync(
   opts: { ref?: string; createdAt: string }, // createdAt: the planning run's time, a full UTC ISO 8601 string
   deps: { git?: GitRunner; pkgRoot?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<Plan> {
-  const config = await loadConfig(root);
-  if (config.role !== 'consumer') throw new PlanError('invalid', 'sync is for consumer repositories');
-  assertPackageDir(config.packageDir, CONFIG_PATH); // detect's gate, before packageDir is used (PR #21 review)
-  const pin = config.home;
-  if (pin === undefined) throw new PlanError('invalid', `${CONFIG_PATH} has no home pin, so there is nothing to sync`);
+  // One read of the config (A4-7): the role, packageDir and pin come from the same text the integration's `before` holds,
+  // so a pin another run moves meanwhile is a changed file to finalizePlan, never a plan that moves it back.
   let configText: string;
   try {
     configText = await readTextSafe(root, CONFIG_PATH);
   } catch (err) {
+    if (isMissing(err)) await loadConfig(root); // throws its not-found message, naming the init that sets one up
     throw readFailure(CONFIG_PATH, err);
   }
+  const config = parseConfig(configText);
+  if (config.role !== 'consumer') throw new PlanError('invalid', 'sync is for consumer repositories');
+  assertPackageDir(config.packageDir, CONFIG_PATH); // detect's gate, before packageDir is used (PR #21 review)
+  const pin = config.home;
+  if (pin === undefined) throw new PlanError('invalid', `${CONFIG_PATH} has no home pin, so there is nothing to sync`);
   const ref = opts.ref ?? pin.ref;
   const fetched = await fetchHomeArtifact(root, { url: pin.url, ref }, { ...(opts.ref === undefined ? { expectCommit: pin.commit } : {}), ...(deps.git ? { git: deps.git } : {}) });
   if (opts.ref === undefined && fetched.digest !== pin.digest)
