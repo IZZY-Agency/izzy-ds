@@ -112,11 +112,13 @@ describe('S3-4/S4-2: a proposal-backed first build replaces no file in dist/ it 
     const r = await home();
     const config = await loadConfig(r.root);
     await runBuild(r.root, config, generators);
-    // the stylesheet the kit wrote, edited by hand afterwards: still listed by the registry, so the kit's to replace
-    fs.appendFileSync(path.join(r.root, 'dist/css/tokens.css'), '/* edited (test input) */\n');
-    const result = await runBuild(r.root, config, generators, { allowDeletes: [] });
+    // the stylesheet the kit wrote, as it wrote it, with a source that now builds it differently (another prefix): its
+    // bytes hash to the digest the artifact recorded, so the kit's to replace (re-check 4 T1-3: a hand edit is refused,
+    // codex4-a-build.test.ts)
+    const before = read(r.root, 'dist/css/tokens.css');
+    const result = await runBuild(r.root, { ...config, prefix: 'renamed' }, generators, { allowDeletes: [] });
     expect(result.written).toContain('dist/css/tokens.css');
-    expect(read(r.root, 'dist/css/tokens.css')).not.toContain('edited (test input)');
+    expect(read(r.root, 'dist/css/tokens.css')).not.toBe(before);
   });
 });
 

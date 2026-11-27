@@ -6,7 +6,7 @@ import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
-import { assertPlainPath, generateAll, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
+import { assertPlainPath, generateAll, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
 import { expandRepoGlobs } from '../core/glob.js';
 import { homeLayout } from '../core/layout.js';
 import type { Registry } from '../core/registry.js';
@@ -283,8 +283,9 @@ async function madeByKitAll(
   conflicts: Conflict[],
 ): Promise<boolean> {
   let all = true;
+  const evidence = await kitEvidence(root, registry); // once for every file (re-check 4 T1-11, T3-13, T4-8)
   for (const f of files) {
-    if (await madeByKit(root, f.rel, registry, f.contents)) continue;
+    if (await madeByKit(root, f.rel, evidence, f.contents)) continue;
     conflicts.push({ path: f.rel, reason: `${notMadeByKit(f.rel).message} (the setup plan's build step would refuse it)` });
     all = false;
   }
