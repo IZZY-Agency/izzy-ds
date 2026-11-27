@@ -20,3 +20,11 @@ export function utf8OrNull(bytes: Uint8Array): string | null {
     return null;
   }
 }
+
+/**
+ * The most file text one sync plan may hold, counted as plan.json holds it (JSON-escaped), over every step: a mirrored
+ * file can be planned three times (the mounted copy, the root copy, the copy below packageDir), and an escape can take six
+ * characters for one byte, so MAX_HOME_TOTAL_BYTES alone doesn't keep plan.json and plan.diff under V8's longest string
+ * (2^29 - 24 characters). 192 Mi leaves room for each of them, built apart (A4-12).
+ */
+export const MAX_PLAN_TEXT_CHARS = 192 * 1024 * 1024;

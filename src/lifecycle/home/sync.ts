@@ -28,6 +28,7 @@ import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { ARTIFACT_PATH, listedTwin } from './artifact.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
+import { MAX_PLAN_TEXT_CHARS } from './limits.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
@@ -115,9 +116,6 @@ async function plainFile(root: string, rel: string): Promise<Uint8Array | null> 
   return typeof at === 'string' ? null : at;
 }
 
-// Whether `a` and `b` (under root) are one file on this disk: both exist and share device and inode. A case-insensitive
-// or normalization-insensitive disk reaches a leftover by the listed spelling; a case-sensitive one doesn't.
-
 /**
  * The mirror, the root copies, the deletes and the CODEOWNERS block for `fetched` (see the header), never the pin.
  * `owners`: readOwners (parseOwners of OWNERS_PATH, or []; then no block, and codeownersSteps' note). `kitBlocks` go into the draft.
@@ -130,6 +128,7 @@ export async function syncSteps(
   config: Config,
   owners: string[],
   command: SyncingCommand = 'sync',
+  limits: { maxPlanChars?: number } = {}, // tests lower MAX_PLAN_TEXT_CHARS
 ): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string> }> {
   const listed = Object.keys(fetched.artifact.files).sort(byCodePoint);
   const contents = (p: string): string => {
@@ -184,7 +183,25 @@ export async function syncSteps(
   const specsDir = homeLayout({ role: 'home' }).specs;
   const specFiles = listed.filter((p) => p.startsWith(`${specsDir}/`) && p.endsWith('.md')).map((p) => ({ path: `${HOME_DIR}/${p}`, text: contents(p) }));
   const block = await codeownersSteps(root, config, specFiles, owners);
-  return { steps: [...mirror, ...copies, ...drops, ...copyDrops, ...block.steps], notes: [...notes, ...block.notes], kitBlocks: block.kitBlocks };
+  const steps = [...mirror, ...copies, ...drops, ...copyDrops, ...block.steps];
+  assertPlanText(steps, limits.maxPlanChars ?? MAX_PLAN_TEXT_CHARS);
+  return { steps, notes: [...notes, ...block.notes], kitBlocks: block.kitBlocks };
+}
+
+// A4-12: the file text of every step, as plan.json escapes it, counted one step at a time before the plan is built, so a
+// home whose files fit the fetch but not a plan (each copy of a file counted) is a PlanError, never a failed stringify.
+function assertPlanText(steps: readonly ApplyStep[], max: number): void {
+  let total = 0;
+  for (const s of steps) {
+    const texts = s.kind === 'create' ? [s.contents] : s.kind === 'managed-block' ? [s.block] : s.kind === 'integrate' ? [s.before, s.after] : [];
+    for (const t of texts) total += JSON.stringify(t).length;
+    if (total > max) {
+      throw new PlanError(
+        'invalid',
+        `the home's files make a plan of more than ${max} characters of file text (each mirrored file, and each copy of it at the root and below packageDir, as plan.json escapes it); nothing was planned or written. Make the home's files smaller`,
+      );
+    }
+  }
 }
 
 const PIN_KEYS = ['url', 'ref', 'commit', 'digest'] as const;
@@ -235,7 +252,7 @@ export function homePinStep(configText: string, pin: HomePin): ApplyStep {
 export async function planSync(
   root: string,
   opts: { ref?: string; createdAt: string }, // createdAt: the planning run's time, a full UTC ISO 8601 string
-  deps: { git?: GitRunner; pkgRoot?: string; env?: NodeJS.ProcessEnv } = {},
+  deps: { git?: GitRunner; pkgRoot?: string; env?: NodeJS.ProcessEnv; maxPlanChars?: number } = {},
 ): Promise<Plan> {
   // One read of the config (A4-7): the role, packageDir and pin come from the same text the integration's `before` holds,
   // so a pin another run moves meanwhile is a changed file to finalizePlan, never a plan that moves it back.
@@ -257,7 +274,7 @@ export async function planSync(
     throw new PlanError('invalid', `the home ${pin.url}#${ref} (commit ${fetched.commit}) publishes artifact ${fetched.digest}, not the pinned ${pin.digest}; nothing was planned or written`);
 
   const owners = await readOwners(root, 'sync');
-  const sync = await syncSteps(root, fetched, config, owners);
+  const sync = await syncSteps(root, fetched, config, owners, 'sync', deps.maxPlanChars === undefined ? {} : { maxPlanChars: deps.maxPlanChars });
   const next: HomePin = { url: pin.url, ref, commit: fetched.commit, digest: fetched.digest };
   const pinStep = homePinStep(configText, next);
   const moved = next.ref !== pin.ref || next.commit !== pin.commit || next.digest !== pin.digest;

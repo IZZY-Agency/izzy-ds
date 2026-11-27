@@ -160,3 +160,24 @@ describe('a case-only rename through sync, apply and freshness (A4-9)', { timeou
     expect(names).toEqual([caseInsensitive ? 'button.md' : 'Button.md']);
   });
 });
+
+// Codex review A4-12: the plan's file text is budgeted over every step, each copy of a mirrored file counted (the mounted
+// copy, the root copy and the one below a nested packageDir), as plan.json escapes it, before the plan is built.
+describe('the plan text budget counts every copy (A4-12)', { timeout: 120_000 }, () => {
+  it('refuses a budget the mounted files fit but the copies below packageDir pass', async () => {
+    const root = fs.realpathSync.native(tempDir('izzy-ds-consumer-'));
+    fs.cpSync(homeSrc, path.join(root, HOME_URL), { recursive: true });
+    const config = JSON.parse(configFor(pins.get('0.2.0')!)) as Record<string, unknown>;
+    write(root, CONFIG_PATH, JSON.stringify({ ...config, packageDir: 'apps/web' }, null, 2) + '\n');
+    const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+    const plan = await planSync(root, { createdAt: PLANNED }, { env });
+    const text = (s: (typeof plan.steps)[number]) => (s.kind === 'create' ? JSON.stringify(s.contents).length : 0);
+    expect(plan.steps.some((s) => s.kind === 'create' && s.path === 'apps/web/DESIGN.md')).toBe(true);
+    const mounted = plan.steps.filter((s) => s.kind === 'create' && s.path.startsWith(`${HOME_DIR}/`)).reduce((n, s) => n + text(s), 0);
+    await expect(planSync(root, { createdAt: PLANNED }, { env, maxPlanChars: mounted })).rejects.toThrow(
+      expect.objectContaining({ name: 'PlanError', message: expect.stringContaining(`more than ${mounted} characters of file text`) }),
+    );
+    const all = plan.steps.reduce((n, s) => n + text(s) + (s.kind === 'managed-block' ? JSON.stringify(s.block).length : 0), 0);
+    expect((await planSync(root, { createdAt: PLANNED }, { env, maxPlanChars: all + 1024 })).steps.length).toBe(plan.steps.length);
+  });
+});
