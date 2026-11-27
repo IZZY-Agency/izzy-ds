@@ -805,6 +805,22 @@ describe('runBuild', () => {
       expect(named.removed).toEqual(['dist/css/aliases.css']);
     });
 
+    // Codex re-check 3 S1-10 (build half, cross item a/2): each orphan is looked up in the approved list through a set,
+    // never by a scan of the list (orphans x approved). Counted, not timed: the list's own `includes` and `indexOf` throw,
+    // so a linear lookup fails the test. 20,000 approved paths (test inputs), the one real orphan among them.
+    it('with allowDeletes, an orphan is found in the approved list without scanning it', async () => {
+      await runBuild(root, config, gens());
+      fs.rmSync(file(root, 'tokens/aliases.json'));
+      const approved = [...Array.from({ length: 20_000 }, (_, i) => `dist/css/unused-${i}.css`), 'dist/css/aliases.css'];
+      const scan = () => {
+        throw new Error('the approved list was scanned');
+      };
+      Object.defineProperty(approved, 'includes', { value: scan });
+      Object.defineProperty(approved, 'indexOf', { value: scan });
+      const result = await runBuild(root, config, gens(), { allowDeletes: approved });
+      expect(result.removed).toEqual(['dist/css/aliases.css']);
+    });
+
     it('removes a listed orphan in dist/ that carries the marker', async () => {
       await listOrphan('dist/fixture/fixture-c-light.css');
       fs.writeFileSync(file(root, 'dist/fixture/fixture-c-light.css'), `${KIT_MARKED}:root {}\n`);

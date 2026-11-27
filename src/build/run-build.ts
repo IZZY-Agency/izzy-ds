@@ -337,7 +337,9 @@ export async function runBuild(
   for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
   // before the first write: a source edit between planning and the apply can't make the build delete what the plan
   // didn't name (the setup plan's build step names every file it may delete)
-  const unnamed = opts.allowDeletes === undefined ? undefined : orphans.find((rel) => !opts.allowDeletes!.includes(rel));
+  // S1-10: through a set, so the check is orphans + approved, never orphans x approved
+  const allowed = opts.allowDeletes === undefined ? undefined : new Set(opts.allowDeletes);
+  const unnamed = allowed === undefined ? undefined : orphans.find((rel) => !allowed.has(rel));
   if (unnamed !== undefined) {
     // S4-12: no partial command (init --scaffold needs the options it was planned with): the reader repeats their own
     throw new BuildError(`${JSON.stringify(unnamed)} would be deleted by this build, but the approved plan didn't name it; plan the setup again (the same command, with the same options), then apply`);
