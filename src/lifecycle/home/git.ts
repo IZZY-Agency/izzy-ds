@@ -28,6 +28,9 @@ import { resolveInside, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { PlanError } from '../plan/types.js';
 import { ARTIFACT_PATH, ArtifactError, parseArtifact, type HomeArtifact } from './artifact.js';
 import { byCodePoint } from '../../core/order.js';
+import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
+// the limits live in limits.ts so the home build (artifact.ts) checks the same ones without importing this module
+export { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
 
 export interface HomeSource {
   url: string;
@@ -89,17 +92,6 @@ async function assertLazyFetchFix(git: GitRunner, root: string, url: string): Pr
 
 /** The one protocol a call that reaches `url` needs: https for a URL, file for a path. */
 const protocolOf = (url: string): RemoteProtocol => (url.startsWith('https://') ? 'https' : 'file');
-/** The largest file a home artifact may hold (dist/artifact.json included). */
-export const MAX_HOME_FILE_BYTES = 16 * 1024 * 1024;
-/**
- * The most a home's mirrored files (dist/artifact.json included) may hold together, and the most its scratch folder may
- * hold after the fetch of the tag's commit and trees. Every mirrored byte becomes a plan step's text, written into
- * plan.json and plan.diff and hashed again, so this is what a plan can hold (fix round 1: 256 MiB could pass V8's
- * longest string once escaped).
- */
-export const MAX_HOME_TOTAL_BYTES = 32 * 1024 * 1024;
-/** The most files a home artifact may list: each is a plan step, and a mirror walk, of its own. */
-export const MAX_HOME_FILES = 10_000;
 // What git's pack and index add around the blobs a fetch stores, beyond MAX_HOME_TOTAL_BYTES: a fixed part, and some bytes
 // per object (a pack entry's header, the index's id, CRC and offset, the reverse index's position).
 const PACK_SLACK_BYTES = 64 * 1024;
@@ -181,14 +173,6 @@ function text(b: Uint8Array): string {
   return Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('utf8');
 }
 
-/** `bytes` as UTF-8 text (a BOM kept), or null when they aren't UTF-8. */
-export function utf8OrNull(bytes: Uint8Array): string | null {
-  try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
 
 interface TreeEntry {
   mode: string;

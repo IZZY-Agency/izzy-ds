@@ -1,9 +1,11 @@
 // The adoption proposal (Task 11): a project's raw values clustered into candidate tokens, which the developer names,
 // tiers and approves on the approval page before izzy-ds writes a DTCG token source from them (dtcg.ts).
 // Nothing here invents a value: every cluster holds values the project wrote, and a name is only ever proposed.
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 import { differenceEuclidean } from 'culori';
 import { z } from 'zod';
-import { isValidTokenName, type DtcgType } from '../../core/names.js';
+import { isValidTokenName, platformNames, type DtcgType } from '../../core/names.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import type { ImportedValue } from '../../core/seams.js';
 import { requiredStandardTokens, standardMatch, STANDARD_TOKENS } from '../../core/standard-tokens.js';
@@ -18,6 +20,21 @@ import { byCodeUnit } from '../../core/order.js';
 
 export const PROPOSAL_PATH = '.izzy-ds/adoption/proposal.json';
 export const PAGE_PATH = '.izzy-ds/adoption/proposal.html';
+
+/**
+ * `.izzy-ds/adoption/` is izzy-ds's own: the proposal is read from it and the approval page written into it only while
+ * `.izzy-ds` and `adoption` are plain folders (or absent), never through a link to another folder of the repository,
+ * where a write would replace a team file with no plan or rollback copy (PR #21 review, A4-2). Asked before the read and
+ * again just before the write.
+ */
+export async function assertPlainAdoptionFolders(root: string): Promise<void> {
+  for (const rel of ['.izzy-ds', '.izzy-ds/adoption']) {
+    const st = await lstat(path.join(root, ...rel.split('/'))).catch(() => null);
+    if (st === null) return; // absent: nothing below it to reach
+    if (st.isSymbolicLink()) throw new PlanError('invalid', `${rel} is a symbolic link; izzy-ds reads and writes ${PAGE_PATH} only in a plain folder of its own. Replace the link with a folder, then run the command again`);
+    if (!st.isDirectory()) throw new PlanError('invalid', `${rel} is a file, not a folder; fix or delete ${rel}, then run the command again`);
+  }
+}
 export type ProposalSection = 'palette' | 'type' | 'spacing' | 'radius' | 'unclassified';
 export const PROPOSAL_SECTIONS = ['palette', 'type', 'spacing', 'radius', 'unclassified'] as const satisfies readonly ProposalSection[];
 
@@ -160,6 +177,22 @@ function usableName(name: string): string | null {
  * in kebab-case under the kind's group (`spacingLarge` → `dimension.spacing-large`).
  */
 export function suggestName(member: ProposalMember, kind: Kind): string | null {
+  const name = suggestedSpelling(member, kind);
+  return name !== null && fitsRegistry(name, member.type) ? name : null;
+}
+
+// A4-13: a name the registry refuses for this type (a font size under `typography.*`, which needs the composite type) is
+// never suggested; the developer names that cluster on the approval page.
+function fitsRegistry(name: string, type: DtcgType): boolean {
+  try {
+    platformNames(name, type, 'izzy-ds');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function suggestedSpelling(member: ProposalMember, kind: Kind): string | null {
   const raw = member.name;
   if (raw === undefined || raw.length > MAX_NAME_LENGTH) return null;
   if (kind === 'color') {
@@ -298,7 +331,10 @@ function keyOf(m: ProposalMember): string | null {
     }
     case 'fontFamily': {
       const list = fontFamilies(raw);
-      return list === null || dtcgValue('fontFamily', raw) === null ? null : list.map((f) => f.toLowerCase()).join(', ');
+      // boundary-preserving (A4-15): a family holding a comma, a quote or edge spaces is JSON-quoted, so `"Foo, Bar", serif`
+      // (two families) and `Foo, Bar, serif` (three) never share a key; any other family stays bare, as ids always were
+      if (list === null || dtcgValue('fontFamily', raw) === null) return null;
+      return list.map((f) => f.toLowerCase()).map((f) => (/[,"']/.test(f) || f.trim() !== f || f === '' ? JSON.stringify(f) : f)).join(', ');
     }
     default:
       return dtcgValue(m.type, raw) === null ? null : raw;

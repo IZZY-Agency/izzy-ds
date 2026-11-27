@@ -23,6 +23,9 @@ import { consumerCopies } from '../consumer-copies.js';
 import { kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
+import { fold } from '../../check/files.js';
+import { isProjectEditPath } from '../plan/paths.js';
+import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
 
 export const ARTIFACT_PATH = 'dist/artifact.json';
 export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
@@ -185,11 +188,31 @@ export const homeArtifactGenerator: Generator = {
     const generated = written.files.filter((f) => f.path !== ARTIFACT_PATH);
 
     const hashes = new Map<string, string>();
+    const sizes = new Map<string, number>();
     const names = new Set<string>();
     const take = (rel: string, bytes: string | Uint8Array, who: string) => {
       if (!isAllowedArtifactPath(rel)) {
         throw new ArtifactError(rel, `${who} produced ${JSON.stringify(rel)}, which a home artifact can't hold: only data files (${ALLOWED_EXTENSIONS.join(' ')}) at plain paths`);
       }
+      // A4-10: a consumer verifies the bytes git committed, and git may change line endings on commit (core.autocrlf, a
+      // `text` attribute), so a file holding a CR is published only once its checkout is LF, the bytes the commit holds
+      if ((typeof bytes === 'string' ? bytes.includes('\r') : bytes.includes(0x0d))) {
+        throw new ArtifactError(
+          rel,
+          `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; check it out with LF: add "${rel} text eol=lf" (or "* text eol=lf") to .gitattributes, run git add --renormalize . and check the file out again, then build`,
+        );
+      }
+      // A4-11: the consumer's own rules, so a release no consumer can install is refused here, naming the path: the plan
+      // engine's class for the mounted copy (sync's creates), UTF-8 text, and the fetch's per-file size
+      if (!isProjectEditPath(`${HOME_DIR}/${rel}`)) {
+        throw new ArtifactError(rel, `${rel} can't be mirrored by a consumer: ${HOME_DIR}/${rel} isn't a path izzy-ds plans (no trailing dot or space, no ':', a ~N short name, a control character, non-NFC text or a letter such as ß whose case fold differs); rename it`);
+      }
+      const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : bytes;
+      if ((typeof bytes === 'string' && !bytes.isWellFormed()) || (typeof bytes !== 'string' && utf8OrNull(bytes) === null)) {
+        throw new ArtifactError(rel, `${rel} isn't UTF-8 text; a consumer installs text files only`);
+      }
+      if (data.byteLength > MAX_HOME_FILE_BYTES) throw new ArtifactError(rel, `${rel} is ${data.byteLength} bytes; a consumer fetches a home file of at most 16 MiB`);
+      sizes.set(rel, data.byteLength);
       hashes.set(rel, sha256(bytes));
     };
     // The DESIGN.md copies below a packageDir (design-md/mirror.ts) repeat the root files for impeccable's lookup in the
@@ -243,7 +266,18 @@ export const homeArtifactGenerator: Generator = {
       inputsDigest: sha256(prettyJson(files)),
       files,
     };
-    return [{ path: ARTIFACT_PATH, contents: prettyJson(artifact) }];
+    const contents = prettyJson(artifact);
+    // the fetch's other caps (A4-11): the files listed, and every mirrored byte with dist/artifact.json's own
+    if (Object.keys(files).length > MAX_HOME_FILES) {
+      throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
+    }
+    let total = Buffer.byteLength(contents, 'utf8');
+    if (total > MAX_HOME_FILE_BYTES) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would be ${total} bytes; a consumer fetches a home file of at most 16 MiB`);
+    for (const rel of Object.keys(files)) {
+      total += sizes.get(rel)!;
+      if (total > MAX_HOME_TOTAL_BYTES) throw new ArtifactError(rel, `${rel} takes the home's files past ${MAX_HOME_TOTAL_BYTES} bytes together, more than a consumer fetches`);
+    }
+    return [{ path: ARTIFACT_PATH, contents }];
   },
 };
 
@@ -289,6 +323,22 @@ async function matches(root: string, rel: string, want: string, problems: Set<st
   }
 }
 
+/**
+ * True when `rel`, a file under HOME_DIR the artifact doesn't list, is the very file a listed spelling of the same folded
+ * name reaches on this disk (the same device and inode): a case- or normalization-insensitive disk holds a home's
+ * case-only rename as one file. `byFold`: fold(listed path) -> listed path. Sync's deletes and the home check both ask it.
+ */
+export async function listedTwin(root: string, rel: string, byFold: ReadonlyMap<string, string>): Promise<boolean> {
+  const twin = byFold.get(fold(rel));
+  if (twin === undefined || twin === rel) return false;
+  const at = (p: string) => lstat(path.join(root, ...p.split('/')), { bigint: true }).catch((err: unknown) => {
+    if (isMissing(err)) return null;
+    throw err;
+  });
+  const [x, y] = [await at(rel), await at(twin)];
+  return x !== null && y !== null && x.dev === y.dev && x.ino === y.ino;
+}
+
 async function verify(root: string, config: Config, pinned: string): Promise<CheckUnitResult[]> {
   const mounted = `${HOME_DIR}/${ARTIFACT_PATH}`;
   // The artifact's own digest is checked here and nowhere else: it can't list itself.
@@ -312,7 +362,10 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
     await matches(root, at, want, problems);
   }
   // HOME_DIR is a plain folder here: the mounted artifact, read above, sits in it with no link on the way.
-  for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel)) problems.add(rel);
+  // A spelling the artifact doesn't list is a problem unless it is the very file a listed spelling reaches on this disk
+  // (A4-9): sync's rule (unlistedTwin), so a home's case-only rename synced on a case-insensitive disk passes.
+  const byFold = new Map([...mirrored].map((p) => [fold(p), p]));
+  for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold))) problems.add(rel);
   // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
   for (const { at, from } of consumerCopies(config)) {
     const want = artifact.files[from];
