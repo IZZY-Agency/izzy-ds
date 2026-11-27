@@ -1099,18 +1099,30 @@ export async function enclosingCheckouts(realRoot: string): Promise<string[]> {
     if (target === null) break;
     // a linked worktree names its main checkout's git dir in `<its git dir>/commondir`: a `.git` folder's checkout is the
     // main one, wherever it lies (beside the worktree as much as around it)
-    let outer: string | null = await mainCheckoutOf(target);
-    for (let up = path.dirname(at); outer === null; up = path.dirname(up)) {
+    // T1-8. Invariant: every folder above the checkout that is a work tree sharing its git common dir counts, the nearest
+    // first (a linked worktree nested in another linked worktree of the repo is enclosed by that one, which in turn
+    // reaches the main checkout); the main checkout is the fallback when none of them lies above.
+    const common = await commonDirOf(target);
+    let outer: string | null = null;
+    for (let up = path.dirname(at); ; up = path.dirname(up)) {
       const admin = await gitAdminDir(up);
-      if (admin !== null && within(admin, target)) {
+      if (admin !== null && (within(admin, target) || (common !== null && (await commonDirOf(admin)) === common))) {
         outer = up;
         break;
       }
       if (path.dirname(up) === up) break;
     }
+    outer ??= await mainCheckoutOf(target);
     at = outer;
   }
   return tops;
+}
+// The git common dir of `gitDir`, as a real path: the folder its `commondir` file names (a linked worktree's), else
+// `gitDir` itself (a main checkout's `.git` folder); null when it doesn't resolve.
+async function commonDirOf(gitDir: string): Promise<string | null> {
+  const read = await readTextCapped(gitDir, 'commondir', 4096).catch(() => null);
+  const named = read === null || read.tooLarge ? '' : read.text.trim();
+  return realpath(named === '' ? gitDir : path.resolve(gitDir, named)).catch(() => null);
 }
 // The main checkout of the linked worktree whose git dir is `gitDir`: the folder holding the `.git` folder its
 // `commondir` file names, when that folder holds it; null for any other git dir (a submodule's, or a main checkout made
