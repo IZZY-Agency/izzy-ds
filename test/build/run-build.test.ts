@@ -8,7 +8,6 @@ import { z } from 'zod';
 import { generators } from '../../src/build/generators.js';
 import { checkFreshness } from '../../src/build/freshness.js';
 import { BuildError, findOrphans, runBuild } from '../../src/build/run-build.js';
-import { printedCli } from '../../src/lifecycle/package.js';
 import { ConfigError, loadConfig, type Config } from '../../src/core/config.js';
 import { UnsafePathError } from '../../src/core/safe-fs.js';
 import { NameCollisionError } from '../../src/core/names.js';
@@ -798,7 +797,7 @@ describe('runBuild', () => {
       const err = await runBuild(root, config, gens(), { allowDeletes: [] }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(BuildError);
       expect((err as Error).message).toBe(
-        `"dist/css/aliases.css" would be deleted by this build, but the approved plan didn't name it; plan again (${await printedCli(root, config.packageDir ?? '.', undefined, undefined)} init --scaffold), then apply`,
+        `"dist/css/aliases.css" would be deleted by this build, but the approved plan didn't name it; plan the setup again (the same command, with the same options), then apply`,
       );
       expect(fs.existsSync(file(root, 'dist/css/aliases.css'))).toBe(true);
       expect(fs.readFileSync(file(root, REGISTRY_PATH), 'utf8')).toBe(registry);

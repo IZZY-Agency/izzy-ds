@@ -288,9 +288,6 @@ export const homeArtifactGenerator: Generator = {
       take(product, await readInput(root, product), 'generator "home-artifact" (a source file)');
     }
 
-    // R4-8: the bytes git commits are the bytes hashed only while no attribute converts them on `git add`.
-    await assertNoCommitConversion(root, [...hashes.keys()], expandedIds);
-
     // every consumer's disk must hold the tree (R4-9): the rule parseArtifact applies to what it reads
     const tree = artifactTreeProblem(hashes.keys());
     if (tree !== null) throw new ArtifactError(tree.path, `${tree.path} ${tree.reason}`);
@@ -316,6 +313,10 @@ export const homeArtifactGenerator: Generator = {
       files,
     };
     const contents = prettyJson(artifact);
+    // R4-8, Codex re-check 3 S4-6. Invariant: every path the release commits, each listed file and dist/artifact.json
+    // itself (the one sync parses), passes the one check that git commits the bytes the working tree holds.
+    if (EXPANDED_ID.test(contents)) expandedIds.add(ARTIFACT_PATH);
+    await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
     // the fetch's other caps (A4-11): the files listed, and every mirrored byte with dist/artifact.json's own
     if (Object.keys(files).length > MAX_HOME_FILES) {
       throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
@@ -425,7 +426,7 @@ async function matches(root: string, rel: string, want: string, problems: Set<st
  * name reaches on this disk (the same device and inode): a case- or normalization-insensitive disk holds a home's
  * case-only rename as one file. `byFold`: fold(listed path) -> listed path. Sync's deletes and the home check both ask it.
  */
-export async function listedTwin(root: string, rel: string, byFold: ReadonlyMap<string, string>): Promise<boolean> {
+export async function listedTwin(root: string, rel: string, byFold: ReadonlyMap<string, string>, listings: Listings): Promise<boolean> {
   const twin = byFold.get(fold(rel));
   if (twin === undefined || twin === rel) return false;
   const at = (p: string) => lstat(path.join(root, ...p.split('/')), { bigint: true }).catch((err: unknown) => {
@@ -437,22 +438,40 @@ export async function listedTwin(root: string, rel: string, byFold: ReadonlyMap<
   // One inode is not one entry (PR #21 re-check R4-13): on a case-sensitive disk `Button.md` and `button.md` can be two
   // hard links of one file, both listed by readdir. `rel` came from readdir, so it is an entry; the listed spelling is an
   // alias of it only when the exact enumeration doesn't hold that spelling as an entry of its own.
-  return !(await enumeratedExactly(root, twin));
+  return !(await enumeratedExactly(root, twin, listings));
+}
+
+/**
+ * One walk's folder listings (Codex re-check 3 S4-8). Invariant: a walk lists each folder at most once, so asking about
+ * every file of a folder costs one readdir of it, never one per file (a case-only rename of thousands of files in one
+ * folder). The caller makes one per walk (sync's deletes, the home check), so a listing never outlives what it lists.
+ */
+export type Listings = Map<string, Promise<ReadonlySet<string> | null>>;
+export const newListings = (): Listings => new Map();
+
+// The names in `dir`, or null when it is missing or not a folder; read once per walk.
+function namesIn(dir: string, listings: Listings): Promise<ReadonlySet<string> | null> {
+  let names = listings.get(dir);
+  if (names === undefined) {
+    names = readdir(dir).then(
+      (list) => new Set(list),
+      (err: unknown) => {
+        if (isMissing(err) || codeOf(err) === 'ENOTDIR') return null;
+        throw err;
+      },
+    );
+    listings.set(dir, names);
+  }
+  return names;
 }
 
 // True when every segment of `rel`, from `root` down, is a name readdir lists exactly (not a spelling the disk only
 // resolves to an entry of another name).
-async function enumeratedExactly(root: string, rel: string): Promise<boolean> {
+async function enumeratedExactly(root: string, rel: string, listings: Listings): Promise<boolean> {
   let dir = root;
   for (const seg of rel.split('/')) {
-    let names: string[];
-    try {
-      names = await readdir(dir);
-    } catch (err) {
-      if (isMissing(err) || codeOf(err) === 'ENOTDIR') return false;
-      throw err;
-    }
-    if (!names.includes(seg)) return false;
+    const names = await namesIn(dir, listings);
+    if (names === null || !names.has(seg)) return false;
     dir = path.join(dir, seg);
   }
   return true;
@@ -484,7 +503,8 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
   // A spelling the artifact doesn't list is a problem unless it is the very file a listed spelling reaches on this disk
   // (A4-9): sync's rule (unlistedTwin), so a home's case-only rename synced on a case-insensitive disk passes.
   const byFold = new Map([...mirrored].map((p) => [fold(p), p]));
-  for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold))) problems.add(rel);
+  const listings = newListings(); // one per walk (S4-8)
+  for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold, listings))) problems.add(rel);
   // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
   for (const { at, from } of consumerCopies(config)) {
     const want = artifact.files[from];

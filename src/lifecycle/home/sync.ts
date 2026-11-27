@@ -20,12 +20,12 @@ import path from 'node:path';
 import { fold } from '../../check/files.js';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, type Config, type HomePin } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
-import { readBytesCapped, readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
+import { readBytesCapped, readBytesSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { codeownersSteps, readOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan } from '../plan/types.js';
-import { ARTIFACT_PATH, listedTwin } from './artifact.js';
+import { ARTIFACT_PATH, listedTwin, newListings } from './artifact.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
 import { MAX_HOME_FILE_BYTES, MAX_PLAN_TEXT_CHARS } from './limits.js';
@@ -180,9 +180,10 @@ export async function syncSteps(
   const wanted = new Set([...listed.map((p) => `${HOME_DIR}/${p}`), MOUNTED_ARTIFACT]);
   const byFold = new Map([...wanted].map((p) => [fold(p), p]));
   const dropped: string[] = [];
+  const listings = newListings(); // each folder listed once for the whole walk (S4-8)
   for (const p of await mirroredFiles(root)) {
     if (wanted.has(p)) continue;
-    if (await listedTwin(root, p, byFold).catch((err: unknown) => Promise.reject(readFailure(p, err)))) continue;
+    if (await listedTwin(root, p, byFold, listings).catch((err: unknown) => Promise.reject(readFailure(p, err)))) continue;
     dropped.push(p);
   }
   const drop = (p: string, digest: string): ApplyStep => ({ kind: 'delete', path: p, digest, description: `${p}: the home's artifact no longer lists it` });
@@ -225,7 +226,11 @@ function isPin(span: JsonSpan, pin: HomePin): boolean {
  * `pin`; PlanError('invalid') when the new text isn't a config Plan 0 loads. Only planSync uses it: init and adopt
  * --home write the pin into the config they create.
  */
-export function homePinStep(configText: string, pin: HomePin): ApplyStep {
+export function homePinStep(configText: string, pin: HomePin, max: number = MAX_PLAN_TEXT_CHARS): ApplyStep {
+  // Codex re-check 3 S4-7: no text longer than the plan budget is ever built. The config is read capped (planSync), and
+  // the new config's length is measured from its parts before any of them is joined: an indent of the home key repeats
+  // on every line of the pin.
+  if (configText.length > max) throw overBudget(max);
   const read = readJsonSpans(configText);
   if (!read.ok || read.tree.kind !== 'object') throw new PlanError('invalid', `${CONFIG_PATH} isn't a JSON object izzy-ds can edit${read.ok ? '' : ` (${read.reason})`}`);
   const member = read.tree.members.find((m) => m.key === 'home');
@@ -235,7 +240,10 @@ export function homePinStep(configText: string, pin: HomePin): ApplyStep {
   if (!isPin(member.value, ordered)) {
     const lineStart = configText.lastIndexOf('\n', member.start - 1) + 1;
     const indent = /^[ \t]*/.exec(configText.slice(lineStart, member.start))![0];
-    const rendered = JSON.stringify(ordered, null, 2).split('\n').join(`\n${indent}`);
+    const lines = JSON.stringify(ordered, null, 2).split('\n');
+    const renderedLength = lines.reduce((n, l) => n + l.length, 0) + (lines.length - 1) * (1 + indent.length);
+    if (configText.length - (member.value.end - member.value.start) + renderedLength > max) throw overBudget(max);
+    const rendered = lines.join(`\n${indent}`);
     after = configText.slice(0, member.value.start) + rendered + configText.slice(member.value.end);
     // a pin Plan 0's config can't hold (a SHA-256 commit, say) would leave a config no command can load
     try {
@@ -263,10 +271,16 @@ export async function planSync(
 ): Promise<Plan> {
   // One read of the config (A4-7): the role, packageDir and pin come from the same text the integration's `before` holds,
   // so a pin another run moves meanwhile is a changed file to finalizePlan, never a plan that moves it back.
+  // S4-7: read capped at the budget. The plan holds the config twice (the pin's integrate, before and after), so one of
+  // more than `max` bytes can never fit and is refused unread past the cap.
+  const max = deps.maxPlanChars ?? MAX_PLAN_TEXT_CHARS;
   let configText: string;
   try {
-    configText = await readTextSafe(root, CONFIG_PATH);
+    const read = await readBytesCapped(root, CONFIG_PATH, max);
+    if (read.tooLarge) throw overBudget(max);
+    configText = Buffer.from(read.bytes).toString('utf8'); // as readTextSafe decodes it
   } catch (err) {
+    if (err instanceof PlanError) throw err;
     if (isMissing(err)) await loadConfig(root); // throws its not-found message, naming the init that sets one up
     throw readFailure(CONFIG_PATH, err);
   }
@@ -283,9 +297,9 @@ export async function planSync(
   const owners = await readOwners(root, 'sync');
   const sync = await syncSteps(root, fetched, config, owners, 'sync', deps.maxPlanChars === undefined ? {} : { maxPlanChars: deps.maxPlanChars });
   const next: HomePin = { url: pin.url, ref, commit: fetched.commit, digest: fetched.digest };
-  const pinStep = homePinStep(configText, next);
+  const pinStep = homePinStep(configText, next, max);
   // the complete plan, the pin's integrate (both config texts) included (R4-10)
-  await assertPlanBudget(root, [...sync.steps, pinStep], deps.maxPlanChars ?? MAX_PLAN_TEXT_CHARS);
+  await assertPlanBudget(root, [...sync.steps, pinStep], max);
   const moved = next.ref !== pin.ref || next.commit !== pin.commit || next.digest !== pin.digest;
   const notes = [
     `home ${pin.url} at ${ref}: commit ${fetched.commit}, artifact ${fetched.digest}${moved ? ` (was ${pin.ref}: commit ${pin.commit}, artifact ${pin.digest})` : ''}`,

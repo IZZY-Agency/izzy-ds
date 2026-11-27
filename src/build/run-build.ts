@@ -22,7 +22,8 @@ import { renderRegistry } from '../tokens/registry-build.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
 import { byCodePoint } from '../core/order.js';
-import { printedCli } from '../lifecycle/package.js';
+import { ARTIFACT_PATH, parseArtifact } from '../lifecycle/home/artifact.js';
+import { MAX_HOME_FILE_BYTES } from '../lifecycle/home/limits.js';
 
 export { BuildError } from './build-error.js';
 
@@ -269,6 +270,50 @@ export async function assertPlainPath(root: string, rel: string, action: 'write'
 }
 
 /**
+ * Codex re-check 3 S3-4/S4-2. Invariant: the build an approved setup plan runs (the `--only-delete=` form) replaces a file
+ * in the output folder only when izzy-ds can tell it made it, since the plan holds no copy of it: the on-disk registry
+ * lists it as generated, it is that registry (one that loads), it is a home artifact that parses, or the build would
+ * leave its bytes as they are. A missing path, or anything outside `dist/`, is not asked (outside it every destination
+ * is named in the plan's diff). Planning asks the same question (setup.ts), over every file in `dist/` when the token
+ * source is only planned and the build's paths can't be known yet. A file is read only when its size allows a match
+ * (the artifact's at most MAX_HOME_FILE_BYTES), never whole otherwise.
+ */
+export async function madeByKit(root: string, rel: string, registry: Registry | null, contents?: string | Uint8Array): Promise<boolean> {
+  if (!rel.startsWith(`${OUTPUT_DIR}/`)) return true;
+  const st = await entry(root, rel);
+  if (st === null || !st.isFile()) return true; // nothing to replace; a link or a folder is assertPlainPath's to refuse
+  if (rel === REGISTRY_PATH) return registry !== null;
+  if (registry !== null && [...registry.generated.web, ...registry.generated.ios, ...registry.generated.android].includes(rel)) return true;
+  const want = contents === undefined ? null : typeof contents === 'string' ? Buffer.from(contents, 'utf8') : Buffer.from(contents);
+  const isArtifact = rel === ARTIFACT_PATH && st.size <= BigInt(MAX_HOME_FILE_BYTES);
+  if (!isArtifact && (want === null || st.size !== BigInt(want.byteLength))) return false;
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBytesSafe(root, rel);
+  } catch {
+    return false;
+  }
+  if (want !== null && Buffer.from(bytes).equals(want)) return true;
+  if (!isArtifact) return false;
+  try {
+    parseArtifact(Buffer.from(bytes).toString('utf8'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The refusal of a file in `dist/` an approved plan's build would replace but can't tell it made (madeByKit). */
+export const notMadeByKit = (rel: string) =>
+  new BuildError(
+    `${q(rel)} is already there, and izzy-ds can't tell it made it (${REGISTRY_PATH} doesn't list it), so the setup plan's build won't replace it: the plan holds no copy of it; move it out of ${OUTPUT_DIR}/ (or delete it), then plan the setup again`,
+    { path: rel },
+  );
+
+/** The on-disk registry, or null when there is none; BuildError when one is there but invalid (runBuild's own read). */
+export const loadOnDiskRegistry = (root: string): Promise<Registry | null> => onDiskRegistry(root);
+
+/**
  * Generates everything (generateAll), checks every destination and orphan, then writes each file in order and removes
  * each deletable orphan (findOrphans: in `dist/` by real path, with the kit's marker). An orphan that is the same file
  * as one just written (a case variant on a case-insensitive filesystem) is kept. Returns the listed orphans it can't
@@ -294,8 +339,12 @@ export async function runBuild(
   // didn't name (the setup plan's build step names every file it may delete)
   const unnamed = opts.allowDeletes === undefined ? undefined : orphans.find((rel) => !opts.allowDeletes!.includes(rel));
   if (unnamed !== undefined) {
-    const cli = await printedCli(root, config.packageDir ?? '.', undefined, undefined);
-    throw new BuildError(`${JSON.stringify(unnamed)} would be deleted by this build, but the approved plan didn't name it; plan again (${cli} init --scaffold), then apply`);
+    // S4-12: no partial command (init --scaffold needs the options it was planned with): the reader repeats their own
+    throw new BuildError(`${JSON.stringify(unnamed)} would be deleted by this build, but the approved plan didn't name it; plan the setup again (the same command, with the same options), then apply`);
+  }
+  // S3-4/S4-2: and replaces no file in dist/ it can't tell it made, the plan holding no copy of it
+  if (opts.allowDeletes !== undefined) {
+    for (const f of files) if (!(await madeByKit(root, f.path, registry, f.contents))) throw notMadeByKit(f.path);
   }
 
   for (const f of files) {
