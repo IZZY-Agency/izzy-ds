@@ -383,14 +383,16 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           const journal = await loadJournal(s.f.root);
           const applied = journal.entries.some((e) => e.id === s.plan.digest);
           const stepsFile = at(`${stagingDir(s.plan.digest)}/.izzy-ds/transaction.json`);
-          const steps = existsSync(stepsFile) ? (JSON.parse(readFileSync(stepsFile, 'utf8')) as { results: Record<string, (string | null)[]>; backups: Record<string, unknown> }) : null;
+          const steps = existsSync(stepsFile) ? (JSON.parse(readFileSync(stepsFile, "utf8")) as { results: Record<string, (string | null)[]>; byStep?: Record<string, [number, string | null][]>; backups: Record<string, unknown> }) : null;
           // row 5: a genuine transaction.json has a state for every path it may touch, and the manifest, at every point
           for (const p of steps === null ? [] : [...Object.keys(steps.backups), '.izzy-ds/manifest.json']) {
             if (!(steps!.results[p]?.length ?? 0)) failures.push(`${point}: transaction.json lists no state for ${p}`);
           }
-          const record = recordOfRepo(s) as { results?: Record<string, (string | null)[]> } | undefined;
-          const stepsHas = steps?.results['docs/x.md']?.includes(state) === true;
-          const recordHas = record?.results?.['docs/x.md']?.includes(state) === true;
+          const record = recordOfRepo(s) as { results?: Record<string, (string | null)[]>; byStep?: Record<string, [number, string | null][]> } | undefined;
+          // Codex re-check 3 (S1-6): a run step's state is listed under its step index (byStep), beside `results`
+          const listsState = (t: typeof record | null) => [...(t?.results?.["docs/x.md"] ?? []), ...(t?.byStep?.["docs/x.md"] ?? []).map(([, d]) => d)].includes(state);
+          const stepsHas = listsState(steps);
+          const recordHas = listsState(record);
           // the order of the two writes: staging's copy first, so the record never holds a state the copy doesn't
           if (recordHas && !stepsHas && !applied) failures.push(`${point}: the record holds the run step's state, staging's copy of the steps doesn't`);
           const recorded = stepsHas || (recover !== '--adopt, the record removed' && recordHas);

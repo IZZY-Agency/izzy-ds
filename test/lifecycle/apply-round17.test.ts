@@ -216,14 +216,17 @@ describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the
     return plan;
   }
   const beforeY = (plan: Plan) => (op: string, a: readonly string[]) => op === 'open' && (a[0] ?? '').endsWith(`${path.sep}docs${path.sep}${tempNameFor(plan.digest, 'file', 'docs/y.md')}`);
-  const stepsOf = (plan: Plan) => JSON.parse(read(backupPath(plan.digest, '.izzy-ds/transaction.json'))!) as { results: Record<string, string[]> };
-  const recordOf = () => Object.values((JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { results: Record<string, string[]> }> }).transactions)[0]!;
+  // Codex re-check 3 (S1-6): a run step's states are listed under its step index (byStep), beside `results`
+  type Steps = { results: Record<string, string[]>; byStep?: Record<string, [number, string | null][]> };
+  const statesOf = (t: Steps, p: string) => [...(t.results[p] ?? []), ...(t.byStep?.[p] ?? []).map(([, d]) => d)];
+  const stepsOf = (plan: Plan) => JSON.parse(read(backupPath(plan.digest, '.izzy-ds/transaction.json'))!) as Steps;
+  const recordOf = () => Object.values((JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, Steps> }).transactions)[0]! as Steps;
 
   for (const lose of ['the record deleted', 'the per-user folder gone (another machine, or a container gone)'] as const) {
     it(`RS-B (${lose}): --adopt reverts docs/x.md to x, as --rollback does with the record`, SPAWNS, async () => {
       const plan = await stoppedAfterRun(beforeY);
-      expect(stepsOf(plan).results).toEqual(recordOf().results); // the same results, in the same order
-      expect(stepsOf(plan).results['docs/x.md']).toContain(sha256('x2\nnpm reformatted\n'));
+      expect([stepsOf(plan).results, stepsOf(plan).byStep]).toEqual([recordOf().results, recordOf().byStep]); // the same results, in the same order
+      expect(statesOf(stepsOf(plan), "docs/x.md")).toContain(sha256("x2\nnpm reformatted\n"));
       if (lose.startsWith('the record')) rmSync(pendingRecordPath(f.env));
       else rmSync(f.env.XDG_CONFIG_HOME!, { recursive: true });
       const t = await follow();
@@ -253,8 +256,8 @@ describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the
         return stepsWritten && op === 'open' && p.includes('pending.json');
       });
       const state = sha256('x2\nnpm reformatted\n');
-      expect(stepsOf(plan).results['docs/x.md']).toContain(state);
-      expect(recordOf().results['docs/x.md']).not.toContain(state);
+      expect(statesOf(stepsOf(plan), "docs/x.md")).toContain(state);
+      expect(statesOf(recordOf(), "docs/x.md")).not.toContain(state);
       if (reader.startsWith('--adopt')) {
         rmSync(pendingRecordPath(f.env));
         expect(sorted(await adoptPending(f.root, f.env))).toEqual(['docs/x.md']);
