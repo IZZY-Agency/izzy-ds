@@ -33,7 +33,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
 import { constants, type Stats } from 'node:fs';
 import { access, chmod, lchown, lstat, readFile, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
-import { userInfo } from 'node:os';
+import { hostname, userInfo } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { adapters } from '../../adapters/index.js';
@@ -59,6 +59,8 @@ import {
   userStateDir,
   assertNotApplying,
   withApplyLock,
+  setClaimReserving,
+  type ClaimReserved,
   withUserStateLock,
   writeUserStateFile,
   type Owned,
@@ -2583,7 +2585,7 @@ async function context(root: string, plan: Plan, journal: Journal, opts?: Partia
  * by the repo's real path) and then in the journal's `pending`. Exported for the crash tests; applyPlan calls it.
  */
 export async function beginTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await withCli(root, undefined, async () => withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env)));
+  await withCli(root, undefined, async () => withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env), undefined, reservedClaim(root, env)));
 }
 
 // beginTransaction under a lock the caller holds: the staging folder is removed only once the lock is taken, so a
@@ -2762,6 +2764,10 @@ async function begin(
   // holds only an empty folder at its name (stagingHeld): one moved in there, copies and all, is never read or removed.
   // S1-3: from the folder's making to owner.json, a planner with another per-user folder sees a staging folder no owner.json
   // claims, and refuses over it (pendingHere, planning).
+  // S1-3: the checkout claim names the digest from before that first record write until the staging folder exists, so
+  // a stop in between leaves the transaction named in the checkout too (reservedClaim)
+  const realRoot = await realpath(root);
+  await setClaimReserving(realRoot, { digest: plan.digest, stateDir: await realpath(userStateDir(env)) });
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
   try {
     await reserveStaging(root, plan.digest, reserved);
@@ -2770,8 +2776,10 @@ async function begin(
     await updateRecords(root, env, (all, realRoot) => {
       if (all.get(realRoot)?.id === plan.digest) all.delete(realRoot);
     });
+    await setClaimReserving(realRoot, null);
     throw e;
   }
+  await setClaimReserving(realRoot, null); // the staging folder now names it
   const made = reserved.made!;
   const held: PendingRecord = { ...record, staging: folderIdOf({ dev: made.dev, ino: made.ino, birthtimeNs: made.birth }) };
   if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
@@ -2831,7 +2839,7 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
       return launch.start();
     }
     await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index), record, env);
-  });
+  }, undefined, reservedClaim(root, env));
 }
 
 /**
@@ -2841,9 +2849,9 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
 export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void; pkgRoot?: string } = {}): Promise<string[]> {
   return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, () => rollbackRun(root, env)));
 }
-async function rollbackRun(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+async function rollbackRun(root: string, env: NodeJS.ProcessEnv, finishing: 'rollback' | 'adopt' = 'rollback'): Promise<string[]> {
   await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
-  const restored = await withApplyLock(await realpath(root), env, () => rollbackLocked(root, env));
+  const restored = await withApplyLock(await realpath(root), env, () => rollbackLocked(root, env), undefined, reservedClaim(root, env, finishing));
   // round 17: a run that finished its own transaction says what is still pending here, with its way out (another
   // transaction's staging folder, its record lost), so the person is never left with a finished run and a pending one unsaid
   const left = await pendingHere(root, env).catch(() => null);
@@ -2890,7 +2898,8 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
       target = { ids: [found.id], journal: found.subject === 'journal', owner: found.owner };
     } else {
       const ids = await unclaimedStagings(root);
-      if (ids.length === 0) return rollbackRun(root, env);
+      // nothing pending here; a dead claim naming a begin that stopped before its staging folder is taken over (S1-3)
+      if (ids.length === 0) return rollbackRun(root, env, 'adopt');
       target = { ids, journal: false };
     }
     const realRoot = await realpath(root);
@@ -2932,7 +2941,7 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
       for (const id of target.ids) if (await listable(root, journal, id, env)) still.push(id);
       if (still.length === 0) return finishedMeanwhile(target.ids);
       throw await listUntied(root, still, target.ids.length === 1 && owner !== undefined ? STAGING_ONLY : UNCLAIMED_ONLY);
-    });
+    }, undefined, reservedClaim(root, env, 'adopt'));
   }));
 }
 
@@ -3208,6 +3217,35 @@ const rollbackUnfinished = (id: string) => new PlanError('pending', `the rollbac
 // stale plan, nor a fresh one, starts over its copies.
 const stoppedApply = (id: string) => new PlanError('pending', `the apply ${id} stopped before it finished; run ${cli()} apply --rollback`);
 
+/**
+ * Codex re-check 3, S1-3: whether a run may take over a dead checkout claim that carries the digest its begin was reserving
+ * (the window between the begin's first per-user record write and its staging folder, where nothing else of it is in the
+ * checkout). `finishing`: 'adopt' (--adopt, the way out once that run is gone for good) takes it over; 'rollback' takes it
+ * over when this run's own per-user record holds that digest (its own --rollback finishes the transaction from the record);
+ * anything else (an apply, a planning run's publication, a rollback without the record) is refused before the takeover,
+ * so the claim keeps naming the transaction; one whose begin used this run's own per-user folder, which holds no record of
+ * it, is free (that begin stopped before its record write). Exported for plan-file.ts's publication.
+ */
+export function reservedClaim(root: string, env: NodeJS.ProcessEnv, finishing: 'rollback' | 'adopt' | null = null): ClaimReserved {
+  return (lock, owner) =>
+    withCli(root, undefined, async () => {
+      if (finishing === 'adopt') return;
+      const mine = (await recordNow(root, env).catch(() => null))?.id === owner.reserving;
+      if (mine && finishing === 'rollback') return;
+      if (mine) throw stoppedApply(owner.reserving);
+      // the begin wrote (or would have written) its record in this run's own per-user folder, which doesn't hold it: it
+      // stopped before that write, or its rollback finished; nothing of the transaction is anywhere, so the claim is free
+      const here = await realpath(userStateDir(env)).catch(() => null);
+      if (here !== null && here === owner.reservingIn) return;
+      throw new PlanError(
+        'pending',
+        `${lock} was left by an apply (pid ${owner.pid}${owner.host === hostname() ? '' : ` on ${owner.host}`}, started ${owner.startedAt}) stopped while it began transaction ${owner.reserving}, ` +
+          `before it wrote anything in the checkout; as the run that began it (its user, with the per-user folder that holds its record), run ${cli()} apply --rollback; ` +
+          `if that run, container or machine is gone for good, run ${cli()} apply --rollback --adopt`,
+      );
+    });
+}
+
 // A rollback after a stop always finishes (round 10, row 1); what it kept is reported (round 8, row 2).
 async function finishedAfterStop(root: string, record: PendingRecord, outcome: Restored): Promise<string[]> {
   if (outcome.kept.length > 0) throw new ApplyError(`the rollback finished, but ${keptList(record.id, await presentKept(root, record, outcome.kept))}`, { stepIndex: null, restored: outcome.restored, ran: [] });
@@ -3293,7 +3331,7 @@ export async function applyPlan(root: string, opts: ApplyOptions): Promise<Apply
   return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
     await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
     // one apply or rollback per repo at a time (review I-4): taken before anything is read, held to the end
-    return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env));
+    return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env), undefined, reservedClaim(root, env));
   }));
 }
 

@@ -543,7 +543,15 @@ interface LockOwner {
   pid: number;
   startedAt: string;
   host: string;
+  // Codex re-check 3, S1-3: on the checkout claim only, the digest of the transaction a begin under it is reserving, from
+  // before its first per-user record write until its staging folder exists (setClaimReserving), with the real path of the
+  // per-user folder that begin writes its record in (`reservingIn`)
+  reserving?: string;
+  reservingIn?: string;
 }
+/** The checkout claim's owner, as a dead one is handed to withApplyLock's `reserved` check. */
+export type ClaimOwner = LockOwner;
+const RESERVING = /^sha256:[0-9a-f]{64}$/;
 const OWNER_FILE = 'owner.json';
 
 // The owner record in the lock folder `dir`, or null when there is none or it doesn't read as one. `dir` and its
@@ -567,8 +575,12 @@ async function ownerRecord(dir: string): Promise<{ kind: 'absent' } | { kind: 'i
     if (o !== null && typeof o === 'object' && !Array.isArray(o)) {
       const r = o as Record<string, unknown>;
       const keys = Object.keys(r).sort().join(',');
-      if (keys === 'host,pid,startedAt' && typeof r.pid === 'number' && Number.isInteger(r.pid) && r.pid > 0 && typeof r.startedAt === 'string' && typeof r.host === 'string') {
-        return { kind: 'owner', owner: { pid: r.pid, startedAt: r.startedAt, host: r.host } };
+      const reserving =
+        keys === 'host,pid,reserving,reservingIn,startedAt' && typeof r.reserving === 'string' && RESERVING.test(r.reserving) && typeof r.reservingIn === 'string' && path.isAbsolute(r.reservingIn)
+          ? { reserving: r.reserving, reservingIn: r.reservingIn }
+          : undefined;
+      if ((keys === 'host,pid,startedAt' || reserving !== undefined) && typeof r.pid === 'number' && Number.isInteger(r.pid) && r.pid > 0 && typeof r.startedAt === 'string' && typeof r.host === 'string') {
+        return { kind: 'owner', owner: { pid: r.pid, startedAt: r.startedAt, host: r.host, ...(reserving ?? {}) } };
       }
     }
   } catch {
@@ -774,7 +786,14 @@ interface LockOptions {
   neverTakeOver?: boolean;
   // The checkout claim (A1-2): its folder 0755 and owner record 0644, so every user of the checkout can read who holds
   // it; `uid`, the run's, tells another user's claim, refused with `foreign`; `holder`: as root, who what it makes gets.
-  shared?: { uid: number | undefined; holder: { uid: number; gid: number } | null; foreign: (lock: string, uid: number, owner: LockOwner | null) => PlanError };
+  // `reserved` (S1-3): asked before a dead claim carrying a reserving digest is taken over; it throws to refuse, and with
+  // none such a claim is never taken over
+  shared?: {
+    uid: number | undefined;
+    holder: { uid: number; gid: number } | null;
+    foreign: (lock: string, uid: number, owner: LockOwner | null) => PlanError;
+    reserved?: (lock: string, owner: LockOwner & { reserving: string; reservingIn: string }) => Promise<void>;
+  };
 }
 
 /**
@@ -823,6 +842,13 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
             throw new PlanError('locked', `${lock} was left by a stopped run; if no izzy-ds ${opts.what} is running, delete it and re-run`);
           }
           // every takeover of this run within one deadline (A1-12): a lock that stays put is named, never retried for ever
+          // S1-3: a dead claim carrying the digest its begin was reserving is the only sign of that transaction in the
+          // checkout; it is taken over only by a run the caller lets finish it (`reserved`), never released unread
+          if (shared !== undefined && state.owner.reserving !== undefined && state.owner.reservingIn !== undefined) {
+            const { reserving, reservingIn } = state.owner;
+            if (shared.reserved === undefined) throw new PlanError('pending', `${lock} was left by an apply stopped while it began transaction ${reserving}`);
+            await shared.reserved(lock, { ...state.owner, reserving, reservingIn });
+          }
           takeoverDeadline ??= Date.now() + TAKEOVER_MS;
           if (Date.now() >= takeoverDeadline) {
             throw new PlanError('locked', `${lock} was left by a stopped run and is still there after ${TAKEOVER_MS / 1000} s of takeovers; if no izzy-ds ${opts.what} is running, delete it and re-run`);
@@ -897,11 +923,47 @@ async function checkoutState(realRoot: string, uid: number | undefined): Promise
 // over. A `.izzy-ds` that is a link or not a folder holds no claim and is never made into or read through: the run's own
 // check refuses it first thing, with its way out (apply.ts's assertStateFilesReal: restore the folder, then --rollback),
 // and nothing is read or written through `.izzy-ds` before it.
-async function withCheckoutClaim<T>(realRoot: string, uid: number | undefined, fn: () => Promise<T>): Promise<T> {
+async function withCheckoutClaim<T>(realRoot: string, uid: number | undefined, fn: () => Promise<T>, reserved?: ClaimReserved): Promise<T> {
   const state = await checkoutState(realRoot, uid);
   if (state === null) return fn();
   const { dir, holder } = state;
-  return holdLock(dir, path.join(dir, CLAIM_NAME), { waitMs: 0, what: 'apply', held: applyHeld, shared: { uid, holder, foreign: claimForeign } }, fn);
+  return holdLock(dir, path.join(dir, CLAIM_NAME), { waitMs: 0, what: 'apply', held: applyHeld, shared: { uid, holder, foreign: claimForeign, reserved } }, async (lock) => {
+    const owner = await lockOwner(lock);
+    if (owner !== null) heldClaims.set(realRoot, { lock, owner, holder });
+    try {
+      return await fn();
+    } finally {
+      heldClaims.delete(realRoot);
+    }
+  });
+}
+
+/** What withApplyLock asks before it takes over a dead checkout claim that carries a reserving digest (S1-3). */
+export type ClaimReserved = (lock: string, owner: ClaimOwner & { reserving: string; reservingIn: string }) => Promise<void>;
+// The checkout claims this process holds, by the repo's real path: the folder, the owner record holdLock wrote, and, as
+// root, who what it writes there gets.
+const heldClaims = new Map<string, { lock: string; owner: LockOwner; holder: { uid: number; gid: number } | null }>();
+
+/**
+ * Codex re-check 3, S1-3: records in the checkout claim this process holds for `realRoot` the digest of the transaction a
+ * begin is reserving and the real path of the per-user folder it records it in (null: none any more), by rewriting its owner record with the same pid, start and host (0644, as
+ * holdLock writes it; as root, given the claim's holder, never through a link). A begin sets it before its first per-user
+ * record write and clears it once its staging folder exists, so between the two a dead claim still names the
+ * transaction to a run with another per-user folder. No claim held (a `.izzy-ds` that holds none): nothing to record.
+ */
+export async function setClaimReserving(realRoot: string, reserving: { digest: string; stateDir: string } | null): Promise<void> {
+  const held = heldClaims.get(realRoot);
+  if (held === undefined) return;
+  if (reserving !== null && (!RESERVING.test(reserving.digest) || !path.isAbsolute(reserving.stateDir))) throw new RangeError(`not a plan digest and a per-user folder: ${JSON.stringify(reserving)}`);
+  const { reserving: _was, reservingIn: _in, ...base } = held.owner;
+  const owner: LockOwner = reserving === null ? base : { ...base, reserving: reserving.digest, reservingIn: reserving.stateDir };
+  await writeRecordIn(held.lock, OWNER_FILE, JSON.stringify(owner) + '\n', process.platform, 0o644);
+  if (held.holder !== null) {
+    const file = path.join(held.lock, OWNER_FILE);
+    if ((await lstat(file)).isSymbolicLink()) throw new PlanError('user-dir', `${file} is a symbolic link; delete it and re-run`);
+    await lchown(file, held.holder.uid, held.holder.gid);
+  }
+  held.owner = owner;
 }
 
 /**
@@ -938,12 +1000,20 @@ export async function assertNotApplying(realRoot: string, env: NodeJS.ProcessEnv
  * holds it, this refuses at once with PlanError('locked'), so two applies never interleave. Inside it, the run also holds
  * the checkout's claim, `.izzy-ds/apply.lock` (Codex review A1-2), so runs with different per-user folders never do
  * either; it is released before the per-user lock, on every path. `uid`: the run's (a test passes another, standing in
- * for a user who doesn't own the claim).
+ * for a user who doesn't own the claim). `reserved` (Codex re-check 3, S1-3): asked before a dead claim that carries the
+ * digest its begin was reserving (setClaimReserving) is taken over; it throws to refuse, naming the way out, and without
+ * it such a claim is never taken over.
  */
-export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>, uid: number | undefined = process.getuid?.()): Promise<T> {
+export async function withApplyLock<T>(
+  realRoot: string,
+  env: NodeJS.ProcessEnv,
+  fn: () => Promise<T>,
+  uid: number | undefined = process.getuid?.(),
+  reserved?: ClaimReserved,
+): Promise<T> {
   await assertStateDirOutside(realRoot, env);
   const stateDir = await ensureUserStateDir(env);
-  return holdLock(stateDir, applyLockPath(realRoot, env), { waitMs: 0, what: 'apply', held: applyHeld }, () => withCheckoutClaim(realRoot, uid, fn));
+  return holdLock(stateDir, applyLockPath(realRoot, env), { waitMs: 0, what: 'apply', held: applyHeld }, () => withCheckoutClaim(realRoot, uid, fn, reserved));
 }
 
 // `dir` as it resolves: the real path of its nearest existing folder, with the parts below it that don't exist yet.

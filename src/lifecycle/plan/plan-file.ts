@@ -152,15 +152,16 @@ export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEn
     await writeFileSafe(root, PLAN_DIFF_PATH, diff, { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
   };
   if (env === undefined) return publish();
+  // loaded here, not at the top: apply.ts imports this module, and journal.ts's schema (built when it loads) needs this
+  // module's reversal schema, so a static import back into apply.ts would load journal.ts before it
+  const { assertMayPlan, reservedClaim } = await import('./apply.js');
+  // S1-3: a dead claim naming a begin that stopped before its staging folder is never taken over by a publication
   await withApplyLock(await realpath(root), env, async () => {
     await assertStateFolderReal(root, plan, from); // first: a linked .izzy-ds holds no claim, and nothing is read through it
-    // loaded here, not at the top: apply.ts imports this module, and journal.ts's schema (built when it loads) needs this
-    // module's reversal schema, so a static import back into apply.ts would load journal.ts before it
-    const { assertMayPlan } = await import('./apply.js');
     await assertMayPlan(root, env);
     await assertStillPlannable(root, plan, from);
     await publish();
-  });
+  }, undefined, reservedClaim(root, env));
 }
 
 // `.izzy-ds` must be a real folder before a plan is published into it (R1-3): through a link (even one to another folder
