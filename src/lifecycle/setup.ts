@@ -6,7 +6,7 @@ import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
-import { generateAll, registryAsWritten, runsFor } from '../build/run-build.js';
+import { assertPlainPath, generateAll, registryAsWritten, runsFor } from '../build/run-build.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
@@ -201,22 +201,40 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
 /**
  * What the home's first `izzy-ds build` writes, named in its run step so the plan's diff shows it (Task 12 fix round 1:
  * build outputs are generated, not journaled; Task 16 detaches them). The paths come from the generators themselves,
- * run in memory on the planned config, and the orphans the build deletes are named after them. CODEOWNERS is added,
- * and checked as the build checks it (a refusal is a conflict), when this plan creates the owners file that turns its
- * generator on. When the token source is only planned (an approved proposal), the generators can't run yet, and the
- * description names them instead.
+ * run in memory on the planned config, and the orphans the build deletes are named after them. CODEOWNERS is checked as
+ * the build checks it (a refusal is a conflict) with the owners the build will read: the ones this plan writes to
+ * OWNERS_PATH, else the ones already there (PR #21 re-check R4-6), whether or not the token source exists yet. Every
+ * destination the description names, and every file it deletes, passes the build's own plain-path check here (R3-8: a
+ * symlinked CODEOWNERS refused by the build only after apply had begun). When the token source is only planned (an
+ * approved proposal), the generators can't run yet: the description names them and every output the registry lists
+ * that the build could delete, so no deletion the build makes is one the plan didn't name (R4-5).
  */
-async function buildDescription(root: string, config: Config, plannedOwners: readonly string[], conflicts: Conflict[]): Promise<string> {
+async function buildDescription(root: string, config: Config, buildOwners: readonly string[], conflicts: Conflict[]): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
-  // The owners this plan creates turn the CODEOWNERS generator on, so it runs here with them and every check it makes,
-  // token source or not (PR #21 review: a block the build refuses was found only by apply, which rolled back).
+  const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
+  // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
+  const plain = async (rels: readonly string[], action: 'write' | 'remove'): Promise<boolean> => {
+    for (const rel of rels) {
+      try {
+        await assertPlainPath(root, rel, action);
+      } catch (e) {
+        if (!(e instanceof BuildError)) throw e;
+        refused(e, rel);
+        return false;
+      }
+    }
+    return true;
+  };
+  // The owners turn the CODEOWNERS generator on, so it runs here with them and every check it makes, token source or
+  // not (PR #21 review: a block the build refuses was found only by apply, which rolled back).
   let owned: string[] = [];
   try {
-    owned = (await codeownersFileFor(root, config, plannedOwners)).map((f) => f.path);
+    owned = (await codeownersFileFor(root, config, buildOwners)).map((f) => f.path);
   } catch (e) {
     if (!(e instanceof BuildError)) throw e;
-    conflicts.push({ path: e.path ?? OWNERS_PATH, reason: `${e.message} (the setup plan's build step would fail)` });
+    refused(e, OWNERS_PATH);
   }
+  if (!(await plain(owned, 'write'))) owned = [];
   let paths: string[];
   let deletes: string[];
   try {
@@ -225,17 +243,42 @@ async function buildDescription(root: string, config: Config, plannedOwners: rea
     paths = asWritten.files.map((f) => f.path);
     deletes = asWritten.orphans.deletable;
   } catch (e) {
-    if (!(await exists(root, RESOLVER_PATH))) return `${named} (their paths are known once the planned token source is written)`;
+    if (!(await exists(root, RESOLVER_PATH))) return plannedSourceDescription(root, config, named, conflicts, plain);
     // the token source is on disk, so the build fails for a real reason, which planning reports before apply (PR #21
     // review): a BuildError is a conflict on its path, anything else a refusal of the plan
     if (e instanceof BuildError) {
-      conflicts.push({ path: e.path ?? RESOLVER_PATH, reason: `${e.message} (the setup plan's build step would fail)` });
+      refused(e, RESOLVER_PATH);
       return named;
     }
     throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
+  if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
   return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
+}
+
+// The description of a first build whose token source this plan only writes (R4-5): the generators can't run on disk
+// yet, so the files the build may delete are every output the registry on disk lists that it would delete with nothing
+// generated, each checked as the build checks it. The build deletes a subset of them: those the new source no longer
+// generates.
+async function plannedSourceDescription(
+  root: string,
+  config: Config,
+  named: string,
+  conflicts: Conflict[],
+  plain: (rels: readonly string[], action: 'write' | 'remove') => Promise<boolean>,
+): Promise<string> {
+  let deletable: string[];
+  try {
+    deletable = (await registryAsWritten(root, config, [])).orphans.deletable;
+  } catch (e) {
+    if (!(e instanceof BuildError)) throw e;
+    conflicts.push({ path: e.path ?? 'dist/registry.json', reason: `${e.message} (the setup plan's build step would fail)` });
+    return named;
+  }
+  const paths = `${named} (their paths are known once the planned token source is written)`;
+  if (deletable.length === 0 || !(await plain(deletable, 'remove'))) return paths;
+  return `${paths}; it deletes each of ${deletable.join(', ')} that the new token source no longer generates`;
 }
 
 // The config already on disk, when it exists and parses: a re-run plans from it (Task 12 fix round 1). A config that
@@ -457,7 +500,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     kitBlocks[blockKey(PRODUCT_PATH, PRODUCT_FACTS_MARKER)] = productFactsBlock(config);
   }
   steps.push(...codeownersBlock);
-  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners ?? [], conflicts) });
+  // the owners the build reads: the ones this plan writes, else the owners file already there (R4-6)
+  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners ?? (await readOwners(root, 'init')), conflicts) });
 
   const next = [
     ...(consumer
