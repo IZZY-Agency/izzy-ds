@@ -7,7 +7,7 @@
 // release must never silently change who approves the consumer's files (Task 9 fix round 1): paths under .github/ or
 // .izzy-ds/, a CODEOWNERS host and package manifests are left out with a note, and a block whose implementation lines
 // differ from the block on disk is needs-confirmation.
-import { readdir } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
 import { fold } from '../check/files.js';
@@ -295,9 +295,14 @@ export async function codeownersPath(root: string): Promise<string> {
 // The bytes at `rel` decoded as UTF-8 (a BOM kept), NOT_UTF8 when they aren't UTF-8, or null when there is no file. A
 // unique symbol, so no file's text can be taken for the failure (PR #21 review: a file holding `invalid` was).
 const NOT_UTF8: unique symbol = Symbol('not UTF-8');
-async function readUtf8Optional(root: string, rel: string): Promise<string | typeof NOT_UTF8 | null> {
+// A CODEOWNERS already at GitHub's limit is never read whole (R3-7's class: the file is the repository's, of any size):
+// TOO_BIG, with its size, and the caller reports it as tooLargeReason would.
+const TOO_BIG: unique symbol = Symbol('CODEOWNERS too big');
+async function readUtf8Optional(root: string, rel: string): Promise<string | typeof NOT_UTF8 | { [TOO_BIG]: number } | null> {
   let bytes: Uint8Array;
   try {
+    const st = await lstat(path.join(root, ...rel.split('/')));
+    if (st.isFile() && st.size >= CODEOWNERS_MAX_BYTES) return { [TOO_BIG]: st.size };
     bytes = await readBytesSafe(root, rel);
   } catch (err) {
     if (isMissing(err)) return null;
@@ -317,6 +322,11 @@ function tooLargeReason(after: string, then: string): string | null {
   if (bytes < CODEOWNERS_MAX_BYTES) return null;
   return `with the izzy-ds block it would be ${bytes} bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; make it smaller, then ${then} again`;
 }
+// The same for a file on disk already at the limit, whatever the block (never read whole)
+function fileTooLargeReason(bytes: number, then: string): string {
+  return `it is already ${bytes} bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; make it smaller, then ${then} again`;
+}
+const isTooBig = (r: unknown): r is { [TOO_BIG]: number } => typeof r === 'object' && r !== null && TOO_BIG in r;
 // The same for a block renderCodeownersBlock stopped rendering (CodeownersTooLargeError): only the block can shrink.
 function blockTooLargeReason(err: CodeownersTooLargeError, then: string): string {
   return `the izzy-ds block alone would be at least ${err.bytes} bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; list fewer owners in ${OWNERS_PATH} or give fewer specs an implementation path, then ${then} again`;
@@ -454,7 +464,9 @@ export async function codeownersSteps(
   }
   // A file that isn't UTF-8 is never judged from a lossy decode: finalizePlan refuses the step ('is not valid UTF-8
   // text; not changed').
-  const text = await readUtf8Optional(root, at);
+  const read = await readUtf8Optional(root, at);
+  if (isTooBig(read)) return { steps: [], notes: [], kitBlocks: {}, conflicts: [{ path: at, reason: fileTooLargeReason(read[TOO_BIG], 'run the command') }] };
+  const text = read;
   let expected = block;
   let onDisk = new Set<string>();
   if (text !== NOT_UTF8) {
@@ -541,6 +553,7 @@ export async function codeownersFileFor(root: string, config: Config, owners: re
   }
   try {
     const read = await readUtf8Optional(root, at);
+    if (isTooBig(read)) throw new BuildError(`${at}: ${fileTooLargeReason(read[TOO_BIG], 'build')}`, { generator: GENERATOR, path: at });
     if (read === NOT_UTF8) throw new BuildError(`${at}: is not valid UTF-8 text; not changed`, { generator: GENERATOR, path: at });
     const text = read ?? '';
     const block = renderCodeownersBlock({ owners: [...owners], ...implementationsOf(config, specs), consumer: false });

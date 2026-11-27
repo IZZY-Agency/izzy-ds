@@ -108,4 +108,18 @@ describe('R3-7: the block is sized before it is built', () => {
     expect(isKitCodeownersBlock(`/specs/ ${owner} @someone-else`, config, specs, [owner])).toBe(false);
     expect(isKitCodeownersBlock(`/specs/  ${owner}`, config, specs, [owner])).toBe(false);
   });
+
+  it('a CODEOWNERS already at the limit is reported from its size, never read', async () => {
+    const root = await makeRepo({ '.github/CODEOWNERS': '#'.repeat(CODEOWNERS_MAX_BYTES - 1) + '\n' });
+    roots.push(root);
+    const out = await codeownersSteps(root, consumerConfig(), [], ['@octo-org/design-system']);
+    expect(out.conflicts).toEqual([
+      { path: '.github/CODEOWNERS', reason: 'it is already 3000000 bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; make it smaller, then run the command again' },
+    ]);
+    const err = await codeownersFileFor(root, homeConfig(), ['@octo-org/design-system']).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toBe('.github/CODEOWNERS: it is already 3000000 bytes, and GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more; make it smaller, then build again');
+  });
 });

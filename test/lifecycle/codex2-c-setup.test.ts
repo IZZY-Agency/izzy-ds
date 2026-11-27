@@ -17,6 +17,8 @@ import { isolateGit } from '../support/git.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
 
 const SLOW = 120_000;
+// a symlink needs a privilege a Windows runner may not grant; the check is the same code on every OS
+const WIN = process.platform === 'win32';
 const OWNER = '@octo-org/design-system';
 const PKG = '{\n  "name": "site",\n  "version": "1.0.0"\n}\n';
 const LOCK = '{\n  "name": "site",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": {}\n}\n';
@@ -68,7 +70,7 @@ async function proposalHome(): Promise<{ root: string; env: NodeJS.ProcessEnv }>
 beforeEach(() => isolateGit());
 
 describe('R3-8: the preview checks every destination as the build does', { timeout: SLOW }, () => {
-  it('a root CODEOWNERS that is a symlink to a file in the checkout is a planning conflict', async () => {
+  it.skipIf(WIN)('a root CODEOWNERS that is a symlink to a file in the checkout is a planning conflict', async () => {
     const r = await home();
     write(r.root, 'owners/team.txt', '* @octo-org/everyone\n');
     fs.symlinkSync('owners/team.txt', path.join(r.root, 'CODEOWNERS'));
@@ -80,7 +82,7 @@ describe('R3-8: the preview checks every destination as the build does', { timeo
     expect(buildStep(plan)?.description ?? '').not.toContain('CODEOWNERS');
   });
 
-  it('a symlinked folder on the way to a generated output is a planning conflict too', async () => {
+  it.skipIf(WIN)('a symlinked folder on the way to a generated output is a planning conflict too', async () => {
     const r = await home();
     await runBuild(r.root, await loadConfig(r.root), generators);
     fs.renameSync(path.join(r.root, 'dist/css'), path.join(r.root, 'css-real'));
