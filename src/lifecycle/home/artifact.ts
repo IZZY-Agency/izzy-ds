@@ -15,7 +15,7 @@ import { expandRepoGlobs } from '../../core/glob.js';
 import { isRepoPath, readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { headCommit } from '../../check/git.js';
+import { headCommit, remoteGit } from '../../check/git.js';
 import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
@@ -199,6 +199,7 @@ export const homeArtifactGenerator: Generator = {
     const hashes = new Map<string, string>();
     const sizes = new Map<string, number>();
     const names = new Set<string>();
+    const expandedIds = new Set<string>();
     const take = (rel: string, bytes: string | Uint8Array, who: string) => {
       if (!isDataFilePath(rel)) {
         throw new ArtifactError(rel, `${who} produced ${JSON.stringify(rel)}, which a home artifact can't hold: only data files (${ALLOWED_EXTENSIONS.join(' ')}) at plain paths`);
@@ -222,6 +223,8 @@ export const homeArtifactGenerator: Generator = {
       if (data.byteLength > MAX_HOME_FILE_BYTES) throw new ArtifactError(rel, `${rel} is ${data.byteLength} bytes; a consumer fetches a home file of at most 16 MiB`);
       sizes.set(rel, data.byteLength);
       hashes.set(rel, sha256(bytes));
+      // git's ident turns an expanded `$Id: <anything but $ or a newline> $` back into `$Id$` on add (R4-8)
+      if (EXPANDED_ID.test(typeof bytes === 'string' ? bytes : Buffer.from(bytes).toString('utf8'))) expandedIds.add(rel);
     };
     // The DESIGN.md copies below a packageDir (design-md/mirror.ts) repeat the root files for impeccable's lookup in the
     // home's own web app; a consumer never reads them, so they stay out.
@@ -243,6 +246,9 @@ export const homeArtifactGenerator: Generator = {
     if (!hashes.has(product) && (await inspect(root, product, 'file')).kind !== 'missing') {
       take(product, await readInput(root, product), 'generator "home-artifact" (a source file)');
     }
+
+    // R4-8: the bytes git commits are the bytes hashed only while no attribute converts them on `git add`.
+    await assertNoCommitConversion(root, [...hashes.keys()], expandedIds);
 
     // Two paths a case-insensitive or normalising filesystem holds as one can't be mirrored there.
     const folded = new Map<string, string>();
@@ -288,6 +294,54 @@ export const homeArtifactGenerator: Generator = {
     return [{ path: ARTIFACT_PATH, contents }];
   },
 };
+
+// The git attributes that make `git add` commit other bytes than the working tree holds, whatever its line endings
+// (PR #21 re-check R4-8): `ident` collapses an expanded `$Id: …$` to `$Id$` (so it matters only in a file holding one), a
+// `filter` runs its clean command (Git LFS commits a pointer), `working-tree-encoding` re-encodes the text.
+// `text`/`eol`/`crlf` change only CRs, which `take` already refuses in the working tree, so an LF file under them commits
+// the bytes it holds.
+const CONVERTING_ATTRIBUTES = ['ident', 'filter', 'working-tree-encoding'] as const;
+// what git's ident clean collapses (convert.c: `$Id:` up to the next `$` on the same line)
+const EXPANDED_ID = /\$Id:[^$\n]*\$/;
+
+/**
+ * Refuses (ArtifactError, naming the first path in code-point order) a published path a CONVERTING_ATTRIBUTES attribute
+ * applies to (ident only to a path in `expandedIds`, one holding an expanded `$Id: …$`), as `git check-attr` reports it from the working tree's and the repository's attribute files. check-attr only
+ * reads attributes: no filter or hook runs. Outside a git work tree nothing is committed, so nothing is refused; any other
+ * failure of git refuses the build (fail closed: the release would not be checked).
+ */
+async function assertNoCommitConversion(root: string, rels: readonly string[], expandedIds: ReadonlySet<string>): Promise<void> {
+  if (rels.length === 0) return;
+  const input = new TextEncoder().encode(rels.map((r) => `${r}\0`).join(''));
+  let run: { code: number; stdout: Uint8Array; stderr: string };
+  try {
+    run = await remoteGit(['check-attr', '-z', '--stdin', ...CONVERTING_ATTRIBUTES], { cwd: root, input });
+  } catch (err) {
+    throw new ArtifactError(ARTIFACT_PATH, `git can't say which attributes the home's files have (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
+  }
+  if (run.code !== 0) {
+    if (/not a git repository/i.test(run.stderr)) return;
+    const line = run.stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${run.code}`;
+    throw new ArtifactError(ARTIFACT_PATH, `git check-attr failed (${line.trim()}), so izzy-ds can't tell whether git commits the bytes it hashes; build again once it runs`);
+  }
+  // -z output: <path> NUL <attribute> NUL <value> NUL, for each path and attribute asked
+  const fields = Buffer.from(run.stdout).toString('utf8').split('\0');
+  const found: { rel: string; attr: string; value: string }[] = [];
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    const [rel, attr, value] = [fields[i]!, fields[i + 1]!, fields[i + 2]!];
+    if (value === 'unspecified' || value === 'unset') continue;
+    if (attr === 'ident' && !expandedIds.has(rel)) continue; // nothing in it for ident to collapse
+    found.push({ rel, attr, value });
+  }
+  if (found.length === 0) return;
+  found.sort((a, b) => byCodePoint(a.rel, b.rel) || byCodePoint(a.attr, b.attr));
+  const { rel, attr, value } = found[0]!;
+  const spelled = value === 'set' ? attr : `${attr}=${value}`;
+  throw new ArtifactError(
+    rel,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in .gitattributes (or remove the line that sets it), check the file out again, then build`,
+  );
+}
 
 // Every entry under `rel`, as repo-relative paths: files and anything that isn't a plain folder (a symlink, a FIFO) alike,
 // none followed.
