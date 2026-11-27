@@ -10,7 +10,7 @@ import type { Command } from 'commander';
 import { GitError } from '../../check/git.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, printingFrom, rollbackPending } from '../../lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, printingFrom, rollbackPending, type ApplyOptions } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
@@ -165,14 +165,14 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       } else if (!(await underway(root, plan.digest))) {
         // no prompt (an unmarked plan, or --yes): what the developer read is plan.diff, which must be this plan's (Codex
         // review A1-1, A2-3, A4-1); a resumed or already applied plan was read before its apply began
-        await assertDiffOfPlan(root, plan, deps.pkgRoot);
+        await assertDiffOfPlan(root, plan, deps.pkgRoot, io.root); // its way out as the shell at io.root runs it (R4-4)
       }
     }
 
     // Codex re-check R2-6: the review is checked again where the apply decides to start fresh, under the checkout claim
     // (applyPlan's `review`, cross item d/2): a transaction seen pending above can roll back before the claim is taken
-    const review = plan !== null && !prompted ? { review: (p: Plan) => assertDiffOfPlan(root, p, deps.pkgRoot) } : {};
-    const applyOpts: Parameters<typeof applyPlan>[1] & { review?: (p: Plan) => Promise<void> } = {
+    const review = plan !== null && !prompted ? { review: (p: Plan) => assertDiffOfPlan(root, p, deps.pkgRoot, io.root) } : {};
+    const applyOpts: ApplyOptions = {
       confirmedDigest: confirmedPlan ?? plan?.digest ?? '',
       consented,
       env: io.env,

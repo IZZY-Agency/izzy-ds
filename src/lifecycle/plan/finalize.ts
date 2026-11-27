@@ -26,6 +26,7 @@ import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } f
 import { consumerCopies } from '../consumer-copies.js';
 import { CODEOWNERS_CANDIDATES, CODEOWNERS_MAX_BYTES } from '../codeowners.js';
 import { fold } from '../../check/files.js';
+import { printedWord } from '../shell.js';
 import { isMissing } from '../errno.js';
 
 interface DiskFile {
@@ -128,9 +129,12 @@ export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean,
   const paths = (steps: readonly ApplyStep[]) => [...new Set(steps.flatMap((st) => (st.kind === 'run' ? [] : [stepPath(st)!])))];
   let ask: Extract<Confirmation, { kind: 'ask' }> | null = null;
   let refusal = '';
+  // the retry names the plan it was refused for (Codex re-check R4-1, R3-4): a plan another planning run writes meanwhile
+  // is refused by `apply --plan`, never applied in its place
+  const digest = printedWord(plan.digest);
   if (plan.command === 'remove') {
     ask = { kind: 'ask', paths: paths(plan.steps), prompt: 'Type remove to apply this plan: ', answer: 'remove' };
-    refusal = `a remove plan needs confirmation: run ${opts.cli} apply in a terminal, or ${opts.cli} apply --yes after reading the plan diff`;
+    refusal = `a remove plan needs confirmation: run ${opts.cli} apply --plan ${digest} in a terminal, or ${opts.cli} apply --yes --plan ${digest} after reading the plan diff`;
   } else if (plan.command === 'init' || plan.command === 'adopt' || plan.command === 'sync' || plan.command === 'update') {
     const command = plan.command;
     const marked = plan.steps.filter(needs);
@@ -146,8 +150,8 @@ export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean,
         return [...(note === undefined ? [] : [note]), ...(note === undefined || edits ? [`${p}: it would replace edited text`] : [])];
       });
       refusal = reasons.every((r) => r.endsWith(': it would replace edited text'))
-        ? `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`
-        : `izzy-ds ${command} needs consent before it applies: ${reasons.join('; ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`;
+        ? `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes --plan ${digest}`
+        : `izzy-ds ${command} needs consent before it applies: ${reasons.join('; ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes --plan ${digest}`;
     }
   }
   if (ask === null || opts.yes) return { kind: 'none' };

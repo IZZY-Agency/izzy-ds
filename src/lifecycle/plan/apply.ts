@@ -42,7 +42,7 @@ import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
-import { EXACT_VERSION, cliCommand, kitVersion, localCli } from '../package.js';
+import { EXACT_VERSION, cliCommand, kitVersion, localCli, printedCli as printedCliOf } from '../package.js';
 import {
   assertRootMayStart,
   checkUserStateFile,
@@ -87,6 +87,10 @@ export interface ApplyOptions {
   consented: boolean; // the developer typed the answer, or passed --yes
   env?: NodeJS.ProcessEnv; // for the per-user records; tests set XDG_CONFIG_HOME
   note?: (s: string) => void; // round 14, row 4: what the run says besides its result (a staging folder no record claims)
+  // Codex re-check R2-6: the CLI's check that what the developer read (plan.diff) is this plan's, when consent did not
+  // come from the prompt; called under the checkout claim right before a fresh transaction starts (no pending transaction
+  // of this plan, no journal entry for it), never on a resume, whose plan was read before its apply began
+  review?: (plan: Plan) => Promise<void>;
 }
 // A plan with conflicts never applies (PlanError('conflicts')), so a result has none to list (PR #21 review)
 export interface ApplyResult {
@@ -776,14 +780,14 @@ const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish i
 // version from npm's cache or the registry, with the shell's folder kept as the command's.
 // Codex review A2-11: an entry run from a shell in another folder than the root (`--root ../B` from A) prints the root
 // it worked on, `--root <abs>`, so the printed command, followed from that shell, finishes the same transaction.
-const printedCli = new AsyncLocalStorage<{ plain: string; pinned: string }>();
+const printedForms = new AsyncLocalStorage<{ plain: string; pinned: string }>();
 const shellFolder = new AsyncLocalStorage<string>();
-const cli = () => printedCli.getStore()?.plain ?? `npx izzy-ds@${kitVersion()}`;
+const cli = () => printedForms.getStore()?.plain ?? `npx izzy-ds@${kitVersion()}`;
 /** The command for a way out run as `prefix` (`''`: as the reader; any other, or null for `as uid <n>`: another uid). */
 // Outside withCli (no exported entry runs there) the root isn't known, so no form is printed that would run on `/`.
 const cliAs = (prefix: string | null) => {
   if (prefix === '') return cli();
-  const pinned = printedCli.getStore()?.pinned;
+  const pinned = printedForms.getStore()?.pinned;
   if (pinned === undefined) throw new Error('a way out run as another uid is printed only inside withCli, which names the root');
   return pinned;
 };
@@ -796,24 +800,24 @@ export function printingFrom<T>(cwd: string, fn: () => Promise<T>): Promise<T> {
   return shellFolder.run(cwd, fn);
 }
 async function withCli<T>(root: string, pkgRoot: string | undefined, fn: () => Promise<T>): Promise<T> {
-  if (printedCli.getStore() !== undefined) return fn();
+  if (printedForms.getStore() !== undefined) return fn();
   let packageDir = '.';
   try {
     packageDir = parseConfig(await readTextSafe(root, CONFIG_PATH)).packageDir ?? '.';
   } catch {
     // no config yet (init's first plan creates it), or one that can't be read: the root's install, else the npx form
   }
-  const found = await cliCommand(root, packageDir, pkgRoot);
-  const exe = found === localCli(packageDir) ? shellWord(path.join(path.resolve(root), ...packageDir.split('/'), 'node_modules', '.bin', 'izzy-ds')) : found;
   const shell = shellFolder.getStore();
   const realRoot = await realpath(root).catch(() => path.resolve(root));
-  const here = shell === undefined ? realRoot : await realpath(shell).catch(() => path.resolve(shell));
-  const flag = here === realRoot ? '' : ` --root ${shellWord(realRoot)}`;
+  // the reader's own form is printedCli's (cross item d/1a; R1-10, R3-11, R4-2): the local install by its absolute path
+  // (`.cmd`, PowerShell-quoted, on Windows), and `--root` whenever a bare command from the shell would reach another
+  // project, an unconfigured folder below a configured one included, not only when the shell is in another folder
+  const plain = await printedCliOf(root, packageDir, pkgRoot, shell, { absolute: true });
   // Codex re-check R2-1: a way out run as another uid starts in `/` (`env -C /`, coreutils and BSD env alike), so npm puts
   // no `node_modules/.bin` of the reader's folder or its parents on the child's PATH (npm exec adds every one from the
   // folder it starts in up, whatever --prefix says, npm 10 and 11), and the izzy-ds launcher's `/usr/bin/env node` finds
   // no checkout-planted `node`; it always names the root, absolute, since `/` is never the project
-  return printedCli.run({ plain: `${exe}${flag}`, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, fn);
+  return printedForms.run({ plain, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, fn);
 }
 type Subject = { journal: true } | { staging: string };
 const subjectText = (s: Subject) => (s && 'staging' in s ? `${stagingDir(s.staging)} holds` : `${JOURNAL_PATH} records`);
@@ -3147,7 +3151,14 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       );
     }
   }
-  const consent = await applyConfirmation(root, plan, { isTTY: false, yes: opts.consented === true }, env);
+  // the retry is printed as the shell that runs the CLI reads it (Codex re-check R2-7, R3-4: --root from another folder)
+  const shell = shellFolder.getStore();
+  const consent = await applyConfirmation(
+    root,
+    plan,
+    { isTTY: false, yes: opts.consented === true, ...(shell === undefined ? {} : { cwd: shell }), ...(opts.pkgRoot === undefined ? {} : { pkgRoot: opts.pkgRoot }) },
+    env,
+  );
   if (consent.kind !== 'none') throw new PlanError('invalid', consent.kind === 'refuse' ? consent.message : 'applying this plan needs confirmation');
 
   // 2. every command against the allowlist, and every step again as finalizePlan checked it (the same walk), before
@@ -3177,6 +3188,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // 4. the transaction
   const resuming = record !== null;
   if (record === null) {
+    if (opts.review !== undefined) await opts.review(plan); // R2-6: under the claim, right before the fresh transaction
     await startTransaction(root, plan, env);
     journal = await loadJournal(root);
     record = await recordOf(root, journal.pending!, env);

@@ -18,6 +18,7 @@ import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { readTree } from './helpers/tree.js';
 import { tempDir } from '../helpers/temp.js';
 import { installKit } from './helpers/install-kit.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 
 // Every file, config, journal, manifest and step below is a test input.
 const HOME_PIN = { url: 'https://example.com/design-home.git', ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: 'sha256:' + 'b'.repeat(64) };
@@ -816,7 +817,7 @@ describe('round 7 follow-up: update confirms before replacing protected text it 
     const plan = await finalizePlan(root, draft('update', [write(NEW)], { kitBlocks: { [key]: NEW } }));
     expect(plan.conflicts).toEqual([]);
     expect(plan.steps).toEqual([{ ...write(NEW), confirm: 'needs-confirmation', expect: NEW }]);
-    const message = `izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: ${CLI} apply --yes`;
+    const message = `izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: ${CLI} apply --yes --plan ${printedWord(plan.digest)}`;
     expect((await confirmed(root, plan, { isTTY: false, yes: false }))).toEqual({ kind: 'refuse', exitCode: 2, message });
     expect((await confirmed(root, plan, { isTTY: true, yes: false }))).toEqual({ kind: 'ask', paths: ['AGENTS.md'], prompt: 'Type update to apply this plan: ', answer: 'update' });
     expect((await confirmed(root, plan, { isTTY: false, yes: true }))).toEqual({ kind: 'none' });
@@ -850,7 +851,7 @@ describe('round 7 follow-up: update confirms before replacing protected text it 
     expect((await confirmed(root, plan, { isTTY: false, yes: false }))).toEqual({
       kind: 'refuse',
       exitCode: 2,
-      message: `a remove plan needs confirmation: run ${CLI} apply in a terminal, or ${CLI} apply --yes after reading the plan diff`,
+      message: `a remove plan needs confirmation: run ${CLI} apply --plan ${printedWord(plan.digest)} in a terminal, or ${CLI} apply --yes --plan ${printedWord(plan.digest)} after reading the plan diff`,
     });
     expect((await confirmed(root, plan, { isTTY: true, yes: false }))).toEqual({ kind: 'ask', paths: ['notes.md'], prompt: 'Type remove to apply this plan: ', answer: 'remove' });
     expect((await confirmed(root, plan, { isTTY: false, yes: true }))).toEqual({ kind: 'none' });
@@ -879,7 +880,7 @@ describe('round 7 follow-up: init and adopt confirm before replacing protected t
       expect((await confirmed(root, plan, { isTTY: false, yes: false })), command).toEqual({
         kind: 'refuse',
         exitCode: 2,
-        message: `izzy-ds ${command} would replace edited text in AGENTS.md; review the diff and re-run with --yes: ${CLI} apply --yes`,
+        message: `izzy-ds ${command} would replace edited text in AGENTS.md; review the diff and re-run with --yes: ${CLI} apply --yes --plan ${printedWord(plan.digest)}`,
       });
       expect((await confirmed(root, plan, { isTTY: true, yes: false })), command).toEqual({ kind: 'ask', paths: ['AGENTS.md'], prompt: `Type ${command} to apply this plan: `, answer: command });
       expect((await confirmed(root, plan, { isTTY: false, yes: true })), command).toEqual({ kind: 'none' });
@@ -917,7 +918,7 @@ describe('round 8: regenerated kit blocks under sync, init, adopt and update (R7
     expect((await confirmed(root, plan, { isTTY: false, yes: false }))).toEqual({
       kind: 'refuse',
       exitCode: 2,
-      message: `izzy-ds sync would replace edited text in .github/CODEOWNERS; review the diff and re-run with --yes: ${CLI} apply --yes`,
+      message: `izzy-ds sync would replace edited text in .github/CODEOWNERS; review the diff and re-run with --yes: ${CLI} apply --yes --plan ${printedWord(plan.digest)}`,
     });
     expect((await confirmed(root, plan, { isTTY: true, yes: false }))).toMatchObject({ kind: 'ask', prompt: 'Type sync to apply this plan: ', answer: 'sync' });
     // the kit's own block, holding the regenerated text, is replaced without asking

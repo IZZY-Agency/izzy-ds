@@ -52,7 +52,7 @@ const read = (f: Fixture, rel: string) => (existsSync(path.join(f.root, rel)) ? 
 describe.skipIf(!posix)('A2-1: a way out run as another uid names a pinned izzy-ds, never the checkout executable', () => {
   // the checkout's own install at this version: the plain way out names it, by its absolute path (round 2d)
   const installed = async (f: Fixture) => installKit(f.root, kitVersion());
-  const local = (f: Fixture) => path.join(path.resolve(f.root), 'node_modules', '.bin', 'izzy-ds'); // as the root was given
+  const local = (f: Fixture) => path.join(realpathSync.native(f.root), 'node_modules', '.bin', 'izzy-ds'); // printedCli's absolute form: the real root
   const head = (id: string, dir: string) =>
     `.izzy-ds/journal.json records an apply in progress (${id}) that uid ${me} began, with its record in ${dir}; izzy-ds finishes a transaction only as the uid ` +
     'that began it, from that record, so nothing was changed: ';

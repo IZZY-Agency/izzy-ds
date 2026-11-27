@@ -198,7 +198,7 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);
-    await writePlan(root, plan, io.env); // under the apply lock, the journal and every base digest checked again (A1-1, A1-5)
+    await writePlan(root, plan, io.env, { cwd: deps.cwd ?? io.root, ...(deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }) }); // R4-4: its refusals as the shell runs them; under the apply lock, the journal and every base digest checked again (A1-1, A1-5)
     await report(root, io, plan, deps.pkgRoot, deps.cwd);
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
