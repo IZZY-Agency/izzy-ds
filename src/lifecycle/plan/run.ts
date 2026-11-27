@@ -19,7 +19,9 @@ import { escapeControls } from './diff.js';
 import { OwnershipError } from './ownership.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
-export type CommandRunner = (argv: string[], opts: { cwd: string }) => Promise<{ code: number; stderr: string }>;
+// `cwd`: the folder the child starts in; `repo` (Codex review A3-3): the repository root the executable lookup is anchored at
+// (PATH entries inside it skipped), when the child starts in a folder below it; absent, `cwd` is the repo.
+export type CommandRunner = (argv: string[], opts: { cwd: string; repo?: string }) => Promise<{ code: number; stderr: string }>;
 export interface PmCommands {
   install: string[]; // after a package.json edit
   frozen: string[]; // CI install from the lockfile
@@ -151,10 +153,17 @@ export function assertRunAllowed(argv: string[], compat: Compat, pm: PackageMana
   throw new OwnershipError('', command, 'run-allowlist', `${command} may not run ${escapeControls(argv.join(' '))}: ${escapeControls(problem)} (rule run-allowlist)`);
 }
 
-/** The arguments of an allowed command that name repo paths (the iOS package dir, the Xcode project, --root). */
+/**
+ * The arguments of an allowed command that name repo paths (the iOS package dir, the Xcode project, --root, and the
+ * package dir a package manager's `--prefix`/`--dir`/`--cwd` names, right after its binary): runStep resolves each inside
+ * the repo right before it spawns, so a package dir that became a link to another checkout is refused (Codex A2-2).
+ */
 export function runPathArgs(argv: readonly string[]): string[] {
   if (argv[0] === 'swift') return [argv[3]!];
   if (argv[0] === 'xcodebuild') return [argv[3]!];
+  if ((argv[0] === 'npm' || argv[0] === 'pnpm' || argv[0] === 'yarn') && (argv[1] === '--prefix' || argv[1] === '--dir' || argv[1] === '--cwd')) {
+    return [argv[2]!];
+  }
   const root = argv.indexOf('--root');
   return argv[0] === 'izzy-ds' && root !== -1 ? [argv[root + 1]!] : [];
 }
@@ -177,14 +186,17 @@ async function outsidePath(value: string | undefined, repo: string): Promise<str
   return kept;
 }
 
-// The first `name` on `dirs` that is an executable file (with a PATHEXT extension on Windows), or null.
-async function findProgram(name: string, dirs: readonly string[], env: NodeJS.ProcessEnv): Promise<string | null> {
+// The first `name` on `dirs` that is an executable file (with a PATHEXT extension on Windows) whose real path is outside
+// the repo (`realRepo`), or null: a global tool that links back into the checkout is skipped (Codex A1-13), as a PATH
+// folder inside it is (outsidePath).
+async function findProgram(name: string, dirs: readonly string[], env: NodeJS.ProcessEnv, realRepo: string): Promise<string | null> {
   const exts = process.platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter((e) => e !== '') : [''];
   for (const dir of dirs) {
     for (const ext of exts) {
       const file = path.join(dir, name + ext);
       try {
         if (!(await stat(file)).isFile()) continue;
+        if (isInside(realRepo, await realpath(file))) continue;
         if (process.platform !== 'win32') await access(file, constants.X_OK);
         return file;
       } catch {
@@ -287,21 +299,21 @@ function spawnOnce(file: string, args: string[], cwd: string, env: NodeJS.Proces
 
 /**
  * The runner for allowed commands. `izzy-ds …` runs as `process.execPath <pkgRoot>/dist/cli/index.js …` (never through
- * PATH or npx); any other program is looked up on PATH, skipping relative entries and entries inside the repo (`cwd`),
+ * PATH or npx); any other program is looked up on PATH, skipping relative entries and entries inside the repo (`repo`, else `cwd`),
  * and the child gets that PATH too (childEnv). So no program is resolved from inside the repo; but an install step runs
  * the project's own install scripts and package-manager config, as `npm install` would. It spawns through cross-spawn
  * with no `shell` option, so a Windows `.cmd` shim is escaped for cmd.exe. Stored paths stay POSIX; `path.join` converts
  * them only here. `pkgRoot` defaults to packageRoot().
  */
 export function createRunner(pkgRoot?: string): CommandRunner {
-  return async (argv, { cwd }) => {
+  return async (argv, { cwd, repo = cwd }) => {
     const [bin, ...args] = argv;
     if (bin === undefined) return { code: 127, stderr: 'no command' };
     const key = pathKey(process.env);
-    const dirs = await outsidePath(process.env[key], cwd);
+    const dirs = await outsidePath(process.env[key], repo);
     const env = childEnv(process.env, dirs);
     if (bin === 'izzy-ds') return spawnOnce(process.execPath, [path.join(pkgRoot ?? packageRoot(), 'dist', 'cli', 'index.js'), ...args], cwd, env);
-    const file = await findProgram(bin, dirs, env);
+    const file = await findProgram(bin, dirs, env, await realpath(repo).catch(() => path.resolve(repo)));
     if (file === null) return { code: 127, stderr: `${bin} was not found on PATH (outside the repo)` };
     return spawnOnce(file, args, cwd, env);
   };

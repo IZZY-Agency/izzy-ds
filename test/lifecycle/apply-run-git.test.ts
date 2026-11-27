@@ -71,7 +71,8 @@ async function refusedThenUntracked(fx: Fixture, step: RunStep, packageDir = '.'
   await runWayOut(way);
   const runs = fakeRunner();
   expect((await applyPlan(fx.root, applyOpts(fx, plan, { runner: runs.runner }))).status).toBe('applied');
-  expect(runs.calls).toEqual([step.command]);
+  // Codex review A3-3: a nested package's install starts in its folder, without the dir flag
+  expect(runs.calls).toEqual([packageDir === '.' ? step.command : [step.command[0]!, ...step.command.slice(3)]]);
   return { message, way };
 }
 
