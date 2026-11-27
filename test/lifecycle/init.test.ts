@@ -1278,7 +1278,7 @@ describe('a hook host past the cap', { timeout: SLOW }, () => {
     const big = JSON.stringify({ note: 'é'.repeat(600 * 1024) }) + '\n'; // test input: valid JSON, 1.2 MB in UTF-8
     const r = await fixtureRepo({ '.claude/settings.json': big });
     const plan = await setup(r, { agents: ['claude-code'] });
-    expect(plan.conflicts).toContainEqual({ path: '.claude/settings.json', reason: 'cannot merge a file this large (too large to merge safely); add the izzy-ds hook entry by hand' });
+    expect(plan.conflicts).toContainEqual({ path: '.claude/settings.json', reason: 'cannot merge a file larger than 1 MiB; make it smaller than 1 MiB, then run the command again' });
     expect(stepPaths(plan)).not.toContain('.claude/settings.json');
   });
 });

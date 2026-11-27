@@ -151,7 +151,11 @@ const eventList = (root: JsonSpan): JsonSpan | undefined => {
   return hooks === undefined ? undefined : memberOf(hooks, EVENT);
 };
 
-const invalid = (path: string, reason: string): Conflict => ({ path, reason: `${reason}; add the izzy-ds hook entry by hand` });
+// Each refusal names the change that lets the next run merge (PR #21 review): adding the entry by hand would leave the
+// file as it is, and the next run would refuse it again.
+const invalid = (path: string, reason: string, wayOut: string): Conflict => ({ path, reason: `${reason}; ${wayOut}, then run the command again` });
+// a merge step that failed its own check: a bug, not the team's file, so the entry is the developer's to add
+const failed = (path: string): Conflict => ({ path, reason: 'cannot merge this file; add the izzy-ds hook entry by hand' });
 
 /**
  * Merges the izzy-ds hook group into `current` (the host's text, or null when absent) as a surgical text edit that
@@ -177,35 +181,43 @@ export function hookConfigStep(agent: HookAgent, current: string | null | typeof
   }
   // the cap comes before the scan it bounds (PR #21 review); the caller reads the host through readTextCapped, so a file
   // past it is never read whole either (TOO_LARGE)
-  if (current === TOO_LARGE || current.length > MAX_TEXT) return invalid(path, 'cannot merge a file this large (too large to merge safely)');
+  if (current === TOO_LARGE || current.length > MAX_TEXT) return invalid(path, 'cannot merge a file larger than 1 MiB', 'make it smaller than 1 MiB');
   const read = readJsonSpans(current);
   if (!read.ok) {
-    if (read.reason === 'not-json') return invalid(path, 'cannot merge a commented or invalid JSON file');
-    return invalid(path, read.reason === 'duplicate-key' ? 'cannot merge a JSON file that repeats a key' : 'cannot merge a JSON file nested this deep');
+    if (read.reason === 'not-json') return invalid(path, 'cannot merge a commented or invalid JSON file', 'make it valid JSON without comments');
+    if (read.reason === 'duplicate-key') return invalid(path, 'cannot merge a JSON file that repeats a key', 'remove the repeated key');
+    return invalid(path, 'cannot merge a JSON file nested this deep', 'nest it less deeply');
   }
-  if (countKitHandlers(JSON.parse(current)) > MAX_KIT_HANDLERS) return invalid(path, 'cannot merge a file holding this many izzy-ds hook entries (too large to merge safely)');
+  if (countKitHandlers(JSON.parse(current)) > MAX_KIT_HANDLERS) return invalid(path, `cannot merge a file holding more than ${MAX_KIT_HANDLERS} izzy-ds hook entries`, 'remove the repeated izzy-ds entries');
   const hooksAt = memberOf(read.tree, 'hooks');
-  if (read.tree.kind !== 'object') return invalid(path, 'cannot merge a file whose top level is not an object');
-  if (hooksAt !== undefined && hooksAt.kind !== 'object') return invalid(path, 'cannot merge a file whose "hooks" is not an object');
+  if (read.tree.kind !== 'object') return invalid(path, 'cannot merge a file whose top level is not an object', 'make it a JSON object');
+  if (hooksAt !== undefined && hooksAt.kind !== 'object') return invalid(path, 'cannot merge a file whose "hooks" is not an object', 'make "hooks" an object');
   const listAt = eventList(read.tree);
-  if (listAt !== undefined && listAt.kind !== 'array') return invalid(path, `cannot merge a file whose "hooks.${EVENT}" is not a list`);
+  if (listAt !== undefined && listAt.kind !== 'array') return invalid(path, `cannot merge a file whose "hooks.${EVENT}" is not a list`, `make "hooks.${EVENT}" a list`);
 
   // An existing izzy-ds group in the event list is replaced where it stands. Every other izzy-ds handler goes the way
   // the strip removes it, with the group held out of that by a placeholder.
+  // The placeholder is only needed, and only allocated, when a group is replaced: the first of `izzy-ds-merge-slot`,
+  // `-1`, `-2`, ... that no string element of the event list decodes to (the slot is looked for there by its decoded
+  // value, so a team string spelled with a JSON escape can't be taken for it), found in one pass (PR #21 review).
   const target = findKitGroup(current, listAt);
-  let SLOT = SLOT_BASE; // a placeholder the team's text does not contain, so no team element is mistaken for it
-  while (current.includes(SLOT)) SLOT += '_';
+  let slotValue: string | null = null;
   let text = current;
-  if (target !== null) text = current.slice(0, target.start) + JSON.stringify(SLOT) + current.slice(target.end);
+  if (target !== null) {
+    const taken = new Set(listAt?.kind === 'array' ? listAt.items.flatMap((i) => (i.kind === 'string' ? [i.value] : [])) : []);
+    slotValue = SLOT_BASE;
+    for (let n = 1; taken.has(slotValue); n++) slotValue = `${SLOT_BASE}-${n}`;
+    text = current.slice(0, target.start) + JSON.stringify(slotValue) + current.slice(target.end);
+  }
   const stripped = applyReversal(text, reverse([]));
-  if (stripped === null) return invalid(path, 'cannot merge this file');
+  if (stripped === null) return failed(path);
   text = stripped;
   const tree = readJsonSpans(text);
-  if (!tree.ok) return invalid(path, 'cannot merge this file');
+  if (!tree.ok) return failed(path);
   if (target !== null) {
     const slot = eventList(tree.tree);
-    const at = slot?.kind === 'array' ? slot.items.find((i) => i.kind === 'string' && i.value === SLOT) : undefined;
-    if (at === undefined) return invalid(path, 'cannot merge this file');
+    const at = slot?.kind === 'array' ? slot.items.find((i) => i.kind === 'string' && i.value === slotValue) : undefined;
+    if (at === undefined) return failed(path);
     const old = parseAt(current, target);
     const oldText = current.slice(target.start, target.end);
     const same = JSON.stringify(old) === JSON.stringify(group);

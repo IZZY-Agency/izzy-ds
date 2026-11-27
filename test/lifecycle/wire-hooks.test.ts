@@ -126,7 +126,7 @@ describe('hookConfigStep conflicts', () => {
   it('refuses a commented file', () => {
     const r = hookConfigStep('claude-code', '{ // c\n}');
     expect(isConflict(r)).toBe(true);
-    expect(r).toEqual({ path: '.claude/settings.json', reason: 'cannot merge a commented or invalid JSON file; add the izzy-ds hook entry by hand' });
+    expect(r).toEqual({ path: '.claude/settings.json', reason: 'cannot merge a commented or invalid JSON file; make it valid JSON without comments, then run the command again' });
   });
   it('refuses a file whose hooks or event list has another shape, and one that repeats a key', () => {
     expect(isConflict(hookConfigStep('claude-code', '[]'))).toBe(true);
@@ -245,13 +245,13 @@ describe('hookConfigStep slot, cost and package directory', () => {
     const text = JSON.stringify({ note: 'x'.repeat(1024 * 1024 + 1) });
     const r = hookConfigStep('codex', text);
     expect(isConflict(r)).toBe(true);
-    expect((r as Conflict).reason).toContain('too large');
+    expect((r as Conflict).reason).toContain('larger than 1 MiB');
   });
   // PR #21 review, area 3: the cap bounds the scan, so it comes first: a file past it that isn't JSON is refused as too
   // large, never scanned (test input: 1 MiB and a byte of unclosed brackets)
   it('refuses a file over 1 MiB before it scans it, and a host it was never handed whole (TOO_LARGE)', () => {
     const r = hookConfigStep('codex', '['.repeat(1024 * 1024 + 1));
-    const tooLarge = 'cannot merge a file this large (too large to merge safely); add the izzy-ds hook entry by hand';
+    const tooLarge = 'cannot merge a file larger than 1 MiB; make it smaller than 1 MiB, then run the command again';
     expect((r as Conflict).reason).toBe(tooLarge);
     expect((hookConfigStep('claude-code', TOO_LARGE) as Conflict).reason).toBe(tooLarge);
   });
