@@ -21,9 +21,16 @@ function lineCount(s: string): number {
 // What a diff line shows of a text (Codex review A1-6): every unsafe character as its `\\u` escape, and a run of
 // backslashes right before a `u` or an unsafe character doubled, so a literal `\\u2028` (or a backslash before an escaped
 // control) never reads as the escape of a control: an odd run before `u` is an escape, an even one is text.
-const SHOWN = new RegExp(`\\\\+(?=u|${UNSAFE_BLOCK_CHAR.source})|${UNSAFE_BLOCK_CHAR.source}`, 'g');
-function escapeShown(s: string): string {
-  return s.replace(SHOWN, (m) => (m.startsWith('\\') ? m + m : `\\u${m.charCodeAt(0).toString(16).padStart(4, '0')}`));
+// Codex re-check R1-7, R4-11: each backslash run is one match, consumed whole, and the character after it is read in the
+// callback, so no run is scanned again from each of its positions (a lookahead after `\\+` backtracked through the run at
+// every start: quadratic in its length).
+const SHOWN = new RegExp(`\\\\+|${UNSAFE_BLOCK_CHAR.source}`, 'g');
+export function escapeShown(s: string): string {
+  return s.replace(SHOWN, (m: string, at: number) => {
+    if (!m.startsWith('\\')) return `\\u${m.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    const next = s.charAt(at + m.length);
+    return next === 'u' || (next !== '' && UNSAFE_BLOCK_CHAR.test(next)) ? m + m : m;
+  });
 }
 
 // The edit-distance bound of a file's diff (Codex review A1-7): past it, the file is shown as one whole-file
@@ -40,7 +47,9 @@ function wholeFile(before: string, after: string): StructuredPatchHunk {
     ...now.map((l) => `+${l}`),
     ...(after !== '' && !after.endsWith('\n') ? ['\\ No newline at end of file'] : []),
   ];
-  return { oldStart: old.length === 0 ? 0 : 1, oldLines: old.length, newStart: now.length === 0 ? 0 : 1, newLines: now.length, lines };
+  // one-based starts on both sides (Codex re-check R1-13, R4-16): formatPatch itself prints a zero-line side as `-0,0`
+  // (it subtracts one), as structuredPatch's own hunks have it; a start of 0 here printed `--1,0`.
+  return { oldStart: 1, oldLines: old.length, newStart: 1, newLines: now.length, lines };
 }
 
 // The diff is computed from the texts themselves, then each line it shows is escaped (A1-6): escaping first could make
