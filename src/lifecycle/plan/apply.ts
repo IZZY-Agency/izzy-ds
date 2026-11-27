@@ -1854,11 +1854,20 @@ const ownStates = (record: PendingRecord, p: string, begun: number): (string | n
 // The last step the checkpoint shows begun: the one after those done (staging's progress count, or the journal's `done`),
 // which a stop may have left part way. Steps run in order, so every step before it is done. Known limit: the progress file
 // lives in the staging folder, so with that folder gone (or a link, or a file) the checkpoint is gone with the copies, and
-// every step counts as begun, as before byStep. The copies are gone too, so such a rollback writes nothing back: it can only
-// delete a file at a path absent at begin that holds a step's planned bytes.
+// every step counts as begun, as before byStep (the copies are gone too, so such a rollback can only delete a file at a
+// path absent at begin that holds a step's planned bytes). The same where the checkpoint can't be trusted (a staging folder
+// another uid could write, as in a shared checkout; a progress file not this uid's): there a team save of a later step's
+// exact planned bytes is still taken for the apply's, the pre-byStep behaviour, since counting no step begun would keep
+// every write of the apply's own as the team's.
 async function begunThrough(root: string, record: PendingRecord, journal: Journal | null): Promise<number> {
   const done = journal?.pending?.id === record.id ? journal.pending.done : [];
   if ((await stagingHeld(root, record)) !== 'held') return Number.MAX_SAFE_INTEGER;
+  // the same when the checkpoint can't be trusted (a staging folder another uid could have written, a progress file that
+  // isn't this uid's): readProgress reads it as 0, which here would take the apply's own writes for the team's
+  if ((await stagingUnsafe(root, record.id).catch(() => 'unknown')) !== null) return Number.MAX_SAFE_INTEGER;
+  const uid = process.getuid?.();
+  const progress = await lstat(path.join(await resolveInside(root, '.'), ...progressFile(record.id).split('/'))).catch(() => null);
+  if (progress !== null && (!progress.isFile() || (process.platform !== 'win32' && uid !== undefined && uid !== 0 && progress.uid !== uid))) return Number.MAX_SAFE_INTEGER;
   const n = await readProgress(root, record.id, Number.MAX_SAFE_INTEGER);
   return done.reduce((m, i) => Math.max(m, i + 1), n);
 }
