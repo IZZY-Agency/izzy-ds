@@ -75,7 +75,6 @@ export const IMPECCABLE_SKILL_FILES: Record<AgentId, string> = {
   codex: '.agents/skills/impeccable/SKILL.md',
   cursor: '.cursor/skills/impeccable/SKILL.md',
 };
-const SKILL_FILES = Object.values(IMPECCABLE_SKILL_FILES);
 const MAX_FRONTMATTER = 16 * 1024;
 // A semver version, with its optional prerelease and build: the only shape returned, so a planted value (escape
 // sequences, a long string) never reaches doctor's or update's output.
@@ -106,28 +105,10 @@ export async function readBundleVersion(root: string, agent: AgentId): Promise<s
   }
 }
 
-/**
- * The `version` in the frontmatter of the first existing of the claude-code, codex and cursor skill files, or null
- * when none exists, that file has no semver-shaped version in its first 16 KB, or it can't be read (a link leaving the
- * repository is skipped).
- *
- * This is the version of the installed skill bundle, not of the impeccable CLI that installed it, and it is not
- * comparable to compat.tools.impeccable: `npx impeccable@4.7.0 install` downloads the current skill release, so on
- * 2026-11-26 it wrote skills whose SKILL.md says 4.11.1. The manifest records what was installed (`impeccable` in
- * plan/manifest.ts, written by apply from impeccableRecordAfter) and checkImpeccableRecord compares the files with it.
- */
-export async function installedImpeccableVersion(root: string): Promise<string | null> {
-  for (const rel of SKILL_FILES) {
-    let text: string;
-    try {
-      text = await readTextHeadSafe(root, rel, MAX_FRONTMATTER);
-    } catch {
-      continue; // absent, or not a plain file inside the repo
-    }
-    return frontmatterVersion(text);
-  }
-  return null;
-}
+// readBundleVersion reads the version of the installed skill bundle, not of the impeccable CLI that installed it, and it
+// is not comparable to compat.tools.impeccable: `npx impeccable@4.7.0 install` downloads the current skill release, so on
+// 2026-11-26 it wrote skills whose SKILL.md says 4.11.1. The manifest records what was installed (`impeccable` in
+// plan/manifest.ts, written by apply from impeccableRecordAfter) and checkImpeccableRecord compares the files with it.
 
 const PROVIDER_AGENT: Record<string, AgentId> = { claude: 'claude-code', codex: 'codex', cursor: 'cursor' };
 const AGENT_ORDER: AgentId[] = ['claude-code', 'codex', 'cursor'];

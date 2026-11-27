@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCompat, type Compat } from '../../src/core/compat.js';
 import { PackageManagerError, detectAgents, detectPackageManager, detectPlatforms } from '../../src/lifecycle/detect.js';
-import { IMPECCABLE_RELEASES, impeccableInstall, installedImpeccableVersion } from '../../src/lifecycle/impeccable.js';
+import { IMPECCABLE_RELEASES, impeccableInstall, readBundleVersion } from '../../src/lifecycle/impeccable.js';
 import { upsertBlock, blockTextProblem } from '../../src/lifecycle/plan/blocks.js';
 import { REGENERATED_KIT_BLOCKS, applyReversal } from '../../src/lifecycle/plan/ownership.js';
 import { reversalSchema } from '../../src/lifecycle/plan/plan-file.js';
@@ -612,57 +612,49 @@ describe('impeccableInstall', () => {
   });
 });
 
-describe('installedImpeccableVersion', () => {
+describe('readBundleVersion', () => {
   it('fix 2d: reads only a strict exact semver (a malformed pre-release is no version)', async () => {
     const root = await repo({ '.claude/skills/impeccable/SKILL.md': '---\nname: impeccable\nversion: 4.7.0-.\n---\nbody\n' }); // test input
-    expect(await installedImpeccableVersion(root)).toBeNull();
+    expect(await readBundleVersion(root, 'claude-code')).toBeNull();
   });
   it('reads the version from the Claude Code install', async () => {
     const root = await repo({ '.claude/skills/impeccable/SKILL.md': '---\nname: impeccable\nversion: 4.7.0\n---\nbody\n' });
-    expect(await installedImpeccableVersion(root)).toBe('4.7.0');
+    expect(await readBundleVersion(root, 'claude-code')).toBe('4.7.0');
   });
 
   it('reads it from a Codex-only repo, where the version sits under metadata', async () => {
     const top = await repo({ '.agents/skills/impeccable/SKILL.md': '---\nname: impeccable\nversion: "4.7.0"\n---\n' });
-    expect(await installedImpeccableVersion(top)).toBe('4.7.0');
+    expect(await readBundleVersion(top, 'codex')).toBe('4.7.0');
     const nested = await repo({ '.agents/skills/impeccable/SKILL.md': '---\nname: impeccable\nmetadata:\n  version: 4.7.0\n---\n' });
-    expect(await installedImpeccableVersion(nested)).toBe('4.7.0');
+    expect(await readBundleVersion(nested, 'codex')).toBe('4.7.0');
   });
 
   it('reads it from a Cursor-only repo', async () => {
     const root = await repo({ '.cursor/skills/impeccable/SKILL.md': "---\nversion: '4.7.0'\n---\n" });
-    expect(await installedImpeccableVersion(root)).toBe('4.7.0');
-  });
-
-  it('takes the first existing of the three, in the order claude-code, codex, cursor', async () => {
-    const root = await repo({
-      '.cursor/skills/impeccable/SKILL.md': '---\nversion: 3.0.0\n---\n',
-      '.agents/skills/impeccable/SKILL.md': '---\nversion: 2.0.0\n---\n',
-    });
-    expect(await installedImpeccableVersion(root)).toBe('2.0.0');
+    expect(await readBundleVersion(root, 'cursor')).toBe('4.7.0');
   });
 
   it('is null when none exists, or none has a version in its frontmatter', async () => {
-    expect(await installedImpeccableVersion(await repo({ 'README.md': 'x' }))).toBeNull();
-    expect(await installedImpeccableVersion(await repo({ '.claude/skills/impeccable/SKILL.md': '---\nname: impeccable\n---\nversion: 9.9.9\n' }))).toBeNull();
-    expect(await installedImpeccableVersion(await repo({ '.claude/skills/impeccable/SKILL.md': 'version: 9.9.9\n' }))).toBeNull();
+    expect(await readBundleVersion(await repo({ 'README.md': 'x' }), 'claude-code')).toBeNull();
+    expect(await readBundleVersion(await repo({ '.claude/skills/impeccable/SKILL.md': '---\nname: impeccable\n---\nversion: 9.9.9\n' }), 'claude-code')).toBeNull();
+    expect(await readBundleVersion(await repo({ '.claude/skills/impeccable/SKILL.md': 'version: 9.9.9\n' }), 'claude-code')).toBeNull();
   });
 
   it('returns only a version-shaped value, never text a later report would print as it is', async () => {
     const at = (v: string) => repo({ '.claude/skills/impeccable/SKILL.md': `---\nversion: ${v}\n---\n` });
     for (const bad of ['"\\u001b[2J4.7.0"', '4.7', 'latest', '"4.7.0 "', `"${'1'.repeat(10_000)}.0.0"`, '"4.7.0\\n"', 'v4.7.0']) {
-      expect(await installedImpeccableVersion(await at(bad))).toBeNull();
+      expect(await readBundleVersion(await at(bad), 'claude-code')).toBeNull();
     }
-    expect(await installedImpeccableVersion(await at('4.11.1'))).toBe('4.11.1');
-    expect(await installedImpeccableVersion(await at('4.12.0-beta.1'))).toBe('4.12.0-beta.1');
-    expect(await installedImpeccableVersion(await at('4.12.0+build.7'))).toBe('4.12.0+build.7');
+    expect(await readBundleVersion(await at('4.11.1'), 'claude-code')).toBe('4.11.1');
+    expect(await readBundleVersion(await at('4.12.0-beta.1'), 'claude-code')).toBe('4.12.0-beta.1');
+    expect(await readBundleVersion(await at('4.12.0+build.7'), 'claude-code')).toBe('4.12.0+build.7');
   });
 
   it('reads only the head of SKILL.md, so a huge file is no problem', async () => {
     const root = await repo({ '.claude/skills/impeccable/SKILL.md': '---\nversion: 4.7.0\n---\n' });
     // sparse: 600 MB on paper, more than a JavaScript string can hold, so reading it whole throws
     await truncate(path.join(root, '.claude/skills/impeccable/SKILL.md'), 600 * 1024 * 1024);
-    expect(await installedImpeccableVersion(root)).toBe('4.7.0');
+    expect(await readBundleVersion(root, 'claude-code')).toBe('4.7.0');
   });
 });
 

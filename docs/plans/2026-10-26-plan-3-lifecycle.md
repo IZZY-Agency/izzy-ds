@@ -1018,9 +1018,16 @@ export interface ImpeccableRelease {
 }
 export const IMPECCABLE_RELEASES: Record<string, ImpeccableRelease>;
 export function impeccableInstall(compat: Compat, agents: AgentId[]): { step: ApplyStep; hooks: HookListing[] };
-export async function installedImpeccableVersion(root: string): Promise<string | null>;
-  // frontmatter `version` of the first existing of .claude/skills/impeccable/SKILL.md, .agents/skills/impeccable/SKILL.md
-  // and .cursor/skills/impeccable/SKILL.md (the claude-code, codex and cursor install dirs); null when none exists
+export async function readBundleVersion(root: string, agent: AgentId): Promise<string | null>;
+  // frontmatter `version` of that agent's .claude/ .agents/ .cursor/skills/impeccable/SKILL.md; null when absent or unreadable.
+  // It is the version of the skill BUNDLE: `npx impeccable@<pin> install` downloads the current bundle (4.11.1 on 2026-11-26
+  // for pin 4.7.0), so it never equals the pin and is never compared with it (owner ruling 2026-11-27, option A)
+export async function impeccableRecordAfter(root: string, steps: readonly ApplyStep[], previous?: ImpeccableRecord): Promise<ImpeccableRecord | undefined>;
+  // apply calls it after every step ran: the installer pin of an impeccable install run step and, per agent it installed,
+  // the bundle version now on disk; saved as `impeccable` in .izzy-ds/manifest.json with the manifest, so rollback covers it
+export async function checkImpeccableRecord(root: string, manifest: KitManifest, cli: string): Promise<ImpeccableFinding[]>;
+  // per agent with a record or a skill: ok (disk == record), drift (names both versions), unrecorded (older manifest or hand
+  // install: says it isn't recorded); drift and unrecorded give `<cli> init --agents <agent>` as the way out, which installs again
 
 // wire/deps.ts
 export function devDependencyStep(pkgJson: string, version: string, packageDir?: string, kitPin?: string): ApplyStep | Conflict;   // integrate on '<packageDir>/package.json'
@@ -1094,7 +1101,8 @@ export function gitignoreBlock(): string;     // the block's fixed text: every p
   - returns five `HookListing`s with the exact commands above and `owner: 'impeccable'`
 - `IMPECCABLE_RELEASES[(await loadCompat()).tools.impeccable]` is defined, so a compat bump forces a table update.
 - With compat `impeccable: '9.9.9'`, `impeccableInstall` throws `no impeccable hook table for 9.9.9`.
-- `installedImpeccableVersion` reads `4.7.0` from `.claude/skills/impeccable/SKILL.md`, and also from `.agents/skills/impeccable/SKILL.md` alone (a Codex-only repo). It returns `null` when none of the three exists. The fixtures are only frontmatter lines, labelled as test inputs.
+- `readBundleVersion` reads each agent's own SKILL.md (`version:` for Claude Code and Cursor, `metadata.version` for Codex) and returns `null` when it is absent or has no semver version. The fixtures are only frontmatter lines, labelled as test inputs.
+- `applyPlan` of an impeccable install step records `{ installer: <pin>, bundles: { <agent>: <version on disk> } }` in the manifest, after the run step succeeded; a failed run step or a later failed step leaves the manifest as it was. `checkImpeccableRecord` reports ok / drift / unrecorded against that record, never against the pin (test file `test/lifecycle/impeccable-record.test.ts`).
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -2177,7 +2185,7 @@ git commit -m "feat(lifecycle): izzy-ds adopt phases and recorded level changes"
     - each adapter's `installSteps` with `mode: 'adopt'`, the detected `packageManager`, and `plannedFiles` from `plannedContents` (Task 12) over the steps planned before it, keeping only kit `create`s, `managed-block`s, `integrate`s on `DEPENDENCY_MANIFESTS`, and `run`s that pass the allowlist
   - Other integration edits, including `set-platform-config`, are dropped with the note `already applied at setup; update never re-applies integration edits`. The config is the team's after setup.
   - A manifest file that is no longer produced gets a `delete`.
-  - When `installedImpeccableVersion(root)` differs from compat, add the impeccable `run` and its listings.
+  - When `checkImpeccableRecord` reports drift or unrecorded for a chosen agent, add the impeccable `run` and its listings (the pin is the installer's version, not the bundle's: the bundle on disk is compared with what the manifest recorded).
   - Re-plan the izzy-ds devDependency: `devDependencyStep(<packageDir>/package.json text, kitVersion(pkgRoot), config.packageDir, manifest.kit)` (the manifest's kit version is the `kitPin`). In a repo pinned to an older izzy-ds this sets `devDependencies["izzy-ds"]` to the exact running version (spec §9.5: kit files and dependencies follow the installed version). A `Conflict` goes into `plan.conflicts`.
   - When `<packageDir>/package.json` changes, add `installStep(pm, config.packageDir)` for the package manager `detectPackageManager(root, config.packageDir)` finds. `update`'s dependency edits are the `package.json` integrates, and the lockfile changes only through that package-manager install, never by hand.
   - An unchanged repo gets a plan with no steps and the note `up to date`.
@@ -2197,8 +2205,8 @@ Set up a repo with Task 12's plans made with `deps.pkgRoot` and applied with `{ 
 - An adapter integrate on `project.pbxproj` is dropped with the note.
 - A compat bump of a tool listed in `package.json` plans the `package.json` integrate and `PM_COMMANDS[pm].install`, checked once for an npm repo and once for a pnpm repo.
 - A repo whose `package.json` pins `izzy-ds` `9.9.8` (and `manifest.kit` `9.9.8`), updated from a package root at `9.9.9` (test inputs), gets the `package.json` integrate setting `devDependencies["izzy-ds"]` to `9.9.9`, followed by `PM_COMMANDS[pm].install`, for npm and for pnpm.
-- With `.claude/skills/impeccable/SKILL.md` at version `4.6.0` (a test input) and compat at `4.7.0`, the plan has the exact impeccable `run` and its hook listings.
-- With `.claude/skills/impeccable/SKILL.md` at compat's impeccable version (a test input, since the fake runner installs nothing), applying `update` and then running it again gives no steps and the note `up to date` the second time.
+- With `.claude/skills/impeccable/SKILL.md` at a version other than the one the manifest recorded for claude-code (test inputs; the real bundle is never the pin), the plan has the exact impeccable `run` and its hook listings.
+- With `.claude/skills/impeccable/SKILL.md` at the bundle version the manifest recorded (test inputs, since the fake runner installs nothing), applying `update` and then running it again gives no steps and the note `up to date` the second time.
 - An older running version throws.
 - Planted izzy-ds markers with a planted manifest digest around team text in root `AGENTS.md`: the plan's step is marked `needs-confirmation`, `updateCommand`/`applyCommand` with `fakeIO` and a stub `ConfirmDeps` (no TTY) return 2 with the message and leave the file unchanged, `--yes` applies it, and a TTY answer `update` applies it. An untouched kit block (its content equals `kitBlocks`) is replaced with no prompt.
 
@@ -2892,7 +2900,7 @@ export async function runDoctor(root: string, opts: { rendered: boolean; offline
   - **tokens:** each of Plan 0's `requiredStandardTokens(config.outputs)` (with `size.target.<p>` only for `p` in `outputs`) that has no token in the registry at `homeLayout(config).registryRoot` is a `problem`: `required standard token <name> is missing from the registry (<purpose>)`. One `ok` item when none is missing. When the registry can't be loaded, the area is skipped; the outputs area reports that.
   - **versions:**
     - the `<p>:compat:<tool>` error units, from Plan 2's `compareTools` step
-    - `installedImpeccableVersion` against compat
+    - `checkImpeccableRecord`: each agent's installed impeccable bundle against the manifest's record (drift is an error naming both versions; not recorded is a note), never against compat
     - `manifest.kit` against `kitVersion()`, with the advice `run <cliCommand(root, packageDir)> update`
   - **hooks:** a handler `isKitHookHandler` matches in each `HOOK_HOSTS` file that exists, and impeccable's hook files from its table
   - **trust:** `verifyTrust`

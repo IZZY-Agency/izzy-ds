@@ -10,11 +10,11 @@ import { readTextSafe } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { PackageManagerError, assertPackageDir, boundedText, detectAgents, detectPackageManager } from '../detect.js';
-import { IMPECCABLE_SKILL_FILES, impeccableInstall, installedImpeccableVersion } from '../impeccable.js';
+import { checkImpeccableRecord, impeccableInstall } from '../impeccable.js';
 import { cliCommand, kitVersion, localCli } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { assertRepoTop } from '../repo-top.js';
-import { blockKey } from '../plan/manifest.js';
+import { blockKey, loadManifest } from '../plan/manifest.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type Plan } from '../plan/types.js';
 import { AGENTS_MARKER, CLAUDE_IMPORT, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './agents.js';
 import { devDependencyStep, installStep } from './deps.js';
@@ -121,8 +121,12 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   // A re-run on a wired repository: the impeccable install is left out once every chosen agent has its skill, and the
   // package manager's install once every file step dropped and izzy-ds is installed at this version. finalizePlan asks
   // this skip before it checks, bases and digests the steps, so plan.json holds the steps its digest covers.
-  const impeccableDone = (await installedImpeccableVersion(root)) !== null && (await everyFile(root, agents.map((a) => IMPECCABLE_SKILL_FILES[a])));
-  const installed = (await cliCommand(root, packageDir, deps.pkgRoot)) === localCli(packageDir);
+  // The impeccable install is done when every chosen agent's skill on disk is the bundle the manifest recorded for it
+  // (owner ruling 2026-11-27): a skill nobody recorded, or one that changed since, is installed again, which records it.
+  const cliPrefix = await cliCommand(root, packageDir, deps.pkgRoot);
+  const recorded = new Map((await checkImpeccableRecord(root, await loadManifest(root), cliPrefix)).map((x) => [x.agent, x.state]));
+  const impeccableDone = agents.every((a) => recorded.get(a) === 'ok');
+  const installed = cliPrefix === localCli(packageDir);
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) =>
     (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
   return finalizePlan(
@@ -131,9 +135,4 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     deps.pkgRoot,
     deps.env,
   );
-}
-
-async function everyFile(root: string, rels: readonly string[]): Promise<boolean> {
-  for (const rel of rels) if (!(await lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile(), () => false))) return false;
-  return true;
 }
