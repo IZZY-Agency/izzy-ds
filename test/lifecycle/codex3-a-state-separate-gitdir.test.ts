@@ -56,3 +56,16 @@ describe('a per-user folder in any enclosing superproject is refused (S1-2)', { 
     });
   }
 });
+
+describe('a linked worktree beside its main checkout (S1-2, S1-5: one rule, enclosingCheckouts)', { timeout: 60_000 }, () => {
+  it.skipIf(process.platform === 'win32')('refuses a per-user folder in the main checkout, which its commondir names', async () => {
+    const base = fs.realpathSync.native(tempDir('izzy-ds-c3a-sep-'));
+    const main = path.join(base, 'main');
+    fs.mkdirSync(main);
+    git(main, 'init', '-q', '-b', 'main');
+    commitAll(main);
+    git(main, 'worktree', 'add', '-q', '-b', 'side', path.join(base, 'side'));
+    await expect(assertStateDirOutside(path.join(base, 'side'), { XDG_CONFIG_HOME: path.join(main, 'ci', '.config') })).rejects.toThrow(INSIDE);
+    await expect(assertStateDirOutside(path.join(base, 'side'), { XDG_CONFIG_HOME: path.join(base, 'elsewhere', '.config') })).resolves.toBeUndefined();
+  });
+});

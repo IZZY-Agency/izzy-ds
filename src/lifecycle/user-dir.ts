@@ -996,8 +996,10 @@ export async function enclosingCheckouts(realRoot: string): Promise<string[]> {
     tops.push(at);
     const target = await gitFileTarget(at);
     if (target === null) break;
-    let outer: string | null = null;
-    for (let up = path.dirname(at); ; up = path.dirname(up)) {
+    // a linked worktree names its main checkout's git dir in `<its git dir>/commondir`: a `.git` folder's checkout is the
+    // main one, wherever it lies (beside the worktree as much as around it)
+    let outer: string | null = await mainCheckoutOf(target);
+    for (let up = path.dirname(at); outer === null; up = path.dirname(up)) {
       const admin = await gitAdminDir(up);
       if (admin !== null && within(admin, target)) {
         outer = up;
@@ -1008,6 +1010,18 @@ export async function enclosingCheckouts(realRoot: string): Promise<string[]> {
     at = outer;
   }
   return tops;
+}
+// The main checkout of the linked worktree whose git dir is `gitDir`: the folder holding the `.git` folder its
+// `commondir` file names, when that folder holds it; null for any other git dir (a submodule's, or a main checkout made
+// with --separate-git-dir, whose folder the common dir doesn't record: the walk up still finds one around it).
+async function mainCheckoutOf(gitDir: string): Promise<string | null> {
+  const read = await readTextCapped(gitDir, 'commondir', 4096).catch(() => null);
+  const named = read === null || read.tooLarge ? '' : read.text.trim();
+  if (named === '') return null;
+  const common = await realpath(path.resolve(gitDir, named)).catch(() => null);
+  if (common === null || path.basename(common) !== '.git') return null;
+  const main = path.dirname(common);
+  return (await gitAdminDir(main)) === common ? main : null;
 }
 // The git administration dir of the checkout at `top`, as a real path: its `.git` folder, or the dir its `.git` file
 // names; null when `top` holds neither.
