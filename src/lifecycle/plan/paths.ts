@@ -4,11 +4,14 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { UnsafePathError, isRepoPath, sha256 } from '../../core/safe-fs.js';
 import { CONFIG_PATH } from '../../core/config.js';
-import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep } from './types.js';
+import { HOME_DIR } from '../../core/layout.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type ApplyStep } from './types.js';
 
 export const JOURNAL_PATH = '.izzy-ds/journal.json';
 export const MANIFEST_PATH = '.izzy-ds/manifest.json';
 export const STAGING_ROOT = '.izzy-ds/staging';
+/** The checkout's apply claim (Codex review A1-2): user-dir.ts's withApplyLock holds it, with its `.tmp-*` and `.takeover` siblings. */
+export const APPLY_CLAIM_PATH = '.izzy-ds/apply.lock';
 export const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
 /**
@@ -196,8 +199,29 @@ export function isLineKind(p: string): boolean {
   return LINE_FILES.has(base) || (dot > 0 && LINE_EXTENSIONS.has(base.slice(dot + 1).toLowerCase())) || /^astro\.config\.(mjs|js|cjs|ts|mts|cts)$/.test(base);
 }
 
-/** The folders izzy-ds copies its skill into (Task 5's SKILL_DIRS): the only agent configuration it owns. */
-export const KIT_SKILL_DIRS: readonly string[] = ['.claude/skills/izzy-ds', '.agents/skills/izzy-ds', '.cursor/skills/izzy-ds'];
+/**
+ * Why a home file at `p` (repo-relative in the home) can't be mirrored into a consumer, or null (Codex review A1-10): its
+ * mirror at `.izzy-ds/home/<p>`, and a root copy at `p`, are steps of a sync plan, so `p` must pass the plan's rule for
+ * them (isProjectEditPath: no case-fold-unstable letters such as ß, no default-ignorable characters, no device names, no
+ * trailing dot or space). The home's artifact producer and parser ask it, so a home never publishes a file no consumer
+ * can sync.
+ */
+export function mirrorPathProblem(p: string): string | null {
+  if (isProjectEditPath(`${HOME_DIR}/${p}`) && isProjectEditPath(p)) return null;
+  return `${JSON.stringify(p)} can't be mirrored into a consumer: a sync plan refuses that name (a letter whose case fold differs from its lowercase, such as ß, an invisible or control character, a Windows device name, or a trailing dot or space); rename it in the home`;
+}
+
+/**
+ * The folder each agent's copy of the izzy-ds skill goes in (Task 5): the one mapping (Codex review A1-15) the installer
+ * (wire/skill.ts), the kit-skill-folder check below and the kit create globs (ownership.ts) all derive from.
+ */
+export const SKILL_DIRS: Readonly<Record<AgentId, string>> = {
+  'claude-code': '.claude/skills/izzy-ds',
+  codex: '.agents/skills/izzy-ds',
+  cursor: '.cursor/skills/izzy-ds',
+};
+/** The folders izzy-ds copies its skill into (SKILL_DIRS): the only agent configuration it owns. */
+export const KIT_SKILL_DIRS: readonly string[] = Object.values(SKILL_DIRS);
 /** True for a path inside one of KIT_SKILL_DIRS, in exact case (the kit class grants writes). */
 export function inKitSkillDir(p: string): boolean {
   return KIT_SKILL_DIRS.some((d) => p.startsWith(`${d}/`));
@@ -299,6 +323,10 @@ const STATE: readonly string[] = [
   '**/.izzy-ds/cache/**',
   '.izzy-ds/adoption/**',
   '.izzy-ds/adoption-report.md',
+  APPLY_CLAIM_PATH,
+  `${APPLY_CLAIM_PATH}/**`,
+  `${APPLY_CLAIM_PATH}.*`,
+  `${APPLY_CLAIM_PATH}.*/**`,
 ];
 // Never a plan step, a backup or a kit file: git's own files (hooks run code) and installed packages.
 const STATE_SEGMENTS = new Set(['.git', 'node_modules']);

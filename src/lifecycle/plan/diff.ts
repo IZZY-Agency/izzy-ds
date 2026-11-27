@@ -1,4 +1,4 @@
-import { createTwoFilesPatch } from 'diff';
+import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatch, type StructuredPatchHunk } from 'diff';
 import { CONFIG_PATH } from '../../core/config.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { UNSAFE_BLOCK_CHAR, upsertBlock } from './blocks.js';
@@ -18,12 +18,54 @@ function lineCount(s: string): number {
   return s.split('\n').length;
 }
 
+// What a diff line shows of a text (Codex review A1-6): every unsafe character as its `\\u` escape, and a run of
+// backslashes right before a `u` or an unsafe character doubled, so a literal `\\u2028` (or a backslash before an escaped
+// control) never reads as the escape of a control: an odd run before `u` is an escape, an even one is text.
+const SHOWN = new RegExp(`\\\\+(?=u|${UNSAFE_BLOCK_CHAR.source})|${UNSAFE_BLOCK_CHAR.source}`, 'g');
+function escapeShown(s: string): string {
+  return s.replace(SHOWN, (m) => (m.startsWith('\\') ? m + m : `\\u${m.charCodeAt(0).toString(16).padStart(4, '0')}`));
+}
+
+// The edit-distance bound of a file's diff (Codex review A1-7): past it, the file is shown as one whole-file
+// replacement, every removed and added line visible, in linear time.
+export const MAX_DIFF_EDITS = 2000;
+
+function wholeFile(before: string, after: string): StructuredPatchHunk {
+  const split = (s: string) => (s === '' ? [] : (s.endsWith('\n') ? s.slice(0, -1) : s).split('\n'));
+  const old = split(before);
+  const now = split(after);
+  const lines = [
+    ...old.map((l) => `-${l}`),
+    ...(before !== '' && !before.endsWith('\n') ? ['\\ No newline at end of file'] : []),
+    ...now.map((l) => `+${l}`),
+    ...(after !== '' && !after.endsWith('\n') ? ['\\ No newline at end of file'] : []),
+  ];
+  return { oldStart: old.length === 0 ? 0 : 1, oldLines: old.length, newStart: now.length === 0 ? 0 : 1, newLines: now.length, lines };
+}
+
+// The diff is computed from the texts themselves, then each line it shows is escaped (A1-6): escaping first could make
+// two different texts equal.
 function filePatch(path: string, before: string | null, after: string | null, full = false): string {
   const oldName = before === null ? '/dev/null' : `a/${path}`;
   const newName = after === null ? '/dev/null' : `b/${path}`;
   const context = full ? Math.max(lineCount(before ?? ''), lineCount(after ?? '')) + 1 : 3;
-  const patch = createTwoFilesPatch(escapeControls(oldName), escapeControls(newName), escapeControls(before ?? ''), escapeControls(after ?? ''), undefined, undefined, { context });
-  return patch.replace(/^=+\n/, '').replace(/^Index: .*\n/, '').replace(/^=+\n/, '');
+  const found = structuredPatch(oldName, newName, before ?? '', after ?? '', undefined, undefined, { context, maxEditLength: MAX_DIFF_EDITS });
+  const patch: StructuredPatch = found ?? { oldFileName: oldName, newFileName: newName, oldHeader: undefined, newHeader: undefined, hunks: [wholeFile(before ?? '', after ?? '')] };
+  const shown: StructuredPatch = {
+    ...patch,
+    oldFileName: escapeControls(oldName),
+    newFileName: escapeControls(newName),
+    hunks: patch.hunks.map((h) => ({ ...h, lines: h.lines.map((l) => (l.startsWith('\\') ? l : l[0] + escapeShown(l.slice(1)))) })),
+  };
+  return formatPatch(shown, FILE_HEADERS_ONLY);
+}
+
+/**
+ * The first line of `renderPlanDiff(root, plan)`: it names the plan's digest, so `izzy-ds apply` can tell the diff of
+ * the plan.json beside it from another planning run's (Codex review A1-1, A2-3, A4-1).
+ */
+export function planDiffHeader(plan: Pick<Plan, 'command' | 'phase' | 'digest'>): string {
+  return escapeControls(`# izzy-ds ${plan.command} (${plan.phase}), plan ${plan.digest}`);
 }
 
 export async function renderPlanDiff(root: string, plan: Plan): Promise<string> {
@@ -39,7 +81,7 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
     }
   }
 
-  const out: string[] = [`# izzy-ds ${plan.command} (${plan.phase}), plan ${plan.digest}`, ''];
+  const out: string[] = [planDiffHeader(plan), ''];
   if (plan.notes.length > 0) out.push('## Notes', ...plan.notes.map((n) => `- ${n}`), '');
 
   out.push('## Changes', '');

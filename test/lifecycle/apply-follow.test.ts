@@ -155,7 +155,7 @@ const shapes: Shape[] = [
       const journalTemp = tempNameFor(plan.digest, 'file', JOURNAL_PATH);
       const r = await stopAt(scope(), { n: 2, after: false }, () => rollbackPending(f.root, f.env), (op, a) => op === 'open' && (a[0] ?? '').endsWith(`${path.sep}${journalTemp}`));
       expect(r.stopped).toBe(true);
-      locksOfStoppedRun(userStateDir(f.env));
+      locksOfStoppedRun(userStateDir(f.env), f.root);
       return { done: () => expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x\n', 'a\nthe team adds a line\n']) };
     },
   },
@@ -225,6 +225,7 @@ const shapes: Shape[] = [
       const plan = await planned(f, draft('update', [{ kind: 'delete', path: `${D}/old.md`, digest: sha256(OLD), description: 'retired' }, { kind: 'create', path: `${D}/new.md`, contents: 'new\n', owner: 'kit' }]));
       const r = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { consented: true })), (op, a) => op === 'open' && (a[0] ?? '').includes(tempNameFor(plan.digest, 'file', JOURNAL_PATH)) && existsSync(at(`${D}/new.md`)) && read(MANIFEST_PATH) !== before);
       expect(r.stopped).toBe(true);
+      locksOfStoppedRun(userStateDir(f.env), f.root); // the checkout claim stays as a killed run leaves it (A1-2)
       rmSync(f.env.XDG_CONFIG_HOME!, { recursive: true });
       return { done: () => expect([read(MANIFEST_PATH), read(`${D}/old.md`), existsSync(at(`${D}/new.md`))]).toEqual([before, OLD, false]) };
     },
@@ -346,7 +347,7 @@ const shapes: Shape[] = [
         const runner = fakeRunner(() => (writeFileSync(at('docs/x.md'), 'x2\nnpm reformatted\n'), 0)).runner;
         const y = `${path.sep}docs${path.sep}${tempNameFor(plan.digest, 'file', 'docs/y.md')}`;
         expect((await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner })), (op, a) => op === 'open' && (a[0] ?? '').endsWith(y))).stopped).toBe(true);
-        locksOfStoppedRun(userStateDir(f.env));
+        locksOfStoppedRun(userStateDir(f.env), f.root);
         if (lose === 'the record deleted') rmSync(pendingRecordPath(f.env));
         else rmSync(f.env.XDG_CONFIG_HOME!, { recursive: true });
         return { done: () => expect([read('docs/x.md'), read('docs/y.md')]).toEqual(['x\n', null]) };

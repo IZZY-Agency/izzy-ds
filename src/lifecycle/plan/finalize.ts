@@ -17,12 +17,13 @@ import { assertMayPlan } from './apply.js';
 import { BlockError, asFound, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
-import { CONSUMER_ROOT_COPIES, KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
+import { KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
 import { directoryInTheWay, isDirectoryRead, isProjectEditPath, stepPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertRunAllowed } from './run.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
+import { consumerCopies } from '../consumer-copies.js';
 import { isMissing } from '../errno.js';
 
 interface DiskFile {
@@ -118,9 +119,10 @@ export type Confirmation =
  * the steps marked `needs-confirmation` plus the marks it re-derives from the disk. Every `remove` plan does (Task 2's
  * accepted residual); an `init`, `adopt`, `sync` or `update` plan does when `needs` picks a step (a regenerated kit block
  * holding text the kit can't regenerate). `yes` (`--yes`) skips the prompt, on a terminal too; with neither a terminal
- * nor `yes` it refuses with exit 2. `cli` is the izzy-ds prefix the refusal names (cliCommand's, fix 2b).
+ * nor `yes` it refuses with exit 2. `cli` is the izzy-ds prefix the refusal names (cliCommand's, fix 2b); `edited` picks the
+ * steps that replace edited text on disk, so the refusal names that reason beside a planner's own (A2-15).
  */
-export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean, opts: { isTTY: boolean; yes: boolean; cli: string }): Confirmation {
+export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean, opts: { isTTY: boolean; yes: boolean; cli: string; edited?: (step: ApplyStep) => boolean }): Confirmation {
   const paths = (steps: readonly ApplyStep[]) => [...new Set(steps.flatMap((st) => (st.kind === 'run' ? [] : [stepPath(st)!])))];
   let ask: Extract<Confirmation, { kind: 'ask' }> | null = null;
   let refusal = '';
@@ -132,7 +134,18 @@ export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean,
     const marked = plan.steps.filter(needs);
     if (marked.length > 0) {
       ask = { kind: 'ask', paths: paths(marked), prompt: `Type ${command} to apply this plan: `, answer: command };
-      refusal = `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`;
+      // each path with its own reason (Codex review A2-15): the note its planner recorded for it (a CODEOWNERS block
+      // that changes who approves implementation paths), else the edited text it replaces
+      // that changes who approves implementation paths), and the edited text it replaces where it does (`edited`, the
+      // marks applyConfirmation re-derived from the disk) or where no note gives another reason
+      const reasons = ask.paths.flatMap((p) => {
+        const note = plan.notes.find((n) => n.startsWith(`${p}: `));
+        const edits = marked.some((st) => st.kind !== 'run' && stepPath(st) === p && opts.edited?.(st) === true);
+        return [...(note === undefined ? [] : [note]), ...(note === undefined || edits ? [`${p}: it would replace edited text`] : [])];
+      });
+      refusal = reasons.every((r) => r.endsWith(': it would replace edited text'))
+        ? `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`
+        : `izzy-ds ${command} needs consent before it applies: ${reasons.join('; ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`;
     }
   }
   if (ask === null || opts.yes) return { kind: 'none' };
@@ -259,11 +272,14 @@ async function buildPlan(
         if (digest === sha256(step.contents)) break; // identical: nothing to do
         // kit only by a spelled name no link redirects (round 8, R7-1)
         const recorded = own.classify(step.path) === 'kit' && (await kitPathTrusted(root, step.path)) ? knownFile(step.path) : undefined;
-        const rootCopy = own.role === 'consumer' && CONSUMER_ROOT_COPIES.includes(step.path);
+        // a consumer's copy of a home file, at the root or beside packageDir (consumerCopies: Codex review A1-4, A3-10,
+        // A4-3), compared with the mirror of the file it copies
+        const copyOf = own.role === 'consumer' ? consumerCopies({ packageDir: own.packageDir }).find((c) => c.at === step.path)?.from : undefined;
+        const rootCopy = copyOf !== undefined;
         const replaces =
           (recorded !== undefined && digest === recorded.digest) || // a kit file nobody changed since izzy-ds wrote it
           (command === 'sync' && step.path.startsWith(`${HOME_DIR}/`)) || // sync's own mirror
-          (command === 'sync' && rootCopy && digest === (await onDisk(`${HOME_DIR}/${step.path}`))?.digest); // the previous sync's copy
+          (command === 'sync' && rootCopy && digest === (await onDisk(`${HOME_DIR}/${copyOf}`))?.digest); // the previous sync's copy
         if (replaces) {
           if (skipped(step)) break;
           keep();

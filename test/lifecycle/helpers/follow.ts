@@ -186,16 +186,18 @@ export async function followWays(repo: string, first: string, o: FollowOptions):
 
 /**
  * A run stopped in this test process holds its locks with this process's pid, which a child process sees alive. As after a
- * kill, every lock in the per-user folder `stateDir` gets an owner whose process is gone (a pid no system hands out), so
- * the next run takes it over, as it would a killed run's.
+ * kill, every lock in the per-user folder `stateDir`, and the checkout claim in `<root>/.izzy-ds` (Codex review A1-2), gets
+ * an owner whose process is gone (a pid no system hands out), so the next run takes it over, as it would a killed run's.
  */
-export function locksOfStoppedRun(stateDir: string): void {
-  if (!existsSync(stateDir)) return;
-  for (const name of readdirSync(stateDir)) {
-    const owner = path.join(stateDir, name, 'owner.json');
-    if (!name.includes('.lock') || !existsSync(owner)) continue;
-    const o = JSON.parse(readFileSync(owner, 'utf8')) as Record<string, unknown>;
-    writeFileSync(owner, `${JSON.stringify({ ...o, pid: 2_147_483_646 })}\n`);
+export function locksOfStoppedRun(stateDir: string, root?: string): void {
+  for (const dir of [stateDir, ...(root === undefined ? [] : [path.join(root, '.izzy-ds')])]) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      const owner = path.join(dir, name, 'owner.json');
+      if (!name.includes('.lock') || !existsSync(owner)) continue;
+      const o = JSON.parse(readFileSync(owner, 'utf8')) as Record<string, unknown>;
+      writeFileSync(owner, `${JSON.stringify({ ...o, pid: 2_147_483_646 })}\n`);
+    }
   }
 }
 

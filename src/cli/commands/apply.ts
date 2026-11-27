@@ -14,7 +14,8 @@ import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, rollbackPendi
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
-import { readPlan } from '../../lifecycle/plan/plan-file.js';
+import { loadJournal } from '../../lifecycle/plan/journal.js';
+import { assertDiffOfPlan, readPlan } from '../../lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../lifecycle/plan/run.js';
 import { PlanError, type Plan } from '../../lifecycle/plan/types.js';
 import { exitCodeTwo, line, plural, processIO, type CommandIO } from '../command-io.js';
@@ -69,6 +70,13 @@ async function applyRoot(io: CommandIO): Promise<string> {
   }
 }
 
+// The plan's apply already began (the journal's `pending`) or finished (its entries): its files have moved on from what
+// plan.diff shows, and applyPlan resumes it or says it is applied.
+async function underway(root: string, digest: string): Promise<boolean> {
+  const journal = await loadJournal(root);
+  return journal.pending?.id === digest || journal.entries.some((e) => e.id === digest);
+}
+
 export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps = {}): Promise<0 | 1 | 2> {
   // what a run says besides its result (Task 3, round 14, row 4: a staging folder no record of this user's claims)
   const note = (s: string) => io.out(line(`izzy-ds apply: ${s}`));
@@ -115,6 +123,10 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
           return 1;
         }
         consented = true;
+      } else if (!(await underway(root, plan.digest))) {
+        // no prompt (an unmarked plan, or --yes): what the developer read is plan.diff, which must be this plan's (Codex
+        // review A1-1, A2-3, A4-1); a resumed or already applied plan was read before its apply began
+        await assertDiffOfPlan(root, plan, deps.pkgRoot);
       }
     }
 

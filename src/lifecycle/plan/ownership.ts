@@ -14,7 +14,7 @@ import { BlockError, upsertBlock } from './blocks.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
+import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, KIT_SKILL_DIRS, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
@@ -50,9 +50,8 @@ export const HOOK_HOSTS: readonly string[] = ['.claude/settings.json', '.codex/h
 export const SCHEMA_BEARING: readonly string[] = ['.izzy-ds/config.json', 'specs/**/*.md'];
 
 const ROOT = homeLayout({ role: 'both' });
-// A consumer's generated root copies of the home's files (spec §9.4): only `sync` writes them. With packageDir below
-// the root, DESIGN.md and the sidecar beside it too (consumerCopies, PR #21 review).
-export const CONSUMER_ROOT_COPIES: readonly string[] = [ROOT.product, ROOT.design, ROOT.sidecar];
+// A consumer's generated copies of the home's files (spec §9.4): only `sync` writes them, at the root and, with
+// packageDir below the root, DESIGN.md and the sidecar beside it too (consumerCopies, PR #21 review).
 const consumerCopyPaths = (packageDir: string): string[] => consumerCopies({ packageDir }).map((c) => c.at);
 // In a home or both repo only `izzy-ds build` writes these (Plan 1): they mix generated parts with project prose
 // and impeccable's sidecar sections.
@@ -64,9 +63,7 @@ const BUILD_ONLY: readonly string[] = [ROOT.design, ROOT.sidecar];
  * `{packageDir}/` is config.packageDir (nothing for '.').
  */
 export const KIT_CREATE_GLOBS: readonly string[] = [
-  '.claude/skills/izzy-ds/**', // Plan 3 Task 5: skill copies, SKILL_DIRS['claude-code']
-  '.agents/skills/izzy-ds/**', // Plan 3 Task 5: SKILL_DIRS.codex
-  '.cursor/skills/izzy-ds/**', // Plan 3 Task 5: SKILL_DIRS.cursor
+  ...KIT_SKILL_DIRS.map((d) => `${d}/**`), // Plan 3 Task 5: the skill copies, one per agent (paths.ts SKILL_DIRS)
   '.github/workflows/izzy-ds.yml', // Plan 3 Task 6: CI_WORKFLOW_PATH
   '.izzy-ds/templates/specs/component.md', // Plan 3 Task 12 step 3: spec-template copies
   '.izzy-ds/templates/specs/pattern.md', // Plan 3 Task 12 step 3
@@ -699,11 +696,14 @@ function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; cha
   const hooks = isObject(doc) ? getOwn(doc, 'hooks') : undefined;
   if (!isObject(doc) || !isObject(hooks)) return { value: doc, changed: false };
   let changed = false;
-  let events = Object.create(null) as Record<string, unknown>;
+  // filled in place (Codex review A1-8: a copy per event was quadratic), each key defined, never assigned, so a parsed
+  // own "__proto__" stays a plain key of this null-prototype object
+  const events = Object.create(null) as Record<string, unknown>;
+  const keep = (event: string, value: unknown) => Object.defineProperty(events, event, { value, enumerable: true, writable: true, configurable: true });
   for (const event of Object.keys(hooks)) {
     const groups = hooks[event];
     if (!Array.isArray(groups)) {
-      events = withKey(events, event, groups);
+      keep(event, groups);
       continue;
     }
     const kept: unknown[] = [];
@@ -719,7 +719,7 @@ function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; cha
       else if (rest.length > 0 || !Object.keys(g).every(isKitGroupKey)) kept.push(withKey(g, 'hooks', rest));
     }
     if (kept.length !== groups.length || kept.some((g, i) => g !== groups[i])) changed = true;
-    if (kept.length > 0 || groups.length === 0 || !madeByKit(created, ['hooks', event])) events = withKey(events, event, kept);
+    if (kept.length > 0 || groups.length === 0 || !madeByKit(created, ['hooks', event])) keep(event, kept);
   }
   if (!changed) return { value: doc, changed: false };
   return { value: withKey(doc, 'hooks', Object.keys(events).length > 0 || !madeByKit(created, ['hooks']) ? events : undefined), changed: true };
@@ -1011,6 +1011,24 @@ function journalUndo(step: { path: string; before: string; after: string }, jour
         adds = true;
       }
       if (edit.reverse !== undefined && applyReversal(step.before, edit.reverse) === step.after) return 'ok';
+    }
+  }
+  // Codex review A2-13: a key the kit set again later (init's pin, then update's) is undone by one json-unset of the
+  // value it holds now, with the containers any of those edits created (`created` united): init made devDependencies,
+  // the later pin found it there and recorded none
+  const unsets = new Map<string, Extract<Reversal, { kind: 'json-unset' }>[]>();
+  for (const entry of journal.entries) {
+    for (const edit of entry.edits) {
+      if (edit.path !== step.path || edit.reverse?.kind !== 'json-unset') continue;
+      const key = JSON.stringify(edit.reverse.pointer);
+      unsets.set(key, [...(unsets.get(key) ?? []), edit.reverse]);
+    }
+  }
+  for (const group of unsets.values()) {
+    if (group.length < 2) continue;
+    const created = group.flatMap((r) => r.created ?? []);
+    for (const r of group) {
+      if (applyReversal(step.before, { kind: 'json-unset', pointer: r.pointer, value: r.value, created }) === step.after) return 'ok';
     }
   }
   return adds ? 'adds' : 'none';

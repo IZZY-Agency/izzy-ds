@@ -5,15 +5,19 @@
 // the one it made, when the check after making it fails, mkdir and chmod 0700 of the state folder, mkdir / rmdir of its
 // lock folders, rename of a lock folder (into place with its owner inside, and away to release it) and of a record file
 // from its lock folder into place, unlink of a symlink planted at a lock's temp name (never followed), and chmod 0600 of
-// a record file it has just written there.
+// a record file it has just written there; and in a checkout's `.izzy-ds` (Codex review A1-2): mkdir of `.izzy-ds` itself
+// through safe-fs when it is missing, and, for the checkout claim `.izzy-ds/apply.lock` alone, the same lock primitive
+// (mkdir, chmod 0755 and rmdir of its folders, their owner record written 0644, rename into place and away), plus, as
+// root, lchown of what it just made there to the owner of the folder that holds it, never through a link.
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
+import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
+import { mkdirSafe, readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
+import { APPLY_CLAIM_PATH } from './plan/paths.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
 import { codeOf, isMissing } from './errno.js';
@@ -155,6 +159,7 @@ export async function foreignOwned(abs: string, uid: number, deep: boolean): Pro
   if (st.uid !== uid) return { path: abs, uid: st.uid };
   if (!deep || !st.isDirectory()) return null;
   for (const name of (await readdir(abs).catch(() => [] as string[])).sort()) {
+    if (isClaimEntry(abs, name)) continue; // the checkout claim is judged by withApplyLock, never named in a chown (A1-2)
     const found = await foreignOwned(path.join(abs, name), uid, true);
     if (found !== null) return found;
   }
@@ -284,8 +289,9 @@ export async function assertStateHomeYours(
 function checkStateDir(dir: string, st: Stats, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, uid: number | undefined): void {
   // a symlinked state folder is refused, never chmod-ed: its target may be anyone's (round 9, M-8)
   if (st.isSymbolicLink()) throw new PlanError('user-dir', `${dir} is a symbolic link; replace it with a folder of your own, then re-run the command`);
-  if (platform === 'win32') return; // no POSIX modes or owners on Windows; the per-user %APPDATA% ACL applies
+  // a file in its place is refused on every platform (Codex review A1-14: on Windows it passed, and planning failed later)
   if (!st.isDirectory()) throw new PlanError('user-dir', `${dir} is not a folder; move it away, then re-run the command`);
+  if (platform === 'win32') return; // no POSIX modes or owners on Windows; the per-user %APPDATA% ACL applies
   if (uid !== undefined && st.uid !== uid) {
     // under sudo, the folder is its owner's: never chowned to root (round 11, row 4)
     if (runsAsRoot(uid)) throw new PlanError('user-dir', runAsOwner(dir, st.uid, env));
@@ -419,6 +425,8 @@ export async function writeUserStateFile(
 
 // How long a rename Windows refuses for a moment is retried.
 const RENAME_RETRY_MS = 10_000;
+// How long one run goes on taking over dead holders' locks at one name (Codex review A1-12): past renameRetrying's own.
+const TAKEOVER_MS = 30_000;
 
 /**
  * rename, retried on Windows while it is refused for a moment (EPERM, EACCES, EBUSY): Windows won't rename an entry
@@ -440,12 +448,12 @@ export async function renameRetrying(from: string, to: string, platform: NodeJS.
 }
 
 // writeFileSafe into `dir` (the state folder, or a lock folder inside it), then 0600 once lstat finds a regular file.
-async function writeRecordIn(dir: string, name: string, text: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+async function writeRecordIn(dir: string, name: string, text: string, platform: NodeJS.Platform = process.platform, mode = 0o600): Promise<void> {
   await writeFileSafe(dir, name, text);
   if (platform === 'win32') return;
   const file = path.join(dir, name);
   if (!(await lstat(file)).isFile()) throw new PlanError('user-dir', `${file} is not a regular file; delete it and re-run`);
-  await chmod(file, 0o600);
+  await chmod(file, mode);
 }
 
 /**
@@ -634,7 +642,8 @@ async function sweepLockLeftovers(stateDir: string, lock: string): Promise<void>
   }
 }
 
-type LockState = { kind: 'gone' } | { kind: 'owned'; owner: LockOwner; id: string } | { kind: 'ownerless' };
+// `uid`: who owns the lock folder (the checkout claim tells another user's from this run's by it, A1-2).
+type LockState = { kind: 'gone' } | { kind: 'owned'; owner: LockOwner; id: string; uid: number } | { kind: 'ownerless'; uid: number };
 
 // The lock at its name, read with an identity check rather than a timer (round 3): its folder is lstat-ed before and
 // after its owner record is read, and a folder that changed in between (released or taken over meanwhile: another
@@ -648,7 +657,8 @@ async function readLockState(lock: string): Promise<LockState> {
     const owner = await lockOwner(lock);
     const after = await lstat(lock, { bigint: true }).catch(() => null);
     if (after === null || after.dev !== before.dev || after.ino !== before.ino || after.ctimeNs !== before.ctimeNs) continue;
-    return owner === null ? { kind: 'ownerless' } : { kind: 'owned', owner, id: `${after.dev}:${after.ino}:${after.ctimeNs}` };
+    const uid = Number(after.uid);
+    return owner === null ? { kind: 'ownerless', uid } : { kind: 'owned', owner, id: `${after.dev}:${after.ino}:${after.ctimeNs}`, uid };
   }
 }
 
@@ -668,13 +678,20 @@ async function releaseLock(lock: string): Promise<void> {
 
 // Moves a dead holder's lock away (one rename, so no run ever sees it half removed), then removes it. Called only under
 // the lock's takeover lock (takeOver), so no other run moves it at the same time (round 3, row 7).
-async function moveLockAway(lock: string): Promise<void> {
+// A rename that fails while the lock is still the folder judged dead (renameRetrying's retries spent: a Windows sharing
+// violation that lasts) ends the run naming the lock (Codex review A1-12): only a lock that is gone, or another folder
+// now, counts as moved by someone else.
+async function moveLockAway(lock: string, judged: string, what: string): Promise<void> {
   if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // gone (a symlink was refused before)
   const away = lockTemp(lock);
   try {
     await renameRetrying(lock, away);
-  } catch {
-    return; // already gone
+  } catch (e) {
+    const now = await readLockState(lock).catch(() => null);
+    if (now !== null && now.kind === 'owned' && now.id === judged) {
+      throw new PlanError('locked', `${lock} was left by a stopped run but can't be moved away (${codeOf(e) || (e as Error).message}); if no izzy-ds ${what} is running, delete it and re-run`);
+    }
+    return; // gone, or another folder there now: the next read decides
   }
   await removeLockFolder(away).catch(() => undefined); // a leftover is swept once its recorded owner is gone
 }
@@ -686,14 +703,24 @@ async function takeOver(
   stateDir: string,
   lock: string,
   judged: Extract<LockState, { kind: 'owned' }>,
-  opts: { waitMs: number; what: string; held: (owner: LockOwner, lock: string) => PlanError },
+  opts: LockOptions,
 ): Promise<void> {
-  await holdLock(stateDir, `${lock}.takeover`, { waitMs: opts.waitMs, what: opts.what, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
+  await holdLock(stateDir, `${lock}.takeover`, { ...opts, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
     const now = await readLockState(lock);
     if (now.kind === 'owned' && now.id === judged.id && now.owner.pid === judged.owner.pid && now.owner.startedAt === judged.owner.startedAt && ownerGone(now.owner)) {
-      await moveLockAway(lock);
+      await moveLockAway(lock, judged.id, opts.what);
     }
   });
+}
+
+interface LockOptions {
+  waitMs: number;
+  what: string;
+  held: (owner: LockOwner, lock: string) => PlanError;
+  neverTakeOver?: boolean;
+  // The checkout claim (A1-2): its folder 0755 and owner record 0644, so every user of the checkout can read who holds
+  // it; `uid`, the run's, tells another user's claim, refused with `foreign`; `holder`: as root, who what it makes gets.
+  shared?: { uid: number | undefined; holder: { uid: number; gid: number } | null; foreign: (lock: string, uid: number, owner: LockOwner | null) => PlanError };
 }
 
 /**
@@ -707,28 +734,44 @@ async function takeOver(
  * `waitMs`, then `held` names it. The lock entry and every leftover are looked at with lstat: a symlink is refused or
  * unlinked, never followed (M-2). `fn` gets the lock folder, which a record writer stages its record in.
  */
-async function holdLock<T>(
-  stateDir: string,
-  lock: string,
-  opts: { waitMs: number; what: string; held: (owner: LockOwner, lock: string) => PlanError; neverTakeOver?: boolean },
-  fn: (lockDir: string) => Promise<T>,
-): Promise<T> {
+async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn: (lockDir: string) => Promise<T>): Promise<T> {
   await refuseOddLock(lock);
   await sweepLockLeftovers(stateDir, lock);
   const temp = lockTemp(lock);
-  await mkdir(temp, { mode: 0o700 });
+  const shared = opts.shared;
+  await mkdir(temp, { mode: shared === undefined ? 0o700 : 0o755 });
   const deadline = Date.now() + opts.waitMs;
+  let takeoverDeadline: number | undefined;
   try {
-    await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n');
+    if (shared !== undefined && process.platform !== 'win32') await chmod(temp, 0o755); // whatever the umask: every user of the checkout reads its holder
+    await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n', process.platform, shared === undefined ? 0o600 : 0o644);
+    if (shared?.holder != null) {
+      // root's claim gets the owner of the folder that holds it (as apply.ts's ownLikeFolder does), never through a link
+      for (const p of [path.join(temp, OWNER_FILE), temp]) {
+        if ((await lstat(p)).isSymbolicLink()) throw new PlanError('user-dir', `${p} is a symbolic link; delete it and re-run`);
+        await lchown(p, shared.holder.uid, shared.holder.gid);
+      }
+    }
     for (let attempt = 0; ; attempt++) {
       // read before every rename: on POSIX a rename replaces an empty folder, so a planted one must never be reached
       const state = await readLockState(lock);
+      // another user's claim (A1-2): live or not, this run neither takes it over nor names a chown or a delete of it; only
+      // root may take over one whose process is gone
+      if (state.kind !== 'gone' && shared?.uid !== undefined && state.uid !== shared.uid) {
+        const owner = state.kind === 'owned' ? state.owner : null;
+        if (!(owner !== null && runsAsRoot(shared.uid) && ownerGone(owner))) throw shared.foreign(lock, state.uid, owner);
+      }
       if (state.kind === 'ownerless') throw ownerlessError(lock, opts.what); // planted or corrupt: never taken over
       if (state.kind === 'owned') {
         if (ownerGone(state.owner)) {
           // a takeover lock is never taken over: a crash inside a takeover is the only way to leave one (round 3, row 7)
           if (opts.neverTakeOver === true) {
             throw new PlanError('locked', `${lock} was left by a stopped run; if no izzy-ds ${opts.what} is running, delete it and re-run`);
+          }
+          // every takeover of this run within one deadline (A1-12): a lock that stays put is named, never retried for ever
+          takeoverDeadline ??= Date.now() + TAKEOVER_MS;
+          if (Date.now() >= takeoverDeadline) {
+            throw new PlanError('locked', `${lock} was left by a stopped run and is still there after ${TAKEOVER_MS / 1000} s of takeovers; if no izzy-ds ${opts.what} is running, delete it and re-run`);
           }
           await takeOver(stateDir, lock, state, opts);
           continue;
@@ -755,29 +798,140 @@ async function holdLock<T>(
   }
 }
 
+// ---- the checkout claim (Codex review A1-2) ---------------------------------------------------------------------------
+
+// The per-user apply lock is keyed by the repo, but per user folder: two shells with different XDG_CONFIG_HOME folders took
+// two locks for one checkout, and both could read an empty journal before either published `pending`. So withApplyLock also
+// holds `.izzy-ds/apply.lock` in the checkout itself, made and released with holdLock like every lock. It is run state:
+// git-ignored, and a state path (paths.ts), so no plan, artifact or check ever lists it.
+const CLAIM_NAME = path.posix.basename(APPLY_CLAIM_PATH);
+const STATE_NAME = path.posix.dirname(APPLY_CLAIM_PATH);
+// `name` in the folder `dir` is the claim, or one of its temp, released or takeover siblings.
+const isClaimEntry = (dir: string, name: string) => path.basename(dir) === STATE_NAME && (name === CLAIM_NAME || name.startsWith(`${CLAIM_NAME}.`));
+
+// Another user's claim: never taken over by this run, and its way out never names a chown or a delete of that user's state.
+const claimForeign = (lock: string, uid: number, owner: LockOwner | null) =>
+  new PlanError(
+    'locked',
+    `${lock} is held by another user's izzy-ds run (uid ${uid}${owner === null ? '' : `, ${ownerText(owner)}`}); one apply runs in a checkout at a time, ` +
+      `so wait for it to finish. If that run has stopped, the next izzy-ds run of uid ${uid} in this checkout, or one as root, takes its claim over`,
+  );
+
+// The checkout's `.izzy-ds`, made through safe-fs when it is missing (a first plan publication); null when a link or a
+// non-folder is there, which is never followed. As root, one it makes gets the checkout's owner, and `holder` is who the
+// claim gets.
+async function checkoutState(realRoot: string, uid: number | undefined): Promise<{ dir: string; holder: { uid: number; gid: number } | null } | null> {
+  const dir = path.join(realRoot, STATE_NAME);
+  let st = await lstat(dir).catch(() => null);
+  if (st === null) {
+    try {
+      await mkdirSafe(realRoot, STATE_NAME);
+      const top = await lstat(realRoot);
+      if (uid !== undefined && runsAsRoot(uid) && top.uid !== 0 && process.platform !== 'win32') await lchown(dir, top.uid, top.gid);
+    } catch (e) {
+      if (codeOf(e) !== 'EEXIST') throw e;
+    }
+    st = await lstat(dir);
+  }
+  if (!st.isDirectory()) return null;
+  const holder = uid !== undefined && runsAsRoot(uid) && st.uid !== 0 && process.platform !== 'win32' ? { uid: st.uid, gid: st.gid } : null;
+  return { dir, holder };
+}
+
+// Holds the checkout claim around `fn` (A1-2): refused at once while a live run holds it, a dead one of this user's taken
+// over. A `.izzy-ds` that is a link or not a folder holds no claim and is never made into or read through: the run's own
+// check refuses it first thing, with its way out (apply.ts's assertStateFilesReal: restore the folder, then --rollback),
+// and nothing is read or written through `.izzy-ds` before it.
+async function withCheckoutClaim<T>(realRoot: string, uid: number | undefined, fn: () => Promise<T>): Promise<T> {
+  const state = await checkoutState(realRoot, uid);
+  if (state === null) return fn();
+  const { dir, holder } = state;
+  return holdLock(dir, path.join(dir, CLAIM_NAME), { waitMs: 0, what: 'apply', held: applyHeld, shared: { uid, holder, foreign: claimForeign } }, fn);
+}
+
 /**
- * Throws PlanError('locked') while an izzy-ds apply or rollback holds the repo's lock (withApplyLock); finalizePlan calls
- * it, so a plan is never made from a part-applied tree. A lock whose process is gone doesn't count; one with no owner
- * record, or a symlink or file at the lock path, is PlanError('user-dir'). Reads only.
+ * Throws PlanError('locked') while an izzy-ds apply or rollback holds the repo's lock (withApplyLock): this user's lock in
+ * the per-user folder, or the checkout's claim (`.izzy-ds/apply.lock`, A1-2), whoever's per-user folder took it.
+ * finalizePlan calls it, so a plan is never made from a part-applied tree. A lock whose process is gone doesn't count; one
+ * with no owner record, or a symlink or file at the lock path, is PlanError('user-dir'); another user's claim is
+ * PlanError('locked'), naming that uid. Reads only.
  */
-export async function assertNotApplying(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  let lock: string;
+export async function assertNotApplying(realRoot: string, env: NodeJS.ProcessEnv = process.env, uid: number | undefined = process.getuid?.()): Promise<void> {
+  const state = (await lstat(path.join(realRoot, STATE_NAME)).catch(() => null))?.isDirectory() === true ? path.join(realRoot, STATE_NAME, CLAIM_NAME) : null;
+  let lock: string | null;
   try {
     lock = applyLockPath(realRoot, env);
   } catch {
-    return; // no per-user folder can be located, so no apply could hold a lock there
+    lock = null; // no per-user folder can be located, so no apply could hold a lock there
   }
-  const state = await readLockState(lock);
-  if (state.kind === 'gone') return;
-  if (state.kind === 'ownerless') throw ownerlessError(lock, 'apply');
-  if (!ownerGone(state.owner)) throw applyHeld(state.owner, lock);
+  for (const at of [lock, state]) {
+    if (at === null) continue;
+    const found = await readLockState(at);
+    if (found.kind === 'gone') continue;
+    if (at === state && uid !== undefined && found.uid !== uid) {
+      const owner = found.kind === 'owned' ? found.owner : null;
+      if (owner !== null && runsAsRoot(uid) && ownerGone(owner)) continue; // root takes a dead one over
+      throw claimForeign(at, found.uid, owner);
+    }
+    if (found.kind === 'ownerless') throw ownerlessError(at, 'apply');
+    if (!ownerGone(found.owner)) throw applyHeld(found.owner, at);
+  }
 }
 
 /**
  * Runs `fn` holding the apply lock of the repo at `realRoot` (Task 3 review I-4), with holdLock: while a live process
- * holds it, this refuses at once with PlanError('locked'), so two applies never interleave.
+ * holds it, this refuses at once with PlanError('locked'), so two applies never interleave. Inside it, the run also holds
+ * the checkout's claim, `.izzy-ds/apply.lock` (Codex review A1-2), so runs with different per-user folders never do
+ * either; it is released before the per-user lock, on every path. `uid`: the run's (a test passes another, standing in
+ * for a user who doesn't own the claim).
  */
-export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>): Promise<T> {
+export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>, uid: number | undefined = process.getuid?.()): Promise<T> {
+  await assertStateDirOutside(realRoot, env);
   const stateDir = await ensureUserStateDir(env);
-  return holdLock(stateDir, applyLockPath(realRoot, env), { waitMs: 0, what: 'apply', held: applyHeld }, () => fn());
+  return holdLock(stateDir, applyLockPath(realRoot, env), { waitMs: 0, what: 'apply', held: applyHeld }, () => withCheckoutClaim(realRoot, uid, fn));
+}
+
+// `dir` as it resolves: the real path of its nearest existing folder, with the parts below it that don't exist yet.
+async function resolvedAsFar(dir: string): Promise<string> {
+  const missing: string[] = [];
+  for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+    try {
+      return path.join(await realpath(at), ...missing.reverse());
+    } catch (e) {
+      if (!isMissing(e) || path.dirname(at) === at) throw e;
+      missing.push(path.basename(at));
+    }
+  }
+}
+// The nearest folder at or above `realRoot` holding a `.git` entry (a folder, or a worktree's or submodule's file): the
+// work tree's top, found without running git, so a run whose git can't start still gets this check first.
+async function gitTopOf(realRoot: string): Promise<string | null> {
+  for (let at = realRoot; ; at = path.dirname(at)) {
+    if ((await lstat(path.join(at, '.git')).catch(() => null)) !== null) return at;
+    if (path.dirname(at) === at) return null;
+  }
+}
+const within = (top: string, p: string) => {
+  const rel = path.relative(top, p);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+
+/**
+ * Throws PlanError('user-dir') when the per-user folder (userStateDir(env)), as written or as it resolves, lies inside
+ * the checkout at `realRoot`: the project folder or the git work tree it is in (Codex review A1-3). A CI job whose HOME or
+ * XDG_CONFIG_HOME is a folder of the checkout would otherwise let the repository's own files stand in for the records
+ * that vouch for a plan or a transaction. Asked before any such record is read or made: withApplyLock, and the plan
+ * records' readers and writer (consent.ts).
+ */
+export async function assertStateDirOutside(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const dir = userStateDir(env);
+  const tops = [realRoot];
+  const top = await gitTopOf(realRoot);
+  if (top !== null) tops.push(top);
+  const seen = [path.resolve(dir), await resolvedAsFar(dir)];
+  for (const t of tops) {
+    if (seen.some((p) => within(t, p))) {
+      throw new PlanError('user-dir', `izzy-ds's per-user folder ${dir} is inside the checkout ${t}, where the repository's own files could stand in for its records; run izzy-ds with XDG_CONFIG_HOME set to a folder outside it`);
+    }
+  }
 }
