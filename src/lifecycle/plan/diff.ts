@@ -26,6 +26,14 @@ function filePatch(path: string, before: string | null, after: string | null, fu
   return patch.replace(/^=+\n/, '').replace(/^Index: .*\n/, '').replace(/^=+\n/, '');
 }
 
+/**
+ * The first line of `renderPlanDiff(root, plan)`: it names the plan's digest, so `izzy-ds apply` can tell the diff of
+ * the plan.json beside it from another planning run's (Codex review A1-1, A2-3, A4-1).
+ */
+export function planDiffHeader(plan: Pick<Plan, 'command' | 'phase' | 'digest'>): string {
+  return escapeControls(`# izzy-ds ${plan.command} (${plan.phase}), plan ${plan.digest}`);
+}
+
 export async function renderPlanDiff(root: string, plan: Plan): Promise<string> {
   // contents earlier steps of this plan produce; null = deleted
   const virtual = new Map<string, string | null>();
@@ -39,7 +47,7 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
     }
   }
 
-  const out: string[] = [`# izzy-ds ${plan.command} (${plan.phase}), plan ${plan.digest}`, ''];
+  const out: string[] = [planDiffHeader(plan), ''];
   if (plan.notes.length > 0) out.push('## Notes', ...plan.notes.map((n) => `- ${n}`), '');
 
   out.push('## Changes', '');

@@ -1,11 +1,14 @@
 import { z } from 'zod';
-import { isRepoPath, readTextSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { realpath } from 'node:fs/promises';
+import { isRepoPath, readBytesSafe, readTextSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
-import { renderPlanDiff } from './diff.js';
-import { isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
+import { cliCommand } from '../package.js';
+import { withApplyLock } from '../user-dir.js';
+import { escapeControls, planDiffHeader, renderPlanDiff } from './diff.js';
+import { JOURNAL_PATH, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
-import { codeOf } from '../errno.js';
+import { codeOf, isMissing } from '../errno.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
   const { digest: _ignored, ...rest } = plan as Plan; // a stale digest field never feeds the digest
@@ -117,11 +120,75 @@ export function planShapeProblem(json: unknown, shape: typeof planSchema | typeo
 
 // Each under the temp name derived from the plan (round 8, row 6): a run stopped part way leaves one the next writePlan
 // of that plan replaces, and an apply of it sweeps by that name.
-// The diff is rendered before either file is written, so a diff that can't be rendered leaves neither.
-export async function writePlan(root: string, plan: Plan): Promise<void> {
+// The diff is rendered before either file is written, so a diff that can't be rendered leaves neither. With `env` (the
+// per-user folder the planning run recorded the plan in) the two writes hold the repo's apply lock (Codex review A1-1,
+// A1-5): no apply runs while a plan is published, and two planning runs never interleave their renames; under it the plan
+// is refused when an apply began meanwhile (the journal's `pending`) or a file it planned from changed since (`base`).
+// A stop between the two renames still leaves a pair that doesn't match: plan.diff names its plan's digest in its first
+// line (planDiffHeader), and `izzy-ds apply` refuses a plan.json whose plan.diff names another (assertDiffOfPlan).
+export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void> {
   const diff = await renderPlanDiff(root, plan);
-  await writeFileSafe(root, PLAN_PATH, prettyJson(plan), { temp: tempNameFor(plan.digest, 'file', PLAN_PATH) });
-  await writeFileSafe(root, PLAN_DIFF_PATH, diff, { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
+  const publish = async () => {
+    await writeFileSafe(root, PLAN_PATH, prettyJson(plan), { temp: tempNameFor(plan.digest, 'file', PLAN_PATH) });
+    await writeFileSafe(root, PLAN_DIFF_PATH, diff, { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
+  };
+  if (env === undefined) return publish();
+  await withApplyLock(await realpath(root), env, async () => {
+    await assertStillPlannable(root, plan);
+    await publish();
+  });
+}
+
+// Under the apply lock, right before a plan is published: nothing began an apply since finalizePlan checked, and every
+// file the plan read is still what it read.
+async function assertStillPlannable(root: string, plan: Plan): Promise<void> {
+  const cli = () => cliCommand(root, plan.packageDir);
+  let journal: string | null = null;
+  try {
+    journal = await readTextSafe(root, JOURNAL_PATH);
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+  }
+  if (journal !== null) {
+    let pending: unknown;
+    try {
+      pending = (JSON.parse(journal) as { pending?: unknown } | null)?.pending;
+    } catch {
+      throw new PlanError('invalid', `${JOURNAL_PATH} changed while this plan was made and is no longer valid JSON; run ${await cli()} apply --rollback`);
+    }
+    if (pending !== null && pending !== undefined) throw new PlanError('pending', `an interrupted apply is pending; run ${await cli()} apply --rollback`);
+  }
+  for (const [p, digest] of Object.entries(plan.base)) {
+    let now: string | null = null;
+    try {
+      now = sha256(await readBytesSafe(root, p));
+    } catch (e) {
+      if (!isMissing(e) && !isDirectoryRead(e)) throw e;
+      if (isDirectoryRead(e)) now = 'a folder';
+    }
+    if (now !== digest) throw new PlanError('stale', `${escapeControls(p)} changed while it was planned; run ${await cli()} ${plan.command} again`);
+  }
+}
+
+/**
+ * Throws PlanError('stale') unless `.izzy-ds/plan.diff` is the diff of `plan` (its first line planDiffHeader(plan)): a
+ * stop between writePlan's two renames, or another planning run, can leave a plan.json beside a diff nobody rendered for
+ * it, and an apply without a prompt (an unmarked plan, or --yes) must never apply a plan its reader didn't see (Codex
+ * review A1-1, A2-3, A4-1).
+ */
+export async function assertDiffOfPlan(root: string, plan: Plan, pkgRoot?: string): Promise<void> {
+  const again = async () => `run ${await cliCommand(root, plan.packageDir, pkgRoot)} ${plan.command} again and read the ${PLAN_DIFF_PATH} it writes`;
+  let text: string;
+  try {
+    text = await readTextSafe(root, PLAN_DIFF_PATH);
+  } catch (e) {
+    if (!isMissing(e) && !isDirectoryRead(e)) throw e;
+    throw new PlanError('stale', `${PLAN_DIFF_PATH} is missing, so nobody has read what ${PLAN_PATH} changes; ${await again()}`);
+  }
+  const first = text.slice(0, text.indexOf('\n') === -1 ? text.length : text.indexOf('\n'));
+  if (first !== planDiffHeader(plan)) {
+    throw new PlanError('stale', `${PLAN_DIFF_PATH} is not the diff of ${PLAN_PATH} (plan ${plan.digest}): another planning run, or one stopped part way, replaced one of them; ${await again()}`);
+  }
 }
 
 export async function readPlan(root: string): Promise<Plan> {
