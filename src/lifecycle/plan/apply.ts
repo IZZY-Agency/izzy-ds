@@ -1528,7 +1528,12 @@ const checkpointText = (id: string, cp: Checkpoint) =>
 // readSteps' rules).
 const privateCheckpoint = (id: string) => `progress-${id.slice('sha256:'.length)}.json`;
 async function writeProgress(root: string, id: string, cp: Checkpoint, env: NodeJS.ProcessEnv): Promise<void> {
-  await writeUserStateFile(privateCheckpoint(id), checkpointText(id, cp), env);
+  // under its own lock, staged in the lock folder (as the record is): a run killed mid-write leaves its temp file there,
+  // and the next taker of the lock (the next write, or dropPrivateCheckpoint) sweeps it
+  // Only a write mark goes there (steps run in order, so a mark says every step before it is done; a done count after a
+  // step adds nothing a rollback needs: the next mark, or the commit's, says it)
+  const name = privateCheckpoint(id);
+  if (cp.writing !== null) await withUserStateLock(await ensureUserStateDir(env), name, (lockDir) => writeUserStateFile(name, checkpointText(id, cp), env, undefined, lockDir));
   await writeCopy(root, id, '.izzy-ds/progress.json', bytes(checkpointText(id, cp)), 'state', tempNameFor(id, 'file', progressFile(id)));
 }
 const checkpointOf = (json: unknown, id: string, steps: number): Checkpoint | null => {
@@ -1552,14 +1557,28 @@ async function readPrivateCheckpoint(id: string, steps: number, env: NodeJS.Proc
 async function dropPrivateCheckpoint(id: string, env: NodeJS.ProcessEnv): Promise<void> {
   const dir = await userStateDirIfAny(env).catch(() => null);
   if (dir === null || dir === undefined) return;
-  if ((await lstat(path.join(dir, privateCheckpoint(id))).catch(() => null))?.isFile()) await removeFileSafe(dir, privateCheckpoint(id));
+  const name = privateCheckpoint(id);
+  // always under its lock, even with no file left: taking it sweeps what a run killed in a write (or in this drop) left
+  // (its temp file, its lock's temp folders); it runs before the record is dropped, so a stop here is finished by the
+  // next run, which drops it again
+  await withUserStateLock(dir, name, async () => {
+    if ((await lstat(path.join(dir, name)).catch(() => null))?.isFile()) await removeFileSafe(dir, name);
+  });
 }
 // The checkpoint staging holds for `id`, or null when there is none it can trust (absent, not a regular file of this
 // uid's, in a staging folder another uid could have written, another digest's). Version 1 reads as its own rule did: the
 // step after those done counted as begun.
+// With a per-user copy (the last write mark), the two are merged: the done count is the larger one, the skipped steps
+// both lists', and the step being written the per-user copy's while it isn't below that count.
 async function readCheckpoint(root: string, id: string, steps: number, env: NodeJS.ProcessEnv): Promise<Checkpoint | null> {
   const own = await readPrivateCheckpoint(id, steps, env);
-  if (own !== null) return own;
+  const staged = await readStagedCheckpoint(root, id, steps);
+  if (own === null || staged === null) return own ?? staged;
+  const done = Math.max(own.done, staged.done);
+  const writing = own.writing !== null && own.writing >= done ? own.writing : staged.writing !== null && staged.writing >= done ? staged.writing : null;
+  return { done, writing, skipped: [...new Set([...own.skipped, ...staged.skipped])] };
+}
+async function readStagedCheckpoint(root: string, id: string, steps: number): Promise<Checkpoint | null> {
   try {
     await assertStagingReal(root, id);
     if ((await stagingUnsafe(root, id)) !== null) return null;
