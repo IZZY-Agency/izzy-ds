@@ -2415,10 +2415,11 @@ async function recordRunResults(root: string, record: PendingRecord, env: NodeJS
  * Everything a run step checks before its command starts (Codex re-check R2-3, R3-1: none of it can fail once the command
  * is under way, so a refusal here ran nothing and records nothing as the command's): the allowlist, the plan's own walk,
  * each path argument inside the repo, and for an install the package dir and its lockfile by detection's rules
- * (assertInstallTarget: R2-5, R3-3, R3-5). Returns the launch, which starts the command in the folder that check
+ * (assertInstallTarget: R2-5, R3-3, R3-5). Returns the launch: `recheck`, the
+ * same install-target check at the launch boundary (S3-3), and `start`, which starts the command in the folder that check
  * validated and throws on a non-zero exit.
  */
-async function prepareRun(ctx: Context, step: RunStep): Promise<() => Promise<void>> {
+async function prepareRun(ctx: Context, step: RunStep): Promise<{ recheck: () => Promise<void>; start: () => Promise<void> }> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   const manager = ctx.plan.packageManager;
@@ -2438,12 +2439,23 @@ async function prepareRun(ctx: Context, step: RunStep): Promise<() => Promise<vo
   const argv = inPackage ? [bin!, ...rest] : step.command;
   const cwd = inPackage ? target! : ctx.root;
   const repo = ctx.top ?? ctx.root;
-  return async () => {
-    const { code, stderr } = await ctx.runner(argv, { cwd, repo });
-    if (code !== 0) {
-      const tail = stderr.trim().slice(-2000);
-      throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
-    }
+  return {
+    // Codex re-check 3, S3-3: the launch boundary. Whatever ran since the checks above (the pre-run snapshot reads every
+    // journaled file), the install target is checked again here; the caller starts the command right after it, with
+    // nothing awaited between: a package dir swapped for a link meanwhile, or a lockfile that changed class, gets no
+    // command, and, as for every check here, nothing is recorded as the command's
+    recheck: async () => {
+      if (!install) return;
+      const now = await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager);
+      if (now !== target) throw new PlanError('stale', `packageDir ${ctx.plan.packageDir} now resolves to ${now}, not ${target!}; plan the command again`);
+    },
+    start: async () => {
+      const { code, stderr } = await ctx.runner(argv, { cwd, repo });
+      if (code !== 0) {
+        const tail = stderr.trim().slice(-2000);
+        throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
+      }
+    },
   };
 }
 
@@ -2715,7 +2727,9 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
     const ctx = await context(root, plan, journal, opts);
     if (step.kind === 'run') {
       ctx.top = await assertNoCommittedNodeModules(root, step.command);
-      return (await prepareRun(ctx, step))();
+      const launch = await prepareRun(ctx, step);
+      await launch.recheck();
+      return launch.start();
     }
     await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index), record, env);
     // and its checkpoint, as applyPlan writes it after the step
@@ -3317,10 +3331,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         // 3): the apply's own, so a rollback after a later stop reverts it (recordRunResults: against the states right
         // before it started)
         const before = await resultStates(root, record);
+        await launch.recheck(); // S3-3: nothing awaited between it and the start
         ran.push(step.command);
         unrecordedRun = true;
         try {
-          await launch(); // re-run on resume: only idempotent installs are allowed
+          await launch.start(); // re-run on resume: only idempotent installs are allowed
         } catch (e) {
           const failed = record;
           record = await recordRunResults(root, failed, env, before, i).then(
