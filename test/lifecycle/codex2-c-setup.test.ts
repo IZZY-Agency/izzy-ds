@@ -124,6 +124,8 @@ describe('R4-5: a proposal-backed first build names every file it may delete', {
     expect(built.removed).toContain('dist/css/aliases.css');
     for (const p of built.removed) expect(named).toContain(p);
     // cross item c/1: the run step itself carries the named set, which the build the apply runs is held to
-    expect(buildStep(plan)?.command).toEqual(['izzy-ds', 'build', `--only-delete=${named.join(',')}`]);
+    expect(buildStep(plan)?.command.slice(0, 3)).toEqual(['izzy-ds', 'build', `--only-delete=${named.join(',')}`]);
+    // and every destination outside dist/ it writes (Codex re-check 4 T3-6, T4-2)
+    expect(buildStep(plan)?.command[3]).toMatch(/^--only-write=/);
   });
 });

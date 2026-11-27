@@ -46,7 +46,7 @@ import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wir
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { PM_COMMANDS, onlyDeleteArg } from './plan/run.js';
+import { PM_COMMANDS, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -220,7 +220,16 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
  */
 // `deletes` gets every file the build may delete, the set its run step names (`--only-delete=`, cross item c/1): left
 // empty where it can't be known (the plan then has a conflict, or the build may delete nothing)
-async function buildDescription(root: string, config: Config, buildOwners: readonly string[], conflicts: Conflict[], deletesOut: string[]): Promise<string> {
+// `writesOut` gets every destination outside dist/ the description names, the set its run step names (`--only-write=`,
+// Codex re-check 4 T3-6, T4-2): the build refuses any other before its first write
+async function buildDescription(
+  root: string,
+  config: Config,
+  buildOwners: readonly string[],
+  conflicts: Conflict[],
+  deletesOut: string[],
+  writesOut: string[],
+): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
   const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
@@ -258,7 +267,7 @@ async function buildDescription(root: string, config: Config, buildOwners: reado
     paths = asWritten.files.map((f) => f.path);
     deletes = asWritten.orphans.deletable;
   } catch (e) {
-    if (!(await exists(root, RESOLVER_PATH))) return plannedSourceDescription(root, config, named, conflicts, plain, deletesOut, owned);
+    if (!(await exists(root, RESOLVER_PATH))) return plannedSourceDescription(root, config, named, conflicts, plain, deletesOut, writesOut, owned);
     // the token source is on disk, so the build fails for a real reason, which planning reports before apply (PR #21
     // review): a BuildError is a conflict on its path, anything else a refusal of the plan
     if (e instanceof BuildError) {
@@ -271,8 +280,25 @@ async function buildDescription(root: string, config: Config, buildOwners: reado
   if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
   // S3-4/S4-2: the build replaces no file in dist/ it can't tell it made (runBuild asks the same before its first write)
   if (!(await madeByKitAll(root, replaced.map((f) => ({ rel: f.path, contents: f.contents })), registry, conflicts))) return named;
+  if (!nameableWrites(paths.filter((p) => !p.startsWith('dist/')), conflicts, writesOut)) return named;
   deletesOut.push(...deletes);
   return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
+}
+
+// A destination outside dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
+// conflict naming it: planning never emits a step the allowlist refuses. True, with `writesOut` filled, when all fit.
+const ONE_ARG_PATH = /^[A-Za-z0-9@._/:=+-]+$/;
+function nameableWrites(rels: readonly string[], conflicts: Conflict[], writesOut: string[]): boolean {
+  const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel));
+  for (const rel of bad) {
+    conflicts.push({
+      path: rel,
+      reason: `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside dist/ must use only these characters`,
+    });
+  }
+  if (bad.length > 0) return false;
+  writesOut.push(...rels);
+  return true;
 }
 
 // Whether each file is one the build may replace (madeByKit); a conflict on each one it may not, naming its way out.
@@ -312,6 +338,7 @@ async function plannedSourceDescription(
   conflicts: Conflict[],
   plain: (rels: readonly string[], action: 'write' | 'remove') => Promise<boolean>,
   deletesOut: string[],
+  writesOut: string[],
   owned: readonly string[],
 ): Promise<string> {
   let deletable: string[];
@@ -330,6 +357,7 @@ async function plannedSourceDescription(
   const mirror = designMdMirror(config);
   for (const p of [layout.design, layout.sidecar, ...(mirror === null ? [] : [mirror.design, mirror.sidecar]), ...owned]) if (!known.includes(p)) known.push(p);
   if (!(await plain(known, 'write'))) return named;
+  if (!nameableWrites(known.filter((p) => !p.startsWith('dist/')), conflicts, writesOut)) return named;
   // T4-10: the package's own files are never build destinations (generateAll refuses them), so they aren't asked about
   const inDist = (await expandRepoGlobs(root, ['dist/**'])).filter((rel) => !isPackageFile(config, rel));
   if (!(await madeByKitAll(root, inDist.map((rel) => ({ rel })), registry, conflicts))) return named;
@@ -565,9 +593,11 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   // the owners the build reads: the ones this plan writes, else the owners file already there (R4-6)
   if (!consumer) {
     const deletes: string[] = [];
-    const description = await buildDescription(root, config, owners ?? (await readOwners(root, 'init')), conflicts, deletes);
-    // the build the apply runs deletes only what this plan names (Codex re-check R4-5, cross item c/1)
-    steps.push({ kind: 'run', command: [...BUILD, onlyDeleteArg(deletes)], description });
+    const writes: string[] = [];
+    const description = await buildDescription(root, config, owners ?? (await readOwners(root, 'init')), conflicts, deletes, writes);
+    // the build the apply runs deletes only what this plan names (Codex re-check R4-5, cross item c/1) and writes outside
+    // dist/ only what it names (Codex re-check 4 T3-6, T4-2)
+    steps.push({ kind: 'run', command: [...BUILD, onlyDeleteArg(deletes), onlyWriteArg(writes)], description });
   }
 
   const next = [

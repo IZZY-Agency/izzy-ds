@@ -354,7 +354,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(plan.steps.find((s) => s.kind === 'managed-block' && s.path === 'PRODUCT.md')).toEqual(
       expect.objectContaining({ marker: PRODUCT_FACTS_MARKER, block: productFactsBlock(config) }),
     );
-    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['izzy-ds', 'build', '--only-delete='] })); // a first build deletes nothing (cross item c/1)
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['izzy-ds', 'build', '--only-delete=', '--only-write=specs/index.md,DESIGN.md,.impeccable/design.json,.github/CODEOWNERS'] })); // a first build deletes nothing (cross item c/1); it writes outside dist/ only what it names (re-check 4 T3-6)
     expect(ctx?.packageManager).toBe('npm');
     expect(ctx?.mode).toBe('init');
     expect(plan.phase).toBe('setup');

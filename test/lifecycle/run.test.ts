@@ -63,6 +63,25 @@ describe('assertRunAllowed', () => {
     no(['izzy-ds', 'build', '--only-delete=', '--only-delete=']);
   });
 
+  // Codex re-check 4 T3-6, T4-2 (a/cross §1): the destinations outside dist/ a build may write are named in its plan
+  it('allows --only-write=<p>,<p> naming repo paths outside dist/ after --only-delete=, and nothing else', () => {
+    const ok = (argv: string[]) => expect(() => assertRunAllowed(argv, compat, null, '.'), JSON.stringify(argv)).not.toThrow();
+    const no = (argv: string[]) => expect(() => assertRunAllowed(argv, compat, null, '.'), JSON.stringify(argv)).toThrow(/may not run izzy-ds build/);
+    ok(['izzy-ds', 'build', '--only-delete=', '--only-write=']);
+    ok(['izzy-ds', 'build', '--only-delete=dist/a.css', '--only-write=docs/CODEOWNERS,DESIGN.md,.impeccable/design.json']);
+    no(['izzy-ds', 'build', '--only-write=docs/CODEOWNERS']);
+    no(['izzy-ds', 'build', '--only-write=docs/CODEOWNERS', '--only-delete=']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-write=dist/a.css']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-write=../x']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-write=/etc/x']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-write=DESIGN.md,DESIGN.md']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-write=DESIGN.md,']);
+    no(['izzy-ds', 'build', '--only-delete=src/a.css', '--only-write=DESIGN.md']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-write=DESIGN.md', '--x']);
+    const e = refused(['izzy-ds', 'build', '--only-delete=', '--only-write=dist/a.css'], null);
+    expect(e.message).toContain('--only-write names repo paths outside dist/, each once, not "dist/a.css"');
+  });
+
 
   it('allows each form for its package manager and package dir', () => {
     const ok = (argv: string[], pm: PackageManager | null, packageDir = '.') => expect(() => assertRunAllowed(argv, compat, pm, packageDir), JSON.stringify(argv)).not.toThrow();

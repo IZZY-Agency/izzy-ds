@@ -100,6 +100,25 @@ export function onlyDeleteProblem(value: string, work: { paths: number } = { pat
   }
   return null;
 }
+/**
+ * Codex re-check 4 T3-6, T4-2 (a/cross §1): `izzy-ds build --only-delete=<…> --only-write=<p>,<p>` writes outside dist/
+ * only a destination its plan named (runBuild's allowWrites). One argument; each path a repo path outside dist/ holding
+ * no `,`, named once; `--only-write=` names none.
+ */
+export const ONLY_WRITE = '--only-write=';
+export const onlyWriteArg = (paths: readonly string[]): string => `${ONLY_WRITE}${paths.join(',')}`;
+/** Why an `--only-write=` value isn't allowed, or null: one pass through a set, as onlyDeleteProblem. */
+export function onlyWriteProblem(value: string, work: { paths: number } = { paths: 0 }): string | null {
+  const seen = new Set<string>();
+  for (const p of onlyDeletePaths(value)) {
+    work.paths++;
+    if (!isRepoPath(p) || p.startsWith('-') || p === 'dist' || p.startsWith('dist/') || p.includes(',') || seen.has(p)) {
+      return `--only-write names repo paths outside dist/, each once, not ${JSON.stringify(p)}`;
+    }
+    seen.add(p);
+  }
+  return null;
+}
 const sameArgs = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 // A repo-relative POSIX path (no '..', empty, '.' or '\' segment, not absolute) that can't be read as a flag.
 const relativeArg = (p: string | undefined): p is string => p !== undefined && isRepoPath(p) && !p.startsWith('-');
@@ -142,6 +161,9 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
   if (bin === 'izzy-ds') {
     if (sameArgs(rest, ['build'])) return null;
     if (rest.length === 2 && rest[0] === 'build' && rest[1]!.startsWith(ONLY_DELETE)) return onlyDeleteProblem(rest[1]!.slice(ONLY_DELETE.length));
+    if (rest.length === 3 && rest[0] === 'build' && rest[1]!.startsWith(ONLY_DELETE) && rest[2]!.startsWith(ONLY_WRITE)) {
+      return onlyDeleteProblem(rest[1]!.slice(ONLY_DELETE.length)) ?? onlyWriteProblem(rest[2]!.slice(ONLY_WRITE.length));
+    }
     if (rest[0] === 'tools' && rest[1] === 'fetch' && rest[2] !== undefined && PLATFORMS.includes(rest[2])) {
       let tail = rest.slice(3);
       if (tail[0] === '--root') {
@@ -150,7 +172,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
       }
       if (sameArgs(tail, []) || sameArgs(tail, ['--all'])) return null;
     }
-    return "izzy-ds runs only 'build [--only-delete=<dist/ paths>]' and 'tools fetch <platform> [--root <dir>] [--all]'";
+    return "izzy-ds runs only 'build [--only-delete=<dist/ paths>] [--only-write=<paths outside dist/>]' and 'tools fetch <platform> [--root <dir>] [--all]'";
   }
 
   if (bin === 'swift') {
