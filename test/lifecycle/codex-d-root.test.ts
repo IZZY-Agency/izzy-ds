@@ -36,7 +36,8 @@ describe('init --root from another checkout (A4-4)', { timeout: 60_000 }, () => 
     const printed = out.stdout.join('');
     expect(printed).toContain(`Plan written to ${path.join(b, '.izzy-ds', 'plan.json')} (`);
     expect(printed).toContain(`Show ${path.join(b, '.izzy-ds', 'plan.diff')} to the developer`);
-    const line = /after approval run (npx izzy-ds@\S+ --root .+ apply --plan \S+)\.\n/.exec(printed)?.[1];
+    // Codex re-check 3 S1-8, S3-10: the apply is a line of its own, followed exactly as printed (nothing after it)
+    const line = /^next: (npx izzy-ds@\S+ --root .+ apply --plan \S+)$/m.exec(printed)?.[1];
     expect(line, printed).toBeDefined();
     const argv = words(line!, a);
     expect(argv.slice(2)).toEqual(['--root', b, 'apply', '--plan', (await readPlan(b)).digest]);
@@ -53,7 +54,7 @@ describe('init --root from another checkout (A4-4)', { timeout: 60_000 }, () => 
     const b = checkout('B');
     const out = fakeIO(b, env);
     expect(await initCommand({}, out, { adapters: [], cwd: b })).toBe(0);
-    expect(out.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json .*after approval run npx izzy-ds@\S+ apply --plan '?sha256:[0-9a-f]{64}'?\./);
+    expect(out.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json .*after approval run the apply below\nnext: npx izzy-ds@\S+ apply --plan '?sha256:[0-9a-f]{64}'?\n/);
     expect(out.stdout.join('')).not.toContain('--root');
   });
 });

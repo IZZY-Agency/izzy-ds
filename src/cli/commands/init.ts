@@ -20,7 +20,7 @@ import { assertPlainAdoptionFolders, PAGE_PATH, PROPOSAL_PATH, parseProposal } f
 import { detectPlatforms } from '../../lifecycle/detect.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
-import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
+import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
 import { printedWord } from '../../lifecycle/shell.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
@@ -79,7 +79,6 @@ function required(flag: string, value: string | undefined): string {
 const isAbsent = (e: unknown) => isMissing(e) || isDirectoryRead(e);
 
 async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined, cwd: string | undefined): Promise<0> {
-  const here = await shellElsewhere(root, cwd);
   let text: string;
   await assertPlainAdoptionFolders(root); // A4-2: never through a link to a team folder
   try {
@@ -92,7 +91,7 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
   const html = renderApprovalPage(proposal, await detectPlatforms(root, adapters));
   await assertPlainAdoptionFolders(root); // again, just before the write
   await writeFileSafe(root, PAGE_PATH, html);
-  io.out(line(`izzy-ds init: wrote ${shown(root, here, PAGE_PATH)}; open it with the developer to approve the brand, then save their choices to ${shown(root, here, PROPOSAL_PATH)}`));
+  io.out(line(`izzy-ds init: wrote ${await readerPath(root, cwd, PAGE_PATH)}; open it with the developer to approve the brand, then save their choices to ${await readerPath(root, cwd, PROPOSAL_PATH)}`));
   return 0;
 }
 
@@ -101,7 +100,6 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
 // sync and apply's ways out print too) and each project file is named by its absolute path, so a line pasted where it was
 // printed works on that project, never on the pending plan of the folder it was typed in.
 /** A project file's path as the reader at `cwd` can open it: repo-relative from the root, else absolute. */
-const shown = (root: string, here: boolean, rel: string) => (here ? path.join(root, ...rel.split('/')) : rel);
 // A plan note, as one output line: impeccable's drift is a note starting `error: ` (wire.ts), printed as an error line (c/6)
 const noteLine = (n: string) => (n.startsWith('error: ') ? n : `note: ${n}`);
 // plan.next, as the reader at `cwd` runs it: an izzy-ds step names the root as `cli` does; a header says where the rest run
@@ -113,7 +111,6 @@ async function nextLines(root: string, plan: Plan, pkgRoot: string | undefined, 
 }
 
 async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined): Promise<void> {
-  const here = await shellElsewhere(root, cwd);
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
     // each step with its own reason (PR #21 review): a CODEOWNERS block that changes who approves implementation paths
@@ -129,11 +126,14 @@ async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string |
   for (const n of plan.notes) io.out(line(noteLine(n)));
   for (const c of plan.conflicts) io.out(line(`conflict: ${c.path}: ${c.reason}`));
   const cli = await printedCli(root, plan.packageDir, pkgRoot, cwd);
+  // Codex re-check 3 S1-8, S3-10: the apply stands alone on its own `next:` line, as sync prints it, so nothing a reader
+  // copies with it (a sentence's period) becomes part of the digest
   io.out(
     line(
-      `Plan written to ${shown(root, here, PLAN_PATH)} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${shown(root, here, PLAN_DIFF_PATH)} to the developer; after approval run ${cli} apply --plan ${printedWord(plan.digest)}.`,
+      `Plan written to ${await readerPath(root, cwd, PLAN_PATH)} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${await readerPath(root, cwd, PLAN_DIFF_PATH)} to the developer; after approval run the apply below`,
     ),
   );
+  io.out(line(`next: ${cli} apply --plan ${printedWord(plan.digest)}`));
 }
 
 export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: InitDeps = {}): Promise<0 | 1 | 2> {
