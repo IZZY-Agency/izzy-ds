@@ -457,6 +457,8 @@ async function buildPlan(
     const p = stepPath(step);
     if (p !== null && !base.has(p)) base.set(p, (await onDisk(p))?.digest ?? null);
   }
+  // A4-8: what the plan was computed from without changing it (sync's pin, when its integrate is dropped as unchanged)
+  for (const p of draft.reads ?? []) if (!base.has(p)) base.set(p, (await onDisk(p))?.digest ?? null);
 
   return {
     version: 1,

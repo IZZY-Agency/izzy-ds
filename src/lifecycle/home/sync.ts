@@ -286,7 +286,7 @@ export async function planSync(
   ];
   return finalizePlan(
     root,
-    { command: 'sync', phase: 'sync', createdAt: opts.createdAt, packageDir: config.packageDir, steps: [...sync.steps, pinStep], conflicts: sync.conflicts, notes, next: [], kitBlocks: sync.kitBlocks },
+    { command: 'sync', phase: 'sync', createdAt: opts.createdAt, packageDir: config.packageDir, steps: [...sync.steps, pinStep], conflicts: sync.conflicts, notes, next: [], kitBlocks: sync.kitBlocks, reads: [CONFIG_PATH] },
     deps.pkgRoot,
     deps.env,
   );

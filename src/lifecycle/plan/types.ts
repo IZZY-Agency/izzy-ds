@@ -72,6 +72,10 @@ export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> &
     // build or install): once every step is decided, when the plan keeps no file step and has no conflict, finalizePlan
     // leaves out every run step (true) or those the predicate picks. Not part of the plan.
     runsNeedFileSteps?: boolean | ((step: ApplyStep) => boolean);
+    // Files the plan was computed from but doesn't change (project-edit paths; Codex review A4-8): each goes into
+    // `base` with its digest at plan time, so applyPlan refuses the plan as stale once one changed, as it does for a file
+    // a step changes. sync passes its config, the pin it fetched from. Not part of the plan.
+    reads?: string[];
   };
 
 export class PlanError extends Error {
