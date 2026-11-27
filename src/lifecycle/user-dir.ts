@@ -652,9 +652,20 @@ const CLAIM_FILE = (name: string) => name === OWNER_FILE || /^\.izzy-tmp-[0-9a-f
 // izzy-ds itself puts there (CLAIM_FILE; in a per-user lock also the record the lock guards, staged there) and its
 // owner.json, when there, is izzy-ds's owner record; and the folder is still the one first looked at (dev/ino) before each
 // removal. Anything else keeps the whole folder untouched, so a team's file under a lock-shaped name is never lost.
-async function removeLockFolder(dir: string, shared = false): Promise<void> {
+//
+// Codex re-check 4 T2-3. Invariant: in a checkout claim's folder (`shared`, in the repository), a file is removed only
+// when the folder's owner.json is izzy-ds's own owner record, naming the very owner the caller judged (this run's own
+// on release, a dead one on a sweep): a name's pid alone is never evidence enough to delete a file there, so an
+// ownerless leftover is only rmdir-ed while empty. `seen`: the folder's identity as the caller judged it (the sweep's
+// lstat), carried through so the removal acts only on that folder.
+async function removeLockFolder(dir: string, shared = false, seen?: { dev: number; ino: number }, judged?: LockOwner): Promise<void> {
   const first = await lstat(dir).catch(() => null);
   if (!first?.isDirectory()) return;
+  if (seen !== undefined && (first.dev !== seen.dev || first.ino !== seen.ino)) return;
+  const still = async () => {
+    const now = await lstat(dir).catch(() => null);
+    return now !== null && now.isDirectory() && now.dev === first.dev && now.ino === first.ino;
+  };
   const names = await readdir(dir);
   const base = path.basename(dir);
   const guarded = base.indexOf('.lock') > 0 ? base.slice(0, base.indexOf('.lock')) : null; // `<record>.lock…`
@@ -662,11 +673,12 @@ async function removeLockFolder(dir: string, shared = false): Promise<void> {
     if (!(CLAIM_FILE(name) || (!shared && name === guarded))) return;
     if (!(await lstat(path.join(dir, name)).catch(() => null))?.isFile()) return;
   }
-  if ((await ownerRecord(dir)).kind === 'invalid') return;
-  const still = async () => {
-    const now = await lstat(dir).catch(() => null);
-    return now !== null && now.isDirectory() && now.dev === first.dev && now.ino === first.ino;
-  };
+  const record = await ownerRecord(dir);
+  if (record.kind === 'invalid') return;
+  if (shared && names.length > 0) {
+    if (record.kind !== 'owner') return;
+    if (judged !== undefined && (record.owner.pid !== judged.pid || record.owner.host !== judged.host || (judged.startedAt !== '' && record.owner.startedAt !== judged.startedAt))) return;
+  }
   for (const name of names) {
     if (!(await still())) return;
     await removeFileSafe(dir, name);
@@ -695,7 +707,7 @@ async function sweepLockLeftovers(stateDir: string, lock: string, shared?: { uid
       if (!made || !st?.isDirectory()) continue;
       if (shared.uid !== undefined && !runsAsRoot(shared.uid) && st.uid !== shared.uid) continue;
       const owner = await tempOwner(entry);
-      if (owner !== null && ownerGone(owner)) await removeLockFolder(entry, true).catch(() => undefined);
+      if (owner !== null && ownerGone(owner)) await removeLockFolder(entry, true, st, owner).catch(() => undefined);
       continue;
     }
     if (st?.isSymbolicLink()) {
@@ -704,7 +716,7 @@ async function sweepLockLeftovers(stateDir: string, lock: string, shared?: { uid
     }
     if (!st?.isDirectory()) continue;
     const owner = await tempOwner(entry);
-    if (owner !== null ? ownerGone(owner) : Date.now() - st.mtimeMs > OWNERLESS_STALE_MS) await removeLockFolder(entry).catch(() => undefined);
+    if (owner !== null ? ownerGone(owner) : Date.now() - st.mtimeMs > OWNERLESS_STALE_MS) await removeLockFolder(entry, false, st).catch(() => undefined);
   }
 }
 
