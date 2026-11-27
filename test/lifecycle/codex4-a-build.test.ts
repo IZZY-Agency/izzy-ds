@@ -13,6 +13,8 @@ import { BuildError, kitEvidence, madeByKit, runBuild } from '../../src/build/ru
 import { loadConfig } from '../../src/core/config.js';
 import type { Registry } from '../../src/core/registry.js';
 import { sha256 } from '../../src/core/safe-fs.js';
+import { buildCommand } from '../../src/cli/commands/build.js';
+import { OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import { MAX_HOME_FILE_BYTES } from '../../src/lifecycle/home/limits.js';
 import { countArrayScans } from '../helpers/array-scans.js';
@@ -102,5 +104,34 @@ describe('the evidence is gathered once (T1-11, T3-13, T4-8, T1-12)', { timeout:
     const n = 1000;
     const [one, two] = [await visits(n), await visits(2 * n)];
     expect(two - one).toBeLessThanOrEqual(64 * n);
+  });
+});
+
+describe('the setup build writes outside dist/ only what the plan named (T3-6, T4-2)', { timeout: SLOW }, () => {
+  const TEAM = '# test input: the team adds this file between planning and apply\n* @octo-org/web\n';
+
+  it('a higher-priority CODEOWNERS added after planning is refused before the first write', async () => {
+    const { root, config } = await built();
+    write(root, OWNERS_PATH, '@octo-org/design-system\n');
+    write(root, 'docs/CODEOWNERS', '# test input: the host the plan names\n');
+    // the destinations the plan names: what the build writes outside dist/ now
+    const planned = (await runBuild(root, config, generators)).written.filter((rel) => !rel.startsWith('dist/'));
+    expect(planned).toContain('docs/CODEOWNERS');
+    write(root, '.github/CODEOWNERS', TEAM);
+    const dist = read(root, 'dist/registry.json');
+    await expect(runBuild(root, config, generators, { allowDeletes: [], allowWrites: planned })).rejects.toThrow('".github/CODEOWNERS" would be written by this build, but the approved plan didn\'t name it');
+    expect(read(root, '.github/CODEOWNERS')).toBe(TEAM);
+    expect(read(root, 'dist/registry.json')).toBe(dist);
+  });
+
+  it('the registered command passes --only-write through; the named destinations still build', async () => {
+    const { root, config } = await built();
+    const planned = (await runBuild(root, config, generators)).written.filter((rel) => !rel.startsWith('dist/'));
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = (onlyWrite: string) => buildCommand({ root, out: (t) => out.push(t), err: (t) => err.push(t), generators, onlyDelete: '', onlyWrite });
+    expect(await run(planned.join(','))).toBe(0);
+    expect(await run(planned.slice(1).join(','))).toBe(2);
+    expect(err.join('')).toContain(`${JSON.stringify(planned[0])} would be written by this build, but the approved plan didn't name it`);
   });
 });

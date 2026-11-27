@@ -361,8 +361,9 @@ export async function runBuild(
   root: string,
   config: Config,
   gens: readonly Generator[] = generators,
-  // Codex re-check R4-5: the deletions the approved plan named (`izzy-ds build --only-delete=`); absent: no limit
-  opts: { allowDeletes?: readonly string[] } = {},
+  // Codex re-check R4-5: the deletions the approved plan named (`izzy-ds build --only-delete=`); absent: no limit.
+  // Codex re-check 4 T3-6, T4-2: the destinations outside dist/ the approved plan named (`--only-write=`); absent: no limit
+  opts: { allowDeletes?: readonly string[]; allowWrites?: readonly string[] } = {},
 ): Promise<{ written: string[]; removed: string[]; unowned: string[] }> {
   const generatedFiles = await generateAll(root, config, gens);
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
@@ -380,6 +381,19 @@ export async function runBuild(
   if (unnamed !== undefined) {
     // S4-12: no partial command (init --scaffold needs the options it was planned with): the reader repeats their own
     throw new BuildError(`${JSON.stringify(unnamed)} would be deleted by this build, but the approved plan didn't name it; plan the setup again (the same command, with the same options), then apply`);
+  }
+  // T3-6, T4-2. Invariant: the plan's build writes outside dist/ only a destination the approved plan named, so a
+  // destination the build picks now and the plan didn't (a higher-priority CODEOWNERS added since) is refused before the
+  // first write, never written
+  if (opts.allowWrites !== undefined) {
+    const named = new Set(opts.allowWrites);
+    const unnamedWrite = files.find((f) => !f.path.startsWith(`${OUTPUT_DIR}/`) && !named.has(f.path));
+    if (unnamedWrite !== undefined) {
+      throw new BuildError(
+        `${q(unnamedWrite.path)} would be written by this build, but the approved plan didn't name it (the build picks its destinations from the checkout as it is now); plan the setup again (the same command, with the same options), then apply`,
+        { path: unnamedWrite.path },
+      );
+    }
   }
   // S3-4/S4-2: and replaces no file in dist/ it can't tell it made, the plan holding no copy of it
   if (opts.allowDeletes !== undefined) {
