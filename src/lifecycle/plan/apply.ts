@@ -211,6 +211,9 @@ const transactionSchema = z.strictObject({
   // izzy-ds's) whose apply the journal lists may have finished or not (legacyCompletion): --rollback keeps its copies
   // and names both ways on.
   marksCompletion: z.literal(true).optional(),
+  // Codex re-check R4-7: the plan's read-only inputs (in `base`, no step's path: sync's config with the pin it fetched
+  // from), which a rollback never writes back (restore), so a team edit to one made while the plan applied stays theirs
+  reads: z.array(z.string()).optional(),
   // Codex IMP-1: what the impeccable install step left on disk, read right after it succeeded and recorded before its
   // checkpoint (the journal marking it done), so a resume that skips it records that, never what is on disk by then
   impeccable: z
@@ -223,6 +226,11 @@ const transactionSchema = z.strictObject({
 type PendingRecord = z.infer<typeof transactionSchema>;
 // The digest a record's `completed` holds for a journal entry, and whether `journal` lists `record`'s transaction as the
 // applied one it finished (Codex A2-5).
+// The plan's read-only inputs (Codex A4-8, re-check R4-7): its `base` paths no step changes, in base's order.
+const readsOf = (plan: Plan): string[] => {
+  const touched = new Set(plan.steps.flatMap((st) => (stepPath(st) === null ? [] : [stepPath(st)!])));
+  return Object.keys(plan.base).filter((p) => !touched.has(p));
+};
 const entryDigest = (e: JournalEntry): string => sha256(canonicalJson(e));
 const completedIn = (record: PendingRecord, journal: Journal): boolean => {
   const e = journal.entries.find((x) => x.id === record.id);
@@ -1382,6 +1390,7 @@ const stepsSchema = z.strictObject({
   journal: digestSchema.nullable(),
   results: z.record(z.string(), z.array(digestSchema.nullable())),
   modes: z.record(z.string(), z.number().int().min(0).max(0o777)),
+  reads: z.array(repoPathSchema).optional(),
 });
 const stepsJson = (r: PendingRecord) =>
   prettyJson({
@@ -1396,6 +1405,7 @@ const stepsJson = (r: PendingRecord) =>
     journal: r.journal ?? null,
     results: r.results ?? {},
     modes: r.modes ?? {},
+    ...(r.reads === undefined ? {} : { reads: r.reads }),
   });
 // Writes staging's copy of the steps for `r` (at begin, and round 17, row 4, whenever results are recorded): 0644 on its
 // temp file before the rename, under the temp name derived for it, never through a link (writeCopy).
@@ -1853,7 +1863,12 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       else left.push(`${p}: ${why}`);
     }
   };
-  for (const [p, c] of copies) await put(p, c, Object.hasOwn(record.base, p) ? record.base[p] : undefined);
+  for (const [p, c] of copies) {
+    // a read-only input (R4-7) the apply left as it was planned from: never written back; one a run step changed (a
+    // state its results list besides the base) is restored as any other path
+    if (record.reads?.includes(p) && (resultsOf(record, p) ?? []).every((d) => d === record.base[p])) continue;
+    await put(p, c, Object.hasOwn(record.base, p) ? record.base[p] : undefined);
+  }
   if (manifest !== undefined) await put(MANIFEST_PATH, manifest, record.manifest);
   return { restored, left, kept };
 }
@@ -2426,6 +2441,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     results: Object.fromEntries([...results].map(([p, ds]) => [p, [...ds]])),
     modes: Object.fromEntries(modes),
     marksCompletion: true,
+    reads: readsOf(plan),
   };
   // Round 14, row 4: the per-user record first, before any staging folder exists, so every one this run makes is claimed
   // by its record, which a sweep alone trusts (a stop before the copies are all made leaves a record whose files are as the
@@ -3180,6 +3196,12 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     }
     // 7. the manifest, then the journal entry with pending cleared
     index = null;
+    // Codex re-check R4-7: the read-only inputs the plan was made from (A4-8) are still as planned when it is committed: an
+    // edit made while it applied (a pin changed while the repair wrote the old pin's mirror) fails it, and the rollback
+    // undoes the writes and leaves the edit (restore skips a read-only input)
+    for (const p of readsOf(plan)) {
+      if (digestOf(await readOrNull(root, p)) !== plan.base[p]) throw new Error(`${p} changed while izzy-ds was applying the plan, which was made from it; plan the command again`);
+    }
     // what an impeccable install step left on disk is read now, after every step ran, so the record exists only when the run succeeded
     const before = await loadManifest(root);
     // Codex IMP-1: what each install step left, as recorded when it succeeded; a record begun by a build before that
