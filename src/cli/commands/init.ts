@@ -15,7 +15,7 @@ import { ConfigError } from '../../core/config.js';
 import { UnsafePathError, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import type { Platform } from '../../core/types.js';
 import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
-import { PAGE_PATH, PROPOSAL_PATH, parseProposal } from '../../lifecycle/adopt/proposal.js';
+import { assertPlainAdoptionFolders, PAGE_PATH, PROPOSAL_PATH, parseProposal } from '../../lifecycle/adopt/proposal.js';
 import { detectPlatforms } from '../../lifecycle/detect.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
@@ -75,6 +75,7 @@ const isAbsent = (e: unknown) => isMissing(e) || isDirectoryRead(e);
 
 async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined): Promise<0> {
   let text: string;
+  await assertPlainAdoptionFolders(root); // A4-2: never through a link to a team folder
   try {
     text = await readTextSafe(root, PROPOSAL_PATH);
   } catch (e) {
@@ -82,7 +83,9 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
     throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${await cliCommand(root, '.', pkgRoot)} init --page`);
   }
   const proposal = parseProposal(text);
-  await writeFileSafe(root, PAGE_PATH, renderApprovalPage(proposal, await detectPlatforms(root, adapters)));
+  const html = renderApprovalPage(proposal, await detectPlatforms(root, adapters));
+  await assertPlainAdoptionFolders(root); // again, just before the write
+  await writeFileSafe(root, PAGE_PATH, html);
   io.out(line(`izzy-ds init: wrote ${PAGE_PATH}; open it with the developer to approve the brand, then save their choices to ${PROPOSAL_PATH}`));
   return 0;
 }
