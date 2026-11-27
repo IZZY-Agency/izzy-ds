@@ -112,7 +112,7 @@ type Bytes = Uint8Array;
 type FileStep = Exclude<ApplyStep, { kind: 'run' }>;
 type RunStep = Extract<ApplyStep, { kind: 'run' }>;
 // What a file step expects to find at its path (`before`) and leaves there (`after`); null = absent.
-interface Expected {
+export interface Expected {
   path: string;
   before: Bytes | null;
   after: Bytes | null;
@@ -2189,18 +2189,34 @@ async function baseOnDisk(root: string, plan: Plan): Promise<Map<string, Bytes |
 // Codex review A2-12: a path a completed step wrote must still hold what the last completed step on it left, a later step's
 // result (a run stopped before its journal save), or a state the record lists for it after that write (a command's): a path that went
 // back to its plan-time bytes is never skipped over as done, so the journal never records a result the disk doesn't hold.
-async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[], done: readonly number[], record: PendingRecord): Promise<void> {
+// Codex re-check R1-12, R2-9, R3-12: one pass over the steps indexes each path's steps (in order, with their results'
+// digests, each hashed once) and its last completed one, so each path is checked against its own history alone: the work
+// is linear in the steps and paths, not their product (a 10,000-file sync stopped near its end). Exported for the cost test.
+export async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[], done: readonly number[], record: PendingRecord): Promise<void> {
   const results = await stepsResults(root, record);
+  const isDone = new Set(done);
+  const history = new Map<string, { index: number; after: string | null }[]>();
+  const lastDone = new Map<string, number>(); // the position in the path's history of its last completed step
+  for (let i = 0; i < expected.length; i++) {
+    const e = expected[i];
+    if (e === null || e === undefined) continue;
+    const p = e.path;
+    let steps = history.get(p);
+    if (steps === undefined) history.set(p, (steps = []));
+    steps.push({ index: i, after: digestOf(e.after) });
+    if (isDone.has(i)) lastDone.set(p, steps.length - 1);
+  }
   for (const [p, want] of Object.entries(plan.base)) {
-    const last = Math.max(-1, ...done.filter((i) => expected[i]?.path === p));
-    if (last >= 0) {
-      let now: string | null;
-      try {
-        now = digestOf(await readOrNull(root, p));
-      } catch (e) {
-        throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
-      }
-      const leaves = expected.slice(last).flatMap((e) => (e?.path === p ? [digestOf(e.after)] : []));
+    let now: string | null;
+    try {
+      now = digestOf(await readOrNull(root, p));
+    } catch (e) {
+      throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
+    }
+    const steps = history.get(p) ?? [];
+    const last = lastDone.get(p);
+    if (last !== undefined) {
+      const leaves = steps.slice(last).map((st) => st.after);
       // the record lists every state the apply left the path in, in order, its plan-time one too: only those from the last
       // completed write on count (a command run after it)
       const listed = resultsOf(results, p) ?? [];
@@ -2208,13 +2224,7 @@ async function assertResumable(root: string, plan: Plan, expected: readonly (Exp
       if (leaves.includes(now) || (from >= 0 && listed.slice(from).includes(now))) continue;
       throw new PlanError('stale', `${p} no longer holds what the apply wrote to it before it was interrupted; run ${cli()} apply --rollback, then plan again`);
     }
-    let now: string | null;
-    try {
-      now = digestOf(await readOrNull(root, p));
-    } catch (e) {
-      throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
-    }
-    if (now === want || expected.some((e) => e?.path === p && digestOf(e.after) === now)) continue;
+    if (now === want || steps.some((st) => st.after === now)) continue;
     throw new PlanError('stale', `${p} changed while the apply was interrupted; run ${cli()} apply --rollback, then plan again`);
   }
 }
@@ -3126,9 +3136,12 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // 3. base: what the plan was made against, and what each step finds and leaves. A resume needs every staged copy, the
   // manifest's too, before it writes anything (round 11, row 1): otherwise a failure after it could no longer be undone
   const expected = expectations(plan, record === null ? await baseOnDisk(root, plan) : await resumeCopies(root, record));
+  // Codex re-check R2-9: the checkpoint read once, for the resume check and for the steps the run skips alike
+  let checkpoint: number[] | null = null;
   if (record !== null) {
     await resumeManifest(root, record);
-    await assertResumable(root, plan, expected, await doneSteps(root, plan, journal.pending!), record);
+    checkpoint = await doneSteps(root, plan, journal.pending!);
+    await assertResumable(root, plan, expected, checkpoint, record);
   }
 
   // 4. the transaction
@@ -3139,7 +3152,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     record = await recordOf(root, journal.pending!, env);
   }
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
-  const done = new Set(await doneSteps(root, plan, journal.pending!));
+  const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!)));
   const previouslyDone = done.size;
   const ran: string[][] = [];
   let index: number | null = null;
