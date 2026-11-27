@@ -194,13 +194,13 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
   // A lockfile is taken as it is named: the install rewrites it in place, and through a symlink it would rewrite the
   // file the link leads to (another project's, perhaps outside the repository), so a linked one is refused (PR #21 review).
   const present: (typeof LOCKFILES)[number][] = [];
-  for (const name of [...LOCKFILES, SHRINKWRAP]) {
+  for (const name of [...LOCKFILES, SHRINKWRAP] as const) {
     const st = await lstat(path.join(dir, name)).catch(() => null);
     if (st?.isSymbolicLink()) throw new PackageManagerError(`${rel(name)} is a symlink; the install rewrites it through the link, so make it a plain file`);
     if (name === SHRINKWRAP) {
       // npm reads and writes npm-shrinkwrap.json in preference to package-lock.json (docs.npmjs.com, npm-shrinkwrap-json)
       if (st !== null) throw new PackageManagerError(shrinkwrapRefusal(rel));
-    } else if (st?.isFile()) present.push(name);
+    } else if (st?.isFile()) present.push(name as (typeof LOCKFILES)[number]);
   }
 
   if (present.includes('bun.lock') || present.includes('bun.lockb')) throw new PackageManagerError("Bun isn't supported in izzy-ds 0.1");
