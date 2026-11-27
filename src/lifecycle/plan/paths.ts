@@ -4,6 +4,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { UnsafePathError, isRepoPath, sha256 } from '../../core/safe-fs.js';
 import { CONFIG_PATH } from '../../core/config.js';
+import { HOME_DIR } from '../../core/layout.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type ApplyStep } from './types.js';
 
 export const JOURNAL_PATH = '.izzy-ds/journal.json';
@@ -194,6 +195,18 @@ export function isLineKind(p: string): boolean {
   const base = p.slice(p.lastIndexOf('/') + 1);
   const dot = base.lastIndexOf('.');
   return LINE_FILES.has(base) || (dot > 0 && LINE_EXTENSIONS.has(base.slice(dot + 1).toLowerCase())) || /^astro\.config\.(mjs|js|cjs|ts|mts|cts)$/.test(base);
+}
+
+/**
+ * Why a home file at `p` (repo-relative in the home) can't be mirrored into a consumer, or null (Codex review A1-10): its
+ * mirror at `.izzy-ds/home/<p>`, and a root copy at `p`, are steps of a sync plan, so `p` must pass the plan's rule for
+ * them (isProjectEditPath: no case-fold-unstable letters such as ß, no default-ignorable characters, no device names, no
+ * trailing dot or space). The home's artifact producer and parser ask it, so a home never publishes a file no consumer
+ * can sync.
+ */
+export function mirrorPathProblem(p: string): string | null {
+  if (isProjectEditPath(`${HOME_DIR}/${p}`) && isProjectEditPath(p)) return null;
+  return `${JSON.stringify(p)} can't be mirrored into a consumer: a sync plan refuses that name (a letter whose case fold differs from its lowercase, such as ß, an invisible or control character, a Windows device name, or a trailing dot or space); rename it in the home`;
 }
 
 /**
