@@ -68,6 +68,45 @@ export function isAllowedArtifactPath(p: string): boolean {
   return isDataFilePath(p) && mirrorPathProblem(p) === null;
 }
 
+// Characters Windows refuses in a file name (Win32 "Naming Files": < > : " / \\ | ? *; '/' separates segments and
+// isRepoPath refuses '\\'). mirrorPathProblem already refuses ':', control characters, device names and a trailing dot
+// or space.
+const WINDOWS_RESERVED = /[<>:"|?*\\]/;
+
+/**
+ * Why the files a home artifact lists can't all be mirrored on every consumer's disk, or null (PR #21 re-check R4-9): a
+ * path holding a character Windows refuses (WINDOWS_RESERVED), or two paths a case-insensitive or Unicode-normalising
+ * disk takes for one file, or for a file and a folder (`specs/Header.md` and `specs/header.md/notes.md`), the artifact's
+ * own path among them. `path` is the later path in code-point order; `reason` reads after it. The one rule the producer
+ * (the generator) and every reader of an artifact (parseArtifact, so the fetch and the consumer's check) apply.
+ */
+export function artifactTreeProblem(paths: Iterable<string>): { path: string; reason: string } | null {
+  const sorted = [...paths].sort(byCodePoint);
+  for (const p of sorted) {
+    const bad = WINDOWS_RESERVED.exec(p);
+    if (bad !== null) return { path: p, reason: `holds ${JSON.stringify(bad[0])}, which Windows can't put in a file name, so a consumer there can't mirror it` };
+  }
+  // every folded file, and every folded folder above one, each with the first path that names it
+  const files = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
+  const dirs = new Map<string, string>([[fold('dist'), ARTIFACT_PATH]]);
+  for (const p of sorted) {
+    const f = fold(p);
+    const clash = files.get(f);
+    if (clash !== undefined) return { path: p, reason: `and ${clash} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both` };
+    const asDir = dirs.get(f);
+    if (asDir !== undefined) return { path: p, reason: `is a file where ${asDir} needs a folder of that name on a case-insensitive disk` };
+    files.set(f, p);
+    const segments = f.split('/');
+    for (let i = 1; i < segments.length; i++) {
+      const d = segments.slice(0, i).join('/');
+      const asFile = files.get(d);
+      if (asFile !== undefined) return { path: p, reason: `needs a folder where ${asFile} is a file on a case-insensitive disk` };
+      if (!dirs.has(d)) dirs.set(d, p);
+    }
+  }
+  return null;
+}
+
 const DIGEST = z.string().regex(/^sha256:[0-9a-f]{64}$/, 'must be sha256:<64 lowercase hex characters>');
 const SCHEMA = z.strictObject({
   version: z.literal(1),
@@ -96,6 +135,8 @@ export function parseArtifact(json: string): HomeArtifact {
     if (file === ARTIFACT_PATH) throw new ArtifactError(file, `${ARTIFACT_PATH} lists itself`);
     if (!isAllowedArtifactPath(file)) throw new ArtifactError(file, `${ARTIFACT_PATH} lists ${JSON.stringify(file)}, which isn't a data file path`);
   }
+  const tree = artifactTreeProblem(Object.keys(artifact.files));
+  if (tree !== null) throw new ArtifactError(tree.path, `${ARTIFACT_PATH} lists ${JSON.stringify(tree.path)}, which ${tree.reason}`);
   if (artifact.inputsDigest !== sha256(prettyJson(artifact.files))) {
     throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH}: inputsDigest isn't the digest of its files`);
   }
@@ -176,7 +217,7 @@ export const homeArtifactGenerator: Generator = {
     // `build` never reaches a consumer (roles defaults to ['home']); a defensive guard.
     if (config.role === 'consumer') return [];
     // Loaded here, not at the top: build/run-build.ts imports the generator registry, which imports this module.
-    const [{ fold, generateAll, registryAsWritten }, { generators }] = await Promise.all([import('../../build/run-build.js'), import('../../build/generators.js')]);
+    const [{ generateAll, registryAsWritten }, { generators }] = await Promise.all([import('../../build/run-build.js'), import('../../build/generators.js')]);
 
     // Every other generator's output, in memory (Plan 1: never read another generator's file from disk). A generator whose
     // roles include 'consumer' is left out: the consumer rebuilds its files itself (Plan 1's freshness check covers them).
@@ -250,15 +291,9 @@ export const homeArtifactGenerator: Generator = {
     // R4-8: the bytes git commits are the bytes hashed only while no attribute converts them on `git add`.
     await assertNoCommitConversion(root, [...hashes.keys()], expandedIds);
 
-    // Two paths a case-insensitive or normalising filesystem holds as one can't be mirrored there.
-    const folded = new Map<string, string>();
-    for (const rel of [...hashes.keys()].sort(byCodePoint)) {
-      const other = folded.get(fold(rel));
-      if (other !== undefined) {
-        throw new ArtifactError(rel, `${JSON.stringify(other)} and ${JSON.stringify(rel)} name one file on a case-insensitive or Unicode-normalising filesystem`);
-      }
-      folded.set(fold(rel), rel);
-    }
+    // every consumer's disk must hold the tree (R4-9): the rule parseArtifact applies to what it reads
+    const tree = artifactTreeProblem(hashes.keys());
+    if (tree !== null) throw new ArtifactError(tree.path, `${tree.path} ${tree.reason}`);
 
     const files: Record<string, string> = {};
     for (const rel of [...hashes.keys()].sort(byCodePoint)) files[rel] = hashes.get(rel)!;
@@ -398,7 +433,29 @@ export async function listedTwin(root: string, rel: string, byFold: ReadonlyMap<
     throw err;
   });
   const [x, y] = [await at(rel), await at(twin)];
-  return x !== null && y !== null && x.dev === y.dev && x.ino === y.ino;
+  if (x === null || y === null || x.dev !== y.dev || x.ino !== y.ino) return false;
+  // One inode is not one entry (PR #21 re-check R4-13): on a case-sensitive disk `Button.md` and `button.md` can be two
+  // hard links of one file, both listed by readdir. `rel` came from readdir, so it is an entry; the listed spelling is an
+  // alias of it only when the exact enumeration doesn't hold that spelling as an entry of its own.
+  return !(await enumeratedExactly(root, twin));
+}
+
+// True when every segment of `rel`, from `root` down, is a name readdir lists exactly (not a spelling the disk only
+// resolves to an entry of another name).
+async function enumeratedExactly(root: string, rel: string): Promise<boolean> {
+  let dir = root;
+  for (const seg of rel.split('/')) {
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch (err) {
+      if (isMissing(err) || codeOf(err) === 'ENOTDIR') return false;
+      throw err;
+    }
+    if (!names.includes(seg)) return false;
+    dir = path.join(dir, seg);
+  }
+  return true;
 }
 
 async function verify(root: string, config: Config, pinned: string): Promise<CheckUnitResult[]> {
