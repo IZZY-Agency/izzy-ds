@@ -206,6 +206,11 @@ const transactionSchema = z.strictObject({
   // the record dropped) only while this matches it (completedIn); a journal restored or edited to list an interrupted
   // transaction as applied is a stopped apply, rolled back from its copies.
   completed: digestSchema.optional(),
+  // Codex re-check R2-8: written at begin by an izzy-ds that always records `completed` before the journal entry, so a
+  // record with it and without `completed` never finished, whatever the journal lists. A record without it (an older
+  // izzy-ds's) whose apply the journal lists may have finished or not (legacyCompletion): --rollback keeps its copies
+  // and names both ways on.
+  marksCompletion: z.literal(true).optional(),
   // Codex IMP-1: what the impeccable install step left on disk, read right after it succeeded and recorded before its
   // checkpoint (the journal marking it done), so a resume that skips it records that, never what is on disk by then
   impeccable: z
@@ -223,6 +228,16 @@ const completedIn = (record: PendingRecord, journal: Journal): boolean => {
   const e = journal.entries.find((x) => x.id === record.id);
   return e !== undefined && record.completed === entryDigest(e);
 };
+const legacyCompletion = (record: PendingRecord, journal: Journal): boolean =>
+  record.marksCompletion !== true && record.completed === undefined && journal.entries.some((x) => x.id === record.id);
+const completionUnknown = (id: string) =>
+  new PlanError(
+    'pending',
+    `${JOURNAL_PATH} lists the apply ${id} as applied, but its per-user record, from an older izzy-ds, can't show that the apply finished, and ` +
+      `${stagingDir(id)} still holds the copies from before it, so izzy-ds changed nothing: if that apply finished, move ${stagingDir(id)} out of the repo, ` +
+      `then run ${cli()} apply --rollback, which clears its record; to undo it instead, delete the entry ${id} from ${JOURNAL_PATH}, then run ${cli()} apply --rollback, ` +
+      'which restores the copies',
+  );
 const recordsSchema = z.strictObject({ version: z.literal(1), transactions: z.record(z.string(), transactionSchema) });
 
 // Every repo's pending transaction on this machine, keyed by the repo's real path. The file must pass
@@ -2410,6 +2425,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     journal: journalBefore,
     results: Object.fromEntries([...results].map(([p, ds]) => [p, [...ds]])),
     modes: Object.fromEntries(modes),
+    marksCompletion: true,
   };
   // Round 14, row 4: the per-user record first, before any staging folder exists, so every one this run makes is claimed
   // by its record, which a sweep alone trusts (a stop before the copies are all made leaves a record whose files are as the
@@ -2906,6 +2922,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     // A record marked with its kept list is a rollback stopped in its clean-up (round 11, row 3): rollBack finishes that
     // clean-up and the list is reported again, whether or not its staging folder was swept yet.
     const record = await ownRecord(root, env);
+    if (record !== null && !isMarked(record) && legacyCompletion(record, journal) && (await stagingExists(root, record.id))) throw completionUnknown(record.id);
     if (record !== null && (isMarked(record) || (!completedIn(record, journal) && (await stagingExists(root, record.id))))) {
       const known = await stepsResults(root, record); // round 17, row 4
       return finishedAfterStop(root, known, await rollBack(root, known, journal, env, true));
