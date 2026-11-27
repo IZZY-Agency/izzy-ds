@@ -6,7 +6,7 @@
 // - T2-1: a rollback reads or writes inside the staging folder only while it is the one the record's begin made.
 // - T1-5: the checkout claim names the digest a begin reserves until the journal's `pending` is durable.
 // Every repo, plan, lockfile and file below is a test input; a stop is stopAt's, as after a kill.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -214,18 +214,24 @@ describe.skipIf(!posix)("T2-2: a step's planned bytes saved by the team are neve
 });
 
 describe.skipIf(!posix)('T1-2: a rollback whose checkpoint is gone with the staging folder', { timeout: 60_000 }, () => {
-  it("keeps a file the developer created with a later step's planned bytes, naming it", async () => {
-    await writeRepoFile(f.root, 'docs/a.md', 'a\n');
-    const plan = await planned(f, draft('init', [editA, createNew]));
-    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), progressRename);
-    expect(stop.stopped).toBe(true);
-    expect(read('docs/new.md')).toBeNull();
-    writeFileSync(at('docs/new.md'), NEW); // test input: the developer creates it with the planned contents
-    rmSync(at(stagingDir(plan.digest)), { recursive: true, force: true }); // test input: staging lost
-    const { out } = await rollback();
-    expect(read('docs/new.md')).toBe(NEW);
-    expect(out).toMatch(/docs\/new\.md: izzy-ds can't tell/);
-  });
+  for (const privateLost of [false, true]) {
+    it(`keeps a file the developer created with a later step's planned bytes, naming it${privateLost ? ' (its per-user copy lost too)' : ''}`, async () => {
+      await writeRepoFile(f.root, 'docs/a.md', 'a\n');
+      const plan = await planned(f, draft('init', [editA, createNew]));
+      const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), progressRename);
+      expect(stop.stopped).toBe(true);
+      expect(read('docs/new.md')).toBeNull();
+      writeFileSync(at('docs/new.md'), NEW); // test input: the developer creates it with the planned contents
+      rmSync(at(stagingDir(plan.digest)), { recursive: true, force: true }); // test input: staging lost
+      const own = jsonFiles(f.home, plan.digest).filter((p) => path.basename(p) === `progress-${plan.digest.slice(7)}.json`);
+      expect(own).toHaveLength(1);
+      if (privateLost) rmSync(own[0]!); // test input: and the per-user checkpoint
+      const { out } = await rollback();
+      expect(read('docs/new.md')).toBe(NEW);
+      // with the per-user checkpoint the step is known never to have begun; without it, izzy-ds can't tell
+      expect(out).toMatch(privateLost ? /docs\/new\.md: izzy-ds can't tell/ : /docs\/new\.md: changed since the apply stopped/);
+    });
+  }
 });
 
 describe.skipIf(!posix)('T2-1: a rollback stopped after its kept list was saved, its staging folder replaced meanwhile', { timeout: 60_000 }, () => {
@@ -261,3 +267,37 @@ const safeRead = (p: string) => {
   }
 };
 
+
+describe.skipIf(!posix || process.getuid?.() === 0)('T1-2: a staging folder its group could write (a shared checkout): the private checkpoint is the evidence', { timeout: 60_000 }, () => {
+  // begun, then stopped right before step 1's mark; the team's group may now write the staging folder
+  const shared = async (steps: ApplyStep[]) => {
+    await writeRepoFile(f.root, 'docs/a.md', 'a\n');
+    const plan = await planned(f, draft('init', steps));
+    const begun = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), (op, a) => op === 'rename' && path.basename(a[1] ?? '') === `progress-${plan.digest.slice(7)}.json`);
+    expect(begun.stopped).toBe(true);
+    chmodSync(at(stagingDir(plan.digest)), 0o775); // test input: a shared checkout's group-writable folder
+    return plan;
+  };
+  const privateFile = (digest: string) => path.join(f.home, '.config', 'izzy-ds', `progress-${digest.slice(7)}.json`);
+
+  it("the apply's own created file is removed, its edit restored", async () => {
+    const plan = await shared([editA, createNew]);
+    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), (op, a) => op === 'rename' && a[1] === at('docs/new.md'));
+    expect(stop.stopped).toBe(true);
+    expect(jsonFiles(f.home, plan.digest).some((p) => path.basename(p) === path.basename(privateFile(plan.digest)))).toBe(true);
+    const { out } = await rollback();
+    expect(out).toBeNull();
+    expect([read('docs/a.md'), read('docs/new.md')]).toEqual(['a\n', null]);
+    expect(jsonFiles(f.home, plan.digest).filter((p) => path.basename(p).startsWith('progress-'))).toEqual([]);
+  });
+
+  it("the developer's file with a later step's planned bytes is kept", async () => {
+    const plan = await shared([editA, createNew]);
+    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), (op, a) => op === 'rename' && a[1] === at('docs/a.md'));
+    expect(stop.stopped).toBe(true);
+    writeFileSync(at('docs/new.md'), NEW); // test input: the developer creates it with the planned contents
+    const { out } = await rollback();
+    expect([read('docs/a.md'), read('docs/new.md')]).toEqual(['a\n', NEW]);
+    expect(out).toMatch(/docs\/new\.md: changed since the apply stopped/);
+  });
+});
