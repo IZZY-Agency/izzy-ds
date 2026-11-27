@@ -31,29 +31,42 @@ async function fixture() {
   await writeRepoFile(f.root, 'docs/a.md', 'a\n');
   return { f, plan: await planned(f, draft('init', [editA])) };
 }
-async function stoppedBeforeStaging() {
+// The begin's stop point between the record write and the staging folder: found once (its index is the same in every
+// fresh fixture), so each rollback stop point below costs one fixture and one stopped begin, not a search over the begin's
+// stop points (round-4 cross: the search per point made this test take ten minutes under load).
+async function beginStopPoint(): Promise<number> {
   const probe = await fixture();
   const { ops } = await stopAt(scopeOf(probe.f), null, () => beginTransaction(probe.f.root, probe.plan, probe.f.env));
   await dropFixture(probe.f);
   for (let n = 1; n <= ops; n++) {
     const { f, plan } = await fixture();
-    const stop = await stopAt(scopeOf(f), { n, after: true }, () => beginTransaction(f.root, plan, f.env));
-    if (stop.stopped && recordHolds(f, plan.digest) && !existsSync(path.join(f.root, ...stagingDir(plan.digest).split('/')))) return { f, plan };
-    await dropFixture(f);
+    try {
+      const stop = await stopAt(scopeOf(f), { n, after: true }, () => beginTransaction(f.root, plan, f.env));
+      if (stop.stopped && recordHolds(f, plan.digest) && !existsSync(path.join(f.root, ...stagingDir(plan.digest).split('/')))) return n;
+    } finally {
+      await dropFixture(f);
+    }
   }
   throw new Error('no stop point between the record write and the staging folder');
 }
+async function stoppedBeforeStaging(n: number) {
+  const { f, plan } = await fixture();
+  const stop = await stopAt(scopeOf(f), { n, after: true }, () => beginTransaction(f.root, plan, f.env));
+  expect(stop.stopped && recordHolds(f, plan.digest) && !existsSync(path.join(f.root, ...stagingDir(plan.digest).split('/')))).toBe(true);
+  return { f, plan };
+}
 
-describe.skipIf(process.platform === 'win32')('T1-4: a stop during the takeover keeps the reservation in the claim', { timeout: 1_500_000 }, () => {
+describe.skipIf(process.platform === 'win32')('T1-4: a stop during the takeover keeps the reservation in the claim', { timeout: 120_000 }, () => {
   it('at every stop point of the rollback, a record holding the digest has a claim naming it', async () => {
-    const first = await stoppedBeforeStaging();
+    const at = await beginStopPoint();
+    const first = await stoppedBeforeStaging(at);
     const { ops } = await stopAt(scopeOf(first.f), null, () => rollbackPending(first.f.root, first.f.env));
     await dropFixture(first.f);
     expect(ops).toBeGreaterThan(0);
     let swept = 0;
     for (let n = 1; n <= ops; n++) {
       for (const after of [true]) { // a stop before a call is the stop after the one before it
-        const { f, plan } = await stoppedBeforeStaging();
+        const { f, plan } = await stoppedBeforeStaging(at);
         try {
           const stop = await stopAt(scopeOf(f), { n, after }, () => rollbackPending(f.root, f.env));
           if (!stop.stopped) continue;
