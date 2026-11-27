@@ -10,6 +10,8 @@ import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type ApplyStep } fr
 export const JOURNAL_PATH = '.izzy-ds/journal.json';
 export const MANIFEST_PATH = '.izzy-ds/manifest.json';
 export const STAGING_ROOT = '.izzy-ds/staging';
+/** The checkout's apply claim (Codex review A1-2): user-dir.ts's withApplyLock holds it, with its `.tmp-*` and `.takeover` siblings. */
+export const APPLY_CLAIM_PATH = '.izzy-ds/apply.lock';
 export const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
 /**
@@ -321,6 +323,10 @@ const STATE: readonly string[] = [
   '**/.izzy-ds/cache/**',
   '.izzy-ds/adoption/**',
   '.izzy-ds/adoption-report.md',
+  APPLY_CLAIM_PATH,
+  `${APPLY_CLAIM_PATH}/**`,
+  `${APPLY_CLAIM_PATH}.*`,
+  `${APPLY_CLAIM_PATH}.*/**`,
 ];
 // Never a plan step, a backup or a kit file: git's own files (hooks run code) and installed packages.
 const STATE_SEGMENTS = new Set(['.git', 'node_modules']);

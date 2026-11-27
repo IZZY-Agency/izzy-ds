@@ -133,7 +133,7 @@ describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps i
     const journalTemp = tempNameFor(plan.digest, 'file', JOURNAL_PATH);
     const r = await stopAt(scope, { n: 1, after: false }, () => adoptPending(f.root, f.env), (op, a) => op === 'open' && (a[0] ?? '').endsWith(`${path.sep}${journalTemp}`));
     expect(r.stopped).toBe(true);
-    locksOfStoppedRun(userStateDir(f.env));
+    locksOfStoppedRun(userStateDir(f.env), f.root);
     expect((await loadJournal(f.root)).pending?.id).toBe(plan.digest);
     const record = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { listed?: string }> };
     const listed = Object.values(record.transactions)[0]!.listed!;
@@ -168,7 +168,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
     const journalTemp = tempNameFor(plan.digest, 'file', JOURNAL_PATH);
     expect((await stopAt(scope, { n: 1, after: false }, () => beginTransaction(f.root, plan, f.env), (op, a) => op === 'open' && (a[0] ?? '').endsWith(`${path.sep}${journalTemp}`))).stopped).toBe(true);
-    locksOfStoppedRun(userStateDir(f.env));
+    locksOfStoppedRun(userStateDir(f.env), f.root);
     const file = pendingRecordPath(f.env);
     writeFileSync(file, readFileSync(file, 'utf8').split(plan.digest).join(`sha256:${'d'.repeat(64)}`), { mode: 0o600 });
     const t = await follow();
@@ -211,7 +211,7 @@ describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the
     }).runner;
     const r = await stopAt(scope(), { n: 1, after }, () => applyPlan(f.root, applyOpts(f, plan, { runner })), stop);
     expect(r.stopped).toBe(true);
-    locksOfStoppedRun(userStateDir(f.env)); // as a killed run leaves them, for the CLI runs that follow
+    locksOfStoppedRun(userStateDir(f.env), f.root); // as a killed run leaves them, for the CLI runs that follow
     expect(read('docs/x.md')).toBe('x2\nnpm reformatted\n');
     return plan;
   }
