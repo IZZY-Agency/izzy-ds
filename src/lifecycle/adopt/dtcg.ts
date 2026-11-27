@@ -3,7 +3,7 @@
 // (primitives), one file per mapped appearance of semantic colours aliasing those slots, the project aliases
 // (spec §5.4), the pinned expected output and the contrast pairs. It writes only values the project wrote.
 import type { GeneratedFile } from '../../core/seams.js';
-import { isValidTokenName, platformNames, type DtcgType } from '../../core/names.js';
+import { assertNoCollisions, isValidTokenName, NameCollisionError, platformNames, type DtcgType, type NameToken } from '../../core/names.js';
 import { ALIASES_PATH } from '../../tokens/aliases.js';
 import { toHex, type DtcgColor } from '../../tokens/color.js';
 import { CONTRAST_PATH, type ContrastPair } from '../../tokens/contrast.js';
@@ -159,6 +159,29 @@ export function contrastFile(semanticColors: string[]): GeneratedFile | null {
   return pairs.length === 0 ? null : { path: CONTRAST_PATH, contents: prettyJson({ version: 1, pairs }) };
 }
 
+// A4-13: every UI token name as the registry will take it (platformNames' group and type rules, then no two tokens on one
+// platform name), checked before any file is written: a proposal that would fail its first build is a PlanError naming
+// the cluster, to be renamed on the approval page.
+function assertRegistryNames(uiClusters: readonly ProposalCluster[], semanticNames: readonly string[], prefix: string): void {
+  const tokens: (NameToken & { from: string })[] = [
+    ...uiClusters.map((c) => ({ name: c.proposedName!, type: c.members[0]!.type, from: `cluster ${c.id}` })),
+    ...semanticNames.map((n) => ({ name: n, type: 'color' as const, from: 'appearance mapping' })),
+  ];
+  for (const t of tokens) {
+    try {
+      platformNames(t.name, t.type, prefix);
+    } catch (err) {
+      throw new PlanError('invalid', `the proposal's ${t.from}: ${t.name}: ${(err as Error).message}; rename it on the approval page`);
+    }
+  }
+  try {
+    assertNoCollisions(tokens, prefix);
+  } catch (err) {
+    if (err instanceof NameCollisionError) throw new PlanError('invalid', `the proposal: ${err.message}; rename one of them on the approval page`);
+    throw err;
+  }
+}
+
 /**
  * The token source files for an approved proposal, and the notes for plan.notes (Task 12). `opts.prefix` is the config
  * prefix: an alias named like a token's generated web name (`--<prefix>-radius-control`) is left out, because the
@@ -174,6 +197,10 @@ export function writeTokenSource(p: Proposal, opts: { prefix?: string } = {}): {
   const defaultA = defaultAppearance(mapped);
   const semanticNames = Object.keys(p.appearances[defaultA]!).sort(byCodeUnit);
   const notes: string[] = [];
+  // The UI tokens (semantic and component; primitives are for the token layer only): the ones the generated CSS defines
+  // and the registry names on every platform.
+  const uiClusters = clusters.filter((c) => c.kind !== 'color' && c.tier !== 'primitive');
+  assertRegistryNames(uiClusters, semanticNames, opts.prefix ?? brand);
 
   const brandDoc: Record<string, unknown> = { palette: { $type: 'color', $extensions: tierExtension('primitive') } };
   for (const c of colors) place(brandDoc, c.proposedName!, { $value: slotValue.get(c.proposedName!) });
@@ -214,8 +241,9 @@ export function writeTokenSource(p: Proposal, opts: { prefix?: string } = {}): {
   // semantic token, first cluster wins; only then are the names that reached none noted.
   const generatedWeb = new Set<string>();
   if (opts.prefix !== undefined) {
+    // only the names the generated CSS defines (A4-14): a primitive gets no custom property, so its would-be name is free
     const named: [string, string][] = [
-      ...clusters.map((c): [string, string] => [c.proposedName!, c.members[0]!.type]),
+      ...uiClusters.map((c): [string, string] => [c.proposedName!, c.members[0]!.type]),
       ...semanticNames.map((n): [string, string] => [n, 'color']),
     ];
     for (const [name, type] of named) {
@@ -226,7 +254,13 @@ export function writeTokenSource(p: Proposal, opts: { prefix?: string } = {}): {
       }
     }
   }
-  const semanticFor = (slot: string) => semanticNames.find((t) => p.appearances[defaultA]![t] === slot) ?? null;
+  // each palette slot's first semantic name in sorted order, looked up once (A4-16: a scan per cluster was quadratic)
+  const semanticOf = new Map<string, string>();
+  for (const t of semanticNames) {
+    const slot = p.appearances[defaultA]![t]!;
+    if (!semanticOf.has(slot)) semanticOf.set(slot, t);
+  }
+  const semanticFor = (slot: string) => semanticOf.get(slot) ?? null;
   const targetOf = (c: ProposalCluster) => (c.kind === 'color' ? semanticFor(c.proposedName!) : c.tier === 'semantic' ? c.proposedName! : null);
   const webMembers = (c: ProposalCluster) => c.members.filter((m) => m.platform === 'web' && m.name !== undefined && ALIAS_NAME.test(m.name));
   const web: Record<string, string> = {};

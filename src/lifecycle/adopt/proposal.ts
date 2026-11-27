@@ -5,7 +5,7 @@ import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { differenceEuclidean } from 'culori';
 import { z } from 'zod';
-import { isValidTokenName, type DtcgType } from '../../core/names.js';
+import { isValidTokenName, platformNames, type DtcgType } from '../../core/names.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import type { ImportedValue } from '../../core/seams.js';
 import { requiredStandardTokens, standardMatch, STANDARD_TOKENS } from '../../core/standard-tokens.js';
@@ -177,6 +177,22 @@ function usableName(name: string): string | null {
  * in kebab-case under the kind's group (`spacingLarge` → `dimension.spacing-large`).
  */
 export function suggestName(member: ProposalMember, kind: Kind): string | null {
+  const name = suggestedSpelling(member, kind);
+  return name !== null && fitsRegistry(name, member.type) ? name : null;
+}
+
+// A4-13: a name the registry refuses for this type (a font size under `typography.*`, which needs the composite type) is
+// never suggested; the developer names that cluster on the approval page.
+function fitsRegistry(name: string, type: DtcgType): boolean {
+  try {
+    platformNames(name, type, 'izzy-ds');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function suggestedSpelling(member: ProposalMember, kind: Kind): string | null {
   const raw = member.name;
   if (raw === undefined || raw.length > MAX_NAME_LENGTH) return null;
   if (kind === 'color') {
