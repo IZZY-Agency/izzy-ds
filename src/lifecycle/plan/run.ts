@@ -60,10 +60,20 @@ export const ONLY_DELETE = '--only-delete=';
 export const onlyDeleteArg = (paths: readonly string[]): string => `${ONLY_DELETE}${paths.join(',')}`;
 /** The paths an `--only-delete=` value names (`''`: none). */
 export const onlyDeletePaths = (value: string): string[] => (value === '' ? [] : value.split(','));
-function onlyDeleteProblem(value: string): string | null {
-  const paths = onlyDeletePaths(value);
-  const bad = paths.find((p, i) => !isKitAuthoredPath(p) || !p.startsWith('dist/') || paths.indexOf(p) !== i);
-  return bad === undefined ? null : `--only-delete names kit-authored paths under dist/, each once, not ${JSON.stringify(bad)}`;
+/**
+ * Why an `--only-delete=` value isn't allowed, or null. Codex re-check 3 S1-10: one pass, a repeat found through a set, so
+ * the check costs one path-rule check per named path (`work.paths` counts them; tests read it), never paths squared.
+ */
+export function onlyDeleteProblem(value: string, work: { paths: number } = { paths: 0 }): string | null {
+  const seen = new Set<string>();
+  for (const p of onlyDeletePaths(value)) {
+    work.paths++;
+    if (!isKitAuthoredPath(p) || !p.startsWith('dist/') || seen.has(p)) {
+      return `--only-delete names kit-authored paths under dist/, each once, not ${JSON.stringify(p)}`;
+    }
+    seen.add(p);
+  }
+  return null;
 }
 const sameArgs = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 // A repo-relative POSIX path (no '..', empty, '.' or '\' segment, not absolute) that can't be read as a flag.
