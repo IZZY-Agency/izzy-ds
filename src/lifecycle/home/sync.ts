@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fold } from '../../check/files.js';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, type Config, type HomePin } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
-import { readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
+import { readBytesCapped, readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { codeownersSteps, readOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { finalizePlan } from '../plan/finalize.js';
@@ -29,7 +29,7 @@ import { ARTIFACT_PATH, listedTwin } from './artifact.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
 import { MAX_HOME_FILE_BYTES, MAX_PLAN_TEXT_CHARS } from './limits.js';
-import { assertPlanBudget } from './plan-budget.js';
+import { assertPlanBudget, overBudget } from './plan-budget.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
@@ -62,6 +62,17 @@ async function lstatOf(root: string, rel: string): Promise<BigIntStats | null> {
     if (isMissing(err)) return null;
     throw readFailure(rel, err);
   }
+}
+
+async function cappedBytesOf(root: string, rel: string, cap: number, max: number): Promise<Uint8Array> {
+  let read: Awaited<ReturnType<typeof readBytesCapped>>;
+  try {
+    read = await readBytesCapped(root, rel, cap);
+  } catch (err) {
+    throw readFailure(rel, err);
+  }
+  if (read.tooLarge) throw overBudget(max); // it grew after the budget passed
+  return read.bytes;
 }
 
 async function bytesOf(root: string, rel: string): Promise<Uint8Array> {
@@ -192,7 +203,9 @@ export async function syncSteps(
   const max = limits.maxPlanChars ?? MAX_PLAN_TEXT_CHARS;
   await assertPlanBudget(root, [...mirror, ...copies, ...dropped.map((p) => drop(p, '')), ...copyDrops, ...block.steps], max);
   const drops: ApplyStep[] = [];
-  for (const p of dropped) drops.push(drop(p, sha256(await bytesOf(root, p))));
+  // each dropped file was read by the budget within 3 bytes per character it had left (diskText): read again through one
+  // checked descriptor, never past that, so one that grew after the budget passed is refused, never read whole
+  for (const p of dropped) drops.push(drop(p, sha256(await cappedBytesOf(root, p, 3 * max, max))));
   const steps = [...mirror, ...copies, ...drops, ...copyDrops, ...block.steps];
   // A3-7: a CODEOWNERS the block would push to GitHub's limit is a conflict on its path (codeownersSteps), for the plan
   return { steps, notes: [...notes, ...block.notes], kitBlocks: block.kitBlocks, conflicts: block.conflicts };

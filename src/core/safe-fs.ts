@@ -229,6 +229,29 @@ export async function readTextHeadSafe(root: string, rel: string, maxBytes: numb
 }
 
 /** The file's raw bytes, never decoded: what a digest hashes. */
+/**
+ * At most `maxBytes` bytes of a contained regular file, read through the one checked descriptor (readContained): the
+ * bytes when it holds no more, else `tooLarge` with its size then (never below what was read), having read at most one
+ * byte past the cap. No stat of the path comes first, so a file that grows after a size check is never read whole (Codex
+ * re-check round 2: CODEOWNERS' size check, sync's drop digests). It reads in 64 KiB pieces, so a large cap holds
+ * nothing up front.
+ */
+export async function readBytesCapped(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; size?: number }> {
+  return readContained(root, rel, async (fh) => {
+    const piece = Buffer.alloc(Math.min(maxBytes + 1, 64 * 1024));
+    const parts: Buffer[] = [];
+    let n = 0;
+    while (n <= maxBytes) {
+      const { bytesRead } = await fh.read(piece, 0, Math.min(piece.length, maxBytes + 1 - n), n);
+      if (bytesRead === 0) break;
+      parts.push(Buffer.from(piece.subarray(0, bytesRead)));
+      n += bytesRead;
+    }
+    if (n <= maxBytes) return { bytes: new Uint8Array(Buffer.concat(parts, n)), tooLarge: false };
+    return { bytes: new Uint8Array(0), tooLarge: true, size: Math.max((await fh.stat()).size, n) };
+  });
+}
+
 export async function readBytesSafe(root: string, rel: string): Promise<Uint8Array> {
   return readContained(root, rel, (fh) => fh.readFile());
 }

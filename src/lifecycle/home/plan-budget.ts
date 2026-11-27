@@ -63,7 +63,7 @@ function filePatchLength(rel: string, b: Shown, a: Shown): number {
   return b.chars + a.chars + hunks * HUNK_HEADER + 12 * rel.length + STEP_OVERHEAD;
 }
 
-function overBudget(max: number): PlanError {
+export function overBudget(max: number): PlanError {
   return new PlanError(
     'invalid',
     `the home's files make a plan of more than ${max} characters of file text (each mirrored file, each copy of it at the root and below packageDir, and in plan.diff each file the plan replaces or deletes, as plan.json and plan.diff escape them); nothing was planned or written. Make the home's files smaller`,

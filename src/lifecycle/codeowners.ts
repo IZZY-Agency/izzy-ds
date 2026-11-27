@@ -7,13 +7,13 @@
 // release must never silently change who approves the consumer's files (Task 9 fix round 1): paths under .github/ or
 // .izzy-ds/, a CODEOWNERS host and package manifests are left out with a note, and a block whose implementation lines
 // differ from the block on disk is needs-confirmation.
-import { lstat, readdir } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
 import { fold } from '../check/files.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
-import { UnsafePathError, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
+import { UnsafePathError, readBytesCapped, readTextCapped, sha256 } from '../core/safe-fs.js';
 import type { GeneratedFile, Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
@@ -301,9 +301,10 @@ const TOO_BIG: unique symbol = Symbol('CODEOWNERS too big');
 async function readUtf8Optional(root: string, rel: string): Promise<string | typeof NOT_UTF8 | { [TOO_BIG]: number } | null> {
   let bytes: Uint8Array;
   try {
-    const st = await lstat(path.join(root, ...rel.split('/')));
-    if (st.isFile() && st.size >= CODEOWNERS_MAX_BYTES) return { [TOO_BIG]: st.size };
-    bytes = await readBytesSafe(root, rel);
+    // one checked descriptor, never past the limit (Codex re-check round 2): no stat first that a growing file outruns
+    const read = await readBytesCapped(root, rel, CODEOWNERS_MAX_BYTES - 1);
+    if (read.tooLarge) return { [TOO_BIG]: read.size ?? CODEOWNERS_MAX_BYTES };
+    bytes = read.bytes;
   } catch (err) {
     if (isMissing(err)) return null;
     throw err;
