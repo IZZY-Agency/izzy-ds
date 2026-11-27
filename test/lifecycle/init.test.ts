@@ -1197,7 +1197,9 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     const skill = await applyWritten();
     expect(runs(skill)).toEqual(['run:npm install']);
     expect(fileSteps(skill).length).toBeGreaterThan(0);
-    expect(Object.keys(skill.base).every((p) => p.startsWith('.claude/skills/izzy-ds/'))).toBe(true);
+    // and the lockfile the install rewrites, with its digest (Codex re-check round 2 ruling)
+    expect(Object.keys(skill.base).every((p) => p.startsWith('.claude/skills/izzy-ds/') || p === 'package-lock.json')).toBe(true);
+    expect(Object.keys(skill.base)).toContain('package-lock.json');
 
     // impeccable's skill deleted (test input): only its install is left, izzy-ds's own is left out
     fs.rmSync(path.join(r.root, '.claude/skills/impeccable'), { recursive: true });

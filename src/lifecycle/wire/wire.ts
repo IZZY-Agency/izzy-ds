@@ -52,10 +52,12 @@ export async function defaultAgents(root: string): Promise<AgentId[]> {
 }
 
 /** detectPackageManager, with its refusal as PlanError('invalid') (the command returns 2). */
-export async function packageInfo(root: string, packageDir: string): Promise<{ pm: PackageManager; lockfile: string }> {
+// `lockfile`: the one the install rewrites (a workspace member's is its workspace root's); `conflict`: why planning can't
+// tell which, or why it is outside the repository (Codex re-check round 2 ruling), for the plan's conflicts
+export async function packageInfo(root: string, packageDir: string): Promise<{ pm: PackageManager; lockfile: string; conflict?: string }> {
   try {
     const info = await detectPackageManager(root, packageDir);
-    return { pm: info.pm, lockfile: info.lockfile };
+    return { pm: info.pm, lockfile: info.lockfile, ...(info.conflict === undefined ? {} : { conflict: info.conflict }) };
   } catch (e) {
     if (e instanceof PackageManagerError) throw new PlanError('invalid', e.message);
     throw e;
@@ -83,13 +85,13 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     );
   }
   const packageDir = configured ?? opts.packageDir ?? '.';
-  const { pm, lockfile } = await packageInfo(root, packageDir);
+  const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
   const agents = opts.agents ?? (await defaultAgents(root));
   const version = kitVersion(deps.pkgRoot);
   const impeccable = impeccableInstall(await loadCompat(), agents);
 
   const steps: ApplyStep[] = [impeccable.step, ...(await skillSteps(agents, deps.pkgRoot)), ...(await agentsSteps(agents, deps.pkgRoot)), gitignoreStep()];
-  const conflicts: Conflict[] = [];
+  const conflicts: Conflict[] = lockConflict === undefined ? [] : [{ path: lockfile, reason: lockConflict }];
   const manifest = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let pkgJson: string | null = null;
   try {
@@ -140,7 +142,9 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
   return finalizePlan(
     root,
-    { command, phase: 'wire', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, notes, hooks: impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })), next, kitBlocks, skip },
+    // the lockfile the install rewrites, with its digest at plan time in `base` (round 2 ruling): an apply refuses the plan
+    // once it changed
+    { command, phase: 'wire', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, notes, hooks: impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })), next, kitBlocks, skip, reads: [lockfile] },
     deps.pkgRoot,
     deps.env,
   );

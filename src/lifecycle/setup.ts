@@ -39,7 +39,7 @@ import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wir
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { onlyDeleteArg } from './plan/run.js';
+import { PM_COMMANDS, onlyDeleteArg } from './plan/run.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -375,7 +375,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (onDisk !== null) assertPackageDir(onDisk.packageDir, CONFIG_PATH); // detect's gate, before its first use
   if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
-  const { pm } = await packageInfo(root, packageDir);
+  const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
   let owners: string[] | undefined;
   if (opts.owners !== undefined) {
     try {
@@ -532,7 +532,22 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     root,
     // a re-run where every file step dropped: nothing changed, so there is nothing to build either. finalizePlan leaves
     // the run steps out before it digests the plan, so plan.json holds the steps its digest covers.
-    { command: opts.mode, phase: 'setup', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks, notes, next, kitBlocks, runsNeedFileSteps: true },
+    // the lockfile the adapters' installs rewrite, its digest in `base` (Codex re-check round 2 ruling, as the wire's)
+    {
+      command: opts.mode,
+      phase: 'setup',
+      createdAt: opts.createdAt,
+      packageManager: pm,
+      packageDir,
+      steps,
+      conflicts: lockConflict === undefined || !steps.some((st) => st.kind === 'run' && st.command[0] === PM_COMMANDS[pm].install[0]) ? conflicts : [...conflicts, { path: lockfile, reason: lockConflict }],
+      hooks,
+      notes,
+      next,
+      kitBlocks,
+      runsNeedFileSteps: true,
+      reads: [lockfile],
+    },
     pkgRoot,
     deps.env,
   );

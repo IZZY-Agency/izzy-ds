@@ -4,7 +4,7 @@
 // and assertPackageDir on the config's value before its first use) and sync (assertPackageDir on the config's value) gate
 // it before they use it, and so must every later lifecycle command. The CI workflow renderer and the config schema accept
 // more than this gate does (any isRepoPath); the commands never hand them more (PR #21 review).
-import { lstat, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Adapter } from '../core/adapter.js';
@@ -54,8 +54,12 @@ export class PackageManagerError extends Error {
 
 export interface PackageManagerInfo {
   pm: PackageManager;
-  lockfile: string; // repo-relative
+  // repo-relative: the lockfile the install in packageDir rewrites (installLockfile): packageDir's own, or the root's of
+  // the workspace that lists it (Codex re-check round 2 ruling)
+  lockfile: string;
   packageManagerField: string | null; // package.json's `packageManager`, when it is a string
+  // why planning can't tell which lockfile the install rewrites, or would rewrite one outside the repository: a conflict
+  conflict?: string;
 }
 
 const SEGMENT = /^[A-Za-z0-9._-]+$/;
@@ -206,6 +210,9 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
 
   if (present.includes('bun.lock') || present.includes('bun.lockb')) throw new PackageManagerError("Bun isn't supported in izzy-ds 0.1");
   if (present.length === 0) {
+    // a workspace member keeps no lockfile of its own: the workspace root's is the one its install rewrites
+    const member = await memberOfWorkspace(root, packageDir);
+    if (member !== null) return member;
     throw new PackageManagerError(
       'no lockfile found; izzy-ds installs as a pinned dev dependency, so create one first (npm install, pnpm install or yarn install)',
     );
@@ -241,7 +248,130 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
       );
     }
   }
-  return { pm, lockfile: rel(lock), packageManagerField: field };
+  const rewrites = await installLockfile(root, packageDir, pm);
+  return 'lockfile' in rewrites ? { pm, lockfile: rewrites.lockfile, packageManagerField: field } : { pm, lockfile: rel(lock), packageManagerField: field, conflict: rewrites.conflict };
+}
+
+// Codex re-check round 2 ruling (workspaces): an install started in a workspace member rewrites the workspace root's
+// lockfile, not the package's. What the tools do (ledger codex2/x/ws-probe*.txt: npm 10.9, pnpm 12.23, Yarn 1.22, each
+// after a devDependency edit): pnpm and Yarn, started in a package the nearest workspace above lists, rewrite the
+// workspace root's lockfile (pnpm: a folder its pnpm-workspace.yaml doesn't list writes its own); npm given
+// `--prefix <packageDir>` (apply's form for every packageDir but '.') rewrites `<packageDir>/package-lock.json` whatever
+// workspace lists it, and npm at '.' (no prefix) in a repo an outer workspace lists rewrites the outer lockfile.
+const MARKER_CAP = 1024 * 1024;
+// pattern syntax beyond literal segments, `*` and `**`: negations, braces, classes, `?` and escapes decide nothing here
+const UNMATCHABLE = /[!?{}[\]\\]/;
+type Marker = { file: string; patterns: string[] } | { file: string; unreadable: string };
+
+// The workspace a folder declares for `kind` (pnpm: pnpm-workspace.yaml's `packages`; npm and Yarn: package.json's
+// `workspaces`, a list or `{ packages: [...] }`), null when it declares none. Read with plain reads, capped: the folder
+// may be above the repository.
+async function markerAt(dir: string, kind: 'pnpm' | 'package'): Promise<Marker | null> {
+  const file = path.join(dir, kind === 'pnpm' ? 'pnpm-workspace.yaml' : 'package.json');
+  const st = await lstat(file).catch(() => null);
+  if (st === null) return null;
+  if (!st.isFile() || st.size > MARKER_CAP) return { file, unreadable: `isn't a plain file of at most ${MARKER_CAP} bytes` };
+  let data: unknown;
+  try {
+    const text = await readFile(file, 'utf8');
+    data = kind === 'pnpm' ? parseYaml(text, { maxAliasCount: 0 }) : JSON.parse(text);
+  } catch {
+    return kind === 'pnpm' ? { file, unreadable: "doesn't parse" } : null; // an unparsable package.json declares nothing npm would read
+  }
+  const record = data !== null && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  let list: unknown = kind === 'pnpm' ? (record?.packages ?? []) : record !== null && Object.hasOwn(record, 'workspaces') ? record.workspaces : undefined;
+  if (list === undefined) return null;
+  if (kind === 'package' && list !== null && typeof list === 'object' && !Array.isArray(list)) list = (list as Record<string, unknown>).packages ?? [];
+  if (!Array.isArray(list) || !list.every((p) => typeof p === 'string')) return { file, unreadable: 'has a package list izzy-ds can\'t read' };
+  return { file, patterns: list as string[] };
+}
+
+function segmentsMatch(pattern: readonly string[], rel: readonly string[]): boolean {
+  if (pattern.length === 0) return rel.length === 0;
+  if (pattern[0] === '**') return segmentsMatch(pattern.slice(1), rel) || (rel.length > 0 && segmentsMatch(pattern, rel.slice(1)));
+  if (rel.length === 0) return false;
+  const one = new RegExp(`^${pattern[0]!.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
+  return one.test(rel[0]!) && segmentsMatch(pattern.slice(1), rel.slice(1));
+}
+
+type Listing = { dir: string; file: string } | { file: string; undecided: string } | null;
+// The nearest workspace above packageDir that lists it (pnpm: the nearest pnpm-workspace.yaml decides; npm and Yarn: each
+// package.json with `workspaces` on the way up to `/`), or why izzy-ds can't tell.
+async function listingWorkspace(root: string, packageDir: string, kind: 'pnpm' | 'package'): Promise<Listing> {
+  const start = path.join(await realpath(root), ...(packageDir === '.' ? [] : packageDir.split('/')));
+  for (let dir = path.dirname(start); ; dir = path.dirname(dir)) {
+    const marker = await markerAt(dir, kind);
+    if (marker !== null) {
+      if ('unreadable' in marker) return { file: marker.file, undecided: marker.unreadable };
+      const rel = path.relative(dir, start).split(path.sep);
+      const bad = marker.patterns.find((p) => UNMATCHABLE.test(p) || p.trim() === '' || p.startsWith('/'));
+      if (bad !== undefined) return { file: marker.file, undecided: `has a package pattern izzy-ds can't match (${escapeControls(bad)})` };
+      const listed = marker.patterns.some((p) => segmentsMatch(p.replace(/^\.\//, '').replace(/\/+$/, '').split('/'), rel));
+      if (listed) return { dir, file: marker.file };
+      if (kind === 'pnpm') return null;
+    }
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+const toolOf = (pm: PackageManager) => (pm === 'npm' ? 'npm' : pm === 'pnpm' ? 'pnpm' : 'yarn');
+
+/**
+ * The repo-relative lockfile the install izzy-ds runs in packageDir rewrites (apply's form: npm with `--prefix
+ * <packageDir>` unless it is '.', pnpm and Yarn started in packageDir), or a conflict when izzy-ds can't tell, or when it
+ * is outside the repository.
+ */
+export async function installLockfile(root: string, packageDir: string, pm: PackageManager): Promise<{ lockfile: string } | { conflict: string }> {
+  const own = packageDir === '.' ? LOCKFILE_OF[pm] : `${packageDir}/${LOCKFILE_OF[pm]}`;
+  if (pm === 'npm' && packageDir !== '.') return { lockfile: own };
+  const ws = await listingWorkspace(root, packageDir, pm === 'pnpm' ? 'pnpm' : 'package');
+  if (ws === null) return { lockfile: own };
+  const real = await realpath(root);
+  const shown = (abs: string) => {
+    const rel = path.relative(real, abs);
+    return escapeControls(rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : abs);
+  };
+  const tool = toolOf(pm);
+  const lock = path.join(path.dirname(ws.file), LOCKFILE_OF[pm]);
+  if ('undecided' in ws) {
+    return { conflict: `${shown(ws.file)} ${ws.undecided}, so it can't tell whether ${tool} install in ${packageDir} rewrites ${shown(lock)} or ${own}; list ${packageDir} by its path, or set packageDir to the workspace root` };
+  }
+  const rel = path.relative(real, lock);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return {
+      conflict: `the ${tool} workspace at ${escapeControls(ws.dir)} lists this package, so ${tool} install here rewrites ${escapeControls(lock)}, outside the repository; run izzy-ds from that workspace's root, or remove this package from its workspaces`,
+    };
+  }
+  const at = rel.split(path.sep).join('/');
+  if (!(await lstat(lock).then((s) => s.isFile() && !s.isSymbolicLink(), () => false))) {
+    return { conflict: `${shown(ws.file)} lists ${packageDir}, so ${tool} install there rewrites ${escapeControls(at)}, which isn't a plain file; run ${tool} install at the workspace root first` };
+  }
+  return { lockfile: at };
+}
+
+// packageDir has no lockfile: the workspace inside the repository that lists it, detected at its own root (its lockfile,
+// its packageManager field). npm's install of a member names it with --prefix, which would make the member a lockfile
+// of its own, so that is refused naming the way out. null: no workspace lists it.
+async function memberOfWorkspace(root: string, packageDir: string): Promise<PackageManagerInfo | null> {
+  if (packageDir === '.') return null;
+  const real = await realpath(root);
+  for (const kind of ['pnpm', 'package'] as const) {
+    const ws = await listingWorkspace(root, packageDir, kind);
+    if (ws === null || !('dir' in ws)) continue;
+    const at = path.relative(real, ws.dir);
+    if (at.startsWith('..') || path.isAbsolute(at)) continue;
+    const wsDir = at === '' ? '.' : at.split(path.sep).join('/');
+    const info = await detectPackageManager(root, wsDir);
+    if ((kind === 'pnpm') !== (info.pm === 'pnpm')) continue;
+    if (info.pm === 'npm') {
+      const where = wsDir === '.' ? 'the repository root (package.json)' : `${wsDir} (${wsDir}/package.json)`;
+      throw new PackageManagerError(
+        `${packageDir} is a package of the npm workspace at ${where}, but npm --prefix ${packageDir} install would give ${packageDir} a lockfile of its own beside ${info.lockfile}; set packageDir to the workspace root (${wsDir}), or create ${packageDir}/package-lock.json first`,
+      );
+    }
+    return info;
+  }
+  return null;
 }
 
 /**
@@ -270,7 +400,7 @@ export async function assertInstallTarget(root: string, packageDir: string, pm: 
   const dir = path.join(await realpath(root), ...(packageDir === '.' ? [] : packageDir.split('/')));
   const lock = LOCKFILE_OF[pm];
   const st = await lstat(path.join(dir, lock)).catch(() => null);
-  if (st === null || !st.isFile()) throw stale(`${rel(lock)} isn't a plain file any more`);
+  if (st !== null && !st.isFile()) throw stale(`${rel(lock)} isn't a plain file any more`);
   if (pm === 'npm' && (await lstat(path.join(dir, SHRINKWRAP)).catch(() => null)) !== null) {
     throw stale(`${rel(SHRINKWRAP)} is there now and npm would rewrite it instead of ${rel(lock)}`);
   }
@@ -278,9 +408,14 @@ export async function assertInstallTarget(root: string, packageDir: string, pm: 
   try {
     now = await detectPackageManager(root, packageDir);
   } catch (e) {
-    if (e instanceof PackageManagerError) throw stale(`${rel(lock)} was planned, but now ${e.message}`);
+    if (e instanceof PackageManagerError) throw stale(st === null ? `${rel(lock)} isn't a plain file any more` : `${rel(lock)} was planned, but now ${e.message}`);
     throw e;
   }
   if (now.pm !== pm) throw stale(`${rel(lock)} was planned for ${pm}, but ${packageDir === '.' ? 'the project' : packageDir} is a ${now.pm} project now`);
+  // the lockfile the install rewrites (round 2 ruling: a workspace member's is its workspace root's), a plain file still;
+  // the plan's `base` holds its digest, which the apply checked before it began
+  if (now.conflict !== undefined) throw stale(now.conflict);
+  const rewritten = await lstat(path.join(await realpath(root), ...now.lockfile.split('/'))).catch(() => null);
+  if (rewritten === null || !rewritten.isFile()) throw stale(`${escapeControls(now.lockfile)} isn't a plain file any more`);
   return dir;
 }

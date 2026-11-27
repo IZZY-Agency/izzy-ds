@@ -231,9 +231,13 @@ type PendingRecord = z.infer<typeof transactionSchema>;
 // The digest a record's `completed` holds for a journal entry, and whether `journal` lists `record`'s transaction as the
 // applied one it finished (Codex A2-5).
 // The plan's read-only inputs (Codex A4-8, re-check R4-7): its `base` paths no step changes, in base's order.
+// Codex re-check round 2 ruling (workspaces): the lockfile a plan's package-manager step rewrites is in `base`, checked
+// before the apply begins (baseOnDisk), and is the install's to change, so it is no read-only input
+const LOCKFILE_NAMES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']);
 const readsOf = (plan: Plan): string[] => {
   const touched = new Set(plan.steps.flatMap((st) => (stepPath(st) === null ? [] : [stepPath(st)!])));
-  return Object.keys(plan.base).filter((p) => !touched.has(p));
+  const installs = plan.packageManager !== null && plan.steps.some((st) => st.kind === 'run' && st.command[0] === PM_COMMANDS[plan.packageManager!].install[0]);
+  return Object.keys(plan.base).filter((p) => !touched.has(p) && !(installs && LOCKFILE_NAMES.has(path.posix.basename(p))));
 };
 const entryDigest = (e: JournalEntry): string => sha256(canonicalJson(e));
 const completedIn = (record: PendingRecord, journal: Journal): boolean => {
