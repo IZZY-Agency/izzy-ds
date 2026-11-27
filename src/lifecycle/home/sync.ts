@@ -24,7 +24,7 @@ import { readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core
 import { codeownersSteps, readOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { finalizePlan } from '../plan/finalize.js';
-import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
+import { PlanError, type ApplyStep, type Conflict, type Plan } from '../plan/types.js';
 import { ARTIFACT_PATH, listedTwin } from './artifact.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
@@ -129,7 +129,7 @@ export async function syncSteps(
   owners: string[],
   command: SyncingCommand = 'sync',
   limits: { maxPlanChars?: number } = {}, // tests lower MAX_PLAN_TEXT_CHARS
-): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string> }> {
+): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string>; conflicts: Conflict[] }> {
   const listed = Object.keys(fetched.artifact.files).sort(byCodePoint);
   const contents = (p: string): string => {
     const bytes = fetched.files.get(p);
@@ -185,7 +185,8 @@ export async function syncSteps(
   const block = await codeownersSteps(root, config, specFiles, owners);
   const steps = [...mirror, ...copies, ...drops, ...copyDrops, ...block.steps];
   assertPlanText(steps, limits.maxPlanChars ?? MAX_PLAN_TEXT_CHARS);
-  return { steps, notes: [...notes, ...block.notes], kitBlocks: block.kitBlocks };
+  // A3-7: a CODEOWNERS the block would push to GitHub's limit is a conflict on its path (codeownersSteps), for the plan
+  return { steps, notes: [...notes, ...block.notes], kitBlocks: block.kitBlocks, conflicts: block.conflicts };
 }
 
 // A4-12: the file text of every step, as plan.json escapes it, counted one step at a time before the plan is built, so a
@@ -285,7 +286,7 @@ export async function planSync(
   ];
   return finalizePlan(
     root,
-    { command: 'sync', phase: 'sync', createdAt: opts.createdAt, packageDir: config.packageDir, steps: [...sync.steps, pinStep], notes, next: [], kitBlocks: sync.kitBlocks },
+    { command: 'sync', phase: 'sync', createdAt: opts.createdAt, packageDir: config.packageDir, steps: [...sync.steps, pinStep], conflicts: sync.conflicts, notes, next: [], kitBlocks: sync.kitBlocks },
     deps.pkgRoot,
     deps.env,
   );

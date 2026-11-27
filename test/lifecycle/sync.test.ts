@@ -159,6 +159,21 @@ const checkCtx = (root: string, config: Config) =>
 const pathsOf = (steps: ApplyStep[], kind: ApplyStep['kind']) => steps.filter((s) => s.kind === kind).map((s) => ('path' in s ? s.path : ''));
 
 describe('izzy-ds sync', { timeout: 60_000 }, () => {
+  // Codex review A3-7 (cross item c/3): codeownersSteps' conflict for a CODEOWNERS the block would push to GitHub's 3 MB
+  // limit reaches the plan through syncSteps and planSync, never a plan that silently drops the block
+  it('plans a conflict, not the block, for a CODEOWNERS the block would push over 3,000,000 bytes', async () => {
+    const rule = '* @octo-org/everyone\n';
+    const comment = `# ${'x'.repeat(97)}\n`; // test input: a team CODEOWNERS of comment lines just under the limit
+    const team = comment.repeat(Math.floor((3_000_000 - 10 - rule.length) / comment.length)) + rule;
+    const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n`, '.github/CODEOWNERS': team });
+    const { code, io } = await sync(c);
+    expect(io.stderr).toEqual([]);
+    expect(code).toBe(1);
+    const plan = await readPlan(c.root);
+    expect(plan.steps.filter((s) => s.kind === 'managed-block' && s.path === '.github/CODEOWNERS')).toEqual([]);
+    expect(plan.conflicts).toContainEqual({ path: '.github/CODEOWNERS', reason: expect.stringMatching(/GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more/) });
+  });
+
   it('plans a create for every listed file and the artifact; after apply the mirror loads, the root copies match and the home check passes', async () => {
     const c = consumer();
     const v1 = rel('0.1.0');
