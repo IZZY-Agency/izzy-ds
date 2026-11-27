@@ -549,17 +549,32 @@ const OWNER_FILE = 'owner.json';
 // The owner record in the lock folder `dir`, or null when there is none or it doesn't read as one. `dir` and its
 // owner.json are looked at with lstat first: neither is ever read through a symlink.
 async function lockOwner(dir: string): Promise<LockOwner | null> {
-  if (!(await lstat(dir).catch(() => null))?.isDirectory()) return null;
-  if (!(await lstat(path.join(dir, OWNER_FILE)).catch(() => null))?.isFile()) return null;
+  const read = await ownerRecord(dir);
+  return read.kind === 'owner' ? read.owner : null;
+}
+
+// What a lock folder's owner.json says (Codex re-check 3 S1-4, S2-3): no file there ('absent'), the owner record holdLock
+// writes ('owner': exactly its three fields), or anything else ('invalid': not a plain file, unreadable, past 4 KiB, not
+// JSON, another shape), which is never taken for an absent one: a folder holding it isn't shown to be izzy-ds's.
+async function ownerRecord(dir: string): Promise<{ kind: 'absent' } | { kind: 'invalid' } | { kind: 'owner'; owner: LockOwner }> {
+  if (!(await lstat(dir).catch(() => null))?.isDirectory()) return { kind: 'absent' };
+  const st = await lstat(path.join(dir, OWNER_FILE)).catch(() => null);
+  if (st === null) return { kind: 'absent' };
+  if (!st.isFile()) return { kind: 'invalid' };
   try {
-    const o = JSON.parse(await readTextSafe(dir, OWNER_FILE)) as Partial<LockOwner> | null;
-    if (typeof o?.pid === 'number' && Number.isInteger(o.pid) && o.pid > 0 && typeof o.startedAt === 'string' && typeof o.host === 'string') {
-      return { pid: o.pid, startedAt: o.startedAt, host: o.host };
+    const read = await readTextCapped(dir, OWNER_FILE, 4096);
+    const o: unknown = read.tooLarge ? null : JSON.parse(read.text);
+    if (o !== null && typeof o === 'object' && !Array.isArray(o)) {
+      const r = o as Record<string, unknown>;
+      const keys = Object.keys(r).sort().join(',');
+      if (keys === 'host,pid,startedAt' && typeof r.pid === 'number' && Number.isInteger(r.pid) && r.pid > 0 && typeof r.startedAt === 'string' && typeof r.host === 'string') {
+        return { kind: 'owner', owner: { pid: r.pid, startedAt: r.startedAt, host: r.host } };
+      }
     }
   } catch {
-    // not JSON
+    // unreadable, or not JSON
   }
-  return null;
+  return { kind: 'invalid' };
 }
 
 // Stale only when its process is gone: a lock is never too old, so a long `npm install` keeps it. A process on another
@@ -603,8 +618,9 @@ const RELEASED_NAME = /\.tmp-([1-9][0-9]*)-[0-9a-f]{16}-released$/;
 // The owner a lock temp folder records: its owner.json, else the pid (and host) its name carries; null when neither does.
 // A released folder's name carries no host tag: the state folder is per user, so it is taken to be this host's.
 async function tempOwner(entry: string): Promise<LockOwner | null> {
-  const owner = await lockOwner(entry);
-  if (owner !== null) return owner;
+  const read = await ownerRecord(entry);
+  if (read.kind === 'owner') return read.owner;
+  if (read.kind === 'invalid') return null; // never the name's pid over an owner.json izzy-ds didn't write (S1-4, S2-3)
   const released = RELEASED_NAME.exec(entry);
   if (released !== null) return { pid: Number(released[1]), startedAt: '', host: hostname() };
   const m = TEMP_NAME.exec(entry);
@@ -619,13 +635,31 @@ const CLAIM_FILE = (name: string) => name === OWNER_FILE || /^\.izzy-tmp-[0-9a-f
 // temp files), then the folder (rmdir leaves it when anything else is in it). Never through a symlink. `shared`: a
 // checkout claim's folder, in the repository (Codex re-check R1-2, R2-4): only the files holdLock puts there (CLAIM_FILE)
 // are removed, and anything else in it keeps the folder.
+//
+// Codex re-check 3 S1-4, S2-3. Invariant: nothing in a lock folder is removed unless every entry in it is a plain file
+// izzy-ds itself puts there (CLAIM_FILE; in a per-user lock also the record the lock guards, staged there) and its
+// owner.json, when there, is izzy-ds's owner record; and the folder is still the one first looked at (dev/ino) before each
+// removal. Anything else keeps the whole folder untouched, so a team's file under a lock-shaped name is never lost.
 async function removeLockFolder(dir: string, shared = false): Promise<void> {
-  if (!(await lstat(dir).catch(() => null))?.isDirectory()) return;
-  for (const name of await readdir(dir)) {
-    if (shared && !CLAIM_FILE(name)) continue;
-    if ((await lstat(path.join(dir, name)).catch(() => null))?.isFile()) await removeFileSafe(dir, name);
+  const first = await lstat(dir).catch(() => null);
+  if (!first?.isDirectory()) return;
+  const names = await readdir(dir);
+  const base = path.basename(dir);
+  const guarded = base.indexOf('.lock') > 0 ? base.slice(0, base.indexOf('.lock')) : null; // `<record>.lock…`
+  for (const name of names) {
+    if (!(CLAIM_FILE(name) || (!shared && name === guarded))) return;
+    if (!(await lstat(path.join(dir, name)).catch(() => null))?.isFile()) return;
   }
-  await rmdir(dir);
+  if ((await ownerRecord(dir)).kind === 'invalid') return;
+  const still = async () => {
+    const now = await lstat(dir).catch(() => null);
+    return now !== null && now.isDirectory() && now.dev === first.dev && now.ino === first.ino;
+  };
+  for (const name of names) {
+    if (!(await still())) return;
+    await removeFileSafe(dir, name);
+  }
+  if (await still()) await rmdir(dir);
 }
 
 // The leftovers of runs killed before their lock folder was renamed into place (or after it was renamed away): a
