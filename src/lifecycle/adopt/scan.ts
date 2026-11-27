@@ -4,7 +4,7 @@
 // REPORT_PATH, and nothing else (global constraints).
 //
 // Hostile repos: the scan itself reads only two root files, each through Plan 0's contained read (a symlink out of the
-// repo, a FIFO or a folder is refused, never followed), the DESIGN.md through a read bounded at MAX_FILE_BYTES + 1 bytes.
+// repo, a FIFO or a folder is refused, never followed), each through a read bounded at MAX_FILE_BYTES + 1 bytes.
 // A PRODUCT.md or DESIGN.md that can't be used (a link izzy-ds doesn't follow, unreadable, too large, frontmatter it can't
 // read) is never an error: it is carried in `problems` and shown in the report. The walking of source trees is the
 // adapters' (`Adapter.scan`), under their own budgets.
@@ -52,10 +52,15 @@ export async function runScan(root: string, adapters: readonly Adapter[]): Promi
   const design = await probe(root, DESIGN_MD);
   const problems: NonNullable<ScanResult['problems']> = {};
   if (product.problem) problems.product = product.problem;
+  else if (product.found) {
+    // read, bounded, as DESIGN.md is (A4-19): a stat alone says nothing of whether izzy-ds can read it, or of its size
+    const read = await readBounded(root, PRODUCT_MD);
+    if ('problem' in read) problems.product = read.problem;
+  }
   let values: ImportedValue[] = [];
   if (design.problem) problems.design = design.problem;
   else if (design.found) {
-    const read = await readDesign(root);
+    const read = await readBounded(root, DESIGN_MD);
     if ('problem' in read) problems.design = read.problem;
     else {
       const parsed = designValues(read.text);
@@ -93,9 +98,10 @@ async function probe(root: string, rel: string): Promise<{ found: boolean; probl
   }
 }
 
-async function readDesign(root: string): Promise<{ text: string } | { problem: FileProblem }> {
+// PRODUCT.md or DESIGN.md through the contained read bounded at MAX_FILE_BYTES + 1 bytes: its text, or the problem.
+async function readBounded(root: string, rel: string): Promise<{ text: string } | { problem: FileProblem }> {
   try {
-    const { text, tooLarge } = await readTextCapped(root, DESIGN_MD, MAX_FILE_BYTES);
+    const { text, tooLarge } = await readTextCapped(root, rel, MAX_FILE_BYTES);
     return tooLarge ? { problem: { kind: 'too-large', detail: '' } } : { text };
   } catch (err) {
     return { problem: problemOf(err) };
