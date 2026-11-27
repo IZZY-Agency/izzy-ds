@@ -39,7 +39,7 @@ import { z } from 'zod';
 import { adapters } from '../../adapters/index.js';
 import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
-import { isRepoPath, mkdirSafe, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
+import { isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { EXACT_VERSION, cliCommand, kitVersion, localCli } from '../package.js';
@@ -2360,13 +2360,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   // record of this user's claims it, no owner.json makes it this run's): it may hold the only copies of an apply whose
   // record is lost, so it is never written into, and a begin that fails never removes it (beginFailed removes only the
   // folder this run made, which this check makes the only one there can be under the apply lock)
-  if (await stagingExists(root, plan.digest)) {
-    throw new PlanError(
-      'pending',
-      `${stagingDir(plan.digest)} already exists, and no apply izzy-ds can finish claims it: it may hold the only copies from before an earlier apply of this plan, so izzy-ds changed nothing; ` +
-        `run ${cli()} apply --rollback --adopt to list it, or move it out of the repo once you no longer need it, then apply again`,
-    );
-  }
+  if (await stagingExists(root, plan.digest)) throw new PlanError('pending', stagingTaken(plan.digest));
   const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
   const real: [string, { dir: string; dev: string | null; ino: string | null; birth: string }][] = [];
   const segments = new Map<string, SegmentId>();
@@ -2421,25 +2415,61 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   // by its record, which a sweep alone trusts (a stop before the copies are all made leaves a record whose files are as the
   // plan saw them: --rollback restores nothing and finishes). Then who begins it (round 13, row 1(a); round 14, row 3: with
   // its name and gid) in owner.json, before any copy, then the copies, then the journal's `pending`, the same owner in it.
+  const reserved: Reserved = {};
   try {
-    await begin(root, plan, env, journal, record, backups, initial, modes, manifest, startedAt);
+    await begin(root, plan, env, journal, record, backups, initial, modes, manifest, startedAt, reserved);
   } catch (e) {
     if (e instanceof PlanError || e instanceof ApplyError) throw e;
-    throw await beginFailed(root, plan.digest, env, e);
+    throw await beginFailed(root, plan.digest, env, e, reserved.made);
   }
 }
 
+// Codex re-check R2-2: the staging folder this begin made, as mkdir made it (exclusively: a folder already at its name,
+// put there after the check above, is never taken for this run's), and the check each begin write and the failure
+// clean-up make that the folder there is still that one.
+interface Reserved {
+  made?: FolderIdentity;
+}
+async function stillReserved(root: string, id: string, made: FolderIdentity): Promise<boolean> {
+  const st = await lstat(path.join(await resolveInside(root, '.'), ...stagingDir(id).split('/')), { bigint: true }).catch(() => null);
+  return st !== null && st.isDirectory() && st.dev === made.dev && st.ino === made.ino && (made.birth === 0n || st.birthtimeNs === made.birth);
+}
+const notReserved = (id: string) =>
+  new Error(`${stagingDir(id)} is no longer the folder this apply made for its copies; izzy-ds wrote nothing more into it and leaves it as it is`);
+// Makes `.izzy-ds/staging/<hex>` for this begin, each missing level above it first (one there already is used: those
+// two are izzy-ds's own folders, checked real by assertStagingReal), the last one exclusively.
+async function reserveStaging(root: string, id: string, reserved: Reserved): Promise<void> {
+  await assertStagingReal(root, id);
+  const segments = stagingDir(id).split('/');
+  for (let i = 1; i < segments.length; i++) {
+    await mkdirSafe(root, segments.slice(0, i).join('/')).catch((e: unknown) => {
+      if (codeOf(e) !== 'EEXIST') throw e;
+    });
+  }
+  try {
+    reserved.made = await mkdirSafe(root, stagingDir(id));
+  } catch (e) {
+    if (codeOf(e) !== 'EEXIST') throw e;
+    throw new PlanError('pending', stagingTaken(id));
+  }
+  await ownPathLikeFolder(root, stagingDir(id));
+}
+const stagingTaken = (id: string) =>
+  `${stagingDir(id)} already exists, and no apply izzy-ds can finish claims it: it may hold the only copies from before an earlier apply of this plan, so izzy-ds changed nothing; ` +
+  `run ${cli()} apply --rollback --adopt to list it, or move it out of the repo once you no longer need it, then apply again`;
+
 // PR #21 review: a plain I/O failure while the transaction begins (ENOSPC or EDQUOT on a copy, EROFS, EACCES) changed nothing
 // in the repo: begin writes only the per-user record, staging and, last, the journal's `pending`. While that `pending` isn't
-// saved, the run undoes its own begin (its staging folder, then its record: startTransaction refuses a staging folder
-// already at the plan's name, Codex A2-6, so the one removed is the one this run made), so nothing is left pending and the plan can
-// be applied again once the cause is fixed. Otherwise, or when the undo fails too, it names the rollback, which finishes it.
-async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: unknown): Promise<ApplyError> {
+// saved, the run undoes its own begin (its staging folder, then its record), so nothing is left pending and the plan can be
+// applied again once the cause is fixed. Otherwise, or when the undo fails too, it names the rollback, which finishes it.
+// Codex A2-6, re-check R2-2: the staging folder removed is only the one this run made (`made`, reserveStaging), still that
+// folder by its identity; none made yet, or another one there now (one moved in after the check), is left as it is.
+async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: unknown, made: FolderIdentity | undefined): Promise<ApplyError> {
   const failed = `starting the apply failed: ${messageOf(e)}; nothing in the repo was changed`;
   const none = { stepIndex: null, restored: [], ran: [] };
   try {
     if ((await loadJournal(root)).pending?.id !== id) {
-      await removeStagingDir(root, id);
+      if (made !== undefined && (await stillReserved(root, id, made))) await removeStagingDir(root, id);
       await updateRecords(root, env, (all, realRoot) => {
         if (all.get(realRoot)?.id === id) all.delete(realRoot);
       });
@@ -2464,8 +2494,23 @@ async function begin(
   modes: Map<string, number>,
   manifest: Bytes | null,
   startedAt: string,
+  reserved: Reserved,
 ): Promise<void> {
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
+  try {
+    await reserveStaging(root, plan.digest, reserved);
+  } catch (e) {
+    // nothing of this run's is in staging: its record goes, so it claims no folder it never made
+    await updateRecords(root, env, (all, realRoot) => {
+      if (all.get(realRoot)?.id === plan.digest) all.delete(realRoot);
+    });
+    throw e;
+  }
+  const made = reserved.made!;
+  const copy = async (write: () => Promise<unknown>) => {
+    if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
+    await write();
+  };
   // round 15, row 3: with the per-user folder's identity now that its record is in it
   const me = await whoAmI(env);
   const name = me === null ? undefined : myName();
@@ -2480,12 +2525,13 @@ async function begin(
           ...(process.getgid ? { gid: process.getgid() } : {}),
         };
   if (owner !== null) {
-    await writeCopy(root, plan.digest, '.izzy-ds/owner.json', bytes(ownerJson(plan.digest, owner)), 'state');
+    await copy(() => writeCopy(root, plan.digest, '.izzy-ds/owner.json', bytes(ownerJson(plan.digest, owner)), 'state'));
   }
   // round 16: staging's copy of the steps, before any step, so --adopt (and this owner, its journal lost) can roll it back
-  await writeSteps(root, record);
-  for (const [p, copy] of backups) if (copy !== null) await writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p));
-  if (manifest !== null) await writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH));
+  await copy(() => writeSteps(root, record));
+  for (const [p, to] of backups) if (to !== null) await copy(() => writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p)));
+  if (manifest !== null) await copy(() => writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH)));
+  if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
   await writeJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest);
 }
 
