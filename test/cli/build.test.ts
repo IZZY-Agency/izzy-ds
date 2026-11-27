@@ -160,7 +160,18 @@ describe('izzy-ds build', () => {
     const build = buildProgram().commands.find((c) => c.name() === 'build');
     expect(build).toBeDefined();
     // --root is the program's, for every command (project-root.ts), and still works after `build`
-    expect(build!.options.map((o) => o.long)).toEqual([]);
+    expect(build!.options.map((o) => o.long)).toEqual(['--only-delete']);
     expect(buildProgram().options.map((o) => o.long)).toContain('--root');
+  });
+
+  // Codex re-check R4-5 (cross item c/1): the form a setup plan's build step runs; `--only-delete=` names no file
+  it('takes --only-delete=<p>,<p> as one value, the empty one included', () => {
+    const parsed = (arg: string) => {
+      const build = buildProgram().commands.find((c) => c.name() === 'build')!;
+      build.parseOptions([arg]);
+      return (build.opts() as { onlyDelete?: string }).onlyDelete;
+    };
+    expect(parsed('--only-delete=')).toBe('');
+    expect(parsed('--only-delete=dist/css/aliases.css,dist/registry.json')).toBe('dist/css/aliases.css,dist/registry.json');
   });
 });

@@ -16,6 +16,7 @@ import { packageRoot } from '../../core/package-root.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from './diff.js';
+import { isKitAuthoredPath } from './paths.js';
 import { OwnershipError } from './ownership.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
@@ -49,6 +50,20 @@ const SAFE_ARG = /^[A-Za-z0-9@._/:=,+-]+$/;
 const PLATFORMS: readonly string[] = ['web', 'ios', 'android'];
 const PROVIDERS: readonly string[] = ['claude', 'codex', 'cursor'];
 const IOS_KIT = '.izzy-ds/ios/';
+/**
+ * Codex re-check R4-5 (cross item c/1): `izzy-ds build --only-delete=<p>,<p>` deletes nothing its plan didn't name. One
+ * argument (the run allowlist's character set has `=` and `,`, and a kit-authored segment holds no `,`); `--only-delete=`
+ * names none. Each path is a kit-authored path under dist/, named once.
+ */
+export const ONLY_DELETE = '--only-delete=';
+export const onlyDeleteArg = (paths: readonly string[]): string => `${ONLY_DELETE}${paths.join(',')}`;
+/** The paths an `--only-delete=` value names (`''`: none). */
+export const onlyDeletePaths = (value: string): string[] => (value === '' ? [] : value.split(','));
+function onlyDeleteProblem(value: string): string | null {
+  const paths = onlyDeletePaths(value);
+  const bad = paths.find((p, i) => !isKitAuthoredPath(p) || !p.startsWith('dist/') || paths.indexOf(p) !== i);
+  return bad === undefined ? null : `--only-delete names kit-authored paths under dist/, each once, not ${JSON.stringify(bad)}`;
+}
 const sameArgs = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 // A repo-relative POSIX path (no '..', empty, '.' or '\' segment, not absolute) that can't be read as a flag.
 const relativeArg = (p: string | undefined): p is string => p !== undefined && isRepoPath(p) && !p.startsWith('-');
@@ -90,6 +105,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
 
   if (bin === 'izzy-ds') {
     if (sameArgs(rest, ['build'])) return null;
+    if (rest.length === 2 && rest[0] === 'build' && rest[1]!.startsWith(ONLY_DELETE)) return onlyDeleteProblem(rest[1]!.slice(ONLY_DELETE.length));
     if (rest[0] === 'tools' && rest[1] === 'fetch' && rest[2] !== undefined && PLATFORMS.includes(rest[2])) {
       let tail = rest.slice(3);
       if (tail[0] === '--root') {
@@ -98,7 +114,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
       }
       if (sameArgs(tail, []) || sameArgs(tail, ['--all'])) return null;
     }
-    return "izzy-ds runs only 'build' and 'tools fetch <platform> [--root <dir>] [--all]'";
+    return "izzy-ds runs only 'build [--only-delete=<dist/ paths>]' and 'tools fetch <platform> [--root <dir>] [--all]'";
   }
 
   if (bin === 'swift') {

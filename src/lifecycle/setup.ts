@@ -39,6 +39,7 @@ import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wir
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
+import { onlyDeleteArg } from './plan/run.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -210,7 +211,9 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
  * approved proposal), the generators can't run yet: the description names them and every output the registry lists
  * that the build could delete, so no deletion the build makes is one the plan didn't name (R4-5).
  */
-async function buildDescription(root: string, config: Config, buildOwners: readonly string[], conflicts: Conflict[]): Promise<string> {
+// `deletes` gets every file the build may delete, the set its run step names (`--only-delete=`, cross item c/1): left
+// empty where it can't be known (the plan then has a conflict, or the build may delete nothing)
+async function buildDescription(root: string, config: Config, buildOwners: readonly string[], conflicts: Conflict[], deletesOut: string[]): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
   const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
@@ -244,7 +247,7 @@ async function buildDescription(root: string, config: Config, buildOwners: reado
     paths = asWritten.files.map((f) => f.path);
     deletes = asWritten.orphans.deletable;
   } catch (e) {
-    if (!(await exists(root, RESOLVER_PATH))) return plannedSourceDescription(root, config, named, conflicts, plain);
+    if (!(await exists(root, RESOLVER_PATH))) return plannedSourceDescription(root, config, named, conflicts, plain, deletesOut);
     // the token source is on disk, so the build fails for a real reason, which planning reports before apply (PR #21
     // review): a BuildError is a conflict on its path, anything else a refusal of the plan
     if (e instanceof BuildError) {
@@ -255,6 +258,7 @@ async function buildDescription(root: string, config: Config, buildOwners: reado
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
   if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
+  deletesOut.push(...deletes);
   return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
 }
 
@@ -268,6 +272,7 @@ async function plannedSourceDescription(
   named: string,
   conflicts: Conflict[],
   plain: (rels: readonly string[], action: 'write' | 'remove') => Promise<boolean>,
+  deletesOut: string[],
 ): Promise<string> {
   let deletable: string[];
   try {
@@ -279,6 +284,7 @@ async function plannedSourceDescription(
   }
   const paths = `${named} (their paths are known once the planned token source is written)`;
   if (deletable.length === 0 || !(await plain(deletable, 'remove'))) return paths;
+  deletesOut.push(...deletable);
   return `${paths}; it deletes each of ${deletable.join(', ')} that the new token source no longer generates`;
 }
 
@@ -502,7 +508,12 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
   steps.push(...codeownersBlock);
   // the owners the build reads: the ones this plan writes, else the owners file already there (R4-6)
-  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners ?? (await readOwners(root, 'init')), conflicts) });
+  if (!consumer) {
+    const deletes: string[] = [];
+    const description = await buildDescription(root, config, owners ?? (await readOwners(root, 'init')), conflicts, deletes);
+    // the build the apply runs deletes only what this plan names (Codex re-check R4-5, cross item c/1)
+    steps.push({ kind: 'run', command: [...BUILD, onlyDeleteArg(deletes)], description });
+  }
 
   const next = [
     ...(consumer

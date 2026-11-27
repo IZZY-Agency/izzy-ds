@@ -5,6 +5,7 @@ import { runBuild, unownedOrphan } from '../../build/run-build.js';
 import { loadConfig } from '../../core/config.js';
 import type { Generator } from '../../core/seams.js';
 import { exitCodeTwo, processIO } from '../command-io.js';
+import { onlyDeletePaths } from '../../lifecycle/plan/run.js';
 
 // Control characters in a message (a newline from a hostile token file name, a terminal escape, a bidi override that
 // reorders what the reader sees, a line or paragraph separator) are shown escaped as \u{XXXX}, so the error is one line
@@ -26,11 +27,13 @@ export async function buildCommand(o: {
   out: (s: string) => void;
   err: (s: string) => void;
   generators?: readonly Generator[];
+  // `--only-delete=<p>,<p>`: the deletions the approved plan named (Codex re-check R4-5); absent: no limit
+  onlyDelete?: string;
 }): Promise<0 | 2> {
   try {
     const root = o.findRoot === undefined ? o.root : await o.findRoot();
     const config = await loadConfig(root);
-    const { written, removed, unowned } = await runBuild(root, config, o.generators);
+    const { written, removed, unowned } = await runBuild(root, config, o.generators, o.onlyDelete === undefined ? {} : { allowDeletes: onlyDeletePaths(o.onlyDelete) });
     o.out(`izzy-ds build: wrote ${written.length} files${removed.length > 0 ? `, removed ${removed.length}` : ''}\n`);
     for (const rel of unowned) o.out(`izzy-ds build: ${oneLine(unownedOrphan(rel))}\n`); // listed, never removed
     return 0;
@@ -45,8 +48,10 @@ export function register(program: Command): void {
     .command('build')
     .description('write the generated files: platform token outputs, dist/registry.json, the DESIGN.md frontmatter and the impeccable sidecar')
     .exitOverride(exitCodeTwo)
-    .action(async (_opts: unknown, command: Command) => {
+    .option('--only-delete <paths>', "delete only these generated files, comma-separated (the form an approved setup plan's build step runs)")
+    .action(async (opts: { onlyDelete?: string }, command: Command) => {
       const io = processIO((command.optsWithGlobals() as { root?: string }).root);
-      process.exitCode = await buildCommand({ root: io.root, ...(io.findRoot === undefined ? {} : { findRoot: io.findRoot }), out: io.out, err: io.err });
+      const only = opts.onlyDelete === undefined ? {} : { onlyDelete: opts.onlyDelete };
+      process.exitCode = await buildCommand({ root: io.root, ...(io.findRoot === undefined ? {} : { findRoot: io.findRoot }), out: io.out, err: io.err, ...only });
     });
 }

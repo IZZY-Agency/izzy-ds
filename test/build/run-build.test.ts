@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { generators } from '../../src/build/generators.js';
 import { checkFreshness } from '../../src/build/freshness.js';
 import { BuildError, findOrphans, runBuild } from '../../src/build/run-build.js';
+import { printedCli } from '../../src/lifecycle/package.js';
 import { ConfigError, loadConfig, type Config } from '../../src/core/config.js';
 import { UnsafePathError } from '../../src/core/safe-fs.js';
 import { NameCollisionError } from '../../src/core/names.js';
@@ -787,6 +788,22 @@ describe('runBuild', () => {
       const result = await runBuild(root, config, gens());
       expect([result.removed, result.unowned]).toEqual([['dist/css/aliases.css'], []]);
       expect(fs.existsSync(file(root, 'dist/css/aliases.css'))).toBe(false);
+    });
+
+    // Codex re-check R4-5 (cross item c/1): the build an apply runs deletes only what the approved plan named
+    it('with allowDeletes, a deletion the plan did not name stops the build before any write or removal', async () => {
+      await runBuild(root, config, gens());
+      fs.rmSync(file(root, 'tokens/aliases.json'));
+      const registry = fs.readFileSync(file(root, REGISTRY_PATH), 'utf8');
+      const err = await runBuild(root, config, gens(), { allowDeletes: [] }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as Error).message).toBe(
+        `"dist/css/aliases.css" would be deleted by this build, but the approved plan didn't name it; plan again (${await printedCli(root, config.packageDir ?? '.', undefined, undefined)} init --scaffold), then apply`,
+      );
+      expect(fs.existsSync(file(root, 'dist/css/aliases.css'))).toBe(true);
+      expect(fs.readFileSync(file(root, REGISTRY_PATH), 'utf8')).toBe(registry);
+      const named = await runBuild(root, config, gens(), { allowDeletes: ['dist/css/aliases.css'] });
+      expect(named.removed).toEqual(['dist/css/aliases.css']);
     });
 
     it('removes a listed orphan in dist/ that carries the marker', async () => {

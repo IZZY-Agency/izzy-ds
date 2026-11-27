@@ -123,5 +123,7 @@ describe('R4-5: a proposal-backed first build names every file it may delete', {
     const built = await runBuild(r.root, await loadConfig(r.root), generators);
     expect(built.removed).toContain('dist/css/aliases.css');
     for (const p of built.removed) expect(named).toContain(p);
+    // cross item c/1: the run step itself carries the named set, which the build the apply runs is held to
+    expect(buildStep(plan)?.command).toEqual(['izzy-ds', 'build', `--only-delete=${named.join(',')}`]);
   });
 });

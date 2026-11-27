@@ -354,7 +354,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(plan.steps.find((s) => s.kind === 'managed-block' && s.path === 'PRODUCT.md')).toEqual(
       expect.objectContaining({ marker: PRODUCT_FACTS_MARKER, block: productFactsBlock(config) }),
     );
-    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['izzy-ds', 'build'] }));
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['izzy-ds', 'build', '--only-delete='] })); // a first build deletes nothing (cross item c/1)
     expect(ctx?.packageManager).toBe('npm');
     expect(ctx?.mode).toBe('init');
     expect(plan.phase).toBe('setup');

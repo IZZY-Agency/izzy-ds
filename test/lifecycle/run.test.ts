@@ -48,6 +48,22 @@ describe('PM_COMMANDS', () => {
 });
 
 describe('assertRunAllowed', () => {
+  // Codex re-check R4-5 (cross item c/1): the deletions a build may make are named in its plan, kit-authored dist/ paths only
+  it('allows --only-delete=<p>,<p> naming kit-authored dist/ paths, and nothing else after build', () => {
+    const no = (argv: string[]) => expect(() => assertRunAllowed(argv, compat, null, '.'), JSON.stringify(argv)).toThrow(/may not run izzy-ds build/);
+    no(['izzy-ds', 'build', '--only-delete']);
+    no(['izzy-ds', 'build', '--only-delete', 'dist/a.css']);
+    no(['izzy-ds', 'build', '--only-delete=src/app.css']);
+    no(['izzy-ds', 'build', '--only-delete=dist']);
+    no(['izzy-ds', 'build', '--only-delete=dist/../src/app.css']);
+    no(['izzy-ds', 'build', '--only-delete=dist/a.css,dist/a.css']);
+    no(['izzy-ds', 'build', '--only-delete=dist/a.css,']);
+    no(['izzy-ds', 'build', '--only-delete=dist/nul.css']);
+    no(['izzy-ds', 'build', '--only-delete=', '--x']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-delete=']);
+  });
+
+
   it('allows each form for its package manager and package dir', () => {
     const ok = (argv: string[], pm: PackageManager | null, packageDir = '.') => expect(() => assertRunAllowed(argv, compat, pm, packageDir), JSON.stringify(argv)).not.toThrow();
     ok(['npm', 'install'], 'npm');
@@ -61,6 +77,8 @@ describe('assertRunAllowed', () => {
     ok(['yarn', '--cwd', 'site', 'add', '--dev', '--exact', 'stylelint@17.16.0'], 'yarn-berry', 'site');
     ok(['npm', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0', '@axe-core/playwright@4.14.0'], 'npm');
     ok(['izzy-ds', 'build'], null);
+    ok(['izzy-ds', 'build', '--only-delete='], null);
+    ok(['izzy-ds', 'build', '--only-delete=dist/css/aliases.css,dist/fixture/fixture-c-light.css'], null);
     ok(['izzy-ds', 'tools', 'fetch', 'android'], null);
     ok(['izzy-ds', 'tools', 'fetch', 'android', '--all'], 'npm');
     ok(['izzy-ds', 'tools', 'fetch', 'ios', '--root', 'apps/ios', '--all'], null);

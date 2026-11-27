@@ -22,6 +22,7 @@ import { renderRegistry } from '../tokens/registry-build.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
 import { byCodePoint } from '../core/order.js';
+import { printedCli } from '../lifecycle/package.js';
 
 export { BuildError } from './build-error.js';
 
@@ -278,6 +279,8 @@ export async function runBuild(
   root: string,
   config: Config,
   gens: readonly Generator[] = generators,
+  // Codex re-check R4-5: the deletions the approved plan named (`izzy-ds build --only-delete=`); absent: no limit
+  opts: { allowDeletes?: readonly string[] } = {},
 ): Promise<{ written: string[]; removed: string[]; unowned: string[] }> {
   const generatedFiles = await generateAll(root, config, gens);
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
@@ -287,6 +290,13 @@ export async function runBuild(
   const orphans = found.deletable;
   for (const f of files) await assertPlainPath(root, f.path, 'write');
   for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
+  // before the first write: a source edit between planning and the apply can't make the build delete what the plan
+  // didn't name (the setup plan's build step names every file it may delete)
+  const unnamed = opts.allowDeletes === undefined ? undefined : orphans.find((rel) => !opts.allowDeletes!.includes(rel));
+  if (unnamed !== undefined) {
+    const cli = await printedCli(root, config.packageDir ?? '.', undefined, undefined);
+    throw new BuildError(`${JSON.stringify(unnamed)} would be deleted by this build, but the approved plan didn't name it; plan again (${cli} init --scaffold), then apply`);
+  }
 
   for (const f of files) {
     await assertPlainPath(root, f.path, 'write'); // again, right before it is written
