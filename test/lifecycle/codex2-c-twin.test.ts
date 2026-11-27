@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fold } from '../../src/check/files.js';
 import { HOME_DIR } from '../../src/core/layout.js';
-import { listedTwin } from '../../src/lifecycle/home/artifact.js';
+import { listedTwin, newListings } from '../../src/lifecycle/home/artifact.js';
 import { tempDir } from '../helpers/temp.js';
 
 const dirs: string[] = [];
@@ -39,7 +39,7 @@ describe('listedTwin and hard links (R4-13)', () => {
     fs.linkSync(at(r, LISTED), at(r, OLD));
     expect(fs.statSync(at(r, LISTED)).ino).toBe(fs.statSync(at(r, OLD)).ino);
     expect(fs.readdirSync(at(r, `${HOME_DIR}/specs`)).sort()).toEqual(['Button.md', 'button.md']);
-    expect(await listedTwin(r, OLD, byFold)).toBe(false);
+    expect(await listedTwin(r, OLD, byFold, newListings())).toBe(false);
   });
 
   it('on a case-insensitive disk the spelling readdir shows is the listed file itself', async (ctx) => {
@@ -47,6 +47,6 @@ describe('listedTwin and hard links (R4-13)', () => {
     if (!caseInsensitive(r)) ctx.skip(); // a case-sensitive disk has no alias to find
     fs.writeFileSync(at(r, OLD), '# Button (test input)\n'); // stored as button.md, listed as Button.md
     expect(fs.readdirSync(at(r, `${HOME_DIR}/specs`))).toEqual(['button.md']);
-    expect(await listedTwin(r, OLD, byFold)).toBe(true);
+    expect(await listedTwin(r, OLD, byFold, newListings())).toBe(true);
   });
 });
