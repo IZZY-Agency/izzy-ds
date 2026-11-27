@@ -11,6 +11,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun } from './helpers/follow.js';
 import { PINNED } from './helpers/printed.js';
+import { installKit } from './helpers/install-kit.js';
 
 // Codex whole-branch review, group b: A2-1 (a way out that changes identity never names the checkout's executable) and
 // A2-11 (a way out printed to a shell in another folder names the root it is for). Every repo, folder, plan, record and file
@@ -49,7 +50,7 @@ const read = (f: Fixture, rel: string) => (existsSync(path.join(f.root, rel)) ? 
 
 describe.skipIf(!posix)('A2-1: a way out run as another uid names a pinned izzy-ds, never the checkout executable', () => {
   // the checkout's own install at this version: the plain way out names it, by its absolute path (round 2d)
-  const installed = async (f: Fixture) => writeRepoFile(f.root, 'node_modules/izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: kitVersion() }));
+  const installed = async (f: Fixture) => installKit(f.root, kitVersion());
   const local = (f: Fixture) => path.join(path.resolve(f.root), 'node_modules', '.bin', 'izzy-ds'); // as the root was given
   const head = (id: string, dir: string) =>
     `.izzy-ds/journal.json records an apply in progress (${id}) that uid ${me} began, with its record in ${dir}; izzy-ds finishes a transaction only as the uid ` +

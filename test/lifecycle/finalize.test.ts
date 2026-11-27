@@ -17,6 +17,7 @@ import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { readTree } from './helpers/tree.js';
 import { tempDir } from '../helpers/temp.js';
+import { installKit } from './helpers/install-kit.js';
 
 // Every file, config, journal, manifest and step below is a test input.
 const HOME_PIN = { url: 'https://example.com/design-home.git', ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: 'sha256:' + 'b'.repeat(64) };
@@ -460,7 +461,7 @@ describe('finalizePlan', () => {
     await symlink('state', path.join(root, '.izzy-ds'));
     const err = await finalizePlan(root, draft('init', [])).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'pending', message: `an interrupted apply is pending; run npx izzy-ds@${kitVersion()} apply --rollback` });
-    await writeRepoFile(root, 'node_modules/izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: kitVersion() })); // test input
+    installKit(root, kitVersion()); // test input
     const local = await finalizePlan(root, draft('init', [])).catch((e: unknown) => e);
     expect(local).toMatchObject({ code: 'pending', message: 'an interrupted apply is pending; run ./node_modules/.bin/izzy-ds apply --rollback' });
   });

@@ -1,7 +1,7 @@
 // `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It installs
 // impeccable, copies the izzy-ds skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins
 // izzy-ds as a dev dependency and runs the package manager's install. Nothing is written here.
-import { lstat, stat } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Adapter } from '../../core/adapter.js';
 import { CONFIG_PATH, parseConfig } from '../../core/config.js';
@@ -71,27 +71,6 @@ async function configPackageDir(root: string): Promise<string | null> {
   }
 }
 
-/**
- * True when `<packageDir>/node_modules/.bin/izzy-ds` (`izzy-ds.cmd` on Windows, as npm, pnpm and Yarn write it there)
- * is a file, through its link when it is one, and so is the script the installed izzy-ds package's `bin` names: what
- * localCli runs. A partial install can leave the package's manifest without either (PR #21 review).
- */
-export async function launcherRuns(root: string, packageDir: string): Promise<boolean> {
-  const modules = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')), 'node_modules');
-  const isFile = (p: string) => stat(p).then((st) => st.isFile(), () => false);
-  if (!(await isFile(path.join(modules, '.bin', process.platform === 'win32' ? 'izzy-ds.cmd' : 'izzy-ds')))) return false;
-  const rel = packageDir === '.' ? 'node_modules/izzy-ds/package.json' : `${packageDir}/node_modules/izzy-ds/package.json`;
-  let bin: unknown;
-  try {
-    bin = (JSON.parse(await readTextSafe(root, rel)) as { bin?: unknown } | null)?.bin;
-  } catch {
-    return false;
-  }
-  const script = typeof bin === 'string' ? bin : bin !== null && typeof bin === 'object' && Object.hasOwn(bin, 'izzy-ds') ? (bin as Record<string, unknown>)['izzy-ds'] : undefined;
-  if (typeof script !== 'string' || script === '' || path.isAbsolute(script) || script.split(/[\\/]/).includes('..')) return false;
-  return isFile(path.join(modules, 'izzy-ds', ...script.split(/[\\/]/)));
-}
-
 /** The wire plan (see the header). `command` is 'init' or Task 13's 'adopt'. */
 export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: WireDeps): Promise<Plan> {
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
@@ -155,8 +134,8 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const recorded = new Map(findings.map((x) => [x.agent, x.state]));
   const notes = findings.flatMap((x) => (x.message === null ? [] : [x.state === 'drift' ? `error: ${x.message}` : x.message]));
   const impeccableDone = agents.every((a) => recorded.get(a) === 'ok');
-  // the local CLI runs only when its launcher does: a partial install can leave the package's manifest without it
-  const installed = cliPrefix === localCli(packageDir) && (await launcherRuns(root, packageDir));
+  // cliCommand names the local CLI only when its launcher runs (launcherRuns): a partial install isn't installed
+  const installed = cliPrefix === localCli(packageDir);
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) =>
     (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
   return finalizePlan(

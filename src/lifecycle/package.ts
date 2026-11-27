@@ -1,6 +1,7 @@
 // The running izzy-ds package's version, and the pinned command prefix every printed next step uses (Global
 // Constraints, "Printed commands"): the project's own install when it is at the running version, else an exact npx.
 import { readFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { packageRoot } from '../core/package-root.js';
 import { readTextSafe } from '../core/safe-fs.js';
@@ -38,8 +39,30 @@ export function localCli(packageDir: string): string {
 }
 
 /**
+ * True when `<packageDir>/node_modules/.bin/izzy-ds` (`izzy-ds.cmd` on Windows, as npm, pnpm and Yarn write it there)
+ * is a file, through its link when it is one, and so is the script the installed izzy-ds package's `bin` names: what
+ * localCli runs. A partial install can leave the package's manifest without either (PR #21 review).
+ */
+export async function launcherRuns(root: string, packageDir: string): Promise<boolean> {
+  const modules = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')), 'node_modules');
+  const isFile = (p: string) => stat(p).then((st) => st.isFile(), () => false);
+  if (!(await isFile(path.join(modules, '.bin', process.platform === 'win32' ? 'izzy-ds.cmd' : 'izzy-ds')))) return false;
+  const rel = packageDir === '.' ? 'node_modules/izzy-ds/package.json' : `${packageDir}/node_modules/izzy-ds/package.json`;
+  let bin: unknown;
+  try {
+    bin = (JSON.parse(await readTextSafe(root, rel)) as { bin?: unknown } | null)?.bin;
+  } catch {
+    return false;
+  }
+  const script = typeof bin === 'string' ? bin : bin !== null && typeof bin === 'object' && Object.hasOwn(bin, 'izzy-ds') ? (bin as Record<string, unknown>)['izzy-ds'] : undefined;
+  if (typeof script !== 'string' || script === '' || path.isAbsolute(script) || script.split(/[\\/]/).includes('..')) return false;
+  return isFile(path.join(modules, 'izzy-ds', ...script.split(/[\\/]/)));
+}
+
+/**
  * The izzy-ds prefix for a printed command line: `localCli(packageDir)` when
- * `<root>/<packageDir>/node_modules/izzy-ds/package.json` exists and its version is `kitVersion(pkgRoot)`, otherwise
+ * `<root>/<packageDir>/node_modules/izzy-ds/package.json` exists, its version is `kitVersion(pkgRoot)` and its launcher
+ * runs (launcherRuns; Codex review A3-11: a partial install leaves a manifest whose `.bin/izzy-ds` fails), otherwise
  * `npx izzy-ds@<kitVersion(pkgRoot)>`. Never an unversioned `npx izzy-ds`.
  */
 export async function cliCommand(root: string, packageDir: string, pkgRoot?: string): Promise<string> {
@@ -47,7 +70,7 @@ export async function cliCommand(root: string, packageDir: string, pkgRoot?: str
   const installed = packageDir === '.' ? 'node_modules/izzy-ds/package.json' : `${packageDir}/node_modules/izzy-ds/package.json`;
   try {
     const pkg = JSON.parse(await readTextSafe(root, installed)) as { version?: unknown } | null;
-    if (pkg?.version === version) return localCli(packageDir);
+    if (pkg?.version === version && (await launcherRuns(root, packageDir))) return localCli(packageDir);
   } catch {
     // Absent, unreadable, not JSON, or a packageDir that isn't a contained path: the local install can't be
     // confirmed at this version, so the pinned npx form is the one that runs the right code.

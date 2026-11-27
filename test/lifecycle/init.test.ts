@@ -235,13 +235,14 @@ describe('printed commands', { timeout: SLOW }, () => {
     expect(await initCommand({}, first, { adapters: [] })).toBe(0);
     expect(first.stdout.join('')).toContain(`after approval run npx izzy-ds@${VERSION} apply.`);
 
-    write(r.root, 'node_modules/izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: VERSION }));
+    installKit(r.root);
     const second = io(r.root, r.env);
     expect(await initCommand({}, second, { adapters: [] })).toBe(0);
     expect(second.stdout.join('')).toContain('after approval run ./node_modules/.bin/izzy-ds apply.');
     expect(second.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json \(\d+ steps, 0 conflicts\)\. Show \.izzy-ds\/plan\.diff to the developer;/);
 
-    const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK, 'web/node_modules/izzy-ds/package.json': JSON.stringify({ name: 'izzy-ds', version: VERSION }) });
+    const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
+    installKit(w.root, 'web');
     const third = io(w.root, w.env);
     expect(await initCommand({ packageDir: 'web' }, third, { adapters: [] })).toBe(0);
     expect(third.stdout.join('')).toContain('after approval run web/node_modules/.bin/izzy-ds apply.');

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cliCommand, kitVersion, localCli } from '../../src/lifecycle/package.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
+import { installKit } from './helpers/install-kit.js';
 
 // Every version and package root below is a test input.
 const UNVERSIONED = /npx izzy-ds(?!@\d)/;
@@ -64,7 +65,8 @@ describe('cliCommand', () => {
   });
 
   it('names the local binary when the installed izzy-ds is the running version', async () => {
-    const { root, pkgRoot } = await setup({ 'node_modules/izzy-ds/package.json': pkgJson('9.9.9') });
+    const { root, pkgRoot } = await setup({});
+    installKit(root, '9.9.9');
     expect(await cliCommand(root, '.', pkgRoot)).toBe('./node_modules/.bin/izzy-ds');
   });
 
@@ -76,10 +78,12 @@ describe('cliCommand', () => {
   });
 
   it('looks under packageDir', async () => {
-    const { root, pkgRoot } = await setup({ 'web/node_modules/izzy-ds/package.json': pkgJson('9.9.9') });
+    const { root, pkgRoot } = await setup({});
+    installKit(root, '9.9.9', 'web');
     expect(await cliCommand(root, 'web', pkgRoot)).toBe('web/node_modules/.bin/izzy-ds');
     // the root install does not count for another packageDir
-    const other = await setup({ 'node_modules/izzy-ds/package.json': pkgJson('9.9.9') });
+    const other = await setup({});
+    installKit(other.root, '9.9.9');
     expect(await cliCommand(other.root, 'web', other.pkgRoot)).toBe('npx izzy-ds@9.9.9');
   });
 

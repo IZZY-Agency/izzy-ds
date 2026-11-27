@@ -12,7 +12,12 @@ import { makeRepo } from '../support/repo.js';
 describe('the next step a planning command prints (A1-9)', () => {
   it('names the local install by its absolute path, which a shell in a subfolder runs', async () => {
     const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '0.1.0' }) });
-    const root = fs.realpathSync.native(await makeRepo({ 'node_modules/izzy-ds/package.json': JSON.stringify({ name: 'izzy-ds', version: kitVersion(pkgRoot) }) }));
+    const root = fs.realpathSync.native(
+      await makeRepo({
+        'node_modules/izzy-ds/package.json': JSON.stringify({ name: 'izzy-ds', version: kitVersion(pkgRoot), bin: { 'izzy-ds': 'dist/cli/index.js' } }),
+        'node_modules/izzy-ds/dist/cli/index.js': '#!/usr/bin/env node\n', // test input: the script the package's bin names
+      }),
+    );
     const bin = path.join(root, 'node_modules', '.bin', 'izzy-ds');
     fs.mkdirSync(path.dirname(bin), { recursive: true });
     fs.writeFileSync(bin, '#!/bin/sh\necho "ran $*"\n', { mode: 0o755 }); // test input: stands in for the installed binary

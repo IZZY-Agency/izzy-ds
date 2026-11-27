@@ -13,6 +13,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTreeAndFolders as readTree } from './helpers/tree.js';
 import { CLI } from './helpers/printed.js';
+import { installKit } from './helpers/install-kit.js';
 
 // Task 3, round 13 (task-3-round13.md), the round-12 re-reviewer's findings (r12-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. Row 1: a transaction records who began it (the uid and the
@@ -147,7 +148,7 @@ describe.skipIf(!posix)("row 1(b): another run finds the transaction: refused be
   // PR #21 fix round 2d (Printed commands): with izzy-ds installed in the repo at this version, the way out names that
   // install, as an absolute path, so it runs under sudo and from a folder below the root too
   it('a repo with izzy-ds installed at this version: the way out names the install by its absolute path', async () => {
-    await writeRepoFile(f.root, 'node_modules/izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: kitVersion() })); // test input
+    installKit(f.root, kitVersion()); // test input
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX]));
     await stoppedAfter(plan, 1, f.env);
