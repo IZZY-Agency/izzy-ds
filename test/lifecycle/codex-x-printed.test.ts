@@ -66,6 +66,23 @@ describe('printedCli and asPrinted', () => {
   });
 });
 
+describe('printedCli for an injected shell, on any platform (R1-10, R3-11, R4-12)', () => {
+  it('PowerShell: the .cmd launcher after &, single quotes doubled; POSIX: the extensionless launcher, quoted the sh way', async () => {
+    const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '0.1.0' }) });
+    const root = path.join(fs.realpathSync.native(tempDir('izzy-ds-printed-')), "B it's");
+    const sub = path.join(root, 'src');
+    fs.mkdirSync(sub, { recursive: true });
+    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'powershell' })).toBe(`npx izzy-ds@0.1.0 --root '${root.replaceAll("'", "''")}'`);
+    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'posix' })).toBe(`npx izzy-ds@0.1.0 --root ${shellWord(root)}`);
+    installKit(root, '0.1.0');
+    const ps = `'${path.win32.join(root, 'node_modules', '.bin', 'izzy-ds.cmd').replaceAll("'", "''")}'`;
+    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'powershell' })).toBe(`& ${ps} --root '${root.replaceAll("'", "''")}'`);
+    expect(await printedCli(root, '.', pkgRoot, root, { shell: 'powershell' })).toBe('.\\node_modules\\.bin\\izzy-ds.cmd');
+    expect(await printedCli(root, '.', pkgRoot, sub, { shell: 'posix' })).toBe(`${shellWord(path.posix.join(root.split(path.sep).join('/'), 'node_modules', '.bin', 'izzy-ds'))} --root ${shellWord(root)}`);
+    expect(await printedCli(root, '.', pkgRoot, root, { shell: 'posix' })).toBe('./node_modules/.bin/izzy-ds');
+  });
+});
+
 describe('the printed word for each shell (R1-10, R3-11)', () => {
   it('quotes for PowerShell with doubled quotes, typographic ones too, and calls a quoted executable with &', () => {
     expect(printShell('win32')).toBe('powershell');
