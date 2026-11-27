@@ -153,7 +153,7 @@ describe.skipIf(!posix)("row 1(b): another run finds the transaction: refused be
     const plan = await planned(f, draft('init', [editX]));
     await stoppedAfter(plan, 1, f.env);
     const dir = stateOf(f.env);
-    const local = path.join(f.root, 'node_modules', '.bin', 'izzy-ds');
+    const local = path.join(realpathSync.native(f.root), 'node_modules', '.bin', 'izzy-ds'); // printedCli's absolute form: the real root
     const way = `run env XDG_CONFIG_HOME=${path.dirname(dir)} ${local} apply --rollback`;
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(notYours(inJournal, plan.digest, dir, way));
   });

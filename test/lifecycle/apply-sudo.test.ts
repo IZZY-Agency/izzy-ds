@@ -150,8 +150,9 @@ const viaXdg = (prefix: string, dir: string, root: string) => `run ${prefix}env 
 const DEV = 'node';
 // The way out as printed, run through sh by `from` (the developer by default): its prefix (`sudo`, `sudo -u <name>` or
 // `sudo setpriv …`, given -n, and HOME kept or reset as the test says) and its `env XDG_CONFIG_HOME=…`, with
-// the printed pinned izzy-ds's `apply --rollback` (fix 2d: `npx izzy-ds@<v>` here, no local install) as this child's --rollback.
-const WAY = /: run (.*?)(?:env XDG_CONFIG_HOME=('(?:[^']|'\\'')*'|\S+) )?npx (?:--prefix=\/ )?izzy-ds@\S+ apply --rollback; if izzy-ds ran in a container or on another machine, finish it there(?:; if that run, container or machine is gone for good, run .*)?$/;
+// the printed pinned izzy-ds's `apply --rollback` (fix 2d: `npx izzy-ds@<v>` here, no local install; R2-1: as another uid,
+// `env -C / npx --prefix=/ izzy-ds@<v> --root <root>`) as this child's --rollback.
+const WAY = /: run (.*?)(?:env XDG_CONFIG_HOME=('(?:[^']|'\\'')*'|\S+) )?(?:env -C \/ )?npx (?:--prefix=\/ )?izzy-ds@\S+(?: --root (?:'(?:[^']|'\\'')*'|\S+))? apply --rollback; if izzy-ds ran in a container or on another machine, finish it there(?:; if that run, container or machine is gone for good, run .*)?$/;
 const shq = (w: string) => `'${w.replace(/'/g, `'\\''`)}'`;
 function followWay(s: Setup, said: string, home: 'reset' | 'kept', from = { uid, gid, home: s.g.home }): Out {
   const m = WAY.exec(said);
@@ -251,7 +252,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
     chown(file, '0:0');
     const state = path.join(s.g.root, '.izzy-ds');
     expect(run(s, 'apply', { sudo: 'to-developer', xdg: s.g.env.XDG_CONFIG_HOME })).toEqual({
-      error: `${file} is owned by another user (uid 0), as a run under sudo leaves it; izzy-ds changes only what you own: make it yours (sudo chown -R ${uid} ${state}), then run the command again`,
+      error: `${file} is owned by another user (uid 0), as a run under sudo leaves it; izzy-ds changes only what you own: make it yours (sudo chown -R ${uid} ${file}), then run the command again`, // R1-6: the root-owned entry itself
     });
   });
 
@@ -503,7 +504,14 @@ describe.runIf(asRoot)("row 2 (round 11): the developer's own transaction with r
     chown(state, '0:0');
     chown(made, '0:0');
     const r = run(s, 'rollback');
-    expect(r).toEqual({ error: chownMessage([state, made], [state, made]) });
+    // Codex re-check R1-6: .izzy-ds is chowned alone (never -R over what a team could have planted in it), its root-owned
+    // entries with -R
+    const files = ['journal.json', 'plan.diff', 'plan.json', 'staging'].map((f) => path.join(state, f));
+    expect(r).toEqual({
+      error:
+        `${[state, ...files, made].join(', ')} are owned by another user (uid 0), as a run under sudo leaves them; ` +
+        `izzy-ds changes only what you own: make them yours (sudo chown ${uid} ${state} && sudo chown -R ${uid} ${[...files, made].join(' ')}), then run the command again`,
+    });
     follow(r.error!);
     expect([...(run(s, 'rollback').ok as string[])].sort()).toEqual(['docs/new/sub/a.md', 'docs/x.md']);
     expect(existsSync(made)).toBe(false);
@@ -534,7 +542,7 @@ describe.runIf(asRoot)("row 2 (round 11): the developer's own transaction with r
     });
     follow(r.error!);
     const r2 = run(s, 'rollback');
-    expect(r2).toEqual({ error: chownMessage([hex], [state]) });
+    expect(r2).toEqual({ error: chownMessage([hex], [hex]) }); // R1-6: the staging folder itself, once the record claims it
     follow(r2.error!);
     expect([...(run(s, 'rollback').ok as string[])].sort()).toEqual(['docs/new/sub/a.md', 'docs/x.md']);
     expect(run(s, 'rollback')).toEqual({ ok: [] });
@@ -850,7 +858,11 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
       expect(run(s, 'apply', { as: DEV2, xdg: null })).toEqual(appliedN(1));
       const state = path.join(s.g.root, '.izzy-ds');
       const r = run(s, 'plan', { steps: [createA] });
-      expect(r.error).toMatch(new RegExp(`owned by another user \\(uid ${DEV2.uid}\\), as a run under sudo leaves (it|them); izzy-ds changes only what you own: make (it|them) yours \\(sudo chown -R ${uid} ${state}\\), then run the command again$`));
+      // Codex re-check R1-6: .izzy-ds chowned alone, the entries dev2's apply left with -R
+      const left = ['journal.json', 'manifest.json'].map((f) => path.join(state, f));
+      expect(r.error).toBe(
+        `${[state, ...left].join(', ')} are owned by another user (uid ${DEV2.uid}), as a run under sudo leaves them; izzy-ds changes only what you own: make them yours (sudo chown ${uid} ${state} && sudo chown -R ${uid} ${left.join(' ')}), then run the command again`,
+      );
       follow(r.error!);
       expect(run(s, 'plan', { steps: [createA] }).ok).toMatch(/^sha256:/);
     } finally {
