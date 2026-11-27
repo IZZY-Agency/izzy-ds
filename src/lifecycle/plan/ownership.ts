@@ -14,7 +14,7 @@ import { BlockError, upsertBlock } from './blocks.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
+import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, KIT_SKILL_DIRS, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
@@ -63,9 +63,7 @@ const BUILD_ONLY: readonly string[] = [ROOT.design, ROOT.sidecar];
  * `{packageDir}/` is config.packageDir (nothing for '.').
  */
 export const KIT_CREATE_GLOBS: readonly string[] = [
-  '.claude/skills/izzy-ds/**', // Plan 3 Task 5: skill copies, SKILL_DIRS['claude-code']
-  '.agents/skills/izzy-ds/**', // Plan 3 Task 5: SKILL_DIRS.codex
-  '.cursor/skills/izzy-ds/**', // Plan 3 Task 5: SKILL_DIRS.cursor
+  ...KIT_SKILL_DIRS.map((d) => `${d}/**`), // Plan 3 Task 5: the skill copies, one per agent (paths.ts SKILL_DIRS)
   '.github/workflows/izzy-ds.yml', // Plan 3 Task 6: CI_WORKFLOW_PATH
   '.izzy-ds/templates/specs/component.md', // Plan 3 Task 12 step 3: spec-template copies
   '.izzy-ds/templates/specs/pattern.md', // Plan 3 Task 12 step 3

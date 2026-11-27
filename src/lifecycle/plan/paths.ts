@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { UnsafePathError, isRepoPath, sha256 } from '../../core/safe-fs.js';
 import { CONFIG_PATH } from '../../core/config.js';
-import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep } from './types.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type ApplyStep } from './types.js';
 
 export const JOURNAL_PATH = '.izzy-ds/journal.json';
 export const MANIFEST_PATH = '.izzy-ds/manifest.json';
@@ -196,8 +196,17 @@ export function isLineKind(p: string): boolean {
   return LINE_FILES.has(base) || (dot > 0 && LINE_EXTENSIONS.has(base.slice(dot + 1).toLowerCase())) || /^astro\.config\.(mjs|js|cjs|ts|mts|cts)$/.test(base);
 }
 
-/** The folders izzy-ds copies its skill into (Task 5's SKILL_DIRS): the only agent configuration it owns. */
-export const KIT_SKILL_DIRS: readonly string[] = ['.claude/skills/izzy-ds', '.agents/skills/izzy-ds', '.cursor/skills/izzy-ds'];
+/**
+ * The folder each agent's copy of the izzy-ds skill goes in (Task 5): the one mapping (Codex review A1-15) the installer
+ * (wire/skill.ts), the kit-skill-folder check below and the kit create globs (ownership.ts) all derive from.
+ */
+export const SKILL_DIRS: Readonly<Record<AgentId, string>> = {
+  'claude-code': '.claude/skills/izzy-ds',
+  codex: '.agents/skills/izzy-ds',
+  cursor: '.cursor/skills/izzy-ds',
+};
+/** The folders izzy-ds copies its skill into (SKILL_DIRS): the only agent configuration it owns. */
+export const KIT_SKILL_DIRS: readonly string[] = Object.values(SKILL_DIRS);
 /** True for a path inside one of KIT_SKILL_DIRS, in exact case (the kit class grants writes). */
 export function inKitSkillDir(p: string): boolean {
   return KIT_SKILL_DIRS.some((d) => p.startsWith(`${d}/`));
