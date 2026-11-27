@@ -6,7 +6,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, backupPath } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, loadManifest } from '../../src/lifecycle/plan/manifest.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
@@ -39,7 +39,7 @@ describe('IMP-1: the bundle the install step left is what the manifest records',
     // stopped right before docs/x.md is written: the install step is checkpointed done
     const stop = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner: r.runner, consented: true })), (op, a) => op === 'open' && (a[0] ?? '').includes(tempNameFor(plan.digest, 'file', 'docs/x.md')));
     expect(stop.stopped).toBe(true);
-    expect((await loadJournal(f.root)).pending?.done).toEqual([0]);
+    expect(JSON.parse(read(backupPath(plan.digest, '.izzy-ds/progress.json'))!).done).toBe(1); // the install's checkpoint (A2-14)
     writeFileSync(at(CLAUDE_FILE), CLAUDE_SKILL('4.12.0')); // test input: someone installs a newer bundle while it is stopped
     const resumed = fakeRunner();
     expect((await applyPlan(f.root, applyOpts(f, plan, { runner: resumed.runner, consented: true }))).status).toBe('applied');

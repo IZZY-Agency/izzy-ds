@@ -1349,6 +1349,29 @@ const stepsJson = (r: PendingRecord) =>
 // temp file before the rename, under the temp name derived for it, never through a link (writeCopy).
 const writeSteps = (root: string, r: PendingRecord) =>
   writeCopy(root, r.id, '.izzy-ds/transaction.json', bytes(stepsJson(r)), 'state', tempNameFor(r.id, 'file', stepsFile(r.id)));
+// Codex A2-14: a step's checkpoint. Steps run in order, so what is done is a prefix of the plan's steps: after each step,
+// staging's progress file holds how many are done (one small write), not the journal, whose rewrite with every backup
+// mapping made a many-file sync quadratic. The journal is written at begin and at the end; its `done` (a build before this
+// fix, or a test) still counts. A resume reads the file under readSteps' checks (a real folder, a regular file of this
+// uid's, in a staging folder no other uid could have written), and a rollback never needs it: it restores from the copies.
+const progressFile = (id: string) => backupPath(id, '.izzy-ds/progress.json');
+const progressSchema = z.strictObject({ version: z.literal(1), id: digestSchema, done: z.number().int().nonnegative() });
+const writeProgress = (root: string, id: string, done: number) =>
+  writeCopy(root, id, '.izzy-ds/progress.json', bytes(`${JSON.stringify({ version: 1, id, done })}\n`), 'state', tempNameFor(id, 'file', progressFile(id)));
+async function readProgress(root: string, id: string, steps: number): Promise<number> {
+  try {
+    await assertStagingReal(root, id);
+    if ((await stagingUnsafe(root, id)) !== null) return 0;
+    const st = await lstat(path.join(await resolveInside(root, '.'), ...progressFile(id).split('/')));
+    const uid = process.getuid?.();
+    if (!st.isFile() || (process.platform !== 'win32' && uid !== undefined && uid !== 0 && st.uid !== uid)) return 0;
+    const parsed = progressSchema.safeParse(JSON.parse(await readTextSafe(root, progressFile(id))));
+    return parsed.success && parsed.data.id === id && parsed.data.done <= steps ? parsed.data.done : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // The record --adopt takes over from staging's copy of the steps, or null when there is none it can trust: absent, not a
 // regular file, not JSON, another digest's, or naming a copy other than this transaction's own for a path.
 async function readSteps(root: string, id: string): Promise<PendingRecord | null> {
@@ -2127,6 +2150,12 @@ async function assertResumable(root: string, plan: Plan, expected: readonly (Exp
     if (now === want || expected.some((e) => e?.path === p && digestOf(e.after) === now)) continue;
     throw new PlanError('stale', `${p} changed while the apply was interrupted; run ${cli()} apply --rollback, then plan again`);
   }
+}
+
+// The steps a pending transaction finished: the journal's `done`, and the prefix staging's progress file counts (A2-14).
+async function doneSteps(root: string, plan: Plan, pending: PendingTransaction): Promise<number[]> {
+  const n = await readProgress(root, pending.id, plan.steps.length);
+  return [...new Set([...pending.done, ...Array.from({ length: n }, (_, i) => i)])].sort((a, b) => a - b);
 }
 
 // Adds states the apply itself left paths in to `results` (round 8, row 2), in the per-user record, synced, before the
@@ -2957,7 +2986,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const expected = expectations(plan, record === null ? await baseOnDisk(root, plan) : await resumeCopies(root, record));
   if (record !== null) {
     await resumeManifest(root, record);
-    await assertResumable(root, plan, expected, journal.pending!.done, record);
+    await assertResumable(root, plan, expected, await doneSteps(root, plan, journal.pending!), record);
   }
 
   // 4. the transaction
@@ -2968,7 +2997,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     record = await recordOf(root, journal.pending!, env);
   }
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
-  const done = new Set(journal.pending!.done);
+  const done = new Set(await doneSteps(root, plan, journal.pending!));
   const previouslyDone = done.size;
   const ran: string[][] = [];
   let index: number | null = null;
@@ -3017,8 +3046,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         }
       }
       done.add(i);
-      journal = { ...journal, pending: { ...journal.pending!, done: [...done].sort((a, b) => a - b) } };
-      await writeJournal(root, journal, record.id);
+      await writeProgress(root, record.id, i + 1); // Codex A2-14: every step before it is done too (they run in order)
     }
     // 7. the manifest, then the journal entry with pending cleared
     index = null;
