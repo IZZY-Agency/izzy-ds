@@ -151,10 +151,17 @@ export function assertRunAllowed(argv: string[], compat: Compat, pm: PackageMana
   throw new OwnershipError('', command, 'run-allowlist', `${command} may not run ${escapeControls(argv.join(' '))}: ${escapeControls(problem)} (rule run-allowlist)`);
 }
 
-/** The arguments of an allowed command that name repo paths (the iOS package dir, the Xcode project, --root). */
+/**
+ * The arguments of an allowed command that name repo paths (the iOS package dir, the Xcode project, --root, and the
+ * package dir a package manager's `--prefix`/`--dir`/`--cwd` names, right after its binary): runStep resolves each inside
+ * the repo right before it spawns, so a package dir that became a link to another checkout is refused (Codex A2-2).
+ */
 export function runPathArgs(argv: readonly string[]): string[] {
   if (argv[0] === 'swift') return [argv[3]!];
   if (argv[0] === 'xcodebuild') return [argv[3]!];
+  if ((argv[0] === 'npm' || argv[0] === 'pnpm' || argv[0] === 'yarn') && (argv[1] === '--prefix' || argv[1] === '--dir' || argv[1] === '--cwd')) {
+    return [argv[2]!];
+  }
   const root = argv.indexOf('--root');
   return argv[0] === 'izzy-ds' && root !== -1 ? [argv[root + 1]!] : [];
 }
@@ -177,14 +184,17 @@ async function outsidePath(value: string | undefined, repo: string): Promise<str
   return kept;
 }
 
-// The first `name` on `dirs` that is an executable file (with a PATHEXT extension on Windows), or null.
-async function findProgram(name: string, dirs: readonly string[], env: NodeJS.ProcessEnv): Promise<string | null> {
+// The first `name` on `dirs` that is an executable file (with a PATHEXT extension on Windows) whose real path is outside
+// the repo (`realRepo`), or null: a global tool that links back into the checkout is skipped (Codex A1-13), as a PATH
+// folder inside it is (outsidePath).
+async function findProgram(name: string, dirs: readonly string[], env: NodeJS.ProcessEnv, realRepo: string): Promise<string | null> {
   const exts = process.platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter((e) => e !== '') : [''];
   for (const dir of dirs) {
     for (const ext of exts) {
       const file = path.join(dir, name + ext);
       try {
         if (!(await stat(file)).isFile()) continue;
+        if (isInside(realRepo, await realpath(file))) continue;
         if (process.platform !== 'win32') await access(file, constants.X_OK);
         return file;
       } catch {
@@ -301,7 +311,7 @@ export function createRunner(pkgRoot?: string): CommandRunner {
     const dirs = await outsidePath(process.env[key], cwd);
     const env = childEnv(process.env, dirs);
     if (bin === 'izzy-ds') return spawnOnce(process.execPath, [path.join(pkgRoot ?? packageRoot(), 'dist', 'cli', 'index.js'), ...args], cwd, env);
-    const file = await findProgram(bin, dirs, env);
+    const file = await findProgram(bin, dirs, env, await realpath(cwd).catch(() => path.resolve(cwd)));
     if (file === null) return { code: 127, stderr: `${bin} was not found on PATH (outside the repo)` };
     return spawnOnce(file, args, cwd, env);
   };
