@@ -191,6 +191,14 @@ export const homeArtifactGenerator: Generator = {
       if (!isAllowedArtifactPath(rel)) {
         throw new ArtifactError(rel, `${who} produced ${JSON.stringify(rel)}, which a home artifact can't hold: only data files (${ALLOWED_EXTENSIONS.join(' ')}) at plain paths`);
       }
+      // A4-10: a consumer verifies the bytes git committed, and git may change line endings on commit (core.autocrlf, a
+      // `text` attribute), so a file holding a CR is published only once its checkout is LF, the bytes the commit holds
+      if ((typeof bytes === 'string' ? bytes.includes('\r') : bytes.includes(0x0d))) {
+        throw new ArtifactError(
+          rel,
+          `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; check it out with LF: add "${rel} text eol=lf" (or "* text eol=lf") to .gitattributes, run git add --renormalize . and check the file out again, then build`,
+        );
+      }
       hashes.set(rel, sha256(bytes));
     };
     // The DESIGN.md copies below a packageDir (design-md/mirror.ts) repeat the root files for impeccable's lookup in the
