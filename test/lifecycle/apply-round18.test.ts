@@ -240,14 +240,15 @@ describe.skipIf(!posix)("PR #21 review: a staging folder no record of this user'
     expect(/\((sudo chown [^)]*)\)/.exec(next)?.[1] ?? '').not.toContain(hex);
   });
 
-  it('keeps the one chown -R of .izzy-ds when no staging folder holds what another uid owns', async () => {
+  // Codex re-check R1-6: `.izzy-ds` is never a chown -R target, since it may hold another run's checkout claim by the time the
+  // chown runs: it is named alone, and what it holds by its entries
+  it('with no staging folder holding what another uid owns: .izzy-ds alone, then its entries -R', async () => {
     mkdirSync(at('.izzy-ds'), { recursive: true });
     writeFileSync(at('.izzy-ds/plan.diff'), 'a diff (test input)\n');
     const me = process.getuid!() + 1; // test input: the user running izzy-ds
     const err = await assertOwnState(f.root, f.env, me).catch((e: unknown) => e);
-    expect((err as Error).message).toContain(`sudo chown -R ${me} `);
-    expect((err as Error).message).toContain(`${path.join(realpathSync.native(f.root), '.izzy-ds')}`);
+    const state = path.join(realpathSync.native(f.root), '.izzy-ds');
+    expect((err as Error).message).toContain(`(sudo chown ${me} ${state} && sudo chown -R ${me} ${path.join(state, 'plan.diff')})`);
     expect((err as Error).message).not.toContain('no record of yours claims');
-    expect((err as Error).message).not.toMatch(/sudo chown \d+ /);
   });
 });

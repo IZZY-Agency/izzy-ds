@@ -5,7 +5,7 @@
 // files' owner, and where a test needs one entry another uid really owns beside this user's own folders, it hard-links a
 // file root owns (/private/etc/hosts, /etc/hosts) into the repo: lstat sees uid 0, and nothing here writes through it.
 // Every repo, folder, journal and file below is a test input.
-import { chmodSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, linkSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -35,18 +35,38 @@ const said = async (uid: number) => {
 };
 const chownOf = (m: string) => /\((sudo chown [^)]*)\)/.exec(m)?.[1] ?? '';
 const recursive = (m: string) => (chownOf(m).split(' && ').find((c) => c.startsWith('sudo chown -R ')) ?? '').split(' ').slice(4);
-// a file root owns, as an entry of the repo: a hard link (where the system allows linking another uid's file)
-const rootsFile = (rel: string): boolean => {
-  mkdirSync(path.dirname(at(rel)), { recursive: true });
+// An entry another uid owns, in the repo (Codex re-check R2-12: a controlled mixed-uid fixture): run as root (the container
+// leg), a file chowned to uid 1; otherwise a hard link to a file root owns (/private/etc/hosts, /etc/hosts), where the
+// system allows linking another uid's file (Linux's protected_hardlinks doesn't). MIXED says up front whether either
+// works here, so a test that needs one is reported as skipped where it can't, never passed without an assertion.
+const linkRootsFile = (abs: string): boolean => {
+  if (process.getuid?.() === 0) {
+    writeFileSync(abs, 'another uid owns this (test input)\n');
+    chownSync(abs, 1, 1);
+    return true;
+  }
   for (const src of ['/private/etc/hosts', '/etc/hosts']) {
     try {
-      linkSync(src, at(rel));
+      linkSync(src, abs);
       return true;
     } catch {
-      // not allowed here (Linux's protected_hardlinks), or another volume: the next one
+      // not allowed here, or another volume: the next one
     }
   }
   return false;
+};
+const MIXED = (() => {
+  if (!posix) return false;
+  const probe = tempDir('izzy-ds-mixed-');
+  try {
+    return linkRootsFile(path.join(probe, 'entry'));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+const rootsFile = (rel: string): boolean => {
+  mkdirSync(path.dirname(at(rel)), { recursive: true });
+  return linkRootsFile(at(rel));
 };
 
 describe.skipIf(!posix)('A2-7: a journal path under .izzy-ds never brings .izzy-ds back as a chown -R target', () => {
@@ -73,11 +93,11 @@ describe.skipIf(!posix)('A2-7: a journal path under .izzy-ds never brings .izzy-
   });
 });
 
-describe.skipIf(!posix)("A2-8: this user's own staging that can't be listed is never under a chown -R", () => {
+describe.skipIf(!MIXED)("A2-8: this user's own staging that can't be listed is never under a chown -R", () => {
   it('names the chmod and a retry, and no chown', async () => {
     const staging = path.join(realpathSync.native(f.root), '.izzy-ds', 'staging');
     mkdirSync(path.join(staging, hex), { recursive: true });
-    if (!rootsFile('.izzy-ds/config.json')) return; // no way to give the repo an entry another uid owns here
+    expect(rootsFile('.izzy-ds/config.json')).toBe(true);
     chmodSync(staging, 0o300);
     reopen.push(() => chmodSync(staging, 0o755));
     expect(await said(process.getuid!())).toBe(
@@ -88,7 +108,7 @@ describe.skipIf(!posix)("A2-8: this user's own staging that can't be listed is n
   it('a staging/<hex> folder of its own that it cannot list: the same', async () => {
     const planted = path.join(realpathSync.native(f.root), '.izzy-ds', 'staging', hex);
     mkdirSync(planted, { recursive: true });
-    if (!rootsFile('.izzy-ds/config.json')) return;
+    expect(rootsFile('.izzy-ds/config.json')).toBe(true);
     chmodSync(planted, 0o300);
     reopen.push(() => chmodSync(planted, 0o755));
     const m = await said(process.getuid!());
@@ -115,9 +135,9 @@ describe.skipIf(!posix)('A2-9: nothing under a linked .izzy-ds is probed; the st
   });
 });
 
-describe.skipIf(!posix)("A2-10: another uid's entry in a folder this user owns is named, beside an unclaimed staging folder", () => {
+describe.skipIf(!MIXED)("A2-10: another uid's entry in a folder this user owns is named, beside an unclaimed staging folder", () => {
   it("a root-owned mirror file in this user's .izzy-ds/home", async () => {
-    if (!rootsFile(`.izzy-ds/staging/${hex}/.izzy-ds/transaction.json`)) return; // the unclaimed staging folder: it holds root's file
+    expect(rootsFile(`.izzy-ds/staging/${hex}/.izzy-ds/transaction.json`)).toBe(true); // the unclaimed staging folder: it holds root's file
     expect(rootsFile('.izzy-ds/home/specs/button.md')).toBe(true);
     const state = path.join(realpathSync.native(f.root), '.izzy-ds');
     const m = await said(process.getuid!());

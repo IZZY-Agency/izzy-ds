@@ -69,7 +69,7 @@ import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalE
 import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type ImpeccableRecord, type KitManifest } from './manifest.js';
 import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
+import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget } from '../detect.js';
@@ -1145,27 +1145,30 @@ async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | unde
   const state = path.join(realRoot, '.izzy-ds');
   const { planted, unlistable, recordRead } = await plantedStagings(realRoot, uid, dir !== null && perUser === null ? dir : null, env);
   // what no chown may take whole: an unclaimed staging folder, or a folder that can't be listed (Codex A2-7: the final
-  // target list too, the folders derived from the journal's paths included)
+  // target list too, the folders derived from the journal's paths included). Codex re-check R1-6: and the checkout claim
+  // (`.izzy-ds/apply.lock`, A1-2) with its siblings, whether or not one is there now: the chown is run later, maybe while
+  // another run holds it, so `.izzy-ds` is never a chown -R target; it is named alone, with each entry in it another uid
+  // owns but the claim's (foreignOutside skips those names)
   const excluded = unlistable !== null ? [unlistable.path] : planted.map((o) => o.path);
-  if (unlistable !== null) {
-    // PR #21 Opus review: another uid's .izzy-ds or staging this run can't list may hold a planted folder, so it is never in
-    // a chown -R: it is named alone, and the next run, able to list it, tells its folders apart. Codex A2-8: this user's own
-    // that can't be listed is never chowned at all: its permission is repaired first (below)
-    found.push(...(await foreignOutside(state, uid, new Set([unlistable.path]))));
-    if (unlistable.mine !== true) found.push({ path: unlistable.path, uid: unlistable.uid, alone: true });
-  } else if (planted.length === 0) {
-    const inState = await foreignOwned(state, uid, true);
-    if (inState !== null) found.push({ path: state, uid: inState.uid, entry: inState.path });
-  } else {
-    found.push(...(await foreignOutside(state, uid, new Set(planted.map((o) => o.path)))));
-  }
-  const within = (outer: string, abs: string) => abs === outer || abs.startsWith(`${outer}${path.sep}`);
+  const skip = new PathIndex([...excluded, path.join(realRoot, ...APPLY_CLAIM_PATH.split('/'))]);
+  // PR #21 Opus review: another uid's .izzy-ds or staging this run can't list may hold a planted folder, so it is never in a
+  // chown -R: it is named alone, and the next run, able to list it, tells its folders apart. Codex A2-8: this user's own that
+  // can't be listed is never chowned at all: its permission is repaired first (below)
+  found.push(...(await foreignOutside(state, uid, skip)));
+  if (unlistable !== null && unlistable.mine !== true) found.push({ path: unlistable.path, uid: unlistable.uid, alone: true });
+  // Codex re-check R2-10: the targets so far indexed once (whole and alone), so each journal-derived folder is checked in
+  // the depth of its path, never against every target or exclusion
+  const whole = new PathIndex(found.filter((o) => o.alone !== true).map((o) => o.path));
+  const named = new Set(found.map((o) => o.path));
   for (const rel of await createdFolders(root, realRoot, env, dir !== null && perUser === null)) {
     const abs = path.join(realRoot, ...rel.split('/'));
     const st = await lstat(abs).catch(() => null);
-    if (!st?.isDirectory() || st.uid === uid || excluded.some((e) => within(e, abs))) continue;
-    if (found.some((o) => o.path === abs || (o.alone !== true && within(o.path, abs)))) continue;
-    found.push({ path: abs, uid: st.uid, ...(excluded.some((e) => within(abs, e)) ? { alone: true as const } : {}) });
+    if (!st?.isDirectory() || st.uid === uid || skip.covers(abs)) continue;
+    if (named.has(abs) || whole.covers(abs)) continue;
+    const target: Owned = { path: abs, uid: st.uid, ...(skip.holds(abs) ? { alone: true as const } : {}) };
+    found.push(target);
+    named.add(abs);
+    if (target.alone !== true) whole.add(abs);
   }
   if (found.length === 0) return;
   if (unlistable?.mine === true) {
@@ -1243,14 +1246,41 @@ async function plantedStagings(
   return { planted, unlistable: null, recordRead };
 }
 
+// Absolute paths, and every folder above each, for lookups in the depth of a path (Codex re-check R2-10): `holds(abs)`, a
+// member strictly under `abs`; `covers(abs)`, `abs` or a folder above it a member.
+class PathIndex {
+  private readonly members = new Set<string>();
+  private readonly above = new Set<string>();
+  constructor(paths: Iterable<string>) {
+    for (const p of paths) this.add(p);
+  }
+  add(p: string): void {
+    this.members.add(p);
+    for (let d = path.dirname(p); d !== p && !this.above.has(d); p = d, d = path.dirname(d)) this.above.add(d);
+  }
+  has(p: string): boolean {
+    return this.members.has(p);
+  }
+  holds(abs: string): boolean {
+    return this.above.has(abs);
+  }
+  covers(abs: string): boolean {
+    for (let d = abs, up = path.dirname(d); ; d = up, up = path.dirname(up)) {
+      if (this.members.has(d)) return true;
+      if (up === d) return false;
+    }
+  }
+}
+
 // What another uid owns at or under `abs`, apart from the folders in `skip` and what they hold: each outermost such entry,
 // named whole (chown -R) when no skipped folder is under it, otherwise alone (chown, so what the skipped folder holds stays
-// as it is), with what it holds looked at in turn; a folder this uid owns, with what it holds looked at too. In name order; lstat only, never through a link.
-async function foreignOutside(abs: string, uid: number, skip: ReadonlySet<string>): Promise<Owned[]> {
+// as it is), with what it holds looked at in turn; a folder this uid owns, with what it holds looked at too. In name order;
+// lstat only, never through a link. Each entry is checked against `skip` by set lookups (R2-10).
+async function foreignOutside(abs: string, uid: number, skip: PathIndex): Promise<Owned[]> {
   if (skip.has(abs)) return [];
   const st = await lstat(abs).catch(() => null);
   if (st === null) return [];
-  const holdsSkipped = [...skip].some((s) => s.startsWith(`${abs}${path.sep}`));
+  const holdsSkipped = skip.holds(abs);
   if (st.uid !== uid && !holdsSkipped) return [{ path: abs, uid: st.uid }];
   const found: Owned[] = st.uid !== uid ? [{ path: abs, uid: st.uid, alone: true }] : [];
   // Codex A2-10: a folder this uid owns is looked into too, skipped folders or not: another uid's entry in it is named
