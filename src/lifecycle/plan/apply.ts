@@ -2165,6 +2165,17 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   }
   // temp files an earlier run left (round 2, M-1); no staging folder: none is this run's yet (round 14, row 4)
   await sweepState(root, null, [], env);
+  // Codex A2-6: the staging folder is reserved fresh. One already at this plan's name is no run's this one can trust (no
+  // record of this user's claims it, no owner.json makes it this run's): it may hold the only copies of an apply whose
+  // record is lost, so it is never written into, and a begin that fails never removes it (beginFailed removes only the
+  // folder this run made, which this check makes the only one there can be under the apply lock)
+  if (await stagingExists(root, plan.digest)) {
+    throw new PlanError(
+      'pending',
+      `${stagingDir(plan.digest)} already exists, and no apply izzy-ds can finish claims it: it may hold the only copies from before an earlier apply of this plan, so izzy-ds changed nothing; ` +
+        `run ${cli()} apply --rollback --adopt to list it, or move it out of the repo once you no longer need it, then apply again`,
+    );
+  }
   const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
   const real: [string, { dir: string; dev: string | null; ino: string | null; birth: string }][] = [];
   const segments = new Map<string, SegmentId>();
@@ -2229,7 +2240,8 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
 
 // PR #21 review: a plain I/O failure while the transaction begins (ENOSPC or EDQUOT on a copy, EROFS, EACCES) changed nothing
 // in the repo: begin writes only the per-user record, staging and, last, the journal's `pending`. While that `pending` isn't
-// saved, the run undoes its own begin (its staging folder, then its record), so nothing is left pending and the plan can
+// saved, the run undoes its own begin (its staging folder, then its record: startTransaction refuses a staging folder
+// already at the plan's name, Codex A2-6, so the one removed is the one this run made), so nothing is left pending and the plan can
 // be applied again once the cause is fixed. Otherwise, or when the undo fails too, it names the rollback, which finishes it.
 async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: unknown): Promise<ApplyError> {
   const failed = `starting the apply failed: ${messageOf(e)}; nothing in the repo was changed`;
