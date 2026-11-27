@@ -38,7 +38,7 @@ async function pathReads(n: number): Promise<number> {
     );
   }
   const done = Array.from({ length: n - 1 }, (_, i) => i);
-  const plan = { base } as unknown as Plan;
+  const plan = { base, steps: [] } as unknown as Plan; // test input: assertResumable reads only base and step kinds
   const record = { id: `sha256:${'0'.repeat(64)}`, startedAt: '2026-11-27T00:00:00.000Z', backups: {}, base } as Parameters<typeof assertResumable>[4];
   await assertResumable(root, plan, expected, done, record);
   return reads;

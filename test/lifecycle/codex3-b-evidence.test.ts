@@ -35,6 +35,9 @@ const editA: ApplyStep = { kind: 'integrate', path: 'docs/a.md', before: 'a\n', 
 const editB: ApplyStep = { kind: 'integrate', path: 'docs/b.md', before: 'b\n', after: 'b2\n', description: 'edit b' };
 const INSTALLED = '{ "lockfileVersion": 3, "packages": { "": { "name": "app" } } }\n'; // test input: what the install leaves
 const failure = (p: Promise<unknown>) => p.then(() => null, (e: Error) => e.message);
+// a step's checkpoint once it is done (re-check 4, T2-2: not the mark written right before a file step's write)
+const checkpointed = (op: string, a: readonly string[]) =>
+  op === 'rename' && (a[1] ?? '').endsWith(path.join('.izzy-ds', 'progress.json')) && !(existsSync(a[0]!) && readFileSync(a[0]!, 'utf8').includes('"writing"'));
 const progress = (digest: string) => JSON.parse(read(backupPath(digest, '.izzy-ds/progress.json'))!).done as number;
 
 describe.skipIf(!posix)('S1-6, S2-5, S3-5, S4-4: an install that rewrote its lockfile, stopped after its checkpoint', { timeout: 60_000 }, () => {
@@ -69,7 +72,7 @@ describe.skipIf(!posix)('S1-6, S2-5, S3-5, S4-4: an install that rewrote its loc
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX, install], { packageManager: 'npm', reads: ['package-lock.json'] }));
     // stopped before the install: right after step 1's checkpoint
-    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan, { runner: installer().runner })), (op, a) => op === 'rename' && (a[1] ?? '').endsWith(path.join('.izzy-ds', 'progress.json')));
+    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan, { runner: installer().runner })), checkpointed);
     expect(stop.stopped).toBe(true);
     expect(progress(plan.digest)).toBe(1);
     writeFileSync(at('package-lock.json'), INSTALLED); // test input: the team's own install while it is stopped
@@ -117,7 +120,7 @@ describe.skipIf(!posix)("S2-2: a later step's planned result is no evidence the 
     await writeRepoFile(f.root, 'docs/b.md', 'b\n');
     const plan = await planned(f, draft('init', [editA, install, editB], { packageManager: 'npm', reads: ['package-lock.json'] }));
     // stopped right after step 1's checkpoint, before the install
-    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), (op, a) => op === 'rename' && (a[1] ?? '').endsWith(path.join('.izzy-ds', 'progress.json')));
+    const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), checkpointed);
     expect(stop.stopped).toBe(true);
     expect(progress(plan.digest)).toBe(1);
     writeFileSync(at('docs/b.md'), 'b2\n'); // test input: the team saves step 3's planned bytes while it is stopped

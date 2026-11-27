@@ -47,7 +47,8 @@ describe('the per-step checkpoint (A2-14)', () => {
     // stopped right before step 6 writes its file
     const stop = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), (op, a) => op === 'open' && (a[0] ?? '').includes(tempNameFor(plan.digest, 'file', 'docs/many/f0005.md')));
     expect(stop.stopped).toBe(true);
-    expect(JSON.parse(readFileSync(progress, 'utf8'))).toEqual({ version: 1, id: plan.digest, done: 5 });
+    // re-check 4, T2-2: five done, and step 6 named as the one being written
+    expect(JSON.parse(readFileSync(progress, 'utf8'))).toEqual({ version: 2, id: plan.digest, done: 5, writing: 5 });
     expect((await loadJournal(f.root)).pending?.done).toEqual([]);
     const resumed = fakeRunner();
     expect(await applyPlan(f.root, applyOpts(f, plan, { runner: resumed.runner }))).toMatchObject({ status: 'applied', applied: 5 });
