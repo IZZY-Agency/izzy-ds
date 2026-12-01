@@ -1,0 +1,292 @@
+// Plan 4 Task 15: the web install steps, the kit files they create and the generated web CI job.
+import { execFileSync } from 'node:child_process';
+import { cpSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { renderWebWorkflow, webGalleries, webInstallSteps } from '../../../src/adapters/web/install.js';
+import { kitWebFiles } from '../../../src/adapters/web/kit-files.js';
+import { webOptionsSchema } from '../../../src/adapters/web/options.js';
+import { classifyProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
+import { pseudoFiles } from '../../../src/adapters/web/pseudo/catalogs.js';
+import { webAdapter } from '../../../src/adapters/web/index.js';
+import { loadCompat } from '../../../src/core/compat.js';
+import { parseConfig, type Config } from '../../../src/core/config.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { isRepoPath, sha256 } from '../../../src/core/safe-fs.js';
+import type { InstallContext, PackageManager, PlanStep } from '../../../src/core/seams.js';
+import { ACTION_PINS } from '../../../src/lifecycle/ci/pins.js';
+import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
+import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
+import { tempDir } from '../../helpers/temp.js';
+
+const fixture = (name: string) => realpathSync(path.join(import.meta.dirname, '../../fixtures', name));
+// A test input: the playwright image's form, as compat.json pins it (64 hex digits after @sha256:).
+const IMAGE = `mcr.microsoft.com/playwright:v1.64.1-noble@sha256:${'a1'.repeat(32)}`;
+const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
+
+// The config init drafts for a web project (test input), with `packageDir` and the web source globs under it.
+function configFor(packageDir: string, extra: Record<string, unknown> = {}): Config {
+  const at = (g: string) => (packageDir === '.' ? g : `${packageDir}/${g}`);
+  return parseConfig(
+    JSON.stringify({
+      version: 1,
+      role: 'home',
+      prefix: 'fx',
+      sourceLocale: 'en',
+      locales: ['en'],
+      a11yLevel: 'AA',
+      core: { level: 'strict' },
+      outputs: ['web'],
+      platforms: { web: { level: 'strict', source: [at('src/**/*.{css,astro,tsx}')], ...extra } },
+      packageDir,
+    }),
+  );
+}
+const ctxOf = (root: string, config: Config, packageManager: PackageManager = 'npm'): InstallContext => ({
+  root, config, mode: 'init', packageManager, plannedFiles: new Map(),
+});
+
+// Every file under `dir` (node_modules aside) with its digest, to show webInstallSteps writes nothing.
+function digestTree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (rel: string) => {
+    for (const name of readdirSync(path.join(dir, rel)).sort()) {
+      if (name === 'node_modules') continue;
+      const r = rel === '' ? name : `${rel}/${name}`;
+      if (statSync(path.join(dir, r)).isDirectory()) walk(r);
+      else out[r] = sha256(readFileSync(path.join(dir, r)));
+    }
+  };
+  walk('');
+  return out;
+}
+
+// The Astro fixture under `site/` in a fresh git repo (the tool lookups ask git what the repo tracks).
+function nestedAstro(): string {
+  const root = tempDir('izzy-ds-install-');
+  cpSync(fixture('web-install-astro'), path.join(root, 'site'), { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  return root;
+}
+
+const kinds = (steps: PlanStep[]) => steps.map((s) => [s.kind, 'path' in s ? s.path : s.kind === 'run' ? s.command[0] : s.platform]);
+const runOf = (steps: PlanStep[]) => steps.find((s): s is Extract<PlanStep, { kind: 'run' }> => s.kind === 'run')!;
+const patchOf = (steps: PlanStep[]) => steps.find((s): s is Extract<PlanStep, { kind: 'set-platform-config' }> => s.kind === 'set-platform-config')!;
+const createOf = (steps: PlanStep[], p: string) => steps.find((s): s is Extract<PlanStep, { kind: 'create' }> => s.kind === 'create' && s.path === p);
+
+describe('webInstallSteps on the Astro fixture', () => {
+  it('plans the tool install, the kit files, the project stylelint config, the states route, the pseudo-locale, the config patch and the web CI job, in that order', async () => {
+    const root = fixture('web-install-astro');
+    const before = digestTree(root);
+    const steps = await webInstallSteps(ctxOf(root, configFor('.')));
+    expect(kinds(steps)).toEqual([
+      ['run', 'npm'],
+      ['create', '.izzy-ds/web/playwright.config.mjs'],
+      ['create', '.izzy-ds/web/rendered.spec.mjs'],
+      ['create', 'izzy-ds.stylelint.config.mjs'],
+      ['create', 'stylelint.config.mjs'],
+      ['create', 'src/pages/[locale]/izzy-ds/states/[component]/[state].astro'],
+      ['create', 'src/pages/izzy-ds/states/index.json.ts'],
+      ['create', 'src/i18n/en-XA.json'],
+      ['integrate', 'astro.config.mjs'],
+      ['set-platform-config', 'web'],
+      ['create', '.github/workflows/izzy-ds-web.yml'],
+    ]);
+    for (const s of steps) if ('path' in s) expect(isRepoPath(s.path)).toBe(true);
+    expect(digestTree(root)).toEqual(before); // read only
+  });
+
+  it('owns each file as the plan says: kit files kit, the stylelint config the project, the pseudo catalog generated', async () => {
+    const steps = await webInstallSteps(ctxOf(fixture('web-install-astro'), configFor('.')));
+    expect(createOf(steps, 'izzy-ds.stylelint.config.mjs')).toMatchObject({ owner: 'kit', contents: "export { default } from 'izzy-ds/stylelint/editor';\n" });
+    expect(createOf(steps, 'stylelint.config.mjs')).toMatchObject({ owner: 'project', contents: "export { default } from './izzy-ds.stylelint.config.mjs';\n" });
+    expect(createOf(steps, 'src/i18n/en-XA.json')?.owner).toBe('generated');
+    for (const p of ['.izzy-ds/web/playwright.config.mjs', 'src/pages/izzy-ds/states/index.json.ts', '.github/workflows/izzy-ds-web.yml']) {
+      expect(createOf(steps, p)?.owner).toBe('kit');
+    }
+  });
+
+  it("appends the pseudo-locale to astro.config's literal i18n.locales, behind IZZY_DS_PSEUDO", async () => {
+    const root = fixture('web-install-astro');
+    const steps = await webInstallSteps(ctxOf(root, configFor('.')));
+    const integrate = steps.find((s) => s.kind === 'integrate')!;
+    const before = readFileSync(path.join(root, 'astro.config.mjs'), 'utf8');
+    expect(integrate).toMatchObject({
+      path: 'astro.config.mjs',
+      before,
+      after: before.replace("locales: ['en'],", "locales: ['en', ...(process.env.IZZY_DS_PSEUDO === '1' ? ['en-XA'] : [])],"),
+    });
+  });
+
+  it('creates the pseudo catalog pseudoFiles writes for the config with the patch applied, though the config has no catalogs yet', async () => {
+    const root = fixture('web-install-astro');
+    const config = configFor('.');
+    expect(webOptionsSchema.parse(config.platforms.web?.options ?? {}).i18n.catalogs).toEqual([]);
+    const steps = await webInstallSteps(ctxOf(root, config));
+    const patched: Config = { ...config, platforms: { web: { ...config.platforms.web!, options: patchOf(steps).patch.options } } };
+    const expected = await pseudoFiles(root, patched);
+    expect(expected.length).toBe(1);
+    expect(createOf(steps, expected[0]!.path)?.contents).toBe(expected[0]!.contents);
+  });
+
+  it('installs the required tools at compat.json versions with npm at the root, and never izzy-ds', async () => {
+    const compat = await loadCompat();
+    const run = runOf(await webInstallSteps(ctxOf(fixture('web-install-astro'), configFor('.'))));
+    expect(run.command.slice(0, 4)).toEqual(['npm', 'install', '--save-dev', '--save-exact']);
+    expect(run.command).toContain(`stylelint@${compat.tools.stylelint}`);
+    expect(run.command).toContain(`postcss-html@${compat.tools['postcss-html']}`); // the fixture has markup
+    expect(run.command).toContain('stylelint@17.16.0');
+    expect(run.command).toContain('postcss-html@2.0.0');
+    expect(run.command.some((a) => a.startsWith('izzy-ds@'))).toBe(false);
+    for (const spec of run.command.slice(4)) {
+      const at = spec.lastIndexOf('@');
+      expect(compat.tools[spec.slice(0, at)]).toBe(spec.slice(at + 1));
+    }
+  });
+
+  it("starts the install with pnpm's exact dev add", async () => {
+    const run = runOf(await webInstallSteps(ctxOf(fixture('web-install-astro'), configFor('.'), 'pnpm')));
+    expect(run.command.slice(0, 4)).toEqual(['pnpm', 'add', '--save-dev', '--save-exact']);
+  });
+
+  it('sets options webOptionsSchema accepts, the Astro rendered commands and gallery, and no packageDir', async () => {
+    const patch = patchOf(await webInstallSteps(ctxOf(fixture('web-install-astro'), configFor('.')))).patch;
+    expect(patch).not.toHaveProperty('packageDir');
+    const options = webOptionsSchema.parse(patch.options);
+    expect(options.i18n.catalogs).toEqual([{ path: 'src/i18n/{locale}.json', keep: [] }]);
+    expect(options.rendered).toMatchObject({
+      build: ['node', 'node_modules/astro/bin/astro.mjs', 'build'],
+      serve: ['node', 'node_modules/astro/bin/astro.mjs', 'preview', '--port', '4329'],
+      baseUrl: 'http://localhost:4329',
+      gallery: {
+        kind: 'states-route',
+        index: '/izzy-ds/states/index.json',
+        page: '/{locale}/izzy-ds/states/{component}/{state}/?brand={brand}&theme={appearance}&dir={direction}',
+      },
+    });
+    expect(patch.galleries).toEqual(['src/izzy-ds/gallery/<component>.*', 'src/pages/**/izzy-ds/states/**']);
+    const config = configFor('.', { galleries: patch.galleries, options: patch.options });
+    expect(config.platforms.web?.galleries).toEqual(patch.galleries); // Plan 0's parseConfig accepts them
+  });
+
+  it("reads astro's bin path from astro's own package.json bin field", () => {
+    // the path the rendered commands name, as astro 7.4.2 publishes it (fixture lockfile)
+    const lock = JSON.parse(readFileSync(path.join(fixture('web-install-astro'), 'package-lock.json'), 'utf8')) as {
+      packages: Record<string, { version?: string; bin?: Record<string, string> }>;
+    };
+    expect(lock.packages['node_modules/astro']).toMatchObject({ version: '7.4.2', bin: { astro: 'bin/astro.mjs' } });
+  });
+});
+
+describe('webInstallSteps with packageDir site', () => {
+  it('puts the dir flag right after npm, keeps the runner files at the repo root and every other path under site/', async () => {
+    const root = nestedAstro();
+    const steps = await webInstallSteps(ctxOf(root, configFor('site')));
+    expect(runOf(steps).command.slice(0, 4)).toEqual(['npm', '--prefix', 'site', 'install']);
+    const paths = steps.flatMap((s) => ('path' in s ? [s.path] : []));
+    const runner = ['.izzy-ds/web/playwright.config.mjs', '.izzy-ds/web/rendered.spec.mjs'];
+    expect(paths.filter((p) => p.startsWith('.izzy-ds/'))).toEqual(runner);
+    for (const p of paths) if (!runner.includes(p) && p !== '.github/workflows/izzy-ds-web.yml') expect(p.startsWith('site/')).toBe(true);
+    expect(patchOf(steps).patch.galleries).toEqual(['site/src/izzy-ds/gallery/<component>.*', 'site/src/pages/**/izzy-ds/states/**']);
+    expect(createOf(steps, '.github/workflows/izzy-ds-web.yml')?.contents).toBe(renderWebWorkflow('npm', 'site', (await loadCompat()).tools['playwright-image']!));
+  });
+});
+
+describe('webInstallSteps on the React/Vite fixture', () => {
+  it('plans the Vite states entry and no Astro route', async () => {
+    const steps = await webInstallSteps(ctxOf(fixture('web-install-react'), configFor('.')));
+    const paths = steps.flatMap((s) => ('path' in s ? [s.path] : []));
+    expect(paths).toContain('izzy-ds-states.html');
+    expect(paths).toContain('src/izzy-ds/states-main.tsx');
+    expect(paths.some((p) => p.includes('src/pages/'))).toBe(false);
+    expect(steps.some((s) => s.kind === 'integrate')).toBe(false);
+    const galleries = patchOf(steps).patch.galleries ?? [];
+    expect(galleries).toContain('izzy-ds-states.html');
+    expect(galleries).toContain('src/izzy-ds/states-main.tsx');
+    expect(configFor('.', { galleries }).platforms.web?.galleries).toEqual(galleries);
+  });
+});
+
+describe('kitWebFiles', () => {
+  const traits = (over: Partial<ProjectTraits>): ProjectTraits => ({ ...classifyProject({}, {}), ...over });
+  const paths = (t: ProjectTraits, dir: string) => kitWebFiles(t, dir).map((f) => f.path);
+
+  it('adds the stylelint editor config always, the ESLint one when packs apply and the decorator for Storybook, under packageDir', () => {
+    expect(paths(traits({}), '.')).toEqual(['.izzy-ds/web/playwright.config.mjs', '.izzy-ds/web/rendered.spec.mjs', 'izzy-ds.stylelint.config.mjs']);
+    const all = traits({ frameworks: ['react'], eslintMajor: 9, storybook: { major: 10, a11y: true, vitest: true } });
+    expect(paths(all, 'site')).toEqual([
+      '.izzy-ds/web/playwright.config.mjs',
+      '.izzy-ds/web/rendered.spec.mjs',
+      'site/izzy-ds.stylelint.config.mjs',
+      'site/izzy-ds.eslint.config.mjs',
+      'site/.storybook/izzy-ds.decorator.tsx',
+    ]);
+    const eslint = kitWebFiles(all, '.').find((f) => f.path === 'izzy-ds.eslint.config.mjs')!;
+    expect(eslint.contents).toBe("export { default } from 'izzy-ds/eslint/editor';\n");
+    const decorator = kitWebFiles(all, '.').find((f) => f.path === '.storybook/izzy-ds.decorator.tsx')!;
+    expect(decorator.contents).toBe(readFileSync(path.join(packageRoot(), 'templates/web/storybook/izzy-ds.decorator.tsx'), 'utf8'));
+  });
+
+});
+
+describe('webGalleries', () => {
+  it("lists a Storybook project's stories per component and its config dir as a shared glob, under packageDir", () => {
+    const sb = { kind: 'storybook', configDir: '.storybook' } as const;
+    expect(webGalleries(sb, '.')).toEqual(['src/**/<component>.stories.{ts,tsx,js,jsx}', '.storybook/**']);
+    expect(webGalleries(sb, 'site')).toEqual(['site/src/**/<component>.stories.{ts,tsx,js,jsx}', 'site/.storybook/**']);
+    for (const dir of ['.', 'site']) expect(configFor(dir, { galleries: webGalleries(sb, dir) }).platforms.web?.galleries).toEqual(webGalleries(sb, dir));
+  });
+});
+
+describe('the states-page template', () => {
+  it('maps the theme with appearanceAttributes from izzy-ds/web/appearance, never a copy of the mapping', () => {
+    const page = readFileSync(path.join(packageRoot(), 'templates/web/astro/states-page.astro'), 'utf8');
+    expect(page).toContain("from 'izzy-ds/web/appearance'");
+    expect(page).toContain('appearanceAttributes');
+    expect(page).not.toContain('data-contrast');
+    const main = readFileSync(path.join(packageRoot(), 'templates/web/react/states-main.tsx'), 'utf8');
+    expect(main).toContain("from 'izzy-ds/web/appearance'");
+    expect(main).not.toContain('data-contrast');
+  });
+});
+
+describe('renderWebWorkflow', () => {
+  for (const pm of ['npm', 'pnpm'] as const) {
+    for (const dir of ['.', 'site']) {
+      it(`is a hygienic workflow for ${pm} in ${dir}`, () => {
+        const text = renderWebWorkflow(pm, dir, IMAGE);
+        const wf = parse(text) as {
+          on: Record<string, unknown>;
+          permissions: unknown;
+          jobs: Record<string, { container: string | { image: string }; 'timeout-minutes': number; steps: Record<string, unknown>[] }>;
+        };
+        expect(workflowHygieneProblems(text)).toEqual([]);
+        for (const m of text.matchAll(/uses:\s*(\S+)/g)) expect(m[1]).toMatch(/@[0-9a-f]{40}$/);
+        expect(wf.permissions).toEqual({ contents: 'read' });
+        expect(text).not.toContain('pull_request_target');
+        expect(Object.keys(wf.on).sort()).toEqual(['pull_request', 'push', 'schedule']);
+        expect(wf.on.push).toEqual({ branches: ['main'] });
+        const job = Object.values(wf.jobs)[0]!;
+        const image = typeof job.container === 'string' ? job.container : job.container.image;
+        expect(image).toMatch(/@sha256:[0-9a-f]{64}$/);
+        expect(job['timeout-minutes']).toBe(30);
+        expect(job.steps[0]).toEqual({ uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } });
+        const install = ciInstallSteps(pm, dir);
+        expect(job.steps.slice(1, 1 + install.length)).toEqual(install);
+        if (pm === 'pnpm') expect(text).not.toContain('npm ci');
+        const checks = job.steps.map((s) => String(s.run ?? '')).filter((r) => r.includes('izzy-ds check'));
+        expect(checks.length).toBe(1);
+        const cli = dir === '.' ? './node_modules/.bin/izzy-ds' : 'site/node_modules/.bin/izzy-ds';
+        expect(checks[0]).toBe(`${cli} check --platform web --tier ${TIER}`);
+        expect(text.match(/--tier/g)?.length).toBe(1);
+      });
+    }
+  }
+});
+
+describe('webAdapter.installSteps', () => {
+  it('is webInstallSteps', () => {
+    expect(webAdapter.installSteps).toBe(webInstallSteps);
+  });
+});

@@ -118,7 +118,7 @@ describe('runImpeccable', () => {
 
 describe('the kit Playwright config', () => {
   it("sets Playwright's default per-test timeout explicitly (30 s), so a slow page is bounded per unit", async () => {
-    const files = kitWebFiles(classifyProject({}, {}), '.');
+    const files = kitWebFiles(classifyProject({}, {}), '.').filter((f) => f.path.startsWith('.izzy-ds/web/'));
     expect(files.map((f) => f.path)).toEqual(['.izzy-ds/web/playwright.config.mjs', '.izzy-ds/web/rendered.spec.mjs']);
     for (const f of files) expect(isRepoPath(f.path)).toBe(true);
     const config = (await import(pathToFileURL(path.join(repoRoot, 'templates/web/playwright.config.mjs')).href)) as { default: { timeout?: number } };

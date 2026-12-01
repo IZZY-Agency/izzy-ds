@@ -1,12 +1,13 @@
-// The web adapter (Plan 4 Task 16), W1 slice: the source stage, token output, token usage and the module graph. The
-// rendered stage (Tasks 11–13), the adoption scan (Task 14) and the install steps (Task 15) come in W2; until then
-// each says so: the rendered stage as one not-run unit, the scan and the install steps as a NotBuiltError, never as empty
-// data that would look real. This module only exports: src/adapters/index.ts lists the adapter.
+// The web adapter (Plan 4 Task 16): the source stage, token output, token usage, the module graph and the install steps
+// (Task 15). The rendered stage (Tasks 11–13) and the adoption scan (Task 14) aren't wired yet; until then each says so:
+// the rendered stage as one not-run unit, the scan as a NotBuiltError, never as empty data that would look real. This
+// module only exports: src/adapters/index.ts lists the adapter.
 import { defineAdapter } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { SET_UP_BY_HAND } from '../../core/setup-guide.js';
 import type { CheckUnitResult } from '../../core/types.js';
 import { webDependencies } from './graph.js';
+import { webInstallSteps } from './install.js';
 import { webOptionsSchema, webOutputOptionsSchema, type WebOptions } from './options.js';
 import { findWebPackageDirs } from './project.js';
 import { runSource } from './source/run-source.js';
@@ -25,11 +26,10 @@ export const RENDERED_NOT_BUILT: CheckUnitResult = {
   detail: "the web rendered stage isn't built yet (Plan 4 Tasks 11–13); run izzy-ds check --stage spec freshness source",
 };
 
-/** The NotBuiltError messages of the adoption scan and the install steps; `izzy-ds scan` and `izzy-ds init` print them. */
+/** The NotBuiltError message of the adoption scan; `izzy-ds scan` prints it. */
 export const SCAN_NOT_BUILT = `the web adoption scan isn't built yet (Plan 4 Task 14); ${SET_UP_BY_HAND}`;
-export const INSTALL_STEPS_NOT_BUILT = `the web install steps aren't built yet (Plan 4 Task 15); ${SET_UP_BY_HAND}`;
 
-/** A part of the web adapter that isn't built yet (W1): its message names the task that builds it. */
+/** A part of the web adapter that isn't built yet: its message names the task that builds it. */
 export class NotBuiltError extends Error {
   constructor(message: string) {
     super(message);
@@ -63,7 +63,5 @@ export const webAdapter = defineAdapter<WebOptions>({
   async scan() {
     throw new NotBuiltError(SCAN_NOT_BUILT);
   },
-  async installSteps() {
-    throw new NotBuiltError(INSTALL_STEPS_NOT_BUILT);
-  },
+  installSteps: webInstallSteps,
 });

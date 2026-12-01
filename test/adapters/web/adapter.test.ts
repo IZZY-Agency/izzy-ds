@@ -4,12 +4,12 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { adapters } from '../../../src/adapters/index.js';
 import { NotBuiltError, webAdapter } from '../../../src/adapters/web/index.js';
+import { webInstallSteps } from '../../../src/adapters/web/install.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
-import type { InstallContext } from '../../../src/core/seams.js';
 
 const fixture = (name: string) => realpathSync(path.join(import.meta.dirname, '../../fixtures', name));
 const pkg = JSON.parse(readFileSync(path.join(packageRoot(), 'package.json'), 'utf8')) as {
@@ -57,20 +57,14 @@ describe('webAdapter', () => {
     expect(await webAdapter.dependencies(ctx, ['src/main.scss'])).toEqual({ 'src/main.scss': ['src/_spacing.scss'] });
   });
 
-  it('refuses the adoption scan and the install steps, which W1 does not build, rather than return empty data', async () => {
+  it('refuses the adoption scan, which is not built yet, rather than return empty data; the install steps are Task 15\'s', async () => {
     const scan = await webAdapter.scan(fixture('web-source')).catch((e: unknown) => e);
     expect(scan).toBeInstanceOf(NotBuiltError);
     expect(scan).toMatchObject({
       name: 'NotBuiltError',
       message: "the web adoption scan isn't built yet (Plan 4 Task 14); set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
     });
-    const ctx = { root: fixture('web-source') } as unknown as InstallContext; // test input: never read
-    const steps = await webAdapter.installSteps(ctx).catch((e: unknown) => e);
-    expect(steps).toBeInstanceOf(NotBuiltError);
-    expect(steps).toMatchObject({
-      name: 'NotBuiltError',
-      message: "the web install steps aren't built yet (Plan 4 Task 15); set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
-    });
+    expect(webAdapter.installSteps).toBe(webInstallSteps);
   });
 });
 
