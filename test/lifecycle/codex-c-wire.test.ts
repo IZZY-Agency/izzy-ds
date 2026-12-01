@@ -108,8 +108,8 @@ describe('A3-11: a re-run skips the install only when the local launcher runs', 
 describe('A4-18: the scaffold line carries the platform choice as one shell word', () => {
   it("an explicit empty --platforms prints as --platforms ''", async () => {
     const r = repo();
-    expect((await wire(r, { platforms: [] })).next[2]).toBe(`Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code --platforms '' … (see the izzy-ds skill's init playbook).`);
-    expect((await wire(r, { platforms: ['web', 'ios'] })).next[2]).toContain(' --platforms web,ios …');
+    expect((await wire(r, { platforms: [] })).next[2]).toBe(`Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code --platforms '' --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).`);
+    expect((await wire(r, { platforms: ['web', 'ios'] })).next[2]).toContain(' --platforms web,ios --role <');
   });
 });
 

@@ -25,11 +25,13 @@ import { FOUNDATIONS } from '../../src/lifecycle/foundations.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import { inTheWayNote } from '../../src/lifecycle/home/sync.js';
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
-import { kitVersion } from '../../src/lifecycle/package.js';
+import { kitVersion, printedSteps } from '../../src/lifecycle/package.js';
+import { SCAFFOLD_REQUIRED, scaffoldFlagPlaceholders, type ScaffoldFlag } from '../../src/lifecycle/scaffold-flags.js';
 import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -160,7 +162,7 @@ describe('planWire', { timeout: SLOW }, () => {
     expect(plan.next).toEqual([
       'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
       'Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ./node_modules/.bin/izzy-ds init --page for the developer to approve.',
-      "Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex … (see the izzy-ds skill's init playbook).",
+      "Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).",
     ]);
   });
 
@@ -205,7 +207,7 @@ describe('planWire', { timeout: SLOW }, () => {
     expect(plan.steps.find((s) => s.kind === 'integrate')).toEqual(expect.objectContaining({ path: 'web/package.json' }));
     expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', '--prefix', 'web', 'install'] }));
     expect(plan.packageDir).toBe('web');
-    expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web --agents claude-code,codex … (see the izzy-ds skill's init playbook).");
+    expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web --agents claude-code,codex --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
   });
 
   it('returns 2 without a lockfile, naming the way out, and writes nothing', async () => {
@@ -1006,7 +1008,7 @@ describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => 
   it('names --agents in the scaffold line, and setup defaults to the agents whose izzy-ds skill the wire installed', async () => {
     const r = await fixtureRepo();
     const wired = await wire(r, { agents: ['claude-code'] });
-    expect(wired.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code … (see the izzy-ds skill's init playbook).");
+    expect(wired.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
     await applyWithFakeRunner(r, wired);
     expect(exists(r.root, 'AGENTS.md')).toBe(true); // the wire wrote AGENTS.md, which detectAgents would read as Codex
     const plan = await setup(r, { agents: undefined });
@@ -1032,7 +1034,7 @@ describe("a wire re-run's agents", { timeout: SLOW }, () => {
 
   it('carries --platforms into the printed scaffold line, as --agents', async () => {
     const plan = await wire(repo(), { agents: ['codex'], platforms: ['web', 'ios'] });
-    expect(plan.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents codex --platforms web,ios … (see the izzy-ds skill's init playbook).");
+    expect(plan.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents codex --platforms web,ios --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
     expect((await wire(repo(), { agents: ['codex'] })).next[2]).not.toContain('--platforms');
   });
 });
@@ -1359,5 +1361,66 @@ describe('fix 2d: a plan from planSetup or planWire round-trips and lists only h
     await expectConsistent(r, noImpeccable);
     installKit(r.root);
     await expectConsistent(r, await wire(r, { agents: ['claude-code'] }));
+  });
+});
+
+// ---- guide findings 2, 3, 4 (cut A): what init and apply tell the reader to do next is true ----------------------------
+
+// Finding 2: the scaffold line names every flag init --scaffold requires, from the one list both read.
+describe('the scaffold line', { timeout: SLOW }, () => {
+  // a valid value per required flag (test inputs); a flag added to SCAFFOLD_REQUIRED fails to compile here until it has one
+  const VALID: Record<ScaffoldFlag['option'], string> = { role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA' };
+  const flags = scaffoldFlagPlaceholders();
+
+  it('names each required flag with its placeholder, where the values come from, and the init playbook', async () => {
+    const plan = await wire(repo(), { agents: ['claude-code', 'codex'] });
+    const line = plan.next[2]!;
+    for (const f of SCAFFOLD_REQUIRED) expect(line).toContain(`${f.flag} ${f.placeholder}`);
+    expect(line).toContain(`./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex ${flags}`);
+    expect(line).toContain('PRODUCT.md');
+    expect(line).toContain("the izzy-ds skill's init playbook");
+    expect(line).not.toContain('…');
+  });
+
+  it('is the list init --scaffold requires: all missing are named at once, and the list alone is enough', async () => {
+    const r = await fixtureRepo();
+    const none = io(r.root, r.env);
+    expect(await initCommand({ scaffold: true }, none, { adapters: [webStub()] })).toBe(2);
+    expect(none.stderr.join('')).toBe(`izzy-ds init: --scaffold requires ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}; missing: ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}\n`);
+    const all = io(r.root, r.env);
+    const given = Object.fromEntries(SCAFFOLD_REQUIRED.map((f) => [f.option, VALID[f.option]]));
+    expect(await initCommand({ scaffold: true, owners: OWNER, ...given }, all, { adapters: [webStub()] })).toBe(0);
+  });
+
+  it('keeps its placeholders through the saved plan diff, in the POSIX and the PowerShell form', async () => {
+    const real = process.platform;
+    for (const platform of ['darwin', 'win32'] as const) {
+      Object.defineProperty(process, 'platform', { value: platform });
+      try {
+        const r = repo();
+        const plan = await wire(r, { agents: ['claude-code'] });
+        // renderPlanDiff is what init saves as .izzy-ds/plan.diff; its next lines go through diffTexts, in this platform's shell
+        const after = (await renderPlanDiff(r.root, plan)).split('\n').find((l) => l.includes('init --scaffold'));
+        expect(after, platform).toMatch(new RegExp(`init --scaffold --agents claude-code ${flags.replace(/[|.*+?^${}()[\]\\]/g, '\\$&')}`));
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real });
+      }
+    }
+  });
+
+  it('keeps its placeholders in the next lines apply prints, in the POSIX and the PowerShell form', async () => {
+    const real = process.platform;
+    for (const platform of ['darwin', 'win32'] as const) {
+      Object.defineProperty(process, 'platform', { value: platform });
+      try {
+        const r = repo();
+        installKit(r.root);
+        const plan = await wire(r, { agents: ['claude-code'] });
+        const lines = await printedSteps(plan.next, r.root, plan.packageDir, undefined, r.root); // apply.ts prints plan.next through it
+        expect(lines[2], platform).toContain(`izzy-ds${platform === 'win32' ? '.cmd' : ''} init --scaffold --agents claude-code ${flags}`);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real });
+      }
+    }
   });
 });

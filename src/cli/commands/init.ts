@@ -30,6 +30,7 @@ import { isDirectoryRead } from '../../lifecycle/plan/paths.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
 import { assertRepoTop } from '../../lifecycle/repo-top.js';
+import { A11Y_LEVELS, ROLES, SCAFFOLD_REQUIRED } from '../../lifecycle/scaffold-flags.js';
 import { planSetup } from '../../lifecycle/setup.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
@@ -58,8 +59,6 @@ export interface InitDeps {
   cwd?: string;
 }
 
-const ROLES = ['home', 'consumer', 'both'] as const;
-const A11Y = ['AA', 'AAA'] as const;
 const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
 const AGENTS: readonly AgentId[] = ['claude-code', 'codex', 'cursor'];
 
@@ -71,9 +70,14 @@ function oneOf<T extends string>(flag: string, value: string, allowed: readonly 
   return value as T;
 }
 const listOf = <T extends string>(flag: string, value: string, allowed: readonly T[]): T[] => [...new Set(list(value).map((v) => oneOf(flag, v, allowed)))];
-function required(flag: string, value: string | undefined): string {
-  if (value === undefined || value.trim() === '') throw new UsageError(`${flag} is required with --scaffold`);
-  return value;
+// every flag SCAFFOLD_REQUIRED lists, checked at once (guide finding 2: one exit per missing flag sent the reader round
+// four times); the scaffold line the wire plan prints names the same list
+function requiredFlags(opts: InitCliOptions): Record<(typeof SCAFFOLD_REQUIRED)[number]['option'], string> {
+  const missing = SCAFFOLD_REQUIRED.filter((f) => (opts[f.option] ?? '').trim() === '');
+  if (missing.length > 0) {
+    throw new UsageError(`--scaffold requires ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}; missing: ${missing.map((f) => f.flag).join(', ')}`);
+  }
+  return Object.fromEntries(SCAFFOLD_REQUIRED.map((f) => [f.option, opts[f.option]!])) as Record<(typeof SCAFFOLD_REQUIRED)[number]['option'], string>;
 }
 
 const isAbsent = (e: unknown) => isMissing(e) || isDirectoryRead(e);
@@ -171,10 +175,11 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
     const packageDir = opts.packageDir;
     let plan: Plan;
     if (opts.scaffold) {
-      const role = oneOf('--role', required('--role', opts.role), ROLES);
-      const locales = list(required('--locales', opts.locales));
-      const sourceLocale = required('--source-locale', opts.sourceLocale);
-      const a11y = oneOf('--a11y', required('--a11y', opts.a11y), A11Y);
+      const given = requiredFlags(opts);
+      const role = oneOf('--role', given.role, ROLES);
+      const locales = list(given.locales);
+      const sourceLocale = given.sourceLocale;
+      const a11y = oneOf('--a11y', given.a11y, A11Y_LEVELS);
       plan = await planSetup(
         root,
         {

@@ -44,6 +44,7 @@ import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan } from './plan/types.js';
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
+import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
@@ -387,7 +388,7 @@ const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.l
 
 // A re-run's explicit options must agree with the config on disk: init never edits a config it didn't just create, so
 // a different value is the config's to change, through `update`.
-const REQUIRED_FLAGS = new Set(['--role', '--locales', '--source-locale', '--a11y']);
+const REQUIRED_FLAGS = new Set(SCAFFOLD_REQUIRED.map((f) => f.flag));
 function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   const differs: [flag: string, given: string, current: string][] = [];
   const check = (flag: string, given: string | undefined, current: string, same = given === current) => {

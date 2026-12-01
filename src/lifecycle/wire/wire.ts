@@ -22,6 +22,7 @@ import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.
 import { SKILL_DIRS, skillSteps } from './skill.js';
 import { isMissing } from '../errno.js';
 import { shellWord } from '../shell.js';
+import { scaffoldFlagPlaceholders } from '../scaffold-flags.js';
 
 export interface WireOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -119,7 +120,8 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const next = [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
     `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,
-    `Then run ${scaffold} … (see the izzy-ds skill's init playbook).`,
+    // every flag init --scaffold requires, from its one list (guide finding 2): the line never hides one behind dots
+    `Then run ${scaffold} ${scaffoldFlagPlaceholders()}, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).`,
   ];
   const block = await agentsBlock(deps.pkgRoot);
   const kitBlocks: Record<string, string> = {
