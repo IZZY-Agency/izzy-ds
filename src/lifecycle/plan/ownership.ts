@@ -16,6 +16,7 @@ import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
 import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, KIT_SKILL_DIRS, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
+import { ONLY_WRITE } from './run.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
 import { consumerCopies } from '../consumer-copies.js';
@@ -1274,6 +1275,16 @@ function checkStep(
       }
     } else if (command === 'sync') {
       refuse(command, step, 'run', 'sync runs no commands');
+    } else if (setup && step.command[0] === 'izzy-ds' && step.command[1] === 'build' && !step.command.slice(2).some((a) => a.startsWith(ONLY_WRITE))) {
+      // Codex pass 5 U1-3/U3-1/U4-3. Invariant: a setup plan's build writes outside dist/ only what the plan named, so its
+      // step always carries --only-write= (setup.ts emits it, `--only-write=` when nothing is written outside dist/); one
+      // without it was saved by an earlier unreleased revision and is refused before any write. A rollback never asks.
+      refuse(
+        command,
+        step,
+        'setup-build',
+        "a setup plan's build names what it writes outside dist/ (--only-write=); this plan was made by an earlier revision of izzy-ds: plan the setup again (the same command, with the same options), then apply",
+      );
     }
     return;
   }
