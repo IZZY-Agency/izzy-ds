@@ -8,13 +8,13 @@
 // folder (`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows)
 // (playwright-core/lib/coreBundle.js, `computeDefaultCacheDirectory` and the registry). playwright-core exports no API
 // for the headless shell's path (`chromium.executablePath()` names the full chromium build), so the folder is looked up.
-// When it can't be told (playwright-core isn't found beside the project's @playwright/test, as under pnpm, or its
+// When it can't be told (playwright-core isn't found from the project's @playwright/test, or its
 // browsers.json isn't what this reads), the answer is "unknown" and the stage goes on: Playwright's own error stands.
 import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readTextSafe } from '../../../core/safe-fs.js';
-import { findPackage, repoOf } from '../packages.js';
+import { findPackage, projectBound, repoOf } from '../packages.js';
 import { binOf } from '../tools.js';
 
 export interface MissingChromium {
@@ -44,7 +44,13 @@ function browsersRoot(env: NodeJS.ProcessEnv, dir: string, coreDir: string): str
 export async function missingChromium(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<MissingChromium | null> {
   let core;
   try {
-    core = await findPackage(dir, 'playwright-core');
+    // the one the runner loads: @playwright/test -> playwright -> playwright-core, each looked up from the one before (npm
+    // may keep a different, newer playwright-core at the top of node_modules, for a peer such as @axe-core/playwright's)
+    // (every lookup keeps the project's own read bound, so a package outside the repo is still never read)
+    const bound = projectBound(dir);
+    const test = await findPackage(dir, '@playwright/test', bound);
+    const runner = test === null ? null : await findPackage(test.dir, 'playwright', bound);
+    core = (runner === null ? null : await findPackage(runner.dir, 'playwright-core', bound)) ?? (await findPackage(dir, 'playwright-core', bound));
   } catch {
     return null;
   }

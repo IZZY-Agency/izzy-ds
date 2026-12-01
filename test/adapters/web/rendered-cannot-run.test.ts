@@ -1,10 +1,12 @@
 // Every way the rendered stage can't run reaches the reader as a not-run unit that says what to do (Plan 4 Task 16,
 // second slice). The projects are test inputs: test/fixtures/web-source (no `rendered` options), test/fixtures/web-static
 // (a gallery, routes and a Button spec; its README labels each page). Nothing here starts a server or a browser.
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { webAdapter } from '../../../src/adapters/web/index.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
+import { missingChromium } from '../../../src/adapters/web/rendered/browser.js';
 import { galleryGap, runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -92,5 +94,30 @@ describe('galleryGap', () => {
     expect(galleryGap(['Button', 'Card'], [{ component: 'Button', state: 'default' }], [], 'states-route')).toBeNull();
     expect(galleryGap(['Button'], [], ['/{locale}/list/'], 'states-route')).toBeNull();
     expect(galleryGap([], [], [], 'states-route')).toBeNull();
+  });
+});
+
+describe('missingChromium looks for the browser of the Playwright the runner uses', () => {
+  // npm can put a newer playwright-core at the top of node_modules (an axe peer asks for any) and keep the one that
+  // `playwright` depends on beside it; the runner uses the second. A test input tree, written here.
+  const put = (root: string, rel: string, text: string) => {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), text);
+  };
+  const browsers = (revision: string) => JSON.stringify({ browsers: [{ name: 'chromium-headless-shell', revision }] });
+
+  it('uses the playwright-core nested under playwright, not a newer one at the top', async () => {
+    const root = tempDir('izzy-ds-nested-core-');
+    put(root, 'package.json', '{"name":"app","version":"1.0.0"}');
+    put(root, 'node_modules/@playwright/test/package.json', '{"name":"@playwright/test","version":"1.0.0"}');
+    put(root, 'node_modules/playwright/package.json', '{"name":"playwright","version":"1.0.0"}');
+    put(root, 'node_modules/playwright/node_modules/playwright-core/package.json', '{"name":"playwright-core","version":"1.0.0"}');
+    put(root, 'node_modules/playwright/node_modules/playwright-core/browsers.json', browsers('1111'));
+    put(root, 'node_modules/playwright-core/package.json', '{"name":"playwright-core","version":"2.0.0"}');
+    put(root, 'node_modules/playwright-core/browsers.json', browsers('2222'));
+    const cache = tempDir('izzy-ds-browsers-');
+    mkdirSync(path.join(cache, 'chromium_headless_shell-2222')); // the top-level core's browser is there; the runner's is not
+    const missing = await missingChromium(root, { PLAYWRIGHT_BROWSERS_PATH: cache });
+    expect(missing).toEqual({ folder: 'chromium_headless_shell-1111', root: cache });
   });
 });
