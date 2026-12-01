@@ -601,6 +601,7 @@ The kit writes code and config into other people's repos and runs commands autom
 - Every output language has its own escaping (CSS identifiers and strings, Swift and Kotlin identifiers and string literals, XML, YAML, JSON, Markdown). Generated code never pastes raw token or spec text.
 - Token, spec and home data can never supply executable config: no hook commands, scripts, plugin paths or tool arguments come from them.
 - Threat model: hostile or mistaken repo *content* (committed symlinks, crafted paths and config) is in scope. It is refused before any write or `mkdir`, because the kit checks the deepest existing ancestor first. A concurrent process running as the same user is out of scope, since it already has the user's privileges; Node has no `*at()` or directory-handle APIs, so the pathname re-checks are best effort.
+- What that means for `apply`, `sync` and `build`: they are safe against any state of the checkout that is there when the command starts, and against any state a stopped or killed run left behind. A change another process or person makes to the checkout while the command runs (a save, a branch switch, an install, a file or folder swapped in) is outside that guarantee, so don't edit the checkout, switch branches or run an install in it during an apply. izzy-ds adds no lock, retry or extra re-check against such a change.
 
 **Running commands**
 

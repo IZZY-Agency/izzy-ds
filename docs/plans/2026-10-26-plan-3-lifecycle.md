@@ -67,6 +67,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
   - a Bun lockfile (`bun.lock`, `bun.lockb`). Bun is out of scope for 0.1, and the README says so. The Bun message wins when another lockfile is present too.
   - Yarn Plug'n'Play: Berry needs `nodeLinker: node-modules` or `pnpm`, because the hook and trust read `<packageDir>/node_modules/izzy-ds`
   - pnpm or Yarn without an exact `packageManager` field (`<name>@<x.y.z>`), because generated CI installs that exact version through Corepack. Corepack ships with Node 24 and is dropped from Node 25 (Node docs), so generated CI pins Node 24.
+- **Concurrency limit (design §9.6).** `apply`, `sync` and `build` are safe against any state of the checkout present when the command starts, and against any state a stopped or killed run left behind. A change another process or person makes to the checkout while the command runs is out of scope: no task adds a lock, retry or extra re-check for it, and a review finding that needs such a change during the run is answered with this limit, not fixed.
 - **Windows is supported in 0.1.** `run` steps execute through `cross-spawn` with no shell. Plans, journals, manifests and reports keep POSIX paths (Plan 0). This repo's core CI job also runs on `windows-latest`, where it runs only `npx vitest run test/core test/lifecycle test/cli`. `ubuntu-latest` runs the whole suite. The symlink tests under `test/core`, Plan 0's and any other plan's, are skipped on Windows with `it.skipIf(process.platform === 'win32')`, and so is every Plan 3 test that creates symlinks or uses POSIX file modes (Task 3).
 
 ## Review Focus
@@ -76,6 +77,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 3. **Managed-block markers that were hand-edited, duplicated or left unbalanced, and CRLF files.** People expect a conflict naming the file, the file left untouched, and CRLF endings kept. Tests: Tasks 1 and 2.
 4. **A hostile or broken home**: a symlink, an executable bit, a `.sh` or `.js` file, a `..` path, a tag that moved since pinning, or a URL or ref starting with `-`. People expect `sync` to refuse, name the file, and write nothing. Tests: Task 9.
 5. **Executables or the package changed after trust** (a PR swaps the detekt JAR or bumps `izzy-ds` in the lockfile), or `trust` run by an agent without a TTY. People expect the hook to be suspended with a note on how to re-trust, and `trust` to refuse. Tests: Tasks 17 and 21.
+6. **The concurrency limit (design §9.6).** A finding that holds only when another process or person changes the checkout while `apply`, `sync` or `build` runs is out of scope and is answered with that limit; a finding about a state present when the command starts, or left by a stopped or killed run, is in scope.
 
 ## Order of work
 
