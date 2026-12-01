@@ -22,12 +22,17 @@
 // `izzy-ds` is the CLI's apply from the sources (cli-child.mjs, on PATH in a bin folder of the test's), or, where `sudo`
 // resets PATH, whatever `izzy-ds` the system has (the container's). A printed `sudo` is run only with `sudo: true` (the
 // container, as a real sudo); elsewhere the walk ends there (`sudo`). Every value it gets is a test input.
+// Round 5 (Windows CI on cfa46b6): a printed command is run in the shell it is printed for (`shell`, by default the one
+// izzy-ds prints for here: PowerShell on Windows, shell.ts printShell). The walk's own runner is `sh`, so a PowerShell line
+// is read as PowerShell reads it (psWords) and handed to `sh` word for word: the same argv. Run as a sh line, a bare
+// `C:\Users\…` lost every `\`.
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import { tempDir } from '../../helpers/temp.js';
+import { printShell, type PrintShell } from '../../../src/lifecycle/shell.js';
 
 export interface Hop {
   cmd: string;
@@ -51,6 +56,7 @@ export interface FollowOptions {
   sudoHome?: 'reset' | 'kept'; // with sudo: HOME as sudo resets it (the default) or kept (--preserve-env=HOME)
   as?: { uid: number; gid: number }; // the follower's uid (the container's developer), spawned as that uid
   fresh?: (uid: number) => string; // a fresh folder that uid owns, for the XDG_CONFIG_HOME a refusal asks for
+  shell?: PrintShell; // the shell the printed ways out are written for (default: printShell())
 }
 
 const child = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli-child.mjs');
@@ -86,8 +92,40 @@ export const izzyBin = (): string => {
 const EXE = String.raw`(?:npx (?:--prefix=/ )?izzy-ds@[0-9A-Za-z.+-]+|'[^']*/node_modules/\.bin/izzy-ds'|/\S*/node_modules/\.bin/izzy-ds)`;
 const CLI = String.raw`${EXE}(?: --root (?:'[^']*'|[^\s;,']+))?`;
 const toTestCli = (cmd: string) => cmd.replace(new RegExp(`${EXE}(?= (?:--root |apply))`, 'g'), 'izzy-ds');
-function sh(repo: string, printed: string, o: FollowOptions): Promise<Hop> {
-  const cmd = toTestCli(printed);
+// The words of a line printed for PowerShell (shell.ts psWord, printedExe), as PowerShell reads them: a bare word as it
+// stands (`\` is an ordinary character there), a single-quoted word with each doubled quote (', and ‘ ’ ‚ ‛, which
+// PowerShell takes as quotes too) read as one, and the call operator `&` before a quoted executable dropped. Each word is
+// then written for sh: bare when sh reads it the same, else single-quoted.
+const PS_QUOTES = "'\u2018\u2019\u201a\u201b";
+export function psWords(line: string): string[] {
+  const words: string[] = [];
+  for (let i = 0; i < line.length; ) {
+    if (/\s/.test(line[i]!)) {
+      i++;
+      continue;
+    }
+    let w = '';
+    while (i < line.length && !/\s/.test(line[i]!)) {
+      if (!PS_QUOTES.includes(line[i]!)) {
+        w += line[i++];
+        continue;
+      }
+      for (i++; ; i++) {
+        if (i >= line.length) throw new Error(`an unterminated quote in the printed line ${line}`);
+        if (!PS_QUOTES.includes(line[i]!)) w += line[i];
+        else if (PS_QUOTES.includes(line[i + 1] ?? '')) w += line[i++];
+        else break;
+      }
+      i++;
+    }
+    words.push(w);
+  }
+  return words[0] === '&' ? words.slice(1) : words;
+}
+const asSh = (printed: string, shell: PrintShell) => (shell === 'posix' ? printed : psWords(printed).map((w) => (/^[A-Za-z0-9@+._/=:-]+$/.test(w) ? w : shq(w))).join(' '));
+
+function sh(repo: string, printed: string, o: FollowOptions, form: 'sh' | PrintShell = 'sh'): Promise<Hop> {
+  const cmd = toTestCli(form === 'sh' ? printed : asSh(printed, form));
   const env = { ...o.env, PATH: `${izzyBin()}:${process.env.PATH ?? '/usr/bin:/bin'}` };
   return new Promise((resolve) => {
     const p = spawn('sh', ['-c', cmd], { cwd: repo, env, ...(o.as ? { uid: o.as.uid, gid: o.as.gid } : {}) });
@@ -163,9 +201,13 @@ export async function followWays(repo: string, first: string, o: FollowOptions):
   const seen = new Set<string>();
   const messages: string[] = [];
   let cmd = first;
+  // the first command is the test's own sh line; every later one is a way out izzy-ds printed (withXdg and sudoAs keep it
+  // in the shell it was printed for: both are POSIX-only shapes)
+  let form: 'sh' | PrintShell = 'sh';
+  const printed: PrintShell = o.shell ?? printShell();
   for (let n = 0; n < max; n++) {
     if (/^sudo\b/.test(cmd) && o.sudo !== true) return { hops, end: 'sudo', messages };
-    const hop = await sh(repo, sudoAs(cmd, o), o);
+    const hop = await sh(repo, sudoAs(cmd, o), o, form);
     hops.push({ ...hop, cmd });
     messages.push(hop.out);
     if (seen.has(hop.out)) return { hops, end: 'loop', messages };
@@ -173,15 +215,19 @@ export async function followWays(repo: string, first: string, o: FollowOptions):
     const way = firstWay(hop.out);
     if (way === null) return { hops, end: 'finished', messages };
     if (way.kind === 'uid') return { hops, end: 'uid', messages };
-    if (way.kind === 'run') cmd = way.cmd;
-    else if (way.kind === 'xdg') {
+    if (way.kind === 'run') {
+      cmd = way.cmd;
+      form = printed;
+    } else if (way.kind === 'xdg') {
       if (o.fresh === undefined) return { hops, end: 'unfollowed', messages };
       cmd = withXdg(cmd, o.fresh(way.uid));
     } else {
       if (/^sudo\b/.test(way.fix) && o.sudo !== true) return { hops, end: 'sudo', messages };
       const fix = await sh(repo, way.fix, o);
       hops.push({ cmd: way.fix, code: fix.code, out: fix.out });
-      cmd = afterFix(hop.out, way.at, cmd);
+      const next = afterFix(hop.out, way.at, cmd);
+      if (next !== cmd) form = printed;
+      cmd = next;
     }
   }
   return { hops, end: 'max', messages };
