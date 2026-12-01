@@ -30,6 +30,11 @@ const CLI = (root: string) => neutralNpx('9.9.9', realpathSync.native(root), pri
 // fix 2d (PR #21 review, area 1: planConfirmation was test-only): the confirmation tests go through applyConfirmation,
 // the function apply calls. It needs the plan recorded by this user (recorded under a fresh XDG_CONFIG_HOME, a test input)
 // and names the pinned izzy-ds of a package root at 9.9.9 (CLI), a test input made with makeRepo.
+// Round 5 (Windows CI on cfa46b6): each `confirmed` call is a fresh temp package root, the plan's record and lock under a
+// fresh per-user folder, then the confirmation: about 80 ms here, and seconds on a Windows runner while its disk stalls (the
+// update describe's two four-call tests hit the 5 s default while the eight-call init-and-adopt test took 840 ms in the same
+// file run). The describes that call it get this budget; nothing else in them waits.
+const CONFIRM_TIMEOUT = 30_000;
 async function confirmed(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }): Promise<Confirmation> {
   const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-confirm-'), 'config') };
   const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '9.9.9' }) });
@@ -796,7 +801,7 @@ describe('round 7: protected managed blocks are only the kit own, with content t
   });
 });
 
-describe('round 7 follow-up: update confirms before replacing protected text it cannot regenerate', () => {
+describe('round 7 follow-up: update confirms before replacing protected text it cannot regenerate', { timeout: CONFIRM_TIMEOUT }, () => {
   let root = '';
   beforeEach(async () => {
     root = await makeRepo({});
@@ -859,7 +864,7 @@ describe('round 7 follow-up: update confirms before replacing protected text it 
   });
 });
 
-describe('round 7 follow-up: init and adopt confirm before replacing protected text', () => {
+describe('round 7 follow-up: init and adopt confirm before replacing protected text', { timeout: CONFIRM_TIMEOUT }, () => {
   let root = '';
   beforeEach(async () => {
     root = await makeRepo({});
@@ -896,7 +901,7 @@ describe('round 7 follow-up: init and adopt confirm before replacing protected t
   });
 });
 
-describe('round 8: regenerated kit blocks under sync, init, adopt and update (R7-3, R7-5, R7-8)', () => {
+describe('round 8: regenerated kit blocks under sync, init, adopt and update (R7-3, R7-5, R7-8)', { timeout: CONFIRM_TIMEOUT }, () => {
   let root = '';
   beforeEach(async () => {
     root = await makeRepo({});
