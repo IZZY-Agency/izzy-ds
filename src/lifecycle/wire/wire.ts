@@ -1,6 +1,6 @@
-// `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It installs
-// impeccable, copies the izzy-ds skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins
-// izzy-ds as a dev dependency and runs the package manager's install. Nothing is written here.
+// `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It copies the izzy-ds
+// skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins izzy-ds as a dev dependency,
+// then installs impeccable and runs the package manager's install. Nothing is written here.
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Adapter } from '../../core/adapter.js';
@@ -90,7 +90,10 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const version = kitVersion(deps.pkgRoot);
   const impeccable = impeccableInstall(await loadCompat(), agents);
 
-  const steps: ApplyStep[] = [impeccable.step, ...(await skillSteps(agents, deps.pkgRoot)), ...(await agentsSteps(agents, deps.pkgRoot)), gitignoreStep()];
+  // The run steps come after every file step (the cut A acceptance run): impeccable's install makes the agent folders
+  // (.claude/, .claude/skills/) the skill copies write into, and the apply never writes into a folder that appeared
+  // mid-apply without its record, so with impeccable first a new repo's apply refused the skill copy.
+  const steps: ApplyStep[] = [...(await skillSteps(agents, deps.pkgRoot)), ...(await agentsSteps(agents, deps.pkgRoot)), gitignoreStep()];
   const conflicts: Conflict[] = lockConflict === undefined ? [] : [{ path: lockfile, reason: lockConflict }];
   const manifest = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let pkgJson: string | null = null;
@@ -104,7 +107,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   if ('kind' in dep) steps.push(dep);
   else conflicts.push(dep);
   const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
-  steps.push(install);
+  steps.push(impeccable.step, install);
 
   const cli = localCli(packageDir);
   // the wire's agent and platform choices carry into setup: the scaffold line names them (setup's own default is defaultAgents)

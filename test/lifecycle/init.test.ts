@@ -137,16 +137,16 @@ describe('the unversioned-npx guard', () => {
 });
 
 describe('planWire', { timeout: SLOW }, () => {
-  it('plans impeccable, the skill, the AGENTS.md block, .gitignore, the dev dependency and the install, in that order', async () => {
+  it('plans the skill, the AGENTS.md block, .gitignore, the dev dependency, impeccable and the install, in that order', async () => {
     const r = repo();
     const plan = await wire(r, { agents: ['claude-code', 'codex'] });
     const impeccable = impeccableInstall(await loadCompat(), ['claude-code', 'codex']);
-    expect(plan.steps[0]).toEqual(impeccable.step);
+    expect(plan.steps.at(-2)).toEqual(impeccable.step); // after every file step: it makes the agent folders (cut A run)
     expect(plan.phase).toBe('wire');
     const kinds = plan.steps.map((s) => (s.kind === 'create' ? `create:${s.path.split('/').slice(0, 3).join('/')}` : stepPaths({ ...plan, steps: [s] })[0]));
     const firstAgents = kinds.indexOf('AGENTS.md');
-    expect(kinds.slice(1, firstAgents).every((k) => k.startsWith('create:.claude/skills/izzy-ds') || k.startsWith('create:.agents/skills/izzy-ds'))).toBe(true);
-    expect(kinds.slice(firstAgents)).toEqual(['AGENTS.md', 'CLAUDE.md', '.gitignore', 'package.json', 'run:npm install']);
+    expect(kinds.slice(0, firstAgents).every((k) => k.startsWith('create:.claude/skills/izzy-ds') || k.startsWith('create:.agents/skills/izzy-ds'))).toBe(true);
+    expect(kinds.slice(firstAgents)).toEqual(['AGENTS.md', 'CLAUDE.md', '.gitignore', 'package.json', `run:${impeccable.step.command.join(' ')}`, 'run:npm install']);
     const dep = plan.steps.find((s) => s.kind === 'integrate' && s.path === 'package.json');
     expect(dep?.kind === 'integrate' && JSON.parse(dep.after).devDependencies).toEqual({ 'izzy-ds': VERSION });
     expect(plan.packageManager).toBe('npm');
@@ -166,9 +166,9 @@ describe('planWire', { timeout: SLOW }, () => {
 
   it('defaults to the detected agents, or claude-code and codex when none is found', async () => {
     const none = await wire(repo());
-    expect(none.steps[0]).toEqual(impeccableInstall(await loadCompat(), ['claude-code', 'codex']).step);
+    expect(none.steps.at(-2)).toEqual(impeccableInstall(await loadCompat(), ['claude-code', 'codex']).step);
     const cursor = await wire(repo({ '.cursor/rules.md': '# rules (test input)\n' }));
-    expect(cursor.steps[0]).toEqual(impeccableInstall(await loadCompat(), ['cursor']).step);
+    expect(cursor.steps.at(-2)).toEqual(impeccableInstall(await loadCompat(), ['cursor']).step);
   });
 
   it('puts the devDependency Conflict in plan.conflicts and still plans the install', async () => {
@@ -225,9 +225,28 @@ describe('planWire', { timeout: SLOW }, () => {
     const runner = fakeRunner();
     const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner };
     expect((await applyPlan(r.root, opts)).status).toBe('applied');
-    expect(runner.calls).toEqual([plan.steps[0]!.kind === 'run' ? plan.steps[0]!.command : [], ['npm', 'install']]);
+    const impeccable = plan.steps.at(-2)!;
+    expect(runner.calls).toEqual([impeccable.kind === 'run' ? impeccable.command : [], ['npm', 'install']]);
     await writePlan(r.root, plan);
     expect((await applyPlan(r.root, opts)).status).toBe('already-applied');
+  });
+
+  // The cut A acceptance run (test/lifecycle/init-web.e2e.slow.test.ts) on a new project: impeccable 4.7.0's
+  // `install -y --providers=claude --scope=project` made .claude/ and .claude/skills/impeccable/, and the apply then refused
+  // the izzy-ds skill copy under .claude/skills/ (".claude wasn't there when the apply began, and izzy-ds has no record of
+  // making it"). The runner below makes what impeccable made in that run (the folder and a file in it), nothing more.
+  it("applies on a new repo though impeccable's install makes the agent folder the skill copies write into", async () => {
+    const r = repo();
+    const plan = await wire(r, { agents: ['claude-code'] });
+    await recordPlan(r.root, plan, r.env);
+    await writePlan(r.root, plan);
+    const runner = fakeRunner((argv) => {
+      if (argv[0] === 'npx') write(r.root, '.claude/skills/impeccable/SKILL.md', '# impeccable (test input)\n');
+      return 0;
+    });
+    const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner };
+    expect((await applyPlan(r.root, opts)).status).toBe('applied');
+    expect(exists(r.root, '.claude/skills/izzy-ds/SKILL.md')).toBe(true);
   });
 });
 
