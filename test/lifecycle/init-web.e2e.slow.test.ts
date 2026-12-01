@@ -3,7 +3,11 @@
 // copy of each Plan 4 Task 15 fixture (test inputs; see their README.md):
 //   1. `izzy-ds init` (the wire) and its apply, from this worktree's build, as `npx izzy-ds init` would run it;
 //   2. the installed `./node_modules/.bin/izzy-ds init --scaffold …` and its apply: the plan carries the web install steps;
-//   3. `izzy-ds build`, then `izzy-ds check --tier pr --stage spec freshness source`.
+//   3. `izzy-ds build`, then `izzy-ds check --tier pr --stage spec freshness source`;
+//   4. the rendered stage (Plan 4 Task 16): on the Astro app, with one gallery component, its states file and its spec added
+//      as the developer's own work, `izzy-ds check --stage rendered` renders it in Playwright's Chromium when the project's
+//      Playwright has one installed, and otherwise reports the `web:rendered:browser` not-run unit that says how to install
+//      it; the test never downloads a browser. The React/Vite app has no rendered options (Task 15 gap 3): its unit says so.
 // The one step the test does in place of a registry: izzy-ds isn't published yet, so a local registry
 // (test/helpers/local-registry.ts) serves the real package, an `npm pack` of this worktree's build, under its own name and
 // version, and forwards every other package to registry.npmjs.org. The wire's own `npm install` fetches it from there.
@@ -16,9 +20,11 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { clusterValues, PROPOSAL_PATH, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
+import { missingChromium } from '../../src/adapters/web/rendered/browser.js';
 import { packageRoot } from '../../src/core/package-root.js';
 import { startLocalRegistry, type LocalRegistry } from '../helpers/local-registry.js';
 import { tempDir } from '../helpers/temp.js';
+import { acquirePortLock, PORT_WAIT_MS } from '../adapters/web/helpers.js';
 
 const run = promisify(execFile);
 const kit = packageRoot();
@@ -95,6 +101,58 @@ afterAll(async () => {
   if (process.env.IZZY_DS_E2E_LOG !== undefined) writeFileSync(process.env.IZZY_DS_E2E_LOG, log.join('\n'));
 });
 
+// The developer's own work on the Astro app (test inputs): a gallery file that renders SkipLink, its states, and its spec.
+const GALLERY = {
+  'src/izzy-ds/gallery/SkipLink.astro': "---\nimport SkipLink from '../../components/SkipLink.astro';\n---\n<SkipLink />\n",
+  'src/izzy-ds/gallery/SkipLink.states.ts': 'export default { default: {} };\n',
+  'specs/components/skip-link.md': [
+    '---', '# test input', 'spec: izzy-ds/component@1', 'name: SkipLink', 'status: stable', 'platforms: [web]', 'tokens:', '  web: []',
+    'states: [default]', 'a11y:', '  role: link', 'i18n:', '  expansion: 40%', '  rtl: none', 'implementations:', '  web: src/components/SkipLink.astro', '---', '',
+    '# SkipLink', '', '## Purpose', '', 'Test input: jumps to the main content.', '', '## Anatomy', '', 'Test input: a link.', '',
+    '## Variants and states', '', 'Test input: the default state.', '', '## Accessibility', '', 'Test input: a link to #main.', '',
+    '## Internationalisation', '', 'Test input: the label comes from the translation catalog.', '', '## Platform mapping', '',
+    'Test input: an anchor on the web.', '', "## Do's and don'ts", '', "Test input: do keep it the first focusable element.", '',
+  ].join('\n'),
+} as const;
+
+type Report = { results: { unit: string; outcome: string; detail?: string }[]; findings: { rule: string }[] };
+
+async function renderedLeg(root: string, local: string, name: string): Promise<void> {
+  const astro = name === 'web-install-astro';
+  if (astro) {
+    for (const [file, text] of Object.entries(GALLERY)) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), text);
+    }
+  }
+  // the fixed port of the Astro preview the options name (http://localhost:4329): one run at a time
+  const release = astro ? await acquirePortLock(4329, PORT_WAIT_MS) : undefined;
+  try {
+    const packageDir = '.';
+    const browserHere = (await missingChromium(path.join(root, packageDir), env)) === null;
+    const check = await cli(root, local, ['check', '--tier', 'pr', '--stage', 'rendered', '--json']);
+    const report = JSON.parse(check.out) as Report;
+    log.push(`== ${name} rendered (Chromium for the pinned Playwright ${browserHere ? 'present' : 'absent'}): ${JSON.stringify(report.results.map((u) => [u.unit, u.outcome, u.detail ?? '']), null, 1)}`);
+    const rendered = report.results.filter((u) => u.unit.startsWith('web:rendered:'));
+    if (!astro) {
+      // no rendered options for React/Vite: one unit that names the option, never the old "isn't built"
+      expect(rendered.map((u) => [u.unit, u.outcome]), log.at(-1)).toEqual([['web:rendered:setup', 'not-run']]);
+      expect(rendered[0]!.detail).toContain('platforms.web.options.rendered');
+      return;
+    }
+    if (!browserHere) {
+      expect(rendered.map((u) => [u.unit, u.outcome]), log.at(-1)).toEqual([['web:rendered:browser', 'not-run']]);
+      expect(rendered[0]!.detail).toMatch(/chromium_headless_shell-\d+/);
+      expect(rendered[0]!.detail).toContain('install chromium');
+      expect(rendered[0]!.detail).not.toContain('npx');
+      return;
+    }
+    expect('RENDERED_RUN_ASSERTIONS_PENDING', log.at(-1)).toBe('');
+  } finally {
+    release?.();
+  }
+}
+
 describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a copy of %s', (name) => {
   it('init, apply, init --scaffold, apply, build and check: every web:source unit runs, none errors', async () => {
     const root = realpathSync.native(tempDir(`izzy-ds-${name}-`));
@@ -140,5 +198,8 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     expect(report.results.filter((u) => u.outcome === 'fail').map((u) => u.unit)).toEqual(specless ? ['web:spec:coverage'] : []);
     expect(report.findings.map((f) => f.rule)).toEqual(specless ? ['web/component-without-spec'] : []);
     expect(check.code).toBe(specless ? 1 : 0);
+
+    // 4. the rendered stage
+    await renderedLeg(root, local, name);
   }, 30 * 60_000);
 });
