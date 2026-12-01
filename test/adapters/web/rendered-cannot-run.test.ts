@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { webAdapter } from '../../../src/adapters/web/index.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { missingChromium } from '../../../src/adapters/web/rendered/browser.js';
-import { galleryGap, runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { galleryGap, renderedEnv, runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { loadRegistry } from '../../../src/core/registry.js';
@@ -119,5 +119,19 @@ describe('missingChromium looks for the browser of the Playwright the runner use
     mkdirSync(path.join(cache, 'chromium_headless_shell-2222')); // the top-level core's browser is there; the runner's is not
     const missing = await missingChromium(root, { PLAYWRIGHT_BROWSERS_PATH: cache });
     expect(missing).toEqual({ folder: 'chromium_headless_shell-1111', root: cache });
+  });
+});
+
+describe('renderedEnv, the environment of the build and the server', () => {
+  // astro preview (7.2 and later) starts itself as a detached background process and exits 0 when it sees an AI agent
+  // (AI_AGENT, CLAUDECODE): the stage's server would then "exit" at once. Astro's documented opt-out is these two variables.
+  it('keeps Astro\'s preview and dev servers in the foreground, where the stage owns and stops them', () => {
+    const env = renderedEnv('states-route');
+    expect(env).toMatchObject({ IZZY_DS_PSEUDO: '1', ASTRO_PREVIEW_BACKGROUND: '0', ASTRO_DEV_BACKGROUND: '0' });
+    expect(env).not.toHaveProperty('STORYBOOK_DISABLE_TELEMETRY');
+  });
+
+  it('turns Storybook\'s telemetry off for a Storybook gallery', () => {
+    expect(renderedEnv('storybook')).toMatchObject({ IZZY_DS_PSEUDO: '1', STORYBOOK_DISABLE_TELEMETRY: '1', ASTRO_PREVIEW_BACKGROUND: '0' });
   });
 });

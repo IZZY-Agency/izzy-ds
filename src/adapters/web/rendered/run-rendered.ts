@@ -390,6 +390,20 @@ async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
  * add. Null when there is a state or a route to render, or no component. (A component with some states missing is the
  * check layer's `web:coverage` unit.)
  */
+/**
+ * The environment of the build and the server over the process's own. astro preview and astro dev (7.2 and later) detach
+ * and exit 0 when they see an AI coding agent (AI_AGENT, CLAUDECODE); the stage owns its server and stops it, so Astro's
+ * documented opt-out keeps both in the foreground (docs: guides/build-with-ai, "Background mode").
+ */
+export function renderedEnv(kind: 'states-route' | 'storybook'): Record<string, string> {
+  return {
+    IZZY_DS_PSEUDO: '1',
+    ASTRO_PREVIEW_BACKGROUND: '0',
+    ASTRO_DEV_BACKGROUND: '0',
+    ...(kind === 'storybook' ? { STORYBOOK_DISABLE_TELEMETRY: '1' } : {}),
+  };
+}
+
 export function galleryGap(components: readonly string[], entries: readonly GalleryEntry[], routes: readonly string[], kind: 'states-route' | 'storybook'): CheckUnitResult | null {
   if (components.length === 0 || entries.length > 0 || routes.length > 0) return null;
   const add = kind === 'storybook'
@@ -441,7 +455,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     // before the build and the server: with no browser to render in, nothing else is worth starting
     const noBrowser = await missingChromium(p.dir);
     if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
-    const env = { IZZY_DS_PSEUDO: '1', ...(r.gallery.kind === 'storybook' ? { STORYBOOK_DISABLE_TELEMETRY: '1' } : {}) };
+    const env = renderedEnv(r.gallery.kind);
     if (r.build !== null) await runBuild(r.build, p.dir, env, r.startTimeoutMs);
     let baseUrl: string;
     if (r.gallery.kind === 'storybook') {
