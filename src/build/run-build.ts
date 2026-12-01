@@ -8,7 +8,8 @@
 // Only then is anything written, each file atomically through writeFileSafe, and the orphans removed through
 // removeFileSafe. The build never writes or removes through a symlink, not even one that stays inside the repo. The
 // registry that lists the orphans is committed, so a pull request can forge it: an orphan is removed only when its real
-// path lies in the output folder (`dist/`) and it carries the kit's marker; any other listed one is reported, never
+// path lies in the output folder (`dist/`), it carries the kit's marker and, where dist/artifact.json recorded a digest
+// for it, its bytes still hash to that digest (pass 5 U1-2); any other listed one is reported, never
 // removed (findOrphans). The DESIGN.md mirrors are never removed (tokens/design-md/mirror.ts).
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -168,11 +169,12 @@ async function orphansOf(root: string, registry: Registry, produced: readonly Ge
   } catch {
     output = null;
   }
+  const recorded = await recordedDigests(root); // read once, so N orphans cost N lookups (T1-11)
   for (const rel of [...new Set([...listed, ...kept])].sort(byCodePoint)) {
     if (made.has(rel)) continue;
     const st = await entry(root, rel);
     if (st === null || madeFiles.has(identity(st))) continue;
-    const deletable = listed.has(rel) && !kept.has(rel) && output !== null && rel.startsWith(`${OUTPUT_DIR}/`) && (await ownOutput(root, rel, output));
+    const deletable = listed.has(rel) && !kept.has(rel) && output !== null && rel.startsWith(`${OUTPUT_DIR}/`) && (await ownOutput(root, rel, output, recorded));
     (deletable ? out.deletable : out.unowned).push(rel);
   }
   return out;
@@ -214,9 +216,10 @@ export async function registryAsWritten(
   return { files: withRegistryOrphans(generated, orphans.unowned), orphans };
 }
 
-// Whether the listed `rel` is an output the build can remove: its real path lies in the output folder, and it carries
-// the kit's marker (read without following a link: a link is never one).
-async function ownOutput(root: string, rel: string, output: string): Promise<boolean> {
+// Whether the listed `rel` is an output the build can remove: its real path lies in the output folder, it carries the
+// kit's marker, and its bytes show the kit made it (kitMade: where the artifact recorded a digest for it, that digest),
+// read without following a link: a link is never one. An output with no marker is never removed, only reported.
+async function ownOutput(root: string, rel: string, output: string, recorded: ReadonlyMap<string, string>): Promise<boolean> {
   let real: string;
   try {
     real = await realpath(path.join(root, rel));
@@ -227,7 +230,35 @@ async function ownOutput(root: string, rel: string, output: string): Promise<boo
   if (below === '' || below === '..' || below.startsWith(`..${path.sep}`) || path.isAbsolute(below)) return false;
   // read capped on the descriptor, as madeByKit reads (re-check 4 T3-14's sibling): a file over the cap is never removed
   const bytes = await capped(root, rel, MAX_HOME_FILE_BYTES);
-  return bytes !== null && Buffer.from(bytes).subarray(0, KIT_OUTPUT_MARKER.length).toString('utf8') === KIT_OUTPUT_MARKER;
+  if (bytes === null) return false;
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return hasMarker(buf) && kitMade(rel, buf, recorded);
+}
+
+// Codex pass 5 U1-2. Invariant: the bytes of a listed file in dist/ show izzy-ds made it only by the digest
+// dist/artifact.json recorded for the path, when it recorded one (a hand edit under the kit's header is no evidence); the
+// kit's marker (KIT_OUTPUT_MARKER) counts only for a path the artifact has no digest for. The one choke point for both
+// questions: replacing (madeByKit) and removing (ownOutput).
+function kitMade(rel: string, buf: Buffer, recorded: ReadonlyMap<string, string>): boolean {
+  const digest = recorded.get(rel);
+  if (digest !== undefined) return sha256(buf) === digest;
+  return hasMarker(buf);
+}
+
+const hasMarker = (buf: Buffer): boolean => buf.subarray(0, KIT_OUTPUT_MARKER.length).toString('utf8') === KIT_OUTPUT_MARKER;
+
+// The digests the on-disk home artifact recorded for its files, read capped (empty: none, or one that doesn't parse).
+async function recordedDigests(root: string): Promise<Map<string, string>> {
+  const recorded = new Map<string, string>();
+  const art = await capped(root, ARTIFACT_PATH, MAX_HOME_FILE_BYTES);
+  if (art !== null) {
+    try {
+      for (const [rel, digest] of Object.entries(parseArtifact(Buffer.from(art).toString('utf8')).files)) recorded.set(rel, digest);
+    } catch {
+      // an artifact that doesn't parse records nothing
+    }
+  }
+  return recorded;
 }
 
 /** The orphans of a build: the ones it removes, and the listed ones it can't tell it wrote (reported, never removed). */
@@ -240,7 +271,8 @@ export interface Orphans {
  * The paths the on-disk registry (`dist/registry.json` under `root`) lists as generated, or as orphans it kept before,
  * that still exist and that `produced` no longer contains, sorted, split by what the build may do with them. The registry is committed, so a
  * pull request can list any path in it: a path is `deletable` only when its real path lies in the output folder
- * (`dist/` under the root's real path) and it carries the kit's marker (`KIT_OUTPUT_MARKER`); any other is `unowned`,
+ * (`dist/` under the root's real path), it carries the kit's marker (`KIT_OUTPUT_MARKER`) and, where the on-disk
+ * artifact recorded a digest for it, its bytes still hash to that digest (kitMade, pass 5 U1-2); any other is `unowned`,
  * reported and never removed, and so is every path the registry lists under `orphans` (a forged entry can only cause a
  * report). Only the tokens generator's `dist/css/aliases.css` carries the marker; the web adapter's
  * token outputs (`dist/css/tokens.css`, `tailwind.css`, `themes.json`) carry none, so their orphans are report-only.
@@ -298,16 +330,7 @@ export interface KitEvidence {
 export async function kitEvidence(root: string, registry: Registry | null): Promise<KitEvidence> {
   const generated = new Set<string>();
   if (registry !== null) for (const list of [registry.generated.web, registry.generated.ios, registry.generated.android]) for (const rel of list) generated.add(rel);
-  const recorded = new Map<string, string>();
-  const art = await capped(root, ARTIFACT_PATH, MAX_HOME_FILE_BYTES);
-  if (art !== null) {
-    try {
-      for (const [rel, digest] of Object.entries(parseArtifact(Buffer.from(art).toString('utf8')).files)) recorded.set(rel, digest);
-    } catch {
-      // an artifact that doesn't parse records nothing
-    }
-  }
-  return { registry, generated, recorded };
+  return { registry, generated, recorded: await recordedDigests(root) };
 }
 
 // `rel`'s bytes read on its descriptor, at most `cap` of them (Codex re-check 4 T3-14: a file grown after its lstat costs
@@ -326,7 +349,7 @@ async function capped(root: string, rel: string, cap: number): Promise<Uint8Arra
  * `--only-delete=` form) replaces a file in the output folder only when that file's own bytes show izzy-ds made it,
  * since the plan holds no copy of it: they are what the build writes now; or the file is the registry (one that loads)
  * or a home artifact that parses; or the registry lists it as generated and its bytes carry the kit's marker or hash to
- * the digest the on-disk artifact recorded for it. Registry membership alone is never proof: a handwritten file at a
+ * the digest the on-disk artifact recorded for it (pass 5 U1-2: where it recorded one, only that digest; kitMade). Registry membership alone is never proof: a handwritten file at a
  * listed path is refused. A missing path, or anything outside `dist/`, is not asked (outside it every destination is
  * named in the plan's diff). Planning asks the same question (setup.ts), over every file in `dist/` when the token
  * source is only planned. Every read is capped on the descriptor (the larger of MAX_HOME_FILE_BYTES and the expected
@@ -354,13 +377,13 @@ export async function madeByKit(root: string, rel: string, evidence: KitEvidence
     }
   }
   if (!listed) return false;
-  return buf.subarray(0, KIT_OUTPUT_MARKER.length).toString('utf8') === KIT_OUTPUT_MARKER || evidence.recorded.get(rel) === sha256(buf);
+  return kitMade(rel, buf, evidence.recorded);
 }
 
 /** The refusal of a file in `dist/` an approved plan's build would replace but can't tell it made (madeByKit). */
 export const notMadeByKit = (rel: string) =>
   new BuildError(
-    `${q(rel)} is already there, and izzy-ds can't tell it made it (its bytes aren't what the build writes, and it isn't a file ${REGISTRY_PATH} lists that carries the kit's marker or the digest ${ARTIFACT_PATH} recorded), so the setup plan's build won't replace it: the plan holds no copy of it; move it out of ${OUTPUT_DIR}/ (or delete it), then plan the setup again`,
+    `${q(rel)} is already there, and izzy-ds can't tell it made it (its bytes aren't what the build writes, and it isn't a file ${REGISTRY_PATH} lists whose bytes hash to the digest ${ARTIFACT_PATH} recorded for it or, where that records none, carry the kit's marker), so the setup plan's build won't replace it: the plan holds no copy of it; move it out of ${OUTPUT_DIR}/ (or delete it), then plan the setup again`,
     { path: rel },
   );
 
