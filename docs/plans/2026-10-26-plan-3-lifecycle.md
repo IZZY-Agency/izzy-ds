@@ -1995,10 +1995,11 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
 
   Its `next` lines:
   - For home and both only: `Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.`
-  - `Ask the developer to run <cliCommand(root, packageDir)> trust in a terminal.` After the wire plan, that is the local binary.
   - `In Codex, open /hooks and approve the izzy-ds and impeccable hooks.`
   - `Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).`
-  - `Build Button through the full loop on every platform (new-component playbook).`
+  - `Build Button through the full loop on every platform, starting from its spec: copy .izzy-ds/templates/specs/component.md to specs/components/button.md and fill it in with the developer.`
+
+  No line names a command that isn't built or a playbook that isn't written (guide finding 3): the `trust` line returns with Task 17, the new-component playbook pointer with Task 18.
 - **`plannedContents`** replays the given steps in order into a map of repo-relative path → contents, the result each step would leave:
   - a `create` gives its `contents`, and an `integrate` its `after`
   - a `managed-block` gives `upsertBlock(<the map's text for the path, else its disk text, else ''>, path, marker, block)`. A `BlockError` leaves the path out, and `finalizePlan` reports that conflict.
@@ -2375,6 +2376,8 @@ git commit -m "feat(lifecycle): izzy-ds remove reverses journaled edits and deta
 
 ### Task 17: The trust store, native executables and `izzy-ds trust`
 
+When this task lands, `planSetup`'s next steps get back the line `Ask the developer to run <cliCommand(root, packageDir)> trust in a terminal.`, left out while `trust` isn't built (guide finding 3).
+
 **Files:**
 - Create: `src/lifecycle/trust/store.ts`, `src/lifecycle/trust/kit-integrity.ts`, `src/cli/commands/trust.ts`
 - Modify: `src/cli/program.ts`, `src/check/core-checks.ts` (one import line and one `kitIntegrityCheck` entry in the array literal), `test/repo/hygiene.test.ts` (one `WRITE_ALLOWLIST` line for `src/lifecycle/trust/store.ts`, Global Constraints)
@@ -2471,6 +2474,8 @@ git commit -m "feat(lifecycle): per-machine trust store covering config, package
 ```
 
 ### Task 18: The `izzy-ds` skill and its playbooks (after Tasks 13–17, 22 and 23, after Plans 1–2 merge, and after the unslop plan's Task 5)
+
+When `new-component.md` lands, `planSetup`'s Button line points at it again (`… (new-component playbook)`), as it points at the spec template until then (guide finding 3).
 
 **Files:**
 - Create: `skills/izzy-ds/playbooks/init.md`, `adopt.md`, `new-component.md`, `token-change.md`, `migration-wave.md`, `skills/izzy-ds/reference/proposal.md`

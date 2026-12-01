@@ -610,10 +610,11 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       : [
           'Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.',
         ]),
-    `Ask the developer to run ${cli} trust in a terminal.`,
+    // no `trust` line: trust isn't built yet (it exits 2, guide finding 3); it returns with Plan 3 Task 17
     'In Codex, open /hooks and approve the izzy-ds and impeccable hooks.',
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
-    'Build Button through the full loop on every platform (new-component playbook).',
+    // only what exists (guide finding 3): the template is the kit copy step 3 writes; the new-component playbook comes with Task 18
+    `Build Button through the full loop on every platform, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
   ];
   // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step
   await assertPlanBudget(root, steps);

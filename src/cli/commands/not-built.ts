@@ -10,7 +10,7 @@ import { SCAN_NOT_BUILT } from '../../adapters/web/index.js';
 import { exitCodeTwo, processIO } from '../command-io.js';
 
 const notYet = `this command isn't built yet in izzy-ds ${pkg.version}`;
-const NOT_BUILT = {
+export const NOT_BUILT = {
   scan: { description: 'scan a project for adoption (not built yet: prints the setup guide)', message: SCAN_NOT_BUILT },
   trust: { description: 'trust this repository for the izzy-ds hook (not built yet)', message: notYet },
   update: { description: 'plan an update of the config or the kit (not built yet)', message: notYet },

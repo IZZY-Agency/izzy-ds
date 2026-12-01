@@ -26,6 +26,7 @@ import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import { inTheWayNote } from '../../src/lifecycle/home/sync.js';
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { kitVersion, printedSteps } from '../../src/lifecycle/package.js';
+import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { SCAFFOLD_REQUIRED, scaffoldFlagPlaceholders, type ScaffoldFlag } from '../../src/lifecycle/scaffold-flags.js';
 import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
@@ -381,7 +382,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(ctx?.mode).toBe('init');
     expect(plan.phase).toBe('setup');
     expect(plan.next[0]).toMatch(/^Draft the decisions in specs\/foundations\/\*\.md/);
-    expect(plan.next).toContain(`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`);
+    expect(plan.next.some((n) => /\btrust\b/.test(n))).toBe(false); // trust isn't built yet (guide finding 3)
   });
 
   it('plans tokens/tests/core.json and tokens/contrast.json from the loaded source when they are absent', async () => {
@@ -640,7 +641,7 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     expect(plan.steps.some((s) => s.kind === 'run')).toBe(false);
     expect(plan.steps.some((s) => s.kind === 'integrate' && s.path === CONFIG_PATH)).toBe(false);
     expect(paths.some((p) => p.startsWith('specs/foundations/'))).toBe(false);
-    expect(plan.next[0]).toMatch(/^Ask the developer to run/);
+    expect(plan.next[0]).toMatch(/^In Codex, open \/hooks/);
   });
 
   it('keeps a config that parses at every step of the plan', async () => {
@@ -1422,5 +1423,51 @@ describe('the scaffold line', { timeout: SLOW }, () => {
         Object.defineProperty(process, 'platform', { value: real });
       }
     }
+  });
+});
+
+// Finding 3: no text a plan carries for the reader names an izzy-ds command that isn't built as something to run, or a
+// playbook that isn't written (init's comes with the skill's init playbook, Task 18's cut A slice).
+const UNBUILT = [...Object.keys(NOT_BUILT), 'hook'];
+const PLAYBOOK_DIR = path.resolve('skills/izzy-ds/playbooks');
+const PLAYBOOKS = new Set(['init', ...(fs.existsSync(PLAYBOOK_DIR) ? fs.readdirSync(PLAYBOOK_DIR).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)) : [])]);
+const noManifest = (): Repo => {
+  const r = { root: tempDir('izzy-ds-init-'), env: userEnv() };
+  write(r.root, 'package-lock.json', LOCK);
+  return r;
+};
+const readerTexts = (plan: Plan): string[] => [...plan.next, ...plan.notes, ...plan.conflicts.map((c) => c.reason)];
+function deadPointers(texts: readonly string[]): string[] {
+  const bad: string[] = [];
+  for (const t of texts) {
+    // an izzy-ds prefix in any form a planner writes (local binary, .cmd launcher, pinned npx, --root), then the command
+    for (const m of t.matchAll(/izzy-ds(?:@[\w.+-]+|\.cmd)?'?(?: --root (?:'[^']*'|\S+))? ([a-z][a-z-]*)\b/g)) if (UNBUILT.includes(m[1]!)) bad.push(`${m[1]}: ${t}`);
+    for (const m of t.matchAll(/\b([a-z][a-z-]*) playbook\b/g)) if (!PLAYBOOKS.has(m[1]!)) bad.push(`${m[1]} playbook: ${t}`);
+  }
+  return bad;
+}
+
+describe("a plan's texts for the reader", { timeout: SLOW }, () => {
+  it('the check finds an unbuilt command and a playbook that is not written', () => {
+    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
+  });
+
+  it('name no unbuilt command and no unwritten playbook: the wire plan, its conflict, and the setup plan for home, both and consumer', async () => {
+    const plans = [
+      await wire(repo(), { agents: ['claude-code', 'codex'] }),
+      await wire(noManifest(), { agents: ['codex'] }), // no package.json: a conflict
+      await setup(await fixtureRepo(), { role: 'home' }),
+      await setup(await fixtureRepo(), { role: 'both' }),
+      await setup(consumerRepo(), consumerOpts()),
+    ];
+    expect(plans[1]!.conflicts).not.toEqual([]);
+    for (const plan of plans) expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  it("the setup plan's Button line points at the component spec template it writes", async () => {
+    const plan = await setup(await fixtureRepo());
+    const button = plan.next.find((n) => n.includes('Button'));
+    expect(button).toContain('.izzy-ds/templates/specs/component.md');
+    expect(stepPaths(plan)).toContain('.izzy-ds/templates/specs/component.md');
   });
 });
