@@ -5,6 +5,7 @@ import { UNSAFE_BLOCK_CHAR, upsertBlock } from './blocks.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { Plan } from './types.js';
 import { isMissing } from '../errno.js';
+import { diffTexts } from '../package.js';
 
 // Visible escapes for C0 controls except LF and TAB, DEL, C1 and bidi controls, so plan text can't move the
 // cursor, erase lines or reorder what the reader sees.
@@ -90,8 +91,10 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
     }
   }
 
+  // Codex pass 5 U1-4: every command a planner wrote is printed rooted and pinned (diffTexts), the plan keeping its form
+  const printed = (texts: readonly string[]) => diffTexts(texts, root, plan.packageDir, plan.kitVersion);
   const out: string[] = [planDiffHeader(plan), ''];
-  if (plan.notes.length > 0) out.push('## Notes', ...plan.notes.map((n) => `- ${n}`), '');
+  if (plan.notes.length > 0) out.push('## Notes', ...(await printed(plan.notes)).map((n) => `- ${n}`), '');
 
   out.push('## Changes', '');
   if (plan.steps.length === 0) out.push('(no file changes)', '');
@@ -149,8 +152,9 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
     out.push('');
   }
   if (plan.conflicts.length > 0) {
-    out.push('## Conflicts (not applied)', '', ...plan.conflicts.map((c) => `${c.path}: ${c.reason}`), '');
+    const reasons = await printed(plan.conflicts.map((c) => c.reason));
+    out.push('## Conflicts (not applied)', '', ...plan.conflicts.map((c, i) => `${c.path}: ${reasons[i]}`), '');
   }
-  if (plan.next.length > 0) out.push('## After apply', ...plan.next.map((n) => `- ${n}`), '');
+  if (plan.next.length > 0) out.push('## After apply', ...(await printed(plan.next)).map((n) => `- ${n}`), '');
   return escapeControls(out.join('\n'));
 }

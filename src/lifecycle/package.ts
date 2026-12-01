@@ -270,6 +270,21 @@ export async function printedCli(
 }
 
 /**
+ * Codex pass 5 U1-4. Invariant: the saved approval diff (renderPlanDiff) prints each command a planner wrote into a note,
+ * a conflict reason or a next step in the neutral pinned form naming the real root, `npx --prefix=/ izzy-ds@<version>
+ * --root <root>` for this platform's shell, so a reader following it from another folder or checkout acts on this one. It
+ * reads nothing an apply or the reader's folder changes (no launcher check, no cwd): `version` is the plan's own and the
+ * diff renders the same for the same checkout before and after the plan's install, so assertDiffOfPlan's re-render stays
+ * reproducible; the plan (and its digest) keeps the planners' form. A text already naming a root is left as it is.
+ */
+export async function diffTexts(texts: readonly string[], root: string, packageDir: string, version: string): Promise<string[]> {
+  if (texts.length === 0) return [];
+  const printed = neutralNpx(version, await realOr(root), printShell());
+  const plains = [localCli(packageDir), `npx izzy-ds@${version}`];
+  return texts.map((t) => (t.includes(' --root ') ? t : asPrinted(t, plains, printed)));
+}
+
+/**
  * plan.next's lines (written with localCli's or cliCommand's prefix) for a shell in `cwd`, each izzy-ds step in
  * printedCli's form, as it is now (after an apply, the install the plan made).
  */
