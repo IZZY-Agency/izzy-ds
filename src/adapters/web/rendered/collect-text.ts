@@ -50,7 +50,9 @@ export function collectTexts(chrome: string | null = null): TextItem[] {
   if (document.body !== null) visit(document.body);
   const out = [...texts, ...attrs];
   const title = clean(document.title);
-  if (title !== '' && chrome === null) out.push({ kind: 'attr', text: title, where: 'title' });
+  // a title marked translate="no" is runtime data too (the states route's own `<component> · <state>`), like a subtree
+  const titleData = document.querySelector('title')?.getAttribute('translate')?.trim().toLowerCase() === 'no';
+  if (title !== '' && chrome === null && !titleData) out.push({ kind: 'attr', text: title, where: 'title' });
   const description = document.querySelector('meta[name="description" i]')?.getAttribute('content');
   if (description !== undefined && description !== null && clean(description) !== '') {
     out.push({ kind: 'attr', text: clean(description), where: 'meta-description' });

@@ -103,7 +103,15 @@ afterAll(async () => {
 
 // The developer's own work on the Astro app (test inputs): a gallery file that renders SkipLink, its states, and its spec.
 const GALLERY = {
-  'src/izzy-ds/gallery/SkipLink.astro': "---\nimport SkipLink from '../../components/SkipLink.astro';\n---\n<SkipLink />\n",
+  // the developer's component reads the catalog of the page's locale, which is how the pseudo-locale pass sees ⟦…⟧ text
+  'src/izzy-ds/gallery/SkipLink.astro': [
+    '---',
+    "const catalogs = import.meta.glob('../../i18n/*.json', { eager: true }) as Record<string, { default: Record<string, string> }>;",
+    "const t = catalogs[`../../i18n/${Astro.currentLocale ?? 'en'}.json`]!.default;",
+    '---',
+    '<a href="#main">{t[\'nav.skipToMain\']}</a>',
+    '',
+  ].join('\n'),
   'src/izzy-ds/gallery/SkipLink.states.ts': 'export default { default: {} };\n',
   'specs/components/skip-link.md': [
     '---', '# test input', 'spec: izzy-ds/component@1', 'name: SkipLink', 'status: stable', 'platforms: [web]', 'tokens:', '  web: []',
@@ -130,6 +138,14 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
   try {
     const packageDir = '.';
     const browserHere = (await missingChromium(path.join(root, packageDir), env)) === null;
+    const versionOf = (pkg: string) => {
+      try {
+        return (JSON.parse(readFileSync(path.join(root, 'node_modules', pkg, 'package.json'), 'utf8')) as { version: string }).version;
+      } catch {
+        return 'not installed';
+      }
+    };
+    log.push(`== ${name} playwright: @playwright/test ${versionOf('@playwright/test')}, playwright-core ${versionOf('playwright-core')}`);
     const check = await cli(root, local, ['check', '--tier', 'pr', '--stage', 'rendered', '--json']);
     const report = JSON.parse(check.out) as Report;
     log.push(`== ${name} rendered (Chromium for the pinned Playwright ${browserHere ? 'present' : 'absent'}): ${JSON.stringify(report.results.map((u) => [u.unit, u.outcome, u.detail ?? '']), null, 1)}`);
@@ -147,7 +163,25 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
       expect(rendered[0]!.detail).not.toContain('npx');
       return;
     }
-    expect('RENDERED_RUN_ASSERTIONS_PENDING', log.at(-1)).toBe('');
+    // Chromium is here: the units ran for real. Each state of SkipLink runs in the gallery's matrix (ltr and rtl, the
+    // default and the largest text, the real locale and the pseudo-locale); axe, the pseudo-locale pass and the
+    // looping-animation check pass on the kit's own states page and the developer's component.
+    const units = rendered.filter((u) => u.unit.startsWith('web:rendered:SkipLink/default@'));
+    const checks = units.filter((u) => !u.unit.endsWith('#screenshot'));
+    const shots = units.filter((u) => u.unit.endsWith('#screenshot'));
+    expect(checks.length, log.at(-1)).toBeGreaterThanOrEqual(3);
+    expect(checks.map((u) => u.outcome), log.at(-1)).toEqual(checks.map(() => 'pass'));
+    expect(checks.some((u) => u.unit.endsWith(',en-XA')), 'the pseudo-locale pass ran').toBe(true);
+    expect(checks.some((u) => u.unit.includes(',rtl,')), 'the rtl direction ran').toBe(true);
+    expect(rendered.filter((u) => u.outcome === 'error' || u.unit === 'web:rendered:setup'), log.at(-1)).toEqual([]);
+    expect(report.findings, log.at(-1)).toEqual([]);
+    expect(shots.length).toBe(checks.length);
+    if (process.platform !== 'linux') {
+      // screenshots compare only on linux (the pinned image): here they are skipped locally, and the check passes
+      expect(shots.map((u) => u.outcome)).toEqual(shots.map(() => 'not-run'));
+      expect(shots.every((u) => /linux/.test(u.detail ?? ''))).toBe(true);
+      expect(check.code, log.at(-1)).toBe(0);
+    }
   } finally {
     release?.();
   }
