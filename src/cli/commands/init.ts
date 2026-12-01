@@ -89,13 +89,24 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
     text = await readTextSafe(root, PROPOSAL_PATH);
   } catch (e) {
     if (!isAbsent(e)) throw e;
-    throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${await printedCli(root, '.', pkgRoot, cwd)} init --page`);
+    // `adopt` isn't built yet (guide finding 3): the proposal is written by hand or by the agent
+    throw new UsageError(`no ${PROPOSAL_PATH}; write it (by hand or with your agent), then run ${await printedCli(root, '.', pkgRoot, cwd)} init --page`);
   }
   const proposal = parseProposal(text);
   const html = renderApprovalPage(proposal, await detectPlatforms(root, adapters));
   await assertPlainAdoptionFolders(root); // again, just before the write
   await writeFileSafe(root, PAGE_PATH, html);
-  io.out(line(`izzy-ds init: wrote ${await readerPath(root, cwd, PAGE_PATH)}; open it with the developer to approve the brand, then save their choices to ${await readerPath(root, cwd, PROPOSAL_PATH)}`));
+  // the page is static, with no form or button (page.ts; guide finding 4): it shows the proposal, and the approval is
+  // recorded in the proposal's own fields, the ones writeTokenSource (dtcg.ts) reads when init --scaffold writes tokens/
+  const proposalAt = await readerPath(root, cwd, PROPOSAL_PATH);
+  io.out(
+    line(
+      `izzy-ds init: wrote ${await readerPath(root, cwd, PAGE_PATH)}, a read-only page of the proposal: open it in a browser and go through it with the developer. ` +
+        `Record their decisions in ${proposalAt}, by hand or with your agent: per cluster "approved": true or "skip": true, a "proposedName" for each approved one, ` +
+        `and "appearances" mapping semantic colours to palette slots. After a change, run ${await printedCli(root, '.', pkgRoot, cwd)} init --page to render the page again; ` +
+        `init --scaffold writes the token source once every cluster is approved or skipped.`,
+    ),
+  );
   return 0;
 }
 

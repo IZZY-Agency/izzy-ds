@@ -834,7 +834,7 @@ describe('init --page', { timeout: SLOW }, () => {
     const r = repo();
     const out = io(r.root, r.env);
     expect(await initCommand({ page: true }, out, { adapters: [] })).toBe(2);
-    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${cliAt(r.root)} init --page\n`);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (by hand or with your agent), then run ${cliAt(r.root)} init --page\n`);
     fs.mkdirSync(path.join(r.root, PROPOSAL_PATH), { recursive: true }); // test input: a folder in the proposal's place
     const dir = io(r.root, r.env);
     expect(await initCommand({ page: true }, dir, { adapters: [] })).toBe(2);
@@ -1469,5 +1469,27 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
     const button = plan.next.find((n) => n.includes('Button'));
     expect(button).toContain('.izzy-ds/templates/specs/component.md');
     expect(stepPaths(plan)).toContain('.izzy-ds/templates/specs/component.md');
+  });
+});
+
+// Finding 4: the approval page is static; the message says who reads it, where an approval is recorded and how to render it again.
+describe('the approval-page message', { timeout: SLOW }, () => {
+  it('says the page is read-only, names the fields an approval sets in the proposal, and init --page', async () => {
+    const r = repo({ [PROPOSAL_PATH]: JSON.stringify(approvedProposal(), null, 2) + '\n' });
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [webStub()] })).toBe(0);
+    const msg = out.stdout.join('');
+    expect(msg).not.toContain('save their choices');
+    expect(msg).toContain('read-only');
+    for (const field of ['"approved": true', '"skip": true', '"proposedName"', '"appearances"']) expect(msg).toContain(field);
+    expect(msg).toContain(`${cliAt(r.root)} init --page`);
+    expect(msg).toContain('init --scaffold');
+  });
+
+  it('names no unbuilt command when the proposal is missing', async () => {
+    const r = repo();
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [] })).toBe(2);
+    expect(out.stderr.join('')).not.toMatch(/\badopt\b/);
   });
 });
