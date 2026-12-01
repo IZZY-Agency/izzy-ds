@@ -107,11 +107,22 @@ export function onlyDeleteProblem(value: string, work: { paths: number } = { pat
  */
 export const ONLY_WRITE = '--only-write=';
 export const onlyWriteArg = (paths: readonly string[]): string => `${ONLY_WRITE}${paths.join(',')}`;
+/**
+ * Codex pass 5 U4-2. Whether `p`'s first segment is `dist` in another letter case (`Dist/…`, `DIST`): a case-insensitive
+ * checkout takes it for a path in dist/, so it is never a destination outside dist/. Decided from the spelling alone, on
+ * every platform (no filesystem probing); the planner (setup.ts nameableWrites), this allowlist (onlyWriteProblem) and
+ * the approved plan's build (runBuild) all ask it.
+ */
+export function isDistCaseAlias(p: string): boolean {
+  const first = p.split('/')[0]!;
+  return first !== 'dist' && first.toLowerCase() === 'dist';
+}
 /** Why an `--only-write=` value isn't allowed, or null: one pass through a set, as onlyDeleteProblem. */
 export function onlyWriteProblem(value: string, work: { paths: number } = { paths: 0 }): string | null {
   const seen = new Set<string>();
   for (const p of onlyDeletePaths(value)) {
     work.paths++;
+    if (isDistCaseAlias(p)) return `--only-write names ${JSON.stringify(p)}, whose first folder is dist in another letter case: a case-insensitive checkout takes it for a path in dist/`;
     if (!isRepoPath(p) || p.startsWith('-') || p === 'dist' || p.startsWith('dist/') || p.includes(',') || seen.has(p)) {
       return `--only-write names repo paths outside dist/, each once, not ${JSON.stringify(p)}`;
     }

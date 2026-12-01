@@ -46,7 +46,7 @@ import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wir
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { PM_COMMANDS, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
+import { PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -288,12 +288,15 @@ async function buildDescription(
 // A destination outside dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
 // conflict naming it: planning never emits a step the allowlist refuses. True, with `writesOut` filled, when all fit.
 const ONE_ARG_PATH = /^[A-Za-z0-9@._/:=+-]+$/;
+// Codex pass 5 U4-2: a `Dist/…` destination (isDistCaseAlias) is dist/ on a case-insensitive checkout, a conflict too.
 function nameableWrites(rels: readonly string[], conflicts: Conflict[], writesOut: string[]): boolean {
-  const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel));
+  const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel) || isDistCaseAlias(rel));
   for (const rel of bad) {
     conflicts.push({
       path: rel,
-      reason: `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside dist/ must use only these characters`,
+      reason: isDistCaseAlias(rel)
+        ? `${JSON.stringify(rel)} has dist as its first folder in another letter case, which a case-insensitive checkout takes for dist/, so the setup plan's build can't name it as a destination outside dist/; spell that folder dist (lowercase), or move the destination out of it`
+        : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside dist/ must use only these characters`,
     });
   }
   if (bad.length > 0) return false;

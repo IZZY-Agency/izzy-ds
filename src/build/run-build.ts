@@ -25,6 +25,7 @@ import { generators } from './generators.js';
 import { byCodePoint } from '../core/order.js';
 import { ARTIFACT_PATH, parseArtifact } from '../lifecycle/home/artifact.js';
 import { MAX_HOME_FILE_BYTES } from '../lifecycle/home/limits.js';
+import { isDistCaseAlias } from '../lifecycle/plan/run.js';
 
 export { BuildError } from './build-error.js';
 
@@ -426,6 +427,14 @@ export async function runBuild(
   // destination the build picks now and the plan didn't (a higher-priority CODEOWNERS added since) is refused before the
   // first write, never written
   if (opts.allowWrites !== undefined) {
+    // Codex pass 5 U4-2: a `Dist/…` destination is dist/ on a case-insensitive checkout, never one outside it
+    const alias = files.find((f) => isDistCaseAlias(f.path));
+    if (alias !== undefined) {
+      throw new BuildError(
+        `${q(alias.path)} would be written by this build, but its first folder is dist in another letter case, which a case-insensitive checkout takes for dist/; spell that folder dist (lowercase) in the configuration that names it, then plan the setup again`,
+        { path: alias.path },
+      );
+    }
     const named = new Set(opts.allowWrites);
     const unnamedWrite = files.find((f) => !f.path.startsWith(`${OUTPUT_DIR}/`) && !named.has(f.path));
     if (unnamedWrite !== undefined) {
