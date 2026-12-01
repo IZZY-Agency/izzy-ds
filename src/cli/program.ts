@@ -6,6 +6,7 @@ import { register as registerCheck } from './commands/check.js';
 import { register as registerInit } from './commands/init.js';
 import { register as registerNotBuilt } from './commands/not-built.js';
 import { register as registerSync } from './commands/sync.js';
+import { register as registerWeb } from './commands/web.js';
 
 export function buildProgram(): Command {
   const program = new Command('izzy-ds');
@@ -19,5 +20,6 @@ export function buildProgram(): Command {
   registerInit(program);
   registerNotBuilt(program);
   registerSync(program);
+  registerWeb(program);
   return program;
 }

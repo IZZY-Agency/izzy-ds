@@ -1,0 +1,87 @@
+// `izzy-ds web update-screenshots [--tier <pr|nightly>]` (Plan 4 Task 16): records every screenshot of the web rendered
+// stage's matrix, on linux (the pinned Playwright image), where screenshots compare. The files go to
+// `.izzy-ds/web/screenshots/` at the repo root; the developer reviews and commits them.
+import type { Command } from 'commander';
+import { adapters as registered } from '../../adapters/index.js';
+import { runRendered } from '../../adapters/web/rendered/run-rendered.js';
+import type { Adapter, AdapterContext } from '../../core/adapter.js';
+import { prepareAdapters } from '../../check/prepare.js';
+import { ConfigError, loadConfig } from '../../core/config.js';
+import { homeLayout } from '../../core/layout.js';
+import { loadRegistry, RegistryError, type Registry } from '../../core/registry.js';
+import { resolveInside } from '../../core/safe-fs.js';
+import type { CheckUnitResult } from '../../core/types.js';
+import { loadSpecs } from '../../spec/load.js';
+import { exitCodeTwo, line, plural, processIO } from '../command-io.js';
+
+const SHOTS = '.izzy-ds/web/screenshots';
+const STAGE_UNIT = /^web:rendered:(setup|specs|browser|gallery)$/;
+
+/** `render` is the Playwright run; only a test replaces it. */
+export async function updateScreenshotsCommand(o: {
+  root: string;
+  findRoot?: () => Promise<string>;
+  tier: string;
+  out: (s: string) => void;
+  err: (s: string) => void;
+  platform?: NodeJS.Platform;
+  adapters?: readonly Adapter[];
+  render?: (ctx: AdapterContext<never>, mode: { update: boolean }) => Promise<CheckUnitResult[]>;
+}): Promise<0 | 2> {
+  const fail = (message: string): 2 => {
+    o.err(line(`izzy-ds web update-screenshots: ${message}`));
+    return 2;
+  };
+  if (o.tier !== 'pr' && o.tier !== 'nightly') return fail(`unknown tier ${o.tier}; expected pr or nightly`);
+  if ((o.platform ?? process.platform) !== 'linux') return fail('screenshots are recorded on linux (the pinned image)');
+  try {
+    const root = o.findRoot === undefined ? o.root : await o.findRoot();
+    const config = await loadConfig(root);
+    const layout = homeLayout(config);
+    let registry: Registry | null = null;
+    try {
+      registry = await loadRegistry(await resolveInside(root, layout.registryRoot));
+    } catch (err) {
+      if (err instanceof RegistryError || (err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
+    }
+    const loaded = await loadSpecs(root, layout.specs);
+    if (loaded.problems.length > 0) {
+      for (const p of loaded.problems) o.err(line(`izzy-ds web update-screenshots: ${p.file}: ${p.message}`));
+      return 2;
+    }
+    const { ready, errors } = prepareAdapters({
+      root, config, registry, specs: loaded.specs, tier: o.tier, scope: { all: true }, adapters: o.adapters ?? registered, platforms: ['web'],
+    });
+    for (const e of errors) o.err(line(`izzy-ds web update-screenshots: ${e.unit}: ${e.detail ?? e.outcome}`));
+    if (errors.length > 0) return 2;
+    const web = ready.find((p) => p.platform === 'web');
+    if (web === undefined) return fail('this project has no web platform in .izzy-ds/config.json');
+    const results = await (o.render ?? runRendered)(web.ctx as AdapterContext<never>, { update: true });
+
+    const shots = results.filter((u) => u.unit.endsWith('#screenshot') && u.outcome === 'pass');
+    // what stopped the stage (an error, or a stage-level unit that couldn't run) leaves no complete set of screenshots
+    const broken = results.filter((u) => u.outcome === 'error' || (u.outcome === 'not-run' && STAGE_UNIT.test(u.unit)));
+    for (const u of broken) o.err(line(`izzy-ds web update-screenshots: ${u.unit}: ${u.detail ?? u.outcome}`));
+    if (broken.length > 0) return 2;
+    o.out(line(`izzy-ds web update-screenshots: recorded ${plural(shots.length, 'screenshot')} in ${SHOTS}`));
+    return 0;
+  } catch (err) {
+    if (err instanceof ConfigError) return fail(err.message);
+    return fail(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function register(program: Command): void {
+  const web = program.command('web').description('web platform commands');
+  web
+    .command('update-screenshots')
+    .description('record the screenshots the web rendered stage compares (on linux: the pinned Playwright image)')
+    .exitOverride(exitCodeTwo)
+    .option('--tier <tier>', 'pr or nightly', 'pr')
+    .action(async (opts: { tier: string }, command: Command) => {
+      const io = processIO((command.optsWithGlobals() as { root?: string }).root);
+      process.exitCode = await updateScreenshotsCommand({
+        root: io.root, ...(io.findRoot === undefined ? {} : { findRoot: io.findRoot }), tier: opts.tier, out: io.out, err: io.err,
+      });
+    });
+}

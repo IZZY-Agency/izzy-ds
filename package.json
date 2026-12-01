@@ -49,9 +49,17 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@playwright/test": "1.64.1",
     "stylelint": "17.16.0"
   },
   "peerDependenciesMeta": {
+    "@axe-core/playwright": {
+      "optional": true
+    },
+    "@playwright/test": {
+      "optional": true
+    },
     "stylelint": {
       "optional": true
     }
