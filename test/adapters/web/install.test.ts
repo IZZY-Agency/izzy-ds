@@ -193,18 +193,26 @@ describe('webInstallSteps with packageDir site', () => {
   });
 });
 
-describe('webInstallSteps on the React/Vite fixture', () => {
-  it('plans the Vite states entry and no Astro route', async () => {
+describe('webInstallSteps on the React/Vite fixture (no Storybook)', () => {
+  // A Vite app has no states route the rendered stage can read (it needs a JSON index a Vite build can't serve), so init
+  // writes no states files and no gallery globs: nothing inert looks live. The rendered stage says so in its not-run unit.
+  it('plans no states files, no Astro route and no gallery globs', async () => {
     const steps = await webInstallSteps(ctxOf(fixture('web-install-react'), configFor('.')));
     const paths = steps.flatMap((s) => ('path' in s ? [s.path] : []));
-    expect(paths).toContain('izzy-ds-states.html');
-    expect(paths).toContain('src/izzy-ds/states-main.tsx');
+    expect(paths).not.toContain('izzy-ds-states.html');
+    expect(paths).not.toContain('src/izzy-ds/states-main.tsx');
+    expect(paths.some((p) => p.includes('states'))).toBe(false);
     expect(paths.some((p) => p.includes('src/pages/'))).toBe(false);
     expect(steps.some((s) => s.kind === 'integrate')).toBe(false);
-    const galleries = patchOf(steps).patch.galleries ?? [];
-    expect(galleries).toContain('izzy-ds-states.html');
-    expect(galleries).toContain('src/izzy-ds/states-main.tsx');
-    expect(configFor('.', { galleries }).platforms.web?.galleries).toEqual(galleries);
+    expect(patchOf(steps).patch.galleries ?? []).toEqual([]);
+    expect((patchOf(steps).patch.options as { rendered?: unknown } | undefined)?.rendered ?? null).toBeNull();
+  });
+
+  it('keeps the kit files and the source setup: only the states files are gone', async () => {
+    const steps = await webInstallSteps(ctxOf(fixture('web-install-react'), configFor('.')));
+    const paths = steps.flatMap((s) => ('path' in s ? [s.path] : []));
+    expect(paths).toContain('izzy-ds.stylelint.config.mjs');
+    expect(paths).toContain('stylelint.config.mjs');
   });
 });
 
@@ -231,6 +239,12 @@ describe('kitWebFiles', () => {
 });
 
 describe('webGalleries', () => {
+  it('lists nothing for a React/Vite project without Storybook, and for a project with no gallery', () => {
+    expect(webGalleries({ kind: 'vite' }, '.')).toEqual([]);
+    expect(webGalleries({ kind: 'vite' }, 'site')).toEqual([]);
+    expect(webGalleries({ kind: 'none' }, '.')).toEqual([]);
+  });
+
   it("lists a Storybook project's stories per component and its config dir as a shared glob, under packageDir", () => {
     const sb = { kind: 'storybook', configDir: '.storybook' } as const;
     expect(webGalleries(sb, '.')).toEqual(['src/**/<component>.stories.{ts,tsx,js,jsx}', '.storybook/**']);
@@ -245,9 +259,6 @@ describe('the states-page template', () => {
     expect(page).toContain("from 'izzy-ds/web/appearance'");
     expect(page).toContain('appearanceAttributes');
     expect(page).not.toContain('data-contrast');
-    const main = readFileSync(path.join(packageRoot(), 'templates/web/react/states-main.tsx'), 'utf8');
-    expect(main).toContain("from 'izzy-ds/web/appearance'");
-    expect(main).not.toContain('data-contrast');
   });
 });
 

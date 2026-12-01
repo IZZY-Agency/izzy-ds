@@ -420,7 +420,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   const r = ctx.options.rendered;
   if (r === null) {
     return [plain(SETUP, 'not-run', 'no rendered options: set platforms.web.options.rendered in .izzy-ds/config.json (a build, a server and a ' +
-      'gallery of component states) to render components in a browser; izzy-ds init writes it for an Astro project and for a Storybook project')];
+      'gallery of component states) to render components in a browser; izzy-ds init writes it for an Astro project and for a Storybook project; a React/Vite app without Storybook gets source checks only, and its rendered checks need Storybook or your own options')];
   }
   const themesFile = `${webDistDir(ctx.config)}/themes.json`;
   let themes: ThemesManifest;

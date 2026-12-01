@@ -5,7 +5,7 @@
 //   2. the kit files (kitWebFiles): the Playwright runner's two files at the repo root, the editor configs and the
 //      Storybook decorator under packageDir.
 //   3. the project's stylelint.config.mjs, which re-exports the kit's editor config (a collision if one exists).
-//   4. the states route when there is no Storybook: Astro's route and index, or the React/Vite states entry.
+//   4. the states route when there is no Storybook: Astro's route and index (a React/Vite app gets none).
 //   5. the pseudo-locale catalogs for the config with step 6's patch, and Astro's locales extended behind IZZY_DS_PSEUDO.
 //   6. set-platform-config for web: options (i18n catalogs, rendered) and galleries.
 //   7. the web CI workflow (renderWebWorkflow).
@@ -43,8 +43,7 @@ export function webGalleries(g: WebGalleryKind, packageDir: string): string[] {
       return [at('src/**/<component>.stories.{ts,tsx,js,jsx}'), `${at(g.configDir)}/**`];
     case 'astro':
       return [at('src/izzy-ds/gallery/<component>.*'), at('src/pages/**/izzy-ds/states/**')];
-    case 'vite':
-      return [at('src/izzy-ds/gallery/<component>.*'), at('izzy-ds-states.html'), at('src/izzy-ds/states-main.tsx')];
+    case 'vite': // no states route the rendered stage can read: nothing to list (the rendered not-run unit says so)
     case 'none':
       return [];
   }
@@ -81,8 +80,9 @@ function renderedFor(g: WebGalleryKind): RenderedOptions | null {
       routes: [],
     };
   }
-  // The React/Vite states entry has no index the rendered stage can read yet (gallery.ts fetches a JSON index): its
-  // rendered options are the developer's to add, and the report of Task 15 names the gap.
+  // A React/Vite app without Storybook gets no states files and no rendered options: the rendered stage needs a JSON
+  // states index that a Vite build can't serve. Its source checks run; the rendered ones need Storybook or the
+  // developer's own platforms.web.options.rendered (web:rendered:setup says so).
   return null;
 }
 
@@ -196,9 +196,6 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   if (gallery.kind === 'astro') {
     steps.push({ kind: 'create', path: at('src/pages/[locale]/izzy-ds/states/[component]/[state].astro'), contents: await template('astro/states-page.astro'), owner: 'kit' });
     steps.push({ kind: 'create', path: at('src/pages/izzy-ds/states/index.json.ts'), contents: await template('astro/states-index.ts'), owner: 'kit' });
-  } else if (gallery.kind === 'vite') {
-    steps.push({ kind: 'create', path: at('izzy-ds-states.html'), contents: await template('react/izzy-ds-states.html'), owner: 'kit' });
-    steps.push({ kind: 'create', path: at('src/izzy-ds/states-main.tsx'), contents: await template('react/states-main.tsx'), owner: 'kit' });
   }
 
   // 5. the pseudo-locale

@@ -18,7 +18,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { clusterValues, PROPOSAL_PATH, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
 import { missingChromium } from '../../src/adapters/web/rendered/browser.js';
 import { packageRoot } from '../../src/core/package-root.js';
@@ -46,6 +46,9 @@ function approvedProposal(): string {
 let registry: LocalRegistry;
 let scratch: string;
 let env: NodeJS.ProcessEnv;
+// removing a project's node_modules (the temp folder's cleanup hook) takes longer than vitest's 10 s hook default on a loaded machine
+vi.setConfig({ hookTimeout: 120_000 });
+
 const log: string[] = [];
 
 async function cli(root: string, file: string, args: string[]): Promise<{ code: number; out: string; err: string }> {

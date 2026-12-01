@@ -33,6 +33,10 @@ describe('web:rendered:setup, a project with no rendered options', () => {
     expect(results[0]).toMatchObject({ unit: 'web:rendered:setup', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [] });
     expect(results[0]!.detail).toContain('platforms.web.options.rendered');
     expect(results[0]!.detail).toContain('.izzy-ds/config.json');
+    // a React/Vite app without Storybook is the case izzy-ds init can't set up: say it, and say what to do
+    expect(results[0]!.detail).toContain('React/Vite');
+    expect(results[0]!.detail).toContain('Storybook');
+    expect(results[0]!.detail).toContain('source checks only');
     expect(results[0]!.detail).not.toMatch(/isn't built|not built/);
   });
 });
