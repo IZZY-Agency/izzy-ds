@@ -327,7 +327,8 @@ export interface FolderIdentity {
  * - a link at `rel` is refused, never followed;
  * - an entry already there rejects with EEXIST (from mkdir itself, without `place`);
  * - a missing parent rejects with the raw ENOENT error;
- * - the parent is re-checked after the mkdir (`assertDirUnchanged`), so one swapped for a link meanwhile is refused.
+ * - the parent is re-checked after the mkdir (`assertDirUnchanged`), so one swapped for a link before that re-check is
+ *   refused (best effort against a change made during the run: design §9.6).
  *
  * With `place` (round 6), the folder is made under `place.temp`, a `.izzy-tmp-<16 hex>` name beside it the caller
  * derives (round 7, row 4), handed to `place.placing` with its identity, and only then renamed into place, so it never

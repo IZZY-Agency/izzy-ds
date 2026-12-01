@@ -25,8 +25,9 @@
 // copy, and only a journal `pending` that matches that record is resumed or rolled back.
 //
 // Every write goes through safe-fs. Right before each one, the step's ownership is checked again on its folder as it
-// resolves at that moment (assertPlanAllowed on that step), so a symlinked folder swapped in after the plan check
-// can't carry a write into `.git`, `node_modules` or another class. This file is on test/repo/hygiene.test.ts's
+// resolves at that moment (assertPlanAllowed on that step), so a symlinked folder swapped in after the plan check is
+// refused before the write into `.git`, `node_modules` or another class (best effort against a change made during the
+// run: design §9.6). This file is on test/repo/hygiene.test.ts's
 // WRITE_ALLOWLIST only for the recursive delete of `.izzy-ds/staging/<hex>` (removeStagingDir), after resolveInside,
 // and only once no folder on that path is a symlink.
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -2661,8 +2662,9 @@ async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): P
   return {
     // Codex re-check 3, S3-3: the launch boundary. Whatever ran since the checks above (the pre-run snapshot reads every
     // journaled file), the install target is checked again here; the caller starts the command right after it, with
-    // nothing awaited between: a package dir swapped for a link meanwhile, or a lockfile that changed class, gets no
-    // command, and, as for every check here, nothing is recorded as the command's
+    // nothing awaited between: a package dir swapped for a link before this check, or a lockfile that changed class, gets
+    // no command (best effort against a change made during the run: design §9.6), and, as for every check here, nothing is
+    // recorded as the command's
     recheck: async () => {
       if (!install) return;
       const now = await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager, approved!);
@@ -2857,7 +2859,8 @@ const stagingTaken = (id: string) =>
 // saved, the run undoes its own begin (its staging folder, then its record), so nothing is left pending and the plan can be
 // applied again once the cause is fixed. Otherwise, or when the undo fails too, it names the rollback, which finishes it.
 // Codex A2-6, re-check R2-2: the staging folder removed is only the one this run made (`made`, reserveStaging), still that
-// folder by its identity; none made yet, or another one there now (one moved in after the check), is left as it is.
+// folder by its identity; none made yet, or another one there at the identity check (one moved in before it), is left as
+// it is (best effort against a change made during the run: design §9.6).
 async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: unknown, made: FolderIdentity | undefined): Promise<ApplyError> {
   const failed = `starting the apply failed: ${messageOf(e)}; nothing in the repo was changed`;
   const none = { stepIndex: null, restored: [], ran: [] };
@@ -3415,7 +3418,8 @@ function manifestAfter(manifest: KitManifest, plan: Plan, final: ReadonlyMap<str
 // Codex re-check R4-7, re-check 3 S4-5: the plan's read-only inputs (readsOf: sync's config with the pin it fetched from)
 // still hold what the plan was made from, or the apply fails (its rollback undoes the writes and leaves the edit). Asked before
 // the manifest is saved, in the journal entry's own snapshot (journalEntry), and right before the journal is written, so the
-// entry never records success for a mirror of a pin the config no longer names.
+// entry doesn't record success for a mirror of a pin the config no longer named at those checks (best effort against a
+// change made during the run: design §9.6).
 async function assertReadsHold(root: string, plan: Plan): Promise<void> {
   for (const p of readsOf(plan)) {
     if ((await readOrNull(root, p).then(digestOf, () => undefined)) !== plan.base[p]) {
@@ -3605,7 +3609,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       if (done.has(i)) continue;
       if (step.kind === 'run') {
         // Codex re-check R2-3, R3-1: every check first; a refusal there started nothing, so the in-process rollback keeps
-        // its write guard (`wrote`) and a file the team saved meanwhile stays theirs
+        // its write guard (`wrote`) and a file the team saved before the refusal stays theirs (best effort against a change
+        // made during the run: design §9.6)
         const launch = await prepareRun({ ...ctx, journal }, step, record);
         // what the command changed in the journaled files is recorded once it exits, whatever its exit code (round 9, row
         // 3): the apply's own, so a rollback after a later stop reverts it (recordRunResults: against the states right

@@ -270,7 +270,8 @@ export async function planSync(
   deps: { git?: GitRunner; pkgRoot?: string; env?: NodeJS.ProcessEnv; maxPlanChars?: number } = {},
 ): Promise<Plan> {
   // One read of the config (A4-7): the role, packageDir and pin come from the same text the integration's `before` holds,
-  // so a pin another run moves meanwhile is a changed file to finalizePlan, never a plan that moves it back.
+  // so a pin another run moves after that read is a changed file to finalizePlan, never a plan that moves it back (best
+  // effort against a change made during the run: design §9.6).
   // S4-7: read capped at the budget. The plan holds the config twice (the pin's integrate, before and after), so one of
   // more than `max` bytes can never fit and is refused unread past the cap.
   const max = deps.maxPlanChars ?? MAX_PLAN_TEXT_CHARS;
