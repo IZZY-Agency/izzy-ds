@@ -107,7 +107,7 @@ describe('apply records the bundle the install step left on disk', () => {
   });
 
   it('writes no record when a later step fails after the install succeeded', async () => {
-    const later: ApplyStep = { kind: 'run', command: ['izzy-ds', 'build'], description: 'build' };
+    const later: ApplyStep = { kind: 'run', command: ['izzy-ds', 'build', '--only-delete=', '--only-write='], description: 'build' };
     const plan = await planned(f, draft('init', [run('claude'), later]));
     const r = fakeRunner(async (argv) => {
       if (argv[0] === 'izzy-ds') return 1;
@@ -121,7 +121,7 @@ describe('apply records the bundle the install step left on disk', () => {
   it('a plan with no impeccable step leaves a recorded value alone', async () => {
     const rec = { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } };
     await saveManifest(f.root, { ...emptyManifest(), impeccable: rec });
-    const other: ApplyStep = { kind: 'run', command: ['izzy-ds', 'build'], description: 'build' };
+    const other: ApplyStep = { kind: 'run', command: ['izzy-ds', 'build', '--only-delete=', '--only-write='], description: 'build' };
     const plan = await planned(f, draft('init', [other]));
     await applyPlan(f.root, applyOpts(f, plan, { consented: true }));
     expect((await loadManifest(f.root)).impeccable).toEqual(rec);
