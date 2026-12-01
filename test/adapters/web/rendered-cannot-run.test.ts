@@ -1,0 +1,96 @@
+// Every way the rendered stage can't run reaches the reader as a not-run unit that says what to do (Plan 4 Task 16,
+// second slice). The projects are test inputs: test/fixtures/web-source (no `rendered` options), test/fixtures/web-static
+// (a gallery, routes and a Button spec; its README labels each page). Nothing here starts a server or a browser.
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { webAdapter } from '../../../src/adapters/web/index.js';
+import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
+import { galleryGap, runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
+import type { AdapterContext } from '../../../src/core/adapter.js';
+import { loadConfig } from '../../../src/core/config.js';
+import { loadRegistry } from '../../../src/core/registry.js';
+import { loadSpecs } from '../../../src/spec/load.js';
+import { tempDir } from '../../helpers/temp.js';
+import { materializeKitFiles } from './helpers.js';
+
+const fixture = (name: string) => path.join(import.meta.dirname, '../../fixtures', name);
+
+async function ctxOf(name: string, specs?: AdapterContext<WebOptions>['specs']): Promise<AdapterContext<WebOptions>> {
+  const root = fixture(name);
+  const config = await loadConfig(root);
+  return {
+    root, config, options: webOptionsSchema.parse(config.platforms.web?.options ?? {}), registry: await loadRegistry(root),
+    specs: specs ?? (await loadSpecs(root)).specs, tier: 'pr', scope: { all: true },
+  };
+}
+
+describe('web:rendered:setup, a project with no rendered options', () => {
+  it('is one not-run unit that names the config field to set, and never says the stage is not built', async () => {
+    const results = await webAdapter.run(await ctxOf('web-source'), 'rendered');
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ unit: 'web:rendered:setup', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [] });
+    expect(results[0]!.detail).toContain('platforms.web.options.rendered');
+    expect(results[0]!.detail).toContain('.izzy-ds/config.json');
+    expect(results[0]!.detail).not.toMatch(/isn't built|not built/);
+  });
+});
+
+describe('web:rendered:specs, a project with rendered options and no spec for web', () => {
+  it('is one not-run unit that says what to write, instead of an empty answer', async () => {
+    const ctx = await ctxOf('web-static', []);
+    const noRoutes = { ...ctx, options: { ...ctx.options, rendered: { ...ctx.options.rendered!, routes: [] } } }; // nothing else to render
+    const results = await runRendered(noRoutes);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ unit: 'web:rendered:specs', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [] });
+    expect(results[0]!.detail).toContain('spec');
+  });
+
+  it('stays empty for a scope that names no component (an edit that touches no spec)', async () => {
+    const ctx = await ctxOf('web-static', []);
+    const narrow = { ...ctx, options: { ...ctx.options, rendered: { ...ctx.options.rendered!, routes: [] } }, scope: { all: false as const, files: [], components: [] } };
+    expect(await runRendered(narrow)).toEqual([]);
+  });
+});
+
+describe('web:rendered:browser, Playwright\'s Chromium is not installed', () => {
+  const saved = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    else process.env.PLAYWRIGHT_BROWSERS_PATH = saved;
+  });
+
+  it('is one not-run unit that names the project\'s own Playwright install command, found without launching a browser', async () => {
+    const empty = tempDir('izzy-ds-no-browsers-');
+    process.env.PLAYWRIGHT_BROWSERS_PATH = empty; // a browsers folder with nothing in it (a test input)
+    const ctx = await ctxOf('web-static');
+    materializeKitFiles(ctx.root);
+    const started = Date.now();
+    const results = await runRendered(ctx);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ unit: 'web:rendered:browser', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [] });
+    const detail = results[0]!.detail!;
+    expect(detail).toMatch(/chromium_headless_shell-\d+/);
+    expect(detail).toContain('install chromium');
+    expect(detail).toContain('node_modules'); // the project's own, pinned Playwright, not a bare npx
+    expect(detail).not.toContain('npx');
+    expect(detail).toContain(empty);
+    expect(Date.now() - started).toBeLessThan(15_000); // no build, no server, no browser start
+  });
+});
+
+describe('galleryGap', () => {
+  // a component with some states missing is the check layer's web:coverage; this unit is for a gallery that gives nothing
+  it('names the spec components when the gallery shows no state of any of them and there is no route', () => {
+    const gap = galleryGap(['Button', 'Card'], [], [], 'states-route');
+    expect(gap).toMatchObject({ unit: 'web:rendered:gallery', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [] });
+    expect(gap!.detail).toContain('Button, Card');
+    expect(gap!.detail).toContain('.states.ts');
+    expect(galleryGap(['Button'], [], [], 'storybook')!.detail).toContain('story');
+  });
+
+  it('is null when there is a state or a route to render, or no component to look for', () => {
+    expect(galleryGap(['Button', 'Card'], [{ component: 'Button', state: 'default' }], [], 'states-route')).toBeNull();
+    expect(galleryGap(['Button'], [], ['/{locale}/list/'], 'states-route')).toBeNull();
+    expect(galleryGap([], [], [], 'states-route')).toBeNull();
+  });
+});

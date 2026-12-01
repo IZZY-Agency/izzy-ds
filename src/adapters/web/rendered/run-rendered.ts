@@ -18,6 +18,8 @@ import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../so
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
 import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
+import { cliCommand } from '../../../lifecycle/package.js';
+import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
@@ -37,6 +39,9 @@ export const KIT_CONFIG = '.izzy-ds/web/playwright.config.mjs';
 export const KIT_SPEC = '.izzy-ds/web/rendered.spec.mjs';
 
 const SETUP = 'web:rendered:setup';
+const SPECS = 'web:rendered:specs';
+const BROWSER = 'web:rendered:browser';
+const GALLERY = 'web:rendered:gallery';
 const IMPECCABLE = 'web:rendered:impeccable';
 const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
 const STORYBOOK_A11Y_LEVEL = 'web:rendered:storybook-a11y:wcag-level';
@@ -203,7 +208,8 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
 
 export type Impeccable = { findings: Finding[] } | { error: string };
 
-export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean): CheckUnitResult[] {
+/** `cli` is the izzy-ds command the reader types (the pinned form, lifecycle/package.ts cliCommand), for the messages that name one. */
+export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, cli = 'izzy-ds'): CheckUnitResult[] {
   const out: CheckUnitResult[] = [];
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
@@ -242,9 +248,9 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     } else if (o.error !== undefined) shot.errors.push(o.error);
     else if (o.visual === undefined) shot.errors.push('the screenshot check recorded no result');
     else if (o.visual.status === 'diff') {
-      shot.findings.push(finding('web/visual-diff', `the page no longer matches screenshot ${u.screenshot}.png${o.visual.message ? `: ${o.visual.message}` : ''}; if the change is intended, run izzy-ds web update-screenshots`));
+      shot.findings.push(finding('web/visual-diff', `the page no longer matches screenshot ${u.screenshot}.png${o.visual.message ? `: ${o.visual.message}` : ''}; if the change is intended, run ${cli} web update-screenshots`));
     } else if (o.visual.status === 'missing') {
-      shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run izzy-ds web update-screenshots on linux (the pinned CI image) and commit it`));
+      shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run ${cli} web update-screenshots on linux (the pinned CI image) and commit it`));
     }
     out.push(resultOf(shot));
   }
@@ -380,12 +386,28 @@ async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
 }
 
 /**
+ * The unit for a gallery that shows nothing of the spec components and has no route to render: not-run, naming what to
+ * add. Null when there is a state or a route to render, or no component. (A component with some states missing is the
+ * check layer's `web:coverage` unit.)
+ */
+export function galleryGap(components: readonly string[], entries: readonly GalleryEntry[], routes: readonly string[], kind: 'states-route' | 'storybook'): CheckUnitResult | null {
+  if (components.length === 0 || entries.length > 0 || routes.length > 0) return null;
+  const add = kind === 'storybook'
+    ? 'add a story for each, with a title that ends in its name'
+    : "add a <Component>.states.ts file beside each component's gallery file (src/izzy-ds/gallery/ in a project izzy-ds init set up)";
+  return plain(GALLERY, 'not-run', `the gallery shows no state of ${components.join(', ')}, so none is rendered; ${add}`);
+}
+
+/**
  * The rendered stage of a web project. `mode.update` writes every screenshot (izzy-ds web update-screenshots).
  * Throws nothing a project can cause: what stops the stage is the `web:rendered:setup` unit's error.
  */
 export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { update: boolean } = { update: false }): Promise<CheckUnitResult[]> {
   const r = ctx.options.rendered;
-  if (r === null) return [plain(SETUP, 'not-run', 'no rendered options')];
+  if (r === null) {
+    return [plain(SETUP, 'not-run', 'no rendered options: set platforms.web.options.rendered in .izzy-ds/config.json (a build, a server and a ' +
+      'gallery of component states) to render components in a browser; izzy-ds init writes it for an Astro project and for a Storybook project')];
+  }
   const themesFile = `${webDistDir(ctx.config)}/themes.json`;
   let themes: ThemesManifest;
   try {
@@ -397,7 +419,12 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   const configs = renderMatrix(themes, ctx.config, pseudoLocaleOf(ctx.options, ctx.config), ctx.tier);
   const components = ctx.scope.all ? ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name) : ctx.scope.components;
   const routes = ctx.scope.all || ctx.scope.files.length > 0 ? r.routes : [];
-  if (configs.length === 0 || (components.length === 0 && routes.length === 0)) return [];
+  if (configs.length === 0) return [];
+  if (components.length === 0 && routes.length === 0) {
+    // a request for the whole project that finds nothing to render says so; a narrower scope (an edit to one file) has nothing to say
+    return ctx.scope.all ? [plain(SPECS, 'not-run', 'no component spec lists web, so there is nothing to render; ' +
+      "write a spec for each web component (its platforms list web) and give it states in the gallery")] : [];
+  }
   for (const kit of [KIT_CONFIG, KIT_SPEC]) {
     try {
       await readTextSafe(ctx.root, kit);
@@ -410,6 +437,10 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   let running: Running | null = null;
   try {
     const p = await projectOf(ctx);
+    const cli = await cliCommand(ctx.root, ctx.config.packageDir);
+    // before the build and the server: with no browser to render in, nothing else is worth starting
+    const noBrowser = await missingChromium(p.dir);
+    if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
     const env = { IZZY_DS_PSEUDO: '1', ...(r.gallery.kind === 'storybook' ? { STORYBOOK_DISABLE_TELEMETRY: '1' } : {}) };
     if (r.build !== null) await runBuild(r.build, p.dir, env, r.startTimeoutMs);
     let baseUrl: string;
@@ -425,7 +456,10 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const { unique: entries, collided } = splitCollisions((await galleryEntries(r.gallery, baseUrl, p.dir)).filter((e) => wanted.has(e.component)));
     const collisions = collided.flatMap(({ component, state, entries: same }) => configs.map((c) => plain(renderedUnitId('web', component, state, c), 'error',
       `${same.length} gallery entries give ${component}/${state} (${same.map((e) => e.storyId ?? `${e.component}/${e.state}`).join(', ')}); a unit id names one, so none is checked`)));
-    if (entries.length === 0 && routes.length === 0) return collisions;
+    if (entries.length === 0 && routes.length === 0) {
+      const gap = galleryGap(components, entries, routes, r.gallery.kind);
+      return gap === null ? collisions : [gap, ...collisions];
+    }
     const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
     const plan: RenderPlan = { v: 1, root: ctx.root, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
 
@@ -455,7 +489,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
         error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
           `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
       };
-      results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable));
+      results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, cli));
     }
     if (imp.unit !== null) results.push(imp.unit);
     results.push(...a11y.units, ...collisions);

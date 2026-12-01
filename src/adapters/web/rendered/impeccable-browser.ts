@@ -20,6 +20,7 @@
 import { spawn } from 'node:child_process';
 import { terminateGroup, track } from '../process-guard.js';
 import { resolveFromProject } from '../tools.js';
+import { playwrightInstallCommand } from './browser.js';
 
 const ASK_TIMEOUT_MS = 60_000;
 const LAUNCH_TIMEOUT_MS = 30_000; // Playwright's own launch timeout is 180 s
@@ -103,9 +104,11 @@ export async function impeccableBrowserEnv(
   const got = await ask(entry, dir, env, opts.timeoutMs ?? ASK_TIMEOUT_MS);
   if ('path' in got) return { env: { IMPECCABLE_BROWSER: got.path, PUPPETEER_DANGEROUS_NO_SANDBOX: 'true' } };
   if (/Executable doesn't exist/i.test(got.error)) {
+    const command = await playwrightInstallCommand(dir); // the project's own, pinned Playwright, never a bare npx (browser.ts)
     return {
       error: `impeccable's URL scan uses Playwright's headless chromium, and Playwright's headless chromium isn't installed ` +
-        `(${firstLine(got.error)}); run npx playwright install chromium, or set IMPECCABLE_BROWSER to a Chromium-based browser`,
+        `(${firstLine(got.error)}); run ${command ?? 'playwright install chromium'}${command === null ? ' with the project\'s own Playwright' : ' from the repo root'}, ` +
+        `or set IMPECCABLE_BROWSER to a Chromium-based browser`,
     };
   }
   return { error: `impeccable's URL scan uses Playwright's headless chromium, and Playwright couldn't start it: ${firstLine(got.error)}` };

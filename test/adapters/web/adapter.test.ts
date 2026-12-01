@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { adapters } from '../../../src/adapters/index.js';
 import { NotBuiltError, webAdapter } from '../../../src/adapters/web/index.js';
 import { webInstallSteps } from '../../../src/adapters/web/install.js';
+import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -41,14 +42,13 @@ describe('webAdapter', () => {
     expect(await webAdapter.detect(fixture('web-detect/none'))).toBe(false); // only Package.swift
   });
 
-  it('runs the source stage, and reports the rendered stage as not built yet', async () => {
+  it('runs the source stage, and the rendered stage through runRendered (a project with no rendered options: one setup unit)', async () => {
     const ctx = await sourceCtx();
     const source = await webAdapter.run(ctx, 'source');
     expect(source.some((u) => u.unit === 'web:source:stylelint:src/a.css')).toBe(true);
-    expect(await webAdapter.run(ctx, 'rendered')).toEqual([{
-      unit: 'web:rendered', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [],
-      detail: "the web rendered stage isn't built yet (Plan 4 Tasks 11–13); run izzy-ds check --stage spec freshness source",
-    }]);
+    const rendered = await webAdapter.run(ctx, 'rendered');
+    expect(rendered).toEqual(await runRendered(ctx)); // the same units, not a stand-in for them
+    expect(rendered.map((u) => [u.unit, u.outcome])).toEqual([['web:rendered:setup', 'not-run']]);
   }, 60_000);
 
   it('gives token usage and the import closure', async () => {
@@ -85,8 +85,9 @@ describe('the package', () => {
     expect(res.status).toBe(0);
   }, 70_000);
 
-  it('peers on stylelint 17.16.0 only, exactly and optionally', () => {
-    expect(pkg.peerDependencies).toEqual({ stylelint: '17.16.0' });
-    expect(pkg.peerDependenciesMeta).toEqual({ stylelint: { optional: true } });
+  it('peers on the pinned stylelint, Playwright and axe, exactly and optionally, at the versions compat.json pins', () => {
+    const tools = (JSON.parse(readFileSync(path.join(packageRoot(), 'compat.json'), 'utf8')) as { tools: Record<string, string> }).tools;
+    expect(pkg.peerDependencies).toEqual({ stylelint: tools.stylelint, '@playwright/test': tools['@playwright/test'], '@axe-core/playwright': tools['@axe-core/playwright'] });
+    expect(pkg.peerDependenciesMeta).toEqual({ stylelint: { optional: true }, '@playwright/test': { optional: true }, '@axe-core/playwright': { optional: true } });
   });
 });

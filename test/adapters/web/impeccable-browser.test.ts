@@ -62,14 +62,16 @@ describe('impeccableBrowserEnv', () => {
     expect(await impeccableBrowserEnv(repoRoot, env)).toEqual({ env: { IMPECCABLE_BROWSER: '/user/chosen/chrome' } });
   });
 
-  it('says so when Playwright has no browser installed, and names npx playwright install chromium', async () => {
+  it("says so when Playwright has no browser installed, and names the project's own playwright install chromium", async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, PLAYWRIGHT_BROWSERS_PATH: tempDir('izzy-ds-no-browsers-') };
     delete env.IMPECCABLE_BROWSER;
     const got = await impeccableBrowserEnv(repoRoot, env);
     expect(got).toHaveProperty('error');
     const error = (got as { error: string }).error;
     expect(error).toContain("Playwright's headless chromium isn't installed");
-    expect(error).toContain('npx playwright install chromium');
+    expect(error).toContain('install chromium');
+    expect(error).toContain('node_modules'); // the project's own Playwright, by its path
+    expect(error).not.toContain('npx');
   }, 60_000);
 });
 
