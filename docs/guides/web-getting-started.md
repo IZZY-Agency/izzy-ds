@@ -89,7 +89,7 @@ Installed hooks into: .claude, .agents
 
 Done! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.
 
-added 384 packages in 20s
+added 384 packages in 6s
 izzy-ds apply: applied 10 steps
 ```
 
@@ -98,12 +98,14 @@ The package count and the time differ on your machine. The three lines that foll
 ```text
 Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.
 Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ./node_modules/.bin/izzy-ds init --page for the developer to approve.
-Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex … (see the izzy-ds skill's init playbook).
+Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).
 ```
 
 izzy-ds is now installed in the project, so every command from here on is `./node_modules/.bin/izzy-ds`. Don't use a bare `npx izzy-ds` after this point: it can fetch another package by that name.
 
-**Known gap:** the third line points to "the izzy-ds skill's init playbook". The skill that `init` installed is `SKILL.md` with its front matter and no playbook in it. This guide is what you follow instead.
+The third line is the setup command, with a placeholder for each value you choose: `<home|consumer|both>` and `<AA|AAA>` list the allowed values, and `<locale,locale>` and `<locale>` take BCP 47 tags such as `en` or `en,fr`.
+
+**Known gap:** the third line also points to "the izzy-ds skill's init playbook". The skill that `init` installed is `SKILL.md` with its front matter and no playbook in it. This guide is what you follow instead.
 
 ## 2. Set the project up
 
@@ -149,25 +151,36 @@ Render the approval page:
 ```
 
 ```text
-izzy-ds init: wrote .izzy-ds/adoption/proposal.html; open it with the developer to approve the brand, then save their choices to .izzy-ds/adoption/proposal.json
+izzy-ds init: wrote .izzy-ds/adoption/proposal.html, a read-only page of the proposal: open it in a browser and go through it with the developer. Record their decisions in .izzy-ds/adoption/proposal.json, by hand or with your agent: per cluster "approved": true or "skip": true, a "proposedName" for each approved one, and "appearances" mapping semantic colours to palette slots. After a change, run ./node_modules/.bin/izzy-ds init --page to render the page again; init --scaffold writes the token source once every cluster is approved or skipped.
+```
+
+Without a proposal, `init --page` stops with exit 2:
+
+```text
+izzy-ds init: no .izzy-ds/adoption/proposal.json; write it (by hand or with your agent), then run ./node_modules/.bin/izzy-ds init --page
 ```
 
 Open `.izzy-ds/adoption/proposal.html` in a browser with whoever decides your brand. The page is read-only: it has no button and no form. It lists every cluster with its status (`approved`, `skipped` or `not approved yet`) and says, in its own words: "Name, tier and approve each cluster, or skip it, in the proposal file; map semantic colours to palette slots per appearance there too."
 
-So you approve by editing `proposal.json`: set `"approved": true` on each cluster you accept (or `"skip": true` on one you drop), and name and tier them there. Run `init --page` again to see the new status. The run set `"approved": true` on all three clusters.
+So you approve by editing `proposal.json`, as the message says: set `"approved": true` on each cluster you accept (or `"skip": true` on one you drop), and name and tier them there. Run `init --page` again to see the new status. The run set `"approved": true` on all three clusters. Until every cluster is approved or skipped, `init --scaffold` refuses the proposal:
+
+```text
+izzy-ds init: the proposal is not ready to write:
+- clusters neither approved nor skipped: "color:#101219", "color:#f5c542", "color:#ffffff"
+- appearance light maps "color.text.default" to "palette.ink", which is not an approved palette slot
+- appearance light maps "color.surface.default" to "palette.card", which is not an approved palette slot
+- appearance light maps "color.action.primary" to "palette.amber", which is not an approved palette slot
+```
 
 ### Plan the setup
 
-`init --scaffold` plans the setup. It needs the choices from [What you need first](#what-you-need-first). Run it as the last line of step 1 printed it, with the dots filled in. Each missing option stops it with exit 2, one at a time:
+`init --scaffold` plans the setup. It needs the choices from [What you need first](#what-you-need-first). Run it as the last line of step 1 printed it, with each placeholder replaced by your value. If you leave options out, it stops with exit 2 and names every missing one at once:
 
 ```text
-izzy-ds init: --role is required with --scaffold
-izzy-ds init: --locales is required with --scaffold
-izzy-ds init: --source-locale is required with --scaffold
-izzy-ds init: --a11y is required with --scaffold
+izzy-ds init: --scaffold requires --role, --locales, --source-locale, --a11y; missing: --role, --locales, --source-locale, --a11y
 ```
 
-**Known gap:** the printed command ends in `…`, and nothing says which options the dots stand for. They are `--role`, `--locales`, `--source-locale` and `--a11y`. The complete command:
+The run's command, for a home repository in English at AA:
 
 ```sh
 ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex --role home --locales en --source-locale en --a11y AA
@@ -196,23 +209,21 @@ Apply it:
 ```
 
 ```text
-added 170 packages in 8s
+added 170 packages in 5s
 izzy-ds build: wrote 9 files
 izzy-ds apply: applied 32 steps
 Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.
-Ask the developer to run ./node_modules/.bin/izzy-ds trust in a terminal.
 In Codex, open /hooks and approve the izzy-ds and impeccable hooks.
 Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).
-Build Button through the full loop on every platform (new-component playbook).
+Build Button through the full loop on every platform, starting from its spec: copy .izzy-ds/templates/specs/component.md to specs/components/button.md and fill it in with the developer.
 ```
 
-What to do with the five lines:
+What to do with the four lines:
 
 - **Draft `specs/foundations/*.md`.** These are decisions about your design, so you make them with your team. izzy-ds writes the files and names the tokens each covers, and fills in no values.
-- **`izzy-ds trust`.** **Known gap:** the command isn't built. It prints `izzy-ds trust: this command isn't built yet in izzy-ds 0.0.0` and exits 2. Skip it.
 - **Codex hooks.** If you wired Codex, open `/hooks` in Codex and approve the two sets of hooks.
 - **Code Owners.** This is a GitHub setting on your repository: branch protection, "Require review from Code Owners". The run's plan wrote no `CODEOWNERS` file, because `--owners` wasn't passed.
-- **Build Button.** The new-component playbook isn't written. The next two steps do the same on one real component.
+- **Build Button.** Its spec starts from the template `init --scaffold` wrote. The next two steps do the same on one real component.
 
 Commit what `init` wrote before you go on. Your `.gitignore` must list `node_modules`: the run's app had no `.gitignore`, and izzy-ds's block adds only its own state files.
 
@@ -427,4 +438,4 @@ Neither workflow runs `build`. The generated files must be committed and current
 - **Commands that aren't built:** `adopt`, `update`, `remove` and `doctor`, and also `trust`, `migrate` and `attest`. Each prints `izzy-ds <command>: this command isn't built yet in izzy-ds 0.0.0` and exits 2. `scan` exits 2 with `the web adoption scan isn't built yet`, and `hook` exits 0 and prints nothing. There is no way to update izzy-ds or remove it from a project yet.
 - **Screenshots need a baseline recorded on linux.** See [The result](#the-result).
 - **`check` empties `dist/` on an Astro project.** See [The result](#the-result).
-- **`init` points to things that don't exist yet:** the izzy-ds skill's init playbook, and `izzy-ds trust`. See steps 1 and 2.
+- **`init` points to the izzy-ds skill's init playbook,** which isn't written yet. See step 1.
