@@ -22,7 +22,7 @@ import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../so
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
 import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
-import { cliCommand, rootFlag } from '../../../lifecycle/package.js';
+import { cliCommand } from '../../../lifecycle/package.js';
 import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
@@ -218,13 +218,13 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
 export type Impeccable = { findings: Finding[] } | { error: string };
 
 /**
- * The screenshot update command a rendered finding prints: the pinned izzy-ds prefix (lifecycle/package.ts
- * cliCommand), `--root` when the reader's shell in `cwd` would reach another project (rootFlag), and the run's tier when
- * it isn't the command's default, pr: nightly renders brands and units pr never records (Codex review of PR #29, F10).
+ * The screenshot update command a rendered finding names: `cli`, the pinned izzy-ds in cliCommand's form, and the run's
+ * tier when it isn't the command's default, pr: nightly renders brands and units pr never records (Codex review of PR #29,
+ * F10). It is stored in the report, so it names no checkout path and no --root (pinned2); a terminal prints it for the
+ * reader's folder through printedTexts, which names the project with --root and a local launcher by its absolute path.
  */
-export async function screenshotUpdateCommand(root: string, packageDir: string, tier: Tier, cwd: string = process.cwd()): Promise<string> {
-  const cli = await cliCommand(root, packageDir);
-  return `${cli}${await rootFlag(root, cwd)} web update-screenshots${tier === 'pr' ? '' : ` --tier ${tier}`}`;
+export function screenshotUpdateCommand(cli: string, tier: Tier): string {
+  return `${cli} web update-screenshots${tier === 'pr' ? '' : ` --tier ${tier}`}`;
 }
 
 /**
@@ -565,7 +565,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     await sweepRuns(ctx.root);
     const p = await projectOf(ctx);
     const cli = await cliCommand(ctx.root, ctx.config.packageDir); // cliCommand's form, stored in the report
-    const update = await screenshotUpdateCommand(ctx.root, ctx.config.packageDir, ctx.tier);
+    const update = screenshotUpdateCommand(cli, ctx.tier);
     // before the build and the server: with no browser to render in, nothing else is worth starting
     const noBrowser = await missingChromium(p.dir);
     if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];

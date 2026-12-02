@@ -82,7 +82,7 @@ describe('unitResults', () => {
   // terminal output rewrites it for the reader
   it('a missing screenshot names the pinned izzy-ds the caller hands it', () => {
     const u = unitWith(['visual']);
-    const [shot] = unitResults(u, { id: u.id, visual: { status: 'missing' } }, undefined, true, CLI);
+    const [shot] = unitResults(u, { id: u.id, visual: { status: 'missing' } }, undefined, true, `${CLI} web update-screenshots`);
     expect(shot!.findings.map((f) => f.message)).toEqual([`no committed screenshot ${u.screenshot}.png; run ${CLI} web update-screenshots on linux (the pinned CI image) and commit it`]);
   });
 
