@@ -5,7 +5,10 @@ import type { Command } from 'commander';
 import { adapters as registered } from '../../adapters/index.js';
 import { runRendered } from '../../adapters/web/rendered/run-rendered.js';
 import type { Adapter, AdapterContext } from '../../core/adapter.js';
+import { checkPackageDir } from '../../check/files.js';
 import { prepareAdapters } from '../../check/prepare.js';
+import { compareCompat } from '../../check/run.js';
+import { loadCompat } from '../../core/compat.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { homeLayout } from '../../core/layout.js';
 import { loadRegistry, RegistryError, type Registry } from '../../core/registry.js';
@@ -37,6 +40,7 @@ export async function updateScreenshotsCommand(o: {
   try {
     const root = o.findRoot === undefined ? o.root : await o.findRoot();
     const config = await loadConfig(root);
+    await checkPackageDir(root, config.packageDir); // as check: a packageDir whose real path isn't its spelling
     const layout = homeLayout(config);
     let registry: Registry | null = null;
     try {
@@ -56,6 +60,11 @@ export async function updateScreenshotsCommand(o: {
     if (errors.length > 0) return 2;
     const web = ready.find((p) => p.platform === 'web');
     if (web === undefined) return fail('this project has no web platform in .izzy-ds/config.json');
+    // check's gate before anything renders: the rendered tools installed are the ones compat.json pins (Codex review
+    // of PR #29, F11), so a toolchain check refuses never records the baselines check compares against
+    const gate = await compareCompat(web, root, loadCompat, ['rendered']);
+    for (const e of gate.errors) o.err(line(`izzy-ds web update-screenshots: ${e.unit}: ${e.detail ?? e.outcome}`));
+    if (gate.errors.length > 0) return 2;
     const results = await (o.render ?? runRendered)(web.ctx as AdapterContext<never>, { update: true });
 
     const shots = results.filter((u) => u.unit.endsWith('#screenshot') && u.outcome === 'pass');

@@ -5,19 +5,20 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { updateScreenshotsCommand } from '../../src/cli/commands/web.js';
 import { buildProgram } from '../../src/cli/program.js';
-import type { AdapterContext } from '../../src/core/adapter.js';
+import { webAdapter } from '../../src/adapters/web/index.js';
+import type { Adapter, AdapterContext } from '../../src/core/adapter.js';
 import type { CheckUnitResult } from '../../src/core/types.js';
 
 const root = path.join(import.meta.dirname, '../fixtures/web-static');
 const unit = (id: string, outcome: CheckUnitResult['outcome'], detail?: string): CheckUnitResult =>
   ({ unit: id, scope: 'web', stage: 'rendered', outcome, findings: [], ...(detail === undefined ? {} : { detail }) });
 
-async function run(tier: string, platform: NodeJS.Platform, units: CheckUnitResult[] = []) {
+async function run(tier: string, platform: NodeJS.Platform, units: CheckUnitResult[] = [], adapters?: readonly Adapter[]) {
   const out: string[] = [];
   const err: string[] = [];
   const calls: { ctx: AdapterContext<unknown>; mode: { update: boolean } }[] = [];
   const code = await updateScreenshotsCommand({
-    root, tier, platform, out: (s) => void out.push(s), err: (s) => void err.push(s),
+    root, tier, platform, out: (s) => void out.push(s), err: (s) => void err.push(s), ...(adapters === undefined ? {} : { adapters }),
     render: async (ctx, mode) => {
       calls.push({ ctx: ctx as AdapterContext<unknown>, mode });
       return units;
@@ -72,5 +73,16 @@ describe('izzy-ds web update-screenshots', () => {
     expect(notRun.code).toBe(2);
     expect(notRun.err).toContain('web:rendered:browser: Playwright\'s Chromium is not installed');
     expect(notRun.out).not.toContain('recorded');
+  });
+
+  // Codex review of PR #29, F11: the updater compares the project's tools with compat.json as check does, before
+  // anything renders, so a toolchain check refuses never records baselines.
+  it('refuses a Playwright that compat.json does not pin, before it renders anything', async () => {
+    const unpinned: Adapter = { ...webAdapter, toolVersions: async () => ({ '@playwright/test': '1.65.0' }) } as Adapter; // test input: an upgrade
+    const r = await run('pr', 'linux', [unit('web:rendered:Button/default@x#screenshot', 'pass')], [unpinned]);
+    expect(r.calls).toEqual([]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('web:compat:@playwright/test: @playwright/test 1.65.0 installed, compat.json requires 1.64.1');
+    expect(r.out).not.toContain('recorded');
   });
 });
