@@ -75,4 +75,23 @@ describe('ignoredBy', () => {
     fs.writeFileSync(path.join(root, '.git/index'), 'not an index (test input)\n');
     await expect(ignoredBy(root, ['tokens-dist/registry.json'])).rejects.toThrow(/index/);
   });
+
+  // Review 1 H02. Invariant: the answer for a path is about that literal path. git reads check-ignore's inputs as
+  // pathspecs when it looks in the index, so a tracked `i18n/a/en-XA.json` used to hide the ignored, untracked literal
+  // `i18n/[app]/en-XA.json` (LEDGER/review1/probe/h02-git.txt).
+  it('a tracked path a glob in the asked path would match never hides that literal path', async () => {
+    const root = repo({ '.gitignore': 'en-XA.json\n', 'i18n/a/en-XA.json': '{}\n', 'i18n/[app]/en-XA.json': '{}\n' });
+    git(root, 'add', '-f', 'i18n/a/en-XA.json');
+    expect(await ignoredBy(root, ['i18n/[app]/en-XA.json', 'i18n/a/en-XA.json', 'i18n/*/en-XA.json'])).toEqual(
+      new Map([
+        ['i18n/[app]/en-XA.json', { source: '.gitignore', line: 1, pattern: 'en-XA.json' }],
+        ['i18n/*/en-XA.json', { source: '.gitignore', line: 1, pattern: 'en-XA.json' }],
+      ]),
+    );
+  });
+
+  it('a path that starts with a colon is that path, not pathspec magic', async () => {
+    const root = repo({ '.gitignore': ':top.json\n' });
+    expect(await ignoredBy(root, [':top.json', ':(top)x.json'])).toEqual(new Map([[':top.json', { source: '.gitignore', line: 1, pattern: ':top.json' }]]));
+  });
 });
