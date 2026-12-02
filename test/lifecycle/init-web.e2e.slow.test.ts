@@ -155,6 +155,11 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
       expect(rendered[0]!.detail).toContain('platforms.web.options.rendered');
       return;
     }
+    // A job that exists to render (CI's web job, in the pinned Playwright image, sets IZZY_DS_REQUIRE_CHROMIUM=1) fails
+    // here when the image's Chromium doesn't match the pinned Playwright, instead of passing on the not-installed branch.
+    if (process.env.IZZY_DS_REQUIRE_CHROMIUM === '1') {
+      expect(browserHere, `IZZY_DS_REQUIRE_CHROMIUM=1, but the project's Playwright has no Chromium: ${log.at(-1)}`).toBe(true);
+    }
     if (!browserHere) {
       expect(rendered.map((u) => [u.unit, u.outcome]), log.at(-1)).toEqual([['web:rendered:browser', 'not-run']]);
       expect(rendered[0]!.detail).toMatch(/chromium_headless_shell-\d+/);
