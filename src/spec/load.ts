@@ -9,11 +9,7 @@ export interface SpecProblem {
   field: string;
   line?: number;
   message: string;
-  next?: 'migrate'; // the izzy-ds subcommand that fixes it (SpecError.next)
 }
-
-/** A problem as a message: with its fix command (`next`) after `cli`, the izzy-ds prefix the caller names it with. */
-export const problemMessage = (p: SpecProblem, cli: string): string => (p.next === undefined ? p.message : `${p.message}; run ${cli} ${p.next}`);
 export interface SpecLoadResult {
   specs: Spec[];
   problems: SpecProblem[];
@@ -91,7 +87,6 @@ export async function loadSpecs(root: string, specsDir = 'specs'): Promise<SpecL
           field: err.field,
           ...(err.line !== undefined ? { line: err.line } : {}),
           message: err.message,
-          ...(err.next !== undefined ? { next: err.next } : {}),
         });
       }
     }

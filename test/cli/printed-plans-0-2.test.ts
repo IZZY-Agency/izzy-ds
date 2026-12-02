@@ -90,7 +90,8 @@ describe('a stored text names cliCommand’s form and no checkout path', () => {
       messages.push(...findingsOf(ra.out).map((f) => [f.rule, f.message]));
     }
     expect(messages).toContainEqual(['core/spec-index-stale', `specs/index.md is missing or out of date; run ${stored} build`]);
-    expect(messages).toContainEqual(['core/spec-format', `unsupported spec format izzy-ds/component@9; run ${stored} migrate`]);
+    // PR #37 review G06: names no command (migrate isn't built), so it is the same text with any install
+    expect(messages).toContainEqual(['core/spec-format', 'unsupported spec format izzy-ds/component@9; this version of izzy-ds reads izzy-ds/component@1 and izzy-ds/pattern@1']);
   });
 
   it('a finding’s id is the same with and without the install (the baseline compares ids)', async () => {
@@ -100,7 +101,7 @@ describe('a stored text names cliCommand’s form and no checkout path', () => {
     const [format] = (JSON.parse((await check(await project(true, true), { json: true })).out) as { findings: (JsonFinding & { snippet?: string })[] }).findings.filter(
       (f) => f.rule === 'core/spec-format',
     );
-    expect(format!.snippet).toBe('unsupported spec format izzy-ds/component@9');
+    expect(format!.snippet).toBe('unsupported spec format izzy-ds/component@9; this version of izzy-ds reads izzy-ds/component@1 and izzy-ds/pattern@1');
   });
 });
 
@@ -118,7 +119,7 @@ describe('the terminal prints the form apply prints, through the same helper', (
       const stored = findingsOf((await check(root, { json: true })).out);
       const human = await check(root, {}, below ? cwd : undefined);
       const cli = await printedCli(root, '.', undefined, cwd);
-      for (const f of stored.filter((x) => x.rule === 'core/spec-index-stale' || x.rule === 'core/spec-format')) {
+      for (const f of stored.filter((x) => x.rule === 'core/spec-index-stale')) {
         const [printed] = await printedSteps([f.message], root, '.', undefined, cwd);
         expect(printed).toContain(`run ${cli} `);
         expect(human.out).toContain(escapeControls(printed!));
@@ -126,7 +127,7 @@ describe('the terminal prints the form apply prints, through the same helper', (
       }
       if (!installed) expect(human.out).not.toContain(`npx izzy-ds@${VERSION} `);
     }
-    expect([...seen].sort()).toEqual(['core/spec-format', 'core/spec-index-stale']);
+    expect([...seen].sort()).toEqual(['core/spec-index-stale']);
   });
 
   it.each([

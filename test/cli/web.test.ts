@@ -118,7 +118,8 @@ describe('izzy-ds web update-screenshots', () => {
     expect(r.err).toBe(`izzy-ds web update-screenshots: web:rendered:setup: dist/css/themes.json is missing; run ${cli} build\n`);
   });
 
-  it('names the migrate command, in the reader’s form, for a spec at a format this version does not read', async () => {
+  // PR #37 review G06: names the formats this version reads and no command (migrate isn't built)
+  it('says which spec formats this version reads, for a spec at a format it does not', async () => {
     const copy = fs.realpathSync.native(tempDir('izzy-ds-web-'));
     fs.cpSync(root, copy, { recursive: true, filter: (src) => !src.includes(`${path.sep}node_modules`) });
     const specs = path.join(copy, 'specs/components');
@@ -127,7 +128,6 @@ describe('izzy-ds web update-screenshots', () => {
     fs.writeFileSync(path.join(specs, file), text.replace(/^spec: izzy-ds\/component@1$/m, 'spec: izzy-ds/component@9')); // test input
     const r = await run('pr', 'linux', [], undefined, copy);
     expect(r.code).toBe(2);
-    const cli = await printedCli(copy, (await loadConfig(copy)).packageDir, undefined, copy);
-    expect(r.err).toBe(`izzy-ds web update-screenshots: specs/components/${file}: unsupported spec format izzy-ds/component@9; run ${cli} migrate\n`);
+    expect(r.err).toBe(`izzy-ds web update-screenshots: specs/components/${file}: unsupported spec format izzy-ds/component@9; this version of izzy-ds reads izzy-ds/component@1 and izzy-ds/pattern@1\n`);
   });
 });

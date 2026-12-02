@@ -23,17 +23,12 @@ export class SpecError extends Error {
   readonly file: string;
   readonly field: string;
   readonly line?: number;
-  // The izzy-ds subcommand that fixes it, kept out of `message` (pinned2): the message is a finding's snippet, so part of
-  // its baseline identity, and a command prefix there would tie the id to the install and the kit version. The check
-  // report composes the command into the finding's message (check/run.ts specFileUnits).
-  readonly next?: 'migrate';
-  constructor(file: string, field: string, message: string, line?: number, next?: 'migrate') {
+  constructor(file: string, field: string, message: string, line?: number) {
     super(message);
     this.name = 'SpecError';
     this.file = file;
     this.field = field;
     if (line !== undefined) this.line = line;
-    if (next !== undefined) this.next = next;
   }
 }
 
@@ -274,7 +269,10 @@ export function parseSpec(text: string, file: string): Spec {
     format !== SPEC_FORMATS.component &&
     format !== SPEC_FORMATS.pattern
   ) {
-    throw new SpecError(file, 'spec', `unsupported spec format ${format}`, undefined, 'migrate');
+    // PR #37 review G06: a reader text names only what is built, and migrate isn't (src/cli/commands/not-built.ts), so
+    // the message says which formats this version reads and names no command; the migrate hint returns with Plan 3
+    // Task 15. The message is the finding's snippet too (check/run.ts specFileUnits), so it holds no command prefix.
+    throw new SpecError(file, 'spec', `unsupported spec format ${format}; this version of izzy-ds reads ${SPEC_FORMATS.component} and ${SPEC_FORMATS.pattern}`);
   }
 
   const placeholder = findPlaceholder(raw, []);

@@ -15,7 +15,7 @@ import { homeLayout } from '../../core/layout.js';
 import { loadRegistry, RegistryError, type Registry } from '../../core/registry.js';
 import { resolveInside } from '../../core/safe-fs.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { loadSpecs, problemMessage } from '../../spec/load.js';
+import { loadSpecs } from '../../spec/load.js';
 import { cliCommand, printedTexts } from '../../lifecycle/package.js';
 import { exitCodeTwo, line, plural, processIO } from '../command-io.js';
 
@@ -56,8 +56,7 @@ export async function updateScreenshotsCommand(o: {
     }
     const loaded = await loadSpecs(root, layout.specs);
     if (loaded.problems.length > 0) {
-      const cli = await cliCommand(root, config.packageDir);
-      for (const p of loaded.problems) o.err(line(`izzy-ds web update-screenshots: ${p.file}: ${text(problemMessage(p, cli))}`));
+      for (const p of loaded.problems) o.err(line(`izzy-ds web update-screenshots: ${p.file}: ${text(p.message)}`));
       return 2;
     }
     const { ready, errors } = prepareAdapters({
