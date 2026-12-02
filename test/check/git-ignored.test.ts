@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ignoredBy } from '../../src/check/git.js';
+import { GitError, ignoredBy } from '../../src/check/git.js';
 import { tempDir } from '../helpers/temp.js';
 import { git, isolateGit } from '../support/git.js';
 
@@ -93,5 +93,40 @@ describe('ignoredBy', () => {
   it('a path that starts with a colon is that path, not pathspec magic', async () => {
     const root = repo({ '.gitignore': ':top.json\n' });
     expect(await ignoredBy(root, [':top.json', ':(top)x.json'])).toEqual(new Map([[':top.json', { source: '.gitignore', line: 1, pattern: ':top.json' }]]));
+  });
+
+  // Review 1 H04. Invariant: inside a repository a git izzy-ds can't find is a GitError the caller reports, never
+  // "nothing is ignored"; outside one the answer stays null.
+  describe('with no git izzy-ds runs (PATH holds none)', () => {
+    let saved: string | undefined;
+    beforeEach(() => {
+      saved = process.env.PATH;
+    });
+    const noGit = () => {
+      process.env.PATH = fs.realpathSync.native(tempDir('izzy-ds-no-git-path-')); // an empty folder: no git on PATH (test input)
+    };
+    const restore = () => {
+      process.env.PATH = saved;
+    };
+
+    it('inside a repository: a GitError, never a silent "none"', async () => {
+      const root = repo({ '.gitignore': '*-dist/\n' });
+      noGit();
+      try {
+        await expect(ignoredBy(root, ['tokens-dist/registry.json'])).rejects.toBeInstanceOf(GitError);
+      } finally {
+        restore();
+      }
+    });
+
+    it('outside a repository: null', async () => {
+      const root = fs.realpathSync.native(tempDir('izzy-ds-no-repo-'));
+      noGit();
+      try {
+        expect(await ignoredBy(root, ['tokens-dist/registry.json'])).toBeNull();
+      } finally {
+        restore();
+      }
+    });
   });
 });

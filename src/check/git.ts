@@ -432,8 +432,10 @@ export async function ignoredBy(root: string, rels: readonly string[]): Promise<
   let found: { bin: string; trusted: string[] };
   try {
     found = gitExecutable();
-  } catch {
-    return null; // no git izzy-ds runs: nothing to ask
+  } catch (err) {
+    // review 1 H04: inside a repository, git izzy-ds can't run is the caller's error to report, never "none ignored"
+    if (hasDotGit(root)) throw err;
+    return null; // no repository here, and no git to ask: nothing is ignored
   }
   const args = ['check-ignore', '--no-index', '-v', '-z', '--stdin'];
   let stdout: string;
