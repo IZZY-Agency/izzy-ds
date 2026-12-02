@@ -33,8 +33,6 @@ Read `../SKILL.md` first: its hard rules apply to every step. Run each command t
 7. **Apply the setup.** After approval, run the `next:` line it printed. The apply installs the web tools and runs the first `build`. Its last lines are next steps; do the ones that are built (below) and skip the rest.
 8. **Build and check.** Run `npx izzy-ds build`, then `npx izzy-ds check`. `build` exits 0 when it wrote its files. `check` exits 0 when nothing blocks. On a project that already has components, it exits 1 until each has a spec (next section). Read what it prints. Do not weaken the check to get a 0. `build` writes the generated files: never edit them.
 
-   A known problem on an Astro app whose root is the repository root: a `check` that renders the components empties `dist/`, which is also where `build` writes. The next `check` then exits 2 with `core/stale-output` findings that say `dist/... is missing; run izzy-ds build`. Run `npx izzy-ds build` before each `check`.
-
 ## After the scaffold
 
 Do these with the developer:

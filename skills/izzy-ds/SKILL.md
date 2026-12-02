@@ -14,7 +14,7 @@ This version covers a new web project: `init`, `build` and `check`. Playbooks, c
 
 - Show the developer `.izzy-ds/plan.diff`, including its hooks section, and get their approval before you run `apply`. Run the `apply --plan <digest>` line the planning command printed, and no other.
 - Never run `izzy-ds trust`. It is not built in this version. When a message asks the developer to trust the repository, tell them it is not built yet.
-- Never edit a generated file: anything `build` writes (`dist/`, the token outputs, `specs/index.md`, the DESIGN.md front matter). Never edit `.izzy-ds/baseline.json`, `.izzy-ds/journal.json` or `.izzy-ds/manifest.json`. Change the source and run `build` again.
+- Never edit a generated file: anything `build` writes (`tokens-dist/`, the token outputs, `specs/index.md`, the DESIGN.md front matter). Never edit `.izzy-ds/baseline.json`, `.izzy-ds/journal.json` or `.izzy-ds/manifest.json`. Change the source and run `build` again.
 - Use exact versions. Never write a version range or a floating tag such as `latest`.
 - Run izzy-ds the way the last line the CLI printed names it. Before the first install that is `npx --prefix=/ izzy-ds@<version> --root <root> <command>`. After it, that is `<packageDir>/node_modules/.bin/izzy-ds <command>`. The playbooks write `npx izzy-ds <command>` for short. That runs the installed copy only when `packageDir` is `.`. Copy the printed form, and do not retype it from memory.
 - Never invent content. A colour, a name, a locale, an accessibility level, an owner, a brand or a product fact is the developer's decision. Ask. If nothing answers, leave it out and say so.

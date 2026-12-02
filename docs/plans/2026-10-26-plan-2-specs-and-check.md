@@ -442,7 +442,7 @@ Graph rules (§7.1):
 - **`expandGlobs(root, globs, exclude)`** is Plan 0's `expandRepoGlobs(root, globs, exclude)`. It walks the repo itself, one directory at a time with `fs.promises.readdir`, starting each glob at its literal leading segments (`src/components/**/*.tsx` from `src/components`). It matches the files it finds against the config globs with `path.posix.matchesGlob`.
   - Config patterns never reach `fs.promises.glob`, and nothing outside the root, or behind a symlinked directory, is traversed. A symlinked folder inside the repo isn't followed either: a file reached only through it is not returned, though its real path is.
   - `resolveInside` runs once per start directory, not per file.
-  - Excludes win over includes. An exclude of the form `<literal>/**` (`generated: ['dist/**']`) removes that whole directory, dot entries included. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
+  - Excludes win over includes. An exclude of the form `<literal>/**` (`generated: ['tokens-dist/**']`) removes that whole directory, dot entries included. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
 - **`matchesAny`** uses `path.posix.matchesGlob`.
 - **`filesInDir(root, dir, names)`** lists the one repo directory `dir` (`.` for the root) and never recurses. It uses `resolveInside`, then `fs.promises.readdir` with `withFileTypes`. It returns the regular files whose names match one of `names` (`matchesAny`), as sorted repo paths. A symlink is never returned. A `dir` that is missing, refused, or reached through a symlinked directory gives `[]`, as a walk would.
 - **`checkPackageDir(root, packageDir)`** (PR #10 C5, matching Plan 3's packageDir ruling). Every web build input is spelled from `packageDir`, and git spells changed paths as stored, so a `packageDir` whose real path isn't its spelling would silently drop them. `runCheck` calls it right after `loadConfig` (Task 10), and it throws `ConfigError('packageDir', …)` (the CLI prints `config error at packageDir: …` and exits 2):
@@ -535,7 +535,7 @@ Graph rules (§7.1):
 - `a deleted file that matches ios source globs still affects ios`.
 - `built-from cycle A → B → A: affectedComponents and reachableInputs terminate and include both` (Review Focus 4).
 - `dependencies() throwing → one error unit 'web:dependencies' and 'web' in unresolved`.
-- `reachableInputs('web','Button') contains Button's spec, Button.tsx, Icon.tsx, button.css, Button.stories.tsx, Icon's spec, src/locales/en.json and dist/registry.json`.
+- `reachableInputs('web','Button') contains Button's spec, Button.tsx, Icon.tsx, button.css, Button.stories.tsx, Icon's spec, src/locales/en.json and tokens-dist/registry.json`.
 - `componentDigest changes when a reachable file, the tier, a tool version or the compat digest changes, and when a closure file is deleted` (Review Focus 3).
 - `componentDigest stays the same when Card.tsx changes`.
 - `getGraph called twice with the same Config calls dependencies() once`.
@@ -964,7 +964,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 - `two identical findings, one gaining a suppression reason: the other's id equals the id it had when neither had a reason`.
 - `complete contains 'core:spec' and 'web:source' after a clean pr run; drops 'web:source' when one web source unit is error; is [] in edit`.
 - `readOnly creates nothing under .izzy-ds/`. `Otherwise .izzy-ds/cache/last-report.json parses to the returned report`.
-- `role consumer reads specs from .izzy-ds/home/specs and the registry from .izzy-ds/home/dist/registry.json`.
+- `role consumer reads specs from .izzy-ds/home/specs and the registry from .izzy-ds/home/tokens-dist/registry.json`.
 - `stages ['freshness'] in pr (what doctor runs) → no synthetic not-run for built platforms, and no toolVersions call`.
 - `invalid config rejects with ConfigError`. `An invalid baseline rejects with BaselineError`.
 - `dependencies() throwing → exactly one 'web:dependencies' error unit`.

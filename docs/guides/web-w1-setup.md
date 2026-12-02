@@ -143,7 +143,7 @@ Create `.izzy-ds/config.json`:
       "level": "strict",
       "gaps": [],
       "source": ["src/**/*"],
-      "generated": ["dist/**"],
+      "generated": ["tokens-dist/**"],
       "components": [],
       "galleries": [],
       "translations": [],
@@ -515,7 +515,7 @@ The set has two brands (`fixture-a`, the default, and `fixture-b`), a light and 
 }
 ```
 
-`tokens/aliases.json` gives an existing variable name to a token. It is optional. Here `--legacy-gap` becomes an alias of `space.inline.md`, written to `dist/css/aliases.css`.
+`tokens/aliases.json` gives an existing variable name to a token. It is optional. Here `--legacy-gap` becomes an alias of `space.inline.md`, written to `tokens-dist/css/aliases.css`.
 
 ```json
 { "version": 1, "web": { "--legacy-gap": "space.inline.md" } }
@@ -531,10 +531,10 @@ npx --no-install izzy-ds build
 
 It prints `izzy-ds build: wrote 8 files` and writes:
 
-- `dist/css/tokens.css`: one block per brand and appearance;
-- `dist/css/tailwind.css`: the Tailwind theme (only with `outputOptions.web.tailwind`);
-- `dist/css/themes.json` and `dist/css/aliases.css`;
-- `dist/registry.json`: every token the UI may use;
+- `tokens-dist/css/tokens.css`: one block per brand and appearance;
+- `tokens-dist/css/tailwind.css`: the Tailwind theme (only with `outputOptions.web.tailwind`);
+- `tokens-dist/css/themes.json` and `tokens-dist/css/aliases.css`;
+- `tokens-dist/registry.json`: every token the UI may use;
 - `DESIGN.md` and `.impeccable/design.json`: what impeccable reads;
 - `specs/index.md`.
 
@@ -558,8 +558,8 @@ my-app/node_modules/.bin/izzy-ds --root my-app check --stage spec freshness sour
 
 ```css
 @import "tailwindcss";
-@import "../../dist/css/tokens.css";
-@import "../../dist/css/tailwind.css";
+@import "../../tokens-dist/css/tokens.css";
+@import "../../tokens-dist/css/tailwind.css";
 
 body {
   background: var(--fx-color-surface-default);
@@ -568,7 +568,7 @@ body {
 }
 ```
 
-`dist/css/tailwind.css` clears every Tailwind theme scale whose utilities set a constrained property: colours, fonts, text sizes, spacing, font weights, letter spacing, line heights, radii, shadows, easings, animations and the default transition. Only token names are left there. A class from a cleared scale (`p-4`, `bg-zinc-50`, `text-3xl`, `font-semibold`) compiles to nothing, and the check reports it with the token classes to use instead (see [Tailwind classes](#tailwind-classes)). The breakpoint and container scales are kept, so `md:` and `@md:` variants still work; the classes they drive, such as `max-w-3xl` and `container`, are judged instead (see [Tailwind classes](#tailwind-classes)).
+`tokens-dist/css/tailwind.css` clears every Tailwind theme scale whose utilities set a constrained property: colours, fonts, text sizes, spacing, font weights, letter spacing, line heights, radii, shadows, easings, animations and the default transition. Only token names are left there. A class from a cleared scale (`p-4`, `bg-zinc-50`, `text-3xl`, `font-semibold`) compiles to nothing, and the check reports it with the token classes to use instead (see [Tailwind classes](#tailwind-classes)). The breakpoint and container scales are kept, so `md:` and `@md:` variants still work; the classes they drive, such as `max-w-3xl` and `container`, are judged instead (see [Tailwind classes](#tailwind-classes)).
 
 `src/app/layout.tsx` imports `globals.css`. The brand and appearance attributes, when you set them, go on `<html>`:
 
@@ -621,7 +621,7 @@ export default nextConfig;
 
 ```tsx
 import type { Preview } from '@storybook/nextjs-vite'
-import '../dist/css/tokens.css'
+import '../tokens-dist/css/tokens.css'
 
 const preview: Preview = {
   parameters: {
@@ -907,7 +907,7 @@ FAIL     web/no-raw-preprocessor-variable  src/components/Notice.module.scss:1  
 A token changed without a rebuild:
 
 ```text
-FAIL     core/stale-output  dist/css/tokens.css  dist/css/tokens.css is out of date; run izzy-ds build
+FAIL     core/stale-output  tokens-dist/css/tokens.css  tokens-dist/css/tokens.css is out of date; run izzy-ds build
 FAIL     core/stale-output  DESIGN.md  DESIGN.md is out of date; run izzy-ds build
 → exit 1
 ```

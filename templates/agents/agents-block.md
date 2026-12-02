@@ -12,7 +12,7 @@ While building:
 
 - impeccable's craft floor applies to every UI edit, and its detector hook reports on web files.
 - The izzy-ds hook checks edited Swift and Kotlin files. If it reports that it is suspended, ask the developer to run `npx izzy-ds trust` in a terminal. Never run `izzy-ds trust` yourself.
-- Never edit generated files: `dist/`, the DESIGN.md frontmatter, `.impeccable/design.json`, `specs/index.md`, `.izzy-ds/home/` and, in a consumer, `PRODUCT.md` and `DESIGN.md`.
+- Never edit generated files: `tokens-dist/`, the DESIGN.md frontmatter, `.impeccable/design.json`, `specs/index.md`, `.izzy-ds/home/` and, in a consumer, `PRODUCT.md` and `DESIGN.md`.
 - `/impeccable document` edits only the DESIGN.md prose.
 - `npx izzy-ds <cmd>` in this block is short for the command the izzy-ds CLI prints, `<packageDir>/node_modules/.bin/izzy-ds <cmd>`, with `packageDir` from `.izzy-ds/config.json`. Never run an unversioned `npx izzy-ds` in a repo where izzy-ds isn't installed.
 - Never edit `.izzy-ds/baseline.json`, `.izzy-ds/journal.json` or `.izzy-ds/manifest.json` by hand.
