@@ -138,7 +138,7 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
       writeFileSync(path.join(root, file), text);
     }
   }
-  // the fixed port of the Astro preview the options name (http://localhost:4329): one run at a time
+  // the fixed port of the Astro preview the options name (http://127.0.0.1:4329): one run at a time
   const release = astro ? await acquirePortLock(4329, PORT_WAIT_MS) : undefined;
   try {
     const packageDir = '.';

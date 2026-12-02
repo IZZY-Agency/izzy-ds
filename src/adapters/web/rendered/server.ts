@@ -16,6 +16,14 @@ export class ServerError extends Error {
   }
 }
 
+/**
+ * The address every server the rendered stage starts or is told to reach listens on: an address, never `localhost`.
+ * A server told `localhost` (astro preview's default) binds getaddrinfo's first answer, `::1` where IPv6 is on, while
+ * Node's HTTP client resolves `localhost` with AI_ADDRCONFIG, which drops `::1` on a host with no global IPv6 address
+ * (a Docker container, CI's included): there the two never meet.
+ */
+export const LOOPBACK = '127.0.0.1';
+
 const POLL_MS = 250;
 const KILL_AFTER_MS = 5000;
 const STDERR_KEEP = 4000;

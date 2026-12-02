@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { renderWebWorkflow, webGalleries, webInstallSteps } from '../../../src/adapters/web/install.js';
 import { kitWebFiles } from '../../../src/adapters/web/kit-files.js';
+import { LOOPBACK } from '../../../src/adapters/web/rendered/server.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { classifyProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
 import { pseudoFiles } from '../../../src/adapters/web/pseudo/catalogs.js';
@@ -157,14 +158,20 @@ describe('webInstallSteps on the Astro fixture', () => {
     expect(options.i18n.catalogs).toEqual([{ path: 'src/i18n/{locale}.json', keep: [] }]);
     expect(options.rendered).toMatchObject({
       build: ['node', 'node_modules/astro/bin/astro.mjs', 'build'],
-      serve: ['node', 'node_modules/astro/bin/astro.mjs', 'preview', '--port', '4329'],
-      baseUrl: 'http://localhost:4329',
+      // an address, never localhost: astro preview binds getaddrinfo's first localhost address (::1 where IPv6 is on),
+      // and Node's HTTP client resolves localhost with AI_ADDRCONFIG (127.0.0.1 only in a container with no global IPv6)
+      serve: ['node', 'node_modules/astro/bin/astro.mjs', 'preview', '--host', '127.0.0.1', '--port', '4329'],
+      baseUrl: 'http://127.0.0.1:4329',
       gallery: {
         kind: 'states-route',
         index: '/izzy-ds/states/index.json',
         page: '/{locale}/izzy-ds/states/{component}/{state}/?brand={brand}&theme={appearance}&dir={direction}',
       },
     });
+    // the server's --host and the baseUrl the stage polls are one IPv4 loopback address (LOOPBACK)
+    const serve = options.rendered!.serve!;
+    expect(serve[serve.indexOf('--host') + 1]).toBe(LOOPBACK);
+    expect(new URL(options.rendered!.baseUrl!).hostname).toBe(LOOPBACK);
     expect(patch.galleries).toEqual(['src/izzy-ds/gallery/<component>.*', 'src/pages/**/izzy-ds/states/**']);
     const config = configFor('.', { galleries: patch.galleries, options: patch.options });
     expect(config.platforms.web?.galleries).toEqual(patch.galleries); // Plan 0's parseConfig accepts them

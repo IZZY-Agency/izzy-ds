@@ -25,6 +25,7 @@ import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOption
 import { fileKinds, readWebProject, type WebProject } from './project.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
+import { LOOPBACK } from './rendered/server.js';
 import { requiredTools } from './tools.js';
 import { packageRoot } from '../../core/package-root.js';
 
@@ -54,6 +55,7 @@ export function webGalleries(g: WebGalleryKind, packageDir: string): string[] {
 // Astro's CLI as its package.json `bin` field names it (astro 7.4.2: { astro: './bin/astro.mjs' }), run with node, so
 // no shell and no .bin shim is involved; cwd is packageDir.
 const ASTRO = ['node', 'node_modules/astro/bin/astro.mjs'];
+const ASTRO_PORT = 4329;
 // Storybook's CLI as its `bin` field names it (storybook 10.6.4: ./dist/bin/dispatcher.js), as test/fixtures/web-react.
 const STORYBOOK = ['node', 'node_modules/storybook/dist/bin/dispatcher.js'];
 
@@ -61,8 +63,9 @@ function renderedFor(g: WebGalleryKind): RenderedOptions | null {
   if (g.kind === 'astro') {
     return {
       build: [...ASTRO, 'build'],
-      serve: [...ASTRO, 'preview', '--port', '4329'],
-      baseUrl: 'http://localhost:4329',
+      // one address for both (LOOPBACK, never localhost: the server and Node's client can resolve it apart)
+      serve: [...ASTRO, 'preview', '--host', LOOPBACK, '--port', String(ASTRO_PORT)],
+      baseUrl: `http://${LOOPBACK}:${ASTRO_PORT}`,
       startTimeoutMs: 120000,
       gallery: {
         kind: 'states-route',
