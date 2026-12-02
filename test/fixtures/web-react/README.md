@@ -18,7 +18,7 @@ Test inputs for `test/adapters/web/eslint-run.slow.test.ts` (Plan 4 Task 6) and 
   `parameters: { a11y: { test: 'todo' } }`, with `// izzy-ds: contrast fix pending, test input` on the line above.
 - `src/i18n/en-XA.json`: the pseudo-locale izzy-ds generates from `src/i18n/en.json`.
 - `vite.config.ts`: the React plugin; Storybook's Vitest run extends it.
-- `dist/css/themes.json`, `dist/registry.json`: what `izzy-ds build` would write for the test prefix `fx` (appearances
+- `tokens-dist/css/themes.json`, `tokens-dist/registry.json`: what `izzy-ds build` would write for the test prefix `fx` (appearances
   dark and light, dark the default, light the projection), copied from `test/fixtures/web-static`.
 - `specs/components/button.md`: the Button spec, states `default`, `muted` and `disabled` (the stories).
 

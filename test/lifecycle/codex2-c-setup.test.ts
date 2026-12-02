@@ -57,11 +57,11 @@ function approvedProposal(): Proposal {
   return p;
 }
 // a built home whose token source is then replaced by an approved proposal: the resolver gone, the registry and the
-// marked dist/css/aliases.css kept
+// marked tokens-dist/css/aliases.css kept
 async function proposalHome(): Promise<{ root: string; env: NodeJS.ProcessEnv }> {
   const r = await home();
   await runBuild(r.root, await loadConfig(r.root), generators);
-  expect(fs.existsSync(path.join(r.root, 'dist/css/aliases.css'))).toBe(true);
+  expect(fs.existsSync(path.join(r.root, 'tokens-dist/css/aliases.css'))).toBe(true);
   fs.rmSync(path.join(r.root, 'tokens'), { recursive: true });
   write(r.root, PROPOSAL_PATH, JSON.stringify(approvedProposal(), null, 2) + '\n');
   return r;
@@ -85,10 +85,10 @@ describe('R3-8: the preview checks every destination as the build does', { timeo
   it.skipIf(WIN)('a symlinked folder on the way to a generated output is a planning conflict too', async () => {
     const r = await home();
     await runBuild(r.root, await loadConfig(r.root), generators);
-    fs.renameSync(path.join(r.root, 'dist/css'), path.join(r.root, 'css-real'));
-    fs.symlinkSync('../css-real', path.join(r.root, 'dist/css'));
+    fs.renameSync(path.join(r.root, 'tokens-dist/css'), path.join(r.root, 'css-real'));
+    fs.symlinkSync('../css-real', path.join(r.root, 'tokens-dist/css'));
     const plan = await planSetup(r.root, opts(), { adapters: [web()], env: r.env });
-    expect(plan.conflicts.some((c) => c.path.startsWith('dist/css/') && /"dist\/css" is a symlink/.test(c.reason))).toBe(true);
+    expect(plan.conflicts.some((c) => c.path.startsWith('tokens-dist/css/') && /"tokens-dist\/css" is a symlink/.test(c.reason))).toBe(true);
   });
 });
 
@@ -114,18 +114,18 @@ describe('R4-5: a proposal-backed first build names every file it may delete', {
     const m = /; it deletes each of (.+) that the new token source no longer generates$/.exec(description);
     expect(m).not.toBeNull();
     const named = m![1]!.split(', ');
-    expect(named).toContain('dist/css/aliases.css');
+    expect(named).toContain('tokens-dist/css/aliases.css');
     // the apply's file steps, then its build step: every planned create is written, then the build runs
     for (const s of plan.steps) if (s.kind === 'create' && !fs.existsSync(path.join(r.root, s.path))) write(r.root, s.path, s.contents);
     // and the developer drops the aliases before the build runs (a source edit between planning and the build): the
     // build deletes aliases.css, which the plan named as one it may delete
     fs.rmSync(path.join(r.root, 'tokens/aliases.json'));
     const built = await runBuild(r.root, await loadConfig(r.root), generators);
-    expect(built.removed).toContain('dist/css/aliases.css');
+    expect(built.removed).toContain('tokens-dist/css/aliases.css');
     for (const p of built.removed) expect(named).toContain(p);
     // cross item c/1: the run step itself carries the named set, which the build the apply runs is held to
     expect(buildStep(plan)?.command.slice(0, 3)).toEqual(['izzy-ds', 'build', `--only-delete=${named.join(',')}`]);
-    // and every destination outside dist/ it writes (Codex re-check 4 T3-6, T4-2)
+    // and every destination outside tokens-dist/ it writes (Codex re-check 4 T3-6, T4-2)
     expect(buildStep(plan)?.command[3]).toMatch(/^--only-write=/);
   });
 });

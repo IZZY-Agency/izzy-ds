@@ -99,7 +99,7 @@ describe('identity', () => {
   });
 
   it('a source finding without file, symbol or snippet uses empty strings for them', () => {
-    const f: Finding = { rule: 'core/freshness', scope: 'core', stage: 'freshness', message: 'dist is stale' };
+    const f: Finding = { rule: 'core/freshness', scope: 'core', stage: 'freshness', message: 'tokens-dist is stale' };
     const snippetHash = sha256('');
     expect(one(f)).toEqual({
       id: sha256(JSON.stringify(['source', 'core/freshness', '', '', snippetHash, 0])),

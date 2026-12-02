@@ -123,7 +123,7 @@ describe('row 2: a small @source input never exhausts the run', () => {
 describe('row 3: an entry outside the source globs is checked with its closure', () => {
   it('lints the entry and the stylesheets it imports, and judges its @apply classes', async () => {
     const root = copyOf((r) => {
-      write(r, 'styles/app.css', '/* test input */\n@import "tailwindcss";\n@import "../dist/css/tailwind.css";\n@import "./extra.css";\n.card {\n  @apply p-px;\n}\n');
+      write(r, 'styles/app.css', '/* test input */\n@import "tailwindcss";\n@import "../tokens-dist/css/tailwind.css";\n@import "./extra.css";\n.card {\n  @apply p-px;\n}\n');
       write(r, 'styles/extra.css', '/* test input */\n.extra {\n  padding: 13px;\n}\n');
       editJson(r, '.izzy-ds/config.json', (json) => {
         webOptions(json).tailwindEntry = 'styles/app.css';
@@ -212,7 +212,7 @@ describe("row 8: a package's own dependencies resolve from the package", () => {
       pkg(r, 'node_modules/.pnpm/csspkg@1.0.0/node_modules/csspkg', 'csspkg', '1.0.0', '/* test input */\n@import "depkg";\n');
       pkg(r, 'node_modules/.pnpm/csspkg@1.0.0/node_modules/depkg', 'depkg', '1.0.0', '/* test input */\n@utility dep-ok { padding: var(--fx-space-inline-md); }\n');
       symlinkSync(path.join(r, 'node_modules/.pnpm/csspkg@1.0.0/node_modules/csspkg'), path.join(r, 'node_modules/csspkg'), 'dir');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "csspkg";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "csspkg";'));
       write(r, 'src/components/Dep.tsx', '// test input\nexport const D = () => <p className="dep-ok" />;\n');
     }, 'own');
     const units = await tailwind(root);
@@ -225,7 +225,7 @@ describe("row 8: a package's own dependencies resolve from the package", () => {
       pkg(r, 'node_modules/csspkg', 'csspkg', '1.0.0', '/* test input */\n@import "depkg";\n');
       pkg(r, 'node_modules/csspkg/node_modules/depkg', 'depkg', '2.0.0', '/* test input */\n@utility dep-ok { padding: var(--fx-space-inline-md); }\n');
       pkg(r, 'node_modules/depkg', 'depkg', '1.0.0', '/* test input */\n@utility dep-ok { padding: 13px; }\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "csspkg";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "csspkg";'));
       write(r, 'src/components/Dep.tsx', '// test input\nexport const D = () => <p className="dep-ok" />;\n');
     }, 'own');
     const units = await tailwind(root);
@@ -286,7 +286,7 @@ describe('re-review 1: coverage comes from the files the loader resolved', () =>
         json.imports = { '#hidden': './styles/hidden.css' };
       });
       write(r, 'styles/hidden.css', '/* test input */\n.hidden-box {\n  padding: 13px;\n}\n.hidden-apply {\n  @apply p-px;\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "#hidden";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "#hidden";'));
     });
     const units = await source(root);
     const lint = unitOf(units, 'web:source:stylelint:styles/hidden.css');
@@ -340,7 +340,7 @@ describe('PR #16 round 4: a package variant gives no source motion finding', () 
     write(r, 'node_modules/hocus-kit/index.css', '/* test input */\n@custom-variant hocus {\n  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n}\n');
   };
   const withEntry = (r: string, text: string) =>
-    write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "hocus-kit";')}\n/* test input */\n${text}`);
+    write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "hocus-kit";')}\n/* test input */\n${text}`);
   const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
   const motionOf = (units: CheckUnitResult[]) => findingsOf(units).filter((f) => MOTION.has(f.rule)).map((f) => [f.file, f.line, f.snippet]);
 
@@ -367,7 +367,7 @@ describe("PR #16 round 5, row 9: the sibling check compares a declaration's cond
       });
       write(r, 'node_modules/sep-kit/package.json', JSON.stringify({ name: 'sep-kit', version: '1.0.0', style: 'index.css' }));
       write(r, 'node_modules/sep-kit/index.css', '/* test input */\n@utility filler {\n  &[data-key="a » b » c » d"] {\n    --tw-ease: var(--fx-motion-easing-emphasized);\n  }\n}\n@utility consumer {\n  &[data-key="a » c » b » d"] {\n    transition-timing-function: var(--tw-ease, ease);\n  }\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "sep-kit";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "sep-kit";'));
       write(r, 'src/components/Sep.tsx', '// test input\nexport const S = () => <i className="filler consumer" data-key="a » c » b » d" />;\n');
     }, 'links');
     await runBuild(root, await loadConfig(root));
@@ -387,7 +387,7 @@ describe('PR #16 round 6, row 5: a repeated class attribute never shares a sibli
       });
       write(r, 'node_modules/dup-kit/package.json', JSON.stringify({ name: 'dup-kit', version: '1.0.0', style: 'index.css' }));
       write(r, 'node_modules/dup-kit/index.css', '/* test input */\n@utility consumer {\n  transition-timing-function: var(--tw-ease, ease);\n}\n@utility filler {\n  --tw-ease: var(--fx-motion-easing-emphasized);\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "dup-kit";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "dup-kit";'));
       write(r, 'src/pages/one.html', '<i class="consumer">test input</i>\n');
       write(r, 'src/pages/both.html', '<i class="consumer filler">test input</i>\n');
       write(r, 'src/pages/repeated.html', '<i class="consumer" class="filler">test input</i>\n');
@@ -404,7 +404,7 @@ describe('round 3, row 3: only the files scanned this run leave the build unjudg
   it('judges a loaded stylesheet that is not CSS by name, at that file', async () => {
     const root = copyOf((r) => {
       write(r, 'src/app/raw.txt', '/* test input */\n.badge {\n  padding: 13px;\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "./raw.txt";'));
       write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
     });
     const units = await source(root);
@@ -417,10 +417,10 @@ describe('round 3, row 3: only the files scanned this run leave the build unjudg
   it('judges an imported stylesheet that the config marks generated but the kit did not write', async () => {
     const root = copyOf((r) => {
       editJson(r, '.izzy-ds/config.json', (json) => {
-        (json.platforms as { web: { generated: string[] } }).web.generated = ['dist/**', 'src/vendor/**'];
+        (json.platforms as { web: { generated: string[] } }).web.generated = ['tokens-dist/**', 'src/vendor/**'];
       });
       write(r, 'src/vendor/legacy.css', '/* test input */\n.legacy {\n  padding: 13px;\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "../vendor/legacy.css";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "../vendor/legacy.css";'));
     });
     const units = await source(root);
     expect(unitOf(units, 'web:source:tailwind:src/vendor/legacy.css')?.findings.map((f) => [f.rule, f.line])).toEqual([['web/registry-only', 3]]);
@@ -428,10 +428,10 @@ describe('round 3, row 3: only the files scanned this run leave the build unjudg
 
   it("keeps the kit's own outputs exempt: an imported tokens.css raises nothing", async () => {
     const root = copyOf((r) => {
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "../../dist/css/tokens.css";'));
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "../../tokens-dist/css/tokens.css";'));
     });
     const units = await source(root);
-    expect(units.filter((u) => u.unit.includes('dist/css/'))).toEqual([]);
+    expect(units.filter((u) => u.unit.includes('tokens-dist/css/'))).toEqual([]);
     expect(errorOf(units)).toBeUndefined();
   }, 60_000);
 });
@@ -477,7 +477,7 @@ describe('round 3, row 6: one refusal protocol for the whole compile child', () 
 
 // PR #14 Codex review, round 4 (pr14-codex-fixes-4.md), rows 3–6.
 const importIntoEntry = (r: string, spec: string) =>
-  write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', `@import "../../dist/css/tailwind.css";\n@import "${spec}";`));
+  write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', `@import "../../tokens-dist/css/tailwind.css";\n@import "${spec}";`));
 const linesOf = (units: CheckUnitResult[], id: string) => unitOf(units, id)?.findings.map((f) => [f.rule, f.line]);
 
 describe('round 4, row 3: a repo file is judged in any context', () => {
@@ -520,7 +520,7 @@ describe('round 4, row 4: an escaped reset is still a reset', () => {
 describe("round 4, row 5: the exemption comes from the config's generators, for token definitions only", () => {
   it('gives a forged registry entry no exemption', async () => {
     const root = copyOf((r) => {
-      editJson(r, 'dist/registry.json', (json) => {
+      editJson(r, 'tokens-dist/registry.json', (json) => {
         (json.generated as { web: string[] }).web.push('src/app/raw.txt');
       });
       write(r, 'src/app/raw.txt', '/* test input */\n.badge {\n  padding: 13px;\n}\n');
@@ -532,13 +532,13 @@ describe("round 4, row 5: the exemption comes from the config's generators, for 
 
   it('judges a rule appended to the real tokens.css, and still exempts its token definitions', async () => {
     const root = copyOf((r) => {
-      const tokens = read(r, 'dist/css/tokens.css');
-      write(r, 'dist/css/tokens.css', `${tokens}.badge2 {\n  padding: 13px;\n}\n`);
-      importIntoEntry(r, '../../dist/css/tokens.css');
+      const tokens = read(r, 'tokens-dist/css/tokens.css');
+      write(r, 'tokens-dist/css/tokens.css', `${tokens}.badge2 {\n  padding: 13px;\n}\n`);
+      importIntoEntry(r, '../../tokens-dist/css/tokens.css');
       write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge2" />;\n');
     });
-    const line = read(root, 'dist/css/tokens.css').split('\n').findIndex((l) => l.includes('padding: 13px')) + 1;
-    expect(linesOf(await source(root), 'web:source:tailwind:dist/css/tokens.css')).toEqual([['web/registry-only', line]]);
+    const line = read(root, 'tokens-dist/css/tokens.css').split('\n').findIndex((l) => l.includes('padding: 13px')) + 1;
+    expect(linesOf(await source(root), 'web:source:tailwind:tokens-dist/css/tokens.css')).toEqual([['web/registry-only', line]]);
   }, 60_000);
 });
 
@@ -566,7 +566,7 @@ describe('round 4, row 6: routing is kept apart from display text', () => {
 
 // PR #14 fixes 5, row 2: one source for the kit's own web CSS, for both roles (webGeneratedCss), and never
 // registry.json: it decides what the stylelint scan skips (generatedOf) as well as the Tailwind judge's exemption.
-const HOME_CSS = '.izzy-ds/home/dist/css';
+const HOME_CSS = '.izzy-ds/home/tokens-dist/css';
 /**
  * The fixture as a consumer (design §9.4): the home's files mounted under .izzy-ds/home as `izzy-ds sync` writes them,
  * no outputs, and only the kit's names marking generated files (no `generated` globs). The pin is a test input.
@@ -574,7 +574,7 @@ const HOME_CSS = '.izzy-ds/home/dist/css';
 function consumerOf(edit: (root: string) => void = () => {}): string {
   return copyOf((r) => {
     mkdirSync(path.join(r, '.izzy-ds/home'));
-    for (const f of ['dist', 'tokens', 'specs', 'DESIGN.md', '.impeccable']) renameSync(path.join(r, f), path.join(r, '.izzy-ds/home', f));
+    for (const f of ['tokens-dist', 'tokens', 'specs', 'DESIGN.md', '.impeccable']) renameSync(path.join(r, f), path.join(r, '.izzy-ds/home', f));
     editJson(r, '.izzy-ds/config.json', (json) => {
       json.role = 'consumer';
       json.outputs = [];
@@ -582,7 +582,7 @@ function consumerOf(edit: (root: string) => void = () => {}): string {
       json.home = { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` };
       (json.platforms as { web: { generated: string[] } }).web.generated = [];
     });
-    write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('"../../dist/css/tailwind.css"', `"../../${HOME_CSS}/tailwind.css"`));
+    write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('"../../tokens-dist/css/tailwind.css"', `"../../${HOME_CSS}/tailwind.css"`));
     edit(r);
   });
 }
@@ -590,7 +590,7 @@ function consumerOf(edit: (root: string) => void = () => {}): string {
 describe("fixes 5, row 2: the kit's own web CSS comes from the config, for both roles", () => {
   it('lints a stylesheet a forged registry entry names, and reports its raw value', async () => {
     const root = copyOf((r) => {
-      editJson(r, 'dist/registry.json', (json) => {
+      editJson(r, 'tokens-dist/registry.json', (json) => {
         (json.generated as { web: string[] }).web.push('src/app/raw.css');
       });
       write(r, 'src/app/raw.css', '/* test input */\n.badge {\n  padding: 13px;\n}\n');
@@ -603,8 +603,8 @@ describe("fixes 5, row 2: the kit's own web CSS comes from the config, for both 
   it("names the home's output files: tokens.css, tailwind.css when on, aliases.css when the project names aliases", async () => {
     const root = copyOf(() => {});
     const generated = await generatedOf(await ctxOf(root));
-    expect([...generated.files].sort()).toEqual(['dist/css/aliases.css', 'dist/css/tailwind.css', 'dist/css/tokens.css']);
-    expect(generated.globs).toEqual(['dist/**']);
+    expect([...generated.files].sort()).toEqual(['tokens-dist/css/aliases.css', 'tokens-dist/css/tailwind.css', 'tokens-dist/css/tokens.css']);
+    expect(generated.globs).toEqual(['tokens-dist/**']);
   });
 
   // round 5 row 1: a consumer's mounted files are scanned, only their token definitions exempt, until Plan 3's
@@ -664,13 +664,13 @@ describe("round 5, row 1: a consumer's mounted files are scanned until a check v
     const root = copyOf((r) => {
       editJson(r, '.izzy-ds/config.json', (json) => {
         const web = (json.platforms as { web: { source: string[]; generated: string[] } }).web;
-        web.source = ['src/**/*', 'dist/css/**'];
+        web.source = ['src/**/*', 'tokens-dist/css/**'];
         web.generated = [];
       });
-      write(r, 'dist/css/tokens.css', `${read(r, 'dist/css/tokens.css')}.badge {\n  padding: 13px;\n}\n`);
+      write(r, 'tokens-dist/css/tokens.css', `${read(r, 'tokens-dist/css/tokens.css')}.badge {\n  padding: 13px;\n}\n`);
     });
     const units = await source(root);
-    expect(units.filter((u) => u.unit.startsWith('web:source:stylelint:dist/'))).toEqual([]);
+    expect(units.filter((u) => u.unit.startsWith('web:source:stylelint:tokens-dist/'))).toEqual([]);
   }, 60_000);
 
   it("raises nothing for a mounted tokens.css a consumer's SCSS loads into its compiled CSS", async () => {
@@ -784,7 +784,7 @@ describe("round 6, row 1: a consumer's freshness fails closed, and only a custom
   it('reports a raw value in mounted aliases.css whose property a forged registry alias names, and the run has the error unit', async () => {
     const root = consumerOf((r) => {
       scanMounted(r);
-      forgeAlias(r, '.izzy-ds/home/dist/registry.json');
+      forgeAlias(r, '.izzy-ds/home/tokens-dist/registry.json');
       write(r, `${HOME_CSS}/aliases.css`, '/* test input */\n.badge {\n  padding: 13px;\n}\n');
     });
     const aliases = unitOf(await source(root), `web:source:stylelint:${HOME_CSS}/aliases.css`);
@@ -795,7 +795,7 @@ describe("round 6, row 1: a consumer's freshness fails closed, and only a custom
 
   it('reports the same declaration in the compiled CSS of a consumer stylesheet that loads it', async () => {
     const root = consumerOf((r) => {
-      forgeAlias(r, '.izzy-ds/home/dist/registry.json');
+      forgeAlias(r, '.izzy-ds/home/tokens-dist/registry.json');
       write(r, `${HOME_CSS}/aliases.css`, '/* test input */\n.badge {\n  padding: 13px;\n}\n');
       write(r, 'src/styles/brand.scss', `/* test input */\n@use "../../${HOME_CSS}/aliases";\n`);
     });
@@ -819,13 +819,13 @@ describe("round 6, row 1: a consumer's freshness fails closed, and only a custom
 
   it("judges a home's kit output in the Tailwind check whatever a forged alias names", async () => {
     const root = copyOf((r) => {
-      forgeAlias(r, 'dist/registry.json');
-      write(r, 'dist/css/tokens.css', `${read(r, 'dist/css/tokens.css')}.badge2 {\n  padding: 13px;\n}\n`);
-      importIntoEntry(r, '../../dist/css/tokens.css');
+      forgeAlias(r, 'tokens-dist/registry.json');
+      write(r, 'tokens-dist/css/tokens.css', `${read(r, 'tokens-dist/css/tokens.css')}.badge2 {\n  padding: 13px;\n}\n`);
+      importIntoEntry(r, '../../tokens-dist/css/tokens.css');
       write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge2" />;\n');
     });
-    const line = read(root, 'dist/css/tokens.css').split('\n').findIndex((l) => l.includes('padding: 13px')) + 1;
-    expect(linesOf(await source(root), 'web:source:tailwind:dist/css/tokens.css')).toEqual([['web/registry-only', line]]);
+    const line = read(root, 'tokens-dist/css/tokens.css').split('\n').findIndex((l) => l.includes('padding: 13px')) + 1;
+    expect(linesOf(await source(root), 'web:source:tailwind:tokens-dist/css/tokens.css')).toEqual([['web/registry-only', line]]);
   }, 60_000);
 });
 

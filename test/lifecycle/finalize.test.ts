@@ -238,16 +238,16 @@ describe('finalizePlan', () => {
     }
   });
 
-  it('ignores a foreign dist/registry.json without a home or both config, and names build for a broken one', async () => {
+  it('ignores a foreign tokens-dist/registry.json without a home or both config, and names build for a broken one', async () => {
     const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '9.9.9' }) });
     try {
-      await writeRepoFile(root, 'dist/registry.json', '{ a foreign file');
+      await writeRepoFile(root, 'tokens-dist/registry.json', '{ a foreign file');
       await expect(finalizePlan(root, draft('init', [{ kind: 'create', path: 'AGENTS.md', contents: 'x', owner: 'project' }]), pkgRoot)).resolves.toBeDefined();
       await writeRepoFile(root, CONFIG_PATH, configText());
       const err = await finalizePlan(root, draft('init', []), pkgRoot).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
       expect((err as PlanError).code).toBe('invalid');
-      expect((err as PlanError).message).toContain('dist/registry.json');
+      expect((err as PlanError).message).toContain('tokens-dist/registry.json');
       expect((err as PlanError).message).toContain('npx izzy-ds@9.9.9 build');
     } finally {
       await removeRepo(pkgRoot);
@@ -396,11 +396,11 @@ describe('finalizePlan', () => {
     await expect(finalizePlan(root, draft('update', [{ kind: 'create', path: 'src/app.tsx', contents: 'x', owner: 'project' }]))).resolves.toBeDefined();
   });
 
-  it("reports a foreign dist/registry.json as a conflict when the plan creates a home or both config, in any step order (item 4)", async () => {
-    await writeRepoFile(root, 'dist/registry.json', '{ a foreign file, not a registry');
+  it("reports a foreign tokens-dist/registry.json as a conflict when the plan creates a home or both config, in any step order (item 4)", async () => {
+    await writeRepoFile(root, 'tokens-dist/registry.json', '{ a foreign file, not a registry');
     const config: ApplyStep = { kind: 'create', path: CONFIG_PATH, contents: configText(), owner: 'project' };
     const agents: ApplyStep = { kind: 'create', path: 'AGENTS.md', contents: '# Agents\n', owner: 'project' };
-    const expected = { path: 'dist/registry.json', reason: "dist/registry.json is in the way and isn't izzy-ds's" };
+    const expected = { path: 'tokens-dist/registry.json', reason: "tokens-dist/registry.json is in the way and isn't izzy-ds's" };
     const configFirst = await finalizePlan(root, draft('init', [config, agents]));
     const configLast = await finalizePlan(root, draft('init', [agents, config]));
     for (const plan of [configFirst, configLast]) {
@@ -538,7 +538,7 @@ describe('round 4: finalizePlan', () => {
     expect(applyReversal(withTeam, STRIP)).toBe(JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }, null, 2) + '\n');
   });
 
-  it('R8: names the path when the journal, the manifest or dist/registry.json is a directory', async () => {
+  it('R8: names the path when the journal, the manifest or tokens-dist/registry.json is a directory', async () => {
     const expectNamed = (err: unknown, p: string) => {
       expect(err, p).toBeInstanceOf(PlanError);
       expect((err as PlanError).code, p).toBe('invalid');
@@ -550,12 +550,12 @@ describe('round 4: finalizePlan', () => {
       expectNamed(await (p === JOURNAL_PATH ? loadJournal(root) : loadManifest(root)).catch((e: unknown) => e), p);
       await rm(path.join(root, p), { recursive: true });
     }
-    await writeRepoFile(root, 'dist/registry.json/inner.json', '{}');
+    await writeRepoFile(root, 'tokens-dist/registry.json/inner.json', '{}');
     // a home init: only the plan creates the config
-    expectNamed(await finalizePlan(root, draft('init', [{ kind: 'create', path: CONFIG_PATH, contents: configText(), owner: 'project' }])).catch((e: unknown) => e), 'dist/registry.json');
+    expectNamed(await finalizePlan(root, draft('init', [{ kind: 'create', path: CONFIG_PATH, contents: configText(), owner: 'project' }])).catch((e: unknown) => e), 'tokens-dist/registry.json');
     // a both config already on disk
     await writeRepoFile(root, CONFIG_PATH, configText());
-    expectNamed(await finalizePlan(root, draft('update', [])).catch((e: unknown) => e), 'dist/registry.json');
+    expectNamed(await finalizePlan(root, draft('update', [])).catch((e: unknown) => e), 'tokens-dist/registry.json');
   });
 
   it('B1: a folder stored as NFD, with steps spelled in NFC, finalises normally', async (ctx) => {

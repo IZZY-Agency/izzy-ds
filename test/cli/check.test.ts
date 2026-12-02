@@ -74,7 +74,7 @@ async function tracked(files: Record<string, string>): Promise<string> {
   return root;
 }
 const repo = (over: Record<string, unknown> = {}, files: Record<string, string> = {}): Promise<string> =>
-  tracked({ '.izzy-ds/config.json': configText(over), 'dist/registry.json': JSON.stringify(REGISTRY), 'src/a.css': 'a {}\n', ...files });
+  tracked({ '.izzy-ds/config.json': configText(over), 'tokens-dist/registry.json': JSON.stringify(REGISTRY), 'src/a.css': 'a {}\n', ...files });
 
 beforeEach(() => {
   isolateGit();

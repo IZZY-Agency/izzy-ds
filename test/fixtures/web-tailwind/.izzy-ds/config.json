@@ -11,7 +11,7 @@
       "level": "strict",
       "gaps": [],
       "source": ["src/**/*"],
-      "generated": ["dist/**"],
+      "generated": ["tokens-dist/**"],
       "options": { "classHelpers": ["sx"] }
     }
   },

@@ -30,8 +30,8 @@ import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 
-const stubA: Generator = { name: 'stub-a', generate: async () => [{ path: 'dist/stub-a.json', contents: '{"a":1}\n' }] };
-const stubB: Generator = { name: 'stub-b', generate: async () => [{ path: 'dist/stub-b.css', contents: ':root{--b:1}\n' }] };
+const stubA: Generator = { name: 'stub-a', generate: async () => [{ path: 'tokens-dist/stub-a.json', contents: '{"a":1}\n' }] };
+const stubB: Generator = { name: 'stub-b', generate: async () => [{ path: 'tokens-dist/stub-b.css', contents: ':root{--b:1}\n' }] };
 
 let root: string;
 let config: Config;
@@ -69,10 +69,10 @@ async function generate(cfg: Config = config, at: string = root): Promise<HomeAr
 describe('isAllowedArtifactPath', () => {
   it('allows data paths, the one dot-path and nothing else', () => {
     expect(ALLOWED_EXTENSIONS).toEqual(['.json', '.md', '.css', '.swift', '.kt', '.xml']);
-    expect(isAllowedArtifactPath('dist/registry.json')).toBe(true);
+    expect(isAllowedArtifactPath('tokens-dist/registry.json')).toBe(true);
     expect(isAllowedArtifactPath('.impeccable/design.json')).toBe(true);
-    expect(isAllowedArtifactPath('dist/android/tokens.kt')).toBe(true);
-    for (const bad of ['../x.json', 'dist/x.sh', 'dist/.hidden.json', 'dist\\a.json', 'dist//a.json', '.impeccable/other.json', '.hidden/x.json', 'dist/a\u0001.json', '/abs.json', 'dist/noext', 'dist/x.JSON']) {
+    expect(isAllowedArtifactPath('tokens-dist/android/tokens.kt')).toBe(true);
+    for (const bad of ['../x.json', 'tokens-dist/x.sh', 'tokens-dist/.hidden.json', 'tokens-dist\\a.json', 'tokens-dist//a.json', '.impeccable/other.json', '.hidden/x.json', 'tokens-dist/a\u0001.json', '/abs.json', 'tokens-dist/noext', 'tokens-dist/x.JSON']) {
       expect(isAllowedArtifactPath(bad), bad).toBe(false);
     }
   });
@@ -89,7 +89,7 @@ describe('homeArtifactGenerator', () => {
     const source = await loadTokenSource(root);
     const keys = Object.keys(artifact.files);
     expect(keys).toEqual([...keys].sort(byCodePoint));
-    expect(keys).toEqual(expect.arrayContaining(['dist/stub-a.json', 'dist/stub-b.css', 'dist/registry.json', 'DESIGN.md', '.impeccable/design.json', 'specs/index.md', 'specs/components/button.md', 'PRODUCT.md', ...source.files]));
+    expect(keys).toEqual(expect.arrayContaining(['tokens-dist/stub-a.json', 'tokens-dist/stub-b.css', 'tokens-dist/registry.json', 'DESIGN.md', '.impeccable/design.json', 'specs/index.md', 'specs/components/button.md', 'PRODUCT.md', ...source.files]));
     expect(keys).not.toContain(ARTIFACT_PATH);
     expect(artifact.generators).toEqual(expect.arrayContaining(['stub-a', 'stub-b']));
     expect(artifact.generators).not.toContain('home-artifact');
@@ -97,7 +97,7 @@ describe('homeArtifactGenerator', () => {
     expect(artifact.version).toBe(1);
     expect(artifact.kit).toBe(kitVersion());
     expect(artifact.tools).toEqual({ 'style-dictionary': (await loadCompat()).tools['style-dictionary'] });
-    expect(artifact.files['dist/stub-a.json']).toBe(sha256('{"a":1}\n'));
+    expect(artifact.files['tokens-dist/stub-a.json']).toBe(sha256('{"a":1}\n'));
     expect(artifact.files['PRODUCT.md']).toBe(sha256('# Product (test input)\n'));
     expect(artifact.inputsDigest).toBe(sha256(prettyJson(artifact.files)));
   });
@@ -110,23 +110,23 @@ describe('homeArtifactGenerator', () => {
   });
 
   it('uses the generated outputs in memory, never what is on disk', async () => {
-    fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'dist/stub-a.json'), 'stale on disk\n');
+    fs.mkdirSync(path.join(root, 'tokens-dist'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'tokens-dist/stub-a.json'), 'stale on disk\n');
     fs.writeFileSync(path.join(root, 'specs/index.md'), 'stale index\n');
     const artifact = await generate();
-    expect(artifact.files['dist/stub-a.json']).toBe(sha256('{"a":1}\n'));
+    expect(artifact.files['tokens-dist/stub-a.json']).toBe(sha256('{"a":1}\n'));
     expect(artifact.files['specs/index.md']).not.toBe(sha256('stale index\n'));
   });
 
   it('refuses an output that is not data, naming the generator and the path', async () => {
-    const bad: Generator = { name: 'bad-gen', generate: async () => [{ path: 'dist/run.js', contents: 'x\n' }] };
+    const bad: Generator = { name: 'bad-gen', generate: async () => [{ path: 'tokens-dist/run.js', contents: 'x\n' }] };
     generators.push(bad);
     extra.push(bad);
     const err = await homeArtifactGenerator.generate(root, config).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ArtifactError);
-    expect((err as ArtifactError).path).toBe('dist/run.js');
+    expect((err as ArtifactError).path).toBe('tokens-dist/run.js');
     expect((err as ArtifactError).message).toContain('bad-gen');
-    expect((err as ArtifactError).message).toContain('dist/run.js');
+    expect((err as ArtifactError).message).toContain('tokens-dist/run.js');
   });
 
   it('keeps the committed sourceCommit when the files are equal, otherwise uses HEAD, or null outside git', async () => {
@@ -134,7 +134,7 @@ describe('homeArtifactGenerator', () => {
     const first = await generate();
     expect(first.sourceCommit).toBeNull(); // the temp folder is no git repository
     const kept = { ...first, sourceCommit: 'a'.repeat(40) };
-    fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'tokens-dist'), { recursive: true });
     fs.writeFileSync(path.join(root, ARTIFACT_PATH), prettyJson(kept));
     expect((await generate()).sourceCommit).toBe('a'.repeat(40));
     // the files change: the old commit no longer describes them
@@ -168,9 +168,9 @@ describe('homeArtifactGenerator', () => {
     const artifact = await generate();
     expect(() => parseArtifact('not json')).toThrow(ArtifactError);
     expect(() => parseArtifact(JSON.stringify({ ...artifact, version: 2 }))).toThrow(ArtifactError);
-    expect(() => parseArtifact(JSON.stringify({ ...artifact, files: { ...artifact.files, 'dist/x.sh': sha256('x') } }))).toThrow(ArtifactError);
+    expect(() => parseArtifact(JSON.stringify({ ...artifact, files: { ...artifact.files, 'tokens-dist/x.sh': sha256('x') } }))).toThrow(ArtifactError);
     expect(() => parseArtifact(JSON.stringify({ ...artifact, files: { ...artifact.files, [ARTIFACT_PATH]: sha256('x') } }))).toThrow(ArtifactError);
-    expect(() => parseArtifact(JSON.stringify({ ...artifact, files: { 'dist/a.json': 'sha256:zz' } }))).toThrow(ArtifactError);
+    expect(() => parseArtifact(JSON.stringify({ ...artifact, files: { 'tokens-dist/a.json': 'sha256:zz' } }))).toThrow(ArtifactError);
     expect(() => parseArtifact(JSON.stringify({ ...artifact, extra: 1 }))).toThrow(ArtifactError);
     expect(() => parseArtifact('{"__proto__":{},"version":1}')).toThrow(ArtifactError);
   });
@@ -209,29 +209,29 @@ describe('homeArtifactGenerator', () => {
   });
 
   it('leaves a consumer-built generator out in a both repo too (never a dot path refusal)', async () => {
-    const built: Generator = { name: 'consumer-built', roles: ['home', 'consumer'], generate: async () => [{ path: 'dist/consumer-built.json', contents: '{}\n' }] };
+    const built: Generator = { name: 'consumer-built', roles: ['home', 'consumer'], generate: async () => [{ path: 'tokens-dist/consumer-built.json', contents: '{}\n' }] };
     generators.push(built);
     extra.push(built);
     const artifact = await generate();
-    expect(artifact.files['dist/consumer-built.json']).toBeUndefined();
+    expect(artifact.files['tokens-dist/consumer-built.json']).toBeUndefined();
   });
 
   // review P1: the registry on disk lists the orphans the build kept; the artifact hashes those bytes
-  it('hashes dist/registry.json as runBuild writes it, with an unowned orphan listed', async () => {
+  it('hashes tokens-dist/registry.json as runBuild writes it, with an unowned orphan listed', async () => {
     await runBuild(root, config, generators);
-    const registryPath = path.join(root, 'dist/registry.json');
+    const registryPath = path.join(root, 'tokens-dist/registry.json');
     const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8')) as { generated: { web: string[] } };
-    registry.generated.web.push('dist/css/legacy.css');
+    registry.generated.web.push('tokens-dist/css/legacy.css');
     fs.writeFileSync(registryPath, `${JSON.stringify(registry, null, 2)}\n`);
-    fs.mkdirSync(path.join(root, 'dist/css'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'dist/css/legacy.css'), '/* test input: no kit marker */\n');
+    fs.mkdirSync(path.join(root, 'tokens-dist/css'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'tokens-dist/css/legacy.css'), '/* test input: no kit marker */\n');
     const result = await runBuild(root, config, generators);
-    expect(result.unowned).toEqual(['dist/css/legacy.css']);
+    expect(result.unowned).toEqual(['tokens-dist/css/legacy.css']);
     const onDisk = fs.readFileSync(registryPath);
-    expect((JSON.parse(onDisk.toString('utf8')) as { orphans?: string[] }).orphans).toEqual(['dist/css/legacy.css']);
+    expect((JSON.parse(onDisk.toString('utf8')) as { orphans?: string[] }).orphans).toEqual(['tokens-dist/css/legacy.css']);
     const artifact = parseArtifact(fs.readFileSync(path.join(root, ARTIFACT_PATH), 'utf8'));
-    expect(artifact.files['dist/registry.json']).toBe(sha256(onDisk));
-    const fresh = (await checkFreshness(root, config, generators)).filter((u) => u.unit.endsWith('dist/registry.json') || u.unit.endsWith('dist/artifact.json'));
+    expect(artifact.files['tokens-dist/registry.json']).toBe(sha256(onDisk));
+    const fresh = (await checkFreshness(root, config, generators)).filter((u) => u.unit.endsWith('tokens-dist/registry.json') || u.unit.endsWith('tokens-dist/artifact.json'));
     expect(fresh.map((u) => u.outcome)).toEqual(fresh.map(() => 'pass'));
     expect(fresh).not.toHaveLength(0);
   });
@@ -356,10 +356,10 @@ describe('homeArtifactCheck', () => {
   // review P2: a link on the way to a listed file is never a pass (sync can't restore it: writeFileSafe refuses a link)
   describe.skipIf(process.platform === 'win32')('links in the mirror', () => {
     it('errors for a listed file that is a symlink to a file with the same bytes', async () => {
-      fs.copyFileSync(at(`${HOME_DIR}/dist/stub-a.json`), at('same-bytes.json'));
-      fs.rmSync(at(`${HOME_DIR}/dist/stub-a.json`));
-      fs.symlinkSync('../../../same-bytes.json', at(`${HOME_DIR}/dist/stub-a.json`));
-      await failing(`${HOME_DIR}/dist/stub-a.json`);
+      fs.copyFileSync(at(`${HOME_DIR}/tokens-dist/stub-a.json`), at('same-bytes.json'));
+      fs.rmSync(at(`${HOME_DIR}/tokens-dist/stub-a.json`));
+      fs.symlinkSync('../../../same-bytes.json', at(`${HOME_DIR}/tokens-dist/stub-a.json`));
+      await failing(`${HOME_DIR}/tokens-dist/stub-a.json`);
     });
 
     it('errors for a root DESIGN.md that is a symlink to the mirrored one', async () => {
@@ -381,9 +381,9 @@ describe('homeArtifactCheck', () => {
     });
 
     it('errors for a folder inside the home that is a symlink', async () => {
-      fs.renameSync(at(`${HOME_DIR}/dist`), at('dist-copy'));
-      fs.symlinkSync('../../dist-copy', at(`${HOME_DIR}/dist`));
-      expect((await failing(`${HOME_DIR}/dist`)).detail).toMatch(/^\.izzy-ds\/home\/dist is a symlink/);
+      fs.renameSync(at(`${HOME_DIR}/tokens-dist`), at('dist-copy'));
+      fs.symlinkSync('../../dist-copy', at(`${HOME_DIR}/tokens-dist`));
+      expect((await failing(`${HOME_DIR}/tokens-dist`)).detail).toMatch(/^\.izzy-ds\/home\/tokens-dist is a symlink/);
     });
 
     it('errors for a mirrored artifact that is a symlink to a file with the same bytes', async () => {
@@ -421,18 +421,18 @@ describe('homeArtifactCheck', () => {
   };
 
   it('errors after one byte of a listed file changes', async () => {
-    fs.appendFileSync(at(`${HOME_DIR}/dist/stub-a.json`), ' ');
-    await failing(`${HOME_DIR}/dist/stub-a.json`);
+    fs.appendFileSync(at(`${HOME_DIR}/tokens-dist/stub-a.json`), ' ');
+    await failing(`${HOME_DIR}/tokens-dist/stub-a.json`);
   });
 
   it('errors for a listed file that is missing', async () => {
-    fs.rmSync(at(`${HOME_DIR}/dist/stub-b.css`));
-    await failing(`${HOME_DIR}/dist/stub-b.css`);
+    fs.rmSync(at(`${HOME_DIR}/tokens-dist/stub-b.css`));
+    await failing(`${HOME_DIR}/tokens-dist/stub-b.css`);
   });
 
   it('errors for a file the artifact does not list', async () => {
-    fs.writeFileSync(at(`${HOME_DIR}/dist/extra.json`), '{}\n');
-    await failing(`${HOME_DIR}/dist/extra.json`);
+    fs.writeFileSync(at(`${HOME_DIR}/tokens-dist/extra.json`), '{}\n');
+    await failing(`${HOME_DIR}/tokens-dist/extra.json`);
   });
 
   it('errors for an unlisted dot-file and for a symlink in the home folder', async () => {
@@ -470,7 +470,7 @@ describe('homeArtifactCheck', () => {
   });
 
   it('names at most 20 paths', async () => {
-    for (let i = 0; i < 30; i++) fs.writeFileSync(at(`${HOME_DIR}/dist/extra-${String(i).padStart(2, '0')}.json`), '{}\n');
+    for (let i = 0; i < 30; i++) fs.writeFileSync(at(`${HOME_DIR}/tokens-dist/extra-${String(i).padStart(2, '0')}.json`), '{}\n');
     const unit = await failing('extra-00.json');
     expect(unit.detail!.match(/extra-\d\d\.json/g)).toHaveLength(20);
   });

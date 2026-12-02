@@ -42,8 +42,8 @@ export interface HomeSource {
  */
 export type GitRunner = (args: string[], opts: RemoteGitOptions) => Promise<{ code: number; stdout: Uint8Array; stderr: string }>;
 
-/** A verified home artifact: the commit the tag named, the sha256 of its dist/artifact.json, and the bytes of every
- * file it lists, keyed by the home path, plus dist/artifact.json's own bytes under ARTIFACT_PATH. `warnings`: what went
+/** A verified home artifact: the commit the tag named, the sha256 of its tokens-dist/artifact.json, and the bytes of every
+ * file it lists, keyed by the home path, plus tokens-dist/artifact.json's own bytes under ARTIFACT_PATH. `warnings`: what went
  * wrong that didn't change the outcome (a scratch folder that couldn't be removed), for the plan's notes. */
 export interface FetchedArtifact {
   commit: string;
@@ -222,7 +222,7 @@ interface FetchCaps {
  * <b>`). Every refusal is a PlanError('invalid') naming the path; a git that can't run is a GitError.
  *
  * What it fetches is bounded (fix round 1): the tag's commit and trees only (`--filter=blob:none`), then exactly the
- * blobs of dist/artifact.json and of the files it lists, at most `maxFiles` (MAX_HOME_FILES) of them, each at most
+ * blobs of tokens-dist/artifact.json and of the files it lists, at most `maxFiles` (MAX_HOME_FILES) of them, each at most
  * MAX_HOME_FILE_BYTES and all together at most `maxTotalBytes` (MAX_HOME_TOTAL_BYTES; a larger value is taken as that),
  * every size checked with `cat-file --batch-check` before one `cat-file --batch` reads them. A server that ignores the
  * filter (a local home's upload-pack reads only that repository's own config, where uploadpack.allowFilter is off by

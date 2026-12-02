@@ -6,6 +6,7 @@ import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { PlatformConfig } from '../core/config.js';
 import { expandRepoGlobs } from '../core/glob.js';
+import { OUTPUT_DIR } from '../core/layout.js';
 import type { Level, Platform } from '../core/types.js';
 
 type GlobField = 'source' | 'components' | 'galleries' | 'translations';
@@ -33,7 +34,7 @@ async function matching(root: string, globs: readonly string[]): Promise<string[
 }
 
 /**
- * The platform config `init` proposes for `p` at `level`: `generated` ['dist/**'], `gaps` [], and the globs that match.
+ * The platform config `init` proposes for `p` at `level`: `generated` [`<OUTPUT_DIR>/**`], `gaps` [], and the globs that match.
  * Under a `packageDir` other than '.', the web candidates (`.storybook` included) are prefixed with it, since a
  * monorepo's web app lives in its package folder; the ios and android candidates already start with `**`.
  */
@@ -45,7 +46,7 @@ export async function proposePlatformConfig(root: string, p: Platform, level: Le
     level,
     gaps: [],
     source: await matching(root, c.source),
-    generated: ['dist/**'],
+    generated: [`${OUTPUT_DIR}/**`],
     components: await matching(root, c.components),
     galleries,
     translations: await matching(root, c.translations),

@@ -3,7 +3,7 @@
 Test input for izzy-ds tests (Plan 4 Task 22, `test/adapters/web/tailwind-compile.test.ts`): a Tailwind 4 project whose
 classes are compiled with the real `tailwindcss` 4.3.3 and judged. Nothing here is a real product, brand or page.
 
-- `tokens/` is a copy of `test/fixtures/tokens/basic/tokens` (prefix `fx`). `dist/`, `DESIGN.md` and `specs/index.md`
+- `tokens/` is a copy of `test/fixtures/tokens/basic/tokens` (prefix `fx`). `tokens-dist/`, `DESIGN.md` and `specs/index.md`
   are written by `izzy-ds build` from it (`outputOptions.web.tailwind: true`); rebuild with
   `node ../../../dist/cli/index.js build` from this folder after a token-output change.
 - `package.json` lists `tailwindcss` but installs nothing: Tailwind resolves from izzy-ds's own install, as the other

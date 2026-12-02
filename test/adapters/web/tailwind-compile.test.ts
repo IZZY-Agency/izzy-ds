@@ -413,7 +413,7 @@ describe('the transition fix the message names', () => {
       ].join('\n'));
     });
     await runBuild(root, await loadConfig(root));
-    expect(read(root, 'dist/css/tailwind.css')).toContain('--default-transition-timing-function: var(--fx-motion-easing-standard);');
+    expect(read(root, 'tokens-dist/css/tailwind.css')).toContain('--default-transition-timing-function: var(--fx-motion-easing-standard);');
     const card = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Card.tsx');
     expect(card.filter((f) => f.line === 2)).toEqual([]);
     // transition alone: its easing is the token now (its duration depends on the theme reset, so it isn't asserted)
@@ -567,7 +567,7 @@ describe('motion rules on compiled Tailwind classes', () => {
   const appendEntry = (r: string, text: string) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n${text}`);
   const importRaw = (r: string, text: string) => {
     write(r, 'src/app/raw.txt', `/* test input */\n${text}`);
-    write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
+    write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../tokens-dist/css/tailwind.css";', '@import "../../tokens-dist/css/tailwind.css";\n@import "./raw.txt";'));
   };
   const scale = (selector: string, variant: string) => `${selector} {\n  @variant ${variant} {\n    scale: 1.05;\n  }\n}\n`;
 

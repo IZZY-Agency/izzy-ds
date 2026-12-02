@@ -17,5 +17,5 @@
       "aliases": []
     }
   ],
-  "generated": { "web": ["dist/css/tokens.css"], "ios": [], "android": [] }
+  "generated": { "web": ["tokens-dist/css/tokens.css"], "ios": [], "android": [] }
 }

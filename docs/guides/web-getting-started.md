@@ -253,7 +253,7 @@ Commit what `init` wrote before you go on. Your `.gitignore` must list `node_mod
 izzy-ds build: wrote 8 files
 ```
 
-It writes the files `check` compares against, and you commit them: `dist/artifact.json`, `dist/registry.json` and `dist/css/` (`themes.json` and `tokens.css`; `aliases.css` too when `tokens/aliases.json` names web aliases), `specs/index.md`, `DESIGN.md`, `.impeccable/design.json` and `src/i18n/en-XA.json`. `check` fails a file that is missing or out of date (see step 4).
+It writes the files `check` compares against, and you commit them: `tokens-dist/artifact.json`, `tokens-dist/registry.json` and `tokens-dist/css/` (`themes.json` and `tokens.css`; `aliases.css` too when `tokens/aliases.json` names web aliases), `specs/index.md`, `DESIGN.md`, `.impeccable/design.json` and `src/i18n/en-XA.json`. `check` fails a file that is missing or out of date (see step 4).
 
 ## 4. Check
 
@@ -335,10 +335,10 @@ On the web it is an `<a>` element.
 
 Two fields changed from the template: `platforms` lists only `web`, and `implementations` names the component's file. The `ios` and `android` lines went with the platforms they belong to.
 
-The spec names the component. The rendered checks need to know how to show it: see the next step. Once the spec, the gallery file and the states file exist, the check says the generated files are out of date, because a new spec changes `specs/index.md` and `dist/artifact.json`:
+The spec names the component. The rendered checks need to know how to show it: see the next step. Once the spec, the gallery file and the states file exist, the check says the generated files are out of date, because a new spec changes `specs/index.md` and `tokens-dist/artifact.json`:
 
 ```text
-FAIL     core/stale-output  dist/artifact.json  dist/artifact.json is out of date; run izzy-ds build  [ee1b58395f65]
+FAIL     core/stale-output  tokens-dist/artifact.json  tokens-dist/artifact.json is out of date; run izzy-ds build  [cae94890a56d]
 FAIL     core/spec-index-stale  specs/index.md  specs/index.md is missing or out of date; run izzy-ds build  [9615c76aea24]
 ```
 
@@ -424,22 +424,6 @@ izzy-ds web update-screenshots: screenshots are recorded on linux (the pinned im
 
 It exits 2. The run had no linux machine, so this guide doesn't say what the first CI run prints for a component that has no recorded screenshot.
 
-**Known gap:** a `check` that renders components empties `dist/`. The rendered stage runs `astro build`, and Astro's output folder is `dist/`, the folder `izzy-ds build` writes its own files to. After the check, `dist/` held only Astro's site (`en`, `en-XA`, `izzy-ds`), and the next check exited 2:
-
-```text
-izzy-ds check · tier pr · stages freshness, spec, source, rendered
-ERROR    web:registry  dist/registry.json is missing; run `izzy-ds build`
-ERROR    core:spec:registry  registry not available
-FAIL     core/stale-output  dist/css/themes.json  dist/css/themes.json is missing; run izzy-ds build  [8e65b8fc7102]
-FAIL     core/stale-output  dist/css/tokens.css  dist/css/tokens.css is missing; run izzy-ds build  [bf592ac3574e]
-FAIL     core/stale-output  dist/registry.json  dist/registry.json is missing; run izzy-ds build  [d08517e0a350]
-FAIL     core/stale-output  dist/artifact.json  dist/artifact.json is missing; run izzy-ds build  [ee1b58395f65]
-coverage web  0 source units · 0 components, 0 states, 0 configurations (0 cached) · 0 other units
-4 new · 0 baselined · 0 observed · 0 suppressed · 2 errors · 0 not-run (0 blocking) · 0 ci-only → exit 2
-```
-
-Until that is fixed, run `izzy-ds build` before every `check` on an Astro project, and restore `dist/` (with `build`) before you commit.
-
 ## 6. What init set up in CI
 
 `init --scaffold` wrote two workflows in `.github/workflows/`. Both run on pull requests, on pushes to `main` and every night, and both give the job read-only access (`permissions: contents: read`).
@@ -481,4 +465,3 @@ Neither workflow runs `build`. The generated files must be committed and current
 - **pnpm and Yarn** have not been run end to end. The run used npm.
 - **Commands that aren't built:** `adopt`, `update`, `remove` and `doctor`, and also `trust`, `migrate` and `attest`. Each prints `izzy-ds <command>: this command isn't built yet in izzy-ds 0.0.0` and exits 2. `scan` exits 2 with `the web adoption scan isn't built yet`, and `hook` exits 0 and prints nothing. There is no way to update izzy-ds or remove it from a project yet.
 - **Screenshots need a baseline recorded on linux.** See [The result](#the-result).
-- **`check` empties `dist/` on an Astro project.** See [The result](#the-result).

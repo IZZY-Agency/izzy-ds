@@ -12,12 +12,13 @@ import path from 'node:path';
 import spawn from 'cross-spawn';
 import { GitError, committedPath, trackedNodeModulesSync, untrackWayOut, type TrackedEntry } from '../../check/git.js';
 import type { Compat } from '../../core/compat.js';
+import { OUTPUT_DIR } from '../../core/layout.js';
 import { packageRoot } from '../../core/package-root.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from './diff.js';
 import { enclosingCheckouts } from '../user-dir.js';
-import { isKitAuthoredPath } from './paths.js';
+import { fold, isKitAuthoredPath } from './paths.js';
 import { OwnershipError } from './ownership.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
@@ -78,7 +79,7 @@ const IOS_KIT = '.izzy-ds/ios/';
 /**
  * Codex re-check R4-5 (cross item c/1): `izzy-ds build --only-delete=<p>,<p>` deletes nothing its plan didn't name. One
  * argument (the run allowlist's character set has `=` and `,`, and a kit-authored segment holds no `,`); `--only-delete=`
- * names none. Each path is a kit-authored path under dist/, named once.
+ * names none. Each path is a kit-authored path under the output folder (OUTPUT_DIR), named once.
  */
 export const ONLY_DELETE = '--only-delete=';
 export const onlyDeleteArg = (paths: readonly string[]): string => `${ONLY_DELETE}${paths.join(',')}`;
@@ -92,38 +93,43 @@ export function onlyDeleteProblem(value: string, work: { paths: number } = { pat
   const seen = new Set<string>();
   for (const p of onlyDeletePaths(value)) {
     work.paths++;
-    if (!isKitAuthoredPath(p) || !p.startsWith('dist/') || seen.has(p)) {
-      return `--only-delete names kit-authored paths under dist/, each once, not ${JSON.stringify(p)}`;
+    if (!isKitAuthoredPath(p) || !p.startsWith(`${OUTPUT_DIR}/`) || seen.has(p)) {
+      return `--only-delete names kit-authored paths under ${OUTPUT_DIR}/, each once, not ${JSON.stringify(p)}`;
     }
     seen.add(p);
   }
   return null;
 }
 /**
- * Codex re-check 4 T3-6, T4-2 (a/cross §1): `izzy-ds build --only-delete=<…> --only-write=<p>,<p>` writes outside dist/
- * only a destination its plan named (runBuild's allowWrites). One argument; each path a repo path outside dist/ holding
+ * Codex re-check 4 T3-6, T4-2 (a/cross §1): `izzy-ds build --only-delete=<…> --only-write=<p>,<p>` writes outside the
+ * output folder only a destination its plan named (runBuild's allowWrites). One argument; each path a repo path outside it holding
  * no `,`, named once; `--only-write=` names none.
  */
 export const ONLY_WRITE = '--only-write=';
 export const onlyWriteArg = (paths: readonly string[]): string => `${ONLY_WRITE}${paths.join(',')}`;
 /**
- * Codex pass 5 U4-2. Whether `p`'s first segment is `dist` in another letter case (`Dist/…`, `DIST`): a case-insensitive
- * checkout takes it for a path in dist/, so it is never a destination outside dist/. Decided from the spelling alone, on
- * every platform (no filesystem probing); the planner (setup.ts nameableWrites), this allowlist (onlyWriteProblem) and
- * the approved plan's build (runBuild) all ask it.
+ * Codex pass 5 U4-2, review 1 H01. Whether `p`'s first segment is the output folder (OUTPUT_DIR) spelled another way that a
+ * checkout can resolve to the same folder: another letter case, a letter whose full case fold differs from its lowercase
+ * (APFS here resolves `tokenſ-dist` to tokens-dist/), a default-ignorable character (HFS+ drops some), or a trailing '.'
+ * or ' ' (Windows discards them). Compared through the kit's full path fold (paths.ts `fold`) after dropping trailing
+ * dots and spaces, so where the comparison can't prove the name distinct it is an alias. Decided from the spelling
+ * alone, on every platform (no filesystem probing); the planner (setup.ts nameableWrites), this allowlist
+ * (onlyWriteProblem) and the approved plan's build (runBuild) all ask it.
  */
 export function isDistCaseAlias(p: string): boolean {
   const first = p.split('/')[0]!;
-  return first !== 'dist' && first.toLowerCase() === 'dist';
+  return first !== OUTPUT_DIR && fold(first).replace(/[. ]+$/u, '') === OUTPUT_DIR;
 }
+/** How isDistCaseAlias's spellings are named in the three refusals that ask it. */
+export const DIST_ALIAS_WHY = `${OUTPUT_DIR} spelled another way (letter case, a folded letter such as \u017f, an ignorable character, or a trailing dot or space)`;
 /** Why an `--only-write=` value isn't allowed, or null: one pass through a set, as onlyDeleteProblem. */
 export function onlyWriteProblem(value: string, work: { paths: number } = { paths: 0 }): string | null {
   const seen = new Set<string>();
   for (const p of onlyDeletePaths(value)) {
     work.paths++;
-    if (isDistCaseAlias(p)) return `--only-write names ${JSON.stringify(p)}, whose first folder is dist in another letter case: a case-insensitive checkout takes it for a path in dist/`;
-    if (!isRepoPath(p) || p.startsWith('-') || p === 'dist' || p.startsWith('dist/') || p.includes(',') || seen.has(p)) {
-      return `--only-write names repo paths outside dist/, each once, not ${JSON.stringify(p)}`;
+    if (isDistCaseAlias(p)) return `--only-write names ${JSON.stringify(p)}, whose first folder is ${DIST_ALIAS_WHY}: a case-insensitive or Windows checkout takes it for a path in ${OUTPUT_DIR}/`;
+    if (!isRepoPath(p) || p.startsWith('-') || p === OUTPUT_DIR || p.startsWith(`${OUTPUT_DIR}/`) || p.includes(',') || seen.has(p)) {
+      return `--only-write names repo paths outside ${OUTPUT_DIR}/, each once, not ${JSON.stringify(p)}`;
     }
     seen.add(p);
   }
@@ -172,7 +178,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
       }
       if (sameArgs(tail, []) || sameArgs(tail, ['--all'])) return null;
     }
-    return "izzy-ds runs only 'build [--only-delete=<dist/ paths>] [--only-write=<paths outside dist/>]' and 'tools fetch <platform> [--root <dir>] [--all]'";
+    return `izzy-ds runs only 'build [--only-delete=<${OUTPUT_DIR}/ paths>] [--only-write=<paths outside ${OUTPUT_DIR}/>]' and 'tools fetch <platform> [--root <dir>] [--all]'`;
   }
 
   if (bin === 'swift') {

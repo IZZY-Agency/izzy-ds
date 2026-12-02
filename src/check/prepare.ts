@@ -1,6 +1,6 @@
 import type { Adapter, AdapterContext } from '../core/adapter.js';
 import type { Config } from '../core/config.js';
-import type { Registry } from '../core/registry.js';
+import { REGISTRY_PATH, type Registry } from '../core/registry.js';
 import type { CheckScope, CoreCheckContext, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Stage, Tier } from '../core/types.js';
 
@@ -61,7 +61,7 @@ export function prepareAdapters(input: {
     }
     if (!input.registry) {
       const cmd = input.config.role === 'consumer' ? 'izzy-ds sync' : 'izzy-ds build';
-      errors.push(errorUnit(`${platform}:registry`, platform, `dist/registry.json is missing; run \`${cmd}\``));
+      errors.push(errorUnit(`${platform}:registry`, platform, `${REGISTRY_PATH} is missing; run \`${cmd}\``));
       continue;
     }
     const platformConfig = input.config.platforms[platform]!;

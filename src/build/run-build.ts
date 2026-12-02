@@ -8,7 +8,7 @@
 // Only then is anything written, each file atomically through writeFileSafe, and the orphans removed through
 // removeFileSafe. The build never writes or removes through a symlink, not even one that stays inside the repo. The
 // registry that lists the orphans is committed, so a pull request can forge it: an orphan is removed only when its real
-// path lies in the output folder (`dist/`), it carries the kit's marker and, where dist/artifact.json recorded a digest
+// path lies in the output folder (`tokens-dist/`), it carries the kit's marker and, where tokens-dist/artifact.json recorded a digest
 // for it, its bytes still hash to that digest (pass 5 U1-2); any other listed one is reported, never
 // removed (findOrphans). The DESIGN.md mirrors are never removed (tokens/design-md/mirror.ts).
 import { lstat, realpath } from 'node:fs/promises';
@@ -22,17 +22,15 @@ import { assertMirrorsWritable } from '../tokens/design-md/mirror.js';
 import { renderRegistry } from '../tokens/registry-build.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
+import { OUTPUT_DIR } from '../core/layout.js';
 import { byCodePoint } from '../core/order.js';
 import { ARTIFACT_PATH, parseArtifact } from '../lifecycle/home/artifact.js';
 import { MAX_HOME_FILE_BYTES } from '../lifecycle/home/limits.js';
-import { isDistCaseAlias } from '../lifecycle/plan/run.js';
+import { DIST_ALIAS_WHY, isDistCaseAlias } from '../lifecycle/plan/run.js';
 
 export { BuildError } from './build-error.js';
 
 const q = (s: string) => JSON.stringify(s);
-// The output folder, under the root: platform token outputs live there (Global Constraints), and only there are
-// orphans removed.
-const OUTPUT_DIR = 'dist';
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
 const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
 
@@ -62,8 +60,8 @@ export const runsFor = (g: Generator, role: Config['role']) => role === 'both' |
 
 // Codex re-check 4 T4-10. Invariant: the build never writes the package's own files (packageDir's package.json, its
 // lockfiles, anything under its node_modules/): generateAll refuses a generator that returns one, so planning, which
-// asks about every file already in dist/ when the token source is only planned, leaves them out (a packageDir under
-// dist/, say dist/web, keeps its manifest and lockfile there).
+// asks about every file already in tokens-dist/ when the token source is only planned, leaves them out (a packageDir under
+// tokens-dist/, say tokens-dist/web, keeps its manifest and lockfile there).
 const PACKAGE_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock']);
 // Compared folded, as a case-insensitive or normalising file system compares names.
 export function isPackageFile(config: Pick<Config, 'packageDir'>, rel: string): boolean {
@@ -77,8 +75,8 @@ export function isPackageFile(config: Pick<Config, 'packageDir'>, rel: string): 
 /**
  * Every file the generators for `config.role` produce, in generator order. Throws BuildError, naming the generators,
  * for a path that isn't repo-relative POSIX or resolves outside `root`, for a path two generators (or one, twice)
- * return, and for a path that another returned path needs as a directory (`dist/x` and `dist/x/y`). Paths are
- * compared after NFC and case folding too (`dist/x.css` and `dist/X.css`, `dist/x` and `dist/X/y`): on a
+ * return, and for a path that another returned path needs as a directory (`tokens-dist/x` and `tokens-dist/x/y`). Paths are
+ * compared after NFC and case folding too (`tokens-dist/x.css` and `tokens-dist/X.css`, `tokens-dist/x` and `tokens-dist/X/y`): on a
  * case-insensitive or normalising filesystem they would overwrite each other. Writes nothing.
  */
 export async function generateAll(root: string, config: Config, gens: readonly Generator[] = generators): Promise<GeneratedFile[]> {
@@ -236,8 +234,8 @@ async function ownOutput(root: string, rel: string, output: string, recorded: Re
   return hasMarker(buf) && kitMade(rel, buf, recorded);
 }
 
-// Codex pass 5 U1-2. Invariant: the bytes of a listed file in dist/ show izzy-ds made it only by the digest
-// dist/artifact.json recorded for the path, when it recorded one (a hand edit under the kit's header is no evidence); the
+// Codex pass 5 U1-2. Invariant: the bytes of a listed file in tokens-dist/ show izzy-ds made it only by the digest
+// tokens-dist/artifact.json recorded for the path, when it recorded one (a hand edit under the kit's header is no evidence); the
 // kit's marker (KIT_OUTPUT_MARKER) counts only for a path the artifact has no digest for. The one choke point for both
 // questions: replacing (madeByKit) and removing (ownOutput).
 function kitMade(rel: string, buf: Buffer, recorded: ReadonlyMap<string, string>): boolean {
@@ -269,14 +267,14 @@ export interface Orphans {
 }
 
 /**
- * The paths the on-disk registry (`dist/registry.json` under `root`) lists as generated, or as orphans it kept before,
+ * The paths the on-disk registry (`tokens-dist/registry.json` under `root`) lists as generated, or as orphans it kept before,
  * that still exist and that `produced` no longer contains, sorted, split by what the build may do with them. The registry is committed, so a
  * pull request can list any path in it: a path is `deletable` only when its real path lies in the output folder
- * (`dist/` under the root's real path), it carries the kit's marker (`KIT_OUTPUT_MARKER`) and, where the on-disk
+ * (`tokens-dist/` under the root's real path), it carries the kit's marker (`KIT_OUTPUT_MARKER`) and, where the on-disk
  * artifact recorded a digest for it, its bytes still hash to that digest (kitMade, pass 5 U1-2); any other is `unowned`,
  * reported and never removed, and so is every path the registry lists under `orphans` (a forged entry can only cause a
- * report). Only the tokens generator's `dist/css/aliases.css` carries the marker; the web adapter's
- * token outputs (`dist/css/tokens.css`, `tailwind.css`, `themes.json`) carry none, so their orphans are report-only.
+ * report). Only the tokens generator's `tokens-dist/css/aliases.css` carries the marker; the web adapter's
+ * token outputs (`tokens-dist/css/tokens.css`, `tailwind.css`, `themes.json`) carry none, so their orphans are report-only.
  * A missing or unreadable registry has none (runBuild refuses an unreadable one itself).
  */
 export async function findOrphans(root: string, produced: readonly GeneratedFile[]): Promise<Orphans> {
@@ -351,8 +349,8 @@ async function capped(root: string, rel: string, cap: number): Promise<Uint8Arra
  * since the plan holds no copy of it: they are what the build writes now; or the file is the registry (one that loads)
  * or a home artifact that parses; or the registry lists it as generated and its bytes carry the kit's marker or hash to
  * the digest the on-disk artifact recorded for it (pass 5 U1-2: where it recorded one, only that digest; kitMade). Registry membership alone is never proof: a handwritten file at a
- * listed path is refused. A missing path, or anything outside `dist/`, is not asked (outside it every destination is
- * named in the plan's diff). Planning asks the same question (setup.ts), over every file in `dist/` when the token
+ * listed path is refused. A missing path, or anything outside `tokens-dist/`, is not asked (outside it every destination is
+ * named in the plan's diff). Planning asks the same question (setup.ts), over every file in `tokens-dist/` when the token
  * source is only planned. Every read is capped on the descriptor (the larger of MAX_HOME_FILE_BYTES and the expected
  * output); a file over the cap is no evidence.
  */
@@ -381,7 +379,7 @@ export async function madeByKit(root: string, rel: string, evidence: KitEvidence
   return kitMade(rel, buf, evidence.recorded);
 }
 
-/** The refusal of a file in `dist/` an approved plan's build would replace but can't tell it made (madeByKit). */
+/** The refusal of a file in `tokens-dist/` an approved plan's build would replace but can't tell it made (madeByKit). */
 export const notMadeByKit = (rel: string) =>
   new BuildError(
     `${q(rel)} is already there, and izzy-ds can't tell it made it (its bytes aren't what the build writes, and it isn't a file ${REGISTRY_PATH} lists whose bytes hash to the digest ${ARTIFACT_PATH} recorded for it or, where that records none, carry the kit's marker), so the setup plan's build won't replace it: the plan holds no copy of it; move it out of ${OUTPUT_DIR}/ (or delete it), then plan the setup again`,
@@ -393,7 +391,7 @@ export const loadOnDiskRegistry = (root: string): Promise<Registry | null> => on
 
 /**
  * Generates everything (generateAll), checks every destination and orphan, then writes each file in order and removes
- * each deletable orphan (findOrphans: in `dist/` by real path, with the kit's marker). An orphan that is the same file
+ * each deletable orphan (findOrphans: in `tokens-dist/` by real path, with the kit's marker). An orphan that is the same file
  * as one just written (a case variant on a case-insensitive filesystem) is kept. Returns the listed orphans it can't
  * tell it wrote, `unowned`, for the caller to report. A consumer removes none: its only registry is the synced home's,
  * under homeLayout(config).registryRoot, which lists the home's files, and `izzy-ds sync` owns those.
@@ -403,7 +401,7 @@ export async function runBuild(
   config: Config,
   gens: readonly Generator[] = generators,
   // Codex re-check R4-5: the deletions the approved plan named (`izzy-ds build --only-delete=`); absent: no limit.
-  // Codex re-check 4 T3-6, T4-2: the destinations outside dist/ the approved plan named (`--only-write=`); absent: no limit
+  // Codex re-check 4 T3-6, T4-2: the destinations outside tokens-dist/ the approved plan named (`--only-write=`); absent: no limit
   opts: { allowDeletes?: readonly string[]; allowWrites?: readonly string[] } = {},
 ): Promise<{ written: string[]; removed: string[]; unowned: string[] }> {
   const generatedFiles = await generateAll(root, config, gens);
@@ -423,15 +421,15 @@ export async function runBuild(
     // S4-12: no partial command (init --scaffold needs the options it was planned with): the reader repeats their own
     throw new BuildError(`${JSON.stringify(unnamed)} would be deleted by this build, but the approved plan didn't name it; plan the setup again (the same command, with the same options), then apply`);
   }
-  // T3-6, T4-2. Invariant: the plan's build writes outside dist/ only a destination the approved plan named, so a
+  // T3-6, T4-2. Invariant: the plan's build writes outside tokens-dist/ only a destination the approved plan named, so a
   // destination the build picks now and the plan didn't (a higher-priority CODEOWNERS added since) is refused before the
   // first write, never written
   if (opts.allowWrites !== undefined) {
-    // Codex pass 5 U4-2: a `Dist/…` destination is dist/ on a case-insensitive checkout, never one outside it
+    // Codex pass 5 U4-2, review 1 H01: `Tokens-Dist/…`, `tokenſ-dist/…`, `tokens-dist./…` are tokens-dist/ on some checkout, never outside it
     const alias = files.find((f) => isDistCaseAlias(f.path));
     if (alias !== undefined) {
       throw new BuildError(
-        `${q(alias.path)} would be written by this build, but its first folder is dist in another letter case, which a case-insensitive checkout takes for dist/; spell that folder dist (lowercase) in the configuration that names it, then plan the setup again`,
+        `${q(alias.path)} would be written by this build, but its first folder is ${DIST_ALIAS_WHY}, which a case-insensitive or Windows checkout takes for ${OUTPUT_DIR}/; spell that folder ${OUTPUT_DIR} in the configuration that names it, then plan the setup again`,
         { path: alias.path },
       );
     }
@@ -444,7 +442,7 @@ export async function runBuild(
       );
     }
   }
-  // S3-4/S4-2: and replaces no file in dist/ it can't tell it made, the plan holding no copy of it
+  // S3-4/S4-2: and replaces no file in tokens-dist/ it can't tell it made, the plan holding no copy of it
   if (opts.allowDeletes !== undefined) {
     const evidence = await kitEvidence(root, registry);
     for (const f of files) if (!(await madeByKit(root, f.path, evidence, f.contents))) throw notMadeByKit(f.path);

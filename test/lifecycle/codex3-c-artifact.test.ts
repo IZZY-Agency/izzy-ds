@@ -1,5 +1,5 @@
 // Codex re-check 3, group c, the home artifact. S4-6 invariant: every path the release commits, each listed file and
-// dist/artifact.json itself, passes the one check that git commits the bytes the working tree holds. S4-8 invariant: a
+// tokens-dist/artifact.json itself, passes the one check that git commits the bytes the working tree holds. S4-8 invariant: a
 // walk lists each folder at most once, so a case-only rename of many files in one folder costs one readdir of it, never
 // one per file (counted, not timed). The token fixture is the labelled basic fixture; every other file is a test input.
 import fs from 'node:fs';
@@ -33,23 +33,23 @@ const write = (root: string, rel: string, data: string) => {
   fs.writeFileSync(path.join(root, rel), data);
 };
 
-describe('S4-6: an attribute on dist/artifact.json alone is refused', { timeout: 300_000 }, () => {
-  it('a filter (Git LFS) on the generated manifest only refuses the build, naming dist/artifact.json', async () => {
+describe('S4-6: an attribute on tokens-dist/artifact.json alone is refused', { timeout: 300_000 }, () => {
+  it('a filter (Git LFS) on the generated manifest only refuses the build, naming tokens-dist/artifact.json', async () => {
     const home = fs.realpathSync.native(await copyFixture('basic'));
     git(home, 'init', '-q', '-b', 'main');
     write(home, 'PRODUCT.md', '# Product (test input)\n');
-    write(home, '.gitattributes', 'dist/artifact.json filter=lfs\n');
-    await expect(runBuild(home, await loadConfig(home), generators)).rejects.toThrow(/^dist\/artifact\.json has the git attribute filter=lfs, /);
-    expect(fs.existsSync(path.join(home, 'dist/artifact.json'))).toBe(false);
+    write(home, '.gitattributes', 'tokens-dist/artifact.json filter=lfs\n');
+    await expect(runBuild(home, await loadConfig(home), generators)).rejects.toThrow(/^tokens-dist\/artifact\.json has the git attribute filter=lfs, /);
+    expect(fs.existsSync(path.join(home, 'tokens-dist/artifact.json'))).toBe(false);
   });
 
   it('builds once the attribute is unset for it', async () => {
     const home = fs.realpathSync.native(await copyFixture('basic'));
     git(home, 'init', '-q', '-b', 'main');
     write(home, 'PRODUCT.md', '# Product (test input)\n');
-    write(home, '.gitattributes', 'dist/artifact.json filter=lfs\ndist/artifact.json -filter\n');
+    write(home, '.gitattributes', 'tokens-dist/artifact.json filter=lfs\ntokens-dist/artifact.json -filter\n');
     await runBuild(home, await loadConfig(home), generators);
-    expect(fs.existsSync(path.join(home, 'dist/artifact.json'))).toBe(true);
+    expect(fs.existsSync(path.join(home, 'tokens-dist/artifact.json'))).toBe(true);
   });
 });
 

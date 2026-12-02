@@ -3,6 +3,8 @@
 import type { Command } from 'commander';
 import { runBuild, unownedOrphan } from '../../build/run-build.js';
 import { loadConfig } from '../../core/config.js';
+import { OUTPUT_DIR } from '../../core/layout.js';
+import { REGISTRY_PATH } from '../../core/registry.js';
 import type { Generator } from '../../core/seams.js';
 import { exitCodeTwo, processIO } from '../command-io.js';
 import { onlyDeletePaths } from '../../lifecycle/plan/run.js';
@@ -29,7 +31,7 @@ export async function buildCommand(o: {
   generators?: readonly Generator[];
   // `--only-delete=<p>,<p>`: the deletions the approved plan named (Codex re-check R4-5); absent: no limit
   onlyDelete?: string;
-  // `--only-write=<p>,<p>`: the destinations outside dist/ the approved plan named (Codex re-check 4 T3-6, T4-2)
+  // `--only-write=<p>,<p>`: the destinations outside tokens-dist/ the approved plan named (Codex re-check 4 T3-6, T4-2)
   onlyWrite?: string;
 }): Promise<0 | 2> {
   try {
@@ -51,10 +53,10 @@ export async function buildCommand(o: {
 export function register(program: Command): void {
   program
     .command('build')
-    .description('write the generated files: platform token outputs, dist/registry.json, the DESIGN.md frontmatter and the impeccable sidecar')
+    .description(`write the generated files: platform token outputs, ${REGISTRY_PATH}, the DESIGN.md frontmatter and the impeccable sidecar`)
     .exitOverride(exitCodeTwo)
     .option('--only-delete <paths>', "delete only these generated files, comma-separated (the form an approved setup plan's build step runs)")
-    .option('--only-write <paths>', "write outside dist/ only these files, comma-separated (the form an approved setup plan's build step runs)")
+    .option('--only-write <paths>', `write outside ${OUTPUT_DIR}/ only these files, comma-separated (the form an approved setup plan's build step runs)`)
     .action(async (opts: { onlyDelete?: string; onlyWrite?: string }, command: Command) => {
       const io = processIO((command.optsWithGlobals() as { root?: string }).root);
       const only = { ...(opts.onlyDelete === undefined ? {} : { onlyDelete: opts.onlyDelete }), ...(opts.onlyWrite === undefined ? {} : { onlyWrite: opts.onlyWrite }) };

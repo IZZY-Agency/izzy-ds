@@ -103,7 +103,7 @@ function configText(platforms: Record<string, unknown> = { web: WEB }): string {
 
 const FILES: Record<string, string> = {
   '.izzy-ds/config.json': configText(),
-  'dist/registry.json': JSON.stringify(REGISTRY),
+  'tokens-dist/registry.json': JSON.stringify(REGISTRY),
   'src/components/Icon.tsx': 'export const Icon = 1;\n',
   'src/components/Button.tsx': 'import { Icon } from "./Icon";\n',
   'src/components/Card.tsx': 'export const Card = 1;\n',

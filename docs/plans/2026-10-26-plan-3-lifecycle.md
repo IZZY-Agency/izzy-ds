@@ -501,7 +501,7 @@ export function isProjectEditPath(p: string): boolean;
   // Spaces, '(', ')', '@' and other NFC Unicode are allowed: app/(marketing)/layout.tsx, @modal, My App.xcodeproj
 export function directoryInTheWay(p: string): PlanError;
   // PlanError('invalid', '<p> is a directory, not a file; fix or delete <p>, then plan again'): loadJournal, loadManifest and the
-  // dist/registry.json reads throw it instead of a bare EISDIR
+  // tokens-dist/registry.json reads throw it instead of a bare EISDIR
 export function fileInTheWay(dir: string): PlanError;
   // PlanError('invalid', '<dir> is a file, not a directory; fix or delete <dir>, then plan again'): loadJournal and loadManifest
   // throw fileInTheWay('.izzy-ds') instead of a bare ENOTDIR
@@ -579,8 +579,8 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
   2. Depending on `config.role`. `finalizePlan` builds the ownership from the virtual tree's config, so a plan that creates a consumer config classifies the root copies as generated. With no config at all, the role is treated as `both`:
      - In a consumer, `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` are `generated`. They are the home's root copies, and only `sync` writes them.
      - In home or both, `DESIGN.md` and `.impeccable/design.json` are `build-only`. Only `izzy-ds build` writes them (Plan 1), because they mix generated parts with the project-owned DESIGN.md prose and the impeccable-owned sidecar `components` and `narrative`.
-  3. `generated`: `dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path. `dist/registry.json` is read only when the config exists with role `home` or `both`, so a foreign one in a new project never blocks `init`. With a home or both config already on disk, a broken registry is a plan error naming `<cliCommand> build`. When only the plan creates that config, a registry that isn't izzy-ds's is ignored for classing, and `finalizePlan` reports the conflict `dist/registry.json is in the way and isn't izzy-ds's`, whatever the step order.
-  4. `kit`: `KIT_CREATE_GLOBS` (round 7, derived from the plan text: every path a task creates as a kit file, exact case), unless the path, through any link, is also a protected file that isn't a kit create (round 8, R7-2: with `AGENTS.md -> .izzy-ds/android/AGENTS.md`, the target is an agent file). These come after generated, so a packageDir kit file under `dist/` is generated. A kit-looking path no task creates (`.izzy-ds/web/screenshots/**`, `.izzy-ds/reviews/**`, `.github/workflows/izzy-ds-deploy.yml`) isn't kit.
+  3. `generated`: `tokens-dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path. `tokens-dist/registry.json` is read only when the config exists with role `home` or `both`, so a foreign one in a new project never blocks `init`. With a home or both config already on disk, a broken registry is a plan error naming `<cliCommand> build`. When only the plan creates that config, a registry that isn't izzy-ds's is ignored for classing, and `finalizePlan` reports the conflict `tokens-dist/registry.json is in the way and isn't izzy-ds's`, whatever the step order.
+  4. `kit`: `KIT_CREATE_GLOBS` (round 7, derived from the plan text: every path a task creates as a kit file, exact case), unless the path, through any link, is also a protected file that isn't a kit create (round 8, R7-2: with `AGENTS.md -> .izzy-ds/android/AGENTS.md`, the target is an agent file). These come after generated, so a packageDir kit file under `tokens-dist/` is generated. A kit-looking path no task creates (`.izzy-ds/web/screenshots/**`, `.izzy-ds/reviews/**`, `.github/workflows/izzy-ds-deploy.yml`) isn't kit.
   5. `kit`: a `manifest.files` key counts only when it is in `KIT_CREATE_GLOBS` (round 7, M-6): it matters only for a step's spelled path whose real path lies elsewhere. And only through the documented agent-folder links: `kitPathTrusted` (round 8, R7-1) — no directory on the spelled path is a symlink except `.claude`, `.agents` or `.cursor` at the root (`.claude -> tools/claude`). A link at or inside a kit folder (`.izzy-ds/android -> ../src`, `.claude/skills/izzy-ds -> ../../src`, `.claude/skills/izzy-ds/x -> ../../../src`) or at `.izzy-ds` leaves the real path `project`, in `assertPlanAllowed` and in finalizePlan's kit replace and delete decisions. It comes after the generated class so the manifest never overrides it, and never applies when the path, the key or any name either has through a link is a protected file: a protected project file `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. Nor agent configuration (`isAgentConfigPath`, by name or through `AgentLinks`) outside `KIT_SKILL_DIRS`: a planted manifest entry for `.claude/settings.local.json`, `.cursor/hooks.json` or `.mcp.json` would let `update` delete a local `disableAllHooks` or deny rule, so such a path stays `project` and an `update` delete there is refused with `project-delete`. Nor a `protectedKind` file outside `KIT_CREATE_GLOBS` (round 7, I-2: a workflow, `.vscode/settings.json`, a nested `AGENTS.md`, …), so the only protected paths that can be kit are the kit's exact workflow files and skill folders. Any other manifest key is ignored and the path stays `project`, so a planted manifest naming `src/app.tsx` gets `project-delete` under `update`. `loadManifest` refuses keys at state paths.
   6. `project`: everything else.
   - Letter case is folded with full case folding after NFC (`ſ` → `s`, `ﬁ` → `fi`, `ẞ`/`ß` → `ss`). This is defence in depth: manifest keys, journal paths and every step path must already pass `isKitAuthoredPath` or `isProjectEditPath`.
@@ -598,7 +598,7 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
 | `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in handlers `isKitHookHandler` matches (equal once those are stripped, with every emptied container removed or with only the containers `after` adds removed, so a group merged into the team's own empty event list counts), and every handler `after` adds sits where Task 5 puts it: in `hooks.PostToolUse`, in a group of its own (keys `matcher` and `hooks` only) with the host's exact matcher (`Edit|Write` in `.claude/settings.json`, `apply_patch|Edit|Write` in `.codex/hooks.json`), the host's handler kind, and the configured packageDir's prefix (round 7, M-3). `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, only when `isStrictSubtraction(edit.before, edit.after)` (otherwise rule `remove-adds-content`, `journal edit would add content; remove it by hand`), or that edit's `reverse` applied to `before` (always a strict subtraction). On a `HOOK_HOSTS` file the result must also be the json-hook-strip of `before` (rule `remove-hook-host`, below) |
 | `set-platform-config` | `init`, `adopt` |
 | `managed-block` (only when the host classifies as `project`, rule `managed-block-class`) | `init`, `adopt`, `update`; `sync` only with marker `izzy-ds` on a CODEOWNERS path; `remove` only with block `''` |
-| `delete` | kit: `update`, `remove`. generated: `sync`, under `.izzy-ds/home/` (never `.izzy-ds/home/dist/artifact.json`) and for a consumer's three root copies. project: `remove` only, for a host file that a journal entry lists in `created` (Task 16); a `HOOK_HOSTS` file only when the json-hook-strip of its content leaves `{}` |
+| `delete` | kit: `update`, `remove`. generated: `sync`, under `.izzy-ds/home/` (never `.izzy-ds/home/tokens-dist/artifact.json`) and for a consumer's three root copies. project: `remove` only, for a host file that a journal entry lists in `created` (Task 16); a `HOOK_HOSTS` file only when the json-hook-strip of its content leaves `{}` |
 | `run` | `init`, `adopt`, `update`, `remove`; `migrate` only `['izzy-ds','build']` |
 
 - **`remove` on agent configuration** (rule `remove-hook-host`). Dropping `"disableAllHooks": true`, a matcher that never matches, `permissions.deny`, or a line that keeps an agent or skill definition's frontmatter (and its `hooks:`) from being read only deletes content, yet it switches a hook on. A step's agent names are its spelled and real paths that pass `isAgentConfigPath`, by name or through `AgentLinks` (a link that differs from the path only by `fold` is the same file, not another name). Every one must permit the step:
@@ -628,7 +628,7 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
   - `delete`: if the file is absent, drop the step. A kit `delete` whose `digest` isn't `manifest.files[path].digest` (or that the manifest doesn't list) is the conflict `modified locally`. If the file's digest differs from the step's, it is a conflict: `modified since izzy-ds wrote it`. A `delete` of a project path is kept only when its virtual content is empty apart from whitespace, or, for a `HOOK_HOSTS` file, when `isIzzyOnlyHookHost` holds (its json-hook-strip leaves `{}`); otherwise it is the conflict `holds content izzy-ds didn't write; kept`.
 - The kept steps then go through `assertPlanAllowed`. `base` records the sha256 (or `null`) of every path a kept file step touches. `createdAt` is copied from the draft, and `kitVersion` is `kitVersion(pkgRoot)`. The plan, without its digest, must pass `planBodySchema` (exported from `plan-file.ts` with `planSchema` and `planShapeProblem`) before the digest is computed, so `finalizePlan` never returns a plan `readPlan` would refuse.
 - A config on disk that doesn't parse fails closed: `PlanError('invalid')` naming `.izzy-ds/config.json`, the field, and ``fix or delete .izzy-ds/config.json, then re-run <cliCommand> init``. Planning commands exit 2 with it.
-- A directory where `.izzy-ds/config.json` or a step's target should be gives a `PlanError('invalid')` naming that path (`… is a directory, not a file`), never a bare EISDIR. So does a directory at `.izzy-ds/journal.json`, `.izzy-ds/manifest.json` or `dist/registry.json` (with a home or both config on disk, or for a home `init`): `loadJournal`, `loadManifest` and the registry reads throw `directoryInTheWay(path)`.
+- A directory where `.izzy-ds/config.json` or a step's target should be gives a `PlanError('invalid')` naming that path (`… is a directory, not a file`), never a bare EISDIR. So does a directory at `.izzy-ds/journal.json`, `.izzy-ds/manifest.json` or `tokens-dist/registry.json` (with a home or both config on disk, or for a home `init`): `loadJournal`, `loadManifest` and the registry reads throw `directoryInTheWay(path)`.
 - If `journal.pending` is set, `finalizePlan` throws `PlanError('pending')`: `an interrupted apply (<id>) is pending; run izzy-ds apply --rollback` (Task 3, round 13, row 3: only `--rollback` is named, and a per-user record alone holding a transaction, or another run's transaction, is refused the same way, before anything is written).
 
 - [ ] **Step 1: Write the failing tests**
@@ -641,12 +641,12 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
 - One classification case for each class, including a `config.platforms.ios.generated` match and a manifest-listed file.
 - `loadJournal` on a journal whose edit `path` is `../x`, and `loadManifest` on a manifest with a `files` key `/abs/x`, each throw `PlanError('invalid')`.
 - `isIzzyHookEntry` is true when the marker is in `command`, only in `args`, or only in `commandWindows`, and false for an impeccable hook entry with its 4.7.0 command (a test input copied from Task 4's table), `null` and a string.
-- A kit `create` at `src/pages/[locale]/izzy-ds/states/[component]/[state].astro` is allowed for `init`. A `create` declared `project` on a path under `dist/` is refused.
+- A kit `create` at `src/pages/[locale]/izzy-ds/states/[component]/[state].astro` is allowed for `init`. A `create` declared `project` on a path under `tokens-dist/` is refused.
 - One allowed and one refused case for every row of the table. The refusal message names the command, the step kind, the path and the rule.
 - A `sync` integrate on config.json that changes `home` and `prefix` is refused with rule `sync-home-only`.
 - An `update` integrate that adds a non-izzy-ds hook to `.claude/settings.json` is refused.
 - Every command is refused on `.izzy-ds/journal.json`, and in a `both` repo on `DESIGN.md` and `.impeccable/design.json`. In a consumer, `DESIGN.md` is generated, so `sync` and the consumer setup of `init` may create it, and `update` may not.
-- A `remove` `delete` of `CLAUDE.md` is allowed when a journal entry lists `CLAUDE.md` in `created`, and refused with rule `project-delete` when none does. `sync` may not delete `.izzy-ds/home/dist/artifact.json`.
+- A `remove` `delete` of `CLAUDE.md` is allowed when a journal entry lists `CLAUDE.md` in `created`, and refused with rule `project-delete` when none does. `sync` may not delete `.izzy-ds/home/tokens-dist/artifact.json`.
 - `set-platform-config` is allowed for `init` and refused for `update`.
 
 `finalize.test.ts` (on `makeRepo`):
@@ -665,7 +665,7 @@ Fix round 1 (rulings C1, I1–I3, M1–M6), across `ownership.test.ts`, `finaliz
 - `loadJournal` refuses the poisoned journal, whose pending rollback targets `.git/config` and a project file. It also refuses each part alone: a state backup key, a value other than `backupPath(id, key)`, a value with `sha256:` in the path, and ids or digests that aren't `sha256:<64 hex>`.
 - `.git` and `node_modules` segments classify as `state`, so a kit create under `.git/hooks/` is refused.
 - Manifest keys are ignored on generated and protected project paths, and refused at state paths or under `.git`. The kit class and the `migrate` permission match only in exact case.
-- `dist/registry.json` is read only for a home or both config.
+- `tokens-dist/registry.json` is read only for a home or both config.
 - Managed blocks are refused outside project files (`managed-block-class`).
 - `sync` keeps `home.url`.
 - `assertPlanAllowed` classifies each step with the config the earlier steps leave.
@@ -679,9 +679,9 @@ Fix round 2:
 - Each of `ſ`, `ﬁ`, `ß`, `ẞ`, a trailing dot, a trailing space, `::$DATA` and `GIT~1` is refused in the manifest, in the journal (as `created` and as `edits` paths) and as a step path. The states route passes `isKitAuthoredPath`, and a folded alias such as `.izzy-dſ/journal.json` classifies as `state`.
 - With `docs-cache -> .git`, `assertPlanAllowed` and `finalizePlan` refuse a delete and a kit create through it (rule `state`). A step through a symlinked directory whose real path is permitted passes.
 - The reviewer's probe, a planted `before` that adds a command hook to `.claude/settings.json`, is refused with `remove-adds-content`. So is a line-based `before` with a changed line. An add-only edit's exact inverse is allowed.
-- A foreign `dist/registry.json` under a planned home or both config is the conflict `dist/registry.json is in the way and isn't izzy-ds's`, with the same plan whichever order the steps come in.
+- A foreign `tokens-dist/registry.json` under a planned home or both config is the conflict `tokens-dist/registry.json is in the way and isn't izzy-ds's`, with the same plan whichever order the steps come in.
 - A directory at `.izzy-ds/config.json` or at a step's target gives a `PlanError` naming the path.
-- `dist/.izzy-ds/web/x` classifies as generated.
+- `tokens-dist/.izzy-ds/web/x` classifies as generated.
 
 Fix round 3 (ruling 1a, the two path classes):
 - The states route is allowed as a kit create.
@@ -699,7 +699,7 @@ Fix round 4 (task-2-round4.md: R1–R8, B1, B2):
 - R5: a json-unset of `disableAllHooks` or `permissions.deny`, and exact inverses that drop `disableAllHooks` or a matcher, are refused with `remove-hook-host` on both hook hosts and on `.Claude/Settings.json`, and through `cfg -> .claude` and `.codex -> tools/codex`. The strip result is allowed with a journal edit behind it. An integrate to `''` and an empty managed block are refused. A delete is allowed only for a journal-created host whose content strips to `{}` (also after a strip earlier in the plan), and `finalizePlan` keeps it while a host with the team's permissions is the `holds content` conflict. Every remove step on the four other agent config files is refused; `init` may still integrate `.mcp.json`.
 - R6: `.g<U+200C>it/config`, `<U+FEFF>.git/config`, `.git<U+200E>/config`, `.izzy-ds/manifes<U+200C>t.json`, a soft hyphen and a bidi isolate are refused in both classes, as step paths, journal paths and manifest block hosts.
 - R7: `CON`, `nul.txt`, `aux`, `.izzy-ds/web/COM1.css`, `lpt9.md`, `Prn.tar.gz`, `conin$`, `CONOUT$.log`, `com¹`, `lpt³.txt` and `NUL .txt` are refused in both classes and in the journal and manifest; `console.log`, `com10.md`, `auxiliary.md` and `CON-notes.md` pass. The planted remove delete of `aux` is refused with `repo-path`.
-- R8: a directory at `.izzy-ds/journal.json`, `.izzy-ds/manifest.json` or `dist/registry.json` (on disk and for a home `init`) is a `PlanError('invalid')` naming the path.
+- R8: a directory at `.izzy-ds/journal.json`, `.izzy-ds/manifest.json` or `tokens-dist/registry.json` (on disk and for a home `init`) is a `PlanError('invalid')` naming the path.
 - B1: an NFD-stored `Café` folder with NFC steps finalises with its conflict listed, and update replaces and deletes kit files under `.Claude/skills/izzy-ds/` (each where the volume folds). On a case-sensitive volume `specs -> SPECS` is still re-checked.
 - B2: with `app -> packages/app`, `remove` deletes the journal-created `app/notes.md` and reverts `app/x.json`; `update` deletes a manifest-listed skill file through a symlinked skill folder; a link into `.git` is still refused with `state`.
 
@@ -923,7 +923,7 @@ export async function rollbackPending(root: string, env?: NodeJS.ProcessEnv): Pr
 - A `set-platform-config` for `web`, with `stubAdapter('web')` registered, merges into config.json and is journaled. Options `{ "x": 1 }`, which the stub's strict schema rejects, throw `ApplyError` naming `platforms.web.options`, and config.json is unchanged.
 - `defaultRunner` runs `['npx','--version']` with exit code 0. `createRunner(pkgRoot)` runs `['izzy-ds','build']` with exit code 0, where `pkgRoot` is a temp package root whose `dist/cli/index.js` is a test-input script that checks `process.argv` ends with `build` and exits 0. This test runs on the `windows-latest` CI leg too, where `npx` resolves to `npx.cmd`.
 - `applyCommand` with `fakeIO` prints the `next` lines and returns 0. It returns 2 for a stale plan, and 0 with `--rollback`.
-- A home `init` over a foreign `dist/registry.json` (a test input): the plan lists the conflict, and `applyPlan` throws `PlanError('conflicts')` before writing anything; nothing is written or rolled back, and no command runs. `applyCommand` on a plan with a conflict and a step that needs consent returns 2 without calling `confirm`.
+- A home `init` over a foreign `tokens-dist/registry.json` (a test input): the plan lists the conflict, and `applyPlan` throws `PlanError('conflicts')` before writing anything; nothing is written or rolled back, and no command runs. `applyCommand` on a plan with a conflict and a step that needs consent returns 2 without calling `confirm`.
 - With `process.umask(0o002)`, a full plan → apply cycle succeeds, and the plan record and the pending record are each 0600 (skipped on Windows).
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -938,7 +938,7 @@ Expected: FAIL.
    - `applyCommand` (and Task 16's confirmation) reads the plan, runs these checks, asks through `applyConfirmation(root, plan, …)` (the mark re-derived from the disk, not trusted from plan.json) and `ConfirmDeps`, and passes the digest it confirmed as `confirmedDigest`. Every planning command (Tasks 9, 12-16) calls `recordPlan(root, plan)` right before `writePlan` (round 8b).
    - A `missing` plan returns `{ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] }` when no transaction is pending, and throws `PlanError('missing')` (`plan.json is gone while an apply is pending; run izzy-ds apply --rollback`) when one is.
    - If `plan.kitVersion !== kitVersion(opts.pkgRoot)`, throw `PlanError('invalid')`. With no `opts.runner`, the runner is `createRunner(opts.pkgRoot)`.
-   - A plan that lists conflicts is never partly applied: `applyPlan` refuses it before writing anything with `PlanError('conflicts', 'the plan lists <n> conflict(s); resolve them and plan again')`, and `applyCommand` refuses it with exit 2 without asking for consent. (Without this, a home `init` over a foreign `dist/registry.json` lists the conflict at plan time but fails mid-apply, once the config it creates makes the per-write check read the registry.)
+   - A plan that lists conflicts is never partly applied: `applyPlan` refuses it before writing anything with `PlanError('conflicts', 'the plan lists <n> conflict(s); resolve them and plan again')`, and `applyCommand` refuses it with exit 2 without asking for consent. (Without this, a home `init` over a foreign `tokens-dist/registry.json` lists the conflict at plan time but fails mid-apply, once the config it creates makes the per-write check read the registry.)
    - If a journal entry has `id === plan.digest`, return `'already-applied'` while every path the plan based still holds what that apply left (the entry's `left`: each `plan.base` path's sha256 after the apply, or null); otherwise refuse with `PlanError('stale')` and `plan again` (PR #21 review: the journal names each apply once, and planning again gives a new digest).
    - If a pending transaction has a different id, throw `PlanError('pending')`.
 2. Re-run Task 2's `assertPlanAllowed(root, plan.command, plan.steps, journal)` (the same per-step walk `finalizePlan` uses, never a second one, so the two can't drift) and `assertRunAllowed` (with `plan.packageManager` and `plan.packageDir`) on every step, as defence in depth.
@@ -1184,7 +1184,7 @@ While building:
 
 - impeccable's craft floor applies to every UI edit, and its detector hook reports on web files.
 - The izzy-ds hook checks edited Swift and Kotlin files. If it reports that it is suspended, ask the developer to run `npx izzy-ds trust` in a terminal. Never run `izzy-ds trust` yourself.
-- Never edit generated files: `dist/`, the DESIGN.md frontmatter, `.impeccable/design.json`, `specs/index.md`, `.izzy-ds/home/` and, in a consumer, `PRODUCT.md` and `DESIGN.md`.
+- Never edit generated files: `tokens-dist/`, the DESIGN.md frontmatter, `.impeccable/design.json`, `specs/index.md`, `.izzy-ds/home/` and, in a consumer, `PRODUCT.md` and `DESIGN.md`.
 - `/impeccable document` edits only the DESIGN.md prose.
 - `npx izzy-ds <cmd>` in this block is short for the command the izzy-ds CLI prints, `<packageDir>/node_modules/.bin/izzy-ds <cmd>`, with `packageDir` from `.izzy-ds/config.json`. Never run an unversioned `npx izzy-ds` in a repo where izzy-ds isn't installed.
 - Never edit `.izzy-ds/baseline.json`, `.izzy-ds/journal.json` or `.izzy-ds/manifest.json` by hand.
@@ -1489,14 +1489,14 @@ git commit -m "feat(lifecycle): regenerate the kit-managed CODEOWNERS block"
 - Produces:
 
 ```ts
-export const ARTIFACT_PATH = 'dist/artifact.json';
+export const ARTIFACT_PATH = 'tokens-dist/artifact.json';
 export interface HomeArtifact {
   version: 1; kit: string;                 // the izzy-ds version that built it
   tools: Record<string, string>;           // { 'style-dictionary': compat.tools['style-dictionary'] }
   generators: string[];                    // names of the generators whose output is included
   sourceCommit: string | null;             // HEAD the artifact was last regenerated on (rule below)
   inputsDigest: string;                    // sha256 of prettyJson(files)
-  files: Record<string, string>;           // repo-relative path → 'sha256:<hex>'; never lists dist/artifact.json itself
+  files: Record<string, string>;           // repo-relative path → 'sha256:<hex>'; never lists tokens-dist/artifact.json itself
 }
 export const ALLOWED_EXTENSIONS: readonly string[];   // ['.json', '.md', '.css', '.swift', '.kt', '.xml']
 export class ArtifactError extends Error { readonly path: string; constructor(path: string, message: string) }
@@ -1511,33 +1511,33 @@ export const homeArtifactCheck: CoreCheck;                   // name 'home-artif
   - no segment starting with `.`, except the exact path `.impeccable/design.json`
   - an extension in `ALLOWED_EXTENSIONS`
 - The **generator** returns `[]` for role `consumer`, a defensive guard that `build` never reaches (its `roles` is the default `['home']`). Otherwise:
-  1. Call `generateAll(root, config, generators.filter(g => g.name !== 'home-artifact' && g.name !== 'codeowners' && !(g.roles ?? ['home']).includes('consumer')))` in memory. This follows Plan 1's rule: never read another generator's file from disk. A generator whose `roles` include `'consumer'` (such as the web pseudo-locale) stays out: the consumer rebuilds its files itself and Plan 1's freshness check covers them. The outputs cover every platform in `config.outputs`, `dist/registry.json`, `DESIGN.md`, `.impeccable/design.json` and `specs/index.md`.
-     The registry is hashed as `build` writes it, with the orphans step (`registryAsWritten` in `src/build/run-build.ts`, the one helper `runBuild`, `checkFreshness` and this generator share), so `files['dist/registry.json']` is the sha256 of the bytes on disk.
+  1. Call `generateAll(root, config, generators.filter(g => g.name !== 'home-artifact' && g.name !== 'codeowners' && !(g.roles ?? ['home']).includes('consumer')))` in memory. This follows Plan 1's rule: never read another generator's file from disk. A generator whose `roles` include `'consumer'` (such as the web pseudo-locale) stays out: the consumer rebuilds its files itself and Plan 1's freshness check covers them. The outputs cover every platform in `config.outputs`, `tokens-dist/registry.json`, `DESIGN.md`, `.impeccable/design.json` and `specs/index.md`.
+     The registry is hashed as `build` writes it, with the orphans step (`registryAsWritten` in `src/build/run-build.ts`, the one helper `runBuild`, `checkFreshness` and this generator share), so `files['tokens-dist/registry.json']` is the sha256 of the bytes on disk.
   2. Add `loadTokenSource(root).files` (the canonical token inputs, per Plan 1), every `specs/**/*.md`, and `PRODUCT.md`, all from disk. Each is a regular file with no executable bit at a plain path: a symlink (also a symlinked `specs/` folder or an entry below it) or a non-regular entry is an `ArtifactError` naming the path.
   3. A disallowed path throws `ArtifactError`, naming the generator and the path.
-  4. Hash every file. `dist/artifact.json` can't list its own hash, so it is never in `files`: `sync` mirrors it by name and the check verifies it against `config.home.digest` instead.
-- **`sourceCommit`:** reuse the committed `dist/artifact.json` value when its `files` equal the new map; otherwise use `git rev-parse HEAD`, or `null` outside git. A commit can't hold its own hash, and this keeps Plan 1's in-memory freshness rebuild stable.
+  4. Hash every file. `tokens-dist/artifact.json` can't list its own hash, so it is never in `files`: `sync` mirrors it by name and the check verifies it against `config.home.digest` instead.
+- **`sourceCommit`:** reuse the committed `tokens-dist/artifact.json` value when its `files` equal the new map; otherwise use `git rev-parse HEAD`, or `null` outside git. A commit can't hold its own hash, and this keeps Plan 1's in-memory freshness rebuild stable.
 - The **check** runs for role `consumer` only, as the single unit `core:freshness:home-artifact`. The two consumer freshness checks don't overlap: Plan 1's `freshness` check covers only the outputs of generators whose `roles` include `'consumer'` (such as the web pseudo-locale), and this check covers `HOME_DIR/**` and the root copies.
   - The outcome is `error`, never baselineable, when:
-    - `<HOME_DIR>/dist/artifact.json` is missing, or its sha256 differs from `config.home.digest`. This is the only check on that file.
+    - `<HOME_DIR>/tokens-dist/artifact.json` is missing, or its sha256 differs from `config.home.digest`. This is the only check on that file.
     - a listed file is missing or differs, or is reached through a symlink or a non-regular entry anywhere from `.izzy-ds` down (the same for the root copies)
-    - `HOME_DIR` holds a file the artifact doesn't list, other than `dist/artifact.json`
+    - `HOME_DIR` holds a file the artifact doesn't list, other than `tokens-dist/artifact.json`
     - one of the root copies that the artifact lists is missing at the repo root, or differs. The root copies are `homeLayout({ role: 'both' })`'s `product`, `design` and `sidecar` (`PRODUCT.md`, `DESIGN.md`, `.impeccable/design.json`).
   - The detail names up to 20 paths. Otherwise the outcome is `pass`.
 
 - [ ] **Step 1: Write the failing tests**
 
 Plan 1's `copyFixture('basic')` gives a real token source. Two stub generators are pushed into `generators` and removed in `afterEach`.
-- The generator returns one `dist/artifact.json` that:
+- The generator returns one `tokens-dist/artifact.json` that:
   - has sorted `files`, covering the stubs' outputs, every `loadTokenSource(...).files` path, `specs/` and `PRODUCT.md`
   - names both stubs in `generators`
   - has `kit === kitVersion()`
   - is byte-identical across two runs
 - A committed artifact with equal `files` and `sourceCommit` `'a'.repeat(40)` keeps that value.
-- A stub that outputs `dist/run.js` throws `ArtifactError` naming `dist/run.js`.
-- `isAllowedArtifactPath` is true for `dist/registry.json` and `.impeccable/design.json`. It is false for `../x.json`, `dist/x.sh`, `dist/.hidden.json`, `dist\\a.json` and `dist//a.json`.
-- The generated artifact's `files` has no `dist/artifact.json` key.
-- The check is `pass` for a healthy mirror, which holds `<HOME_DIR>/dist/artifact.json` beside the listed files. It is `error` after one byte of a listed file changes, after an extra file is added, after the pinned digest changes, after one byte of `<HOME_DIR>/dist/artifact.json` changes, and after the root `DESIGN.md` copy is edited. It returns `[]` for role `home`.
+- A stub that outputs `tokens-dist/run.js` throws `ArtifactError` naming `tokens-dist/run.js`.
+- `isAllowedArtifactPath` is true for `tokens-dist/registry.json` and `.impeccable/design.json`. It is false for `../x.json`, `tokens-dist/x.sh`, `tokens-dist/.hidden.json`, `tokens-dist\\a.json` and `tokens-dist//a.json`.
+- The generated artifact's `files` has no `tokens-dist/artifact.json` key.
+- The check is `pass` for a healthy mirror, which holds `<HOME_DIR>/tokens-dist/artifact.json` beside the listed files. It is `error` after one byte of a listed file changes, after an extra file is added, after the pinned digest changes, after one byte of `<HOME_DIR>/tokens-dist/artifact.json` changes, and after the root `DESIGN.md` copy is edited. It returns `[]` for role `home`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -1594,8 +1594,8 @@ export async function planSync(root: string, opts: { ref?: string; date: string 
   2. `git -C <tmp> fetch --depth=1 --no-tags -- <url> refs/tags/<ref>:refs/izzy/home`.
   3. `git -C <tmp> rev-parse --verify refs/izzy/home^{commit}`. If an `expectCommit` is given and differs, refuse with `tag <ref> moved: pinned <a>, now <b>`.
   4. `git -C <tmp> ls-tree -r -z --full-tree refs/izzy/home`. Nothing is checked out, so no filters or hooks run.
-  5. `git -C <tmp> cat-file blob <sha>` reads `dist/artifact.json` and every file it lists.
-     - Each must be a mode `100644` blob of at most 16 MiB, at an allowed path, with a matching sha256. `dist/artifact.json` itself must be a `100644` blob; it has no entry in `files` (Task 8).
+  5. `git -C <tmp> cat-file blob <sha>` reads `tokens-dist/artifact.json` and every file it lists.
+     - Each must be a mode `100644` blob of at most 16 MiB, at an allowed path, with a matching sha256. `tokens-dist/artifact.json` itself must be a `100644` blob; it has no entry in `files` (Task 8).
      - Anything else is refused, naming the path: a symlink (`120000`), an executable (`100755`), a submodule (`160000`) or a missing entry.
   6. `digest = sha256(artifact.json bytes)`.
 - **`listHomeTags`** runs `git <protocol -c flags> ls-remote --tags -- <url> 'refs/tags/izzy-ds-home@*'` in `root`. It returns the tag names without `refs/tags/`, drops peeled `^{}` lines, and sorts them by code point.
@@ -1605,9 +1605,9 @@ export async function planSync(root: string, opts: { ref?: string; date: string 
   - Its steps are `syncSteps(root, fetched, config, owners)`, then `homePinStep(<config.json text>, { url, ref, commit, digest })`, in one transaction, so the whole pin updates atomically with the mirror (spec §9.4). `owners` is `parseOwners(<OWNERS_PATH text>)`, or `[]` when that file is absent. `syncSteps`' notes go into `plan.notes`.
   - It prints the plan summary and the next step `<cliCommand(root, config.packageDir)> apply`, never an unversioned `npx izzy-ds`.
 - **`syncSteps`** produces, in this order:
-  - generated `create`s at `<HOME_DIR>/<path>` for every listed file, plus `<HOME_DIR>/dist/artifact.json`, which is on sync's allowed list although the artifact can't list itself. This is Plan 0's `homeLayout` for consumers: the registry at `.izzy-ds/home/dist/registry.json`, and specs, foundations, PRODUCT.md, DESIGN.md, the sidecar and tokens under `.izzy-ds/home/`.
+  - generated `create`s at `<HOME_DIR>/<path>` for every listed file, plus `<HOME_DIR>/tokens-dist/artifact.json`, which is on sync's allowed list although the artifact can't list itself. This is Plan 0's `homeLayout` for consumers: the registry at `.izzy-ds/home/tokens-dist/registry.json`, and specs, foundations, PRODUCT.md, DESIGN.md, the sidecar and tokens under `.izzy-ds/home/`.
   - generated `create`s of the same bytes at the repo root, for the root copies (`homeLayout({ role: 'both' })`'s `product`, `design` and `sidecar`: `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json`) when the artifact lists them. impeccable's detector finds DESIGN.md and the sidecar by walking up from each scanned file, and its skill reads PRODUCT.md and DESIGN.md from the root. Without these copies a strict web consumer fails `not-run web:source:design-md` (Plan 4). A project file in the way of a root copy (it exists, differs, and isn't byte-equal to the `HOME_DIR` copy on disk, or it is a link or a folder) keeps its place: `syncSteps` leaves that `create` out and returns a note naming the file, so the rest of the plan applies (fix round 1). When `packageDir` isn't `.`, the same goes for `DESIGN.md` and `.impeccable/design.json` at `<packageDir>/` (`consumerCopies`, src/lifecycle/consumer-copies.ts), verified by `homeArtifactCheck` and allowed to `sync` by the ownership rules (PR #21 review).
-  - a `delete` for each file under `HOME_DIR` that the new artifact doesn't list, other than `<HOME_DIR>/dist/artifact.json`, which is never deleted. A leftover is kept only when it is the same file on this disk (device and inode) as a listed path, which is how a case- or normalization-insensitive disk holds a home's case-only rename (fix round 1).
+  - a `delete` for each file under `HOME_DIR` that the new artifact doesn't list, other than `<HOME_DIR>/tokens-dist/artifact.json`, which is never deleted. A leftover is kept only when it is the same file on this disk (device and inode) as a listed path, which is how a case- or normalization-insensitive disk holds a home's case-only rename (fix round 1).
   - a `delete` for each root copy (and each copy at `<packageDir>/`) the new artifact no longer lists, when it equals `<HOME_DIR>/<path>` on disk (so a team's own file is never deleted)
   - the CODEOWNERS block from the artifact's specs, through `codeownersSteps(root, config, <the artifact's spec files>, owners)`. With no owners it adds no block and returns the note `set owners in .izzy-ds/codeowners to enable CODEOWNERS`. Its `kitBlocks` go into the draft (round 8, R7-3): an existing block that isn't the kit's by Task 7's line rule becomes a step marked `needs-confirmation`, and applying the sync plan goes through `planConfirmation` and Task 16's `ConfirmDeps` (`Type sync to apply this plan: `, or `--yes`; without a terminal, exit 2 with `izzy-ds sync would replace edited text in <path>; review the diff and re-run with --yes`). The planning run calls `recordPlan(root, plan)` before `writePlan` (Task 3, round 8b).
     - In a consumer the implementation paths come from the home's specs, and a home release must not silently change who approves a consumer's files (fix round 1). So an implementation path under `.github/` or `.izzy-ds/`, a CODEOWNERS host (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) or a package manifest or lockfile (`package.json`, the npm, pnpm, Yarn and Bun lockfiles, `Package.swift`, `Package.resolved`, `Podfile`, `Podfile.lock`, `Cartfile`, the Gradle build and settings scripts, `gradle/libs.versions.toml`, at any depth, letter case ignored) is left out of the block, and each is listed as a note, the way an unrenderable path is.
@@ -1624,7 +1624,7 @@ export async function planSync(root: string, opts: { ref?: string; date: string 
 - With `.izzy-ds/codeowners` holding `@octo-org/design-system` (a test input), the applied consumer's `.github/CODEOWNERS` holds the `izzy-ds` block with the consumer patterns and the Button spec's implementation path. Without `.izzy-ds/codeowners`, no CODEOWNERS file is written and the plan notes `set owners in .izzy-ds/codeowners to enable CODEOWNERS`.
 - A consumer that already has its own root `DESIGN.md` gets the `in the way` conflict. Its file is unchanged, and every other step still applies.
 - `sync --ref izzy-ds-home@0.2.0` changes only `home` in config.json: `home.ref`, `home.commit` and `home.digest` differ, and `home.url` is unchanged.
-- A file dropped from the new artifact gets a `delete`, and so does a root copy it no longer lists. `<HOME_DIR>/dist/artifact.json` never gets a `delete`.
+- A file dropped from the new artifact gets a `delete`, and so does a root copy it no longer lists. `<HOME_DIR>/tokens-dist/artifact.json` never gets a `delete`.
 - A second `sync` over the same, already applied home plans no steps at all: no `delete`, no `create` and no pin `integrate`.
 - `listHomeTags` over a fake `GitRunner` whose stdout lists `refs/tags/izzy-ds-home@0.1.0`, `refs/tags/izzy-ds-home@0.2.0` and `refs/tags/izzy-ds-home@0.2.0^{}` (test inputs) returns `['izzy-ds-home@0.1.0', 'izzy-ds-home@0.2.0']`.
 - `syncCommand`'s output names `<cliCommand(...)> apply` and doesn't match `/npx izzy-ds(?!@\d)/`.
@@ -1632,7 +1632,7 @@ export async function planSync(root: string, opts: { ref?: string; date: string 
   - the artifact lists a symlink
   - it lists a file committed with mode `100755`
   - it lists a path that is a submodule entry (mode `160000`)
-  - it lists `dist/x.sh` or `../x.json`
+  - it lists `tokens-dist/x.sh` or `../x.json`
   - a listed digest is wrong
   - the tag was force-moved to another commit after pinning (`tag … moved`)
   - the spec is `-u/x#v1` or `https://h/x#-c`
@@ -1669,11 +1669,11 @@ git commit -m "feat(lifecycle): sync a verified, data-only home artifact by comm
   - The repository-selecting `GIT_*` variables are removed, and every call on the scratch repository names it with `--git-dir=<scratch>`, never `-C` (discovery, which `safe.bareRepository=explicit` refuses). Every scratch call carries `-c maintenance.auto=false -c gc.auto=0` and the fetch `--no-auto-maintenance`, so no detached `git maintenance` writes into the folder while it is read or removed. The folder is removed with `fs.rm` retries in `finally`; a removal that still fails is a warning naming the folder (a plan note, or appended to the refusal's message), never the outcome.
   - `listHomeTags` keeps only `refs/tags/izzy-ds-home@<version>` with no `/` in the version: ls-remote matches a pattern against the end of a ref name.
 - The scratch repository is made with `--template=` and every call carries `-c core.hooksPath=<scratch>/no-hooks`, a folder that doesn't exist, so neither a template's hooks nor a global `core.hooksPath` runs while the fetch updates its ref. `ls-tree` lists the fetched commit itself.
-- Every fetched file must also be UTF-8 text (a plan's `create` holds text), and no two listed paths (nor one and `dist/artifact.json`) may differ only in letter case or Unicode form.
+- Every fetched file must also be UTF-8 text (a plan's `create` holds text), and no two listed paths (nor one and `tokens-dist/artifact.json`) may differ only in letter case or Unicode form.
 - What a fetch may cost is bounded (fix round 1). `fetchHomeArtifact(root, src, { expectCommit?, git?, maxFiles?, maxTotalBytes? })`; the caps default to `MAX_HOME_FILES` (10,000) and `MAX_HOME_TOTAL_BYTES` (32 MiB, what a plan's JSON can hold once escaped), and a larger value is taken as the default. Each call names the scratch repository's remote `izzy-home`, with its URL as `-c remote.izzy-home.url=<url>`: a filtered fetch registers a promisor remote, and git refuses one named by a path that starts with `/`. The steps:
   1. `fetch --no-auto-maintenance --filter=blob:none --depth=1 --no-tags -- izzy-home refs/tags/<ref>:refs/izzy/home`: the commit and its trees, no blob. A server that ignores the filter sends every blob of the tree. A local home's upload-pack reads only that repository's own config, where `uploadpack.allowFilter` is off by default; git clears `-c` values for a local transport. So the scratch folder is measured, and the home is refused once it is past the total cap, with a message that says to allow filters there.
   2. `rev-parse` (the moved-tag check), then `ls-tree -r -z --full-tree <commit>` without sizes. Each path's mode is checked before any blob is fetched.
-  3. `dist/artifact.json`'s blob, then the listed files' blobs, each set the same way: `cat-file --batch-check` on the ids; a fetch of the missing ones by id (`fetch --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin -- izzy-home`, the ids on stdin, the way git's own lazy fetch asks); the folder measured again against the cap plus pack overhead; `--batch-check` again, each size at most 16 MiB and all together at most the total cap; then one `cat-file --batch` reads the set, each header checked against the id, type and size `--batch-check` gave. More than `maxFiles` listed files is refused, naming the count, before any of them is fetched.
+  3. `tokens-dist/artifact.json`'s blob, then the listed files' blobs, each set the same way: `cat-file --batch-check` on the ids; a fetch of the missing ones by id (`fetch --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin -- izzy-home`, the ids on stdin, the way git's own lazy fetch asks); the folder measured again against the cap plus pack overhead; `--batch-check` again, each size at most 16 MiB and all together at most the total cap; then one `cat-file --batch` reads the set, each header checked against the id, type and size `--batch-check` gave. More than `maxFiles` listed files is refused, naming the count, before any of them is fetched.
 - A failed git call reports git's first `fatal:` or `error:` line, so a warning printed before it (a server ignoring the filter) never hides the reason.
 - A ref must also pass Plan 0's `config.home.ref` rule (`isGitRef`, now exported with `isHomeUrl`), since it is pinned there: `+` and a component starting with `.` are refused. `planSync` parses the re-pinned config before planning it, so a commit `config.home.commit` can't hold (a SHA-256 home) is refused too.
 - `syncSteps` also returns `kitBlocks` (for the draft). A symlink or other non-plain entry under `HOME_DIR` (or a symlinked `.izzy-ds` or `HOME_DIR`) is a `PlanError` naming it, and so is whatever the file system refuses while sync reads the consumer's tree (`EACCES`, `ELOOP`, …), with the path and the error code, so sync exits 2 instead of crashing.
@@ -2011,7 +2011,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   - The templates hold a title and a `## Decisions` section that says the decisions are written with the developer. They hold no values, so the values are left for the design step.
   - `FOUNDATION_PREFIXES` decides where each standard name and each group prefix goes, by whole-segment prefix: color `['color']`, typography `['typography']`, spacing `['space', 'radius', 'size.control', 'size.nav']`, motion `['motion']`, elevation `[]`, accessibility `['focus', 'size.target']`, i18n `[]`. A name goes to the first foundation in `FOUNDATIONS` order whose prefix matches, so `color.focus.ring` is listed under color.
   - `standardTokensFor` keeps `size.target.<p>` only for `p` in `outputs` (Plan 0's rule).
-- **`proposePlatformConfig`** proposes only globs that match existing files: `expandRepoGlobs(root, [glob])` is non-empty, the same expansion the check uses later. Every glob it proposes passes Plan 0's config validation (Task 4's `isPosixGlob`): no `.` segment, no `..`, no absolute alternative, so the config it writes always parses. `generated` is `['dist/**']`, and `gaps` is `[]`. When `packageDir` isn't `.`, every web candidate below, `.storybook` included, is prefixed with `<packageDir>/` (Task 12 fix round 1), since a monorepo's web app lives under its package folder; the ios and android candidates already start with `**`.
+- **`proposePlatformConfig`** proposes only globs that match existing files: `expandRepoGlobs(root, [glob])` is non-empty, the same expansion the check uses later. Every glob it proposes passes Plan 0's config validation (Task 4's `isPosixGlob`): no `.` segment, no `..`, no absolute alternative, so the config it writes always parses. `generated` is `['tokens-dist/**']`, and `gaps` is `[]`. When `packageDir` isn't `.`, every web candidate below, `.storybook` included, is prefixed with `<packageDir>/` (Task 12 fix round 1), since a monorepo's web app lives under its package folder; the ios and android candidates already start with `**`.
   - **web:**
     - `source`: `['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}']`
     - `components`: `['src/components/**/*.{tsx,jsx,vue,svelte,astro}']`
@@ -2076,7 +2076,7 @@ All use `lifecycleStub`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture
 - That consumer without `owners` has no CODEOWNERS step and the note `set owners in .izzy-ds/codeowners to enable CODEOWNERS`. With `owners: ['@octo-org/design-system']` it has the block, after the stub's install steps.
 - Planned files reach the adapters before they exist on disk. A stub `installSteps` records `ctx.plannedFiles` and whether each path it looks up exists on disk while it runs:
   - with an approved proposal and no `tokens/`, `plannedFiles.get(RESOLVER_PATH)` equals the resolver contents `writeTokenSource` plans, and `tokens/izzy-ds.resolver.json` is absent on disk
-  - for the consumer above, `plannedFiles.get('.izzy-ds/home/dist/registry.json')` equals the fixture home's registry text, and the file is absent on disk
+  - for the consumer above, `plannedFiles.get('.izzy-ds/home/tokens-dist/registry.json')` equals the fixture home's registry text, and the file is absent on disk
   - with two stub adapters, the second one's `plannedFiles` holds the first one's `create`
 - `plannedContents` over a `create`, an `integrate` and a `managed-block` on an existing `AGENTS.md` maps them to the `contents`, the `after`, and the file's text with the block inserted. A `managed-block` over unbalanced markers is left out.
 - `proposePlatformConfig('web')` on a repo with `src/locales/en.json` and no `.storybook/` gives `translations: ['src/locales/**/*.json']` and `galleries: []`. With `.storybook/main.ts` and `src/components/Button.stories.tsx` added, `galleries` is `['src/**/<component>.stories.{ts,tsx,js,jsx}', '.storybook/**']`, and the config with it parses.
@@ -2939,7 +2939,7 @@ On a set-up repo with a stub `runCheck` returning literal `CheckReport`s:
 - **tokens**, with registries written as test inputs:
   - `outputs: ['web','android']` and a registry holding every required name except `color.status.error` and `size.target.android` gives exactly two `tokens` problems, naming those two
   - `outputs: ['web']` and a registry with every required name except `size.target.ios` and `size.target.android` gives one `tokens` `ok` item and no problem
-  - a consumer reads the registry at `.izzy-ds/home/dist/registry.json`, and with `outputs: []` no `size.target.<p>` is required
+  - a consumer reads the registry at `.izzy-ds/home/tokens-dist/registry.json`, and with `outputs: []` no `size.target.<p>` is required
   - with no registry file, there is no `tokens` item
 - a `web:compat:stylelint` error unit gives a `versions` problem with its detail
 - a removed izzy-ds hook entry gives a `hooks` problem

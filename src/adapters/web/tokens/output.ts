@@ -1,5 +1,5 @@
 // Web token output (spec §7.2): CSS custom properties per brand and appearance (tokens.css), an optional Tailwind v4
-// theme (tailwind.css) and themes.json, all under <registryRoot>/dist/css. Every CSS file goes through Plan 1's Style
+// theme (tailwind.css) and themes.json, all under <registryRoot>/tokens-dist/css. Every CSS file goes through Plan 1's Style
 // Dictionary harness with `css/variables`; bytes are deterministic (no header, no timestamp, sorted token order).
 //
 // tokens.css is one block per permutation × selector array. The default permutation sits on :root; any other brand
@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { Hooks, PlatformConfig as SdPlatformConfig, TransformedToken } from 'style-dictionary/types';
 import { ConfigError, type Config } from '../../../core/config.js';
 import { cssString, EscapeError } from '../../../core/escape.js';
-import { homeLayout } from '../../../core/layout.js';
+import { OUTPUT_DIR, homeLayout } from '../../../core/layout.js';
 import { platformNames, type DtcgType } from '../../../core/names.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import type { GeneratedFile, Permutation, PlatformTokenOutput, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
@@ -23,9 +23,9 @@ import { appearanceAxes } from './appearance.js';
 import { cssValue } from './values.js';
 import { byCodePoint } from '../../../core/order.js';
 
-export const WEB_OUT = 'dist/css'; // tokens.css, tailwind.css (when outputOptions.web.tailwind), themes.json
+export const WEB_OUT = `${OUTPUT_DIR}/css`; // tokens.css, tailwind.css (when outputOptions.web.tailwind), themes.json
 
-/** Where the web token outputs live: 'dist/css' at a home, '.izzy-ds/home/dist/css' in a consumer. */
+/** Where the web token outputs live: `<OUTPUT_DIR>/css` at a home, `.izzy-ds/home/<OUTPUT_DIR>/css` in a consumer. */
 export function webDistDir(config: Pick<Config, 'role'>): string {
   return path.posix.join(homeLayout(config).registryRoot, WEB_OUT);
 }
@@ -400,7 +400,7 @@ export interface KitCss {
  * - home, both: what the build writes (the tokens generator's rule): this output's stylesheets, and aliases.css when the
  *   project names web aliases; none when web isn't one of the config's outputs. Freshness rebuilds them and compares
  *   bytes, so each is skipped whole. Aliases izzy-ds can't read leave aliases.css out: it is then checked as source.
- * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/dist/css`, design §9.4), all three, since the
+ * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/tokens-dist/css`, design §9.4), all three, since the
  *   home's config isn't there to say which it wrote. The home-artifact check verifies their bytes, but they are still
  *   scanned as source, only token definitions exempt, until the follow-up "web-consumer-css-whole-file-skip" decides the
  *   whole-file skip.

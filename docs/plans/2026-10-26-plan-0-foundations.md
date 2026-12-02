@@ -91,7 +91,7 @@ Expected: FAIL, cannot resolve `src/cli/program.js`, and the build in `beforeAll
   - A `CommanderError` has already printed its own message. Its `exitCode` `0` (`--help`, `--version`) stays `0`; any other value becomes `process.exitCode = 2`.
   - Any other error prints `error: <message>` to stderr, with no stack, and sets `process.exitCode = 2`.
 - `.nvmrc`: `24`.
-- `.gitignore`: `node_modules`, `/dist`, `/native-dist`, `coverage`, `**/.izzy-ds/cache/`, `native/**/build/`, `examples/**/build/`, `.izzy-ds/**/build/`, `**/.gradle/`, `**/DerivedData/`, `**/.astro/`, `examples/izzy/web/dist/`. The `dist` entries are anchored to the repo root (`/dist`), so the example's generated `examples/izzy/dist/**` is committed, as the freshness check requires. Caches (`.izzy-ds/cache`, `.gradle`, `DerivedData`, `.astro`) are ignored everywhere, including under `examples/izzy/`. Native `build/` output is ignored only under `native/`, `examples/` and `.izzy-ds/`: a bare `**/build/` would also ignore the source folders `src/build/` and `test/build/`.
+- `.gitignore`: `node_modules`, `/dist`, `/native-dist`, `coverage`, `**/.izzy-ds/cache/`, `native/**/build/`, `examples/**/build/`, `.izzy-ds/**/build/`, `**/.gradle/`, `**/DerivedData/`, `**/.astro/`, `examples/izzy/web/dist/`. The `dist` entries are anchored to the repo root (`/dist`, the kit's own build). The example's generated `examples/izzy/tokens-dist/**` is committed, as the freshness check requires. Caches (`.izzy-ds/cache`, `.gradle`, `DerivedData`, `.astro`) are ignored everywhere, including under `examples/izzy/`. Native `build/` output is ignored only under `native/`, `examples/` and `.izzy-ds/`: a bare `**/build/` would also ignore the source folders `src/build/` and `test/build/`.
 
 - [ ] **Step 4: Run the tests and the type check**
 
@@ -1157,8 +1157,8 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
   - Every prefix segment must be a real directory with exactly that name: its parent is listed and the entry looked up, so no symlink is ever walked through.
   - Each distinct start directory is walked once per call, and a start inside another start isn't walked again. The start's ancestors are listed only to find it.
   - `resolveInside` runs once per start directory. It doesn't run per file, because below a start the walk never follows a link.
-- **Pruning.** A directory that an exclude names as `<literal>/**` (`dist/**`) is never entered, and neither are `node_modules` and the root's `.git`. Other excludes are matched per file.
-  - Such an exclude removes that whole directory, dot entries included: `dist/**` also removes `dist/.cache/x`, which `path.posix.matchesGlob('dist/.cache/x', 'dist/**')` alone would keep. Excluding a folder means the folder.
+- **Pruning.** A directory that an exclude names as `<literal>/**` (`tokens-dist/**`) is never entered, and neither are `node_modules` and the root's `.git`. Other excludes are matched per file.
+  - Such an exclude removes that whole directory, dot entries included: `tokens-dist/**` also removes `tokens-dist/.cache/x`, which `path.posix.matchesGlob('tokens-dist/.cache/x', 'tokens-dist/**')` alone would keep. Excluding a folder means the folder.
   - Excludes win over includes.
 - **Errors.** A start directory that can't be read throws, and so do the directories on the way to it. That holds however the walk reaches it: with `src/**` and `src/locked/**`, an unreadable `src/locked` throws `EACCES`, though the walk from `src` reaches it first. Any other directory that can't be read (`EACCES`, `EPERM`), or is gone, is skipped. A missing `root` gives `[]`.
 - **It doesn't use `fs.glob`.** On Node 22.20, the engines floor, `fs.glob`'s `**/.*` and `**/.*/**` match nothing, so a fixed `fs.glob` walk would miss every dot path there. `readdir` sees dot entries on every version.
@@ -1176,14 +1176,14 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
 - A symlinked directory pointing outside, and one pointing inside, are never entered. The recorded reads are the root and `real` only, and the result is `['real/a.txt']`.
 - Only regular files are returned: no directories, no symlinks.
 - The result is sorted: `['B.css', 'a.css', 'b/0.css', 'b/a.css', 'z.css']`.
-- `node_modules` at any depth (`node_modules/.bin` included) and the root's `.git` are never returned and never read. An `exclude` glob (`dist/**`) removes its matches, and `src/.git/kept.js` is still found.
+- `node_modules` at any depth (`node_modules/.bin` included) and the root's `.git` are never returned and never read. An `exclude` glob (`tokens-dist/**`) removes its matches, and `src/.git/kept.js` is still found.
 - A root `.git` that is a file isn't returned (`.git`, `.*` and `**/.git` give `.env` and `src/.git`).
 - `src/components/**/*.tsx` reads exactly the root, `src` (both listed to find the start), `src/components` and `src/components/A`. Three globs under `src` read each directory once. `SRC/**/*.tsx` gives `[]`.
-- `**/*.ts` with the excludes `dist/**`, `src/gen/**` and `**/*.test.ts` reads only the root and `src`, and gives `['src/a.ts']`.
+- `**/*.ts` with the excludes `tokens-dist/**`, `src/gen/**` and `**/*.test.ts` reads only the root and `src`, and gives `['src/a.ts']`.
 - 50 files under one start cost at most 2 `fs.promises.realpath` calls.
 - An unreadable `src/locked` is skipped under `src/**/*.ts`. `src/locked/**` rejects with `EACCES`, and so do `src/**` and `src/locked/**` together.
 - For `a{b}`, `x.{ts}`, `x.{ts,tsx}`, `x\{a,b}`, `x{a,b}` and `x.{t{s,sx}}`, over files with literal braces in their names, the result equals the files `path.posix.matchesGlob` matches.
-- 10 globs over 20,040 files (a web-app-shaped tree, with `dist/**` excluded) finish in under 2 s locally and under 6 s when `isCI()` (shared runners are slower). On this Mac it takes about 140 ms on Node 22.20 and later.
+- 10 globs over 20,040 files (a web-app-shaped tree, with `tokens-dist/**` excluded) finish in under 2 s locally and under 6 s when `isCI()` (shared runners are slower). On this Mac it takes about 140 ms on Node 22.20 and later.
 - A missing root gives `[]`.
 - The hygiene test (Task 2) pins that `glob.ts` imports no write API.
 
@@ -1304,7 +1304,7 @@ export interface Registry {
   generated: Record<Platform, string[]>;   // repo-relative POSIX paths of generated files per platform
   orphans?: string[];                       // listed outputs izzy-ds build kept and reported (Plan 1 Task 9; PR #14 Codex round 3), repo-relative POSIX
 }
-export const REGISTRY_PATH = 'dist/registry.json';
+export const REGISTRY_PATH = 'tokens-dist/registry.json';
 export class RegistryError extends Error {             // name = 'RegistryError'
   constructor(message: string);
 }
@@ -1712,7 +1712,7 @@ export const trustExecutables: TrustExecutableResolver[] = [];
 - `homeLayout`:
   - Roles `home` and `both`: `{ specs: 'specs', foundations: 'specs/foundations', product: 'PRODUCT.md', design: 'DESIGN.md', registryRoot: '.', tokens: 'tokens', sidecar: '.impeccable/design.json' }`.
   - Role `consumer`: `{ specs: '.izzy-ds/home/specs', foundations: '.izzy-ds/home/specs/foundations', product: '.izzy-ds/home/PRODUCT.md', design: '.izzy-ds/home/DESIGN.md', registryRoot: '.izzy-ds/home', tokens: '.izzy-ds/home/tokens', sidecar: '.izzy-ds/home/.impeccable/design.json' }`.
-  - Platform token outputs live under `<registryRoot>/dist/` (each adapter documents its own subpath).
+  - Platform token outputs live under `<registryRoot>/tokens-dist/` (each adapter documents its own subpath).
   - `loadRegistry` (Task 7) takes `join(repoRoot, homeLayout(config).registryRoot)`.
 - `trustExecutables` is the fifth registry (Task 8's rule applies). Plan 0 has no emptiness test for it, or for any registry.
 - `loadNativeManifest` validates the file with zod: `{ version: 1, files: Record<string, 'sha256:<64 hex>'> }`. It first `lstat`s `native-dist/manifest.json`. That refuses any symlinked manifest, even one pointing inside the package, and anything that isn't a regular file (a FIFO would block the read). `readTextSafe(pkgRoot, 'native-dist/manifest.json')` then reads it contained, so a manifest reached through a `native-dist` symlink that leaves the package is refused too. A symlink, a non-regular file, an escape, a read failure, invalid JSON or a schema mismatch throws `NativeIntegrityError` with path `native-dist/manifest.json`.

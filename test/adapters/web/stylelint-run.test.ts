@@ -569,7 +569,7 @@ describe('kitStylelintConfig', () => {
     registry,
     tailwind: { '--color-x': 'color.x' },
     feeds: { '--gap': ['space'] },
-    generated: ['dist/**'],
+    generated: ['tokens-dist/**'],
     root: '/abs/repo',
     variables: { $gap: ['13px'] },
     functions: ['twice'],
@@ -593,7 +593,7 @@ describe('kitStylelintConfig', () => {
     for (const r of ['property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) expect(rules[r]).toBe('flow-relative');
     for (const r of Object.values(RULES)) {
       expect(rules[r]).toEqual([true, {
-        registry, tailwind: input.tailwind, feeds: { '--gap': ['space'] }, generated: ['dist/**'], root: '/abs/repo',
+        registry, tailwind: input.tailwind, feeds: { '--gap': ['space'] }, generated: ['tokens-dist/**'], root: '/abs/repo',
         variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report',
       }]);
     }
@@ -688,8 +688,8 @@ describe('izzy-ds/stylelint/editor (built)', () => {
     const script = [
       `const { default: config } = await import(${JSON.stringify(pathToFileURL(editor).href)});`,
       `const { default: stylelint } = await import(${JSON.stringify(stylelintUrl)});`,
-      // Test input: dist/** is generated in the fixture's config.
-      `const res = await stylelint.lint({ code: '.a { color: #777; }', codeFilename: ${JSON.stringify(path.join(root, 'dist/gen.css'))}, config });`,
+      // Test input: tokens-dist/** is generated in the fixture's config.
+      `const res = await stylelint.lint({ code: '.a { color: #777; }', codeFilename: ${JSON.stringify(path.join(root, 'tokens-dist/gen.css'))}, config });`,
       'console.log(JSON.stringify(res.results[0].warnings.map((w) => w.rule).sort()));',
     ].join('\n');
     for (const cwd of [root, path.join(root, 'src')]) {
@@ -745,14 +745,14 @@ describe('izzy-ds/stylelint/editor (built)', () => {
     try {
       // Test input: the fixture's config and registry, a broken themes.json, and the kit's packages.
       mkdirSync(path.join(dir, '.izzy-ds'));
-      mkdirSync(path.join(dir, 'dist/css'), { recursive: true });
+      mkdirSync(path.join(dir, 'tokens-dist/css'), { recursive: true });
       copyFileSync(path.join(root, '.izzy-ds/config.json'), path.join(dir, '.izzy-ds/config.json'));
-      copyFileSync(path.join(root, 'dist/registry.json'), path.join(dir, 'dist/registry.json'));
-      writeFileSync(path.join(dir, 'dist/css/themes.json'), '{ "tailwind": ');
+      copyFileSync(path.join(root, 'tokens-dist/registry.json'), path.join(dir, 'tokens-dist/registry.json'));
+      writeFileSync(path.join(dir, 'tokens-dist/css/themes.json'), '{ "tailwind": ');
       symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(dir, 'node_modules'), 'dir');
       const r = importEditor(dir);
       expect(r.status).not.toBe(0);
-      expect(r.stderr).toContain('dist/css/themes.json: not valid JSON');
+      expect(r.stderr).toContain('tokens-dist/css/themes.json: not valid JSON');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

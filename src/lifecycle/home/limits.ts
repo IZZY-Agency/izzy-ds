@@ -1,9 +1,9 @@
 // What a home artifact may hold, checked by the consumer's fetch (git.ts) and by the home's own build (artifact.ts, A4-11),
 // so a release no consumer can install is refused when it is built.
-/** The largest file a home artifact may hold (dist/artifact.json included). */
+/** The largest file a home artifact may hold (tokens-dist/artifact.json included). */
 export const MAX_HOME_FILE_BYTES = 16 * 1024 * 1024;
 /**
- * The most a home's mirrored files (dist/artifact.json included) may hold together, and the most its scratch folder may
+ * The most a home's mirrored files (tokens-dist/artifact.json included) may hold together, and the most its scratch folder may
  * hold after the fetch of the tag's commit and trees. Every mirrored byte becomes a plan step's text, written into
  * plan.json and plan.diff and hashed again, so this is what a plan can hold (fix round 1: 256 MiB could pass V8's
  * longest string once escaped).

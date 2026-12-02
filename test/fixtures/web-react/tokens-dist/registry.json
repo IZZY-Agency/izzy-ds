@@ -4,7 +4,7 @@
   "tokens": [],
   "generated": {
     "web": [
-      "dist/css/themes.json"
+      "tokens-dist/css/themes.json"
     ],
     "ios": [],
     "android": []

@@ -87,9 +87,9 @@ describe('izzy-ds/stylelint/editor (built) parses markup with the same postcss-h
     try {
       // Test inputs: the web-css fixture's config and registry, the kit's packages, and a planted postcss-styl.
       mkdirSync(path.join(dir, '.izzy-ds'));
-      mkdirSync(path.join(dir, 'dist'));
+      mkdirSync(path.join(dir, 'tokens-dist'));
       writeFileSync(path.join(dir, '.izzy-ds/config.json'), readFileSync(path.join(fixtureRoot, '.izzy-ds/config.json')));
-      writeFileSync(path.join(dir, 'dist/registry.json'), readFileSync(path.join(fixtureRoot, 'dist/registry.json')));
+      writeFileSync(path.join(dir, 'tokens-dist/registry.json'), readFileSync(path.join(fixtureRoot, 'tokens-dist/registry.json')));
       mkdirSync(path.join(dir, 'node_modules'));
       for (const name of ['stylelint', 'stylelint-declaration-strict-value', 'postcss-html', 'postcss-scss', 'postcss-less']) {
         symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(dir, 'node_modules', name), 'dir');

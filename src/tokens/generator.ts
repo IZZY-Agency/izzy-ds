@@ -11,7 +11,7 @@ import { BuildError } from '../build/build-error.js';
 import type { Adapter } from '../core/adapter.js';
 import type { CompatIssue } from '../core/compat.js';
 import { ConfigError, type Config } from '../core/config.js';
-import { homeLayout, type HomeLayout } from '../core/layout.js';
+import { OUTPUT_DIR, homeLayout, type HomeLayout } from '../core/layout.js';
 import { REGISTRY_PATH } from '../core/registry.js';
 import { isRepoPath, readBytesSafe, UnsafePathError } from '../core/safe-fs.js';
 import type { GeneratedFile, Generator } from '../core/seams.js';
@@ -106,12 +106,12 @@ function parseOutputOptions(p: Platform, adapter: TokenOutputAdapter, config: Co
   throw new ConfigError([`outputOptions.${p}`, ...issue.path.map(String)].join('.'), issue.message);
 }
 
-// A platform's output path: under dist/ (Global Constraints), not one this generator writes, not returned before.
+// A platform's output path: under the output folder (OUTPUT_DIR; Global Constraints), not one this generator writes, not returned before.
 function checkOutputPath(p: Platform, rel: unknown, owners: ReadonlyMap<string, Platform>): string {
   const where = { generator: NAME, path: String(rel) };
-  if (typeof rel !== 'string' || !isRepoPath(rel) || !rel.startsWith('dist/'))
+  if (typeof rel !== 'string' || !isRepoPath(rel) || !rel.startsWith(`${OUTPUT_DIR}/`))
     throw new BuildError(
-      `the ${p} token output returned ${q(String(rel))}, which is not under dist/; platform token outputs live under dist/`,
+      `the ${p} token output returned ${q(String(rel))}, which is not under ${OUTPUT_DIR}/; platform token outputs live under ${OUTPUT_DIR}/`,
       where,
     );
   if (OWN_PATHS.has(rel)) throw new BuildError(`the ${p} token output returned ${q(rel)}, which izzy-ds build writes itself`, where);
