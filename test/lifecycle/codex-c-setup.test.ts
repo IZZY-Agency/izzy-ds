@@ -73,14 +73,14 @@ describe('A4-5: the build step names the orphans the build deletes', { timeout: 
   it('a stale aliases.css the build removes is listed, and is what runBuild removes', async () => {
     const r = await home();
     await runBuild(r.root, await loadConfig(r.root), generators);
-    expect(fs.existsSync(path.join(r.root, 'dist/css/aliases.css'))).toBe(true);
+    expect(fs.existsSync(path.join(r.root, 'tokens-dist/css/aliases.css'))).toBe(true);
     fs.rmSync(path.join(r.root, 'tokens/aliases.json'));
     const plan = await planSetup(r.root, opts(), { adapters: [web()], env: r.env });
     const description = buildStep(plan)?.description ?? '';
-    expect(description).toMatch(/; it deletes dist\/css\/aliases\.css$/);
+    expect(description).toMatch(/; it deletes tokens-dist\/css\/aliases\.css$/);
     expect(description.split('; it deletes ')[0]).not.toContain('aliases.css');
     const built = await runBuild(r.root, await loadConfig(r.root), generators);
-    expect(built.removed).toEqual(['dist/css/aliases.css']);
+    expect(built.removed).toEqual(['tokens-dist/css/aliases.css']);
   });
 });
 

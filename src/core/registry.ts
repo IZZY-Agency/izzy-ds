@@ -1,4 +1,4 @@
-// The registry: every token with its platform names, written to dist/registry.json by the generators (Plan 0 Task 7).
+// The registry: every token with its platform names, written to tokens-dist/registry.json by the generators (Plan 0 Task 7).
 import { z } from 'zod';
 import { OUTPUT_DIR } from './layout.js';
 import { isValidTokenName, type DtcgType, type PlatformNames } from './names.js';

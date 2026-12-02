@@ -21,7 +21,7 @@ function artifactJson(paths: string[]): string {
 
 describe('artifactTreeProblem (R4-9)', () => {
   it('accepts a tree every disk can hold', () => {
-    expect(artifactTreeProblem(['specs/foundations/header.md', 'specs/foundations/notes/a.md', 'dist/registry.json', 'PRODUCT.md'])).toBeNull();
+    expect(artifactTreeProblem(['specs/foundations/header.md', 'specs/foundations/notes/a.md', 'tokens-dist/registry.json', 'PRODUCT.md'])).toBeNull();
   });
 
   it('refuses a file and a folder that fold to one name, in either order', () => {
@@ -35,10 +35,10 @@ describe('artifactTreeProblem (R4-9)', () => {
     });
   });
 
-  it('refuses a folder at the artifact’s own path, and a file where dist/ must be a folder', () => {
-    expect(artifactTreeProblem(['dist/Artifact.json/x.md'])?.reason).toBe(`needs a folder where ${ARTIFACT_PATH} is a file on a case-insensitive disk`);
-    expect(artifactTreeProblem(['DIST'])?.reason).toBe(`is a file where ${ARTIFACT_PATH} needs a folder of that name on a case-insensitive disk`);
-    expect(artifactTreeProblem(['dist/ARTIFACT.json'])?.reason).toBe(`and ${ARTIFACT_PATH} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both`);
+  it('refuses a folder at the artifact’s own path, and a file where tokens-dist/ must be a folder', () => {
+    expect(artifactTreeProblem(['tokens-dist/Artifact.json/x.md'])?.reason).toBe(`needs a folder where ${ARTIFACT_PATH} is a file on a case-insensitive disk`);
+    expect(artifactTreeProblem(['TOKENS-DIST'])?.reason).toBe(`is a file where ${ARTIFACT_PATH} needs a folder of that name on a case-insensitive disk`);
+    expect(artifactTreeProblem(['tokens-dist/ARTIFACT.json'])?.reason).toBe(`and ${ARTIFACT_PATH} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both`);
   });
 
   it('refuses folded duplicates and Unicode forms', () => {

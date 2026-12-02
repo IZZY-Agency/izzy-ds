@@ -379,7 +379,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(plan.steps.find((s) => s.kind === 'managed-block' && s.path === 'PRODUCT.md')).toEqual(
       expect.objectContaining({ marker: PRODUCT_FACTS_MARKER, block: productFactsBlock(config) }),
     );
-    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['izzy-ds', 'build', '--only-delete=', '--only-write=specs/index.md,DESIGN.md,.impeccable/design.json,.github/CODEOWNERS'] })); // a first build deletes nothing (cross item c/1); it writes outside dist/ only what it names (re-check 4 T3-6)
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['izzy-ds', 'build', '--only-delete=', '--only-write=specs/index.md,DESIGN.md,.impeccable/design.json,.github/CODEOWNERS'] })); // a first build deletes nothing (cross item c/1); it writes outside tokens-dist/ only what it names (re-check 4 T3-6)
     expect(ctx?.packageManager).toBe('npm');
     expect(ctx?.mode).toBe('init');
     expect(plan.phase).toBe('setup');
@@ -557,7 +557,7 @@ describe('proposePlatformConfig', () => {
       level: 'strict',
       gaps: [],
       source: ['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}'],
-      generated: ['dist/**'],
+      generated: ['tokens-dist/**'],
       components: [],
       galleries: [],
       translations: ['src/locales/**/*.json'],
@@ -635,7 +635,7 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     expect(config.outputs).toEqual([]);
     expect(config.home).toEqual({ url: HOME_URL, ref: HOME_TAG, commit: homeCommit, digest: homeDigest });
     const paths = stepPaths(plan);
-    const registry = paths.indexOf('.izzy-ds/home/dist/registry.json');
+    const registry = paths.indexOf('.izzy-ds/home/tokens-dist/registry.json');
     expect(registry).toBeGreaterThan(0);
     expect(paths).toContain('PRODUCT.md');
     expect(registry).toBeLessThan(paths.indexOf(STUB_STEP.path));
@@ -671,8 +671,8 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     const r = consumerRepo();
     let registry: string | undefined;
     let onDisk = true;
-    await setup(r, consumerOpts(), [webStub((ctx) => ((registry = ctx.plannedFiles.get('.izzy-ds/home/dist/registry.json')), (onDisk = exists(r.root, '.izzy-ds/home/dist/registry.json')), [STUB_STEP]))]);
-    expect(registry).toBe(read(homeSrc, 'dist/registry.json'));
+    await setup(r, consumerOpts(), [webStub((ctx) => ((registry = ctx.plannedFiles.get('.izzy-ds/home/tokens-dist/registry.json')), (onDisk = exists(r.root, '.izzy-ds/home/tokens-dist/registry.json')), [STUB_STEP]))]);
+    expect(registry).toBe(read(homeSrc, 'tokens-dist/registry.json'));
     expect(onDisk).toBe(false);
   });
 });
@@ -739,7 +739,7 @@ describe('a consumer setup whose fetch leaves its scratch folder', { timeout: SL
       const plan = await planSetup(r.root, base(consumerOpts()), { adapters: [webStub()], git: locking, env: r.env }).then(seen);
       expect(scratch).not.toBe('');
       expect(plan.notes).toContainEqual(expect.stringContaining(scratch));
-      expect(stepPaths(plan)).toContain('.izzy-ds/home/dist/registry.json');
+      expect(stepPaths(plan)).toContain('.izzy-ds/home/tokens-dist/registry.json');
     } finally {
       if (scratch !== '') {
         fs.chmodSync(path.join(scratch, 'locked'), 0o755);
@@ -1263,7 +1263,7 @@ describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
     const home = path.join(r.root, HOME_URL);
     git(home, 'commit', '-q', '--allow-empty', '-m', 'the tag moves (test input)');
     git(home, 'tag', '-f', HOME_TAG);
-    const mirror = read(r.root, '.izzy-ds/home/dist/artifact.json');
+    const mirror = read(r.root, '.izzy-ds/home/tokens-dist/artifact.json');
     const moved = await setup(r, consumerOpts()).catch((e: unknown) => e);
     expect(moved).toBeInstanceOf(PlanError);
     expect((moved as Error).message).toContain(`tag ${HOME_TAG} moved: pinned ${homeCommit}, now `);
@@ -1277,7 +1277,7 @@ describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
     expect(pinned).toBeInstanceOf(PlanError);
     expect((pinned as Error).message).toContain(`publishes artifact ${homeDigest}, not the pinned ${other}`);
     expect((pinned as Error).message).toMatch(/ sync --ref <tag>/);
-    expect(read(r.root, '.izzy-ds/home/dist/artifact.json')).toBe(mirror);
+    expect(read(r.root, '.izzy-ds/home/tokens-dist/artifact.json')).toBe(mirror);
 
     // PR #21 review: a --home that contradicts the pin names sync --ref (the pin moves only through it), never update
     write(r.root, CONFIG_PATH, JSON.stringify({ ...config, home: { ...config.home, ref: 'izzy-ds-home@0.2.0' } }, null, 2) + '\n'); // test input: a later sync --ref

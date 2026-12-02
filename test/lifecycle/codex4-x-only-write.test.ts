@@ -1,5 +1,5 @@
 // Codex re-check 4 T3-6, T4-2 (a/cross §1), end to end. Invariant: the build an approved setup plan runs writes outside
-// dist/ only a destination the plan named (`--only-write=`, runBuild's allowWrites). The plan is made for a home whose
+// tokens-dist/ only a destination the plan named (`--only-write=`, runBuild's allowWrites). The plan is made for a home whose
 // team keeps its owners in docs/CODEOWNERS; a .github/CODEOWNERS added before apply outranks it (codeownersPath), so the
 // build would pick it now. Apply runs the plan's own build step through the registered CLI action (in process, the argv
 // as the plan holds it), which refuses before its first write: the apply stops with exit 2 from that step, rolls back,
@@ -84,7 +84,7 @@ function cliRunner(): { calls: string[][]; runner: CommandRunner } {
 
 beforeEach(() => isolateGit());
 
-describe('T3-6, T4-2: the plan\'s build writes outside dist/ only a destination the plan named', { timeout: SLOW }, () => {
+describe('T3-6, T4-2: the plan\'s build writes outside tokens-dist/ only a destination the plan named', { timeout: SLOW }, () => {
   it('a .github/CODEOWNERS added after planning docs/CODEOWNERS: the build step refuses it, nothing is rewritten, the apply rolls back', async () => {
     const root = fs.realpathSync.native(await copyFixture('basic'));
     write(root, 'package.json', PKG);

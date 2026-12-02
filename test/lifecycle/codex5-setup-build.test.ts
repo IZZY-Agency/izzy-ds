@@ -1,5 +1,5 @@
 // Codex pass 5 U1-3 / U3-1 / U4-3. Invariant: a setup plan's (init, adopt) build step names what it may write outside
-// dist/ (`--only-write=`): today's planner always emits it (setup.ts), so a saved setup plan whose build step lacks it
+// tokens-dist/ (`--only-write=`): today's planner always emits it (setup.ts), so a saved setup plan whose build step lacks it
 // was made by an earlier unreleased revision and apply refuses it before any write, asking to plan the setup again;
 // rollback never asks (rollbackLocked runs no step check). The plan is made by today's planner, then its build step is
 // stripped of `--only-write=` and its digest made again, as that earlier revision saved it. The token fixture is the
@@ -112,7 +112,7 @@ describe('U1-3/U3-1/U4-3: a saved setup plan whose build step has no --only-writ
       (e: unknown) => e,
     );
     expect(err).toBeInstanceOf(OwnershipError);
-    expect((err as Error).message).toMatch(/init may not run izzy-ds build --only-delete=\S*: a setup plan's build names what it writes outside dist\/ \(--only-write=\); this plan was made by an earlier revision of izzy-ds: plan the setup again \(the same command, with the same options\), then apply/);
+    expect((err as Error).message).toMatch(/init may not run izzy-ds build --only-delete=\S*: a setup plan's build names what it writes outside tokens-dist\/ \(--only-write=\); this plan was made by an earlier revision of izzy-ds: plan the setup again \(the same command, with the same options\), then apply/);
     expect(calls).toEqual([]);
     expect(snapshot(root)).toEqual(before);
     expect(read(root, '.github/CODEOWNERS')).toBe(GITHUB_OWNERS);

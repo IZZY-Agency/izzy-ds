@@ -48,7 +48,7 @@ describe('izzy-ds check after izzy-ds build, with the registered web adapter', (
   it('passes the token source, every fresh output and the contrast pairs', () => {
     expect(pairs(results, 'core:tokens:')).toEqual([['core:tokens:source', 'pass']]);
     const fresh = pairs(results, 'core:freshness');
-    expect(fresh.map(([u]) => u)).toEqual(expect.arrayContaining(['core:freshness:dist/css/tokens.css', 'core:freshness:dist/css/themes.json', 'core:freshness:dist/registry.json', 'core:freshness:DESIGN.md']));
+    expect(fresh.map(([u]) => u)).toEqual(expect.arrayContaining(['core:freshness:tokens-dist/css/tokens.css', 'core:freshness:tokens-dist/css/themes.json', 'core:freshness:tokens-dist/registry.json', 'core:freshness:DESIGN.md']));
     expect(fresh.every(([, o]) => o === 'pass')).toBe(true);
     const contrast = pairs(results, 'core:contrast');
     expect(contrast.length).toBeGreaterThan(0);
@@ -70,10 +70,10 @@ describe('izzy-ds check after izzy-ds build, with the registered web adapter', (
   });
 
   it('fails freshness once a generated file is edited', async () => {
-    appendFileSync(path.join(root, 'dist/css/tokens.css'), '/* edited by hand: test input */\n');
+    appendFileSync(path.join(root, 'tokens-dist/css/tokens.css'), '/* edited by hand: test input */\n');
     const report = await check();
     expect(report.results.filter((r) => r.unit.startsWith('core:freshness') && r.outcome !== 'pass').map((r) => [r.unit, r.outcome, r.findings.map((f) => f.rule)])).toEqual([
-      ['core:freshness:dist/css/tokens.css', 'fail', ['core/stale-output']],
+      ['core:freshness:tokens-dist/css/tokens.css', 'fail', ['core/stale-output']],
     ]);
     expect(report.evaluation.exitCode).toBe(1);
   }, 120_000);

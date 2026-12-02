@@ -126,10 +126,10 @@ describe('runSource on test/fixtures/web-source', () => {
 
   it('gives no tool units to generated files', async () => {
     const ids = units.map((u) => u.unit);
-    expect(ids.filter((id) => id.includes('dist/css/'))).toEqual([]);
+    expect(ids.filter((id) => id.includes('tokens-dist/css/'))).toEqual([]);
     expect(ids.filter((id) => id.endsWith(':src/i18n/en-XA.json'))).toEqual(['web:source:pseudo-locale:src/i18n/en-XA.json']);
     const files = await sourceFiles(await ctxOf(fixture));
-    expect([...files.css, ...files.markup, ...files.scripts].filter((f) => f.startsWith('dist/'))).toEqual([]);
+    expect([...files.css, ...files.markup, ...files.scripts].filter((f) => f.startsWith('tokens-dist/'))).toEqual([]);
   });
 
   it('reports the stale pseudo-locale file', () => {
@@ -260,7 +260,7 @@ describe('runSource on changed copies of the fixture', () => {
     const root = copyOf((r) => {
       const config = JSON.parse(readFileSync(path.join(r, '.izzy-ds/config.json'), 'utf8')) as Record<string, unknown>;
       mkdirSync(path.join(r, '.izzy-ds/home'), { recursive: true });
-      renameSync(path.join(r, 'dist'), path.join(r, '.izzy-ds/home/dist'));
+      renameSync(path.join(r, 'tokens-dist'), path.join(r, '.izzy-ds/home/tokens-dist'));
       renameSync(path.join(r, 'DESIGN.md'), path.join(r, '.izzy-ds/home/DESIGN.md'));
       // test input: a consumer's home pin (not a real repository)
       config.role = 'consumer';
@@ -477,7 +477,7 @@ describe('sourceFiles and valueScope', () => {
       scripts: ['src/Button.tsx', 'src/notes.ts', 'src/util.ts'],
       unsupported: ['src/legacy.sass', 'src/legacy.styl'],
     });
-    const scoped = await sourceFiles(await ctxOf(fixture, { all: false, files: ['src/a.css', 'src/util.ts', 'dist/css/tokens.css'], components: [] }));
+    const scoped = await sourceFiles(await ctxOf(fixture, { all: false, files: ['src/a.css', 'src/util.ts', 'tokens-dist/css/tokens.css'], components: [] }));
     expect(scoped).toEqual({ css: ['src/a.css'], markup: [], scripts: ['src/util.ts'], unsupported: [] });
   });
 

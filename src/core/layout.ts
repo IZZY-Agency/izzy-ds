@@ -18,7 +18,7 @@ export const HOME_DIR = '.izzy-ds/home';
  * registry, the aliases CSS and the home artifact. Every path in it is built from this one name; test/repo/output-dir.test.ts
  * fails on the name written anywhere else in src.
  */
-export const OUTPUT_DIR = 'dist';
+export const OUTPUT_DIR = 'tokens-dist';
 
 const AT_ROOT: HomeLayout = {
   specs: 'specs',

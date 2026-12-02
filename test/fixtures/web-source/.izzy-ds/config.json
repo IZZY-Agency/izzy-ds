@@ -9,7 +9,7 @@
   "platforms": {
     "web": {
       "level": "strict",
-      "source": ["src/**/*", "dist/css/**"],
+      "source": ["src/**/*", "tokens-dist/css/**"],
       "generated": ["src/i18n/*-XA.json"],
       "options": { "i18n": { "catalogs": [{ "path": "src/i18n/{locale}.json" }] } }
     }

@@ -28,7 +28,7 @@ const text = (f: GeneratedFile | undefined): string => {
   if (f === undefined) throw new Error('file missing');
   return typeof f.contents === 'string' ? f.contents : Buffer.from(f.contents).toString('utf8');
 };
-const file = (files: GeneratedFile[], name: string) => text(files.find((f) => f.path === `dist/css/${name}`));
+const file = (files: GeneratedFile[], name: string) => text(files.find((f) => f.path === `tokens-dist/css/${name}`));
 
 // The reset tailwind.css opens with: every Tailwind 4.3.3 theme namespace whose utilities set a constrained property,
 // in theme.css order. --breakpoint and --container stay (responsive and container-query variants), and so do
@@ -161,11 +161,11 @@ describe('projectionOf', () => {
 });
 
 describe('webDistDir', () => {
-  it('is dist/css at a home and under the mounted home in a consumer', () => {
-    expect(WEB_OUT).toBe('dist/css');
-    expect(webDistDir({ role: 'both' })).toBe('dist/css');
-    expect(webDistDir({ role: 'home' })).toBe('dist/css');
-    expect(webDistDir({ role: 'consumer' })).toBe('.izzy-ds/home/dist/css');
+  it('is tokens-dist/css at a home and under the mounted home in a consumer', () => {
+    expect(WEB_OUT).toBe('tokens-dist/css');
+    expect(webDistDir({ role: 'both' })).toBe('tokens-dist/css');
+    expect(webDistDir({ role: 'home' })).toBe('tokens-dist/css');
+    expect(webDistDir({ role: 'consumer' })).toBe('.izzy-ds/home/tokens-dist/css');
   });
 });
 
@@ -200,11 +200,11 @@ describe('webTokenOutput.generate', () => {
   it('is the web platform', () => expect(webTokenOutput.platform).toBe('web'));
 
   it('returns tokens.css and themes.json, plus tailwind.css when outputOptions.web.tailwind is true', async () => {
-    expect((await webTokenOutput.generate(twoBrandSet(), config())).map((f) => f.path)).toEqual(['dist/css/tokens.css', 'dist/css/themes.json']);
+    expect((await webTokenOutput.generate(twoBrandSet(), config())).map((f) => f.path)).toEqual(['tokens-dist/css/tokens.css', 'tokens-dist/css/themes.json']);
     expect((await webTokenOutput.generate(twoBrandSet(), TAILWIND)).map((f) => f.path)).toEqual([
-      'dist/css/tokens.css',
-      'dist/css/tailwind.css',
-      'dist/css/themes.json',
+      'tokens-dist/css/tokens.css',
+      'tokens-dist/css/tailwind.css',
+      'tokens-dist/css/themes.json',
     ]);
   });
 
@@ -374,10 +374,10 @@ describe('webTokenOutput.generate', () => {
 
   it('reads outputOptions.web only: platforms.web.options never turns Tailwind on', async () => {
     const viaPlatform = config({ platforms: { web: { level: 'observe', options: { tailwind: true } } } });
-    expect((await webTokenOutput.generate(twoBrandSet(), viaPlatform)).map((f) => f.path)).not.toContain('dist/css/tailwind.css');
+    expect((await webTokenOutput.generate(twoBrandSet(), viaPlatform)).map((f) => f.path)).not.toContain('tokens-dist/css/tailwind.css');
     const noPlatform = config({ outputOptions: { web: { tailwind: true } } });
     expect(noPlatform.platforms.web).toBeUndefined();
-    expect((await webTokenOutput.generate(twoBrandSet(), noPlatform)).map((f) => f.path)).toContain('dist/css/tailwind.css');
+    expect((await webTokenOutput.generate(twoBrandSet(), noPlatform)).map((f) => f.path)).toContain('tokens-dist/css/tailwind.css');
   });
 
   it('refuses invalid output options with a ConfigError naming the field', async () => {

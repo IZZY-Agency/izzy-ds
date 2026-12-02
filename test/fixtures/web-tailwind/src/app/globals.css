@@ -1,6 +1,6 @@
 /* Test input for izzy-ds tests (Plan 4 Task 22): the Tailwind entry, as a Next.js app's globals.css imports it. */
 @import "tailwindcss";
-@import "../../dist/css/tailwind.css";
+@import "../../tokens-dist/css/tailwind.css";
 @source inline("p-px");
 
 @utility my-pad {

@@ -189,14 +189,14 @@ describe('classification', () => {
   it('classifies generated paths, including a platform generated glob and registry outputs', async () => {
     await writeRepoFile(
       root,
-      'dist/registry.json',
+      'tokens-dist/registry.json',
       JSON.stringify({ version: 1, prefix: 'izzy', tokens: [], generated: { web: ['src/styles/tokens.css'], ios: [], android: [] } }),
     );
     const own = await loadOwnership(
       root,
       bothText({ outputs: ['ios'], platforms: { ios: { level: 'observe', generated: ['ios/App/Generated/**'] } } }),
     );
-    for (const p of ['dist/tokens.css', 'dist/.cache/x', 'specs/index.md', '.izzy-ds/home/specs/button.md', '.izzy-ds/home/.impeccable/design.json', 'ios/App/Generated/Tokens.swift', 'src/styles/tokens.css']) {
+    for (const p of ['tokens-dist/tokens.css', 'tokens-dist/.cache/x', 'specs/index.md', '.izzy-ds/home/specs/button.md', '.izzy-ds/home/.impeccable/design.json', 'ios/App/Generated/Tokens.swift', 'src/styles/tokens.css']) {
       expect(own.classify(p), p).toBe('generated');
     }
   });
@@ -311,9 +311,9 @@ describe('assertAllowed', () => {
   const ok = (command: LifecycleCommand, step: ApplyStep, own: Ownership = both, journal: Journal = J) =>
     expect(() => assertAllowed(command, step, own, journal)).not.toThrow();
 
-  it('allows a kit create at an unlisted path for init, and refuses a project create under dist/', () => {
+  it('allows a kit create at an unlisted path for init, and refuses a project create under tokens-dist/', () => {
     ok('init', { kind: 'create', path: 'src/pages/[locale]/izzy-ds/states/[component]/[state].astro', contents: 'x', owner: 'kit' });
-    expectRefused('init', { kind: 'create', path: 'dist/tokens.css', contents: 'x', owner: 'project' }, both, J, 'owner-mismatch');
+    expectRefused('init', { kind: 'create', path: 'tokens-dist/tokens.css', contents: 'x', owner: 'project' }, both, J, 'owner-mismatch');
   });
 
   it('create on a project path: init and adopt', () => {
@@ -324,11 +324,11 @@ describe('assertAllowed', () => {
   });
 
   it("create on a generated path: init and adopt; sync only under .izzy-ds/home/ and for a consumer's root copies", () => {
-    ok('init', { kind: 'create', path: 'dist/tokens.css', contents: 'x', owner: 'generated' });
-    ok('sync', { kind: 'create', path: '.izzy-ds/home/dist/registry.json', contents: 'x', owner: 'generated' }, consumer);
+    ok('init', { kind: 'create', path: 'tokens-dist/tokens.css', contents: 'x', owner: 'generated' });
+    ok('sync', { kind: 'create', path: '.izzy-ds/home/tokens-dist/registry.json', contents: 'x', owner: 'generated' }, consumer);
     ok('sync', { kind: 'create', path: 'DESIGN.md', contents: 'x', owner: 'generated' }, consumer);
     ok('init', { kind: 'create', path: 'DESIGN.md', contents: 'x', owner: 'generated' }, consumer);
-    expectRefused('sync', { kind: 'create', path: 'dist/tokens.css', contents: 'x', owner: 'generated' }, consumer, J, 'generated-create');
+    expectRefused('sync', { kind: 'create', path: 'tokens-dist/tokens.css', contents: 'x', owner: 'generated' }, consumer, J, 'generated-create');
     expectRefused('sync', { kind: 'create', path: 'PRODUCT.md', contents: 'x', owner: 'generated' }, both, J, 'generated-create');
     expectRefused('update', { kind: 'create', path: 'DESIGN.md', contents: 'x', owner: 'generated' }, consumer, J, 'generated-create');
   });
@@ -358,7 +358,7 @@ describe('assertAllowed', () => {
     ok('init', { kind: 'integrate', path: 'ios/App.xcodeproj/project.pbxproj', before: 'a', after: 'b', description: 'd' });
     ok('adopt', { kind: 'integrate', path: 'astro.config.mjs', before: 'a', after: 'b', description: 'd' });
     expectRefused('init', { kind: 'integrate', path: '.claude/skills/izzy-ds/SKILL.md', before: 'a', after: 'b', description: 'd' }, both, J, 'integrate-class');
-    expectRefused('init', { kind: 'integrate', path: 'dist/tokens.css', before: 'a', after: 'b', description: 'd' }, both, J, 'integrate-class');
+    expectRefused('init', { kind: 'integrate', path: 'tokens-dist/tokens.css', before: 'a', after: 'b', description: 'd' }, both, J, 'integrate-class');
   });
 
   it('integrate in sync: config.json, only the home pin', () => {
@@ -447,8 +447,8 @@ describe('assertAllowed', () => {
     expectRefused('init', kit, both, J, 'kit-delete');
     ok('sync', { kind: 'delete', path: '.izzy-ds/home/specs/old.md', digest: DIGEST, description: 'd' }, consumer);
     ok('sync', { kind: 'delete', path: 'DESIGN.md', digest: DIGEST, description: 'd' }, consumer);
-    expectRefused('sync', { kind: 'delete', path: '.izzy-ds/home/dist/artifact.json', digest: DIGEST, description: 'd' }, consumer, J, 'generated-delete');
-    expectRefused('sync', { kind: 'delete', path: 'dist/tokens.css', digest: DIGEST, description: 'd' }, consumer, J, 'generated-delete');
+    expectRefused('sync', { kind: 'delete', path: '.izzy-ds/home/tokens-dist/artifact.json', digest: DIGEST, description: 'd' }, consumer, J, 'generated-delete');
+    expectRefused('sync', { kind: 'delete', path: 'tokens-dist/tokens.css', digest: DIGEST, description: 'd' }, consumer, J, 'generated-delete');
     expectRefused('remove', { kind: 'delete', path: '.izzy-ds/home/specs/old.md', digest: DIGEST, description: 'd' }, consumer, J, 'generated-delete');
     const claude: ApplyStep = { kind: 'delete', path: 'CLAUDE.md', digest: DIGEST, description: 'd' };
     // a journal-created host that isn't agent instructions: assertAllowed alone may allow it (CLAUDE.md, an agent
@@ -595,12 +595,12 @@ describe('fix round 1: the manifest never relabels generated or protected projec
 
   it('ignores manifest keys on generated and protected project paths', async () => {
     // Six manifest keys a planted manifest could use to turn project or generated files into kit files (test inputs).
-    const keys = ['.izzy-ds/config.json', 'package.json', 'AGENTS.md', 'tokens/color.json', 'specs/components/button.md', 'dist/tokens.css'];
+    const keys = ['.izzy-ds/config.json', 'package.json', 'AGENTS.md', 'tokens/color.json', 'specs/components/button.md', 'tokens-dist/tokens.css'];
     const more = ['CLAUDE.md', '.gitignore', 'PRODUCT.md', '.izzy-ds/baseline.json', '.github/CODEOWNERS', '.claude/settings.json', '.codex/hooks.json', 'web/package.json', 'gradle/libs.versions.toml'];
     const files = Object.fromEntries([...keys, ...more, 'src/theme/izzy-kit.css'].map((k) => [k, { digest: DIGEST, source: null }]));
     await saveManifest(root, { version: 1, kit: '0.0.0', files, blocks: {} });
     const own = await loadOwnership(root);
-    expect(own.classify('dist/tokens.css')).toBe('generated');
+    expect(own.classify('tokens-dist/tokens.css')).toBe('generated');
     for (const k of [...keys.slice(0, 5), ...more]) expect(own.classify(k), k).toBe('project');
     // outside KIT_CREATE_GLOBS a manifest entry makes nothing kit (round 7, M-6)
     expect(own.classify('src/theme/izzy-kit.css')).toBe('project');
@@ -631,19 +631,19 @@ describe('fix round 1: the manifest never relabels generated or protected projec
     expectRefused('migrate', { kind: 'integrate', path: '.IZZY-DS/config.json', before: 'a', after: 'b', description: 'd' }, own, EMPTY_JOURNAL, 'migrate-schema');
   });
 
-  it('reads dist/registry.json only for a home or both config', async () => {
-    await writeRepoFile(root, 'dist/registry.json', '{ a foreign file, not a registry');
+  it('reads tokens-dist/registry.json only for a home or both config', async () => {
+    await writeRepoFile(root, 'tokens-dist/registry.json', '{ a foreign file, not a registry');
     const none = await loadOwnership(root); // a new project: no config
-    expect(none.classify('dist/registry.json')).toBe('generated');
+    expect(none.classify('tokens-dist/registry.json')).toBe('generated');
     await expect(loadOwnership(root, consumerText())).resolves.toBeDefined();
     // a home/both config the plan only creates: a foreign registry is ignored (finalizePlan reports it as a conflict)
     await expect(loadOwnership(root, bothText())).resolves.toBeDefined();
     // a home/both config already on disk: a broken registry throws
     await writeRepoFile(root, CONFIG_PATH, bothText());
-    await expect(loadOwnership(root)).rejects.toThrow(/dist\/registry\.json/);
+    await expect(loadOwnership(root)).rejects.toThrow(/tokens-dist\/registry\.json/);
     await removeRepo(root);
     root = await makeRepo({});
-    await writeRepoFile(root, 'dist/registry.json', JSON.stringify({ version: 1, prefix: 'izzy', tokens: [], generated: { web: ['src/styles/tokens.css'], ios: [], android: [] } }));
+    await writeRepoFile(root, 'tokens-dist/registry.json', JSON.stringify({ version: 1, prefix: 'izzy', tokens: [], generated: { web: ['src/styles/tokens.css'], ios: [], android: [] } }));
     expect((await loadOwnership(root)).classify('src/styles/tokens.css')).toBe('project');
     expect((await loadOwnership(root, bothText())).classify('src/styles/tokens.css')).toBe('generated');
   });
@@ -665,7 +665,7 @@ describe('fix round 1: managed blocks, sync pins and the plan walk (I2, M3, I3)'
 
   it('allows managed blocks only in project files', () => {
     for (const command of ['init', 'update'] as const) {
-      expectRefused(command, { kind: 'managed-block', path: 'dist/notes.md', marker: 'izzy-ds', block: 'x' }, both, EMPTY_JOURNAL, 'managed-block-class');
+      expectRefused(command, { kind: 'managed-block', path: 'tokens-dist/notes.md', marker: 'izzy-ds', block: 'x' }, both, EMPTY_JOURNAL, 'managed-block-class');
       expectRefused(command, { kind: 'managed-block', path: '.claude/skills/izzy-ds/SKILL.md', marker: 'izzy-ds', block: 'x' }, both, EMPTY_JOURNAL, 'managed-block-class');
     }
     expectRefused('init', { kind: 'managed-block', path: 'DESIGN.md', marker: 'izzy-ds', block: 'x' }, consumer, EMPTY_JOURNAL, 'managed-block-class');
@@ -789,9 +789,9 @@ describe('fix round 2: only portable names (item 1)', () => {
   });
 
   it('checks the generated class before the kit globs (item 6)', async () => {
-    // a packageDir kit glob (KIT_CREATE_GLOBS, round 7) that lands under dist/ is still generated
-    const own = await loadOwnership(root, bothText({ packageDir: 'dist' }));
-    expect(own.classify('dist/izzy-ds.stylelint.config.mjs')).toBe('generated');
+    // a packageDir kit glob (KIT_CREATE_GLOBS, round 7) that lands under tokens-dist/ is still generated
+    const own = await loadOwnership(root, bothText({ packageDir: 'tokens-dist' }));
+    expect(own.classify('tokens-dist/izzy-ds.stylelint.config.mjs')).toBe('generated');
     expect((await loadOwnership(root, bothText({ packageDir: 'web' }))).classify('web/izzy-ds.stylelint.config.mjs')).toBe('kit');
   });
 });

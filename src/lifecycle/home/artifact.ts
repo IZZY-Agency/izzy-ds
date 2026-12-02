@@ -1,4 +1,4 @@
-// The home artifact (spec §9.4) and the consumer's check of it. `dist/artifact.json` lists, with one sha256 each, every
+// The home artifact (spec §9.4) and the consumer's check of it. `tokens-dist/artifact.json` lists, with one sha256 each, every
 // data file a consumer mirrors from a home: the platform token outputs, the registry, DESIGN.md and its sidecar, the spec
 // index, the token sources, the specs and PRODUCT.md. A consumer pins the artifact's own digest in `config.home.digest`
 // (the artifact can't list itself), so a mounted copy that differs from what the home published fails `check`.
@@ -40,7 +40,7 @@ export interface HomeArtifact {
   generators: string[]; // names of the generators whose output is included
   sourceCommit: string | null; // HEAD the artifact was last regenerated on
   inputsDigest: string; // sha256 of prettyJson(files)
-  files: Record<string, string>; // repo-relative path → 'sha256:<hex>'; never lists dist/artifact.json itself
+  files: Record<string, string>; // repo-relative path → 'sha256:<hex>'; never lists tokens-dist/artifact.json itself
 }
 
 export class ArtifactError extends Error {
@@ -202,7 +202,7 @@ async function assertPlainSpecs(root: string, rel = 'specs'): Promise<void> {
   }
 }
 
-// The `files` of a committed `dist/artifact.json`, or null when there is none to read.
+// The `files` of a committed `tokens-dist/artifact.json`, or null when there is none to read.
 async function committedArtifact(root: string): Promise<HomeArtifact | null> {
   try {
     return parseArtifact(await readTextSafe(root, ARTIFACT_PATH));
@@ -313,11 +313,11 @@ export const homeArtifactGenerator: Generator = {
       files,
     };
     const contents = prettyJson(artifact);
-    // R4-8, Codex re-check 3 S4-6. Invariant: every path the release commits, each listed file and dist/artifact.json
+    // R4-8, Codex re-check 3 S4-6. Invariant: every path the release commits, each listed file and tokens-dist/artifact.json
     // itself (the one sync parses), passes the one check that git commits the bytes the working tree holds.
     if (EXPANDED_ID.test(contents)) expandedIds.add(ARTIFACT_PATH);
     await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
-    // the fetch's other caps (A4-11): the files listed, and every mirrored byte with dist/artifact.json's own
+    // the fetch's other caps (A4-11): the files listed, and every mirrored byte with tokens-dist/artifact.json's own
     if (Object.keys(files).length > MAX_HOME_FILES) {
       throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
     }

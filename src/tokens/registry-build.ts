@@ -1,4 +1,4 @@
-// Builds the closed registry (dist/registry.json) from the resolved token set and the project aliases.
+// Builds the closed registry (tokens-dist/registry.json) from the resolved token set and the project aliases.
 import { assertNoCollisions, NameCollisionError, platformNames } from '../core/names.js';
 import type { Registry, RegistryToken } from '../core/registry.js';
 import type { ResolvedSet } from '../core/seams.js';

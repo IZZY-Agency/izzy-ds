@@ -86,8 +86,8 @@ describe('cli exit codes', () => {
         const fromSub = runIn(sub, 'build');
         expect([fromSub.status, fromSub.stderr]).toEqual([0, '']);
         expect(fromSub.stdout).toMatch(/^izzy-ds build: wrote \d+ files\n$/);
-        expect(existsSync(path.join(root, 'dist/registry.json'))).toBe(true);
-        expect(existsSync(path.join(sub, 'dist'))).toBe(false);
+        expect(existsSync(path.join(root, 'tokens-dist/registry.json'))).toBe(true);
+        expect(existsSync(path.join(sub, 'tokens-dist'))).toBe(false);
         const elsewhere = realpathSync.native(tmpdir());
         const overridden = runIn(elsewhere, '--root', root, 'build');
         expect([overridden.status, overridden.stderr]).toEqual([0, '']);

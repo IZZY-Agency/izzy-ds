@@ -200,7 +200,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     const plan = await readPlan(c.root);
     const listed = Object.keys(v1.artifact.files);
     // the fixture home publishes the registry, the specs and all three root copies
-    expect(listed).toEqual(expect.arrayContaining(['dist/registry.json', 'specs/components/button.md', ...ROOT_COPIES]));
+    expect(listed).toEqual(expect.arrayContaining(['tokens-dist/registry.json', 'specs/components/button.md', ...ROOT_COPIES]));
     const creates = pathsOf(plan.steps, 'create');
     expect(creates).toEqual(expect.arrayContaining([...listed.map((p) => `${HOME_DIR}/${p}`), `${HOME_DIR}/${ARTIFACT_PATH}`, ...ROOT_COPIES]));
     expect(creates).toHaveLength(listed.length + 1 + ROOT_COPIES.length);
@@ -781,7 +781,7 @@ describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
     expect(calls.find((a) => a.includes('ls-tree'))).not.toContain('-l');
     const catFiles = calls.filter((a) => a.includes('cat-file'));
     expect(catFiles.every((a) => a.includes('--batch') || a.includes('--batch-check'))).toBe(true);
-    expect(catFiles.filter((a) => a.includes('--batch'))).toHaveLength(2); // dist/artifact.json, then every listed file at once
+    expect(catFiles.filter((a) => a.includes('--batch'))).toHaveLength(2); // tokens-dist/artifact.json, then every listed file at once
     // a local home is fetched only by a git with upload-pack's lazy-fetch fix: the version is asked first
     expect(calls[0]).toEqual([...protocolFlags(), '--version']);
     const init = calls.find((a) => a.includes('init'))!;
@@ -983,7 +983,7 @@ const artifactText = (files: Record<string, string>) =>
   // test input: an artifact shaped as Task 8 writes it, listing `files`
   prettyJson({ version: 1, kit: '0.0.0-test', tools: {}, generators: [], sourceCommit: null, inputsDigest: sha256(prettyJson(files)), files });
 
-// A consumer pinned to a home whose tag points at a tree of exactly `entries` plus dist/artifact.json listing `listed`.
+// A consumer pinned to a home whose tag points at a tree of exactly `entries` plus tokens-dist/artifact.json listing `listed`.
 function hostileConsumer(entries: Entry[], listed: Record<string, string>, artifactMode = '100644'): Consumer {
   const root = tempDir('izzy-ds-consumer-');
   const at = path.join(root, HOME_URL);
@@ -1033,8 +1033,8 @@ describe('hostile homes', { timeout: 60_000 }, () => {
     await refuses(hostileConsumer([{ path: 'specs/button.md', mode: '160000', oid: gitlink }], { 'specs/button.md': sha256(SPEC) }), 'specs/button.md', 'submodule');
   });
 
-  it('refuses an artifact listing dist/x.sh or ../x.json', async () => {
-    await refuses(hostileConsumer([{ path: 'dist/x.sh', mode: '100644', bytes: 'echo x\n' }], { 'dist/x.sh': sha256('echo x\n') }), 'dist/x.sh');
+  it('refuses an artifact listing tokens-dist/x.sh or ../x.json', async () => {
+    await refuses(hostileConsumer([{ path: 'tokens-dist/x.sh', mode: '100644', bytes: 'echo x\n' }], { 'tokens-dist/x.sh': sha256('echo x\n') }), 'tokens-dist/x.sh');
     await refuses(hostileConsumer([], { '../x.json': sha256('{}\n') }), '../x.json');
   });
 
@@ -1056,14 +1056,14 @@ describe('hostile homes', { timeout: 60_000 }, () => {
     await refuses(hostileConsumer([], { 'specs/missing.md': sha256(SPEC) }), 'specs/missing.md');
   });
 
-  it('refuses a dist/artifact.json that is a symlink or executable', async () => {
+  it('refuses a tokens-dist/artifact.json that is a symlink or executable', async () => {
     await refuses(hostileConsumer([], {}, '120000'), ARTIFACT_PATH, 'symlink');
     await refuses(hostileConsumer([], {}, '100755'), ARTIFACT_PATH, 'executable');
   });
 
   it('refuses a listed file over 16 MiB', async () => {
     const big = Buffer.alloc(16 * 1024 * 1024 + 1, 0x20); // test input
-    await refuses(hostileConsumer([{ path: 'dist/big.json', mode: '100644', bytes: big }], { 'dist/big.json': sha256(big) }), 'dist/big.json', '16 MiB');
+    await refuses(hostileConsumer([{ path: 'tokens-dist/big.json', mode: '100644', bytes: big }], { 'tokens-dist/big.json': sha256(big) }), 'tokens-dist/big.json', '16 MiB');
   });
 
   it('refuses a listed file that is not UTF-8 text', async () => {
@@ -1156,7 +1156,7 @@ describe('fetch bounds', { timeout: 60_000 }, () => {
       return remoteGit(args, opts);
     };
     await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxFiles: 2, git: recording })).rejects.toThrow(`lists ${count} files`);
-    expect(calls.filter((a) => a.includes('--batch'))).toHaveLength(1); // dist/artifact.json alone
+    expect(calls.filter((a) => a.includes('--batch'))).toHaveLength(1); // tokens-dist/artifact.json alone
   });
 
   it('refuses listed files past the total cap together, naming the file that passes it', async () => {
@@ -1170,7 +1170,7 @@ describe('fetch bounds', { timeout: 60_000 }, () => {
 
   it('refuses a tree that holds a path twice', async () => {
     const c = consumer();
-    // test input: a runner that stands for a tree listing dist/artifact.json twice
+    // test input: a runner that stands for a tree listing tokens-dist/artifact.json twice
     const twice: GitRunner = async (args, opts) => {
       const r = await remoteGit(args, opts);
       if (!args.includes('ls-tree')) return r;

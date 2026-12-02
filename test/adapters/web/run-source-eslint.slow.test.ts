@@ -24,8 +24,8 @@ function repo(): string {
     version: 1, role: 'home', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' },
     platforms: { web: { level: 'strict', source: ['app/src/**/*', 'shared/**/*'] } }, outputs: ['web'], packageDir: 'app',
   }));
-  mkdirSync(path.join(root, 'dist'));
-  copyFileSync(path.join(fixture('web-source'), 'dist/registry.json'), path.join(root, 'dist/registry.json'));
+  mkdirSync(path.join(root, 'tokens-dist'));
+  copyFileSync(path.join(fixture('web-source'), 'tokens-dist/registry.json'), path.join(root, 'tokens-dist/registry.json'));
   mkdirSync(path.join(root, 'app'));
   copyFileSync(path.join(fixture('web-react'), 'package.json'), path.join(root, 'app/package.json'));
   symlinkSync(path.join(fixture('web-react'), 'node_modules'), path.join(root, 'app/node_modules'));

@@ -31,7 +31,7 @@ export async function buildCommand(o: {
   generators?: readonly Generator[];
   // `--only-delete=<p>,<p>`: the deletions the approved plan named (Codex re-check R4-5); absent: no limit
   onlyDelete?: string;
-  // `--only-write=<p>,<p>`: the destinations outside dist/ the approved plan named (Codex re-check 4 T3-6, T4-2)
+  // `--only-write=<p>,<p>`: the destinations outside tokens-dist/ the approved plan named (Codex re-check 4 T3-6, T4-2)
   onlyWrite?: string;
 }): Promise<0 | 2> {
   try {

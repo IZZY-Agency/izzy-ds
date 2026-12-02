@@ -1,6 +1,6 @@
 // `izzy-ds sync` (spec §9.4, Plan 3 Task 9): mirror the pinned home's verified artifact into a consumer and re-pin it,
 // in one plan, so one apply transaction changes the mirror and the pin together. The plan holds, in order:
-//   - a generated create at <HOME_DIR>/<path> for every file the artifact lists, and <HOME_DIR>/dist/artifact.json,
+//   - a generated create at <HOME_DIR>/<path> for every file the artifact lists, and <HOME_DIR>/tokens-dist/artifact.json,
 //     which can't list itself (Plan 0's homeLayout for consumers: registry, specs, foundations, PRODUCT.md, DESIGN.md,
 //     the sidecar and the tokens under .izzy-ds/home/);
 //   - a generated create of the same bytes at the repo root for PRODUCT.md, DESIGN.md and .impeccable/design.json, when

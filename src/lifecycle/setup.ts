@@ -221,7 +221,7 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
  */
 // `deletes` gets every file the build may delete, the set its run step names (`--only-delete=`, cross item c/1): left
 // empty where it can't be known (the plan then has a conflict, or the build may delete nothing)
-// `writesOut` gets every destination outside dist/ the description names, the set its run step names (`--only-write=`,
+// `writesOut` gets every destination outside tokens-dist/ the description names, the set its run step names (`--only-write=`,
 // Codex re-check 4 T3-6, T4-2): the build refuses any other before its first write
 async function buildDescription(
   root: string,
@@ -279,17 +279,17 @@ async function buildDescription(
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
   if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
-  // S3-4/S4-2: the build replaces no file in dist/ it can't tell it made (runBuild asks the same before its first write)
+  // S3-4/S4-2: the build replaces no file in tokens-dist/ it can't tell it made (runBuild asks the same before its first write)
   if (!(await madeByKitAll(root, replaced.map((f) => ({ rel: f.path, contents: f.contents })), registry, conflicts))) return named;
   if (!nameableWrites(paths.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   deletesOut.push(...deletes);
   return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
 }
 
-// A destination outside dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
+// A destination outside tokens-dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
 // conflict naming it: planning never emits a step the allowlist refuses. True, with `writesOut` filled, when all fit.
 const ONE_ARG_PATH = /^[A-Za-z0-9@._/:=+-]+$/;
-// Codex pass 5 U4-2: a `Dist/…` destination (isDistCaseAlias) is dist/ on a case-insensitive checkout, a conflict too.
+// Codex pass 5 U4-2: a `Tokens-Dist/…` destination (isDistCaseAlias) is tokens-dist/ on a case-insensitive checkout, a conflict too.
 function nameableWrites(rels: readonly string[], conflicts: Conflict[], writesOut: string[]): boolean {
   const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel) || isDistCaseAlias(rel));
   for (const rel of bad) {
@@ -323,15 +323,15 @@ async function madeByKitAll(
 }
 
 // The generators whose outputs need the token source: the tokens generator and the home artifact that hashes them. Both
-// write only in dist/ (platform outputs, the registry, aliases.css, dist/artifact.json), apart from the tokens
+// write only in tokens-dist/ (platform outputs, the registry, aliases.css, tokens-dist/artifact.json), apart from the tokens
 // generator's DESIGN.md, its sidecar and their mirrors (homeLayout, designMdMirror).
 // codeowners runs apart, with the owners this plan writes (`owned`)
 const NEEDS_SOURCE = new Set([tokensGenerator.name, homeArtifactGenerator.name, codeownersGenerator.name]);
 
 // The description of a first build whose token source this plan only writes (R4-5): the generators that need the source
 // can't run yet. Codex re-check 3 S3-4/S4-2, the invariant: every file the build may replace is named here or is one it
-// can tell it made. Every destination outside dist/ is named: the other generators run on disk as they are, and the
-// tokens generator's DESIGN.md, sidecar and mirrors are fixed by the config. In dist/, whose paths the new source decides,
+// can tell it made. Every destination outside tokens-dist/ is named: the other generators run on disk as they are, and the
+// tokens generator's DESIGN.md, sidecar and mirrors are fixed by the config. In tokens-dist/, whose paths the new source decides,
 // every file already there must be one the build can tell it made (madeByKit), as runBuild checks again before its first
 // write. The files the build may delete are every output the registry on disk lists that it would delete with nothing
 // generated, each checked as the build checks it; it deletes a subset of them: those the new source no longer generates.
@@ -621,7 +621,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     const writes: string[] = [];
     const description = await buildDescription(root, config, owners ?? (await readOwners(root, 'init')), conflicts, deletes, writes);
     // the build the apply runs deletes only what this plan names (Codex re-check R4-5, cross item c/1) and writes outside
-    // dist/ only what it names (Codex re-check 4 T3-6, T4-2)
+    // tokens-dist/ only what it names (Codex re-check 4 T3-6, T4-2)
     steps.push({ kind: 'run', command: [...BUILD, onlyDeleteArg(deletes), onlyWriteArg(writes)], description });
   }
 

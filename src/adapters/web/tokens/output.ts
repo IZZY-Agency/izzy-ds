@@ -1,5 +1,5 @@
 // Web token output (spec §7.2): CSS custom properties per brand and appearance (tokens.css), an optional Tailwind v4
-// theme (tailwind.css) and themes.json, all under <registryRoot>/dist/css. Every CSS file goes through Plan 1's Style
+// theme (tailwind.css) and themes.json, all under <registryRoot>/tokens-dist/css. Every CSS file goes through Plan 1's Style
 // Dictionary harness with `css/variables`; bytes are deterministic (no header, no timestamp, sorted token order).
 //
 // tokens.css is one block per permutation × selector array. The default permutation sits on :root; any other brand
@@ -400,7 +400,7 @@ export interface KitCss {
  * - home, both: what the build writes (the tokens generator's rule): this output's stylesheets, and aliases.css when the
  *   project names web aliases; none when web isn't one of the config's outputs. Freshness rebuilds them and compares
  *   bytes, so each is skipped whole. Aliases izzy-ds can't read leave aliases.css out: it is then checked as source.
- * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/dist/css`, design §9.4), all three, since the
+ * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/tokens-dist/css`, design §9.4), all three, since the
  *   home's config isn't there to say which it wrote. The home-artifact check verifies their bytes, but they are still
  *   scanned as source, only token definitions exempt, until the follow-up "web-consumer-css-whole-file-skip" decides the
  *   whole-file skip.

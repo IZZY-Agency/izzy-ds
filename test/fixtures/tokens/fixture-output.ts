@@ -13,7 +13,7 @@ export const fixtureOutput: PlatformTokenOutput = {
         ...(await runStyleDictionary(perm.tokens, {
           transformGroup: 'css',
           prefix: config.prefix,
-          buildPath: 'dist/fixture/',
+          buildPath: 'tokens-dist/fixture/',
           files: [{ destination: `${perm.input.brand}-${perm.input.appearance}.css`, format: 'css/variables', filter: isUiToken }],
         })),
       );

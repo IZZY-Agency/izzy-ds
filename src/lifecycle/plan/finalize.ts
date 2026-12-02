@@ -441,7 +441,7 @@ async function buildPlan(
     }
   }
 
-  // A home or both config this plan creates over a dist/registry.json that isn't izzy-ds's: a conflict, whatever the
+  // A home or both config this plan creates over a tokens-dist/registry.json that isn't izzy-ds's: a conflict, whatever the
   // step order (an existing home's broken registry is the plan error finalizePlan names `build` for).
   const plannedConfig = virtual.get(CONFIG_PATH);
   if (!homeOnDisk && typeof plannedConfig === 'string' && parseConfig(plannedConfig).role !== 'consumer') {

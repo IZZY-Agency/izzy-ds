@@ -31,5 +31,5 @@
       "aliases": []
     }
   ],
-  "generated": { "web": ["dist/css/tokens.css", "dist/css/themes.json"], "ios": [], "android": [] }
+  "generated": { "web": ["tokens-dist/css/tokens.css", "tokens-dist/css/themes.json"], "ios": [], "android": [] }
 }

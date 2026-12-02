@@ -357,7 +357,7 @@ function isHomeConfig(text: string | null): boolean {
   }
 }
 
-// The registry's generated paths. A dist/registry.json that isn't a valid registry throws RegistryError only when the
+// The registry's generated paths. A tokens-dist/registry.json that isn't a valid registry throws RegistryError only when the
 // config on disk already makes this a home or both repo (`izzy-ds build` rewrites it). When only a planned config does,
 // the file isn't izzy-ds's: it is ignored here, and finalizePlan reports it as a conflict.
 async function registryGenerated(root: string, homeOnDisk: boolean): Promise<string[]> {
@@ -374,7 +374,7 @@ async function registryGenerated(root: string, homeOnDisk: boolean): Promise<str
 
 /**
  * The ownership of `root`'s paths, from its config, `.izzy-ds/manifest.json` and, for a home or both config only,
- * `dist/registry.json` (a foreign one in a new project is never read). `configText` is the virtual config when a plan
+ * `tokens-dist/registry.json` (a foreign one in a new project is never read). `configText` is the virtual config when a plan
  * creates or changes it ('' when the plan removes it); otherwise the config on disk is read. With no config at all
  * the role is `both`. `agentLinks` is readAgentLinks(root), read here when not given. A config that doesn't parse
  * throws ConfigError, and a broken registry in a repo whose config on disk is home or both throws RegistryError.
@@ -1276,8 +1276,8 @@ function checkStep(
     } else if (command === 'sync') {
       refuse(command, step, 'run', 'sync runs no commands');
     } else if (setup && step.command[0] === 'izzy-ds' && step.command[1] === 'build' && !step.command.slice(2).some((a) => a.startsWith(ONLY_WRITE))) {
-      // Codex pass 5 U1-3/U3-1/U4-3. Invariant: a setup plan's build writes outside dist/ only what the plan named, so its
-      // step always carries --only-write= (setup.ts emits it, `--only-write=` when nothing is written outside dist/); one
+      // Codex pass 5 U1-3/U3-1/U4-3. Invariant: a setup plan's build writes outside tokens-dist/ only what the plan named, so its
+      // step always carries --only-write= (setup.ts emits it, `--only-write=` when nothing is written outside tokens-dist/); one
       // without it was saved by an earlier unreleased revision and is refused before any write. A rollback never asks.
       refuse(
         command,

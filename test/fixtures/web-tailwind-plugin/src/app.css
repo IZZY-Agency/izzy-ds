@@ -1,4 +1,4 @@
 /* Test input for izzy-ds tests (Plan 4 Task 22): a Tailwind entry that loads an installed plugin. */
 @import "tailwindcss";
-@import "../dist/css/tailwind.css";
+@import "../tokens-dist/css/tailwind.css";
 @plugin "@tailwindcss/typography";

@@ -3,14 +3,14 @@
 Test inputs for `test/adapters/web/run-source.test.ts` and `test/adapters/web/usage.test.ts` (Plan 4 Task 9). None of it is real project code, a real registry or a real design system. The one exception is `footer.copyright` in `src/i18n/en.json`, which is reused from izzy.agency, as in the web-pseudo fixture.
 
 - `.izzy-ds/config.json` is a home with prefix `izzy`.
-  - `source` is `src/**/*` and `dist/css/**`.
+  - `source` is `src/**/*` and `tokens-dist/css/**`.
   - `generated` is `src/i18n/*-XA.json`.
   - There is one catalog, `src/i18n/{locale}.json`. The pseudo-locale is `en-XA`.
-- `dist/registry.json` holds four tokens.
+- `tokens-dist/registry.json` holds four tokens.
   - `color.surface.page` has the alias `--bg`.
-  - `generated.web` lists `dist/css/tokens.css` and `dist/css/themes.json`.
-- `dist/css/tokens.css` stands in for the generated token output. Its raw values are exempt because the config's generators write it (a home whose `outputs` lists web), so it gets no source units. The registry's `generated.web` list is not what exempts it.
-- `dist/css/themes.json` maps the Tailwind theme variable `--color-surface-raised` to `color.surface.raised`.
+  - `generated.web` lists `tokens-dist/css/tokens.css` and `tokens-dist/css/themes.json`.
+- `tokens-dist/css/tokens.css` stands in for the generated token output. Its raw values are exempt because the config's generators write it (a home whose `outputs` lists web), so it gets no source units. The registry's `generated.web` list is not what exempts it.
+- `tokens-dist/css/themes.json` maps the Tailwind theme variable `--color-surface-raised` to `color.surface.raised`.
 - `DESIGN.md` declares colours, a radius and a typography scale. `Inter` is not among its fonts.
 - Labelled violations:
   - `src/gap.css` declares `--gap: 13px`. `src/b.css` uses `var(--gap)` in `padding`, so `gap.css` gets `web/no-raw-custom-property` (feeds collected across the run). `b.css` gets `web/registry-only`, because `--gap` is not a registry token.

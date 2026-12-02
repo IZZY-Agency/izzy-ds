@@ -189,15 +189,15 @@ describe('applyPlan', () => {
     expect(await pendingRecords()).toEqual({});
   });
 
-  it('refuses a plan that lists conflicts before writing anything: a home init over a foreign dist/registry.json', async () => {
-    await writeRepoFile(root, 'dist/registry.json', '{ "test input": "a dist/registry.json izzy-ds did not write" }\n');
+  it('refuses a plan that lists conflicts before writing anything: a home init over a foreign tokens-dist/registry.json', async () => {
+    await writeRepoFile(root, 'tokens-dist/registry.json', '{ "test input": "a tokens-dist/registry.json izzy-ds did not write" }\n');
     const plan = await planned(
       draft('init', [
         { kind: 'create', path: CONFIG_PATH, contents: configText(), owner: 'project' },
         { kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' },
       ]),
     );
-    expect(plan.conflicts).toEqual([{ path: 'dist/registry.json', reason: "dist/registry.json is in the way and isn't izzy-ds's" }]);
+    expect(plan.conflicts).toEqual([{ path: 'tokens-dist/registry.json', reason: "tokens-dist/registry.json is in the way and isn't izzy-ds's" }]);
     const before = await readTree(root);
     const run = fakeRunner();
     const err = await applyPlan(root, opts(plan, { runner: run.runner })).catch((e: unknown) => e);

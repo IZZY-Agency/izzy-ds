@@ -10,7 +10,7 @@
     "web": {
       "level": "strict",
       "source": ["src/**/*.tsx"],
-      "generated": ["dist/**", "src/i18n/en-XA.json"],
+      "generated": ["tokens-dist/**", "src/i18n/en-XA.json"],
       "components": ["src/components/*.tsx"],
       "galleries": ["src/components/<component>.stories.tsx"],
       "translations": ["src/i18n/*.json"],

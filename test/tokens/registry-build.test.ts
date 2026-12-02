@@ -12,7 +12,7 @@ import { buildRegistry, renderRegistry } from '../../src/tokens/registry-build.j
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 
-const GENERATED = { web: ['dist/css/aliases.css', 'dist/css/a.css'], ios: [], android: [] };
+const GENERATED = { web: ['tokens-dist/css/aliases.css', 'tokens-dist/css/a.css'], ios: [], android: [] };
 const ALIASES = { web: { '--legacy-gap': 'space.inline.md' } };
 
 let root: string;
@@ -68,7 +68,7 @@ describe('buildRegistry', () => {
   });
 
   it('sorts the generated lists', () => {
-    expect(buildRegistry(set, 'fx', ALIASES, GENERATED).generated.web).toEqual(['dist/css/a.css', 'dist/css/aliases.css']);
+    expect(buildRegistry(set, 'fx', ALIASES, GENERATED).generated.web).toEqual(['tokens-dist/css/a.css', 'tokens-dist/css/aliases.css']);
   });
 
   it('round-trips through loadRegistry', async () => {
@@ -127,7 +127,7 @@ describe('renderRegistry', () => {
         { name: 'color.text.default', type: 'color', tier: 'semantic', names: { web: '--fx-color-text-default', ios: 'Color.ds.textDefault', android: 'DsColor.textDefault' }, aliases: [] },
         { name: 'space.inline.md', type: 'dimension', tier: 'semantic', names: { web: '--fx-space-inline-md', ios: 'DS.Space.inlineMd', android: 'DsSpace.inlineMd' }, aliases: ['--legacy-gap'] },
       ],
-      generated: { web: ['dist/css/aliases.css'], ios: [], android: [] },
+      generated: { web: ['tokens-dist/css/aliases.css'], ios: [], android: [] },
     };
     expect(renderRegistry(r)).toBe(`{
   "version": 1,
@@ -160,7 +160,7 @@ describe('renderRegistry', () => {
   ],
   "generated": {
     "web": [
-      "dist/css/aliases.css"
+      "tokens-dist/css/aliases.css"
     ],
     "ios": [],
     "android": []

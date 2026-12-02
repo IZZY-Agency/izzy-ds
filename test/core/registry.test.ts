@@ -16,7 +16,7 @@ const registry: Registry = {
       aliases: ['--app-text'],
     },
   ],
-  generated: { web: ['dist/web/tokens.css'], ios: ['dist/ios/Tokens.swift'], android: ['dist/android/Tokens.kt'] },
+  generated: { web: ['tokens-dist/web/tokens.css'], ios: ['tokens-dist/ios/Tokens.swift'], android: ['tokens-dist/android/Tokens.kt'] },
 };
 
 let root: string;
@@ -69,8 +69,8 @@ describe('loadRegistry', () => {
     }
   });
   it('rejects a generated path that is not repo-relative POSIX, naming the entry', async () => {
-    for (const bad of ['../x.css', '/abs/x.css', 'dist\\x.css', 'dist//x.css', './x.css', 'C:/x.css', '']) {
-      const err = await rejection({ ...registry, generated: { ...registry.generated, ios: ['dist/ios/Tokens.swift', bad] } });
+    for (const bad of ['../x.css', '/abs/x.css', 'tokens-dist\\x.css', 'tokens-dist//x.css', './x.css', 'C:/x.css', '']) {
+      const err = await rejection({ ...registry, generated: { ...registry.generated, ios: ['tokens-dist/ios/Tokens.swift', bad] } });
       expect(err.message, bad).toContain('generated.ios.1');
       expect(err.message, bad).toContain(JSON.stringify(bad));
     }

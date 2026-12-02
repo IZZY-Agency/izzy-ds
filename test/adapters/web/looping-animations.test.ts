@@ -9,7 +9,7 @@ import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js'
 
 // test input: test/fixtures/web-static (default fx/dark, projection fx/light, locales ['en'], pseudo en-XA)
 const fixture = path.join(import.meta.dirname, '../../fixtures/web-static');
-const themesOf = (): ThemesManifest => JSON.parse(readFileSync(path.join(fixture, 'dist/css/themes.json'), 'utf8')) as ThemesManifest;
+const themesOf = (): ThemesManifest => JSON.parse(readFileSync(path.join(fixture, 'tokens-dist/css/themes.json'), 'utf8')) as ThemesManifest;
 const at = (appearance: string): RenderConfig => ({ brand: 'fx', appearance, direction: 'ltr', textSize: 'default', locale: 'en' });
 
 describe('loopingAnimationConfig', () => {
