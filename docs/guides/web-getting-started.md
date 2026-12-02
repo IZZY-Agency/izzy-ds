@@ -346,7 +346,12 @@ Run `build`, then `check` again. That check exited 0, with the output in the nex
 
 ## 5. The rendered checks
 
-The rendered stage opens each state of each component in a browser, in each combination of brand, appearance, direction (left to right and right to left), text size (default and largest) and locale (yours, and the pseudo-locale `en-XA`, which makes every string longer and marks it). In each it runs the accessibility checks (axe), looks for hard-coded strings, looks for animations that loop on something that isn't live, and compares a screenshot.
+The rendered stage opens each state of each component in a browser, in each combination of brand, appearance, direction (left to right and right to left), text size (default and largest) and locale (yours, and the pseudo-locale `en-XA`, which makes every string longer and marks it). Not every check runs in every combination:
+
+- **Screenshot**: in every combination.
+- **Accessibility (axe)**: in every combination. (With a Storybook gallery, axe runs through Storybook's accessibility addon instead.)
+- **Hard-coded strings**: only in the pseudo-locale combinations. A string that stays plain English there didn't come from a catalog.
+- **Looping animations**: in one combination, the theme's default look, left to right, default text size, your locale.
 
 It needs three things from you, for each component:
 
@@ -409,7 +414,7 @@ coverage web  11 source units · 1 components, 1 states, 5 configurations (0 cac
 0 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 5 not-run (0 blocking) · 5 ci-only → exit 0
 ```
 
-The check exited 0. The five configurations each ran the accessibility, hard-coded string and animation checks, and passed, so they print nothing. A unit's name reads `component/state@brand,appearance,direction,text size,locale`.
+The check exited 0. All five configurations passed axe. The three `en-XA` configurations passed the hard-coded string check, and `izzy,light,ltr,default,en` passed the animation check. Passing units print nothing. A unit's name reads `component/state@brand,appearance,direction,text size,locale`.
 
 The `CI-ONLY` lines are the screenshots. They compare only on linux, in the Playwright image the generated workflow uses, so on macOS and Windows they are skipped and don't block. To record the screenshots that CI compares against, run `izzy-ds web update-screenshots` on linux, in that image. On macOS it stops:
 
