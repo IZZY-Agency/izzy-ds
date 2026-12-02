@@ -225,6 +225,20 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
     expect(missing(report).length, log.at(-1)).toBe(shots.length);
     expect(missing(report).every((f) => (f.message ?? '').includes('izzy-ds web update-screenshots')), log.at(-1)).toBe(true);
     expect(check.code, log.at(-1)).not.toBe(0);
+    // The way the finding names: record the screenshots, then check again, with no `build` in between. The rendered
+    // stage's `astro build` empties Astro's dist/, never izzy-ds's tokens-dist/, so the outputs are still there for both.
+    const update = await cli(root, local, ['web', 'update-screenshots']);
+    expect(update.code, log.at(-1)).toBe(0);
+    // the same check as above (the spec this leg wrote since the last build leaves the freshness stage stale, by design)
+    const again = await cli(root, local, ['check', '--tier', 'pr', '--stage', 'rendered', '--json']);
+    const after = JSON.parse(again.out) as Report;
+    log.push(`== ${name} check after update-screenshots (exit ${again.code}): ${JSON.stringify(after.results.map((u) => [u.unit, u.outcome, u.detail ?? '']), null, 1)}\nfindings ${JSON.stringify(after.findings)}`);
+    const shotsAfter = after.results.filter((u) => u.unit.startsWith('web:rendered:SkipLink/default@') && u.unit.endsWith('#screenshot'));
+    expect(shotsAfter.map((u) => u.unit).sort(), log.at(-1)).toEqual(shots.map((u) => u.unit).sort());
+    expect(after.results.filter((u) => u.unit.startsWith('web:rendered:')).length, log.at(-1)).toBe(rendered.length);
+    expect(after.results.filter((u) => u.outcome !== 'pass'), log.at(-1)).toEqual([]);
+    expect(after.findings, log.at(-1)).toEqual([]);
+    expect(again.code, log.at(-1)).toBe(0);
   } finally {
     release?.();
   }
