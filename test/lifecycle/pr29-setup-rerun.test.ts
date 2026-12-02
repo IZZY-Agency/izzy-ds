@@ -12,6 +12,7 @@ import { webAdapter } from '../../src/adapters/web/index.js';
 import { buildProgram } from '../../src/cli/program.js';
 import { applyPlan } from '../../src/lifecycle/plan/apply.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../src/lifecycle/plan/run.js';
 import type { Plan } from '../../src/lifecycle/plan/types.js';
@@ -106,5 +107,49 @@ describe('F09: a setup re-run plans its build from the config with the queued pl
     expect(after.platforms.web.options?.i18n?.catalogs).toEqual([{ path: 'src/i18n/{locale}.json', keep: [] }]);
     // the re-run kept the platform's level and gaps as the project had them
     expect({ level: after.platforms.web.level, gaps: after.platforms.web.gaps }).toEqual({ level: first.platforms.web.level, gaps: first.platforms.web.gaps });
+  });
+});
+
+// PR #29 review F01. Invariant: the web tool install's package.json edit is a planned step: its diff is in the plan the
+// developer approves, and a package.json changed between planning and apply makes the plan stale, refused before any
+// write.
+describe('F01: the web tools are a planned edit of package.json', { timeout: SLOW }, () => {
+  const webHome = async () => {
+    const root = fs.realpathSync.native(await copyFixture('basic'));
+    fs.rmSync(path.join(root, '.izzy-ds'), { recursive: true, force: true });
+    for (const f of ['package.json', 'package-lock.json', 'astro.config.mjs', 'src/components/SkipLink.astro']) write(root, f, read(ASTRO, f));
+    write(root, 'PRODUCT.md', '# Product (test input)\n\nA fixture home for the setup tests.\n');
+    return root;
+  };
+  it('shows the edit in the plan, with package.json and its lockfile in the base', async () => {
+    const root = await webHome();
+    const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+    const plan = await planSetup(root, opts(), { adapters: [webAdapter], env });
+    expect(plan.conflicts).toEqual([]);
+    expect(Object.keys(plan.base)).toEqual(expect.arrayContaining(['package.json', 'package-lock.json']));
+    expect(await renderPlanDiff(root, plan)).toMatch(/^\+\s+"stylelint": "17\.16\.0"/m); // what the developer reads
+    const run = plan.steps.find((s): s is Extract<Plan['steps'][number], { kind: 'run' }> => s.kind === 'run' && s.command[0] === 'npm')!;
+    expect(run.command).toEqual(['npm', 'install']);
+  });
+  it('refuses the plan as stale, before any write, when package.json changed after planning', async () => {
+    const root = await webHome();
+    const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+    const plan = await planSetup(root, opts(), { adapters: [webAdapter], env });
+    await recordPlan(root, plan, env);
+    await writePlan(root, plan);
+    const edited = read(root, 'package.json').replace('"private": true,', '"private": true,\n  "description": "the team edits it (test input)",');
+    write(root, 'package.json', edited);
+    const lock = read(root, 'package-lock.json');
+    const { calls, runner } = cliRunner();
+    const err = await applyPlan(root, { confirmedDigest: plan.digest, consented: true, env, today: () => '2026-12-02', runner }).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toMatch(/package\.json/);
+    expect(err?.message).toMatch(/stale|changed/i);
+    expect(calls).toEqual([]);
+    expect(read(root, 'package.json')).toBe(edited);
+    expect(read(root, 'package-lock.json')).toBe(lock);
+    expect(fs.existsSync(path.join(root, '.izzy-ds/config.json'))).toBe(false);
   });
 });

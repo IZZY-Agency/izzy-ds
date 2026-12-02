@@ -82,6 +82,7 @@ describe('webInstallSteps on the Astro fixture', () => {
     const before = digestTree(root);
     const steps = await webInstallSteps(ctxOf(root, configFor('.')));
     expect(kinds(steps)).toEqual([
+      ['integrate', 'package.json'],
       ['run', 'npm'],
       ['create', '.izzy-ds/web/playwright.config.mjs'],
       ['create', '.izzy-ds/web/rendered.spec.mjs'],
@@ -111,7 +112,7 @@ describe('webInstallSteps on the Astro fixture', () => {
   it("appends the pseudo-locale to astro.config's literal i18n.locales, behind IZZY_DS_PSEUDO", async () => {
     const root = fixture('web-install-astro');
     const steps = await webInstallSteps(ctxOf(root, configFor('.')));
-    const integrate = steps.find((s) => s.kind === 'integrate')!;
+    const integrate = steps.find((s) => s.kind === 'integrate' && s.path === 'astro.config.mjs')!;
     const before = readFileSync(path.join(root, 'astro.config.mjs'), 'utf8');
     expect(integrate).toMatchObject({
       path: 'astro.config.mjs',
@@ -131,24 +132,40 @@ describe('webInstallSteps on the Astro fixture', () => {
     expect(createOf(steps, expected[0]!.path)?.contents).toBe(expected[0]!.contents);
   });
 
-  it('installs the required tools at compat.json versions with npm at the root, and never izzy-ds', async () => {
+  // PR #29 review F01: the tools' install is the wire's model, a planned edit of package.json (in the plan's base, its
+  // diff and the rollback's copies) followed by the package manager's plain install, never a command that edits the
+  // manifest unplanned.
+  it('pins the required tools at compat.json versions in package.json, never izzy-ds, then runs the plain install', async () => {
     const compat = await loadCompat();
-    const run = runOf(await webInstallSteps(ctxOf(fixture('web-install-astro'), configFor('.'))));
-    expect(run.command.slice(0, 4)).toEqual(['npm', 'install', '--save-dev', '--save-exact']);
-    expect(run.command).toContain(`stylelint@${compat.tools.stylelint}`);
-    expect(run.command).toContain(`postcss-html@${compat.tools['postcss-html']}`); // the fixture has markup
-    expect(run.command).toContain('stylelint@17.16.0');
-    expect(run.command).toContain('postcss-html@2.0.0');
-    expect(run.command.some((a) => a.startsWith('izzy-ds@'))).toBe(false);
-    for (const spec of run.command.slice(4)) {
-      const at = spec.lastIndexOf('@');
-      expect(compat.tools[spec.slice(0, at)]).toBe(spec.slice(at + 1));
-    }
+    const root = fixture('web-install-astro');
+    const steps = await webInstallSteps(ctxOf(root, configFor('.')));
+    const before = readFileSync(path.join(root, 'package.json'), 'utf8');
+    const edit = steps.find((s): s is Extract<PlanStep, { kind: 'integrate' }> => s.kind === 'integrate' && s.path === 'package.json')!;
+    expect(edit.before).toBe(before);
+    const dev = (JSON.parse(edit.after) as { devDependencies: Record<string, string> }).devDependencies;
+    expect(dev.stylelint).toBe(compat.tools.stylelint);
+    expect(dev['postcss-html']).toBe(compat.tools['postcss-html']); // the fixture has markup
+    expect(dev.stylelint).toBe('17.16.0');
+    expect(Object.hasOwn(dev, 'izzy-ds')).toBe(false);
+    for (const [name, version] of Object.entries(dev)) expect(compat.tools[name]).toBe(version);
+    const { devDependencies: _d, ...rest } = JSON.parse(edit.after) as Record<string, unknown>;
+    expect(rest).toEqual(JSON.parse(before)); // only devDependencies is added
+    expect(runOf(steps).command).toEqual(['npm', 'install']);
+    expect(steps.indexOf(edit)).toBeLessThan(steps.indexOf(runOf(steps))); // the edit, then the install that reads it
   });
 
-  it("starts the install with pnpm's exact dev add", async () => {
+  it("runs pnpm's plain install after the edit", async () => {
     const run = runOf(await webInstallSteps(ctxOf(fixture('web-install-astro'), configFor('.'), 'pnpm')));
-    expect(run.command.slice(0, 4)).toEqual(['pnpm', 'add', '--save-dev', '--save-exact']);
+    expect(run.command).toEqual(['pnpm', 'install']);
+  });
+
+  it('refuses, naming it, a tool the project already lists under dependencies', async () => {
+    const root = tempDir('izzy-ds-install-');
+    cpSync(fixture('web-install-astro'), root, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    // test input: the team keeps stylelint as a runtime dependency
+    writeFileSync(path.join(root, 'package.json'), '{\n  "name": "site",\n  "private": true,\n  "dependencies": { "astro": "7.4.2", "stylelint": "17.16.0" }\n}\n');
+    await expect(webInstallSteps(ctxOf(root, configFor('.')))).rejects.toThrow(/stylelint is under dependencies in package\.json/);
   });
 
   it('sets options webOptionsSchema accepts, the Astro rendered commands and gallery, and no packageDir', async () => {
@@ -234,7 +251,7 @@ describe('webInstallSteps on the React/Vite fixture (no Storybook)', () => {
     expect(paths).not.toContain('src/izzy-ds/states-main.tsx');
     expect(paths.some((p) => p.includes('states'))).toBe(false);
     expect(paths.some((p) => p.includes('src/pages/'))).toBe(false);
-    expect(steps.some((s) => s.kind === 'integrate')).toBe(false);
+    expect(steps.some((s) => s.kind === 'integrate' && s.path !== 'package.json')).toBe(false); // no astro.config edit (the tools' pin edit is every project's)
     expect(patchOf(steps).patch.galleries ?? []).toEqual([]);
     expect((patchOf(steps).patch.options as { rendered?: unknown } | undefined)?.rendered ?? null).toBeNull();
   });

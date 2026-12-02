@@ -1,7 +1,8 @@
 // The web install steps (Plan 4 Task 15): what `izzy-ds init` (and adopt) plans for a web project in config.packageDir.
 // Pure: it reads the project and the kit's templates, and never writes; Plan 3 applies the steps. In order:
-//   1. the exact-version dev install of the tools a check of this project drives (compat.json versions), in the
-//      package-manager form Plan 3's run allowlist accepts (PM_COMMANDS). Never izzy-ds itself: Plan 3 installs it.
+//   1. the tools a check of this project drives, at compat.json versions: an edit of package.json pinning them as dev
+//      dependencies, then the package manager's plain install, as the wire installs izzy-ds (wire/deps.ts). Never
+//      izzy-ds itself: the wire pins it.
 //   2. the kit files (kitWebFiles): the Playwright runner's two files at the repo root, the editor configs and the
 //      Storybook decorator under packageDir.
 //   3. the project's stylelint.config.mjs, which re-exports the kit's editor config (a collision if one exists).
@@ -18,7 +19,7 @@ import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { InstallContext, PackageManager, PlanStep, UncoveredUnit } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
-import { PM_COMMANDS } from '../../lifecycle/plan/run.js';
+import { devDependencyPinsStep, installStep } from '../../lifecycle/wire/deps.js';
 import { shellWord } from '../../lifecycle/shell.js';
 import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
@@ -297,17 +298,22 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
     rendered: parsed.rendered !== null,
     storybook: parsed.rendered?.gallery.kind === 'storybook',
   });
-  const specs = tools.map((name) => {
+  const pins = tools.map((name): [string, string] => {
     const version = compat.tools[name];
     if (version === undefined) throw new Error(`compat.json has no version for ${name}`);
-    return `${name}@${version}`;
+    return [name, version];
   });
-  const c = PM_COMMANDS[ctx.packageManager];
-  steps.push({
-    kind: 'run',
-    command: [c.addDevExact[0]!, ...(packageDir === '.' ? [] : [c.dirFlag, packageDir]), ...c.addDevExact.slice(1), ...specs],
-    description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${specs.join(', ')}`,
-  });
+  // PR #29 review F01, F14: the wire's model (src/lifecycle/wire/deps.ts), not a package-manager command that edits the
+  // manifest unplanned: a planned edit of package.json pinning the tools (in the plan's base, its diff and the
+  // rollback's copies), then the plain install, which rewrites only the lockfile the plan names and needs no
+  // workspace-root flag (`yarn add` at a Yarn Classic workspace root exits 1 without -W).
+  const manifest = at('package.json');
+  const pkgJson = ctx.plannedFiles.get(manifest) ?? (await readMaybe(root, manifest));
+  if (pkgJson === null || pkgJson === undefined) throw new Error(`${manifest} is missing; the web tools install as pinned dev dependencies, so create it first`);
+  const pinStep = devDependencyPinsStep(pkgJson, pins, packageDir);
+  if (!('kind' in pinStep)) throw new Error(pinStep.reason);
+  steps.push(pinStep);
+  steps.push({ ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
 
   // 2. the kit files; 3. the project's stylelint config
   for (const f of kitWebFiles(project, packageDir)) steps.push({ kind: 'create', path: f.path, contents: f.contents, owner: 'kit' });
