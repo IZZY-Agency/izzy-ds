@@ -299,7 +299,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
 
   // 4. the states route
   if (gallery.kind === 'astro') {
-    steps.push({ kind: 'create', path: at('src/pages/[locale]/izzy-ds/states/[component]/[state].astro'), contents: await template('astro/states-page.astro'), owner: 'kit' });
+    steps.push({ kind: 'create', path: at('src/pages/[locale]/izzy-ds/states/[component]/[state].astro'), contents: statesPage(await template('astro/states-page.astro'), config.locales, pseudoLocaleOf(parsed, config)), owner: 'kit' });
     steps.push({ kind: 'create', path: at('src/pages/izzy-ds/states/index.json.ts'), contents: await template('astro/states-index.ts'), owner: 'kit' });
   }
 
@@ -324,6 +324,16 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
 
   for (const s of steps) if ('path' in s && !isRepoPath(s.path)) throw new Error(`web install path ${s.path} is not repo-relative POSIX`);
   return steps;
+}
+
+/** The states route with the scaffold's locales and pseudo-locale filled in: the ones it uses when Astro has no i18n block (F07). */
+function statesPage(text: string, locales: string[], pseudo: string): string {
+  const LOCALES = '/* izzy-ds:locales */ []';
+  const PSEUDO = "/* izzy-ds:pseudo */ ''";
+  if (text.split(LOCALES).length !== 2 || text.split(PSEUDO).length !== 2) throw new Error('templates/web/astro/states-page.astro has lost its izzy-ds:locales or izzy-ds:pseudo line');
+  return text
+    .replace(LOCALES, () => `/* izzy-ds:locales */ ${JSON.stringify(locales.filter((l) => l !== pseudo))}`)
+    .replace(PSEUDO, () => `/* izzy-ds:pseudo */ ${JSON.stringify(pseudo)}`);
 }
 
 const emptyWeb = () => ({ level: 'strict' as const, gaps: [], source: [], generated: [], components: [], galleries: [], translations: [], globalStyles: [] });

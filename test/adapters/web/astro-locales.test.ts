@@ -122,3 +122,15 @@ describe("the pseudo-locale goes into Astro's i18n.locales, found by structure",
     expect(nextOf(steps)).toHaveLength(1);
   });
 });
+
+// PR #29 review F07: the states route carries the scaffold's locales and pseudo-locale, for an app without Astro i18n
+// (test/adapters/web/astro-states-route.slow.test.ts builds it with real Astro).
+describe('the states route the install plans', () => {
+  it("names the config's locales and the pseudo-locale it falls back to when astro.config has no i18n block", async () => {
+    const steps = await stepsWith("import { defineConfig } from 'astro/config';\n\nexport default defineConfig({});\n");
+    const route = steps.find((s): s is Extract<PlanStep, { kind: 'create' }> => s.kind === 'create' && s.path.endsWith('[state].astro'));
+    expect(route?.contents).toContain('const SCAFFOLD_LOCALES = /* izzy-ds:locales */ ["en"];');
+    expect(route?.contents).toContain('const SCAFFOLD_PSEUDO = /* izzy-ds:pseudo */ "en-XA";');
+    expect(route?.contents).not.toContain('throw new Error(\'izzy-ds states route: astro.config.mjs has no i18n.locales\')');
+  });
+});
