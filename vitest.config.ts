@@ -5,10 +5,10 @@ const exclude = ['**/node_modules/**', 'test/fixtures/**'];
 if (process.env.IZZY_DS_SLOW_TESTS !== '1') exclude.push('**/*.slow.test.ts');
 
 // Windows CI runner (2 vCPU, so one vitest worker; Defender real-time scanning off): every run has windows of 10-40 s
-// where file I/O and spawns run 3-17x slower; tests that normally take under a second timed out at 5 s. Over nine runs
-// (fix/windows-ci-timeouts report) one such window added up to 20.1 s to a single test. Vitest's defaults (5 s per test,
-// 10 s per hook) stay the budget for a normal run, and 30 s more is added for such a window: about 1.5x the largest
-// measured excess. Tests with their own timeout keep it.
+// where file I/O and spawns run 3-17x slower; tests that normally take under a second timed out at 5 s. Over nine
+// runs (PR #30) one such window added up to 20.1 s to a single test. Vitest's defaults (5 s per test, 10 s per hook)
+// stay the budget for a normal run, and 30 s more is added for such a window: about 1.5x the largest measured excess.
+// Tests with their own timeout keep it.
 const stallMs = process.platform === 'win32' ? 30_000 : 0;
 
 export default defineConfig({
