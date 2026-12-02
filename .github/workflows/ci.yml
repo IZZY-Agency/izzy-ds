@@ -30,6 +30,12 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # TEMPORARY diagnostic (fix/windows-ci-timeouts): cores and Defender state; removed before merge
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node -p "'availableParallelism=' + require('os').availableParallelism() + ' cpus=' + require('os').cpus().length + ' ' + require('os').cpus()[0].model + ' mem=' + Math.round(require('os').totalmem()/2**30) + 'GiB'"
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, OnAccessProtectionEnabled, AMServiceEnabled | Format-List
       - run: npm run typecheck
       # before the tests: the stylelint tests load the built plugin (dist/web/stylelint-plugin.js)
       - run: npm run build
