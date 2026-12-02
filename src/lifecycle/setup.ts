@@ -8,8 +8,8 @@ import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
 import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
 import { expandRepoGlobs } from '../core/glob.js';
-import { homeLayout } from '../core/layout.js';
-import type { Registry } from '../core/registry.js';
+import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
+import { REGISTRY_PATH, type Registry } from '../core/registry.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
 import type { Adapter } from '../core/adapter.js';
@@ -281,7 +281,7 @@ async function buildDescription(
   if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
   // S3-4/S4-2: the build replaces no file in dist/ it can't tell it made (runBuild asks the same before its first write)
   if (!(await madeByKitAll(root, replaced.map((f) => ({ rel: f.path, contents: f.contents })), registry, conflicts))) return named;
-  if (!nameableWrites(paths.filter((p) => !p.startsWith('dist/')), conflicts, writesOut)) return named;
+  if (!nameableWrites(paths.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   deletesOut.push(...deletes);
   return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
 }
@@ -296,8 +296,8 @@ function nameableWrites(rels: readonly string[], conflicts: Conflict[], writesOu
     conflicts.push({
       path: rel,
       reason: isDistCaseAlias(rel)
-        ? `${JSON.stringify(rel)} has dist as its first folder in another letter case, which a case-insensitive checkout takes for dist/, so the setup plan's build can't name it as a destination outside dist/; spell that folder dist (lowercase), or move the destination out of it`
-        : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside dist/ must use only these characters`,
+        ? `${JSON.stringify(rel)} has ${OUTPUT_DIR} as its first folder in another letter case, which a case-insensitive checkout takes for ${OUTPUT_DIR}/, so the setup plan's build can't name it as a destination outside ${OUTPUT_DIR}/; spell that folder ${OUTPUT_DIR} (lowercase), or move the destination out of it`
+        : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside ${OUTPUT_DIR}/ must use only these characters`,
     });
   }
   if (bad.length > 0) return false;
@@ -354,18 +354,18 @@ async function plannedSourceDescription(
     known = (await generateAll(root, config, generators.filter((g) => !NEEDS_SOURCE.has(g.name)))).map((f) => f.path);
   } catch (e) {
     if (!(e instanceof BuildError)) throw e;
-    conflicts.push({ path: e.path ?? 'dist/registry.json', reason: `${e.message} (the setup plan's build step would fail)` });
+    conflicts.push({ path: e.path ?? REGISTRY_PATH, reason: `${e.message} (the setup plan's build step would fail)` });
     return named;
   }
   const layout = homeLayout(config);
   const mirror = designMdMirror(config);
   for (const p of [layout.design, layout.sidecar, ...(mirror === null ? [] : [mirror.design, mirror.sidecar]), ...owned]) if (!known.includes(p)) known.push(p);
   if (!(await plain(known, 'write'))) return named;
-  if (!nameableWrites(known.filter((p) => !p.startsWith('dist/')), conflicts, writesOut)) return named;
+  if (!nameableWrites(known.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   // T4-10: the package's own files are never build destinations (generateAll refuses them), so they aren't asked about
-  const inDist = (await expandRepoGlobs(root, ['dist/**'])).filter((rel) => !isPackageFile(config, rel));
+  const inDist = (await expandRepoGlobs(root, [`${OUTPUT_DIR}/**`])).filter((rel) => !isPackageFile(config, rel));
   if (!(await madeByKitAll(root, inDist.map((rel) => ({ rel })), registry, conflicts))) return named;
-  const paths = `${named}; it writes ${known.join(', ')}, and the files in dist/ the planned token source decides`;
+  const paths = `${named}; it writes ${known.join(', ')}, and the files in ${OUTPUT_DIR}/ the planned token source decides`;
   if (deletable.length === 0 || !(await plain(deletable, 'remove'))) return paths;
   deletesOut.push(...deletable);
   return `${paths}; it deletes each of ${deletable.join(', ')} that the new token source no longer generates`;

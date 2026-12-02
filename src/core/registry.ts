@@ -1,5 +1,6 @@
 // The registry: every token with its platform names, written to dist/registry.json by the generators (Plan 0 Task 7).
 import { z } from 'zod';
+import { OUTPUT_DIR } from './layout.js';
 import { isValidTokenName, type DtcgType, type PlatformNames } from './names.js';
 import { isRepoPath, readTextSafe } from './safe-fs.js';
 import type { Platform } from './types.js';
@@ -24,7 +25,7 @@ export interface Registry {
   orphans?: string[];
 }
 
-export const REGISTRY_PATH = 'dist/registry.json';
+export const REGISTRY_PATH = `${OUTPUT_DIR}/registry.json`;
 
 export class RegistryError extends Error {
   constructor(message: string) {

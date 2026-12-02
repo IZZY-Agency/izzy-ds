@@ -10,7 +10,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Config } from '../../core/config.js';
 import { loadCompat } from '../../core/compat.js';
-import { HOME_DIR, homeLayout } from '../../core/layout.js';
+import { HOME_DIR, OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { isRepoPath, readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
@@ -27,7 +27,7 @@ import { fold } from '../../check/files.js';
 import { mirrorPathProblem } from '../plan/paths.js';
 import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
 
-export const ARTIFACT_PATH = 'dist/artifact.json';
+export const ARTIFACT_PATH = `${OUTPUT_DIR}/artifact.json`;
 export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
 const SIDECAR_PATH = '.impeccable/design.json';
 const UNIT = 'core:freshness:home-artifact';
@@ -88,7 +88,7 @@ export function artifactTreeProblem(paths: Iterable<string>): { path: string; re
   }
   // every folded file, and every folded folder above one, each with the first path that names it
   const files = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
-  const dirs = new Map<string, string>([[fold('dist'), ARTIFACT_PATH]]);
+  const dirs = new Map<string, string>([[fold(OUTPUT_DIR), ARTIFACT_PATH]]);
   for (const p of sorted) {
     const f = fold(p);
     const clash = files.get(f);

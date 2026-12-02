@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { Hooks, PlatformConfig as SdPlatformConfig, TransformedToken } from 'style-dictionary/types';
 import { ConfigError, type Config } from '../../../core/config.js';
 import { cssString, EscapeError } from '../../../core/escape.js';
-import { homeLayout } from '../../../core/layout.js';
+import { OUTPUT_DIR, homeLayout } from '../../../core/layout.js';
 import { platformNames, type DtcgType } from '../../../core/names.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import type { GeneratedFile, Permutation, PlatformTokenOutput, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
@@ -23,9 +23,9 @@ import { appearanceAxes } from './appearance.js';
 import { cssValue } from './values.js';
 import { byCodePoint } from '../../../core/order.js';
 
-export const WEB_OUT = 'dist/css'; // tokens.css, tailwind.css (when outputOptions.web.tailwind), themes.json
+export const WEB_OUT = `${OUTPUT_DIR}/css`; // tokens.css, tailwind.css (when outputOptions.web.tailwind), themes.json
 
-/** Where the web token outputs live: 'dist/css' at a home, '.izzy-ds/home/dist/css' in a consumer. */
+/** Where the web token outputs live: `<OUTPUT_DIR>/css` at a home, `.izzy-ds/home/<OUTPUT_DIR>/css` in a consumer. */
 export function webDistDir(config: Pick<Config, 'role'>): string {
   return path.posix.join(homeLayout(config).registryRoot, WEB_OUT);
 }

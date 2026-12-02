@@ -22,6 +22,7 @@ import { assertMirrorsWritable } from '../tokens/design-md/mirror.js';
 import { renderRegistry } from '../tokens/registry-build.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
+import { OUTPUT_DIR } from '../core/layout.js';
 import { byCodePoint } from '../core/order.js';
 import { ARTIFACT_PATH, parseArtifact } from '../lifecycle/home/artifact.js';
 import { MAX_HOME_FILE_BYTES } from '../lifecycle/home/limits.js';
@@ -30,9 +31,6 @@ import { isDistCaseAlias } from '../lifecycle/plan/run.js';
 export { BuildError } from './build-error.js';
 
 const q = (s: string) => JSON.stringify(s);
-// The output folder, under the root: platform token outputs live there (Global Constraints), and only there are
-// orphans removed.
-const OUTPUT_DIR = 'dist';
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
 const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
 
@@ -431,7 +429,7 @@ export async function runBuild(
     const alias = files.find((f) => isDistCaseAlias(f.path));
     if (alias !== undefined) {
       throw new BuildError(
-        `${q(alias.path)} would be written by this build, but its first folder is dist in another letter case, which a case-insensitive checkout takes for dist/; spell that folder dist (lowercase) in the configuration that names it, then plan the setup again`,
+        `${q(alias.path)} would be written by this build, but its first folder is ${OUTPUT_DIR} in another letter case, which a case-insensitive checkout takes for ${OUTPUT_DIR}/; spell that folder ${OUTPUT_DIR} (lowercase) in the configuration that names it, then plan the setup again`,
         { path: alias.path },
       );
     }

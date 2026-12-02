@@ -36,7 +36,7 @@ interface DiskFile {
 }
 
 const SYMLINK = 'is a symlink; izzy-ds never writes through one';
-const FOREIGN_REGISTRY = "dist/registry.json is in the way and isn't izzy-ds's";
+const FOREIGN_REGISTRY = `${REGISTRY_PATH} is in the way and isn't izzy-ds's`;
 const NOT_KIT_BLOCK = "isn't izzy-ds's own block; kept";
 // The commands that write regenerated kit blocks, and so confirm before replacing text the kit can't regenerate.
 export const CONFIRMING: ReadonlySet<string> = new Set(['init', 'adopt', 'sync', 'update']);

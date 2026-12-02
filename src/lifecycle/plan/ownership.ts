@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config } from '../../core/config.js';
-import { HOME_DIR, homeLayout } from '../../core/layout.js';
+import { HOME_DIR, OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
 import { UnsafePathError, isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, toRepoPath } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
@@ -101,8 +101,8 @@ function kitCreateMatcher(glob: string, packageDir: string): RegExp {
     .join('');
   return new RegExp(`^${escapeRegExp(prefix)}${body}$`);
 }
-const GENERATED: readonly string[] = ['dist/**', 'specs/index.md', `${HOME_DIR}/**`];
-const HOME_ARTIFACT = `${HOME_DIR}/dist/artifact.json`; // Task 8's artifact as mirrored: never deleted
+const GENERATED: readonly string[] = [`${OUTPUT_DIR}/**`, 'specs/index.md', `${HOME_DIR}/**`];
+const HOME_ARTIFACT = `${HOME_DIR}/${OUTPUT_DIR}/artifact.json`; // Task 8's artifact as mirrored: never deleted
 const CODEOWNERS_HOSTS: readonly string[] = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']; // GitHub's three locations (Task 7)
 
 // Project files a manifest entry can never turn into kit files, whatever it lists (letter case ignored).
@@ -1283,7 +1283,7 @@ function checkStep(
         command,
         step,
         'setup-build',
-        "a setup plan's build names what it writes outside dist/ (--only-write=); this plan was made by an earlier revision of izzy-ds: plan the setup again (the same command, with the same options), then apply",
+        `a setup plan's build names what it writes outside ${OUTPUT_DIR}/ (--only-write=); this plan was made by an earlier revision of izzy-ds: plan the setup again (the same command, with the same options), then apply`,
       );
     }
     return;

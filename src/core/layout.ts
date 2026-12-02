@@ -13,6 +13,13 @@ export interface HomeLayout {
 
 export const HOME_DIR = '.izzy-ds/home';
 
+/**
+ * The folder izzy-ds writes its outputs to, under `homeLayout(config).registryRoot`: the platform token outputs, the
+ * registry, the aliases CSS and the home artifact. Every path in it is built from this one name; test/repo/output-dir.test.ts
+ * fails on the name written anywhere else in src.
+ */
+export const OUTPUT_DIR = 'dist';
+
 const AT_ROOT: HomeLayout = {
   specs: 'specs',
   foundations: 'specs/foundations',
@@ -24,7 +31,7 @@ const AT_ROOT: HomeLayout = {
 };
 
 // Roles `home` and `both` keep the home at the repo root; `consumer` mounts it under HOME_DIR.
-// Platform token outputs live under `<registryRoot>/dist/`.
+// Platform token outputs live under `<registryRoot>/<OUTPUT_DIR>/`.
 export function homeLayout(config: Pick<Config, 'role'>): HomeLayout {
   if (config.role !== 'consumer') return { ...AT_ROOT };
   return {
