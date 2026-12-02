@@ -201,16 +201,16 @@ The run's command, for a home repository in English at AA:
 ```
 
 ```text
-Plan written to .izzy-ds/plan.json (32 steps, 0 conflicts). Show .izzy-ds/plan.diff to the developer; after approval run the apply below
+Plan written to .izzy-ds/plan.json (33 steps, 0 conflicts). Show .izzy-ds/plan.diff to the developer; after approval run the apply below
 next: ./node_modules/.bin/izzy-ds apply --plan 'sha256:<digest>'
 ```
 
-Read `.izzy-ds/plan.diff` again. For this Astro project, the 32 steps are:
+Read `.izzy-ds/plan.diff` again. For this Astro project, the 33 steps are:
 
 - **izzy-ds's own state:** `.izzy-ds/config.json` and two spec templates, `.izzy-ds/templates/specs/component.md` and `pattern.md`.
 - **Tokens**, from your approved proposal: `tokens/izzy-ds.resolver.json`, the brand's token file, the appearance file, `tokens/aliases.json`, and the two check inputs `tokens/tests/core.json` and `tokens/contrast.json`.
 - **Foundation specs:** `specs/foundations/` has `color.md`, `typography.md`, `spacing.md`, `motion.md`, `elevation.md`, `accessibility.md` and `i18n.md`.
-- **The web tools:** one `npm install --save-dev --save-exact` of the exact versions izzy-ds pins (stylelint, `stylelint-declaration-strict-value`, impeccable, `postcss-html`, `@playwright/test` and `@axe-core/playwright`), `izzy-ds.stylelint.config.mjs` and `stylelint.config.mjs`, and the runner files `.izzy-ds/web/playwright.config.mjs` and `rendered.spec.mjs`.
+- **The web tools:** an edit of `package.json` that adds the exact versions izzy-ds pins to `devDependencies` (stylelint, `stylelint-declaration-strict-value`, impeccable, `postcss-html`, `@playwright/test` and `@axe-core/playwright`; the diff shows each line), then one `npm install`, which rewrites `package-lock.json`. Then `izzy-ds.stylelint.config.mjs` and `stylelint.config.mjs`, and the runner files `.izzy-ds/web/playwright.config.mjs` and `rendered.spec.mjs`.
 - **The states page**, which the rendered checks load: `src/pages/[locale]/izzy-ds/states/[component]/[state].astro` and `src/pages/izzy-ds/states/index.json.ts`. Also `src/i18n/en-XA.json`, the pseudo-locale catalog, and a change to `astro.config.mjs` that adds that locale when `IZZY_DS_PSEUDO` is set.
 - **CI and agents:** `.github/workflows/izzy-ds-web.yml` and `izzy-ds.yml`, `.claude/settings.json` and `.codex/hooks.json`, a block in `PRODUCT.md`, and a last command, `izzy-ds build`.
 
@@ -225,7 +225,7 @@ Apply it:
 ```text
 added 170 packages in 6s
 izzy-ds build: wrote 8 files
-izzy-ds apply: applied 32 steps
+izzy-ds apply: applied 33 steps
 Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.
 In Codex, open /hooks and approve the izzy-ds and impeccable hooks.
 Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).
