@@ -44,13 +44,12 @@ import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
 import { motionFailure } from './stylelint-rules.js';
 import { checkSites } from './templates/index.js';
 import { withHint } from '../../../check/hints.js';
+import { byCodePoint } from '../../../core/order.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
 const EXCLUDE_IT = 'exclude it from platforms.web.source';
 export const UNSUPPORTED_STYLESHEET = withHint("unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it", EXCLUDE_IT);
 
-// UTF-8 byte order is code point order.
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const sorted = (xs: Iterable<string>) => [...new Set(xs)].sort(byCodePoint);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();

@@ -35,6 +35,7 @@ import type { Permutation, ResolvedSet, ResolvedToken } from '../core/seams.js';
 import { parseAlias, parseTokenDocument, SUB_TYPES, validateValue, type RawToken } from './dtcg.js';
 import { TokenSourceError } from './errors.js';
 import { APPEARANCES, loadResolver, permutationsOf, RESOLVER_FILE, TOKENS_DIR, type ResolverDoc, type Source } from './resolver.js';
+import { byCodePoint } from '../core/order.js';
 
 export interface TokenSource {
   set: ResolvedSet;
@@ -52,8 +53,6 @@ const label = (p: Permutation) => `${p.brand}/${p.appearance}`;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
 const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
-// UTF-8 byte order is code-point order (never localeCompare).
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /** A deep copy of JSON data with null-prototype objects. Values are at most 64 levels deep (parseTokenDocument). */
 function clone(v: unknown): unknown {

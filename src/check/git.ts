@@ -202,6 +202,91 @@ function git(root: string, args: readonly string[]): Promise<string> {
   });
 }
 
+/** What remoteGit returns: git's exit status, its stdout as bytes and its stderr as text. */
+export interface GitRun {
+  code: number;
+  stdout: Uint8Array;
+  stderr: string;
+}
+
+// The one output bound of a remote git call: a home's file is at most 16 MiB (Plan 3 Task 9), and ls-tree lists one tree.
+const REMOTE_MAX_BUFFER = 64 * 1024 * 1024;
+// A fetch from a remote that stops answering ends here rather than hanging the command.
+const REMOTE_TIMEOUT_MS = 10 * 60 * 1000;
+
+// The subcommand of a git argv: the first argument that isn't an option or the value of `-c` or `-C`.
+function subcommandOf(args: readonly string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-c' || args[i] === '-C') i++;
+    else if (!args[i]!.startsWith('-')) return args[i]!;
+  }
+  return 'git';
+}
+
+/** The one transport a remote git call may use: `file` for a local home, `https` for a URL (Task 9 fix round 1). */
+export type RemoteProtocol = 'file' | 'https';
+
+// What remoteGitEnv sets, whatever the environment has (each name compared upper-cased: Windows ignores case).
+const REMOTE_SET = ['GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_ALLOW_PROTOCOL'];
+
+/**
+ * The environment of a remote git call: `base` without the repository-selecting GIT_* variables (discoveryEnv), with
+ * GIT_NO_LAZY_FETCH=1, GIT_ALLOW_PROTOCOL set to `protocol` alone (empty, so no transport at all, for a call that reaches
+ * no remote), and no prompt for credentials: GIT_TERMINAL_PROMPT=0 for git's own, GCM_INTERACTIVE=never for Git
+ * Credential Manager (Git for Windows' default helper), which would otherwise open a window or a browser and wait.
+ * GIT_ASKPASS and SSH_ASKPASS stay as the environment has them: they are the developer's or CI's own, like git's
+ * configuration (design §7.2), and may supply a token without asking (Task 9 fix round 1 ruling); a credential helper that
+ * answers without prompting, and an http.extraHeader token, keep working too.
+ */
+export function remoteGitEnv(base: NodeJS.ProcessEnv, protocol: RemoteProtocol | undefined): NodeJS.ProcessEnv {
+  const kept = Object.entries(discoveryEnv(base)).filter(([key]) => !REMOTE_SET.includes(key.toUpperCase()));
+  return { ...Object.fromEntries(kept), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ALLOW_PROTOCOL: protocol ?? '' };
+}
+
+/** How remoteGit runs one call: in `cwd`, allowed `protocol` alone (none when absent), with `input` on its stdin. */
+export interface RemoteGitOptions {
+  cwd: string;
+  protocol?: RemoteProtocol;
+  input?: Uint8Array;
+}
+
+/**
+ * The one git that reaches a remote: `izzy-ds sync` fetching a home's tag into a scratch bare repository it made, and
+ * listing a home's tags (Plan 3 Task 9). The same git, HARDENED flags and environment as every other call, with the
+ * environment remoteGitEnv makes: GIT_ALLOW_PROTOCOL allows `opts.protocol` alone (the caller also passes `-c
+ * protocol.<it>.allow=always`; the empty value every other call gets would refuse it), no credential prompt, and the
+ * repository-selecting GIT_* variables removed, so the scratch repository the caller names with --git-dir is the one git
+ * writes to whatever the environment selects. `opts.input` goes to git's stdin, which is closed either way. stdout stays
+ * bytes (a blob is read as it is); a non-zero exit is returned, not thrown. A GitError when git can't be run, its output
+ * passes REMOTE_MAX_BUFFER, or it runs past REMOTE_TIMEOUT_MS.
+ */
+export function remoteGit(args: readonly string[], opts: RemoteGitOptions): Promise<GitRun> {
+  return new Promise((resolve, reject) => {
+    let found: { bin: string; trusted: string[] };
+    try {
+      found = gitExecutable();
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const base = gitOptions(opts.cwd, found.trusted, 'discover');
+    const child = execFile(
+      found.bin,
+      [...HARDENED, ...args],
+      { cwd: opts.cwd, env: remoteGitEnv(base.env, opts.protocol), encoding: 'buffer', maxBuffer: REMOTE_MAX_BUFFER, timeout: REMOTE_TIMEOUT_MS, windowsHide: true },
+      (err, stdout, stderr) => {
+        const errText = Buffer.from(stderr).toString('utf8');
+        if (err === null) return resolve({ code: 0, stdout: new Uint8Array(stdout), stderr: errText });
+        if (typeof err.code === 'number' && !err.killed) return resolve({ code: err.code, stdout: new Uint8Array(stdout), stderr: errText });
+        reject(failure([subcommandOf(args)], err.code, err.signal, errText, err.message));
+      },
+    );
+    // a git that exits before reading all of its input (a refusal) closes the pipe: that is its exit status's to report
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(opts.input === undefined ? undefined : Buffer.from(opts.input.buffer, opts.input.byteOffset, opts.input.byteLength));
+  });
+}
+
 /** `git` for a caller that can't wait (the web adapter's synchronous tool resolution): the same argv, options and errors. */
 function gitSync(root: string, args: readonly string[], mode: GitEnv = 'own'): string {
   try {
@@ -318,6 +403,21 @@ export async function committedBytes(root: string, rel: string): Promise<Buffer 
       resolve(err === null ? stdout : null),
     );
   });
+}
+
+/**
+ * The commit HEAD names, 40 hex (SHA-1) or 64 hex (SHA-256) (`git rev-parse HEAD`, through the hardened runner), or null when there is none to name:
+ * outside a git work tree, before the first commit, or when git can't say (the home artifact's `sourceCommit` is then
+ * null).
+ */
+export async function headCommit(root: string): Promise<string | null> {
+  try {
+    const out = (await git(root, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])).trim();
+    return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(out) ? out : null; // SHA-1, or SHA-256 in a repository made with --object-format=sha256
+  } catch (err) {
+    if (err instanceof GitError) return null;
+    throw err;
+  }
 }
 
 // Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`

@@ -88,11 +88,29 @@ const NOT_OURS = new Set(['svelte: deeper than its parser reads']);
 
 describe('rows 0 and 11: every motion code path scales sub-quadratically, in a 256 MB child', () => {
   it.each(FAMILIES)('%s', (family) => {
-    const child = spawnSync(process.execPath, ['--max-old-space-size=256', CHILD, family, SIZES.join(',')], { encoding: 'utf8', timeout: 150_000, killSignal: 'SIGKILL', maxBuffer: 1 << 20 });
-    expect(child.signal, family).toBeNull();
-    expect(child.status, `${family}: ${child.stderr.slice(0, 600)}`).toBe(0);
     type Run = { bytes: number; ms: number; wall: number; out: number | string };
-    const { runs, share } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { runs: Run[]; share: { inclusive: number; self: number; gc: number; harness: number } };
+    type Child = { runs: Run[]; share: { inclusive: number; self: number; gc: number; harness: number } };
+    const measureChild = (): Child => {
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', CHILD, family, SIZES.join(',')], { encoding: 'utf8', timeout: 150_000, killSignal: 'SIGKILL', maxBuffer: 1 << 20 });
+      expect(child.signal, family).toBeNull();
+      expect(child.status, `${family}: ${child.stderr.slice(0, 600)}`).toBe(0);
+      return JSON.parse(child.stdout.trim().split('\n').pop()!) as Child;
+    };
+    // The ratio is the least of up to three child runs (CI on d9bb97e, web job: `svelte: many elements of many attributes`
+    // measured 8.11, where this Mac measures 4.1 to 4.6 for its 4.14 times the bytes, linear; that run's 200 KB measure
+    // took twice this Mac's while its 50 KB one took the same). On a shared runner a neighbour's load slows the larger
+    // input's memory-bound runs more than the smaller one's, which fit in cache, and thread CPU time doesn't leave that
+    // out; the five interleaved measures inside one child share that state, so a second child, later, is the independent
+    // sample. Linear work at 4x the size gives 4; quadratic gives 16, over 8 in every child, so a real regression still
+    // fails all three; a child is run again only while its ratio is 8 or more.
+    let measuredChild = measureChild();
+    const ratioOf = (c: Child) => c.runs[1]!.ms / c.runs[0]!.ms;
+    for (let again = 0; again < 2 && measuredChild.runs[1]!.ms >= 20 && ratioOf(measuredChild) >= 8; again++) {
+      console.log(`${family}: ratio ${ratioOf(measuredChild).toFixed(2)}, measured again in a new child`);
+      const next = measureChild();
+      if (ratioOf(next) < ratioOf(measuredChild)) measuredChild = next;
+    }
+    const { runs, share } = measuredChild;
     const [small, large] = runs as [Run, Run];
     const ratio = large.ms / small.ms;
     console.log(`| ${family} | ${small.bytes} | ${small.ms.toFixed(2)} | ${large.bytes} | ${large.ms.toFixed(2)} | ${ratio.toFixed(2)} | ${(share.inclusive * 100).toFixed(0)}% | ${(share.self * 100).toFixed(0)}% | ${(share.gc * 100).toFixed(0)}% | ${(share.harness * 100).toFixed(0)}% | ${String(large.out).slice(0, 48)} | ${large.wall.toFixed(2)} |`);

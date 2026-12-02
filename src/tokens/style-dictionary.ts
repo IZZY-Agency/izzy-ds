@@ -11,6 +11,7 @@ import type { DesignTokens, Hooks, PlatformConfig as SdPlatformConfig, Transform
 import type { GeneratedFile, ResolvedToken } from '../core/seams.js';
 import { toSrgb, type DtcgColor } from './color.js';
 import { TOKEN_EXTENSION } from './dtcg.js';
+import { byCodePoint } from '../core/order.js';
 
 export class HarnessError extends Error {
   override name = 'HarnessError';
@@ -22,7 +23,6 @@ const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
 // Real token values are shallow; the bound keeps the copy's recursion safe whatever the input.
 const MAX_DEPTH = 64;
 
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /**
  * A null-prototype deep copy of JSON data, every object's keys in code-point order (arrays keep theirs), so the

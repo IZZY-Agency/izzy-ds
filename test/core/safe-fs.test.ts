@@ -1,12 +1,15 @@
 // File names and file contents in this suite ('orig', 'new', 'a/b.css', …) are test inputs.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UnsafePathError,
   isRepoPath,
+  mkdirSafe,
   readBytesSafe,
+  readTextCapped,
   readTextSafe,
   removeFileSafe,
   resolveInside,
@@ -396,6 +399,223 @@ describe('writeFileSafe', () => {
   });
 });
 
+// Plan 3, Task 3, round 5 (the ruling on a kill between a folder's creation and its record): the apply makes each folder
+// level itself, and records the folder's device and inode before anything is written into it.
+describe('mkdirSafe', () => {
+  it('makes exactly one folder and returns its device, inode and birth time', async () => {
+    const made = await mkdirSafe(root, 'a');
+    const st = fs.lstatSync(path.join(root, 'a'), { bigint: true });
+    expect(st.isDirectory()).toBe(true);
+    expect(made).toEqual({ dev: st.dev, ino: st.ino, birth: st.birthtimeNs });
+    const inner = await mkdirSafe(root, 'a/b');
+    expect(inner.ino).toBe(fs.lstatSync(path.join(root, 'a/b'), { bigint: true }).ino);
+  });
+
+  it('makes one level only: a missing parent rejects with the raw ENOENT error, and nothing is made', async () => {
+    const err = await mkdirSafe(root, 'x/y').catch((e: unknown) => e);
+    expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('never takes an entry already there: a folder or a file rejects with EEXIST', async () => {
+    fs.mkdirSync(path.join(root, 'd'));
+    fs.writeFileSync(path.join(root, 'f'), 'orig');
+    for (const rel of ['d', 'f']) expect(((await mkdirSafe(root, rel).catch((e: unknown) => e)) as NodeJS.ErrnoException).code, rel).toBe('EEXIST');
+    expect(read(root, 'f')).toBe('orig');
+  });
+
+  it('refuses the root itself and the paths writeFileSafe refuses', async () => {
+    for (const rel of ['.', '../out', 'a/../b', '/abs', 'a//b', 'a/']) await expectUnsafe(mkdirSafe(root, rel), rel);
+    expect(fs.readdirSync(tmp)).toEqual(['root']);
+  });
+
+  it.skipIf(noSymlinks)('refuses a link at the leaf, never following it', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(root, 'link'));
+    fs.symlinkSync(path.join(tmp, 'nowhere'), path.join(root, 'dangling'));
+    await expectUnsafe(mkdirSafe(root, 'link'), 'link');
+    await expectUnsafe(mkdirSafe(root, 'dangling'), 'dangling');
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(fs.existsSync(path.join(tmp, 'nowhere'))).toBe(false);
+  });
+
+  it.skipIf(noSymlinks)('refuses a parent that leads out of the root, making nothing there', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(root, 'sub'));
+    await expectUnsafe(mkdirSafe(root, 'sub/new'), 'sub/new');
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  // Plan 3, Task 3, rounds 6 and 7: with `place`, the folder is made under the caller's temp name beside it, handed to
+  // `placing` with its identity, and only then renamed into place, so it never stands at `rel` before the caller has
+  // recorded it.
+  const TEMP_A = '.izzy-tmp-0123456789abcdef';
+  it('with place: the folder reaches its name only after placing has its identity, from the temp name the caller gave', async () => {
+    const seen: string[] = [];
+    const made = await mkdirSafe(root, 'a', {
+      temp: TEMP_A,
+      placing: async (id) => {
+        seen.push(...fs.readdirSync(root));
+        expect(fs.lstatSync(path.join(root, TEMP_A), { bigint: true }).ino).toBe(id.ino);
+      },
+    });
+    expect(seen).toEqual([TEMP_A]);
+    expect(fs.readdirSync(root)).toEqual(['a']);
+    expect(fs.lstatSync(path.join(root, 'a'), { bigint: true })).toMatchObject({ dev: made.dev, ino: made.ino, birthtimeNs: made.birth });
+  });
+
+  it('with place: a placing that throws leaves nothing, an entry put at the name before the last lstat is never replaced, and a temp name must be one', async () => {
+    const err = await mkdirSafe(root, 'a', {
+      temp: TEMP_A,
+      placing: async () => {
+        throw new Error('test input: the record could not be saved');
+      },
+    }).catch((e: unknown) => e);
+    expect((err as Error).message).toBe('test input: the record could not be saved');
+    expect(fs.readdirSync(root)).toEqual([]);
+    const appeared = await mkdirSafe(root, 'b', {
+      temp: TEMP_A,
+      placing: async () => {
+        fs.mkdirSync(path.join(root, 'b')); // test input: another folder put at the name before the last lstat
+      },
+    }).catch((e: unknown) => e);
+    expect((appeared as NodeJS.ErrnoException).code).toBe('EEXIST');
+    expect(fs.readdirSync(root)).toEqual(['b']);
+    await expectUnsafe(mkdirSafe(root, 'c', { temp: '../c-temp', placing: async () => undefined }), 'c');
+  });
+
+  // Round 7, row 3 (the re-reviewer's repro A): Node has no rename that refuses to replace, so an entry made between the
+  // last lstat and the rename meets the rename. The documented limit: only an empty folder is replaced; a file, a link
+  // or a folder holding anything makes the rename fail, the team's entry stays, and no temp folder is left.
+  describe.skipIf(noSymlinks)('with place, an entry made between the last lstat and the rename (the documented limit)', () => {
+    const racing = async (plant: (dest: string) => void): Promise<{ code?: string; teamKept: boolean }> => {
+      let teamIno: bigint | null = null;
+      let outcome: { code?: string } = {};
+      await withRace(
+        {},
+        async () => {
+          outcome = await mkdirSafe(root, 'a', { temp: TEMP_A, placing: async () => undefined }).then(() => ({}), (e: NodeJS.ErrnoException) => ({ code: e.code }));
+        },
+        {
+          // mkdirSafe's last lstat of `a` (after placing) finds nothing (ENOENT): the entry appears right after it
+          lstat: (p) => {
+            if (path.basename(p) === 'a' && teamIno === null && fs.readdirSync(root).includes(TEMP_A)) {
+              plant(path.join(root, 'a'));
+              teamIno = fs.lstatSync(path.join(root, 'a'), { bigint: true }).ino;
+            }
+          },
+        },
+      );
+      expect(fs.readdirSync(root).filter((n) => n.startsWith('.izzy-tmp-'))).toEqual([]);
+      return { ...outcome, teamKept: fs.lstatSync(path.join(root, 'a'), { bigint: true }).ino === teamIno };
+    };
+    it('an empty folder is replaced (the limit)', async () => {
+      expect(await racing((d) => fs.mkdirSync(d))).toEqual({ teamKept: false });
+    });
+    it('a folder holding a file stays, and the rename fails', async () => {
+      expect(await racing((d) => { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'team.md'), 'x'); })).toMatchObject({ code: 'ENOTEMPTY', teamKept: true });
+    });
+    for (const [what, plant] of [
+      ['a file', (d: string) => fs.writeFileSync(d, 'x')],
+      ['a link to a folder', (d: string) => { fs.mkdirSync(path.join(root, 'teamdir')); fs.symlinkSync('teamdir', d); }],
+      ['a dangling link', (d: string) => fs.symlinkSync('nowhere', d)],
+    ] as const) {
+      it(`${what} stays, and the rename fails`, async () => {
+        expect(await racing(plant)).toMatchObject({ code: 'ENOTDIR', teamKept: true });
+      });
+    }
+  });
+
+  it.skipIf(noSymlinks)('refuses a parent swapped for an outside link while it makes the folder', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.mkdirSync(path.join(root, 'sub'));
+    let swapped = false;
+    await withRace({ mkdir: () => { if (!swapped) { swapped = true; swapForSymlink(outside); } } }, async () => {
+      await expectUnsafe(mkdirSafe(root, 'sub/new'), 'sub/new');
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+});
+
+// The directory re-check compares the folder, not only its spelling (Plan 3 Task 3): HFS+ stores a new folder's name
+// decomposed (NFD), so a folder created as `Café` resolves to `Cafe` + U+0301 right after the mkdir.
+describe('the directory identity check', () => {
+  it.skipIf(process.platform !== 'darwin')('writes, reads and removes in new non-ASCII folders on an HFS+ volume', async (ctx) => {
+    // A scratch HFS+ image (no sudo needed), detached and deleted afterwards.
+    const mount = path.join(tmp, 'mnt');
+    const image = path.join(tmp, 'safe-fs.dmg');
+    let attached = false;
+    try {
+      try {
+        fs.mkdirSync(mount);
+        execFileSync('hdiutil', ['create', '-size', '16m', '-fs', 'HFS+', '-volname', 'izzysafefs', '-layout', 'NONE', image], { stdio: 'ignore' });
+        execFileSync('hdiutil', ['attach', '-nobrowse', '-mountpoint', mount, image], { stdio: 'ignore' });
+        attached = true;
+      } catch {
+        ctx.skip(); // no hdiutil, or it needs privileges here
+      }
+      const hfs = path.join(mount, 'r');
+      fs.mkdirSync(hfs);
+      await writeFileSafe(hfs, 'Café/Ünï/notes.md', 'one'); // two new folders
+      expect(fs.readdirSync(hfs)).toEqual(['Café'.normalize('NFD')]); // the volume really stored it decomposed
+      await writeFileSafe(hfs, 'Café/Ünï/notes.md', 'two'); // into the folders that now exist, NFD-stored
+      await writeFileSafe(hfs, 'Café/other.md', 'three');
+      expect(await readTextSafe(hfs, 'Café/Ünï/notes.md')).toBe('two');
+      expect(await readTextSafe(hfs, 'Café/other.md')).toBe('three');
+      await removeFileSafe(hfs, 'Café/Ünï/notes.md');
+      expect(fs.readdirSync(path.join(hfs, 'Café'.normalize('NFD'), 'Ünï'.normalize('NFD')))).toEqual([]);
+    } finally {
+      if (attached) execFileSync('hdiutil', ['detach', '-force', mount], { stdio: 'ignore' });
+    }
+  }, 60_000);
+
+  it.skipIf(noSymlinks)("refuses a folder swapped during mkdir for a link to the sibling spelled with the same name's NFD", async (ctx) => {
+    const nfc = 'café';
+    const nfd = 'café';
+    fs.mkdirSync(path.join(root, nfd));
+    if (fs.existsSync(path.join(root, nfc))) ctx.skip(); // this volume treats both spellings as one name (APFS, HFS+)
+    let swapped = false;
+    const hooks = {
+      mkdir: (p: string) => {
+        if (swapped || path.basename(p) !== nfc) return;
+        swapped = true;
+        fs.rmdirSync(p);
+        fs.symlinkSync(nfd, p);
+      },
+    };
+    await withRace(hooks, async () => {
+      await expectUnsafe(writeFileSafe(root, `${nfc}/f.txt`, 'x'), `${nfc}/f.txt`);
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(path.join(root, nfd))).toEqual([]);
+  });
+
+  it.skipIf(noSymlinks)('refuses a parent folder swapped the same way, which lstat of the folder itself would follow', async (ctx) => {
+    const nfc = 'café';
+    const nfd = 'café';
+    fs.mkdirSync(path.join(root, nfd, 'sub'), { recursive: true });
+    if (fs.existsSync(path.join(root, nfc))) ctx.skip(); // this volume treats both spellings as one name (APFS, HFS+)
+    let swapped = false;
+    const hooks = {
+      mkdir: (p: string) => {
+        if (swapped || path.basename(p) !== 'sub') return;
+        swapped = true;
+        fs.rmSync(path.join(root, nfc), { recursive: true });
+        fs.symlinkSync(nfd, path.join(root, nfc));
+      },
+    };
+    await withRace(hooks, async () => {
+      await expectUnsafe(writeFileSafe(root, `${nfc}/sub/f.txt`, 'x'), `${nfc}/sub/f.txt`);
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(path.join(root, nfd, 'sub'))).toEqual([]);
+  });
+});
+
 describe('readTextSafe', () => {
   it('readTextSafe reads a plain file inside root', async () => {
     fs.mkdirSync(path.join(root, 'd'));
@@ -435,6 +655,40 @@ describe('readTextSafe', () => {
     const err = await readTextSafe(root, 'missing/f.txt').then(() => undefined, (e: unknown) => e);
     expect(err).not.toBeInstanceOf(UnsafePathError);
     expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
+  });
+});
+
+describe('readTextCapped', () => {
+  it('returns the text of a file within the cap, and marks one past it', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'héllo\n'); // 7 bytes; test input
+    expect(await readTextCapped(root, 'f.txt', 7)).toEqual({ text: 'héllo\n', tooLarge: false });
+    expect(await readTextCapped(root, 'f.txt', 6)).toEqual({ text: '', tooLarge: true });
+  });
+
+  it('reads at most one byte past the cap from the checked descriptor, whatever the file size', async () => {
+    const big = path.join(root, 'big.txt');
+    fs.writeFileSync(big, 'x');
+    fs.truncateSync(big, 4 * 1024 * 1024); // a sparse 4 MiB test input
+    const probe = await fs.promises.open(big);
+    const proto = Object.getPrototypeOf(probe) as { read: (...a: unknown[]) => Promise<{ bytesRead: number }>; readFile: (...a: unknown[]) => Promise<unknown> };
+    await probe.close();
+    const read = vi.spyOn(proto, 'read');
+    const readFile = vi.spyOn(proto, 'readFile');
+    try {
+      expect(await readTextCapped(root, 'big.txt', 1024)).toEqual({ text: '', tooLarge: true });
+      const bytes = (await Promise.all(read.mock.results.map((r) => r.value as Promise<{ bytesRead: number }>))).reduce((n, r) => n + r.bytesRead, 0);
+      expect(bytes).toBeLessThanOrEqual(1025);
+      expect(readFile).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      readFile.mockRestore();
+    }
+  });
+
+  it.skipIf(noSymlinks)('refuses a symlink pointing outside root, as readTextSafe does', async () => {
+    fs.writeFileSync(path.join(tmp, 'secret.txt'), 'outside');
+    fs.symlinkSync(path.join(tmp, 'secret.txt'), path.join(root, 's.txt'));
+    await expectUnsafe(readTextCapped(root, 's.txt', 100), 's.txt');
   });
 });
 

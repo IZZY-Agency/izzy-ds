@@ -4,6 +4,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, policiesOf } from '../../src/core/config.js';
 import { tempDir } from '../helpers/temp.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
+const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 const MIN = {
   version: 1,
@@ -336,10 +339,10 @@ describe('loadConfig', () => {
     expect((err as ConfigError).field).toBe('(file)');
   });
 
-  it('points a missing file at the setup guide while izzy-ds init is not built', async () => {
+  it('points a missing file at izzy-ds init', async () => {
     const err = await loadConfig(root).catch((e: unknown) => e);
     expect((err as ConfigError).message).toBe(
-      ".izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
+      `.izzy-ds/config.json not found; set the project up with ${cliAt(root)} init`,
     );
   });
 });

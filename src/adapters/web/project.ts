@@ -3,6 +3,7 @@ import path from 'node:path';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
 import { installedVersion } from './packages.js';
+import { byCodePoint } from '../../core/order.js';
 
 export type WebFramework = 'astro' | 'react' | 'preact' | 'solid' | 'vue' | 'svelte';
 export interface PackageJson {
@@ -130,8 +131,6 @@ export const HTML_EXT: ReadonlySet<string> = new Set(['.html', '.htm', '.xhtml']
 export const SCRIPT_EXT: ReadonlySet<string> = new Set(['.jsx', '.tsx', '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts']);
 /** Source files izzy-ds can't check: indented Sass, Stylus, SugarSS and MDX. Each is reported, never skipped. */
 export const UNSUPPORTED_EXT: ReadonlySet<string> = new Set(['.sass', '.styl', '.sss', '.mdx']);
-// UTF-8 byte order is code point order.
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 /** Files by kind, each list sorted by code point; anything else is left out. */
 export function kindsOf(files: readonly string[]): FileKinds & { unsupported: string[] } {

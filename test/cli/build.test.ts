@@ -11,6 +11,9 @@ import type { Generator } from '../../src/core/seams.js';
 import { createTokensGenerator } from '../../src/tokens/generator.js';
 import { fixtureAdapter } from '../fixtures/tokens/fixture-output.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
+const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 let root: string;
 beforeEach(async () => {
@@ -93,7 +96,7 @@ describe('izzy-ds build', () => {
     expect(code).toBe(2);
     expect(out).toEqual([]);
     expect(err).toEqual([
-      "izzy-ds build: .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n",
+      `izzy-ds build: .izzy-ds/config.json not found; set the project up with ${cliAt(root)} init\n`,
     ]);
   });
 
@@ -158,7 +161,48 @@ describe('izzy-ds build', () => {
     const build = buildProgram().commands.find((c) => c.name() === 'build');
     expect(build).toBeDefined();
     // --root is the program's, for every command (project-root.ts), and still works after `build`
-    expect(build!.options.map((o) => o.long)).toEqual([]);
+    expect(build!.options.map((o) => o.long)).toEqual(['--only-delete', '--only-write']);
     expect(buildProgram().options.map((o) => o.long)).toContain('--root');
+  });
+
+  // Codex re-check R4-5 (cross item c/1): the form a setup plan's build step runs; `--only-delete=` names no file
+  it('takes --only-delete=<p>,<p> as one value, the empty one included', () => {
+    const parsed = (arg: string) => {
+      const build = buildProgram().commands.find((c) => c.name() === 'build')!;
+      build.parseOptions([arg]);
+      return (build.opts() as { onlyDelete?: string }).onlyDelete;
+    };
+    expect(parsed('--only-delete=')).toBe('');
+    expect(parsed('--only-delete=dist/css/aliases.css,dist/registry.json')).toBe('dist/css/aliases.css,dist/registry.json');
+  });
+
+  // Codex re-check 3 S4-13: the registered action itself, as the setup plan's run step starts it, keeps an orphan the
+  // plan didn't name: it exits 2 before writing anything, and the orphan stays. The same run without the flag removes it,
+  // so the test fails if the action drops the flag on its way to buildCommand.
+  it('the registered action passes --only-delete= on: an unnamed orphan refuses the build before its first write', async () => {
+    const { runBuild } = await import('../../src/build/run-build.js');
+    const { loadConfig } = await import('../../src/core/config.js');
+    const real = fs.realpathSync.native(root);
+    await runBuild(real, await loadConfig(real)); // the registered generators: dist/css/aliases.css from tokens/aliases.json
+    const orphan = path.join(real, 'dist/css/aliases.css');
+    expect(fs.existsSync(orphan)).toBe(true);
+    fs.rmSync(path.join(real, 'tokens/aliases.json')); // test input: aliases.css is now an orphan the build would delete
+    const registryBefore = fs.readFileSync(path.join(real, REGISTRY_PATH), 'utf8');
+    const errors: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    const saved = process.exitCode;
+    process.stderr.write = ((s: string | Uint8Array) => (errors.push(String(s)), true)) as typeof process.stderr.write;
+    let code: typeof process.exitCode;
+    try {
+      await buildProgram().parseAsync(['--root', real, 'build', '--only-delete='], { from: 'user' });
+      code = process.exitCode;
+    } finally {
+      process.stderr.write = write;
+      process.exitCode = saved;
+    }
+    expect(code).toBe(2);
+    expect(errors.join('')).toContain('"dist/css/aliases.css" would be deleted by this build, but the approved plan didn\'t name it');
+    expect(fs.existsSync(orphan)).toBe(true);
+    expect(fs.readFileSync(path.join(real, REGISTRY_PATH), 'utf8')).toBe(registryBefore); // nothing written
   });
 });

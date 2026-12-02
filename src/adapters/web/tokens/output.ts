@@ -21,6 +21,7 @@ import { groupOf } from '../source/constrained.js';
 import { webOutputOptionsSchema, type WebOutputOptions } from '../options.js';
 import { appearanceAxes } from './appearance.js';
 import { cssValue } from './values.js';
+import { byCodePoint } from '../../../core/order.js';
 
 export const WEB_OUT = 'dist/css'; // tokens.css, tailwind.css (when outputOptions.web.tailwind), themes.json
 
@@ -345,7 +346,6 @@ function outputOptionsOf(config: Config): WebOutputOptions {
   throw new ConfigError(['outputOptions', 'web', ...issue.path.map(String)].join('.'), issue.message);
 }
 
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /**
  * The Tailwind theme variable the generator writes for `token` (themes.json `tailwind`, and its definition in
@@ -401,15 +401,18 @@ export interface KitCss {
  *   project names web aliases; none when web isn't one of the config's outputs. Freshness rebuilds them and compares
  *   bytes, so each is skipped whole. Aliases izzy-ds can't read leave aliases.css out: it is then checked as source.
  * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/dist/css`, design §9.4), all three, since the
- *   home's config isn't there to say which it wrote. Nothing verifies their bytes yet, so only token definitions are
- *   exempt.
+ *   home's config isn't there to say which it wrote. The home-artifact check verifies their bytes, but they are still
+ *   scanned as source, only token definitions exempt, until the follow-up "web-consumer-css-whole-file-skip" decides the
+ *   whole-file skip.
  */
 export async function webGeneratedCss(root: string, config: Config): Promise<KitCss[]> {
   const aliasesCss = path.posix.join(homeLayout(config).registryRoot, ALIASES_CSS_PATH);
   if (config.role === 'consumer') {
-    // Consumer freshness skips the home's generators, and Plan 3's `sync` and its artifact digest check
-    // (core:freshness:home-artifact) aren't registered yet: until that check verifies the mounted bytes, these files are
-    // checked, only their token definitions exempt. Once it is registered, they move to the whole-file skip ('file').
+    // Consumer freshness skips the home's generators, and `core:freshness:home-artifact` (Plan 3 Task 8) now verifies the
+    // mounted bytes against the home's artifact. They are still checked as source, only their token definitions exempt:
+    // moving them to the whole-file skip ('file') rewrites six Plan 4 tests (tailwind-review.test.ts: round 5 row 1, the
+    // forged registry alias, forged themes.json key and compiled-CSS cases) and so needs a design decision. Follow-up
+    // "web-consumer-css-whole-file-skip", recorded in the Plan 3 Task 8 report.
     const dir = webDistDir(config);
     return [`${dir}/${TOKENS_CSS}`, `${dir}/${TAILWIND_CSS}`, aliasesCss].map((p) => ({ path: p, exempt: 'tokens' }));
   }

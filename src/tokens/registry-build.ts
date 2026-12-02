@@ -5,8 +5,8 @@ import type { ResolvedSet } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { ALIASES_PATH, type ProjectAliases } from './aliases.js';
 import { KitFileError } from './errors.js';
+import { byCodePoint } from '../core/order.js';
 
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 const sorted = (list: string[]) => [...list].sort(byCodePoint);
 
 /**

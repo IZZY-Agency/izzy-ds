@@ -1,0 +1,536 @@
+// The home artifact (spec §9.4) and the consumer's check of it. `dist/artifact.json` lists, with one sha256 each, every
+// data file a consumer mirrors from a home: the platform token outputs, the registry, DESIGN.md and its sidecar, the spec
+// index, the token sources, the specs and PRODUCT.md. A consumer pins the artifact's own digest in `config.home.digest`
+// (the artifact can't list itself), so a mounted copy that differs from what the home published fails `check`.
+//
+// Data only: a path must be repo-relative POSIX with a data extension and no dot segment (but the sidecar), so a pull
+// request can't make a home whose artifact carries a script, a hook or a hidden file into a consumer.
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import type { Config } from '../../core/config.js';
+import { loadCompat } from '../../core/compat.js';
+import { HOME_DIR, homeLayout } from '../../core/layout.js';
+import { expandRepoGlobs } from '../../core/glob.js';
+import { isRepoPath, readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
+import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
+import type { CheckUnitResult } from '../../core/types.js';
+import { headCommit, remoteGit } from '../../check/git.js';
+import { mirrorHomes } from '../../tokens/design-md/mirror.js';
+import { loadTokenSource } from '../../tokens/resolve.js';
+import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
+import { consumerCopies } from '../consumer-copies.js';
+import { kitVersion } from '../package.js';
+import { codeOf, isMissing } from '../errno.js';
+import { byCodePoint } from '../../core/order.js';
+import { fold } from '../../check/files.js';
+import { mirrorPathProblem } from '../plan/paths.js';
+import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
+
+export const ARTIFACT_PATH = 'dist/artifact.json';
+export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
+const SIDECAR_PATH = '.impeccable/design.json';
+const UNIT = 'core:freshness:home-artifact';
+const MAX_NAMED = 20;
+
+export interface HomeArtifact {
+  version: 1;
+  kit: string; // the izzy-ds version that built it
+  tools: Record<string, string>;
+  generators: string[]; // names of the generators whose output is included
+  sourceCommit: string | null; // HEAD the artifact was last regenerated on
+  inputsDigest: string; // sha256 of prettyJson(files)
+  files: Record<string, string>; // repo-relative path → 'sha256:<hex>'; never lists dist/artifact.json itself
+}
+
+export class ArtifactError extends Error {
+  readonly path: string;
+  constructor(path: string, message: string) {
+    super(message);
+    this.name = 'ArtifactError';
+    this.path = path;
+  }
+}
+
+// `isRepoPath`, no dot segment except `.impeccable/design.json`, a data extension.
+function isDataFilePath(p: string): boolean {
+  if (!isRepoPath(p)) return false;
+  if (p !== SIDECAR_PATH && p.split('/').some((s) => s.startsWith('.'))) return false;
+  return ALLOWED_EXTENSIONS.includes(path.posix.extname(p));
+}
+
+/**
+ * A repo path a home artifact may list: a data file path (`isRepoPath`, no dot segment except `.impeccable/design.json`,
+ * a data extension) that every consumer can mirror (paths.ts mirrorPathProblem; Codex review A1-10), so a home never
+ * publishes a file whose mirror step every consumer's plan refuses.
+ */
+export function isAllowedArtifactPath(p: string): boolean {
+  return isDataFilePath(p) && mirrorPathProblem(p) === null;
+}
+
+// Characters Windows refuses in a file name (Win32 "Naming Files": < > : " / \\ | ? *; '/' separates segments and
+// isRepoPath refuses '\\'). mirrorPathProblem already refuses ':', control characters, device names and a trailing dot
+// or space.
+const WINDOWS_RESERVED = /[<>:"|?*\\]/;
+
+/**
+ * Why the files a home artifact lists can't all be mirrored on every consumer's disk, or null (PR #21 re-check R4-9): a
+ * path holding a character Windows refuses (WINDOWS_RESERVED), or two paths a case-insensitive or Unicode-normalising
+ * disk takes for one file, or for a file and a folder (`specs/Header.md` and `specs/header.md/notes.md`), the artifact's
+ * own path among them. `path` is the later path in code-point order; `reason` reads after it. The one rule the producer
+ * (the generator) and every reader of an artifact (parseArtifact, so the fetch and the consumer's check) apply.
+ */
+export function artifactTreeProblem(paths: Iterable<string>): { path: string; reason: string } | null {
+  const sorted = [...paths].sort(byCodePoint);
+  for (const p of sorted) {
+    const bad = WINDOWS_RESERVED.exec(p);
+    if (bad !== null) return { path: p, reason: `holds ${JSON.stringify(bad[0])}, which Windows can't put in a file name, so a consumer there can't mirror it` };
+  }
+  // every folded file, and every folded folder above one, each with the first path that names it
+  const files = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
+  const dirs = new Map<string, string>([[fold('dist'), ARTIFACT_PATH]]);
+  for (const p of sorted) {
+    const f = fold(p);
+    const clash = files.get(f);
+    if (clash !== undefined) return { path: p, reason: `and ${clash} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both` };
+    const asDir = dirs.get(f);
+    if (asDir !== undefined) return { path: p, reason: `is a file where ${asDir} needs a folder of that name on a case-insensitive disk` };
+    files.set(f, p);
+    const segments = f.split('/');
+    for (let i = 1; i < segments.length; i++) {
+      const d = segments.slice(0, i).join('/');
+      const asFile = files.get(d);
+      if (asFile !== undefined) return { path: p, reason: `needs a folder where ${asFile} is a file on a case-insensitive disk` };
+      if (!dirs.has(d)) dirs.set(d, p);
+    }
+  }
+  return null;
+}
+
+const DIGEST = z.string().regex(/^sha256:[0-9a-f]{64}$/, 'must be sha256:<64 lowercase hex characters>');
+const SCHEMA = z.strictObject({
+  version: z.literal(1),
+  kit: z.string().min(1),
+  tools: z.record(z.string(), z.string()),
+  generators: z.array(z.string()),
+  sourceCommit: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'must be 40 (SHA-1) or 64 (SHA-256) lowercase hex characters').nullable(),
+  inputsDigest: DIGEST,
+  files: z.record(z.string(), DIGEST),
+});
+
+/** The artifact `json` holds, or an ArtifactError: not JSON, a repeated or poisoned key, a wrong shape, a path no artifact may list. */
+export function parseArtifact(json: string): HomeArtifact {
+  const read = readJsonSource(json);
+  if (!read.ok) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} is not readable JSON (${read.reason})`);
+  const value: unknown = JSON.parse(json);
+  const problem = jsonValueProblem(value);
+  if (problem !== null) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH}: ${problem}`);
+  const parsed = SCHEMA.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH}: ${issue.path.join('.') || '(top)'} ${issue.message}`);
+  }
+  const artifact = parsed.data;
+  for (const file of Object.keys(artifact.files)) {
+    if (file === ARTIFACT_PATH) throw new ArtifactError(file, `${ARTIFACT_PATH} lists itself`);
+    if (!isAllowedArtifactPath(file)) throw new ArtifactError(file, `${ARTIFACT_PATH} lists ${JSON.stringify(file)}, which isn't a data file path`);
+  }
+  const tree = artifactTreeProblem(Object.keys(artifact.files));
+  if (tree !== null) throw new ArtifactError(tree.path, `${ARTIFACT_PATH} lists ${JSON.stringify(tree.path)}, which ${tree.reason}`);
+  if (artifact.inputsDigest !== sha256(prettyJson(artifact.files))) {
+    throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH}: inputsDigest isn't the digest of its files`);
+  }
+  return artifact;
+}
+
+
+type Seen =
+  | { kind: 'missing' }
+  | { kind: 'link' | 'other'; at: string } // the first entry on the way that is a symlink, or isn't what it must be
+  | { kind: 'plain'; mode: number };
+
+// Looks at every entry from the repo root down to `rel` without following a link: each folder on the way must be a real
+// folder, and the last entry a regular file (`leaf: 'file'`) or a real folder (`leaf: 'dir'`).
+async function inspect(root: string, rel: string, leaf: 'file' | 'dir'): Promise<Seen> {
+  const parts = rel.split('/');
+  let at = '';
+  for (const [i, part] of parts.entries()) {
+    at = at === '' ? part : `${at}/${part}`;
+    let st;
+    try {
+      st = await lstat(path.join(root, at));
+    } catch (err) {
+      if (isMissing(err)) return { kind: 'missing' };
+      throw err;
+    }
+    if (st.isSymbolicLink()) return { kind: 'link', at };
+    const last = i === parts.length - 1;
+    if (!(last && leaf === 'file' ? st.isFile() : st.isDirectory())) return { kind: 'other', at };
+    if (last) return { kind: 'plain', mode: st.mode };
+  }
+  return { kind: 'missing' };
+}
+
+const refusedInput = (seen: { kind: 'link' | 'other'; at: string }) =>
+  new ArtifactError(
+    seen.at,
+    seen.kind === 'link'
+      ? `${seen.at} is a symlink, and a home artifact only carries regular files at plain paths`
+      : `${seen.at} is not a regular file or folder, and a home artifact only carries regular files at plain paths`,
+  );
+
+// A file the artifact takes from disk: plain on the way down (never a symlink), a regular file, no executable bit.
+async function readInput(root: string, rel: string): Promise<Uint8Array> {
+  const seen = await inspect(root, rel, 'file');
+  if (seen.kind === 'missing') throw new ArtifactError(rel, `${rel} is missing`);
+  if (seen.kind !== 'plain') throw refusedInput(seen);
+  if (process.platform !== 'win32' && (seen.mode & 0o111) !== 0) {
+    throw new ArtifactError(rel, `${rel} is executable (mode ${(seen.mode & 0o777).toString(8)}); a home artifact only carries non-executable files`);
+  }
+  return readBytesSafe(root, rel);
+}
+
+// `expandRepoGlobs` leaves a symlink out without a word: refuse every link and every non-regular entry below `specs/`.
+async function assertPlainSpecs(root: string, rel = 'specs'): Promise<void> {
+  const seen = await inspect(root, rel, 'dir');
+  if (seen.kind === 'missing') return;
+  if (seen.kind !== 'plain') throw refusedInput(seen);
+  for (const d of await readdir(path.join(root, rel), { withFileTypes: true })) {
+    const child = `${rel}/${d.name}`;
+    if (d.isDirectory()) await assertPlainSpecs(root, child);
+    else if (!d.isFile()) throw refusedInput({ kind: d.isSymbolicLink() ? 'link' : 'other', at: child });
+  }
+}
+
+// The `files` of a committed `dist/artifact.json`, or null when there is none to read.
+async function committedArtifact(root: string): Promise<HomeArtifact | null> {
+  try {
+    return parseArtifact(await readTextSafe(root, ARTIFACT_PATH));
+  } catch {
+    return null;
+  }
+}
+
+export const homeArtifactGenerator: Generator = {
+  name: 'home-artifact',
+  async generate(root: string, config: Config): Promise<GeneratedFile[]> {
+    // `build` never reaches a consumer (roles defaults to ['home']); a defensive guard.
+    if (config.role === 'consumer') return [];
+    // Loaded here, not at the top: build/run-build.ts imports the generator registry, which imports this module.
+    const [{ generateAll, registryAsWritten }, { generators }] = await Promise.all([import('../../build/run-build.js'), import('../../build/generators.js')]);
+
+    // Every other generator's output, in memory (Plan 1: never read another generator's file from disk). A generator whose
+    // roles include 'consumer' is left out: the consumer rebuilds its files itself (Plan 1's freshness check covers them).
+    const madeBy = new Map<string, string>();
+    const others = generators
+      .filter((g) => g.name !== 'home-artifact' && g.name !== 'codeowners' && !(g.roles ?? ['home']).includes('consumer'))
+      .map((g): Generator => ({
+        ...g,
+        async generate(r, c) {
+          const out = await g.generate(r, c);
+          for (const f of out) madeBy.set(f.path, g.name);
+          return out;
+        },
+      }));
+    const produced = await generateAll(root, config, others);
+    // The files as `build` writes them: the registry with the orphans it keeps (the artifact's own path is one it writes).
+    const written = await registryAsWritten(root, config, [...produced, { path: ARTIFACT_PATH, contents: '' }]);
+    const generated = written.files.filter((f) => f.path !== ARTIFACT_PATH);
+
+    const hashes = new Map<string, string>();
+    const sizes = new Map<string, number>();
+    const names = new Set<string>();
+    const expandedIds = new Set<string>();
+    const take = (rel: string, bytes: string | Uint8Array, who: string) => {
+      if (!isDataFilePath(rel)) {
+        throw new ArtifactError(rel, `${who} produced ${JSON.stringify(rel)}, which a home artifact can't hold: only data files (${ALLOWED_EXTENSIONS.join(' ')}) at plain paths`);
+      }
+      // A4-10: a consumer verifies the bytes git committed, and git may change line endings on commit (core.autocrlf, a
+      // `text` attribute), so a file holding a CR is published only once its checkout is LF, the bytes the commit holds
+      if ((typeof bytes === 'string' ? bytes.includes('\r') : bytes.includes(0x0d))) {
+        throw new ArtifactError(
+          rel,
+          `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; check it out with LF: add "${rel} text eol=lf" (or "* text eol=lf") to .gitattributes, run git add --renormalize . and check the file out again, then build`,
+        );
+      }
+      // A4-11: the consumer's own rules, so a release no consumer can install is refused here, naming the path: the one
+      // mirror rule the parser asks too (mirrorPathProblem, A1-10), UTF-8 text, and the fetch's per-file size
+      const mirror = mirrorPathProblem(rel);
+      if (mirror !== null) throw new ArtifactError(rel, `${who} produced ${mirror}`);
+      const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : bytes;
+      if ((typeof bytes === 'string' && !bytes.isWellFormed()) || (typeof bytes !== 'string' && utf8OrNull(bytes) === null)) {
+        throw new ArtifactError(rel, `${rel} isn't UTF-8 text; a consumer installs text files only`);
+      }
+      if (data.byteLength > MAX_HOME_FILE_BYTES) throw new ArtifactError(rel, `${rel} is ${data.byteLength} bytes; a consumer fetches a home file of at most 16 MiB`);
+      sizes.set(rel, data.byteLength);
+      hashes.set(rel, sha256(bytes));
+      // git's ident turns an expanded `$Id: <anything but $ or a newline> $` back into `$Id$` on add (R4-8)
+      if (EXPANDED_ID.test(typeof bytes === 'string' ? bytes : Buffer.from(bytes).toString('utf8'))) expandedIds.add(rel);
+    };
+    // The DESIGN.md copies below a packageDir (design-md/mirror.ts) repeat the root files for impeccable's lookup in the
+    // home's own web app; a consumer never reads them, so they stay out.
+    const mirrors = mirrorHomes(config);
+    for (const f of generated.filter((g) => !mirrors.has(g.path))) {
+      const generator = madeBy.get(f.path) ?? '?';
+      take(f.path, f.contents, `generator ${JSON.stringify(generator)}`);
+      names.add(generator);
+    }
+
+    // The inputs only disk holds: the canonical token sources, every spec and PRODUCT.md. A generated file wins. Each is a
+    // regular, non-executable file at a plain path (readInput).
+    await assertPlainSpecs(root);
+    const specs = await expandRepoGlobs(root, ['specs/**/*.md']);
+    const product = homeLayout({ role: 'home' }).product;
+    for (const rel of [...(await loadTokenSource(root)).files, ...specs]) {
+      if (!hashes.has(rel)) take(rel, await readInput(root, rel), 'generator "home-artifact" (a source file)');
+    }
+    if (!hashes.has(product) && (await inspect(root, product, 'file')).kind !== 'missing') {
+      take(product, await readInput(root, product), 'generator "home-artifact" (a source file)');
+    }
+
+    // every consumer's disk must hold the tree (R4-9): the rule parseArtifact applies to what it reads
+    const tree = artifactTreeProblem(hashes.keys());
+    if (tree !== null) throw new ArtifactError(tree.path, `${tree.path} ${tree.reason}`);
+
+    const files: Record<string, string> = {};
+    for (const rel of [...hashes.keys()].sort(byCodePoint)) files[rel] = hashes.get(rel)!;
+
+    const compat = await loadCompat();
+    const styleDictionary = compat.tools['style-dictionary'];
+    if (styleDictionary === undefined) throw new Error('compat.json has no style-dictionary version');
+
+    // A commit can't hold its own hash: keep the committed value while the files are the same, else name HEAD.
+    const committed = await committedArtifact(root);
+    const sourceCommit = committed !== null && prettyJson(committed.files) === prettyJson(files) ? committed.sourceCommit : await headCommit(root);
+
+    const artifact: HomeArtifact = {
+      version: 1,
+      kit: kitVersion(),
+      tools: { 'style-dictionary': styleDictionary },
+      generators: [...names].sort(byCodePoint),
+      sourceCommit,
+      inputsDigest: sha256(prettyJson(files)),
+      files,
+    };
+    const contents = prettyJson(artifact);
+    // R4-8, Codex re-check 3 S4-6. Invariant: every path the release commits, each listed file and dist/artifact.json
+    // itself (the one sync parses), passes the one check that git commits the bytes the working tree holds.
+    if (EXPANDED_ID.test(contents)) expandedIds.add(ARTIFACT_PATH);
+    await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
+    // the fetch's other caps (A4-11): the files listed, and every mirrored byte with dist/artifact.json's own
+    if (Object.keys(files).length > MAX_HOME_FILES) {
+      throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
+    }
+    let total = Buffer.byteLength(contents, 'utf8');
+    if (total > MAX_HOME_FILE_BYTES) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would be ${total} bytes; a consumer fetches a home file of at most 16 MiB`);
+    for (const rel of Object.keys(files)) {
+      total += sizes.get(rel)!;
+      if (total > MAX_HOME_TOTAL_BYTES) throw new ArtifactError(rel, `${rel} takes the home's files past ${MAX_HOME_TOTAL_BYTES} bytes together, more than a consumer fetches`);
+    }
+    return [{ path: ARTIFACT_PATH, contents }];
+  },
+};
+
+// The git attributes that make `git add` commit other bytes than the working tree holds, whatever its line endings
+// (PR #21 re-check R4-8): `ident` collapses an expanded `$Id: …$` to `$Id$` (so it matters only in a file holding one), a
+// `filter` runs its clean command (Git LFS commits a pointer), `working-tree-encoding` re-encodes the text.
+// `text`/`eol`/`crlf` change only CRs, which `take` already refuses in the working tree, so an LF file under them commits
+// the bytes it holds.
+const CONVERTING_ATTRIBUTES = ['ident', 'filter', 'working-tree-encoding'] as const;
+// what git's ident clean collapses (convert.c: `$Id:` up to the next `$` on the same line)
+const EXPANDED_ID = /\$Id:[^$\n]*\$/;
+
+/**
+ * Refuses (ArtifactError, naming the first path in code-point order) a published path a CONVERTING_ATTRIBUTES attribute
+ * applies to (ident only to a path in `expandedIds`, one holding an expanded `$Id: …$`), as `git check-attr` reports it from the working tree's and the repository's attribute files. check-attr only
+ * reads attributes: no filter or hook runs. Outside a git work tree nothing is committed, so nothing is refused; any other
+ * failure of git refuses the build (fail closed: the release would not be checked).
+ */
+async function assertNoCommitConversion(root: string, rels: readonly string[], expandedIds: ReadonlySet<string>): Promise<void> {
+  if (rels.length === 0) return;
+  const input = new TextEncoder().encode(rels.map((r) => `${r}\0`).join(''));
+  let run: { code: number; stdout: Uint8Array; stderr: string };
+  try {
+    run = await remoteGit(['check-attr', '-z', '--stdin', ...CONVERTING_ATTRIBUTES], { cwd: root, input });
+  } catch (err) {
+    throw new ArtifactError(ARTIFACT_PATH, `git can't say which attributes the home's files have (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
+  }
+  if (run.code !== 0) {
+    if (/not a git repository/i.test(run.stderr)) return;
+    const line = run.stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${run.code}`;
+    throw new ArtifactError(ARTIFACT_PATH, `git check-attr failed (${line.trim()}), so izzy-ds can't tell whether git commits the bytes it hashes; build again once it runs`);
+  }
+  // -z output: <path> NUL <attribute> NUL <value> NUL, for each path and attribute asked
+  const fields = Buffer.from(run.stdout).toString('utf8').split('\0');
+  const found: { rel: string; attr: string; value: string }[] = [];
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    const [rel, attr, value] = [fields[i]!, fields[i + 1]!, fields[i + 2]!];
+    if (value === 'unspecified' || value === 'unset') continue;
+    if (attr === 'ident' && !expandedIds.has(rel)) continue; // nothing in it for ident to collapse
+    found.push({ rel, attr, value });
+  }
+  if (found.length === 0) return;
+  found.sort((a, b) => byCodePoint(a.rel, b.rel) || byCodePoint(a.attr, b.attr));
+  const { rel, attr, value } = found[0]!;
+  const spelled = value === 'set' ? attr : `${attr}=${value}`;
+  throw new ArtifactError(
+    rel,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in .gitattributes (or remove the line that sets it), check the file out again, then build`,
+  );
+}
+
+// Every entry under `rel`, as repo-relative paths: files and anything that isn't a plain folder (a symlink, a FIFO) alike,
+// none followed.
+async function entriesUnder(root: string, rel: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const d of await readdir(path.join(root, rel), { withFileTypes: true })) {
+    const child = `${rel}/${d.name}`;
+    if (d.isDirectory()) out.push(...(await entriesUnder(root, child)));
+    else out.push(child);
+  }
+  return out;
+}
+
+const verdict = (outcome: CheckUnitResult['outcome'], detail?: string): CheckUnitResult => ({
+  unit: UNIT,
+  scope: 'core',
+  stage: 'freshness',
+  outcome,
+  findings: [],
+  ...(detail === undefined ? {} : { detail }),
+});
+const refuse = (detail: string): CheckUnitResult[] => [verdict('error', detail)];
+
+// Whether `rel` is a regular file with the published bytes, reached without a symlink on the way. Anything else adds the
+// path (and the first link on the way) to `problems`: a link isn't the published file, and `sync` can't restore it.
+async function matches(root: string, rel: string, want: string, problems: Set<string>): Promise<void> {
+  const seen = await inspect(root, rel, 'file');
+  if (seen.kind === 'missing') {
+    problems.add(rel);
+  } else if (seen.kind !== 'plain') {
+    problems.add(rel);
+    problems.add(seen.at);
+  } else {
+    let same = false;
+    try {
+      same = sha256(await readBytesSafe(root, rel)) === want;
+    } catch {
+      // unreadable: it isn't the published file
+    }
+    if (!same) problems.add(rel);
+  }
+}
+
+/**
+ * True when `rel`, a file under HOME_DIR the artifact doesn't list, is the very file a listed spelling of the same folded
+ * name reaches on this disk (the same device and inode): a case- or normalization-insensitive disk holds a home's
+ * case-only rename as one file. `byFold`: fold(listed path) -> listed path. Sync's deletes and the home check both ask it.
+ */
+export async function listedTwin(root: string, rel: string, byFold: ReadonlyMap<string, string>, listings: Listings): Promise<boolean> {
+  const twin = byFold.get(fold(rel));
+  if (twin === undefined || twin === rel) return false;
+  const at = (p: string) => lstat(path.join(root, ...p.split('/')), { bigint: true }).catch((err: unknown) => {
+    if (isMissing(err)) return null;
+    throw err;
+  });
+  const [x, y] = [await at(rel), await at(twin)];
+  if (x === null || y === null || x.dev !== y.dev || x.ino !== y.ino) return false;
+  // One inode is not one entry (PR #21 re-check R4-13): on a case-sensitive disk `Button.md` and `button.md` can be two
+  // hard links of one file, both listed by readdir. `rel` came from readdir, so it is an entry; the listed spelling is an
+  // alias of it only when the exact enumeration doesn't hold that spelling as an entry of its own.
+  return !(await enumeratedExactly(root, twin, listings));
+}
+
+/**
+ * One walk's folder listings (Codex re-check 3 S4-8). Invariant: a walk lists each folder at most once, so asking about
+ * every file of a folder costs one readdir of it, never one per file (a case-only rename of thousands of files in one
+ * folder). The caller makes one per walk (sync's deletes, the home check), so a listing never outlives what it lists.
+ */
+export type Listings = Map<string, Promise<ReadonlySet<string> | null>>;
+export const newListings = (): Listings => new Map();
+
+// The names in `dir`, or null when it is missing or not a folder; read once per walk.
+function namesIn(dir: string, listings: Listings): Promise<ReadonlySet<string> | null> {
+  let names = listings.get(dir);
+  if (names === undefined) {
+    names = readdir(dir).then(
+      (list) => new Set(list),
+      (err: unknown) => {
+        if (isMissing(err) || codeOf(err) === 'ENOTDIR') return null;
+        throw err;
+      },
+    );
+    listings.set(dir, names);
+  }
+  return names;
+}
+
+// True when every segment of `rel`, from `root` down, is a name readdir lists exactly (not a spelling the disk only
+// resolves to an entry of another name).
+async function enumeratedExactly(root: string, rel: string, listings: Listings): Promise<boolean> {
+  let dir = root;
+  for (const seg of rel.split('/')) {
+    const names = await namesIn(dir, listings);
+    if (names === null || !names.has(seg)) return false;
+    dir = path.join(dir, seg);
+  }
+  return true;
+}
+
+async function verify(root: string, config: Config, pinned: string): Promise<CheckUnitResult[]> {
+  const mounted = `${HOME_DIR}/${ARTIFACT_PATH}`;
+  // The artifact's own digest is checked here and nowhere else: it can't list itself.
+  const seen = await inspect(root, mounted, 'file');
+  if (seen.kind === 'missing') return refuse(`${mounted} is missing; run sync`);
+  if (seen.kind !== 'plain') return refuse(`${seen.at} is ${seen.kind === 'link' ? 'a symlink' : 'not a plain file or folder'}; ${mounted} must be a plain file under a plain folder; run sync`);
+  const bytes = await readBytesSafe(root, mounted);
+  if (sha256(bytes) !== pinned) return refuse(`${mounted} differs from the digest pinned in config.home.digest; run sync again`);
+  let artifact: HomeArtifact;
+  try {
+    artifact = parseArtifact(Buffer.from(bytes).toString('utf8'));
+  } catch (err) {
+    return refuse(`${mounted}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  const problems = new Set<string>();
+  const mirrored = new Set<string>([mounted]);
+  for (const [rel, want] of Object.entries(artifact.files)) {
+    const at = `${HOME_DIR}/${rel}`;
+    mirrored.add(at);
+    await matches(root, at, want, problems);
+  }
+  // HOME_DIR is a plain folder here: the mounted artifact, read above, sits in it with no link on the way.
+  // A spelling the artifact doesn't list is a problem unless it is the very file a listed spelling reaches on this disk
+  // (A4-9): sync's rule (unlistedTwin), so a home's case-only rename synced on a case-insensitive disk passes.
+  const byFold = new Map([...mirrored].map((p) => [fold(p), p]));
+  const listings = newListings(); // one per walk (S4-8)
+  for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold, listings))) problems.add(rel);
+  // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
+  for (const { at, from } of consumerCopies(config)) {
+    const want = artifact.files[from];
+    if (want !== undefined) await matches(root, at, want, problems);
+  }
+
+  if (problems.size === 0) return [verdict('pass')];
+  const sorted = [...problems].sort(byCodePoint);
+  const named = sorted.slice(0, MAX_NAMED).join(', ');
+  const more = sorted.length > MAX_NAMED ? `, and ${sorted.length - MAX_NAMED} more` : '';
+  return refuse(`${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run sync to restore them (never edit them by hand)`);
+}
+
+export const homeArtifactCheck: CoreCheck = {
+  name: 'home-artifact',
+  stage: 'freshness',
+  async run({ root, config }) {
+    if (config.role !== 'consumer') return [];
+    const pinned = config.home?.digest;
+    if (pinned === undefined) return refuse(`config.home is missing, so ${HOME_DIR}/${ARTIFACT_PATH} can't be verified`);
+    try {
+      return await verify(root, config, pinned);
+    } catch (err) {
+      // Whatever the file system refuses (a folder that can't be listed, a loop, a name too long) keeps this unit's name.
+      const why = codeOf(err);
+      return refuse(`the mounted home can't be checked${why !== '' ? ` (${why})` : ''}; make ${HOME_DIR} readable plain files, then run sync`);
+    }
+  },
+};

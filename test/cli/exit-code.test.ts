@@ -7,6 +7,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'tsdown';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+import { cliAt } from '../lifecycle/helpers/printed.js';
+const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 // Resolved from this file, not the cwd, so the test passes wherever vitest is started. An absolute config path
 // also makes tsdown resolve the config's entry and outDir against the repo root.
@@ -30,16 +33,38 @@ describe('cli exit codes', () => {
     expect(r.stderr).not.toMatch(/^\s+at /m);
   });
 
-  // W1 Next.js run (M1): neither command existed, so their guidance was unreachable.
-  it('exits 2 from izzy-ds init and izzy-ds scan with the web adapter\'s not-built message', () => {
+  // W1 Next.js run (M1): neither command existed, so their guidance was unreachable. `init` is built now (Plan 3
+  // Task 12): in an empty folder (no lockfile) it exits 2 naming the way out.
+  it('exits 2 from izzy-ds init without a lockfile and from izzy-ds scan with the web adapter\'s not-built message', () => {
     const guide = 'set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)';
-    const init = run('init');
-    expect(init.status).toBe(2);
-    expect(init.stderr).toBe(`izzy-ds init: the web install steps aren't built yet (Plan 4 Task 15); ${guide}\n`);
+    const empty = tempDir('izzy-init-exit-');
+    try {
+      const init = runIn(empty, 'init');
+      expect(init.status).toBe(2);
+      expect(init.stderr).toContain('izzy-ds init: no lockfile found');
+      expect(existsSync(path.join(empty, '.izzy-ds'))).toBe(false);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
     const scan = run('scan');
     expect(scan.status).toBe(2);
     expect(scan.stderr).toBe(`izzy-ds scan: the web adoption scan isn't built yet (Plan 4 Task 14); ${guide}\n`);
     expect(run('--help').stdout).toMatch(/^\s+init\b.*$/m);
+  });
+
+  // PR #21 review (ruling 2): the commands a plan's hooks, next lines and messages name are registered before they are
+  // built. `hook` runs on every agent edit, so it exits 0 and prints nothing; the others exit 2 saying so.
+  it('exits 0 silently from the not-built hook, and 2 naming the version from every other not-built command', { timeout: 60_000 }, () => { // 17 CLI starts: a hang guard, a shared CI runner takes over 5 s
+    for (const args of [['hook', '--agent', 'claude-code', '--source', 'project'], ['hook', '--agent', 'codex'], ['hook']]) {
+      const hook = run(...args);
+      expect({ args, status: hook.status, stdout: hook.stdout, stderr: hook.stderr }).toEqual({ args, status: 0, stdout: '', stderr: '' });
+    }
+    for (const name of ['trust', 'update', 'adopt', 'migrate', 'remove', 'doctor', 'attest']) {
+      for (const args of [[name], [name, '--propose', 'x']]) {
+        const r = run(...args);
+        expect({ args, status: r.status, stderr: r.stderr }).toEqual({ args, status: 2, stderr: `izzy-ds ${name}: this command isn't built yet in izzy-ds ${VERSION}\n` });
+      }
+    }
   });
 
   it('exits 0 for --version and --help', () => {
@@ -53,7 +78,7 @@ describe('cli exit codes', () => {
   // test/fixtures/tokens/basic test input, made a git work tree.
   describe('the project root', () => {
     it('is found from a folder below it (app/src), and --root overrides the walk', async () => {
-      const root = realpathSync(await copyFixture('basic'));
+      const root = realpathSync.native(await copyFixture('basic'));
       try {
         execFileSync('git', ['init', '-q'], { cwd: root });
         const sub = path.join(root, 'app', 'src');
@@ -63,7 +88,7 @@ describe('cli exit codes', () => {
         expect(fromSub.stdout).toMatch(/^izzy-ds build: wrote \d+ files\n$/);
         expect(existsSync(path.join(root, 'dist/registry.json'))).toBe(true);
         expect(existsSync(path.join(sub, 'dist'))).toBe(false);
-        const elsewhere = realpathSync(tmpdir());
+        const elsewhere = realpathSync.native(tmpdir());
         const overridden = runIn(elsewhere, '--root', root, 'build');
         expect([overridden.status, overridden.stderr]).toEqual([0, '']);
         const after = runIn(elsewhere, 'build', '--root', root);
@@ -78,11 +103,11 @@ describe('cli exit codes', () => {
 
     // PR #15: with no config on the walk, build and check printed the file-level error's field, `(file): `, before it
     it('names the folders it searched, with no field before the message, when there is no config', () => {
-      const repo = realpathSync(tempDir('izzy-ds-no-config-'));
+      const repo = realpathSync.native(tempDir('izzy-ds-no-config-'));
       execFileSync('git', ['init', '-q'], { cwd: repo });
       const sub = path.join(repo, 'app', 'src');
       mkdirSync(sub, { recursive: true });
-      const message = `.izzy-ds/config.json not found (searched ${sub}, ${path.join(repo, 'app')}, ${repo}); izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)`;
+      const message = `.izzy-ds/config.json not found (searched ${sub}, ${path.join(repo, 'app')}, ${repo}); set the project up with ${cliAt(sub)} init`;
       const build = runIn(sub, 'build');
       expect([build.status, build.stdout, build.stderr]).toEqual([2, '', `izzy-ds build: ${message}\n`]);
       const check = runIn(sub, 'check', '--stage', 'freshness');

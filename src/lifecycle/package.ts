@@ -1,0 +1,295 @@
+// The running izzy-ds package's version, and the pinned command prefix every printed next step uses (Global
+// Constraints, "Printed commands"): the project's own install when it is at the running version, else an exact npx.
+import { constants, readFileSync } from 'node:fs';
+import { access, lstat, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { packageRoot } from '../core/package-root.js';
+import { GitError } from '../check/git.js';
+import { projectRoot } from '../cli/project-root.js';
+import { ConfigError } from '../core/config.js';
+import { readTextHeadSafe, readTextSafe } from '../core/safe-fs.js';
+import { printShell, printedExe, printedWord, shellWord, type PrintShell } from './shell.js';
+
+// An exact version, SemVer 2.0.0 exactly (semver.org, its own suggested regular expression): no leading zero in a core
+// number or in a numeric prerelease identifier, so `01.2.3` and `1.2.3-01` are refused. What `npx izzy-ds@<v>` pins, so a
+// range or tag never reaches a printed command; the one validator of every kit or tool version izzy-ds checks (Codex
+// review, cross item c/7: kitVersion, the devDependency pin, the impeccable record, the packageManager field).
+export const EXACT_VERSION =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// The longest version a record holds, so a planted value stays short.
+export const MAX_SEMVER = 64;
+/** True for a strict SemVer 2.0.0 version (EXACT_VERSION) of at most MAX_SEMVER characters. */
+export const isStrictSemver = (v: string): boolean => v.length <= MAX_SEMVER && EXACT_VERSION.test(v);
+
+/** The `version` in `<pkgRoot>/package.json`; `pkgRoot` defaults to Plan 0's `packageRoot()`. */
+export function kitVersion(pkgRoot: string = packageRoot()): string {
+  const file = path.join(pkgRoot, 'package.json');
+  const pkg = JSON.parse(readFileSync(file, 'utf8')) as { name?: unknown; version?: unknown } | null;
+  if (pkg?.name !== 'izzy-ds') throw new Error(`${file} is not the izzy-ds package (name ${JSON.stringify(pkg?.name)})`);
+  if (typeof pkg.version !== 'string' || !EXACT_VERSION.test(pkg.version)) {
+    throw new Error(`${file}: version ${JSON.stringify(pkg.version)} is not an exact semver version`);
+  }
+  return pkg.version;
+}
+
+/**
+ * The project-installed binary under `packageDir`, as one shell word a shell at the repo root runs (shellWord: a path
+ * outside `[A-Za-z0-9@+._/-]` is quoted, though every lifecycle command gates packageDir through detect's safePackageDir
+ * before it prints one).
+ */
+export function localCli(packageDir: string): string {
+  return shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `${packageDir}/node_modules/.bin/izzy-ds`);
+}
+
+// What a wrapper launcher may be: a short script (npm's cmd-shim and pnpm's shell wrappers are a few hundred bytes).
+const MAX_WRAPPER = 64 * 1024;
+const realOr = (p: string) => realpath(p).catch(() => path.resolve(p));
+
+/**
+ * True when the launcher localCli (or printedCli's absolute form) runs is there and runs the installed izzy-ds package's
+ * `bin` script (PR #21 review, Codex A3-11, re-check R3-9): that script is a file, and the launcher,
+ * `<packageDir>/node_modules/.bin/izzy-ds` (`izzy-ds.cmd` on Windows, as npm, pnpm and Yarn write it there), is
+ * - on POSIX, executable by this user (a copied install can keep both files and lose the execute bit), and either a link
+ *   to that very script (npm, Yarn) or a wrapper script that names it (pnpm); a link to another file is a stale launcher;
+ * - on Windows, a wrapper that names the script (npm's and pnpm's cmd-shim).
+ * A wrapper names the script as `izzy-ds/<bin>`, with either slash, within its first MAX_WRAPPER bytes.
+ */
+export async function launcherRuns(root: string, packageDir: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  const dirParts = packageDir === '.' ? [] : packageDir.split('/');
+  const modules = path.join(root, ...dirParts, 'node_modules');
+  const isFile = (p: string) => stat(p).then((st) => st.isFile(), () => false);
+  const rel = [...dirParts, 'node_modules', 'izzy-ds', 'package.json'].join('/');
+  let bin: unknown;
+  try {
+    bin = (JSON.parse(await readTextSafe(root, rel)) as { bin?: unknown } | null)?.bin;
+  } catch {
+    return false;
+  }
+  const script = typeof bin === 'string' ? bin : bin !== null && typeof bin === 'object' && Object.hasOwn(bin, 'izzy-ds') ? (bin as Record<string, unknown>)['izzy-ds'] : undefined;
+  if (typeof script !== 'string' || script === '' || path.isAbsolute(script) || /^[A-Za-z]:/.test(script)) return false;
+  const parts = script.split(/[\\/]/).filter((p) => p !== '' && p !== '.');
+  if (parts.length === 0 || parts.includes('..')) return false;
+  const target = path.join(modules, 'izzy-ds', ...parts);
+  if (!(await isFile(target))) return false;
+  const name = platform === 'win32' ? 'izzy-ds.cmd' : 'izzy-ds';
+  const launcher = path.join(modules, '.bin', name);
+  if (!(await isFile(launcher))) return false;
+  if (platform !== 'win32') {
+    if (!(await access(launcher, constants.X_OK).then(() => true, () => false))) return false;
+    if ((await lstat(launcher)).isSymbolicLink()) return (await realOr(launcher)) === (await realOr(target));
+  }
+  let head: string;
+  try {
+    head = await readTextHeadSafe(root, [...dirParts, 'node_modules', '.bin', name].join('/'), MAX_WRAPPER);
+  } catch {
+    return false; // a launcher that can't be read as a plain file in the checkout: nothing izzy-ds can vouch for
+  }
+  return wrapperReaches(head, path.join(modules, '.bin'), target);
+}
+
+// Codex re-check 3 S3-7. Invariant: a wrapper launcher counts only when every path in it that ends in the package's bin
+// (`…izzy-ds/<bin>`, either slash) resolves, from the `.bin` folder its `$basedir` / `%~dp0` / `%dp0%` stands for, to the
+// real path of the installed bin script itself; at least one must. A stale wrapper into an old virtual-store copy
+// (`$basedir/../.pnpm/izzy-ds@<old>/node_modules/izzy-ds/<bin>`) ends the same way but reaches another file: refused.
+async function wrapperReaches(head: string, binDir: string, target: string): Promise<boolean> {
+  const want = await realOr(target);
+  const suffix = `izzy-ds/${path.relative(path.join(binDir, '..', 'izzy-ds'), target).split(path.sep).join('/')}`;
+  // T3-11. Invariant: only the script's own lines count: a comment line (`#`, `REM`, `::`) is metadata and never names the
+  // bin; and a base-dir variable stands for the `.bin` folder only when the script assigns it (`basedir=…`, `SET dp0=…`),
+  // `%~dp0` being the batch shell's own. A path through an unassigned variable reaches nothing.
+  const lines = head.replaceAll('\\', '/').split(/\r?\n/).filter((l) => !/^\s*(?:#|rem(?:\s|$)|::)/i.test(l));
+  const code = lines.join('\n');
+  const assigned = (name: string): boolean => new RegExp(`^\\s*(?:export\\s+|set\\s+"?)?${name}=`, 'im').test(code);
+  // quotes dropped first: pnpm 12 writes `"$basedir_abs"/'../.pnpm/…/index.js'`, one word in two quoted parts
+  const tokens = code.replace(/["'`]/g, '').split(/\s+/);
+  const named = tokens.filter((t) => t.endsWith(suffix));
+  if (named.length === 0) return false;
+  const bin = binDir.split(path.sep).join('/');
+  for (const t of named) {
+    // the folder the wrapper stands in: `$basedir` (and pnpm's `$basedir_abs`, `$basedir_win`), cmd-shim's `%~dp0` and
+    // `%dp0%`
+    const m = /^(?:\$\{?(basedir(?:_abs|_win)?)\}?|%~dp0|%(dp0)%)(?=\/)/.exec(t);
+    if (m !== null && m[1] !== undefined && !assigned(m[1])) return false;
+    if (m !== null && m[2] !== undefined && !assigned(m[2])) return false;
+    const based = m === null ? t : bin + t.slice(m[0].length);
+    if (m === null && !path.isAbsolute(t)) return false; // a path relative to nothing the wrapper names
+    if ((await realOr(path.resolve(based))) !== want) return false;
+  }
+  return true;
+}
+
+/**
+ * The izzy-ds prefix for a printed command line: `localCli(packageDir)` when
+ * `<root>/<packageDir>/node_modules/izzy-ds/package.json` exists, its version is `kitVersion(pkgRoot)` and its launcher
+ * runs (launcherRuns; Codex review A3-11: a partial install leaves a manifest whose `.bin/izzy-ds` fails), otherwise
+ * `npx izzy-ds@<kitVersion(pkgRoot)>`. Never an unversioned `npx izzy-ds`.
+ */
+export async function cliCommand(root: string, packageDir: string, pkgRoot?: string): Promise<string> {
+  const version = kitVersion(pkgRoot);
+  const installed = packageDir === '.' ? 'node_modules/izzy-ds/package.json' : `${packageDir}/node_modules/izzy-ds/package.json`;
+  try {
+    const pkg = JSON.parse(await readTextSafe(root, installed)) as { version?: unknown } | null;
+    if (pkg?.version === version && (await launcherRuns(root, packageDir))) return localCli(packageDir);
+  } catch {
+    // Absent, unreadable, not JSON, or a packageDir that isn't a contained path: the local install can't be
+    // confirmed at this version, so the pinned npx form is the one that runs the right code.
+  }
+  return `npx izzy-ds@${version}`;
+}
+
+// The project a bare izzy-ds command typed in `cwd` (no --root) works on, as a real path: the walk up to the nearest
+// .izzy-ds/config.json (project-root.ts, as sync, apply and the other commands find it), and, as apply's applyRoot does when
+// that walk finds no config, `cwd` itself when it holds a .izzy-ds folder (init's first plan). Null when the walk stops
+// without one: such a command selects no project, so it can't act on the wrong one. Undefined when the walk fails some
+// other way (git can't be run, say): which project a bare command reaches is unknown, so the printed one names its root.
+async function implicitRoot(cwd: string): Promise<string | null | undefined> {
+  try {
+    return await realOr(await projectRoot(cwd, undefined));
+  } catch (e) {
+    if (!(e instanceof ConfigError) && !(e instanceof GitError)) return undefined;
+    const here = await realOr(cwd);
+    if (e instanceof ConfigError && (await lstat(path.join(here, '.izzy-ds')).then((st) => st.isDirectory(), () => false))) return here;
+    return null;
+  }
+}
+
+/**
+ * True when a command printed to a shell in `cwd` must name `root` with --root (Codex review A1-9, A2-11, re-check R4-2):
+ * the shell is in another folder, or a bare command typed there would work on another project (an unconfigured folder
+ * below a configured one: apply's walk up finds the ancestor and could apply its pending plan). `cwd` undefined: the
+ * reader is at the root (tests' IO).
+ */
+export async function namesRoot(root: string, cwd: string | undefined): Promise<boolean> {
+  if (cwd === undefined) return false;
+  const [real, here] = await Promise.all([realOr(root), realOr(cwd)]);
+  if (here !== real) return true;
+  const found = await implicitRoot(here);
+  return found === undefined || (found !== null && found !== real);
+}
+
+/** ` --root <the real root>` for a command printed to a shell in `cwd` when namesRoot says it needs one, else ''. */
+export async function rootFlag(root: string, cwd: string | undefined, shell: PrintShell = printShell()): Promise<string> {
+  return (await namesRoot(root, cwd)) ? ` --root ${printedWord(await realOr(root), shell)}` : '';
+}
+
+// The project's own launcher under `base` (a root path, absolute or `.`) for `shell`: `.bin/izzy-ds` for a POSIX shell,
+// `.bin\izzy-ds.cmd` for PowerShell (the launcher launcherRuns checks on Windows), as the first word of a command line.
+function launcherAt(base: string, packageDir: string, shell: PrintShell): string {
+  const dir = packageDir === '.' ? [] : packageDir.split('/');
+  if (shell === 'posix') return printedExe(path.posix.join(base.split(path.sep).join('/'), ...dir, 'node_modules', '.bin', 'izzy-ds'), shell);
+  const p = path.win32.join(base, ...dir, 'node_modules', '.bin', 'izzy-ds.cmd');
+  return printedExe(base === '.' ? `.\\${p}` : p, shell);
+}
+
+/**
+ * The izzy-ds prefix for a next step the developer runs from wherever they are (Codex review A1-9): cliCommand's form,
+ * with the project's own install as an absolute path (`./node_modules/.bin` resolves only at the root, not from the
+ * subfolder a command was run in), and, with `selectRoot`, `--root <the project root>` after it, so the step works on the
+ * project it was planned for. Without that install, the neutral npx form (neutralNpx), which names the root itself. Quoted for `shell` (re-check
+ * R1-10: PowerShell on Windows, with the `.cmd` launcher).
+ */
+export async function runnableCli(root: string, packageDir: string, pkgRoot?: string, opts: { selectRoot?: boolean; shell?: PrintShell } = {}): Promise<string> {
+  const shell = opts.shell ?? printShell();
+  const found = await cliCommand(root, packageDir, pkgRoot);
+  const abs = path.resolve(root);
+  if (found !== localCli(packageDir)) {
+    // typed from anywhere: always the neutral pinned form (S1-7, S3-6, S4-10; ruling on T3-10)
+    return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
+  }
+  const bin = launcherAt(abs, packageDir, shell);
+  return opts.selectRoot === true ? `${bin} --root ${printedWord(abs, shell)}` : bin;
+}
+
+// Codex re-check 3 S1-7, S3-6, S4-10, re-check 4 T3-10 (ruling, option a). Invariant: a printed npx fallback runs the
+// pinned version from npm's cache or the registry, wherever it is typed. npm exec runs the local project's izzy-ds when
+// its version matches (ledger codex/b/red/A2-1-npx-probe.txt), launcher broken or not, and it finds the local project
+// from the folder the command is typed in, up, or one nested below where no check made at print time can see it. So the
+// fallback is always printed as `npx --prefix=/ izzy-ds@<v> --root <the real root>`: npm then looks for the local
+// project at `/`, and the shell's folder stays the command's, so the root is named. printedCli and runnableCli, the two
+// forms a reader runs, both print it.
+// Limit (T4-7, refuted as a defect): npm puts the typed folder's node_modules/.bin on PATH for every npx run, so a broken
+// `node` there is reached by any printed form short of changing folder, and breaks every npm script in that checkout too.
+/** The neutral pinned form, naming `realRoot`, quoted for `shell`. */
+export const neutralNpx = (version: string, realRoot: string, shell: PrintShell): string => `npx --prefix=/ izzy-ds@${version} --root ${printedWord(realRoot, shell)}`;
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * A next step a planner wrote with one of `plain` (the prefixes plan.next is written with: localCli's, as wire writes
+ * the steps after its own install, and cliCommand's, e.g. `Then run <plain> init …`) as the reader runs it: each `plain`
+ * that stands as a command word (at the start or after a space, followed by a space) becomes `printed`, in one pass, so
+ * a `printed` that holds another `plain` is never rewritten again, and inserted as it is (re-check R4-15: no `$&`
+ * expansion). Any other line is returned as it is.
+ */
+export function asPrinted(step: string, plain: string | readonly string[], printed: string): string {
+  const plains = (typeof plain === 'string' ? [plain] : [...plain]).filter((p) => p !== '' && p !== printed);
+  if (plains.length === 0) return step;
+  const alternatives = [...new Set(plains)].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
+  return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )`, 'g'), () => printed);
+}
+
+/**
+ * A repo file a message tells the reader in `cwd` to read (Codex re-check 3 S4-3). Invariant: a reader whose shell is in
+ * another folder than the root gets the file's absolute path, so a relative `.izzy-ds/plan.diff` never resolves to the
+ * reader's own checkout's file; at the root (or `cwd` undefined) it stays repo-relative.
+ */
+export async function readerPath(root: string, cwd: string | undefined, rel: string): Promise<string> {
+  return (await shellElsewhere(root, cwd)) ? path.join(await realOr(root), ...rel.split('/')) : rel;
+}
+
+/** True when `cwd`, the folder of the shell that reads a command's output, is not the project root (as real paths). */
+export async function shellElsewhere(root: string, cwd: string | undefined): Promise<boolean> {
+  if (cwd === undefined) return false;
+  const [a, b] = await Promise.all([realOr(root), realOr(cwd)]);
+  return a !== b;
+}
+
+/**
+ * The izzy-ds prefix of a command printed to a shell in `cwd` (Codex review A1-9, A2-11, A4-4, re-check R1-9, R1-10,
+ * R4-2): the one form for init, sync and apply's next steps and ways out, and consent's retry. The pinned izzy-ds
+ * (cliCommand), then ` --root <the real root>` when namesRoot says so; the local install by its absolute path whenever
+ * --root is added (or `absolute`, for apply's ways out, run under sudo), else as cliCommand writes it, all quoted for
+ * `shell` (PowerShell on Windows: the `.cmd` launcher, after `&` when quoted). One word list, so it also fits after
+ * `sudo` or `env …` in a way out, which a `cd <root> &&` prefix wouldn't.
+ */
+export async function printedCli(
+  root: string,
+  packageDir: string,
+  pkgRoot: string | undefined,
+  cwd: string | undefined,
+  opts: { absolute?: boolean; shell?: PrintShell } = {},
+): Promise<string> {
+  const shell = opts.shell ?? printShell();
+  const flag = await rootFlag(root, cwd, shell);
+  const found = await cliCommand(root, packageDir, pkgRoot);
+  if (found !== localCli(packageDir)) {
+    // always the neutral pinned form: an izzy-ds install npm exec could pick may be anywhere around the folder it is typed in
+    return neutralNpx(kitVersion(pkgRoot), await realOr(root), shell);
+  }
+  if (flag === '' && opts.absolute !== true) return shell === 'posix' ? found : launcherAt('.', packageDir, shell);
+  return `${launcherAt(await realOr(root), packageDir, shell)}${flag}`;
+}
+
+/**
+ * Codex pass 5 U1-4. Invariant: the saved approval diff (renderPlanDiff) prints each command a planner wrote into a note,
+ * a conflict reason or a next step in the neutral pinned form naming the real root, `npx --prefix=/ izzy-ds@<version>
+ * --root <root>` for this platform's shell, so a reader following it from another folder or checkout acts on this one. It
+ * reads nothing an apply or the reader's folder changes (no launcher check, no cwd): `version` is the plan's own and the
+ * diff renders the same for the same checkout before and after the plan's install, so assertDiffOfPlan's re-render stays
+ * reproducible; the plan (and its digest) keeps the planners' form. A text already naming a root is left as it is.
+ */
+export async function diffTexts(texts: readonly string[], root: string, packageDir: string, version: string): Promise<string[]> {
+  if (texts.length === 0) return [];
+  const printed = neutralNpx(version, await realOr(root), printShell());
+  const plains = [localCli(packageDir), `npx izzy-ds@${version}`];
+  return texts.map((t) => (t.includes(' --root ') ? t : asPrinted(t, plains, printed)));
+}
+
+/**
+ * plan.next's lines (written with localCli's or cliCommand's prefix) for a shell in `cwd`, each izzy-ds step in
+ * printedCli's form, as it is now (after an apply, the install the plan made).
+ */
+export async function printedSteps(lines: readonly string[], root: string, packageDir: string, pkgRoot: string | undefined, cwd: string | undefined): Promise<string[]> {
+  const printed = await printedCli(root, packageDir, pkgRoot, cwd);
+  const plains = [localCli(packageDir), await cliCommand(root, packageDir, pkgRoot), `npx izzy-ds@${kitVersion(pkgRoot)}`];
+  return lines.map((n) => asPrinted(n, plains, printed));
+}

@@ -4,6 +4,7 @@ import { cssIdent } from '../core/escape.js';
 import type { Registry } from '../core/registry.js';
 import { readTextSafe } from '../core/safe-fs.js';
 import { KitFileError } from './errors.js';
+import { byCodePoint } from '../core/order.js';
 
 export const ALIASES_PATH = 'tokens/aliases.json';
 export const ALIASES_CSS_PATH = 'dist/css/aliases.css';
@@ -25,8 +26,6 @@ const schema = z.strictObject({
   web: z.record(z.string().regex(ALIAS_NAME, 'must match ^--[A-Za-z0-9_-]+$'), z.string()).default({}),
 });
 
-// Code-point order, never localeCompare.
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /** A repo without tokens/aliases.json has no aliases. An invalid file or alias name is a KitFileError. */
 export async function loadAliases(root: string): Promise<ProjectAliases> {

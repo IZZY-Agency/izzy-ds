@@ -28,6 +28,7 @@ import type { Permutation, ResolvedSet, ResolvedToken } from '../../core/seams.j
 import { cssColor, toHex, type DtcgColor } from '../color.js';
 import { FONT_WEIGHT_ALIASES } from '../dtcg.js';
 import { DesignMdError } from './errors.js';
+import { byCodePoint } from '../../core/order.js';
 
 export interface DesignMdTypography {
   fontFamily: string;
@@ -85,8 +86,6 @@ type Placement =
   // token's reference does project lists this as its value elsewhere.
   | { kind: 'none'; reason: NotProjectedReason; literal?: DesignMdTypography };
 
-// UTF-8 byte order is code-point order (never localeCompare).
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 // The 8 component properties, by a component token's last name segment.
 interface ComponentProp {

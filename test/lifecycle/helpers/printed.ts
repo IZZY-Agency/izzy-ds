@@ -1,0 +1,15 @@
+// PR #21 fix round 2d: the pinned izzy-ds the apply engine prints in its ways out (cliCommand) for a test repo with no
+// local install at this version. Codex re-check 4 T3-10 (ruling, option a): always the neutral npx form, through the
+// code's own neutralNpx: `npx --prefix=/ izzy-ds@<kitVersion> --root <the real root>`, quoted for the shell the code
+// prints for. The follow helper maps it back to the test's CLI.
+import { realpathSync } from 'node:fs';
+import { kitVersion, neutralNpx } from '../../../src/lifecycle/package.js';
+import { printShell, shellWord } from '../../../src/lifecycle/shell.js';
+
+/** The printed fallback for the project at `root` (any spelling of it; the real path is named). */
+export const cliAt = (root: string): string => neutralNpx(kitVersion(), realpathSync.native(root), printShell());
+// Codex review A2-1: the form a way out run as another uid (`sudo …`, `… as uid <n>`) prints: never the checkout's own
+// executable, and npm told to look for the local project at `/`, so a matching install in the checkout isn't run.
+// Codex re-check R2-1: it starts in `/` (env -C /), so npm puts no node_modules/.bin of the reader's folder on PATH, and
+// names the project root (`root`, as its real path), which `/` isn't.
+export const pinned = (root: string): string => `env -C / npx --prefix=/ izzy-ds@${kitVersion()} --root ${shellWord(realpathSync.native(root))}`;

@@ -14,6 +14,7 @@ import { classifyProject, readWebProject, type WebProject } from './project.js';
 import { htmlStylesheetLinks } from './source/templates/html.js';
 import { scriptRefusal } from './source/templates/nesting.js';
 import { parseTemplate, scriptBlocksOf, styleBlocksOf } from './source/templates/index.js';
+import { byCodePoint } from '../../core/order.js';
 
 export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
 
@@ -27,7 +28,6 @@ const CSS_EXT = new Set(['.css', '.pcss', '.postcss', '.scss', '.sass', '.less']
 const PLAIN_CSS_EXT = new Set(['.css', '.pcss', '.postcss']);
 const SASS_EXT = new Set(['.scss', '.sass', '.less']);
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 // ---- resolver ----
 

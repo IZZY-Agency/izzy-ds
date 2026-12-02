@@ -10,8 +10,13 @@
 // leaf is `lstat`ed again: a symlink is refused, a regular file's permission bits are kept; (6) a temp file
 // `.izzy-tmp-<16 hex>` is opened `wx` in the directory, written and synced; (7) the directory is re-checked;
 // (8) the temp file is renamed over the leaf. A delete runs (1), (2), the leaf `lstat` (a symlink is refused), the
-// directory re-check and the `unlink`. A read resolves `rel` inside the root, refuses anything but a regular file
-// (a FIFO would block the open), opens it no-follow and non-blocking, and checks the descriptor is a regular file too.
+// directory re-check and the `unlink`. The directory re-check compares the folder, so a name a volume stores in
+// another Unicode form (HFS+ keeps NFD) still counts as the folder that was checked. A read resolves `rel` inside the
+// root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow and non-blocking, and
+// checks the descriptor is a regular file too.
+// `mkdirSafe` makes one folder level the same way: (1), (2), the leaf `lstat` (a symlink is refused), a non-recursive
+// `mkdir`, and the directory re-check (Plan 3 Task 3, round 5); with `place`, under a temp name the caller derives,
+// renamed into place once the caller has its identity (rounds 6 and 7; its documented limit is at mkdirSafe).
 //
 // Threat model. In scope: hostile or mistaken repo *content*, such as committed symlinks, crafted paths and config
 // values. Those are refused before any write or `mkdir`: `locate` resolves the deepest existing ancestor and checks
@@ -123,10 +128,25 @@ async function locate(root: string, rel: string): Promise<{ dir: string; dest: s
 }
 
 // Re-checked after mkdir and again just before the rename or unlink: a parent swapped for a symlink after
-// `locate` is refused.
+// `locate` is refused. The same folder under another spelling of its name is not a swap: HFS+ stores a name
+// decomposed (NFD), so a folder this write just created as `Café` resolves to `Cafe` + U+0301 (Plan 3 Task 3).
 async function assertDirUnchanged(dir: string, rel: string): Promise<void> {
   const now = await fsp.realpath(dir);
-  if (now !== dir) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
+  if (now !== dir && !(await sameFolder(dir, now))) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
+}
+
+// True when `dir` (a real path when `locate` found it, plus the folders mkdir made) and `now`, its realpath, are one
+// folder: canonically equivalent spellings, every folder on `dir` still a folder and not a symlink, and the same
+// directory (device and inode) under both names. A symlink put at `dir`, or on the way to it, is never the same folder.
+async function sameFolder(dir: string, now: string): Promise<boolean> {
+  if (now.normalize('NFC') !== dir.normalize('NFC')) return false;
+  for (let cur = dir; ; cur = path.dirname(cur)) {
+    const st = await lstatOrNull(cur);
+    if (!st?.isDirectory()) return false; // a symlink, a file, or gone
+    if (path.dirname(cur) === cur) break;
+  }
+  const [a, b] = await Promise.all([fsp.lstat(dir), fsp.lstat(now)]);
+  return a.dev === b.dev && a.ino === b.ino;
 }
 
 // Only a regular file is read: a FIFO's open would wait for a writer (a hang), and a socket or device isn't file content.
@@ -162,12 +182,96 @@ export async function readTextSafe(root: string, rel: string): Promise<string> {
   return readContained(root, rel, (fh) => fh.readFile({ encoding: 'utf8' }));
 }
 
+/**
+ * The file's text, read through the same contained read as readTextSafe but never past `maxBytes`: at most `maxBytes + 1`
+ * bytes are read from the checked descriptor, so a file that grew or was swapped for a huge one since a size check costs
+ * at most that much memory. A file longer than the cap gives `{ text: '', tooLarge: true }`.
+ */
+export async function readTextCapped(root: string, rel: string, maxBytes: number): Promise<{ text: string; tooLarge: boolean }> {
+  return readContained(root, rel, async (fh) => {
+    const buf = Buffer.alloc(maxBytes + 1);
+    const n = await readUpTo(fh, buf);
+    return n > maxBytes ? { text: '', tooLarge: true } : { text: buf.toString('utf8', 0, n), tooLarge: false };
+  });
+}
+
+// The one read loop of the two bounded readers (readTextCapped refuses past its cap, readTextHeadSafe keeps the head):
+// fills `buf` from the start of the checked descriptor and returns how many bytes it holds, fewer at the file's end.
+async function readUpTo(fh: Pick<FileHandle, 'read'>, buf: Uint8Array): Promise<number> {
+  let n = 0;
+  while (n < buf.length) {
+    const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+    if (bytesRead === 0) break;
+    n += bytesRead;
+  }
+  return n;
+}
+
+/**
+ * At most the first `maxBytes` bytes of the file, as UTF-8 text; a character the limit cuts in two is dropped. Read
+ * the way readTextSafe reads (contained, a regular file, no-follow), but never more than that, so a huge file costs
+ * nothing.
+ */
+export async function readTextHeadSafe(root: string, rel: string, maxBytes: number): Promise<string> {
+  return readContained(root, rel, async (fh) => {
+    const buf = new Uint8Array(maxBytes);
+    const got = await readUpTo(fh, buf);
+    let end = got;
+    if (got > 0 && got === maxBytes) {
+      // back off a multi-byte character the limit cut: continuation bytes are 10xxxxxx
+      let lead = end - 1;
+      while (lead > 0 && end - lead < 4 && (buf[lead]! & 0xc0) === 0x80) lead--;
+      const need = buf[lead]! >= 0xf0 ? 4 : buf[lead]! >= 0xe0 ? 3 : buf[lead]! >= 0xc0 ? 2 : 1;
+      if (lead + need > end) end = lead;
+    }
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(buf.subarray(0, end)); // a BOM stays, as readFile keeps it
+  });
+}
+
 /** The file's raw bytes, never decoded: what a digest hashes. */
+/**
+ * At most `maxBytes` bytes of a contained regular file, read through the one checked descriptor (readContained): the
+ * bytes when it holds no more, else `tooLarge` with its size then (never below what was read), having read at most one
+ * byte past the cap. No stat of the path comes first, so a file that grows after a size check is never read whole (Codex
+ * re-check round 2: CODEOWNERS' size check, sync's drop digests). It reads in 64 KiB pieces, so a large cap holds
+ * nothing up front.
+ */
+export async function readBytesCapped(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; size?: number }> {
+  return readContained(root, rel, async (fh) => {
+    const piece = Buffer.alloc(Math.min(maxBytes + 1, 64 * 1024));
+    const parts: Buffer[] = [];
+    let n = 0;
+    while (n <= maxBytes) {
+      const { bytesRead } = await fh.read(piece, 0, Math.min(piece.length, maxBytes + 1 - n), n);
+      if (bytesRead === 0) break;
+      parts.push(Buffer.from(piece.subarray(0, bytesRead)));
+      n += bytesRead;
+    }
+    if (n <= maxBytes) return { bytes: new Uint8Array(Buffer.concat(parts, n)), tooLarge: false };
+    return { bytes: new Uint8Array(0), tooLarge: true, size: Math.max((await fh.stat()).size, n) };
+  });
+}
+
 export async function readBytesSafe(root: string, rel: string): Promise<Uint8Array> {
   return readContained(root, rel, (fh) => fh.readFile());
 }
 
-export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void> {
+// A caller-chosen temp name (writeFileSafe's and mkdirSafe's `temp`): one `.izzy-tmp-<16 hex>` segment, as the random
+// ones are named, so a debris sweep that derives it can remove exactly it (Plan 3 Task 3, round 7, row 4).
+const TEMP_NAME = /^\.izzy-tmp-[0-9a-f]{16}$/;
+function assertTempName(rel: string, temp: string): void {
+  if (!TEMP_NAME.test(temp)) throw new UnsafePathError(rel, `${q(temp)} isn't a temp name (.izzy-tmp-<16 hex>)`);
+}
+
+/**
+ * Writes `data` to `rel` (the steps in the header). `opts.temp` names the temp file instead of a random name, so a caller
+ * that derives it (Plan 3's apply, from its transaction and the path) can sweep exactly it after a killed run, never a
+ * pattern: a regular file already at that name is the caller's own leftover and is removed first; anything else there
+ * is refused (round 7, row 4). `opts.mode` gives the file those permission bits, whatever the umask: set on the temp file
+ * before it is renamed into place, so no reader ever finds the file with another mode (Plan 3 Task 3, round 15, row 5).
+ */
+export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array, opts: { temp?: string; mode?: number } = {}): Promise<void> {
+  if (opts.temp !== undefined) assertTempName(rel, opts.temp);
   const { dir, dest } = await locate(root, rel);
   // The leaf before any mkdir: in a directory that already exists, a symlink there is refused before anything is
   // created. (Where the directory doesn't exist yet, this lstat finds nothing.)
@@ -176,15 +280,21 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
   await assertDirUnchanged(dir, rel);
   const existing = await lstatOrNull(dest);
   if (existing?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to write through it`);
-  // A replaced file keeps its permission bits, and the temp file never has wider ones, not even briefly.
-  const mode = existing?.isFile() ? existing.mode & 0o777 : 0o666;
+  // A replaced file keeps its permission bits, and the temp file never has wider ones, not even briefly; or it gets the
+  // bits the caller names (`opts.mode`), on the temp file, before the rename.
+  const mode = opts.mode !== undefined ? opts.mode & 0o777 : existing?.isFile() ? existing.mode & 0o777 : 0o666;
   // Named apart from `dest`, so a long destination name can't push it over the file-name length limit.
-  const tmp = path.join(dir, `.izzy-tmp-${randomBytes(8).toString('hex')}`);
+  const tmp = path.join(dir, opts.temp ?? `.izzy-tmp-${randomBytes(8).toString('hex')}`);
+  if (opts.temp !== undefined) {
+    const old = await lstatOrNull(tmp);
+    if (old?.isFile()) await fsp.unlink(tmp);
+    else if (old) throw new UnsafePathError(rel, `${q(rel)}: ${q(opts.temp)} beside it isn't a file izzy-ds left; refusing to write`);
+  }
   const fh = await fsp.open(tmp, 'wx', mode); // O_EXCL: never opens an existing file or a planted symlink
   try {
     try {
       await fh.writeFile(data);
-      if (existing?.isFile()) await fh.chmod(mode); // undoes any umask narrowing
+      if (opts.mode !== undefined || existing?.isFile()) await fh.chmod(mode); // undoes any umask narrowing
       await fh.sync();
     } finally {
       await fh.close();
@@ -199,6 +309,66 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
     await fsp.unlink(tmp).catch(() => undefined);
     throw err;
   }
+}
+
+/** A folder's identity as mkdirSafe returns it: device, inode and birth time (0 where the file system has none). */
+export interface FolderIdentity {
+  dev: bigint;
+  ino: bigint;
+  birth: bigint;
+}
+
+/**
+ * Makes the one folder `rel`, whose parent must already exist, and returns its identity (lstat, bigint: device, inode and
+ * birth time): what a caller records before it writes anything into the folder (Plan 3, Task 3, round 5; birth time,
+ * round 7: Linux gives a new folder the inode of one just removed, so dev and ino alone can't tell them apart). It runs
+ * writeFileSafe's checks for one level:
+ * - the path and its parent resolve inside the root (`locate`);
+ * - a link at `rel` is refused, never followed;
+ * - an entry already there rejects with EEXIST (from mkdir itself, without `place`);
+ * - a missing parent rejects with the raw ENOENT error;
+ * - the parent is re-checked after the mkdir (`assertDirUnchanged`), so one swapped for a link before that re-check is
+ *   refused (best effort against a change made during the run: design §9.6).
+ *
+ * With `place` (round 6), the folder is made under `place.temp`, a `.izzy-tmp-<16 hex>` name beside it the caller
+ * derives (round 7, row 4), handed to `place.placing` with its identity, and only then renamed into place, so it never
+ * stands at `rel` before the caller has recorded it: a run stopped before the rename leaves only that empty temp folder.
+ * An entry found at `rel` by the last lstat before the rename is never replaced (EEXIST). The known limit (round 7, row
+ * 3): Node has no rename that refuses to replace, so an empty folder made at `rel` between that lstat and the rename is
+ * replaced by this one. No content is lost that way: the rename fails (ENOTEMPTY, ENOTDIR) over a folder holding
+ * anything, a file or a link, and the temp folder is removed. On any failure the temp folder is removed, best effort.
+ */
+export async function mkdirSafe(root: string, rel: string, place?: { temp: string; placing: (made: FolderIdentity) => Promise<void> }): Promise<FolderIdentity> {
+  const { dir, dest } = await locate(root, rel);
+  if ((await lstatOrNull(dest))?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to make a folder through it`);
+  const exists = () => Object.assign(new Error(`EEXIST: file already exists, mkdir '${dest}'`), { code: 'EEXIST', errno: -17, syscall: 'mkdir', path: dest });
+  if (place === undefined) {
+    await fsp.mkdir(dest);
+    await assertDirUnchanged(dir, rel);
+    return identityOf(dest, rel);
+  }
+  assertTempName(rel, place.temp);
+  if (await lstatOrNull(dest)) throw exists();
+  const tmp = path.join(dir, place.temp);
+  await fsp.mkdir(tmp);
+  try {
+    await assertDirUnchanged(dir, rel);
+    const made = await identityOf(tmp, rel);
+    await place.placing(made);
+    await assertDirUnchanged(dir, rel);
+    if (await lstatOrNull(dest)) throw exists();
+    await fsp.rename(tmp, dest);
+    return made;
+  } catch (err) {
+    await fsp.rmdir(tmp).catch(() => undefined); // rmdir removes only an empty folder
+    throw err;
+  }
+}
+// The identity of the folder just made at `abs`, which must still be a folder.
+async function identityOf(abs: string, rel: string): Promise<FolderIdentity> {
+  const st = await fsp.lstat(abs, { bigint: true });
+  if (!st.isDirectory()) throw new UnsafePathError(rel, `${q(rel)} is no longer the folder just made`);
+  return { dev: st.dev, ino: st.ino, birth: st.birthtimeNs };
 }
 
 export async function removeFileSafe(root: string, rel: string): Promise<void> {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
 import { expandRepoGlobs } from '../../src/core/glob.js';
+import { logCost, measured } from '../helpers/cpu.js';
 import { tempDir } from '../helpers/temp.js';
 
 const noSymlinks = process.platform === 'win32'; // creating symlinks needs elevated rights on Windows
@@ -16,9 +17,11 @@ beforeEach(() => {
   root = path.join(tmp, 'root');
   fs.mkdirSync(root);
 });
+// The 20k-file test's tree takes this hook past vitest's 10 s default under a loaded full suite (fix1c: the test's CPU was
+// 156.5 ms, its hook timed out); removing files is not code under test, so the hook gets the test's own hang guard.
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, 300_000);
 
 // Creates each repo-relative file under `base` (default `root`) with a one-line body.
 const files = (rels: string[], base = root) => {
@@ -181,7 +184,7 @@ describe('expandRepoGlobs', () => {
       expect(await expandRepoGlobs(root, [g]), g).toEqual(names.filter((f) => path.posix.matchesGlob(f, g)).sort());
   });
 
-  it('expands 10 globs over 20k files in under 2 s', { timeout: 60_000 }, async () => {
+  it('expands 10 globs over 20k files in under 2 s of CPU', { timeout: 300_000 }, async () => {
     // test inputs: a source tree shaped like a web app, with a generated folder the exclude prunes
     const rels: string[] = [];
     for (let c = 0; c < 200; c++)
@@ -196,11 +199,12 @@ describe('expandRepoGlobs', () => {
     const globs = ['src/**/*.{ts,tsx}', 'src/**/*.css', 'src/components/**/*.tsx', 'src/**/*.stories.{ts,tsx}',
       'src/i18n/**/*.json', 'locales/**/*.json', '**/*.swift', '**/src/main/**/*.kt', 'src/**/C1.stories.tsx',
       'src/**/C2.stories.tsx'];
-    const t0 = performance.now();
-    const got = await expandRepoGlobs(root, globs, ['dist/**']);
-    const ms = performance.now() - t0;
-    expect(got).toHaveLength(rels.length - 1000 - 4500); // everything but dist and the features' .json files
-    expect(ms).toBeLessThan(isCI() ? 6000 : 2000); // shared CI runners are slower than a dev Mac
+    const m = await measured(() => expandRepoGlobs(root, globs, ['dist/**']));
+    logCost('glob: 10 globs over 20k files', m);
+    expect(m.value).toHaveLength(rels.length - 1000 - 4500); // everything but dist and the features' .json files
+    // CPU time of this thread, not wall time: other processes and a busy disk stretch wall time by any amount
+    // (test/helpers/cpu.ts). The test's timeout is the hang guard; making 20k files alone can take a minute under load.
+    expect(m.cpu).toBeLessThan(isCI() ? 6000 : 2000);
   });
 
   it('returns [] for a root that does not exist', async () => {

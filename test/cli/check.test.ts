@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { symlink } from 'node:fs/promises';
 import path from 'node:path';
+import { cliAt } from '../lifecycle/helpers/printed.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BASELINE_PATH, fingerprintAll, loadBaseline, saveBaseline, withAccepted, type BaselineEntry,
@@ -24,6 +25,8 @@ import { git, initRepo, isolateGit } from '../support/git.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter } from '../support/stub-adapter.js';
 import { tempDir } from '../helpers/temp.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 // The real runCheck, wrapped so a test can see whether the command reached it and what it returned.
 vi.mock(import('../../src/check/run.js'), async (importOriginal) => {
@@ -188,7 +191,8 @@ describe('scope from git', () => {
     expect(vi.mocked(runCheck).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
   });
 
-  it("--changed skips a path that isn't repo-relative POSIX with one err line, and runs with the rest", async () => {
+  // Windows has no such name: a backslash there is a path separator, so the file can't be made
+  it.skipIf(process.platform === 'win32')("--changed skips a path that isn't repo-relative POSIX with one err line, and runs with the rest", async () => {
     const root = await repo();
     initRepo(root);
     await writeRepoFile(root, 'src/a.css', 'a { padding: 0 }\n');
@@ -696,7 +700,7 @@ describe('input errors', () => {
     const root = await tracked({});
     const r = await check(root);
     expect(r.code).toBe(2);
-    expect(r.err).toBe(".izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n");
+    expect(r.err).toBe(`.izzy-ds/config.json not found; set the project up with ${cliAt(root)} init\n`);
   });
 
   it("an invalid baseline → 2, and err is exactly one line 'baseline error at <field>: …'", async () => {
