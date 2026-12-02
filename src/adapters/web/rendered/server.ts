@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { withHint } from '../../../check/hints.js';
 import { track } from '../process-guard.js';
 
 export interface Running {
@@ -154,10 +155,12 @@ export async function startServer(cmd: string[], cwd: string, url: string, timeo
     if (Date.now() >= deadline) {
       const elsewhere = await answersElsewhere(url);
       await terminate(c);
-      const hint = elsewhere.length === 0 ? '' : `; it answers at ${elsewhere.join(' and ')}: ` +
+      // the hint joins the message through withHint, the one joiner (test/check/hints.test.ts)
+      const hint = elsewhere.length === 0 ? '' : `it answers at ${elsewhere.join(' and ')}: ` +
         `make the server listen on ${LOOPBACK} (astro preview: --host ${LOOPBACK}) and set baseUrl to http://${LOOPBACK}:<port>, ` +
         `since localhost can resolve to ::1 for the server and to ${LOOPBACK} only for the client`;
-      throw new ServerError(cmd, `${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms${hint}${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
+      const unanswered = withHint(`${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms`, hint);
+      throw new ServerError(cmd, `${unanswered}${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
     }
     await Promise.race([sleep(POLL_MS), c.exited]);
   }
