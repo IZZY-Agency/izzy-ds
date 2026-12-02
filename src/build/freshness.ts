@@ -15,6 +15,7 @@ import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
 import { assertPlainPath, generateAll, registryAsWritten, unownedOrphan } from './run-build.js';
 import { generators } from './generators.js';
+import { ignoredOutput } from './ignored-output.js';
 
 const UNIT = 'core:freshness';
 const bytes = (c: string | Uint8Array) => (typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c));
@@ -32,14 +33,6 @@ const unit = (id: string, findings: CheckUnitResult['findings'], outcome: CheckU
 });
 const finding = (file: string, rule: string, message: string) => ({ rule, scope: 'core' as const, stage: 'freshness' as const, file, message });
 const fail = (file: string, rule: string, message: string): CheckUnitResult => unit(`${UNIT}:${file}`, [finding(file, rule, message)], 'fail');
-
-// CI checks out only what is committed, so an output git ignores never reaches the freshness check there.
-const ignoredOutput = (file: string, r: IgnoreRule) =>
-  finding(
-    file,
-    'core/ignored-output',
-    `${file} is ignored by git (${r.source}:${r.line}: ${r.pattern}), so it can't be committed and CI's freshness check never sees it; change that rule so git no longer ignores ${file}, then commit it`,
-  );
 
 // 'same', 'stale' or 'missing' for one generated file against the disk.
 async function compare(root: string, f: GeneratedFile, sidecar: string): Promise<'same' | 'stale' | 'missing' | 'not-plain'> {

@@ -15,7 +15,8 @@ import { expandRepoGlobs } from '../../core/glob.js';
 import { isRepoPath, readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { headCommit, remoteGit } from '../../check/git.js';
+import { GitError, headCommit, ignoredBy, remoteGit, type IgnoreRule } from '../../check/git.js';
+import { ignoredOutput } from '../../build/ignored-output.js';
 import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
@@ -506,16 +507,29 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
   const listings = newListings(); // one per walk (S4-8)
   for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold, listings))) problems.add(rel);
   // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
+  const committed = [...mirrored];
   for (const { at, from } of consumerCopies(config)) {
     const want = artifact.files[from];
-    if (want !== undefined) await matches(root, at, want, problems);
+    if (want === undefined) continue;
+    await matches(root, at, want, problems);
+    committed.push(at);
   }
+  // Review 1 H03. Every file this check expects in the checkout, the mounted artifact, the mirror and the copies
+  // outside it, is one the consumer commits: a CI checkout lacks one git ignores. Asked in one batch.
+  let ignored: Map<string, IgnoreRule> | null;
+  try {
+    ignored = await ignoredBy(root, committed);
+  } catch (err) {
+    if (!(err instanceof GitError)) throw err;
+    return refuse(`git can't say which files of the mounted home it ignores: ${err.message}`);
+  }
+  const findings = [...(ignored ?? new Map<string, IgnoreRule>())].sort(([a], [b]) => byCodePoint(a, b)).map(([rel, rule]) => ignoredOutput(rel, rule));
 
-  if (problems.size === 0) return [verdict('pass')];
+  if (problems.size === 0) return [{ ...verdict(findings.length === 0 ? 'pass' : 'fail'), findings }];
   const sorted = [...problems].sort(byCodePoint);
   const named = sorted.slice(0, MAX_NAMED).join(', ');
   const more = sorted.length > MAX_NAMED ? `, and ${sorted.length - MAX_NAMED} more` : '';
-  return refuse(`${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run sync to restore them (never edit them by hand)`);
+  return [{ ...verdict('error', `${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run sync to restore them (never edit them by hand)`), findings }];
 }
 
 export const homeArtifactCheck: CoreCheck = {
