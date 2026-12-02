@@ -85,4 +85,23 @@ describe('izzy-ds web update-screenshots', () => {
     expect(r.err).toContain('web:compat:@playwright/test: @playwright/test 1.65.0 installed, compat.json requires 1.64.1');
     expect(r.out).not.toContain('recorded');
   });
+
+  // F04: every screenshot unit the run made must have recorded its screenshot; one that failed (a page that never
+  // stabilised, a screenshot that couldn't be written) fails the command, named with its finding.
+  it('exits 2 when a screenshot unit failed, naming the unit and its finding', async () => {
+    const failed: CheckUnitResult = {
+      ...unit('web:rendered:Button/hover@x#screenshot', 'fail'),
+      findings: [{ rule: 'web/visual-diff', scope: 'web', stage: 'rendered', message: 'Timeout 5000ms exceeded while generating screenshot' }], // test input
+    };
+    const r = await run('pr', 'linux', [unit('web:rendered:Button/default@x#screenshot', 'pass'), failed]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('web:rendered:Button/hover@x#screenshot: Timeout 5000ms exceeded while generating screenshot');
+    expect(r.out).not.toContain('recorded');
+  });
+
+  it('exits 2 when a screenshot unit is not-run', async () => {
+    const r = await run('pr', 'linux', [unit('web:rendered:Button/default@x#screenshot', 'not-run', 'screenshots compare only on linux (the pinned CI image)')]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('web:rendered:Button/default@x#screenshot: screenshots compare only on linux');
+  });
 });

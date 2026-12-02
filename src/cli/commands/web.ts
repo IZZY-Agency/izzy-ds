@@ -67,10 +67,14 @@ export async function updateScreenshotsCommand(o: {
     if (gate.errors.length > 0) return 2;
     const results = await (o.render ?? runRendered)(web.ctx as AdapterContext<never>, { update: true });
 
-    const shots = results.filter((u) => u.unit.endsWith('#screenshot') && u.outcome === 'pass');
-    // what stopped the stage (an error, or a stage-level unit that couldn't run) leaves no complete set of screenshots
-    const broken = results.filter((u) => u.outcome === 'error' || (u.outcome === 'not-run' && STAGE_UNIT.test(u.unit)));
-    for (const u of broken) o.err(line(`izzy-ds web update-screenshots: ${u.unit}: ${u.detail ?? u.outcome}`));
+    const isShot = (u: CheckUnitResult) => u.unit.endsWith('#screenshot');
+    const shots = results.filter((u) => isShot(u) && u.outcome === 'pass');
+    // what stopped the stage (an error, or a stage-level unit that couldn't run) leaves no complete set of screenshots,
+    // and so does any screenshot unit that didn't record its screenshot (F04: a page that never stabilised, a
+    // screenshot that couldn't be written)
+    const broken = results.filter((u) => u.outcome === 'error' || (u.outcome === 'not-run' && STAGE_UNIT.test(u.unit)) || (isShot(u) && u.outcome !== 'pass'));
+    const why = (u: CheckUnitResult) => [u.detail, ...u.findings.map((f) => f.message)].filter((s) => s !== undefined && s !== '').join('; ') || u.outcome;
+    for (const u of broken) o.err(line(`izzy-ds web update-screenshots: ${u.unit}: ${why(u)}`));
     if (broken.length > 0) return 2;
     o.out(line(`izzy-ds web update-screenshots: recorded ${plural(shots.length, 'screenshot')} in ${SHOTS}`));
     return 0;
