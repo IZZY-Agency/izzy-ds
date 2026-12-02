@@ -319,8 +319,11 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     // the files the freshness check compares, and the build leaves nothing new that git ignores.
     const outputs = report.results.filter((u) => u.unit.startsWith(FRESHNESS)).map((u) => u.unit.slice(FRESHNESS.length));
     expect(outputs).toContain(REGISTRY_PATH);
-    const ignored = sh(root, 'git', ['check-ignore', '-v', '--', ...outputs]);
-    log.push(`== ${name}: git check-ignore -v over the ${outputs.length} outputs (exit ${ignored.status}):\n${ignored.stdout}${ignored.stderr}`);
+    // review 1 H07: the boolean form, which prints only the paths git ignores. `-v` also prints a path a negated rule
+    // keeps (a user's `!*.css` in core.excludesFile) and exits 0. The dry-run add below checks independently that git
+    // can stage every output.
+    const ignored = sh(root, 'git', ['check-ignore', '--', ...outputs]);
+    log.push(`== ${name}: git check-ignore over the ${outputs.length} outputs (exit ${ignored.status}):\n${ignored.stdout}${ignored.stderr}`);
     expect.soft(ignored.stdout, log.at(-1)).toBe('');
     expect.soft(ignored.status, log.at(-1)).toBe(1); // git check-ignore exits 1 when it ignores none of the paths
     const added = sh(root, 'git', ['add', '--dry-run', '--', ...outputs]);
