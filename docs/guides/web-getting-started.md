@@ -456,11 +456,12 @@ Neither workflow runs `build`. The generated files must be committed and current
   ```text
   $ ./node_modules/.bin/izzy-ds check
   izzy-ds check · tier pr · stages freshness, spec, source, rendered
+  GAP      web:rendered:setup  no Storybook and no platforms.web.options.rendered, so this app has nothing to render component states with; the rendered checks cannot run. init set web up at baseline for it: once Storybook or your own rendered options exist, remove this gap and set platforms.web.level to "strict"
   coverage web  8 source units · 0 components, 0 states, 0 configurations (0 cached) · 0 other units
   0 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 1 not-run (0 blocking) · 0 ci-only → exit 0
   ```
 
-  Read `1 not-run (0 blocking)` as "rendered checks did not run, and the gap excuses it": the excused unit gets no line of its own in the text output, and the gap's reason is not printed. `izzy-ds check --json` lists the unit as `not-run` with its detail. The way up is a config change: once the app has Storybook, or your own `platforms.web.options.rendered`, remove the gap and set `platforms.web.level` back to `strict`. An Astro project and a Storybook project stay at `strict` with no gap. `init` sets the level only when it creates the config: a re-run never changes it.
+  The `GAP` line is the excused unit with the gap's reason: it means rendered checks did not run, and the config says why. `1 not-run (0 blocking)` counts that unit as not run and not blocking. `izzy-ds check --json` lists it, with the reason, under `evaluation.excused`. The way up is a config change: once the app has Storybook, or your own `platforms.web.options.rendered`, remove the gap and set `platforms.web.level` back to `strict`. An Astro project and a Storybook project stay at `strict` with no gap. `init` sets the level only when it creates the config: a re-run never changes it.
 - **pnpm and Yarn** have not been run end to end. The run used npm.
 - **Commands that aren't built:** `adopt`, `update`, `remove` and `doctor`, and also `trust`, `migrate` and `attest`. Each prints `izzy-ds <command>: this command isn't built yet in izzy-ds 0.0.0` and exits 2. `scan` exits 2 with `the web adoption scan isn't built yet`, and `hook` exits 0 and prints nothing. There is no way to update izzy-ds or remove it from a project yet.
 - **Screenshots need a baseline recorded on linux.** See [The result](#the-result).
