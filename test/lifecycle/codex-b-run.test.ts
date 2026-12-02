@@ -31,9 +31,8 @@ afterEach(async () => {
 describe('runPathArgs (A2-2)', () => {
   for (const pm of Object.keys(PM_COMMANDS) as PackageManager[]) {
     const c = PM_COMMANDS[pm];
-    it(`names the package dir of ${pm}'s install and exact add`, () => {
+    it(`names the package dir of ${pm}'s install`, () => {
       expect(runPathArgs([c.install[0]!, c.dirFlag, 'apps/web', ...c.install.slice(1)])).toEqual(['apps/web']);
-      expect(runPathArgs([c.addDevExact[0]!, c.dirFlag, 'apps/web', ...c.addDevExact.slice(1), 'stylelint@16.0.0'])).toEqual(['apps/web']);
       expect(runPathArgs([...c.install])).toEqual([]);
     });
   }

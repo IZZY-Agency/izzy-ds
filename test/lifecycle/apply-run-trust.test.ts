@@ -55,15 +55,15 @@ describe('run steps never resolve a package committed under node_modules (I-2)',
     expect(await readTree(f.root)).toEqual(before);
   });
 
-  it('refuses an exact dev install over a committed copy of the tool, under packageDir', async () => {
+  it('refuses an install over a committed copy of a tool, under packageDir', async () => {
     await plantPackage(f.root, 'web/node_modules/stylelint', 'stylelint');
     git(f.root, 'add', '-f', 'web/node_modules');
-    const step: ApplyStep = { kind: 'run', command: ['npm', '--prefix', 'web', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0'], description: 'tool' };
+    const step: ApplyStep = { kind: 'run', command: ['npm', '--prefix', 'web', 'install'], description: 'tool' };
     const plan = await planned(f, draft('init', [step], { packageManager: 'npm', packageDir: 'web' }));
     await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({
       code: 'run',
       message:
-        "web/node_modules/stylelint/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run npm --prefix web install --save-dev --save-exact stylelint@17.16.0; run the step yourself, or untrack it with git rm -r --cached ':(top)web/node_modules/stylelint', then delete web/node_modules/stylelint and reinstall your dependencies",
+        "web/node_modules/stylelint/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run npm --prefix web install; run the step yourself, or untrack it with git rm -r --cached ':(top)web/node_modules/stylelint', then delete web/node_modules/stylelint and reinstall your dependencies",
     });
   });
 

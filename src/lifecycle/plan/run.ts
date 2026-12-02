@@ -54,19 +54,18 @@ export const splitOf = (runner: CommandRunner): SplitRunner | null => {
 export interface PmCommands {
   install: string[]; // after a package.json edit
   frozen: string[]; // CI install from the lockfile
-  addDevExact: string[]; // exact-version dev install (Plan 4's tool install)
   dirFlag: '--prefix' | '--dir' | '--cwd'; // always placed right after the binary
 }
 
 // Frozen all the way down: the run allowlist is built from this table, so nothing may change it at run time.
 const frozen = (c: PmCommands): PmCommands =>
-  Object.freeze({ install: Object.freeze(c.install), frozen: Object.freeze(c.frozen), addDevExact: Object.freeze(c.addDevExact), dirFlag: c.dirFlag }) as PmCommands;
+  Object.freeze({ install: Object.freeze(c.install), frozen: Object.freeze(c.frozen), dirFlag: c.dirFlag }) as PmCommands;
 export const PM_COMMANDS: Readonly<Record<PackageManager, PmCommands>> = Object.freeze({
-  npm: frozen({ install: ['npm', 'install'], frozen: ['npm', 'ci'], addDevExact: ['npm', 'install', '--save-dev', '--save-exact'], dirFlag: '--prefix' }),
-  pnpm: frozen({ install: ['pnpm', 'install'], frozen: ['pnpm', 'install', '--frozen-lockfile'], addDevExact: ['pnpm', 'add', '--save-dev', '--save-exact'], dirFlag: '--dir' }),
-  'yarn-classic': frozen({ install: ['yarn', 'install'], frozen: ['yarn', 'install', '--frozen-lockfile'], addDevExact: ['yarn', 'add', '--dev', '--exact'], dirFlag: '--cwd' }),
+  npm: frozen({ install: ['npm', 'install'], frozen: ['npm', 'ci'], dirFlag: '--prefix' }),
+  pnpm: frozen({ install: ['pnpm', 'install'], frozen: ['pnpm', 'install', '--frozen-lockfile'], dirFlag: '--dir' }),
+  'yarn-classic': frozen({ install: ['yarn', 'install'], frozen: ['yarn', 'install', '--frozen-lockfile'], dirFlag: '--cwd' }),
   // Yarn Berry takes --cwd only as the very first argument (BaseCommand.ts in yarnpkg/berry)
-  'yarn-berry': frozen({ install: ['yarn', 'install'], frozen: ['yarn', 'install', '--immutable'], addDevExact: ['yarn', 'add', '--dev', '--exact'], dirFlag: '--cwd' }),
+  'yarn-berry': frozen({ install: ['yarn', 'install'], frozen: ['yarn', 'install', '--immutable'], dirFlag: '--cwd' }),
 });
 
 // No argument can carry shell syntax, even where cross-spawn routes a Windows `.cmd` shim through cmd.exe. A packageDir
@@ -154,19 +153,9 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
       return `a package dir other than "." needs ${pmc.dirFlag} ${packageDir} right after ${bin}`;
     }
     if (sameArgs(args, pmc.install.slice(1))) return null;
-    const add = pmc.addDevExact.slice(1);
-    if (args.length > add.length && sameArgs(args.slice(0, add.length), add)) {
-      for (const spec of args.slice(add.length)) {
-        const at = spec.lastIndexOf('@');
-        const name = at > 0 ? spec.slice(0, at) : '';
-        if (name === 'izzy-ds') return 'adapters never install izzy-ds; its devDependency step does';
-        const version = Object.hasOwn(compat.tools, name) ? compat.tools[name] : undefined;
-        if (version === undefined) return `${JSON.stringify(spec)} is not <tool>@<version> for a tool in compat.json`;
-        if (spec.slice(at + 1) !== version) return `${spec} is not the version compat.json pins (${name}@${version})`;
-      }
-      return null;
-    }
-    return `${bin} runs only ${pmc.install.join(' ')} or ${pmc.addDevExact.join(' ')} <tool>@<version>…`;
+    // PR #29 review F01: no planner emits a package-manager add (an unplanned manifest edit); the tools an adapter
+    // drives are a planned package.json edit followed by this install, as the wire installs izzy-ds
+    return `${bin} runs only ${pmc.install.join(' ')}`;
   }
 
   if (bin === 'izzy-ds') {
@@ -229,7 +218,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
 
 /**
  * Throws OwnershipError (rule `run-allowlist`) unless `argv` is one of the forms izzy-ds runs (Task 3's allowlist):
- * the plan's package manager installing, or adding exact compat versions as dev dependencies, with `<dirFlag>
+ * the plan's package manager installing (never adding: a manifest edit is a planned step), with `<dirFlag>
  * <packageDir>` right after the binary; `izzy-ds build` and `izzy-ds tools fetch`; the iOS `swift package resolve` and
  * `xcodebuild -resolvePackageDependencies`; and the impeccable install. `command` names the lifecycle command in the
  * error (default `init`).
