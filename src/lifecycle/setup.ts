@@ -536,8 +536,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
   if (!consumer) steps.push(...(await foundationSteps(root, config, pkgRoot)));
 
-  // 4. the adapters' install steps; their config patches are folded into step 1's config
+  // 4. the adapters' install steps; their config patches are folded into step 1's config (a re-run's into `config` alone)
   const installNext: string[] = [];
+  let rerunText = configStep === null ? await readTextOptional(root, CONFIG_PATH) : null;
   for (const p of chosen) {
     const adapter = deps.adapters.find((a) => a.platform === p);
     if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
@@ -561,8 +562,19 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       const { uncovered, next: manual, ...step } = s; // the reports are setup's to read: they never reach the plan's steps
       installNext.push(...(manual ?? [])); // changes the developer makes by hand after the apply (F06, F08)
       if (configStep === null) {
-        steps.push(step); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
-        continue; // and an on-disk config's level is the project's: a re-run never lowers it
+        // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing, and an
+        // on-disk config's level is the project's: a re-run never lowers it. PR #29 review F09: every later step (the next
+        // adapter, the product facts, the build's --only-write) plans from the config this apply leaves, so the patch is
+        // folded into `config` as apply folds it into the file, level and gaps as they are.
+        steps.push(step);
+        try {
+          rerunText = mergePlatformPatch(rerunText ?? `${JSON.stringify(config)}\n`, s.platform, s.patch);
+        } catch (e) {
+          if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);
+          throw e;
+        }
+        config = parsedConfig(rerunText);
+        continue;
       }
       try {
         configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
