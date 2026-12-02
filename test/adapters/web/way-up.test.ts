@@ -54,8 +54,10 @@ describe('the way up from a source-only web install', () => {
     expect(rerun.uncovered).toBeUndefined();
     config = mergePlatformPatch(config, 'web', rerun.patch);
     expect(again.some((s) => s.kind === 'create' && s.path === '.storybook/izzy-ds.decorator.tsx')).toBe(true);
-    const run = again.find((s): s is Extract<PlanStep, { kind: 'run' }> => s.kind === 'run')!;
-    expect(run.command.join(' ')).toMatch(/@playwright\/test@/);
+    // the rendered tools are pinned in package.json, then installed (PR #29 review F01)
+    const pins = again.find((s): s is Extract<PlanStep, { kind: 'integrate' }> => s.kind === 'integrate' && s.path.endsWith('package.json'))!;
+    expect(Object.keys((JSON.parse(pins.after) as { devDependencies: Record<string, string> }).devDependencies)).toContain('@playwright/test');
+    expect(again.some((s) => s.kind === 'run' && s.command.at(-1) === 'install')).toBe(true);
     // "remove this gap … and set platforms.web.level to strict"
     const done = JSON.parse(config) as { platforms: { web: Record<string, unknown> } };
     done.platforms.web = { ...done.platforms.web, gaps: [], level: 'strict' };

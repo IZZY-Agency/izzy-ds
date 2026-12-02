@@ -25,7 +25,8 @@ async function stepsWith(text: string, name = 'astro.config.mjs'): Promise<PlanS
   writeFileSync(path.join(root, name), text);
   return webInstallSteps({ root, config, mode: 'init', packageManager: 'npm', plannedFiles: new Map() });
 }
-const integrateOf = (steps: PlanStep[]) => steps.find((s): s is Extract<PlanStep, { kind: 'integrate' }> => s.kind === 'integrate');
+// the astro.config edit: every install also pins the tools in package.json (PR #29 review F01), an integrate of its own
+const integrateOf = (steps: PlanStep[]) => steps.find((s): s is Extract<PlanStep, { kind: 'integrate' }> => s.kind === 'integrate' && !s.path.endsWith('package.json'));
 const nextOf = (steps: PlanStep[]) => steps.find((s): s is Extract<PlanStep, { kind: 'set-platform-config' }> => s.kind === 'set-platform-config')?.next ?? [];
 
 describe("the pseudo-locale goes into Astro's i18n.locales, found by structure", () => {
