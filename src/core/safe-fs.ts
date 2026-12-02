@@ -384,6 +384,23 @@ export async function removeFileSafe(root: string, rel: string): Promise<void> {
   }
 }
 
+/**
+ * Removes the folder `rel` and everything in it (a run's own scratch folder, e.g. the web rendered stage's
+ * `.izzy-ds/cache/web/runs/<id>`). Its parent is resolved and contained as for a write; the folder itself is never a
+ * link (refused, as is a file, the root and an empty path); a missing one is no error. Node's recursive rm removes a
+ * link inside the tree, never what it points at, as apply.ts's staging removal relies on.
+ */
+export async function removeTreeSafe(root: string, rel: string): Promise<void> {
+  if (rel === '') throw new UnsafePathError(rel, 'an empty path names the root itself, not a folder in it');
+  const { dir, dest } = await locate(root, rel);
+  const existing = await lstatOrNull(dest);
+  if (!existing) return;
+  if (existing.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to remove it`);
+  if (!existing.isDirectory()) throw new UnsafePathError(rel, `${q(rel)} is not a folder`);
+  await assertDirUnchanged(dir, rel);
+  await fsp.rm(dest, { recursive: true, force: true });
+}
+
 // Sync counterpart of `realInside` for toRepoPath, without the containment check: realpath of the deepest existing
 // ancestor of `p`, with the missing tail re-appended. Uses the native realpath, like fs.promises.realpath does.
 // When nothing exists, not even the filesystem root (a missing Windows drive), the path stays lexical.

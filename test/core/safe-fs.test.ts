@@ -12,6 +12,7 @@ import {
   readTextCapped,
   readTextSafe,
   removeFileSafe,
+  removeTreeSafe,
   resolveInside,
   sha256,
   toRepoPath,
@@ -785,6 +786,62 @@ describe('reads refuse what is not a regular file', () => {
       expect(swapped).toBe(true);
     });
   }
+});
+
+describe('removeTreeSafe', () => {
+  it('removes a folder and everything in it, and succeeds silently on a missing one', async () => {
+    fs.mkdirSync(path.join(root, 'run/a/b'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'run/a/b/f.txt'), 'x');
+    await removeTreeSafe(root, 'run');
+    expect(fs.existsSync(path.join(root, 'run'))).toBe(false);
+    await expect(removeTreeSafe(root, 'run')).resolves.toBeUndefined();
+    await expect(removeTreeSafe(root, 'no/such/run')).resolves.toBeUndefined();
+  });
+
+  it('refuses the root itself, an empty path and a path outside the root', async () => {
+    fs.writeFileSync(path.join(root, 'kept.txt'), 'kept');
+    await expectUnsafe(removeTreeSafe(root, '.'), '.');
+    await expectUnsafe(removeTreeSafe(root, ''), '');
+    fs.mkdirSync(path.join(tmp, 'outside'));
+    await expectUnsafe(removeTreeSafe(root, '../outside'), '../outside');
+    expect(fs.existsSync(path.join(tmp, 'outside'))).toBe(true);
+    expect(read(root, 'kept.txt')).toBe('kept');
+  });
+
+  it.skipIf(noSymlinks)('removes a link inside the tree, never what it points at', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'f.txt'), 'outside');
+    fs.mkdirSync(path.join(root, 'run'));
+    fs.symlinkSync(outside, path.join(root, 'run/dir-link'));
+    fs.symlinkSync(path.join(outside, 'f.txt'), path.join(root, 'run/file-link'));
+    await removeTreeSafe(root, 'run');
+    expect(fs.existsSync(path.join(root, 'run'))).toBe(false);
+    expect(fs.readFileSync(path.join(outside, 'f.txt'), 'utf8')).toBe('outside');
+  });
+
+  it.skipIf(noSymlinks)('refuses a folder that is itself a link, and one reached through a linked parent', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(path.join(outside, 'run'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'run/f.txt'), 'outside');
+    fs.symlinkSync(path.join(outside, 'run'), path.join(root, 'run'));
+    await expectUnsafe(removeTreeSafe(root, 'run'), 'run');
+    expect(fs.lstatSync(path.join(root, 'run')).isSymbolicLink()).toBe(true);
+    fs.symlinkSync(outside, path.join(root, 'parent'));
+    await expectUnsafe(removeTreeSafe(root, 'parent/run'), 'parent/run');
+    expect(fs.readFileSync(path.join(outside, 'run/f.txt'), 'utf8')).toBe('outside');
+    // a link to a folder inside the root is refused too: the call names a folder, never where a link leads
+    fs.mkdirSync(path.join(root, 'inner'));
+    fs.symlinkSync(path.join(root, 'inner'), path.join(root, 'inner-link'));
+    await expectUnsafe(removeTreeSafe(root, 'inner-link'), 'inner-link');
+    expect(fs.existsSync(path.join(root, 'inner'))).toBe(true);
+  });
+
+  it('refuses a file: it removes folders only', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'kept');
+    await expectUnsafe(removeTreeSafe(root, 'f.txt'), 'f.txt');
+    expect(read(root, 'f.txt')).toBe('kept');
+  });
 });
 
 describe('removeFileSafe', () => {
