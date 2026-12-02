@@ -433,13 +433,21 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run izzy-ds build` : `${themesFile}: ${errorText(err)}`)];
   }
   const configs = renderMatrix(themes, ctx.config, pseudoLocaleOf(ctx.options, ctx.config), ctx.tier);
-  const components = ctx.scope.all ? ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name) : ctx.scope.components;
-  const routes = ctx.scope.all || ctx.scope.files.length > 0 ? r.routes : [];
+  const webSpecs = ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name);
+  const components = ctx.scope.all ? webSpecs : ctx.scope.components;
+  // A call with `all` or with files owes the platform-wide answer (check/rendered.ts stores what it returns as the
+  // platform's whole '@platform' result); a call for components only (no files) owes none.
+  const platformWide = ctx.scope.all || ctx.scope.files.length > 0;
+  const routes = platformWide ? r.routes : [];
   if (configs.length === 0) return [];
   if (components.length === 0 && routes.length === 0) {
-    // a request for the whole project that finds nothing to render says so; a narrower scope (an edit to one file) has nothing to say
-    return ctx.scope.all ? [plain(SPECS, 'not-run', 'no component spec lists web, so there is nothing to render; ' +
-      "write a spec for each web component (its platforms list web) and give it states in the gallery")] : [];
+    // A project with nothing to render says so in every call that owes the platform-wide answer, a file-scoped one
+    // included: an empty answer there would be cached as the platform's pass (Codex review of PR #29, F03). A project
+    // that has web specs answers a call naming none of them with nothing.
+    return platformWide && webSpecs.length === 0 && r.routes.length === 0
+      ? [plain(SPECS, 'not-run', 'no component spec lists web, so there is nothing to render; ' +
+        "write a spec for each web component (its platforms list web) and give it states in the gallery")]
+      : [];
   }
   for (const kit of [KIT_CONFIG, KIT_SPEC]) {
     try {
