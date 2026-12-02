@@ -5,7 +5,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from '@playwright/test';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { loadRegistry } from '../../../src/core/registry.js';
@@ -16,6 +16,7 @@ import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { impeccableBrowserEnv } from '../../../src/adapters/web/rendered/impeccable-browser.js';
 import { runRendered, screenshotsComparable, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { cliCommand } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
 import { acquirePortLock, answers, materializeKitFiles, PORT_WAIT_MS } from './helpers.js';
 
@@ -401,13 +402,26 @@ describe('runRendered, other scopes and tiers', () => {
     rmSync(shots, { recursive: true, force: true });
     try {
       const scope: CheckScope = { all: false, files: [], components: ['Button'] };
-      const first = await runRendered(await ctxOf('pr', scope));
+      // PR #37 review G10: the run's own findings, from a working folder that isn't the root, name the stored repair
+      // command (cliCommand's form, no --root, no checkout path), so moving the checkout or running from elsewhere
+      // never changes the bytes check stores
+      const away = realpathSync(tempDir('izzy-ds-away-'));
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(away);
+      let first: CheckUnitResult[];
+      try {
+        first = await runRendered(await ctxOf('pr', scope));
+      } finally {
+        cwd.mockRestore();
+      }
+      const stored = `${await cliCommand(root, '.')} web update-screenshots`;
       const firstShots = first.filter((r) => r.unit.endsWith('#screenshot'));
       expect(firstShots.length).toBe(2 * 9);
       for (const u of firstShots) {
         expect(u.outcome, show([u])).toBe('fail');
         expect(u.findings.map((f) => [f.rule, f.render!.check])).toEqual([['web/screenshot-missing', 'screenshot']]);
         expect(typeof u.findings[0]!.snippet).toBe('string');
+        expect(u.findings[0]!.message).toBe(`no committed screenshot ${u.findings[0]!.snippet}.png; run ${stored} on linux (the pinned CI image) and commit it`);
+        expect(u.findings[0]!.message).not.toContain(root);
       }
       await runRendered(await ctxOf('pr', scope), { update: true });
       expect(existsSync(shots)).toBe(true);
