@@ -161,6 +161,20 @@ describe('output', () => {
     expect((JSON.parse(r.out) as CheckReport).findings[0]!.message).toBe(message);
   });
 
+  // ruling 2026-12-02: a gap-excused not-run unit is reported with the gap's reason, in the human and the JSON output
+  it('a gap-excused not-run unit prints a GAP line and is listed with its reason under evaluation.excused in --json', async () => {
+    const gap = { unit: 'web:rendered:setup', reason: 'nothing to render component states with (test input)' };
+    const web = adapter('web', [sourceUnit('web')], [unit('web:rendered:setup', 'web', 'rendered', { outcome: 'not-run', detail: 'no rendered options' })]);
+    const root = await repo({ platforms: { web: { ...WEB, level: 'baseline', gaps: [gap] } } });
+    const human = await check(root, {}, { adapters: [web] });
+    expect(human.code).toBe(0);
+    expect(human.out).toContain(`GAP      ${gap.unit}  ${gap.reason}\n`);
+    expect(human.out).not.toContain('NOT-RUN');
+    expect(human.out).toContain('1 not-run (0 blocking)');
+    const json = await check(root, { json: true }, { adapters: [web] });
+    expect((JSON.parse(json.out) as CheckReport).evaluation.excused).toEqual([gap]);
+  });
+
   it('without --json, out is the human report', async () => {
     const root = await repo();
     const r = await check(root, {}, { adapters: [failingWeb()] });

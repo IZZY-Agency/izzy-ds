@@ -260,12 +260,17 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     await renderedLeg(root, local, name);
 
     // 5. a plain `check` on the React/Vite app passes at baseline: the gap excuses the one not-run unit, so the summary
-    // line counts it as not-run and not blocking (the excused unit has no line of its own: owner question, 2026-12-02)
+    // line counts it as not-run and not blocking (and a GAP line names the excused unit with the gap's reason)
     if (name === 'web-install-react') {
       const plain = await cli(root, local, ['check']);
       expect(plain.code, log.at(-1)).toBe(0);
       expect(plain.out).toContain('1 not-run (0 blocking)');
       expect(plain.out).not.toContain('NOT-RUN');
+      // ... and a GAP line says which unit the gap excused, with the gap's reason (owner ruling 2026-12-02)
+      expect(plain.out).toContain('GAP      web:rendered:setup  no Storybook and no platforms.web.options.rendered');
+      const json = JSON.parse((await cli(root, local, ['check', '--json'])).out) as { evaluation: { excused: { unit: string; reason: string }[] } };
+      expect(json.evaluation.excused.map((g) => g.unit)).toEqual(['web:rendered:setup']);
+      expect(json.evaluation.excused[0]!.reason).toBe(level.gaps[0]!.reason);
     }
   }, 30 * 60_000);
 });
