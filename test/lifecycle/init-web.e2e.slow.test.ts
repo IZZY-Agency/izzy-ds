@@ -106,17 +106,11 @@ afterAll(async () => {
   if (process.env.IZZY_DS_E2E_LOG !== undefined) writeFileSync(process.env.IZZY_DS_E2E_LOG, log.join('\n'));
 });
 
-// The developer's own work on the Astro app (test inputs): a gallery file that renders SkipLink, its states, and its spec.
+// The developer's own work on the Astro app (test inputs): a gallery file that renders the fixture's SkipLink, the
+// component the spec names, its states, and its spec. The component resolves its label from the catalog of the page's
+// locale, which is how the pseudo-locale pass sees ⟦…⟧ text.
 const GALLERY = {
-  // the developer's component reads the catalog of the page's locale, which is how the pseudo-locale pass sees ⟦…⟧ text
-  'src/izzy-ds/gallery/SkipLink.astro': [
-    '---',
-    "const catalogs = import.meta.glob('../../i18n/*.json', { eager: true }) as Record<string, { default: Record<string, string> }>;",
-    "const t = catalogs[`../../i18n/${Astro.currentLocale ?? 'en'}.json`]!.default;",
-    '---',
-    '<a href="#main">{t[\'nav.skipToMain\']}</a>',
-    '',
-  ].join('\n'),
+  'src/izzy-ds/gallery/SkipLink.astro': ['---', "import SkipLink from '../../components/SkipLink.astro';", '---', '<SkipLink />', ''].join('\n'),
   'src/izzy-ds/gallery/SkipLink.states.ts': 'export default { default: {} };\n',
   'specs/components/skip-link.md': [
     '---', '# test input', 'spec: izzy-ds/component@1', 'name: SkipLink', 'status: stable', 'platforms: [web]', 'tokens:', '  web: []',
@@ -172,6 +166,19 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
     // default and the largest text, the real locale and the pseudo-locale); axe, the pseudo-locale pass and the
     // looping-animation check pass on the kit's own states page and the developer's component.
     const units = rendered.filter((u) => u.unit.startsWith('web:rendered:SkipLink/default@'));
+    // the pages rendered the component the spec names: its own markup and scoped style, with its label in each locale
+    const page = (locale: string) => readFileSync(path.join(root, packageDir, 'dist', locale, 'izzy-ds/states/SkipLink/default/index.html'), 'utf8');
+    for (const [locale, label] of [['en', 'Skip to main content'], ['en-XA', '\u27e6']] as const) {
+      const html = page(locale);
+      const anchor = /<a\b[^>]*\bclass="skip"[^>]*>([^<]*)<\/a>/.exec(html);
+      expect(anchor, `${locale}: the fixture's SkipLink anchor (class "skip"): ${html}`).not.toBeNull();
+      expect(anchor![1], `${locale}: the label`).toContain(label);
+      const cid = /data-astro-cid-([a-z0-9]+)/.exec(anchor![0])?.[1];
+      expect(cid, `${locale}: the anchor carries the component's style scope: ${anchor![0]}`).toBeDefined();
+      // the scoped rule ships inline or in a stylesheet the page links
+      const linked = [...html.matchAll(/<link\b[^>]*href="\/([^"]+\.css)"/g)].map((m) => readFileSync(path.join(root, packageDir, 'dist', m[1]!), 'utf8'));
+      expect([html, ...linked].some((css) => css.includes(`.skip[data-astro-cid-${cid}]`)), `${locale}: the scoped .skip rule is on the page`).toBe(true);
+    }
     const checks = units.filter((u) => !u.unit.endsWith('#screenshot'));
     const shots = units.filter((u) => u.unit.endsWith('#screenshot'));
     expect(checks.length, log.at(-1)).toBeGreaterThanOrEqual(3);
