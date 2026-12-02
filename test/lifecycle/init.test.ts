@@ -1401,7 +1401,13 @@ describe('the scaffold line', { timeout: SLOW }, () => {
         const r = repo();
         const plan = await wire(r, { agents: ['claude-code'] });
         // renderPlanDiff is what init saves as .izzy-ds/plan.diff; its next lines go through diffTexts, in this platform's shell
-        const after = (await renderPlanDiff(r.root, plan)).split('\n').find((l) => l.includes('init --scaffold'));
+        // the plan's own next step: the diff's "## After apply" items are plan.next in order (a file patch, such as the
+        // skill's SKILL.md, may quote `init --scaffold` too, so the line is found by its place, never by its text)
+        const lines = (await renderPlanDiff(r.root, plan)).split('\n');
+        const at = lines.indexOf('## After apply');
+        expect(at, platform).toBeGreaterThan(-1);
+        const after = lines[at + 1 + plan.next.findIndex((n) => n.startsWith('Then run '))];
+        expect(after, platform).toMatch(/^- Then run /);
         expect(after, platform).toMatch(new RegExp(`init --scaffold --agents claude-code ${flags.replace(/[|.*+?^${}()[\]\\]/g, '\\$&')}`));
       } finally {
         Object.defineProperty(process, 'platform', { value: real });
