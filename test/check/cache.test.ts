@@ -60,15 +60,36 @@ describe('rendered-result cache', () => {
     expect(keys.size).toBe(5);
   });
 
-  it('bad JSON, a wrong key, version 2 and a bad shape all miss', async () => {
+  // PR #37 review G01: an entry written before the screenshot repair command was stored with no --root (format 1) may
+  // name the checkout it was written in; after the checkout moves with its cache, the report would keep the old path.
+  // Format 2 entries hold only the stored form, so every format 1 entry is a miss, whatever its digest.
+  it('ignores an entry in format 1, written before the stored screenshot command lost its --root', async () => {
     const root = await repo();
-    const good = { version: 1, key: KEY, digest: D1, results: [PASS] };
+    const shot: CheckUnitResult = {
+      ...FAIL,
+      unit: `${FAIL.unit}#screenshot`,
+      findings: [{
+        ...FAIL.findings[0]!,
+        rule: 'web/screenshot-missing',
+        message: 'no committed screenshot Button-disabled.png; run ./node_modules/.bin/izzy-ds --root /old/checkout web update-screenshots on linux (the pinned CI image) and commit it',
+      }],
+    };
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 1, key: KEY, digest: D1, results: [shot] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+    expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(2);
+    expect(await readCache(root, KEY, D1)).toEqual([PASS]);
+  });
+
+  it('bad JSON, a wrong key, version 3 and a bad shape all miss', async () => {
+    const root = await repo();
+    const good = { version: 2, key: KEY, digest: D1, results: [PASS] };
     const cases: string[] = [
       '{not json',
       '',
       JSON.stringify(good).slice(0, 40), // a real entry cut off mid-way
       JSON.stringify({ ...good, key: 'other' }),
-      JSON.stringify({ ...good, version: 2 }),
+      JSON.stringify({ ...good, version: 3 }),
       JSON.stringify({ ...good, results: [{ unit: 'x' }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'error' }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'not-run' }] }),
@@ -85,7 +106,7 @@ describe('rendered-result cache', () => {
 
   it('refuses __proto__, constructor and prototype keys anywhere in the file', async () => {
     const root = await repo();
-    const base = `{"version":1,"key":${JSON.stringify(KEY)},"digest":${JSON.stringify(D1)},"results":[`;
+    const base = `{"version":2,"key":${JSON.stringify(KEY)},"digest":${JSON.stringify(D1)},"results":[`;
     const unit = JSON.stringify(PASS);
     const poisoned = [
       `${base}${unit}],"__proto__":{"x":1}}`,
@@ -127,7 +148,7 @@ describe('rendered-result cache', () => {
   it('an empty digest is never cached or hit', async () => {
     const root = await repo();
     expect(await writeCache(root, KEY, '', [PASS])).toBe(false);
-    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 1, key: KEY, digest: '', results: [PASS] }));
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 2, key: KEY, digest: '', results: [PASS] }));
     expect(await readCache(root, KEY, '')).toBeNull();
   });
 
@@ -140,7 +161,7 @@ describe('rendered-result cache', () => {
     expect(names[0]).not.toContain(':');
     expect(CACHE_DIR).toBe('.izzy-ds/cache');
     const stored = JSON.parse(await readTextSafe(root, rel(KEY))) as unknown;
-    expect(stored).toEqual({ version: 1, key: KEY, digest: D1, results: [PASS] });
+    expect(stored).toEqual({ version: 2, key: KEY, digest: D1, results: [PASS] });
   });
 
   it('overwriting replaces the entry', async () => {
