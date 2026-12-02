@@ -3,6 +3,7 @@
 // the spec templates and foundations, the adapters' install steps, the core workflow, the owners file, the izzy-ds hook
 // configs, the product-facts block, a consumer's CODEOWNERS block and a home's first build. Nothing is written here.
 import path from 'node:path';
+import { GitError, ignoredBy } from '../check/git.js';
 import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
@@ -217,7 +218,8 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
  * destination the description names, and every file it deletes, passes the build's own plain-path check here (R3-8: a
  * symlinked CODEOWNERS refused by the build only after apply had begun). When the token source is only planned (an
  * approved proposal), the generators can't run yet: the description names them and every output the registry lists
- * that the build could delete, so no deletion the build makes is one the plan didn't name (R4-5).
+ * that the build could delete, so no deletion the build makes is one the plan didn't name (R4-5). An output folder git
+ * ignores is a conflict (ignoredFolder): the build would write outputs no commit can carry to CI's freshness check.
  */
 // `deletes` gets every file the build may delete, the set its run step names (`--only-delete=`, cross item c/1): left
 // empty where it can't be known (the plan then has a conflict, or the build may delete nothing)
@@ -232,6 +234,7 @@ async function buildDescription(
   writesOut: string[],
 ): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
+  await ignoredFolder(root, conflicts);
   const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
   const plain = async (rels: readonly string[], action: 'write' | 'remove'): Promise<boolean> => {
@@ -284,6 +287,27 @@ async function buildDescription(
   if (!nameableWrites(paths.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   deletesOut.push(...deletes);
   return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
+}
+
+// The output folder (OUTPUT_DIR, at the root of a home) as git sees it at planning time: when git ignores the folder, or
+// the registry the build always writes in it (a rule like `*-dist`, `tokens-dist/*.json`), the outputs can't be
+// committed, and the freshness check in CI fails without them: a conflict naming the rule and the way out. Outside a git
+// work tree nothing is ignored; when git can't say (ignoredBy's GitError), that is the conflict, never a silent pass.
+export async function ignoredFolder(root: string, conflicts: Conflict[]): Promise<void> {
+  let ignored: Awaited<ReturnType<typeof ignoredBy>>;
+  try {
+    ignored = await ignoredBy(root, [`${OUTPUT_DIR}/`, REGISTRY_PATH]);
+  } catch (e) {
+    if (!(e instanceof GitError)) throw e;
+    conflicts.push({ path: OUTPUT_DIR, reason: `git can't say whether it ignores ${OUTPUT_DIR}/ (${e.message}); fix that, then plan the setup again` });
+    return;
+  }
+  const r = ignored?.get(`${OUTPUT_DIR}/`) ?? ignored?.get(REGISTRY_PATH);
+  if (r === undefined) return;
+  conflicts.push({
+    path: OUTPUT_DIR,
+    reason: `git ignores ${OUTPUT_DIR}/ (${r.source}:${r.line}: ${r.pattern}), so the outputs the setup plan's build writes there can't be committed and CI's freshness check fails without them; change that rule so git no longer ignores ${OUTPUT_DIR}/, then plan the setup again`,
+  });
 }
 
 // A destination outside tokens-dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a

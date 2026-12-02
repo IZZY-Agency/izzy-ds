@@ -2,6 +2,7 @@
 // writes anything (generateAll doesn't). The sidecar is compared by its generated part only, so the project-owned
 // `components` and `narrative` keys (and formatting) can change freely.
 import { isDeepStrictEqual } from 'node:util';
+import { GitError, ignoredBy, type IgnoreRule } from '../check/git.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
 import { readBytesSafe, UnsafePathError } from '../core/safe-fs.js';
@@ -29,8 +30,16 @@ const unit = (id: string, findings: CheckUnitResult['findings'], outcome: CheckU
   outcome,
   findings,
 });
-const fail = (file: string, rule: string, message: string): CheckUnitResult =>
-  unit(`${UNIT}:${file}`, [{ rule, scope: 'core', stage: 'freshness', file, message }], 'fail');
+const finding = (file: string, rule: string, message: string) => ({ rule, scope: 'core' as const, stage: 'freshness' as const, file, message });
+const fail = (file: string, rule: string, message: string): CheckUnitResult => unit(`${UNIT}:${file}`, [finding(file, rule, message)], 'fail');
+
+// CI checks out only what is committed, so an output git ignores never reaches the freshness check there.
+const ignoredOutput = (file: string, r: IgnoreRule) =>
+  finding(
+    file,
+    'core/ignored-output',
+    `${file} is ignored by git (${r.source}:${r.line}: ${r.pattern}), so it can't be committed and CI's freshness check never sees it; change that rule so git no longer ignores ${file}, then commit it`,
+  );
 
 // 'same', 'stale' or 'missing' for one generated file against the disk.
 async function compare(root: string, f: GeneratedFile, sidecar: string): Promise<'same' | 'stale' | 'missing' | 'not-plain'> {
@@ -72,7 +81,9 @@ class ElsewhereFailure extends Error {
  * a file a checked-elsewhere generator produces is never an orphan. A generation failure is one `core:freshness` unit:
  * `not-run` for an invalid token source, `error` for anything else, a checked-elsewhere generator's failure included
  * (named, never a silent skip of the orphan check). A consumer's mounted home (`.izzy-ds/home/**` and the root copies)
- * is verified by the `home-artifact` check (lifecycle/home/artifact.ts), not here. Writes nothing.
+ * is verified by the `home-artifact` check (lifecycle/home/artifact.ts), not here. An output git ignores, a
+ * checked-elsewhere generator's included, fails with `core/ignored-output` (ignoredBy: the rule's file, line and pattern),
+ * on its own unit or beside its staleness; when git can't say which it ignores, one `error` unit says so. Writes nothing.
  */
 export function checkFreshness(root: string, config: Config, gens: readonly Generator[] = generators): Promise<CheckUnitResult[]> {
   return generatedUnits(root, config, gens);
@@ -103,16 +114,31 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
     const sidecar = homeLayout(config).sidecar;
     const mirrors = mirrorHomes(config); // a stale mirror the build won't overwrite was edited by hand (design-md/mirror.ts)
     const out: CheckUnitResult[] = [];
+    let ignored: Map<string, IgnoreRule> | null = null;
+    try {
+      ignored = await ignoredBy(root, written.files.map((f) => f.path));
+    } catch (err) {
+      if (!(err instanceof GitError)) throw err;
+      out.push({ ...unit(UNIT, [], 'error'), detail: `git can't say which outputs it ignores: ${err.message}` });
+    }
     for (const f of files) {
       const state = await compare(root, f, sidecar);
       const home = mirrors.get(f.path);
-      if (state === 'same') out.push(unit(`${UNIT}:${f.path}`, [], 'pass'));
-      else if (state === 'stale' && home !== undefined && !(await mirrorWritable(root, f.path, home, f.contents))) {
-        out.push(fail(f.path, 'core/stale-output', handEditedMirror(f.path, home)));
-      } else {
+      const findings: CheckUnitResult['findings'] = [];
+      if (state === 'stale' && home !== undefined && !(await mirrorWritable(root, f.path, home, f.contents))) {
+        findings.push(finding(f.path, 'core/stale-output', handEditedMirror(f.path, home)));
+      } else if (state !== 'same') {
         const what = state === 'missing' ? 'is missing' : state === 'not-plain' ? 'is not a plain file (a symlink or a directory)' : 'is out of date';
-        out.push(fail(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
+        findings.push(finding(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
       }
+      const rule = ignored?.get(f.path);
+      if (rule !== undefined) findings.push(ignoredOutput(f.path, rule));
+      out.push(unit(`${UNIT}:${f.path}`, findings, findings.length === 0 ? 'pass' : 'fail'));
+    }
+    // a checked-elsewhere generator's output: its staleness is that check's, whether git ignores it is this one's
+    for (const rel of elsewhere) {
+      const rule = ignored?.get(rel);
+      if (rule !== undefined) out.push(unit(`${UNIT}:${rel}`, [ignoredOutput(rel, rule)], 'fail'));
     }
     // An orphan the build removes says to rebuild; one it can't tell it wrote (run-build.ts findOrphans) is a person's to delete.
     for (const rel of orphans.deletable) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));

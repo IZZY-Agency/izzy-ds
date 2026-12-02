@@ -405,6 +405,56 @@ export async function committedBytes(root: string, rel: string): Promise<Buffer 
   });
 }
 
+/** The rule that makes git ignore a path: the ignore file as git names it, the rule's line in it, and its pattern. */
+export interface IgnoreRule {
+  source: string;
+  line: number;
+  pattern: string;
+}
+
+/**
+ * Which of the root-relative paths `rels` git ignores, each with the rule that does (`git check-ignore -v -z --stdin`,
+ * through the hardened runner, the paths on its stdin, so no path is ever read as an option): the .gitignore files,
+ * .git/info/exclude and core.excludesFile, as `git add` reads them. A path git tracks is never ignored, and one a
+ * negated rule (`!…`) matches last is kept. An empty map when git ignores none of them, or `rels` is empty (no git
+ * call); null outside a git work tree, or with no git izzy-ds runs (nothing is ignored there); a GitError when git
+ * can't say inside one (a broken index, dubious ownership), never a silent "none".
+ */
+export async function ignoredBy(root: string, rels: readonly string[]): Promise<Map<string, IgnoreRule> | null> {
+  const out = new Map<string, IgnoreRule>();
+  if (rels.length === 0) return out;
+  let found: { bin: string; trusted: string[] };
+  try {
+    found = gitExecutable();
+  } catch {
+    return null; // no git izzy-ds runs: nothing to ask
+  }
+  const args = ['check-ignore', '-v', '-z', '--stdin'];
+  let stdout: string;
+  try {
+    stdout = await new Promise<string>((resolve, reject) => {
+      const child = execFile(found.bin, [...HARDENED, ...args], gitOptions(root, found.trusted), (err, text, stderr) => {
+        if (err === null) return resolve(text);
+        if (err.code === 1 && !err.killed) return resolve(''); // exit 1: none of the paths is ignored
+        reject(failure(args, err.code, err.signal, stderr, err.message));
+      });
+      child.stdin?.on('error', () => {}); // a git that exits before reading its input: its exit status reports it
+      child.stdin?.end(rels.map((r) => `${r}\0`).join(''));
+    });
+  } catch (err) {
+    if (err instanceof GitError && !(await insideWorkTree(root))) return null;
+    throw err;
+  }
+  // -z -v: <source> NUL <line> NUL <pattern> NUL <path> NUL for each path a rule matched
+  const fields = stdout.split('\0');
+  for (let i = 0; i + 3 < fields.length; i += 4) {
+    const [source, line, pattern, rel] = [fields[i]!, fields[i + 1]!, fields[i + 2]!, fields[i + 3]!];
+    if (pattern.startsWith('!')) continue; // a negated rule matched last: git keeps the path
+    out.set(rel, { source, line: Number(line), pattern });
+  }
+  return out;
+}
+
 /**
  * The commit HEAD names, 40 hex (SHA-1) or 64 hex (SHA-256) (`git rev-parse HEAD`, through the hardened runner), or null when there is none to name:
  * outside a git work tree, before the first commit, or when git can't say (the home artifact's `sourceCommit` is then
