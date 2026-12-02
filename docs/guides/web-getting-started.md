@@ -351,15 +351,26 @@ The rendered stage opens each state of each component in a browser, in each comb
 It needs three things from you, for each component:
 
 1. **A spec** that lists `web` in `platforms`, as above.
-2. **A gallery file**, in `src/izzy-ds/gallery/`. On Astro it is `SkipLink.astro`, a page fragment that renders the component. The run's file reads the catalog of the page's locale, so the pseudo-locale pass has text to read. It repeats the component's markup instead of importing the component, because the run's component reads `en.json` directly and would show the same text in every locale:
+2. **A gallery file**, in `src/izzy-ds/gallery/`. On Astro it is `SkipLink.astro`, a page fragment that renders the component:
 
    ```astro
    ---
-   const catalogs = import.meta.glob('../../i18n/*.json', { eager: true }) as Record<string, { default: Record<string, string> }>;
-   const t = catalogs[`../../i18n/${Astro.currentLocale ?? 'en'}.json`]!.default;
+   import SkipLink from '../../components/SkipLink.astro';
    ---
-   <a href="#main">{t['nav.skipToMain']}</a>
+   <SkipLink />
    ```
+
+   The component has to take its text from the catalog of the page's locale, or the pseudo-locale pass sees English and the check fails. The run's component does that, and falls back to `en.json` on a page that has no catalog:
+
+   ```astro
+   ---
+   const catalogs = import.meta.glob('../i18n/*.json', { eager: true });
+   const t = (catalogs[`../i18n/${Astro.currentLocale}.json`] ?? catalogs['../i18n/en.json']).default;
+   ---
+   <a class="skip" href="#main">{t['nav.skipToMain']}</a>
+   ```
+
+   On the `en-XA` page it rendered `⟦Šķîþ ţö ɱåîñ çöñţéñţ Šķîþţöɱ⟧`.
 
 3. **A states file** beside it, `SkipLink.states.ts`, that lists each state with its props. `SkipLink` has one state and no props:
 
