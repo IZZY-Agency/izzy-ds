@@ -38,7 +38,7 @@ import { loadRegistry, RegistryError, type Registry } from '../core/registry.js'
 import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, Scope, ScopePolicy, Stage, Tier } from '../core/types.js';
-import { loadSpecs, type SpecProblem } from '../spec/load.js';
+import { loadSpecs, problemMessage, type SpecProblem } from '../spec/load.js';
 import { cliCommand } from '../lifecycle/package.js';
 import {
   BaselineError, fingerprintAll, loadBaseline, splitSuppressions, type Baseline, type FindingIdentity, type FingerprintedFinding,
@@ -278,7 +278,7 @@ async function readRegistry(root: string, registryRoot: string): Promise<{ regis
 async function specFileUnits(problems: SpecProblem[], cli: () => Promise<string>): Promise<CheckUnitResult[]> {
   const byUnit = new Map<string, CheckUnitResult>();
   for (const p of problems) {
-    const message = p.next === undefined ? p.message : `${p.message}; run ${await cli()} ${p.next}`;
+    const message = p.next === undefined ? p.message : problemMessage(p, await cli());
     const finding: Finding = {
       rule: 'core/spec-format', scope: 'core', stage: 'spec', message, file: p.file,
       ...(p.line !== undefined ? { line: p.line } : {}), symbol: p.field, snippet: p.message,

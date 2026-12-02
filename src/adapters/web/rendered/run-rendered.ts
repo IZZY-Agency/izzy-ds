@@ -35,7 +35,6 @@ import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
 import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
 import { ANSI, spawnRunner, tail } from './spawn-runner.js';
-import { cliCommand } from '../../../lifecycle/package.js';
 
 export { screenshotsComparable };
 
@@ -228,10 +227,11 @@ export async function screenshotUpdateCommand(root: string, packageDir: string, 
   return `${cli}${await rootFlag(root, cwd)} web update-screenshots${tier === 'pr' ? '' : ` --tier ${tier}`}`;
 }
 
-/** `update` is the screenshot update command the reader types (screenshotUpdateCommand), for the messages that name it. */
-export function unitResults(
-  u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update = 'izzy-ds web update-screenshots',
-): CheckUnitResult[] {
+/**
+ * `update` is the screenshot update command the messages name (screenshotUpdateCommand). Required: a default is how a
+ * bare form comes back (pinned2).
+ */
+export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update: string): CheckUnitResult[] {
   const out: CheckUnitResult[] = [];
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
@@ -564,6 +564,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   try {
     await sweepRuns(ctx.root);
     const p = await projectOf(ctx);
+    const cli = await cliCommand(ctx.root, ctx.config.packageDir); // cliCommand's form, stored in the report
     const update = await screenshotUpdateCommand(ctx.root, ctx.config.packageDir, ctx.tier);
     // before the build and the server: with no browser to render in, nothing else is worth starting
     const noBrowser = await missingChromium(p.dir);
@@ -607,7 +608,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       a11yTags: plan.a11yTags, ...(ctx.tier === 'nightly' ? { forcedColors: forcedColorsLook(ctx, themes) } : {}),
     });
     const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
-    const imp = await impeccableAt(p, atProjection, await cliCommand(ctx.root, ctx.config.packageDir));
+    const imp = await impeccableAt(p, atProjection, cli);
 
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
