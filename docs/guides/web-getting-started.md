@@ -42,7 +42,7 @@ A project that can't use `init` yet can set the web checks up by hand: see [Set 
 - **Your brand decisions.** Step 2 asks for them in two places, and each has its own source:
   - `--locales`, `--source-locale` and `--a11y`: the locales your product ships, the one its source strings are written in, and the accessibility level (`AA` or `AAA`). They come from `PRODUCT.md`. The run used `en`, `en` and `AA`.
   - `--role`: `home` for a project that holds its own tokens, which a new project does; `consumer` for a project that takes its tokens from another repository (it also needs `--home <url#ref>`). The run used `home`.
-  - The token proposal, `.izzy-ds/adoption/proposal.json`: the colours, type, spacing and radii your brand uses, grouped into candidate tokens. You or your agent write it, and you approve it. `izzy-ds scan` and `izzy-ds adopt` can't write it for you yet. See [The token proposal](#the-token-proposal).
+  - The token proposal, `.izzy-ds/adoption/proposal.json`: the colours, type, spacing and radii your brand uses, grouped into candidate tokens. On a new project nothing produces it (`izzy-ds scan` and `izzy-ds adopt` aren't built): your agent writes it with you, following `reference/proposal.md` in the installed skill (`.claude/skills/izzy-ds/reference/proposal.md`), and you approve it. See [The token proposal](#the-token-proposal).
 
 ## 1. Wire izzy-ds into the project
 
@@ -56,13 +56,13 @@ npx izzy-ds init
 
 ```text
 npm warn exec The following package was not found and will be installed: izzy-ds@0.0.0
-Plan written to .izzy-ds/plan.json (10 steps, 0 conflicts). Show .izzy-ds/plan.diff to the developer; after approval run the apply below
+Plan written to .izzy-ds/plan.json (14 steps, 0 conflicts). Show .izzy-ds/plan.diff to the developer; after approval run the apply below
 next: npx --prefix=/ izzy-ds@0.0.0 --root <your project folder> apply --plan 'sha256:<digest>'
 ```
 
 Read `.izzy-ds/plan.diff` before you apply. It has three parts. `## Changes` is a diff of every file the plan writes. For this project it creates:
 
-- the izzy-ds skill for each agent: `.claude/skills/izzy-ds/` and `.agents/skills/izzy-ds/`, each with `SKILL.md` and `unslop.md`;
+- the izzy-ds skill for each agent: `.claude/skills/izzy-ds/` and `.agents/skills/izzy-ds/`, each with `SKILL.md`, `unslop.md`, `playbooks/init.md` (the init playbook) and `reference/proposal.md` (the token proposal's fields);
 - a managed block in `AGENTS.md`, `CLAUDE.md` and `.gitignore`;
 - `"izzy-ds": "0.0.0"` in `devDependencies` in `package.json`;
 - two commands to run: impeccable's installer (`npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project`) and `npm install`.
@@ -82,15 +82,15 @@ It ran without a question in the run's non-interactive shell. In a terminal, `ap
 ```text
 Downloading impeccable skills...
 Installed impeccable into: .claude, .agents (project)
-Installed impeccable engine v0.1.33 (darwin-arm64) into: <your project folder>/.claude/skills/impeccable/scripts/bin/darwin-arm64/impeccable
-Installed impeccable engine v0.1.33 (darwin-arm64) into: <your project folder>/.agents/skills/impeccable/scripts/bin/darwin-arm64/impeccable
+Installed impeccable engine v0.1.34 (darwin-arm64) into: <your project folder>/.claude/skills/impeccable/scripts/bin/darwin-arm64/impeccable
+Installed impeccable engine v0.1.34 (darwin-arm64) into: <your project folder>/.agents/skills/impeccable/scripts/bin/darwin-arm64/impeccable
 Installed Claude Code agents into: .claude/agents
 Installed hooks into: .claude, .agents
 
 Done! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.
 
-added 384 packages in 6s
-izzy-ds apply: applied 10 steps
+added 384 packages in 7s
+izzy-ds apply: applied 14 steps
 ```
 
 The package count and the time differ on your machine. The three lines that follow are `apply`'s next steps:
@@ -105,13 +105,27 @@ izzy-ds is now installed in the project, so every command from here on is `./nod
 
 The third line is the setup command, with a placeholder for each value you choose: `<home|consumer|both>` and `<AA|AAA>` list the allowed values, and `<locale,locale>` and `<locale>` take BCP 47 tags such as `en` or `en,fr`.
 
-**Known gap:** the third line also points to "the izzy-ds skill's init playbook". The skill that `init` installed is `SKILL.md` with its front matter and no playbook in it. This guide is what you follow instead.
+The third line also points to the izzy-ds skill's init playbook. `apply` installed it for each agent, at `.claude/skills/izzy-ds/playbooks/init.md` and `.agents/skills/izzy-ds/playbooks/init.md`: your agent follows it through the same steps as this guide.
 
 ## 2. Set the project up
 
 ### The token proposal
 
-The brand step needs `.izzy-ds/adoption/proposal.json`. It is JSON in a fixed shape. The proposal lists clusters: each is one candidate token, with the values from your project that it replaces. A cluster is approved when its `"approved"` is `true`. The run's proposal had three colour clusters, from the colours IZZY uses (`#101219`, `#ffffff` and `#f5c542`; replace them with your brand's). One cluster:
+The brand step needs `.izzy-ds/adoption/proposal.json`. It is JSON in a fixed shape, which `reference/proposal.md` in the installed skill describes field by field; your agent writes it with you. The proposal lists clusters: each is one candidate token, with the places its value is written down. A cluster is approved when its `"approved"` is `true`.
+
+On a new project the values are decisions, not code, so write them down first in a file you keep, and point the proposal at it. The run wrote `docs/brand.md` (a test input):
+
+```md
+# Brand (test input)
+
+The palette, as the developer decided it (IZZY's colours):
+
+- palette.ink: #101219, the text colour (color.text.default)
+- palette.card: #ffffff, the surface colour (color.surface.default)
+- palette.amber: #f5c542, the primary action colour (color.action.primary)
+```
+
+The run's proposal had three colour clusters, one per colour (replace them with your brand's). One cluster:
 
 ```json
 {
@@ -120,7 +134,7 @@ The brand step needs `.izzy-ds/adoption/proposal.json`. It is JSON in a fixed sh
   "section": "palette",
   "representative": "#101219",
   "members": [
-    { "type": "color", "value": "#101219", "name": "--color-ink", "file": "src/styles.css", "platform": "web" }
+    { "type": "color", "value": "#101219", "file": "docs/brand.md", "platform": "design-md" }
   ],
   "proposedName": "palette.ink",
   "standardName": null,
@@ -142,7 +156,7 @@ Around the clusters, the file has `"version": 1`, `"name"` (the token set's name
 }
 ```
 
-The run's `members` name `src/styles.css`, a file the new app doesn't have. That is the acceptance test's own input, and `init` doesn't check it.
+Each member says where the value is written: `file` names the brand note and `platform` is `design-md` (a design document, not app code). It has no `name`. A `web` member with a CSS variable name such as `--color-ink` makes `init --scaffold` write a project alias for that variable, so give one only when your app really has it. izzy-ds never opens `file`; the page prints it as where the value comes from.
 
 Render the approval page:
 
@@ -209,8 +223,8 @@ Apply it:
 ```
 
 ```text
-added 170 packages in 5s
-izzy-ds build: wrote 9 files
+added 170 packages in 6s
+izzy-ds build: wrote 8 files
 izzy-ds apply: applied 32 steps
 Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.
 In Codex, open /hooks and approve the izzy-ds and impeccable hooks.
@@ -236,10 +250,10 @@ Commit what `init` wrote before you go on. Your `.gitignore` must list `node_mod
 ```
 
 ```text
-izzy-ds build: wrote 9 files
+izzy-ds build: wrote 8 files
 ```
 
-It writes the files `check` compares against, and you commit them: `dist/artifact.json`, `dist/registry.json` and `dist/css/` (`themes.json`, `tokens.css`, `aliases.css`), `specs/index.md`, `DESIGN.md`, `.impeccable/design.json` and `src/i18n/en-XA.json`. `check` fails a file that is missing or out of date (see step 4).
+It writes the files `check` compares against, and you commit them: `dist/artifact.json`, `dist/registry.json` and `dist/css/` (`themes.json` and `tokens.css`; `aliases.css` too when `tokens/aliases.json` names web aliases), `specs/index.md`, `DESIGN.md`, `.impeccable/design.json` and `src/i18n/en-XA.json`. `check` fails a file that is missing or out of date (see step 4).
 
 ## 4. Check
 
@@ -394,14 +408,18 @@ izzy-ds web update-screenshots: screenshots are recorded on linux (the pinned im
 
 It exits 2. The run had no linux machine, so this guide doesn't say what the first CI run prints for a component that has no recorded screenshot.
 
-**Known gap:** a `check` that renders components empties `dist/`. The rendered stage runs `astro build`, and Astro's output folder is `dist/`, the folder `izzy-ds build` writes its own files to. After the check, `dist/` held only Astro's site (`en`, `en-XA`, `izzy-ds`), and the next check failed:
+**Known gap:** a `check` that renders components empties `dist/`. The rendered stage runs `astro build`, and Astro's output folder is `dist/`, the folder `izzy-ds build` writes its own files to. After the check, `dist/` held only Astro's site (`en`, `en-XA`, `izzy-ds`), and the next check exited 2:
 
 ```text
+izzy-ds check · tier pr · stages freshness, spec, source, rendered
+ERROR    web:registry  dist/registry.json is missing; run `izzy-ds build`
+ERROR    core:spec:registry  registry not available
 FAIL     core/stale-output  dist/css/themes.json  dist/css/themes.json is missing; run izzy-ds build  [8e65b8fc7102]
 FAIL     core/stale-output  dist/css/tokens.css  dist/css/tokens.css is missing; run izzy-ds build  [bf592ac3574e]
-FAIL     core/stale-output  dist/css/aliases.css  dist/css/aliases.css is missing; run izzy-ds build  [c763b3f35294]
 FAIL     core/stale-output  dist/registry.json  dist/registry.json is missing; run izzy-ds build  [d08517e0a350]
 FAIL     core/stale-output  dist/artifact.json  dist/artifact.json is missing; run izzy-ds build  [ee1b58395f65]
+coverage web  0 source units · 0 components, 0 states, 0 configurations (0 cached) · 0 other units
+4 new · 0 baselined · 0 observed · 0 suppressed · 2 errors · 0 not-run (0 blocking) · 0 ci-only → exit 2
 ```
 
 Until that is fixed, run `izzy-ds build` before every `check` on an Astro project, and restore `dist/` (with `build`) before you commit.
@@ -438,4 +456,3 @@ Neither workflow runs `build`. The generated files must be committed and current
 - **Commands that aren't built:** `adopt`, `update`, `remove` and `doctor`, and also `trust`, `migrate` and `attest`. Each prints `izzy-ds <command>: this command isn't built yet in izzy-ds 0.0.0` and exits 2. `scan` exits 2 with `the web adoption scan isn't built yet`, and `hook` exits 0 and prints nothing. There is no way to update izzy-ds or remove it from a project yet.
 - **Screenshots need a baseline recorded on linux.** See [The result](#the-result).
 - **`check` empties `dist/` on an Astro project.** See [The result](#the-result).
-- **`init` points to the izzy-ds skill's init playbook,** which isn't written yet. See step 1.

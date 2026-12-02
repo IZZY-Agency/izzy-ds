@@ -2514,7 +2514,7 @@ license: MIT AND CC-BY-4.0
     1. `npx --prefix=/ izzy-ds@<version> init`, show the diff, get approval, then the `apply --plan <digest>` command init printed.
     2. `/impeccable init`.
     3. Set up the brand through impeccable new-work or an existing brand file, into `.izzy-ds/adoption/proposal.json` per `reference/proposal.md`. Map every appearance the product has. One is enough, and every mapped appearance must name the same tokens.
-    4. `npx izzy-ds init --page`; the developer approves on the page.
+    4. `npx izzy-ds init --page`, which writes a read-only page: the developer reads it, and the approval is recorded in `proposal.json` (`approved: true`, or `skip: true`, per cluster, only on the developer's word); `init --page` again after each change.
     5. `npx izzy-ds init --scaffold …`, then apply.
     6. Draft the foundations specs with the developer.
     7. Take Button through new-component on every platform.
