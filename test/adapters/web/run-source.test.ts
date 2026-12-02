@@ -13,6 +13,7 @@ import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/opt
 import { sourceFiles, valueScope } from '../../../src/adapters/web/source/files.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
 import { tempDir } from '../../helpers/temp.js';
+import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
 // test/fixtures/web-source is a test input (see its README.md). Tests that need another layout copy it to a temporary
 // directory and change the copy; those copies link the kit's node_modules, so the tools resolve as they do in the repo.
@@ -137,7 +138,7 @@ describe('runSource on test/fixtures/web-source', () => {
     expect(pseudo.outcome).toBe('fail');
     expect(pseudo.findings).toHaveLength(1);
     expect(pseudo.findings[0]).toMatchObject({ rule: 'web/pseudo-locale-stale', file: 'src/i18n/en-XA.json' });
-    expect(pseudo.findings[0]!.message).toContain('run izzy-ds build');
+    expect(pseudo.findings[0]!.message).toContain(`run ${CLI} build`);
   });
 
   it('reports .sass and .styl files as errors, never a silent skip', async () => {

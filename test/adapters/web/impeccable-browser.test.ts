@@ -10,6 +10,7 @@ import { kitWebFiles } from '../../../src/adapters/web/kit-files.js';
 import { runImpeccable } from '../../../src/adapters/web/source/impeccable-run.js';
 import { isRepoPath } from '../../../src/core/safe-fs.js';
 import { tempDir } from '../../helpers/temp.js';
+import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const MISSING = '/nonexistent/izzy-ds-test-input/chrome'; // test input: a browser path that names no file
@@ -112,7 +113,7 @@ describe('runImpeccable', () => {
     const root = tempDir('izzy-ds-impeccable-env-');
     const p = { ...classifyProject({}, {}), root, dir: repoRoot };
     // test input: a URL nothing serves; the scan stops at the browser before it would fetch it
-    const out = await runImpeccable(p, ['http://127.0.0.1:9/'], { env: { IMPECCABLE_BROWSER: MISSING } });
+    const out = await runImpeccable(p, ['http://127.0.0.1:9/'], { cli: CLI, env: { IMPECCABLE_BROWSER: MISSING } });
     expect(out.error).toContain(MISSING);
     expect(out.error).toContain('IMPECCABLE_BROWSER');
   }, 60_000);

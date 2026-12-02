@@ -90,12 +90,12 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isFindingShaped = (f: unknown): boolean =>
   isObject(f) && isObject(f['identity']) && ['id', 'rule', 'scope', 'stage'].every((k) => typeof f[k] === 'string');
 
-async function lastFindings(root: string): Promise<FingerprintedFinding[]> {
+async function lastFindings(root: string, cli: () => Promise<string>): Promise<FingerprintedFinding[]> {
   let text: string;
   try {
     text = await readTextSafe(root, LAST_REPORT_PATH);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') throw new CheckUsageError('no previous run; run izzy-ds check first');
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') throw new CheckUsageError(`no previous run; run ${await cli()} check first`);
     throw err;
   }
   let report: unknown;
@@ -111,7 +111,7 @@ async function lastFindings(root: string): Promise<FingerprintedFinding[]> {
     !Array.isArray(report['findings']) ||
     !report['findings'].every(isFindingShaped)
   ) {
-    throw new CheckUsageError(`${LAST_REPORT_PATH} is not a check report; run izzy-ds check again`);
+    throw new CheckUsageError(`${LAST_REPORT_PATH} is not a check report; run ${await cli()} check again`);
   }
   return report['findings'] as FingerprintedFinding[];
 }
@@ -119,10 +119,11 @@ async function lastFindings(root: string): Promise<FingerprintedFinding[]> {
 /**
  * Adds the one finding of the last run whose id starts with `idPrefix` to the baseline, with `reason` and `date`,
  * and returns its entry. Each refusal is a CheckUsageError: no last run, a bad reason or prefix, no match, more than
- * one match, or a finding already baselined.
+ * one match, or a finding already baselined. `cli` gives the izzy-ds a refusal names, in the form printed to the reader
+ * (printedCli: the refusal is printed only, never stored); it is called only when a refusal names it.
  */
-export async function acceptFinding(root: string, idPrefix: string, reason: string, date: string): Promise<BaselineEntry> {
-  const findings = await lastFindings(root);
+export async function acceptFinding(root: string, idPrefix: string, reason: string, date: string, cli: () => Promise<string>): Promise<BaselineEntry> {
+  const findings = await lastFindings(root, cli);
   checkReason(reason);
   const hex = acceptedHex(idPrefix);
   const matches = findings.filter((f) => f.id.startsWith(`sha256:${hex}`));

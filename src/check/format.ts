@@ -24,8 +24,9 @@ export function escapeControls(s: string): string {
 
 // Every tag is padded to one width, so the fields after it line up.
 const tag = (t: string): string => `${t.padEnd(8)} `;
-const unitLine = (t: string, u: { unit: string; detail?: string }): string =>
-  `${tag(t)}${escapeControls(u.unit)}  ${u.detail ? escapeControls(u.detail) : '-'}`;
+type Text = (s: string) => string;
+const unitLine = (t: string, u: { unit: string; detail?: string }, text: Text): string =>
+  `${tag(t)}${escapeControls(u.unit)}  ${u.detail ? text(escapeControls(u.detail)) : '-'}`;
 
 /**
  * Source: 'file:line', 'file' or '-'. Rendered: '<platform> <component>/<state> @<config>' and the element, if any.
@@ -44,26 +45,33 @@ function rawLocation(f: Finding): string {
   return f.line !== undefined ? `${f.file}:${f.line}` : f.file;
 }
 
-const findingLine = (t: string, f: Finding): string =>
-  `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${escapeControls(f.message)}  [${shortId((f as FingerprintedFinding).id)}]`;
+const findingLine = (t: string, f: Finding, text: Text): string =>
+  `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${text(escapeControls(f.message))}  [${shortId((f as FingerprintedFinding).id)}]`;
 
-/** What the run was asked for that the report doesn't record: `platforms` as passed to runCheck ([] = core only). */
+/**
+ * What the run was asked for that the report doesn't record: `platforms` as passed to runCheck ([] = core only). `text`
+ * turns a finding's message or a unit's detail, as the report stores it (an izzy-ds command in cliCommand's form), into
+ * what the reader's terminal shows: the check command passes printedTexts' rewrite; absent, the stored text.
+ */
 export interface FormatOptions {
   platforms?: readonly Platform[];
+  text?: Text;
 }
 
 export function formatHuman(report: CheckReport, run: FormatOptions = {}): string {
   const ev = report.evaluation;
   const coreOnly = run.platforms !== undefined && run.platforms.length === 0 ? ' · core only' : '';
+  const text = run.text ?? ((s: string) => s);
   const lines = [`izzy-ds check · tier ${report.tier} · stages ${report.stages.join(', ') || '-'}${coreOnly}`];
-  for (const u of ev.errors) lines.push(unitLine('ERROR', u));
-  for (const u of ev.blockingNotRun) lines.push(unitLine('NOT-RUN', u));
-  // GAP is the config's own word: a not-run unit a gap excused, with the gap's reason, so a passing check still says what did not run
-  for (const g of ev.excused) lines.push(unitLine('GAP', { unit: g.unit, detail: g.reason }));
-  for (const u of ev.blockingFails) lines.push(unitLine('FAIL', u));
-  for (const u of ev.skippedLocally) lines.push(unitLine('CI-ONLY', u));
-  for (const f of ev.newFindings) lines.push(findingLine('FAIL', f));
-  for (const f of ev.observed) lines.push(findingLine('OBSERVE', f));
+  for (const u of ev.errors) lines.push(unitLine('ERROR', u, text));
+  for (const u of ev.blockingNotRun) lines.push(unitLine('NOT-RUN', u, text));
+  // GAP is the config's own word: a not-run unit a gap excused, with the gap's reason, so a passing check still says what did not run.
+  // The reason is the developer's own config text, shown as written: never rewritten by `text` (pinned2)
+  for (const g of ev.excused) lines.push(unitLine('GAP', { unit: g.unit, detail: g.reason }, (s) => s));
+  for (const u of ev.blockingFails) lines.push(unitLine('FAIL', u, text));
+  for (const u of ev.skippedLocally) lines.push(unitLine('CI-ONLY', u, text));
+  for (const f of ev.newFindings) lines.push(findingLine('FAIL', f, text));
+  for (const f of ev.observed) lines.push(findingLine('OBSERVE', f, text));
   for (const f of report.suppressions) {
     const reason = f.suppression?.reason;
     lines.push(`${tag('SUPPRESS')}${escapeControls(f.rule)}  ${location(f)}  ${reason ? escapeControls(reason) : '-'}`);

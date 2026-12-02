@@ -20,6 +20,7 @@ import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { listing } from '../support/listing.js';
+import { STORED_CLI as CLI } from '../lifecycle/helpers/printed.js';
 
 const FIXTURE_CSS = [
   'tokens-dist/fixture/fixture-a-dark.css',
@@ -122,7 +123,7 @@ describe('runBuild', () => {
       fs.writeFileSync(scale, fs.readFileSync(scale, 'utf8').replace(/"3": \{ "\$value": \{ "value": \d+, "unit": "px" \} \}/, `"3": { "$value": { "value": ${value}, "unit": "px" } }`));
     };
     const refusal = (mirror: string) =>
-      `${mirror} exists and isn't izzy-ds's mirror; move what you need into ${mirror.endsWith('DESIGN.md') ? 'DESIGN.md' : '.impeccable/design.json'}, delete ${mirror}, then run izzy-ds build`;
+      `${mirror} exists and isn't izzy-ds's mirror; move what you need into ${mirror.endsWith('DESIGN.md') ? 'DESIGN.md' : '.impeccable/design.json'}, delete ${mirror}, then run ${CLI} build`;
 
     it('writes <packageDir>/DESIGN.md and <packageDir>/.impeccable/design.json with the root bytes, each sidecar after its DESIGN.md, and no record', async () => {
       const { written } = await runBuild(root, APP(), gens());

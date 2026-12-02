@@ -8,6 +8,7 @@ import { GitError } from '../check/git.js';
 import { projectRoot } from '../cli/project-root.js';
 import { ConfigError } from '../core/config.js';
 import { readTextHeadSafe, readTextSafe } from '../core/safe-fs.js';
+import { escapeControls as escapeLine } from './plan/diff.js';
 import { printShell, printedExe, printedWord, shellWord, type PrintShell } from './shell.js';
 
 // An exact version, SemVer 2.0.0 exactly (semver.org, its own suggested regular expression): no leading zero in a core
@@ -290,6 +291,29 @@ export async function diffTexts(texts: readonly string[], root: string, packageD
  */
 export async function printedSteps(lines: readonly string[], root: string, packageDir: string, pkgRoot: string | undefined, cwd: string | undefined): Promise<string[]> {
   const printed = await printedCli(root, packageDir, pkgRoot, cwd);
-  const plains = [localCli(packageDir), await cliCommand(root, packageDir, pkgRoot), `npx izzy-ds@${kitVersion(pkgRoot)}`];
-  return lines.map((n) => asPrinted(n, plains, printed));
+  const plains = [localCli(packageDir), await cliCommand(root, packageDir, pkgRoot)];
+  return lines.map((l) => asPrinted(l, plains, printed));
+}
+
+/**
+ * The one seam between a stored text and the terminal (pinned2: Plans 0-2's messages). A text that is stored or compared
+ * (a check finding's message or a unit's detail in `check --json`, the last report and the rendered cache, a build
+ * error) names izzy-ds in cliCommand's form, which holds no checkout path; what check, build and web print goes through
+ * the function this returns, which rewrites each stored command into printedCli's form for a shell in `cwd`.
+ *
+ * It rewrites only a stored command (PR #37 review G08): one of the two prefixes cliCommand can store for this project
+ * and package folder (localCli's, `npx izzy-ds@<version>`), as a whole word, after `run `, followed by a space, which is
+ * how every stored message names one. A quoted page label or a file name holding the same words elsewhere stays as it is;
+ * a quoted text that itself says `run <that prefix> ` would still be rewritten.
+ *
+ * Callers escape the text for the terminal first; the printed command is inserted escaped as apply and init print it
+ * (the CLI's line(): a tab in the root stays a tab inside its quotes, PR #37 review G05), so pasting it names the same
+ * folder. apply's next steps keep printedSteps.
+ */
+export async function printedTexts(root: string, packageDir: string, pkgRoot: string | undefined, cwd: string | undefined): Promise<(text: string) => string> {
+  const printed = escapeLine(await printedCli(root, packageDir, pkgRoot, cwd));
+  const stored = [...new Set([localCli(packageDir), `npx izzy-ds@${kitVersion(pkgRoot)}`])].filter((p) => p !== printed);
+  if (stored.length === 0) return (text) => text;
+  const at = new RegExp(`(?<=(?:^|[^\\w-])run )(?:${stored.sort((x, y) => y.length - x.length).map(escapeRegExp).join('|')})(?= )`, 'g');
+  return (text) => text.replace(at, () => printed);
 }

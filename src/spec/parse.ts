@@ -269,7 +269,10 @@ export function parseSpec(text: string, file: string): Spec {
     format !== SPEC_FORMATS.component &&
     format !== SPEC_FORMATS.pattern
   ) {
-    throw new SpecError(file, 'spec', `unsupported spec format ${format}; run izzy-ds migrate`);
+    // PR #37 review G06: a reader text names only what is built, and migrate isn't (src/cli/commands/not-built.ts), so
+    // the message says which formats this version reads and names no command; the migrate hint returns with Plan 3
+    // Task 15. The message is the finding's snippet too (check/run.ts specFileUnits), so it holds no command prefix.
+    throw new SpecError(file, 'spec', `unsupported spec format ${format}; this version of izzy-ds reads ${SPEC_FORMATS.component} and ${SPEC_FORMATS.pattern}`);
   }
 
   const placeholder = findPlaceholder(raw, []);

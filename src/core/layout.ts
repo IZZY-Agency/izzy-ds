@@ -30,6 +30,13 @@ const AT_ROOT: HomeLayout = {
   sidecar: '.impeccable/design.json',
 };
 
+/**
+ * The izzy-ds subcommand that restores a file at one of homeLayout's paths (PR #37 review G09): a consumer's are its
+ * home's, synced under HOME_DIR, which its build never writes, so sync; a home's (and both's) are its build's outputs.
+ * Every message that names the command for a missing home file asks this.
+ */
+export const homeFilesCommand = (config: Pick<Config, 'role'>): 'sync' | 'build' => (config.role === 'consumer' ? 'sync' : 'build');
+
 // Roles `home` and `both` keep the home at the repo root; `consumer` mounts it under HOME_DIR.
 // Platform token outputs live under `<registryRoot>/<OUTPUT_DIR>/`.
 export function homeLayout(config: Pick<Config, 'role'>): HomeLayout {

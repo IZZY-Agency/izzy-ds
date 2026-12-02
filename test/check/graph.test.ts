@@ -142,7 +142,7 @@ interface BuildOptions {
 }
 function prepare(root: string, cfg: Config, specs: Spec[], adapters: StubAdapter[], o: Pick<BuildOptions, 'platforms' | 'host'> = {}) {
   return prepareAdapters({
-    root, config: cfg, registry: REGISTRY, specs, tier: 'pr', scope: { all: true }, adapters, platforms: o.platforms, host: o.host ?? 'darwin',
+    root, cli: 'npx izzy-ds@0.0.0', config: cfg, registry: REGISTRY, specs, tier: 'pr', scope: { all: true }, adapters, platforms: o.platforms, host: o.host ?? 'darwin',
   }).ready;
 }
 // A fresh Config each call, so every call builds its own graph.

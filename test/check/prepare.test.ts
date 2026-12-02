@@ -5,11 +5,13 @@ import {
 } from '../../src/check/prepare.js';
 import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
 import { stubAdapter } from '../support/stub-adapter.js';
+import { HOME_DIR } from '../../src/core/layout.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 
 const P = (level = 'baseline', extra = {}) => ({ level, ...extra });
 const cfg = (platforms: Record<string, unknown>) => testConfig({ platforms, outputs: Object.keys(platforms) });
 const reg = testRegistry(['color.action.primary', 'space.inline.md']);
-const base = { root: '/r', registry: reg, specs: [], tier: 'pr' as const, scope: { all: true } as const };
+const base = { root: '/r', cli: 'npx izzy-ds@0.0.0', registry: reg, specs: [], tier: 'pr' as const, scope: { all: true } as const };
 
 describe('prepareAdapters', () => {
   it('ready only for platforms in config that have an adapter', () => {
@@ -22,15 +24,19 @@ describe('prepareAdapters', () => {
     expect(r.errors.map((e) => e.unit)).toEqual(['ios:adapter']);
     expect(r.errors[0]!.outcome).toBe('error');
   });
-  it('null registry gives <p>:registry with the right command', () => {
-    const both = prepareAdapters({ ...base, registry: null, config: cfg({ web: P() }), adapters: [stubAdapter('web')] });
+  // PR #37 review G03, G09: the detail names the pinned izzy-ds it is given (cliCommand's form, stored; the terminal
+  // rewrites it) and the registry where the config's layout reads it, with the command that restores it for the role: a
+  // home's (and both's) registry is its build's output, a consumer's comes from its home (sync)
+  it('null registry gives <p>:registry naming the registry, the pinned izzy-ds and the command for the role', () => {
+    const cli = 'npx izzy-ds@0.0.0'; // test input: cliCommand's npx form
+    const both = prepareAdapters({ ...base, cli, registry: null, config: cfg({ web: P() }), adapters: [stubAdapter('web')] });
     expect(both.errors[0]!.unit).toBe('web:registry');
-    expect(both.errors[0]!.detail).toContain('izzy-ds build');
+    expect(both.errors[0]!.detail).toBe(`${REGISTRY_PATH} is missing; run npx izzy-ds@0.0.0 build`);
     const consumer = prepareAdapters({
-      ...base, registry: null, adapters: [stubAdapter('web')],
+      ...base, cli, registry: null, adapters: [stubAdapter('web')],
       config: testConfig({ role: 'consumer', home: { url: 'https://example.com/h.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }, platforms: { web: P() } }),
     });
-    expect(consumer.errors[0]!.detail).toContain('izzy-ds sync');
+    expect(consumer.errors[0]!.detail).toBe(`${HOME_DIR}/${REGISTRY_PATH} is missing; run npx izzy-ds@0.0.0 sync`) // .izzy-ds/home/tokens-dist/registry.json, from homeLayout;
   });
   it('invalid options give <p>:options naming the key', () => {
     const r = prepareAdapters({ ...base, config: cfg({ web: P('baseline', { options: { x: 1 } }) }), adapters: [stubAdapter('web')] });

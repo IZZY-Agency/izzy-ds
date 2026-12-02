@@ -119,7 +119,10 @@ const unitResult = z
   })
   .strict();
 
-const entry = z.object({ version: z.literal(1), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
+// Format 2 (PR #37 review G01): entries hold the stored screenshot repair command (cliCommand's form, no --root). A
+// format 1 entry may name the checkout it was written in, so it is never read.
+const CACHE_FORMAT = 2;
+const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {
   path: string;
@@ -220,7 +223,7 @@ export async function readCache(root: string, key: string, digest: string): Prom
 export async function writeCache(root: string, key: string, digest: string, results: CheckUnitResult[]): Promise<boolean> {
   if (digest === '') return false;
   try {
-    const copy = plain(JSON.parse(JSON.stringify({ version: 1, key, digest, results })));
+    const copy = plain(JSON.parse(JSON.stringify({ version: CACHE_FORMAT, key, digest, results })));
     if (copy === REFUSED) return false;
     const checked = entry.safeParse(copy); // rejects error and not-run outcomes
     if (!checked.success) return false;

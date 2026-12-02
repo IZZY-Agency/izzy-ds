@@ -10,7 +10,9 @@ import { missingChromium } from '../../../src/adapters/web/rendered/browser.js';
 import { galleryGap, renderedEnv, runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
+import { HOME_DIR, OUTPUT_DIR } from '../../../src/core/layout.js';
 import { loadRegistry } from '../../../src/core/registry.js';
+import { cliCommand } from '../../../src/lifecycle/package.js';
 import { loadSpecs } from '../../../src/spec/load.js';
 import { tempDir } from '../../helpers/temp.js';
 import { materializeKitFiles } from './helpers.js';
@@ -38,6 +40,19 @@ describe('web:rendered:setup, a project with no rendered options', () => {
     expect(results[0]!.detail).toContain('Storybook');
     expect(results[0]!.detail).toContain('source checks only');
     expect(results[0]!.detail).not.toMatch(/isn't built|not built/);
+  });
+});
+
+// PR #37 review G09: a consumer's themes manifest is its home's, synced under .izzy-ds/home; its build never writes it
+describe('web:rendered:setup, a consumer whose synced themes manifest is missing', () => {
+  it('names sync, not build', async () => {
+    const ctx = await ctxOf('web-static');
+    const home = { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test input
+    const consumer = { ...ctx, config: { ...ctx.config, role: 'consumer' as const, home, outputs: [] } };
+    const results = await runRendered(consumer);
+    expect(results.map((r) => [r.unit, r.outcome, r.detail])).toEqual([
+      ['web:rendered:setup', 'error', `${HOME_DIR}/${OUTPUT_DIR}/css/themes.json is missing; run ${await cliCommand(ctx.root, ctx.config.packageDir)} sync`],
+    ]);
   });
 });
 

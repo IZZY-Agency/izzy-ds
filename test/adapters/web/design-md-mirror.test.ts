@@ -12,6 +12,7 @@ import { runCheck } from '../../../src/check/run.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
+import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
 let root: string;
 // The home and its mirror are committed, as a team's repo holds them: the build rewrites a mirror that still holds the
@@ -70,7 +71,7 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     const report = await check();
     const stale = report.results.find((r) => r.unit === 'core:freshness:app/DESIGN.md');
     expect(stale).toMatchObject({ outcome: 'fail' });
-    expect(stale!.findings.map((f) => [f.rule, f.message])).toEqual([['core/stale-output', 'app/DESIGN.md is out of date; run izzy-ds build']]);
+    expect(stale!.findings.map((f) => [f.rule, f.message])).toEqual([['core/stale-output', `app/DESIGN.md is out of date; run ${CLI} build`]]);
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
     expect(report.evaluation.exitCode).toBe(1);
   }, 120_000);
@@ -92,10 +93,10 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     ]);
     const message = (unit: string) => report.results.find((r) => r.unit === unit)!.findings.map((f) => [f.rule, f.message]);
     expect(message('core:freshness:app/DESIGN.md')).toEqual([
-      ['core/stale-output', "app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run izzy-ds build"],
+      ['core/stale-output', `app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run ${CLI} build`],
     ]);
     expect(message('core:freshness:app/.impeccable/design.json')).toEqual([
-      ['core/stale-output', "app/.impeccable/design.json was edited by hand, so izzy-ds build won't overwrite it: move your changes into .impeccable/design.json, delete app/.impeccable/design.json, then run izzy-ds build"],
+      ['core/stale-output', `app/.impeccable/design.json was edited by hand, so izzy-ds build won't overwrite it: move your changes into .impeccable/design.json, delete app/.impeccable/design.json, then run ${CLI} build`],
     ]);
     expect(outcomes(report.results, 'core:freshness:DESIGN.md')).toEqual([['core:freshness:DESIGN.md', 'pass']]);
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);

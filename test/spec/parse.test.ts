@@ -106,10 +106,14 @@ describe('parseSpec', () => {
   });
 
   describe('frontmatter errors', () => {
-    it('rejects another format version with a migrate hint', () => {
+    // PR #37 review G06: a reader text names only what is built, and migrate isn't: the message says which formats this
+    // version reads and names no command (the migrate hint returns with Plan 3 Task 15)
+    it('rejects another format version, naming the formats this version reads', () => {
       const err = failure(swap(BUTTON, 'izzy-ds/component@1', 'izzy-ds/component@2'), BUTTON_FILE);
       expect(err.field).toBe('spec');
-      expect(err.message).toContain('izzy-ds migrate');
+      expect(err.message).toBe('unsupported spec format izzy-ds/component@2; this version of izzy-ds reads izzy-ds/component@1 and izzy-ds/pattern@1');
+      expect(err.message).not.toContain('migrate');
+      expect('next' in err).toBe(false);
       expect(err.file).toBe(BUTTON_FILE);
     });
     it('rejects an unknown key', () => {

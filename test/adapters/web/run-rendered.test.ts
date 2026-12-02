@@ -12,6 +12,7 @@ import { renderMatrix } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { impeccableByUnit, planUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
+import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
 const root = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-static'));
 const BASE = 'http://127.0.0.1:4391';
@@ -63,24 +64,32 @@ describe('unitResults', () => {
     const u = unitWith(['visual', 'motion']);
     const notes = ['hover scale: stopped at its time budget after judging 3 of 300 elements'];
     const pass: UnitOutcome = { id: u.id, motion: [], motionNotes: notes };
-    expect(unitResults(u, pass, undefined, true).find((r) => r.unit === u.id)).toMatchObject({ outcome: 'pass', detail: notes[0], findings: [] });
+    expect(unitResults(u, pass, undefined, true, CLI).find((r) => r.unit === u.id)).toMatchObject({ outcome: 'pass', detail: notes[0], findings: [] });
     const fail: UnitOutcome = { id: u.id, motion: [motionFinding(u)], motionNotes: notes };
-    expect(unitResults(u, fail, undefined, true).find((r) => r.unit === u.id)).toMatchObject({ outcome: 'fail', detail: notes[0] });
+    expect(unitResults(u, fail, undefined, true, CLI).find((r) => r.unit === u.id)).toMatchObject({ outcome: 'fail', detail: notes[0] });
   });
 
   it('reports a component unit only when it carries a check; a screenshot-only unit is its screenshot unit alone', () => {
     const shotOnly = unitWith(['visual']);
-    expect(unitResults(shotOnly, { id: shotOnly.id, visual: { status: 'match' } }, undefined, true).map((r) => [r.unit, r.outcome])).toEqual([
+    expect(unitResults(shotOnly, { id: shotOnly.id, visual: { status: 'match' } }, undefined, true, CLI).map((r) => [r.unit, r.outcome])).toEqual([
       [renderedUnitId('web', 'Button', 'default', DARK_EN, 'screenshot'), 'pass'],
     ]);
     const impeccableOnly = unitWith([]);
-    expect(unitResults(impeccableOnly, { id: impeccableOnly.id }, { findings: [] }, true).map((r) => [r.unit, r.outcome])).toEqual([[impeccableOnly.id, 'pass']]);
+    expect(unitResults(impeccableOnly, { id: impeccableOnly.id }, { findings: [] }, true, CLI).map((r) => [r.unit, r.outcome])).toEqual([[impeccableOnly.id, 'pass']]);
+  });
+
+  // pinned2: a screenshot finding names izzy-ds in the stored form it is given (cliCommand's, no checkout path); check's
+  // terminal output rewrites it for the reader
+  it('a missing screenshot names the pinned izzy-ds the caller hands it', () => {
+    const u = unitWith(['visual']);
+    const [shot] = unitResults(u, { id: u.id, visual: { status: 'missing' } }, undefined, true, `${CLI} web update-screenshots`);
+    expect(shot!.findings.map((f) => f.message)).toEqual([`no committed screenshot ${u.screenshot}.png; run ${CLI} web update-screenshots on linux (the pinned CI image) and commit it`]);
   });
 
   it("an HTTP error is the error of each of the unit's units", () => {
     const u = unitWith(['visual', 'axe']);
     const o: UnitOutcome = { id: u.id, error: `${BASE}/x answered HTTP 404` };
-    expect(unitResults(u, o, undefined, true).map((r) => [r.outcome, r.detail, r.findings])).toEqual([
+    expect(unitResults(u, o, undefined, true, CLI).map((r) => [r.outcome, r.detail, r.findings])).toEqual([
       ['error', `${BASE}/x answered HTTP 404`, []],
       ['error', `${BASE}/x answered HTTP 404`, []],
     ]);
@@ -92,7 +101,7 @@ describe('impeccableByUnit', () => {
     const u = unitWith(['visual', 'axe']);
     const mapped = impeccableByUnit([u], { error: 'impeccable timed out after 120 s' }, root);
     expect(mapped.unit).toEqual({ unit: 'web:rendered:impeccable', scope: 'web', stage: 'rendered', outcome: 'error', findings: [], detail: 'impeccable timed out after 120 s' });
-    const main = unitResults(u, { id: u.id, axe: [] }, mapped.byId.get(u.id), false).find((r) => r.unit === u.id);
+    const main = unitResults(u, { id: u.id, axe: [] }, mapped.byId.get(u.id), false, CLI).find((r) => r.unit === u.id);
     expect(main).toMatchObject({ outcome: 'not-run', detail: "impeccable didn't run (web:rendered:impeccable)" });
   });
 

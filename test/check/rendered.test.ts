@@ -804,7 +804,7 @@ describe('runRenderedStage: digest extras', () => {
     const config = await loadConfig(root);
     const { specs } = await loadSpecs(root);
     const scope: CheckScope = { all: true };
-    const { ready } = prepareAdapters({ root, config, registry: REGISTRY, specs, tier: 'pr', scope, adapters: [web], host: 'darwin' });
+    const { ready } = prepareAdapters({ root, cli: 'npx izzy-ds@0.0.0', config, registry: REGISTRY, specs, tier: 'pr', scope, adapters: [web], host: 'darwin' });
     const graph = await getGraph({ root, config, specs, prepared: ready });
     return { root, tier: 'pr', scope, graph, specs, prepared: ready, digester: createDigester(root), extras: { web: EXTRAS }, readOnly: false, ...over };
   }

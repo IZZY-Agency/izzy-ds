@@ -22,7 +22,8 @@ import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../so
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
 import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
-import { cliCommand, rootFlag } from '../../../lifecycle/package.js';
+import { homeFilesCommand } from '../../../core/layout.js';
+import { cliCommand } from '../../../lifecycle/package.js';
 import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
@@ -218,19 +219,20 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
 export type Impeccable = { findings: Finding[] } | { error: string };
 
 /**
- * The screenshot update command a rendered finding prints: the pinned izzy-ds prefix (lifecycle/package.ts
- * cliCommand), `--root` when the reader's shell in `cwd` would reach another project (rootFlag), and the run's tier when
- * it isn't the command's default, pr: nightly renders brands and units pr never records (Codex review of PR #29, F10).
+ * The screenshot update command a rendered finding names: `cli`, the pinned izzy-ds in cliCommand's form, and the run's
+ * tier when it isn't the command's default, pr: nightly renders brands and units pr never records (Codex review of PR #29,
+ * F10). It is stored in the report, so it names no checkout path and no --root (pinned2); a terminal prints it for the
+ * reader's folder through printedTexts, which names the project with --root and a local launcher by its absolute path.
  */
-export async function screenshotUpdateCommand(root: string, packageDir: string, tier: Tier, cwd: string = process.cwd()): Promise<string> {
-  const cli = await cliCommand(root, packageDir);
-  return `${cli}${await rootFlag(root, cwd)} web update-screenshots${tier === 'pr' ? '' : ` --tier ${tier}`}`;
+export function screenshotUpdateCommand(cli: string, tier: Tier): string {
+  return `${cli} web update-screenshots${tier === 'pr' ? '' : ` --tier ${tier}`}`;
 }
 
-/** `update` is the screenshot update command the reader types (screenshotUpdateCommand), for the messages that name it. */
-export function unitResults(
-  u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update = 'izzy-ds web update-screenshots',
-): CheckUnitResult[] {
+/**
+ * `update` is the screenshot update command the messages name (screenshotUpdateCommand). Required: a default is how a
+ * bare form comes back (pinned2).
+ */
+export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update: string): CheckUnitResult[] {
   const out: CheckUnitResult[] = [];
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
@@ -313,14 +315,15 @@ export function impeccableByUnit(units: RenderUnit[], out: ImpeccableOut, root: 
   return { byId, unit: null };
 }
 
-async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
+// `cli`: the izzy-ds impeccable's config findings name, in cliCommand's form (stored in the report)
+async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
   if (units.length === 0) return { byId: new Map(), unit: null };
   // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
   const browser = await impeccableBrowserEnv(p.dir);
   if ('error' in browser) return impeccableByUnit(units, { error: browser.error }, p.root);
   let out: ImpeccableOut;
   try {
-    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env });
+    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env, cli });
   } catch (err) {
     out = { error: errorText(err) };
   }
@@ -528,7 +531,9 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     themes = parseThemes(await readTextSafe(ctx.root, themesFile), themesFile);
   } catch (err) {
     const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
-    return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run izzy-ds build` : `${themesFile}: ${errorText(err)}`)];
+    // cliCommand's form, stored in the report; check's terminal output rewrites it for the reader (printedTexts)
+    // the command that restores it for the role: a consumer's manifest is its home's, synced (PR #37 review G09)
+    return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run ${await cliCommand(ctx.root, ctx.config.packageDir)} ${homeFilesCommand(ctx.config)}` : `${themesFile}: ${errorText(err)}`)];
   }
   const configs = renderMatrix(themes, ctx.config, pseudoLocaleOf(ctx.options, ctx.config), ctx.tier);
   const webSpecs = ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name);
@@ -561,7 +566,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   try {
     await sweepRuns(ctx.root);
     const p = await projectOf(ctx);
-    const update = await screenshotUpdateCommand(ctx.root, ctx.config.packageDir, ctx.tier);
+    const cli = await cliCommand(ctx.root, ctx.config.packageDir); // cliCommand's form, stored in the report
+    const update = screenshotUpdateCommand(cli, ctx.tier);
     // before the build and the server: with no browser to render in, nothing else is worth starting
     const noBrowser = await missingChromium(p.dir);
     if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
@@ -604,7 +610,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       a11yTags: plan.a11yTags, ...(ctx.tier === 'nightly' ? { forcedColors: forcedColorsLook(ctx, themes) } : {}),
     });
     const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
-    const imp = await impeccableAt(p, atProjection);
+    const imp = await impeccableAt(p, atProjection, cli);
 
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));

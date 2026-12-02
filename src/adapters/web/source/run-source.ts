@@ -45,6 +45,7 @@ import { motionFailure } from './stylelint-rules.js';
 import { checkSites } from './templates/index.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
+import { cliCommand } from '../../../lifecycle/package.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
 const EXCLUDE_IT = 'exclude it from platforms.web.source';
@@ -357,7 +358,7 @@ async function impeccableUnits(
   try {
     // a file's markers come from the run's one parse of it
     const markers = (file: string, text: string) => summaryOf(parses, file, text, p).then((s) => s.markers);
-    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)), { markers, design });
+    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)), { markers, design, cli: await cliCommand(ctx.root, ctx.config.packageDir) });
     if (out.error !== undefined) return [...units, errorUnit('web:source:impeccable', out.error)];
     return [...units, ...toolUnits('impeccable', targets, { findings: sourceFindings(out.raw, ctx.root), failed: out.failed })];
   } catch (err) {
@@ -392,6 +393,10 @@ async function pseudoUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitRe
     return [errorUnit('web:source:pseudo-locale', errorText(err))];
   }
   const units: CheckUnitResult[] = [];
+  // the izzy-ds a finding names, in cliCommand's form (stored in the report; check's terminal output rewrites it for the
+  // reader), worked out once and only when a finding needs it
+  let cliOnce: Promise<string> | undefined;
+  const cli = (): Promise<string> => (cliOnce ??= cliCommand(ctx.root, ctx.config.packageDir));
   for (const file of generated) {
     const pair = pairs.find((x) => x.pseudo === file.path) ?? { source: '', pseudo: file.path };
     if (!wanted(pair)) continue;
@@ -417,8 +422,8 @@ async function pseudoUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitRe
       scope: 'web',
       stage: 'source',
       message: committed === null
-        ? `${file.path}, the pseudo-locale of ${from}, is missing; run izzy-ds build`
-        : `${file.path} is not the pseudo-locale of ${from}; run izzy-ds build`,
+        ? `${file.path}, the pseudo-locale of ${from}, is missing; run ${await cli()} build`
+        : `${file.path} is not the pseudo-locale of ${from}; run ${await cli()} build`,
       file: file.path,
       symbol: '(file)',
       snippet: file.path,

@@ -155,6 +155,27 @@ describe('formatHuman', () => {
     expect(lines(formatHuman(REPORT)).some((l) => l.startsWith('GAP'))).toBe(false);
   });
 
+  // pinned2: `text` (check's printedTexts rewrite) reaches every finding message and unit detail; a gap's reason is the
+  // developer's own config text and is printed as written, even when it names izzy-ds in a stored form
+  it('rewrites messages and details through `text`, and prints a gap reason as written', () => {
+    const stored = 'npx izzy-ds@9.9.9'; // test input: a stored prefix
+    const excused = [{ unit: 'web:rendered:setup', reason: `waived: run ${stored} build later` }];
+    const report: CheckReport = {
+      ...REPORT,
+      evaluation: {
+        ...REPORT.evaluation,
+        excused,
+        blockingNotRun: [{ unit: 'web:coverage:Button/disabled', scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail: `run ${stored} build` }],
+        newFindings: REPORT.evaluation.newFindings.map((f) => ({ ...f, message: `stale; run ${stored} build` })),
+      },
+    };
+    const text = (s: string) => s.replaceAll(stored, 'PRINTED');
+    const out = lines(formatHuman(report, { text }));
+    expect(out).toContain('NOT-RUN  web:coverage:Button/disabled  run PRINTED build');
+    expect(out.some((l) => l.startsWith('FAIL     web/registry-only') && l.includes('stale; run PRINTED build'))).toBe(true);
+    expect(out).toContain(`GAP      web:rendered:setup  waived: run ${stored} build later`);
+  });
+
   it('spot checks: the new finding, the blocking fail above it, and the ci-only unit', () => {
     const out = lines(formatHuman(REPORT));
     const finding = out.indexOf('FAIL     web/registry-only  src/a.css:12  raw value 13px in padding  [9f3a1c2b4d5e]');

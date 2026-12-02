@@ -15,6 +15,7 @@ import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
 import { assertPlainPath, generateAll, registryAsWritten, unownedOrphan } from './run-build.js';
 import { generators } from './generators.js';
+import { cliCommand } from '../lifecycle/package.js';
 import { ignoredOutput } from './ignored-output.js';
 
 const UNIT = 'core:freshness';
@@ -106,6 +107,10 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
     const files = written.files.filter((f) => !elsewhere.has(f.path));
     const sidecar = homeLayout(config).sidecar;
     const mirrors = mirrorHomes(config); // a stale mirror the build won't overwrite was edited by hand (design-md/mirror.ts)
+    // the izzy-ds a message names: cliCommand's form, stored in the report as plans store it (no checkout path); check's
+    // terminal output rewrites it for the reader (printedTexts). Worked out once, and only when a message needs it.
+    let cliOnce: Promise<string> | undefined;
+    const cli = (): Promise<string> => (cliOnce ??= cliCommand(root, config.packageDir));
     const out: CheckUnitResult[] = [];
     let ignored: Map<string, IgnoreRule> | null = null;
     try {
@@ -119,10 +124,10 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
       const home = mirrors.get(f.path);
       const findings: CheckUnitResult['findings'] = [];
       if (state === 'stale' && home !== undefined && !(await mirrorWritable(root, f.path, home, f.contents))) {
-        findings.push(finding(f.path, 'core/stale-output', handEditedMirror(f.path, home)));
+        findings.push(finding(f.path, 'core/stale-output', handEditedMirror(f.path, home, await cli())));
       } else if (state !== 'same') {
         const what = state === 'missing' ? 'is missing' : state === 'not-plain' ? 'is not a plain file (a symlink or a directory)' : 'is out of date';
-        findings.push(finding(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
+        findings.push(finding(f.path, 'core/stale-output', `${f.path} ${what}; run ${await cli()} build`));
       }
       const rule = ignored?.get(f.path);
       if (rule !== undefined) findings.push(ignoredOutput(f.path, rule));
@@ -134,7 +139,7 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
       if (rule !== undefined) out.push(unit(`${UNIT}:${rel}`, [ignoredOutput(rel, rule)], 'fail'));
     }
     // An orphan the build removes says to rebuild; one it can't tell it wrote (run-build.ts findOrphans) is a person's to delete.
-    for (const rel of orphans.deletable) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));
+    for (const rel of orphans.deletable) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run ${await cli()} build`));
     for (const rel of orphans.unowned) out.push(fail(rel, 'core/orphaned-output', unownedOrphan(rel)));
     return out;
   } catch (err) {

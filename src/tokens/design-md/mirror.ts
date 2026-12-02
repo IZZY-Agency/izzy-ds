@@ -31,6 +31,7 @@ import { homeLayout } from '../../core/layout.js';
 import { readBytesSafe } from '../../core/safe-fs.js';
 import type { GeneratedFile } from '../../core/seams.js';
 import { FRONTMATTER_KEYS, frontmatterKeys } from './files.js';
+import { cliCommand } from '../../lifecycle/package.js';
 
 export interface DesignMdMirror {
   design: string; // <packageDir>/DESIGN.md
@@ -114,11 +115,16 @@ export async function assertMirrorsWritable(root: string, config: Config, files:
   for (const f of files) {
     const home = homes.get(f.path);
     if (home === undefined || (await mirrorWritable(root, f.path, home, f.contents))) continue;
-    throw new BuildError(`${f.path} exists and isn't izzy-ds's mirror; move what you need into ${home}, delete ${f.path}, then run izzy-ds build`, { path: f.path });
+    // cliCommand's form: build's error line rewrites it for the reader's folder (printedTexts)
+    const cli = await cliCommand(root, config.packageDir);
+    throw new BuildError(`${f.path} exists and isn't izzy-ds's mirror; move what you need into ${home}, delete ${f.path}, then run ${cli} build`, { path: f.path });
   }
 }
 
-/** Freshness's message for a stale mirror the build won't overwrite (mirrorWritable is false): edited by hand. */
-export function handEditedMirror(mirror: string, home: string): string {
-  return `${mirror} was edited by hand, so izzy-ds build won't overwrite it: move your changes into ${home}, delete ${mirror}, then run izzy-ds build`;
+/**
+ * Freshness's message for a stale mirror the build won't overwrite (mirrorWritable is false): edited by hand. `cli` is
+ * the izzy-ds it names, in cliCommand's form (the stored one).
+ */
+export function handEditedMirror(mirror: string, home: string, cli: string): string {
+  return `${mirror} was edited by hand, so izzy-ds build won't overwrite it: move your changes into ${home}, delete ${mirror}, then run ${cli} build`;
 }

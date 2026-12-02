@@ -8,6 +8,7 @@ import { REGISTRY_PATH } from '../../core/registry.js';
 import type { Generator } from '../../core/seams.js';
 import { exitCodeTwo, processIO } from '../command-io.js';
 import { onlyDeletePaths } from '../../lifecycle/plan/run.js';
+import { printedTexts } from '../../lifecycle/package.js';
 
 // Control characters in a message (a newline from a hostile token file name, a terminal escape, a bidi override that
 // reorders what the reader sees, a line or paragraph separator) are shown escaped as \u{XXXX}, so the error is one line
@@ -34,9 +35,12 @@ export async function buildCommand(o: {
   // `--only-write=<p>,<p>`: the destinations outside tokens-dist/ the approved plan named (Codex re-check 4 T3-6, T4-2)
   onlyWrite?: string;
 }): Promise<0 | 2> {
+  // set once the config is loaded: a message before that names no izzy-ds command (each one is made from the config)
+  let project: { root: string; packageDir: string } | undefined;
   try {
     const root = o.findRoot === undefined ? o.root : await o.findRoot();
     const config = await loadConfig(root);
+    project = { root, packageDir: config.packageDir };
     const { written, removed, unowned } = await runBuild(root, config, o.generators, {
       ...(o.onlyDelete === undefined ? {} : { allowDeletes: onlyDeletePaths(o.onlyDelete) }),
       ...(o.onlyWrite === undefined ? {} : { allowWrites: onlyDeletePaths(o.onlyWrite) }),
@@ -45,7 +49,12 @@ export async function buildCommand(o: {
     for (const rel of unowned) o.out(`izzy-ds build: ${oneLine(unownedOrphan(rel))}\n`); // listed, never removed
     return 0;
   } catch (err) {
-    o.err(`izzy-ds build: ${oneLine(err instanceof Error ? err.message : String(err))}\n`);
+    const message = err instanceof Error ? err.message : String(err);
+    // the error line is the reader's: each izzy-ds command a message names in cliCommand's form is rewritten for the
+    // reader's folder, as apply prints its next steps (printedTexts)
+    // escaped first, then the seam, which inserts the printed command as apply prints it (PR #37 review G05)
+    const text = project === undefined ? oneLine(message) : (await printedTexts(project.root, project.packageDir, undefined, o.root))(oneLine(message));
+    o.err(`izzy-ds build: ${text}\n`);
     return 2;
   }
 }
