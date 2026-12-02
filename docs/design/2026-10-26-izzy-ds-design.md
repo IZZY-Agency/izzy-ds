@@ -302,7 +302,7 @@ The report lists coverage: which routes, states and configurations actually ran.
 |---|---|---|---|
 | `observe` | Reported, CI passes | Allowed | The first days of `adopt`, before a baseline exists |
 | `baseline` | Fails CI | Allowed only for gaps listed in config, each with a reason | After `adopt` records the baseline |
-| `strict` | Fails CI | Fails CI | `init` projects from day one; adopted projects once the baseline is empty and galleries exist |
+| `strict` | Fails CI | Fails CI | `init` projects from day one, except a platform whose install finds a unit it has nothing to run (a web app with nothing to render component states with starts at `baseline`, with `web:rendered:setup` as a gap, and says so in the plan); adopted projects once the baseline is empty and galleries exist |
 
 Gaps (`gaps` in the platform's or core's config, each a unit and a reason) are allowed at `observe`, where they are recorded before the move to `baseline`, and at `baseline`, where they excuse a `not-run` unit. They are refused at `strict`, which ignores them: listing one there is a config error.
 

@@ -445,13 +445,22 @@ Neither workflow runs `build`. The generated files must be committed and current
   The route this run used, if you work from a checkout of the izzy-ds repository: in the checkout, `npm ci`, `npm run build` and `npm pack`. Then start a local npm registry that serves that tarball as `izzy-ds@0.0.0` and forwards every other package to `registry.npmjs.org`. The repository's own test helper, `test/helpers/local-registry.ts`, is one. Set `npm_config_registry` to its address in the shell where you run the commands in this guide. The first `npx izzy-ds init` then fetched izzy-ds from that registry.
 
   This does not cover your project's CI. The lockfile `apply` wrote records where npm got izzy-ds: `"resolved": "http://127.0.0.1:<port>/izzy-ds/-/izzy-ds-0.0.0.tgz"`, a server that stops when you stop it. On a CI runner, `npm ci` can't reach it. Don't commit that lockfile line until izzy-ds is published.
-- **React and Vite without Storybook gets source checks only.** `init` writes no states files for such an app and sets no `rendered` option. On the React and Vite test app, step 4 printed this and exited 1, and the line is the only one that stops the check:
+- **React and Vite without Storybook gets source checks only, and `init` sets it up at `baseline`.** Such an app has nothing to render component states with: `init` writes no states files and no `rendered` option. Because of that, `init` does not write `strict`, which would block the first `check` on a unit that can't run. It writes `platforms.web.level` as `baseline` with one gap for that unit, and says so in its report and in `.izzy-ds/plan.diff`. On the React and Vite test app, `init --scaffold` printed this note:
 
   ```text
-  NOT-RUN  web:rendered:setup  no rendered options: set platforms.web.options.rendered in .izzy-ds/config.json (a build, a server and a gallery of component states) to render components in a browser; izzy-ds init writes it for an Astro project and for a Storybook project; a React/Vite app without Storybook gets source checks only, and its rendered checks need Storybook or your own options
+  note: web is set up at level baseline, not strict, with a gap for web:rendered:setup. Rendered checks are not covered. This app has no Storybook and no platforms.web.options.rendered, so it has nothing to render component states with. The source checks run (stylelint, impeccable and, where the project has it, ESLint); nothing is rendered in a browser: no axe, no screenshots, no pseudo-locale pass. To cover the rendered checks, add Storybook, or write platforms.web.options.rendered in .izzy-ds/config.json (a build, a server and a gallery of component states); then remove this gap from platforms.web.gaps and set platforms.web.level to "strict".
   ```
 
-  To let `check` exit 0, change `platforms.web.level` in `.izzy-ds/config.json` from `strict` to `baseline`, and list the unit as a gap: `"gaps": [{ "unit": "web:rendered:setup", "reason": "<why>" }]`. The next check ended `1 not-run (0 blocking) … exit 0`. A project with Storybook gets its rendered options from `init`; this run didn't cover one.
+  The config it wrote holds `"level": "baseline"` and `"gaps": [{ "unit": "web:rendered:setup", "reason": "no Storybook and no platforms.web.options.rendered, so this app has nothing to render component states with; the rendered checks cannot run. init set web up at baseline for it: once Storybook or your own rendered options exist, remove this gap and set platforms.web.level to \"strict\"" }]`. After `apply` and `build`, a plain `check` on that app exited 0:
+
+  ```text
+  $ ./node_modules/.bin/izzy-ds check
+  izzy-ds check · tier pr · stages freshness, spec, source, rendered
+  coverage web  8 source units · 0 components, 0 states, 0 configurations (0 cached) · 0 other units
+  0 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 1 not-run (0 blocking) · 0 ci-only → exit 0
+  ```
+
+  Read `1 not-run (0 blocking)` as "rendered checks did not run, and the gap excuses it": the excused unit gets no line of its own in the text output, and the gap's reason is not printed. `izzy-ds check --json` lists the unit as `not-run` with its detail. The way up is a config change: once the app has Storybook, or your own `platforms.web.options.rendered`, remove the gap and set `platforms.web.level` back to `strict`. An Astro project and a Storybook project stay at `strict` with no gap. `init` sets the level only when it creates the config: a re-run never changes it.
 - **pnpm and Yarn** have not been run end to end. The run used npm.
 - **Commands that aren't built:** `adopt`, `update`, `remove` and `doctor`, and also `trust`, `migrate` and `attest`. Each prints `izzy-ds <command>: this command isn't built yet in izzy-ds 0.0.0` and exits 2. `scan` exits 2 with `the web adoption scan isn't built yet`, and `hook` exits 0 and prints nothing. There is no way to update izzy-ds or remove it from a project yet.
 - **Screenshots need a baseline recorded on linux.** See [The result](#the-result).
