@@ -9,7 +9,7 @@
 import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextSafe, removeFileSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
-import type { CheckUnitResult, Finding, RenderConfig } from '../../../core/types.js';
+import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../../core/types.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
@@ -18,7 +18,7 @@ import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../so
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
 import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
-import { cliCommand } from '../../../lifecycle/package.js';
+import { cliCommand, rootFlag } from '../../../lifecycle/package.js';
 import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
@@ -210,8 +210,20 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
 
 export type Impeccable = { findings: Finding[] } | { error: string };
 
-/** `cli` is the izzy-ds command the reader types (the pinned form, lifecycle/package.ts cliCommand), for the messages that name one. */
-export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, cli = 'izzy-ds'): CheckUnitResult[] {
+/**
+ * The screenshot update command a rendered finding prints: the pinned izzy-ds prefix (lifecycle/package.ts
+ * cliCommand), `--root` when the reader's shell in `cwd` would reach another project (rootFlag), and the run's tier when
+ * it isn't the command's default, pr: nightly renders brands and units pr never records (Codex review of PR #29, F10).
+ */
+export async function screenshotUpdateCommand(root: string, packageDir: string, tier: Tier, cwd: string = process.cwd()): Promise<string> {
+  const cli = await cliCommand(root, packageDir);
+  return `${cli}${await rootFlag(root, cwd)} web update-screenshots${tier === 'pr' ? '' : ` --tier ${tier}`}`;
+}
+
+/** `update` is the screenshot update command the reader types (screenshotUpdateCommand), for the messages that name it. */
+export function unitResults(
+  u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update = 'izzy-ds web update-screenshots',
+): CheckUnitResult[] {
   const out: CheckUnitResult[] = [];
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
@@ -250,9 +262,9 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     } else if (o.error !== undefined) shot.errors.push(o.error);
     else if (o.visual === undefined) shot.errors.push('the screenshot check recorded no result');
     else if (o.visual.status === 'diff') {
-      shot.findings.push(finding('web/visual-diff', `the page no longer matches screenshot ${u.screenshot}.png${o.visual.message ? `: ${o.visual.message}` : ''}; if the change is intended, run ${cli} web update-screenshots`));
+      shot.findings.push(finding('web/visual-diff', `the page no longer matches screenshot ${u.screenshot}.png${o.visual.message ? `: ${o.visual.message}` : ''}; if the change is intended, run ${update}`));
     } else if (o.visual.status === 'missing') {
-      shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run ${cli} web update-screenshots on linux (the pinned CI image) and commit it`));
+      shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run ${update} on linux (the pinned CI image) and commit it`));
     }
     out.push(resultOf(shot));
   }
@@ -461,7 +473,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   let running: Running | null = null;
   try {
     const p = await projectOf(ctx);
-    const cli = await cliCommand(ctx.root, ctx.config.packageDir);
+    const update = await screenshotUpdateCommand(ctx.root, ctx.config.packageDir, ctx.tier);
     // before the build and the server: with no browser to render in, nothing else is worth starting
     const noBrowser = await missingChromium(p.dir);
     if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
@@ -513,7 +525,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
         error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
           `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
       };
-      results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, cli));
+      results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, update));
     }
     if (imp.unit !== null) results.push(imp.unit);
     results.push(...a11y.units, ...collisions);
