@@ -186,6 +186,30 @@ describe('webInstallSteps on the Astro fixture', () => {
   });
 });
 
+// PR #29 review F13. Invariant: the package setup classifies (packageDir) is a web package whenever detection found
+// one; a packageDir with no web framework while one exists elsewhere is refused, naming it, never installed as a
+// source-only app. The root package.json is a test input: a tooling-only monorepo root.
+describe('webInstallSteps when the web app is not in packageDir', () => {
+  const toolingRoot = () => {
+    const root = nestedAstro(); // the Astro fixture under site/
+    writeFileSync(path.join(root, 'package.json'), '{\n  "name": "mono",\n  "private": true,\n  "devDependencies": { "typescript": "6.0.3" }\n}\n');
+    return root;
+  };
+  it('refuses packageDir "." with a tooling-only root and names the app it detected', async () => {
+    await expect(webInstallSteps(ctxOf(toolingRoot(), configFor('.')))).rejects.toThrow(/packageDir "\.".*no web framework.*site.*--package-dir site/);
+  });
+  it('plans for the detected app when packageDir names it', async () => {
+    const steps = await webInstallSteps(ctxOf(toolingRoot(), configFor('site')));
+    expect(patchOf(steps).uncovered).toBeUndefined();
+  });
+  it('keeps planning a web packageDir when other web apps exist beside it', async () => {
+    const root = nestedAstro();
+    cpSync(fixture('web-install-react'), path.join(root, 'admin'), { recursive: true });
+    const steps = await webInstallSteps(ctxOf(root, configFor('site')));
+    expect(runOf(steps).command.slice(0, 3)).toEqual(['npm', '--prefix', 'site']);
+  });
+});
+
 describe('webInstallSteps with packageDir site', () => {
   it('puts the dir flag right after npm, keeps the runner files at the repo root and every other path under site/', async () => {
     const root = nestedAstro();

@@ -23,7 +23,7 @@ import { shellWord } from '../../lifecycle/shell.js';
 import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
-import { fileKinds, readWebProject, type WebProject } from './project.js';
+import { fileKinds, findWebPackageDirs, readWebProject, type WebProject } from './project.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
 import { LOOPBACK } from './rendered/server.js';
@@ -255,6 +255,18 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   const web = config.platforms.web;
   const compat = await loadCompat();
   const project = await readWebProject(root, packageDir);
+  // PR #29 review F13: the package classified here and the ones detection found (findWebPackageDirs, which put web in
+  // the plan) must agree. A packageDir with no web framework while an app is elsewhere is refused, never installed as a
+  // source-only app with a rendered gap.
+  if (project.frameworks.length === 0) {
+    const apps = (await findWebPackageDirs(root)).filter((d) => d !== packageDir);
+    if (apps.length > 0) {
+      throw new Error(
+        `packageDir ${JSON.stringify(packageDir)} has no web framework in its package.json, but ${apps.join(', ')} ${apps.length === 1 ? 'has' : 'have'} one; ` +
+          `run init with --package-dir ${apps[0]} (on a re-run, set packageDir in .izzy-ds/config.json), so the tools and izzy-ds install where the app is`,
+      );
+    }
+  }
   const gallery = await galleryKind(root, packageDir, project);
   const rendered = renderedFor(gallery);
 
