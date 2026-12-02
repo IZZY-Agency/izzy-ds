@@ -159,6 +159,13 @@ describe('webInstallSteps on the Astro fixture', () => {
     expect(run.command).toEqual(['pnpm', 'install']);
   });
 
+  // PR #29 review F14: `yarn add` at a Yarn Classic workspace root exits 1 without -W (yarn 1.22.22, run in
+  // pr-review/rv-install/red/f14-yarn1.txt); the plain install after the planned edit installs there.
+  it('runs Yarn Classic\'s plain install, never `yarn add`, so a workspace root needs no -W', async () => {
+    const run = runOf(await webInstallSteps(ctxOf(fixture('web-install-astro'), configFor('.'), 'yarn-classic')));
+    expect(run.command).toEqual(['yarn', 'install']);
+  });
+
   it('refuses, naming it, a tool the project already lists under dependencies', async () => {
     const root = tempDir('izzy-ds-install-');
     cpSync(fixture('web-install-astro'), root, { recursive: true });
