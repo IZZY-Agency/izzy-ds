@@ -10,6 +10,7 @@ import { missingChromium } from '../../../src/adapters/web/rendered/browser.js';
 import { galleryGap, renderedEnv, runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
+import { HOME_DIR, OUTPUT_DIR } from '../../../src/core/layout.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import { cliCommand } from '../../../src/lifecycle/package.js';
 import { loadSpecs } from '../../../src/spec/load.js';
@@ -50,7 +51,7 @@ describe('web:rendered:setup, a consumer whose synced themes manifest is missing
     const consumer = { ...ctx, config: { ...ctx.config, role: 'consumer' as const, home, outputs: [] } };
     const results = await runRendered(consumer);
     expect(results.map((r) => [r.unit, r.outcome, r.detail])).toEqual([
-      ['web:rendered:setup', 'error', `.izzy-ds/home/dist/css/themes.json is missing; run ${await cliCommand(ctx.root, ctx.config.packageDir)} sync`],
+      ['web:rendered:setup', 'error', `${HOME_DIR}/${OUTPUT_DIR}/css/themes.json is missing; run ${await cliCommand(ctx.root, ctx.config.packageDir)} sync`],
     ]);
   });
 });

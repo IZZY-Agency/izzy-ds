@@ -1,7 +1,7 @@
 # web-css fixture
 
 Test inputs for `test/adapters/web/stylelint-run.test.ts` (Plan 4 Task 4). None of it is real project code:
-`.izzy-ds/config.json`, `dist/registry.json` (prefix `fx`, two tokens) and every file under `src/` are test inputs.
+`.izzy-ds/config.json`, `tokens-dist/registry.json` (prefix `fx`, two tokens) and every file under `src/` are test inputs.
 
 - `.stylelintignore` lists `src/a.css`. The kit runs stylelint with its own empty ignore file, so it has no effect.
 - `src/a.css` declares `--gap: 13px`; `src/b.scss` uses it in `padding`. The feed crosses files.

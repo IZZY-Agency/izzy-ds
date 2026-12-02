@@ -3,13 +3,14 @@
 // the spec templates and foundations, the adapters' install steps, the core workflow, the owners file, the izzy-ds hook
 // configs, the product-facts block, a consumer's CODEOWNERS block and a home's first build. Nothing is written here.
 import path from 'node:path';
+import { GitError, ignoredBy } from '../check/git.js';
 import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
 import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
 import { expandRepoGlobs } from '../core/glob.js';
-import { homeLayout } from '../core/layout.js';
-import type { Registry } from '../core/registry.js';
+import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
+import { REGISTRY_PATH, type Registry } from '../core/registry.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
 import type { Adapter } from '../core/adapter.js';
@@ -47,7 +48,7 @@ import { defaultAgents, packageInfo } from './wire/wire.js';
 import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
+import { DIST_ALIAS_WHY, PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -217,11 +218,12 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
  * destination the description names, and every file it deletes, passes the build's own plain-path check here (R3-8: a
  * symlinked CODEOWNERS refused by the build only after apply had begun). When the token source is only planned (an
  * approved proposal), the generators can't run yet: the description names them and every output the registry lists
- * that the build could delete, so no deletion the build makes is one the plan didn't name (R4-5).
+ * that the build could delete, so no deletion the build makes is one the plan didn't name (R4-5). An output folder git
+ * ignores is a conflict (ignoredFolder): the build would write outputs no commit can carry to CI's freshness check.
  */
 // `deletes` gets every file the build may delete, the set its run step names (`--only-delete=`, cross item c/1): left
 // empty where it can't be known (the plan then has a conflict, or the build may delete nothing)
-// `writesOut` gets every destination outside dist/ the description names, the set its run step names (`--only-write=`,
+// `writesOut` gets every destination outside tokens-dist/ the description names, the set its run step names (`--only-write=`,
 // Codex re-check 4 T3-6, T4-2): the build refuses any other before its first write
 async function buildDescription(
   root: string,
@@ -232,6 +234,7 @@ async function buildDescription(
   writesOut: string[],
 ): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
+  await ignoredFolder(root, conflicts);
   const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
   const plain = async (rels: readonly string[], action: 'write' | 'remove'): Promise<boolean> => {
@@ -279,25 +282,46 @@ async function buildDescription(
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
   if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
-  // S3-4/S4-2: the build replaces no file in dist/ it can't tell it made (runBuild asks the same before its first write)
+  // S3-4/S4-2: the build replaces no file in tokens-dist/ it can't tell it made (runBuild asks the same before its first write)
   if (!(await madeByKitAll(root, replaced.map((f) => ({ rel: f.path, contents: f.contents })), registry, conflicts))) return named;
-  if (!nameableWrites(paths.filter((p) => !p.startsWith('dist/')), conflicts, writesOut)) return named;
+  if (!nameableWrites(paths.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   deletesOut.push(...deletes);
   return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
 }
 
-// A destination outside dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
+// The output folder (OUTPUT_DIR, at the root of a home) as git sees it at planning time: when git ignores the folder, or
+// the registry the build always writes in it (a rule like `*-dist`, `tokens-dist/*.json`), the outputs can't be
+// committed, and the freshness check in CI fails without them: a conflict naming the rule and the way out. Outside a git
+// work tree nothing is ignored; when git can't say (ignoredBy's GitError), that is the conflict, never a silent pass.
+export async function ignoredFolder(root: string, conflicts: Conflict[]): Promise<void> {
+  let ignored: Awaited<ReturnType<typeof ignoredBy>>;
+  try {
+    ignored = await ignoredBy(root, [`${OUTPUT_DIR}/`, REGISTRY_PATH]);
+  } catch (e) {
+    if (!(e instanceof GitError)) throw e;
+    conflicts.push({ path: OUTPUT_DIR, reason: `git can't say whether it ignores ${OUTPUT_DIR}/ (${e.message}); fix that, then plan the setup again` });
+    return;
+  }
+  const r = ignored?.get(`${OUTPUT_DIR}/`) ?? ignored?.get(REGISTRY_PATH);
+  if (r === undefined) return;
+  conflicts.push({
+    path: OUTPUT_DIR,
+    reason: `git ignores ${OUTPUT_DIR}/ (${r.source}:${r.line}: ${r.pattern}), so the outputs the setup plan's build writes there can't be committed and CI's freshness check fails without them; change that rule so git no longer ignores ${OUTPUT_DIR}/, then plan the setup again`,
+  });
+}
+
+// A destination outside tokens-dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
 // conflict naming it: planning never emits a step the allowlist refuses. True, with `writesOut` filled, when all fit.
 const ONE_ARG_PATH = /^[A-Za-z0-9@._/:=+-]+$/;
-// Codex pass 5 U4-2: a `Dist/…` destination (isDistCaseAlias) is dist/ on a case-insensitive checkout, a conflict too.
+// Codex pass 5 U4-2, review 1 H01: tokens-dist spelled another way (isDistCaseAlias) is tokens-dist/ on some checkout, a conflict too.
 function nameableWrites(rels: readonly string[], conflicts: Conflict[], writesOut: string[]): boolean {
   const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel) || isDistCaseAlias(rel));
   for (const rel of bad) {
     conflicts.push({
       path: rel,
       reason: isDistCaseAlias(rel)
-        ? `${JSON.stringify(rel)} has dist as its first folder in another letter case, which a case-insensitive checkout takes for dist/, so the setup plan's build can't name it as a destination outside dist/; spell that folder dist (lowercase), or move the destination out of it`
-        : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside dist/ must use only these characters`,
+        ? `${JSON.stringify(rel)} has as its first folder ${DIST_ALIAS_WHY}, which a case-insensitive or Windows checkout takes for ${OUTPUT_DIR}/, so the setup plan's build can't name it as a destination outside ${OUTPUT_DIR}/; spell that folder ${OUTPUT_DIR}, or move the destination out of it`
+        : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside ${OUTPUT_DIR}/ must use only these characters`,
     });
   }
   if (bad.length > 0) return false;
@@ -323,15 +347,15 @@ async function madeByKitAll(
 }
 
 // The generators whose outputs need the token source: the tokens generator and the home artifact that hashes them. Both
-// write only in dist/ (platform outputs, the registry, aliases.css, dist/artifact.json), apart from the tokens
+// write only in tokens-dist/ (platform outputs, the registry, aliases.css, tokens-dist/artifact.json), apart from the tokens
 // generator's DESIGN.md, its sidecar and their mirrors (homeLayout, designMdMirror).
 // codeowners runs apart, with the owners this plan writes (`owned`)
 const NEEDS_SOURCE = new Set([tokensGenerator.name, homeArtifactGenerator.name, codeownersGenerator.name]);
 
 // The description of a first build whose token source this plan only writes (R4-5): the generators that need the source
 // can't run yet. Codex re-check 3 S3-4/S4-2, the invariant: every file the build may replace is named here or is one it
-// can tell it made. Every destination outside dist/ is named: the other generators run on disk as they are, and the
-// tokens generator's DESIGN.md, sidecar and mirrors are fixed by the config. In dist/, whose paths the new source decides,
+// can tell it made. Every destination outside tokens-dist/ is named: the other generators run on disk as they are, and the
+// tokens generator's DESIGN.md, sidecar and mirrors are fixed by the config. In tokens-dist/, whose paths the new source decides,
 // every file already there must be one the build can tell it made (madeByKit), as runBuild checks again before its first
 // write. The files the build may delete are every output the registry on disk lists that it would delete with nothing
 // generated, each checked as the build checks it; it deletes a subset of them: those the new source no longer generates.
@@ -354,18 +378,18 @@ async function plannedSourceDescription(
     known = (await generateAll(root, config, generators.filter((g) => !NEEDS_SOURCE.has(g.name)))).map((f) => f.path);
   } catch (e) {
     if (!(e instanceof BuildError)) throw e;
-    conflicts.push({ path: e.path ?? 'dist/registry.json', reason: `${e.message} (the setup plan's build step would fail)` });
+    conflicts.push({ path: e.path ?? REGISTRY_PATH, reason: `${e.message} (the setup plan's build step would fail)` });
     return named;
   }
   const layout = homeLayout(config);
   const mirror = designMdMirror(config);
   for (const p of [layout.design, layout.sidecar, ...(mirror === null ? [] : [mirror.design, mirror.sidecar]), ...owned]) if (!known.includes(p)) known.push(p);
   if (!(await plain(known, 'write'))) return named;
-  if (!nameableWrites(known.filter((p) => !p.startsWith('dist/')), conflicts, writesOut)) return named;
+  if (!nameableWrites(known.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   // T4-10: the package's own files are never build destinations (generateAll refuses them), so they aren't asked about
-  const inDist = (await expandRepoGlobs(root, ['dist/**'])).filter((rel) => !isPackageFile(config, rel));
+  const inDist = (await expandRepoGlobs(root, [`${OUTPUT_DIR}/**`])).filter((rel) => !isPackageFile(config, rel));
   if (!(await madeByKitAll(root, inDist.map((rel) => ({ rel })), registry, conflicts))) return named;
-  const paths = `${named}; it writes ${known.join(', ')}, and the files in dist/ the planned token source decides`;
+  const paths = `${named}; it writes ${known.join(', ')}, and the files in ${OUTPUT_DIR}/ the planned token source decides`;
   if (deletable.length === 0 || !(await plain(deletable, 'remove'))) return paths;
   deletesOut.push(...deletable);
   return `${paths}; it deletes each of ${deletable.join(', ')} that the new token source no longer generates`;
@@ -621,7 +645,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     const writes: string[] = [];
     const description = await buildDescription(root, config, owners ?? (await readOwners(root, 'init')), conflicts, deletes, writes);
     // the build the apply runs deletes only what this plan names (Codex re-check R4-5, cross item c/1) and writes outside
-    // dist/ only what it names (Codex re-check 4 T3-6, T4-2)
+    // tokens-dist/ only what it names (Codex re-check 4 T3-6, T4-2)
     steps.push({ kind: 'run', command: [...BUILD, onlyDeleteArg(deletes), onlyWriteArg(writes)], description });
   }
 

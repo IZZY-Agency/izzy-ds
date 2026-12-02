@@ -1,13 +1,14 @@
 // Project aliases (spec §5.4): old CSS custom properties that keep working, each pointing at a registry token.
 import { z } from 'zod';
 import { cssIdent } from '../core/escape.js';
+import { OUTPUT_DIR } from '../core/layout.js';
 import type { Registry } from '../core/registry.js';
 import { readTextSafe } from '../core/safe-fs.js';
 import { KitFileError } from './errors.js';
 import { byCodePoint } from '../core/order.js';
 
 export const ALIASES_PATH = 'tokens/aliases.json';
-export const ALIASES_CSS_PATH = 'dist/css/aliases.css';
+export const ALIASES_CSS_PATH = `${OUTPUT_DIR}/css/aliases.css`;
 /**
  * The marker izzy-ds writes at the start of an output it can recognise as its own (runBuild removes such an orphan;
  * any other listed one is only reported): aliases.css's banner. The web adapter's token outputs write none (no file

@@ -25,7 +25,7 @@ afterAll(async () => {
 
 async function tokensCss(set: ResolvedSet): Promise<string> {
   const files = await webTokenOutput.generate(set, parseConfig(configJson()));
-  const css = files.find((f) => f.path === 'dist/css/tokens.css')?.contents;
+  const css = files.find((f) => f.path === 'tokens-dist/css/tokens.css')?.contents;
   if (typeof css !== 'string') throw new Error('tokens.css missing');
   return css;
 }

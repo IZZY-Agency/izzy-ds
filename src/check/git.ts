@@ -405,6 +405,67 @@ export async function committedBytes(root: string, rel: string): Promise<Buffer 
   });
 }
 
+/** The rule that makes git ignore a path: the ignore file as git names it, the rule's line in it, and its pattern. */
+export interface IgnoreRule {
+  source: string;
+  line: number;
+  pattern: string;
+}
+
+/**
+ * Which of the root-relative paths `rels` git ignores, each with the rule that does: the .gitignore files,
+ * .git/info/exclude and core.excludesFile, as `git add` reads them. A path git tracks is never ignored, and one a
+ * negated rule (`!…`) matches last is kept. An empty map when git ignores none of them, or `rels` is empty (no git
+ * call); null outside a git work tree (nothing is ignored there); a GitError when git can't say inside one (no git
+ * izzy-ds runs, a broken index, dubious ownership), never a silent "none".
+ *
+ * Review 1 H02. The answer for a path is about that literal path. `check-ignore` reads its inputs as pathspecs when it
+ * looks in the index (a tracked `i18n/a/x.json` hid an untracked, ignored `i18n/[app]/x.json`), and refuses
+ * `--literal-pathspecs`. So the tracked paths are taken out by exact name from one `ls-files -z` (root-relative, the
+ * index under root), and the rest asked with `check-ignore --no-index -v -z --stdin`, each prefixed `./` so a leading
+ * ':' is never pathspec magic; git echoes each path as given, so the prefix is dropped from its answer. Both through
+ * the hardened runner, the paths on stdin, so no path is ever read as an option.
+ */
+export async function ignoredBy(root: string, rels: readonly string[]): Promise<Map<string, IgnoreRule> | null> {
+  const out = new Map<string, IgnoreRule>();
+  if (rels.length === 0) return out;
+  let found: { bin: string; trusted: string[] };
+  try {
+    found = gitExecutable();
+  } catch (err) {
+    // review 1 H04: inside a repository, git izzy-ds can't run is the caller's error to report, never "none ignored"
+    if (hasDotGit(root)) throw err;
+    return null; // no repository here, and no git to ask: nothing is ignored
+  }
+  const args = ['check-ignore', '--no-index', '-v', '-z', '--stdin'];
+  let stdout: string;
+  try {
+    const tracked = new Set((await git(root, ['ls-files', '-z', '--cached'])).split('\0'));
+    const asked = rels.filter((r) => !tracked.has(r));
+    if (asked.length === 0) return out;
+    stdout = await new Promise<string>((resolve, reject) => {
+      const child = execFile(found.bin, [...HARDENED, ...args], gitOptions(root, found.trusted), (err, text, stderr) => {
+        if (err === null) return resolve(text);
+        if (err.code === 1 && !err.killed) return resolve(''); // exit 1: none of the paths is ignored
+        reject(failure(args, err.code, err.signal, stderr, err.message));
+      });
+      child.stdin?.on('error', () => {}); // a git that exits before reading its input: its exit status reports it
+      child.stdin?.end(asked.map((r) => `./${r}\0`).join(''));
+    });
+  } catch (err) {
+    if (err instanceof GitError && !(await insideWorkTree(root))) return null;
+    throw err;
+  }
+  // -z -v: <source> NUL <line> NUL <pattern> NUL ./<path> NUL for each path a rule matched
+  const fields = stdout.split('\0');
+  for (let i = 0; i + 3 < fields.length; i += 4) {
+    const [source, line, pattern, asked] = [fields[i]!, fields[i + 1]!, fields[i + 2]!, fields[i + 3]!];
+    if (pattern.startsWith('!')) continue; // a negated rule matched last: git keeps the path
+    out.set(asked.startsWith('./') ? asked.slice(2) : asked, { source, line: Number(line), pattern });
+  }
+  return out;
+}
+
 /**
  * The commit HEAD names, 40 hex (SHA-1) or 64 hex (SHA-256) (`git rev-parse HEAD`, through the hardened runner), or null when there is none to name:
  * outside a git work tree, before the first commit, or when git can't say (the home artifact's `sourceCommit` is then

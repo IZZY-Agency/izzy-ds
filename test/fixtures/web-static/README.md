@@ -12,4 +12,4 @@ Every file here is a test input (Plan 4 Task 11), not real data. Each rendered p
 - `site/<locale>/slow/` (Task 12, the per-test timeout): loads at once at `en`; at `en-XA` it holds an image from `/never-answers`, which `serve.mjs` accepts and never answers, so the page never finishes loading. No config route lists it; the timeout test adds it.
 - `site/<locale>/busy/` (Task 12 round 3, the stop-signal test): a script keeps the page's main thread busy for 120 s, so the page never finishes loading and Playwright's runner waits in `page.goto` with no request in flight and nothing to write. No config route lists it; the stop-signal test adds it.
 - `site/tokens.css`: two theme variables. The inline script on each page copies `theme`, `brand` and `dir` from the query onto `<html>`.
-- `.izzy-ds/config.json`, `dist/registry.json`, `dist/css/themes.json`, `specs/components/button.md`: the project the pages belong to.
+- `.izzy-ds/config.json`, `tokens-dist/registry.json`, `tokens-dist/css/themes.json`, `specs/components/button.md`: the project the pages belong to.

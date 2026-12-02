@@ -91,72 +91,6 @@
       "aliases": []
     },
     {
-      "name": "font-weight.bold",
-      "type": "fontWeight",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-font-weight-bold",
-        "ios": "DS.FontWeight.bold",
-        "android": "DsFontWeight.bold"
-      },
-      "aliases": []
-    },
-    {
-      "name": "font-weight.medium",
-      "type": "fontWeight",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-font-weight-medium",
-        "ios": "DS.FontWeight.medium",
-        "android": "DsFontWeight.medium"
-      },
-      "aliases": []
-    },
-    {
-      "name": "letter-spacing.caps",
-      "type": "dimension",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-letter-spacing-caps",
-        "ios": "DS.LetterSpacing.caps",
-        "android": "DsLetterSpacing.caps"
-      },
-      "aliases": []
-    },
-    {
-      "name": "letter-spacing.label",
-      "type": "dimension",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-letter-spacing-label",
-        "ios": "DS.LetterSpacing.label",
-        "android": "DsLetterSpacing.label"
-      },
-      "aliases": []
-    },
-    {
-      "name": "line-height.body",
-      "type": "number",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-line-height-body",
-        "ios": "DS.LineHeight.body",
-        "android": "DsLineHeight.body"
-      },
-      "aliases": []
-    },
-    {
-      "name": "line-height.heading",
-      "type": "number",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-line-height-heading",
-        "ios": "DS.LineHeight.heading",
-        "android": "DsLineHeight.heading"
-      },
-      "aliases": []
-    },
-    {
       "name": "motion.duration.fast",
       "type": "duration",
       "tier": "semantic",
@@ -203,28 +137,6 @@
       ]
     },
     {
-      "name": "space.stack.lg",
-      "type": "dimension",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-space-stack-lg",
-        "ios": "DS.Space.stackLg",
-        "android": "DsSpace.stackLg"
-      },
-      "aliases": []
-    },
-    {
-      "name": "space.stack.sm",
-      "type": "dimension",
-      "tier": "semantic",
-      "names": {
-        "web": "--fx-space-stack-sm",
-        "ios": "DS.Space.stackSm",
-        "android": "DsSpace.stackSm"
-      },
-      "aliases": []
-    },
-    {
       "name": "typography.body",
       "type": "typography",
       "tier": "semantic",
@@ -238,10 +150,10 @@
   ],
   "generated": {
     "web": [
-      "dist/css/aliases.css",
-      "dist/css/tailwind.css",
-      "dist/css/themes.json",
-      "dist/css/tokens.css"
+      "tokens-dist/css/aliases.css",
+      "tokens-dist/css/tailwind.css",
+      "tokens-dist/css/themes.json",
+      "tokens-dist/css/tokens.css"
     ],
     "ios": [],
     "android": []

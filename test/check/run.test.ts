@@ -60,7 +60,7 @@ async function tracked(files: Record<string, string>): Promise<string> {
   return root;
 }
 const repo = (over: Record<string, unknown> = {}, files: Record<string, string> = {}): Promise<string> =>
-  tracked({ '.izzy-ds/config.json': configText(over), 'dist/registry.json': JSON.stringify(REGISTRY), ...files });
+  tracked({ '.izzy-ds/config.json': configText(over), 'tokens-dist/registry.json': JSON.stringify(REGISTRY), ...files });
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map(removeRepo));
 });
@@ -181,11 +181,11 @@ describe('runCheck: stages and tiers', () => {
 
   it('a core check that throws → error core:<name>, exit 2', async () => {
     const root = await repo();
-    const boom = coreCheck('tokens-freshness', 'freshness', new Error('dist/registry.json differs from the tokens'));
+    const boom = coreCheck('tokens-freshness', 'freshness', new Error('tokens-dist/registry.json differs from the tokens'));
     const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [boom] } });
     expect(byUnit(r, 'core:tokens-freshness')).toEqual({
       unit: 'core:tokens-freshness', scope: 'core', stage: 'freshness', outcome: 'error', findings: [],
-      detail: 'dist/registry.json differs from the tokens',
+      detail: 'tokens-dist/registry.json differs from the tokens',
     });
     expect(r.evaluation.exitCode).toBe(2);
   });
@@ -331,7 +331,7 @@ describe('runCheck: compat', () => {
 
 describe('runCheck: inputs', () => {
   it('a registry file that is not valid JSON → error core:registry with the RegistryError message; exit 2', async () => {
-    const root = await repo({}, { 'dist/registry.json': '{ not json' });
+    const root = await repo({}, { 'tokens-dist/registry.json': '{ not json' });
     const expected = await loadRegistry(root).then(() => null, (e: unknown) => e);
     expect(expected).toBeInstanceOf(RegistryError);
     const seen: CoreCheckContext[] = [];
@@ -342,7 +342,7 @@ describe('runCheck: inputs', () => {
   });
 
   it('a registry path that cannot be read (a directory) → error core:registry', async () => {
-    const root = await tracked({ '.izzy-ds/config.json': configText(), 'dist/registry.json/x': '' });
+    const root = await tracked({ '.izzy-ds/config.json': configText(), 'tokens-dist/registry.json/x': '' });
     const r = await go(root, {}, { deps: { adapters: [passing('web')] } });
     expect(byUnit(r, 'core:registry')).toMatchObject({ outcome: 'error' });
     expect(r.evaluation.exitCode).toBe(2);
@@ -388,10 +388,10 @@ describe('runCheck: inputs', () => {
     expect(r.evaluation.exitCode).toBe(2);
   });
 
-  it('role consumer reads specs from .izzy-ds/home/specs and the registry from .izzy-ds/home/dist/registry.json', async () => {
+  it('role consumer reads specs from .izzy-ds/home/specs and the registry from .izzy-ds/home/tokens-dist/registry.json', async () => {
     const root = await tracked({
       '.izzy-ds/config.json': configText({ role: 'consumer', home: HOME_PIN, outputs: [] }),
-      '.izzy-ds/home/dist/registry.json': JSON.stringify(REGISTRY),
+      '.izzy-ds/home/tokens-dist/registry.json': JSON.stringify(REGISTRY),
       '.izzy-ds/home/specs/components/button.md': BUTTON,
       '.izzy-ds/home/specs/components/broken.md': 'no frontmatter here\n',
       // not the consumer's spec directory: never read
@@ -406,7 +406,7 @@ describe('runCheck: inputs', () => {
   });
 
   it("a consumer's .izzy-ds/home symlinked outside the repo → error core:registry, and the registry outside is never used", async () => {
-    const outside = await tracked({ 'dist/registry.json': JSON.stringify(REGISTRY) });
+    const outside = await tracked({ 'tokens-dist/registry.json': JSON.stringify(REGISTRY) });
     const root = await tracked({ '.izzy-ds/config.json': configText({ role: 'consumer', home: HOME_PIN, outputs: [] }) });
     await symlink(outside, path.join(root, '.izzy-ds/home'));
     const seen: CoreCheckContext[] = [];
@@ -721,7 +721,7 @@ describe('runCheck: complete, pruning and the last report', () => {
   });
 
   it('an unreadable registry (core:registry) → no <scope>:spec pair is complete; the stale core spec-stage entry is kept', async () => {
-    const root = await repo({}, { 'dist/registry.json': '{ not json' });
+    const root = await repo({}, { 'tokens-dist/registry.json': '{ not json' });
     const unknown: Finding = {
       rule: 'core/spec-token-unknown', scope: 'core', stage: 'spec', message: 'color.action.secondary is not in the registry',
       file: 'specs/components/button.md', symbol: 'tokens.web', snippet: 'color.action.secondary',

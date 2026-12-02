@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config } from '../../core/config.js';
-import { HOME_DIR, homeLayout } from '../../core/layout.js';
+import { HOME_DIR, OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
 import { UnsafePathError, isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, toRepoPath } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
@@ -101,8 +101,8 @@ function kitCreateMatcher(glob: string, packageDir: string): RegExp {
     .join('');
   return new RegExp(`^${escapeRegExp(prefix)}${body}$`);
 }
-const GENERATED: readonly string[] = ['dist/**', 'specs/index.md', `${HOME_DIR}/**`];
-const HOME_ARTIFACT = `${HOME_DIR}/dist/artifact.json`; // Task 8's artifact as mirrored: never deleted
+const GENERATED: readonly string[] = [`${OUTPUT_DIR}/**`, 'specs/index.md', `${HOME_DIR}/**`];
+const HOME_ARTIFACT = `${HOME_DIR}/${OUTPUT_DIR}/artifact.json`; // Task 8's artifact as mirrored: never deleted
 const CODEOWNERS_HOSTS: readonly string[] = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']; // GitHub's three locations (Task 7)
 
 // Project files a manifest entry can never turn into kit files, whatever it lists (letter case ignored).
@@ -357,7 +357,7 @@ function isHomeConfig(text: string | null): boolean {
   }
 }
 
-// The registry's generated paths. A dist/registry.json that isn't a valid registry throws RegistryError only when the
+// The registry's generated paths. A tokens-dist/registry.json that isn't a valid registry throws RegistryError only when the
 // config on disk already makes this a home or both repo (`izzy-ds build` rewrites it). When only a planned config does,
 // the file isn't izzy-ds's: it is ignored here, and finalizePlan reports it as a conflict.
 async function registryGenerated(root: string, homeOnDisk: boolean): Promise<string[]> {
@@ -374,7 +374,7 @@ async function registryGenerated(root: string, homeOnDisk: boolean): Promise<str
 
 /**
  * The ownership of `root`'s paths, from its config, `.izzy-ds/manifest.json` and, for a home or both config only,
- * `dist/registry.json` (a foreign one in a new project is never read). `configText` is the virtual config when a plan
+ * `tokens-dist/registry.json` (a foreign one in a new project is never read). `configText` is the virtual config when a plan
  * creates or changes it ('' when the plan removes it); otherwise the config on disk is read. With no config at all
  * the role is `both`. `agentLinks` is readAgentLinks(root), read here when not given. A config that doesn't parse
  * throws ConfigError, and a broken registry in a repo whose config on disk is home or both throws RegistryError.
@@ -1276,14 +1276,14 @@ function checkStep(
     } else if (command === 'sync') {
       refuse(command, step, 'run', 'sync runs no commands');
     } else if (setup && step.command[0] === 'izzy-ds' && step.command[1] === 'build' && !step.command.slice(2).some((a) => a.startsWith(ONLY_WRITE))) {
-      // Codex pass 5 U1-3/U3-1/U4-3. Invariant: a setup plan's build writes outside dist/ only what the plan named, so its
-      // step always carries --only-write= (setup.ts emits it, `--only-write=` when nothing is written outside dist/); one
+      // Codex pass 5 U1-3/U3-1/U4-3. Invariant: a setup plan's build writes outside tokens-dist/ only what the plan named, so its
+      // step always carries --only-write= (setup.ts emits it, `--only-write=` when nothing is written outside tokens-dist/); one
       // without it was saved by an earlier unreleased revision and is refused before any write. A rollback never asks.
       refuse(
         command,
         step,
         'setup-build',
-        "a setup plan's build names what it writes outside dist/ (--only-write=); this plan was made by an earlier revision of izzy-ds: plan the setup again (the same command, with the same options), then apply",
+        `a setup plan's build names what it writes outside ${OUTPUT_DIR}/ (--only-write=); this plan was made by an earlier revision of izzy-ds: plan the setup again (the same command, with the same options), then apply`,
       );
     }
     return;

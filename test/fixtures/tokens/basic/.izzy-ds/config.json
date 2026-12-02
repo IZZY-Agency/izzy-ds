@@ -7,7 +7,7 @@
   "a11yLevel": "AA",
   "core": { "level": "strict", "gaps": [] },
   "platforms": {
-    "web": { "level": "strict", "gaps": [], "source": [], "generated": ["dist/**"], "options": {} }
+    "web": { "level": "strict", "gaps": [], "source": [], "generated": ["tokens-dist/**"], "options": {} }
   },
   "outputs": ["web"],
   "outputOptions": {},

@@ -48,38 +48,38 @@ describe('PM_COMMANDS', () => {
 });
 
 describe('assertRunAllowed', () => {
-  // Codex re-check R4-5 (cross item c/1): the deletions a build may make are named in its plan, kit-authored dist/ paths only
-  it('allows --only-delete=<p>,<p> naming kit-authored dist/ paths, and nothing else after build', () => {
+  // Codex re-check R4-5 (cross item c/1): the deletions a build may make are named in its plan, kit-authored tokens-dist/ paths only
+  it('allows --only-delete=<p>,<p> naming kit-authored tokens-dist/ paths, and nothing else after build', () => {
     const no = (argv: string[]) => expect(() => assertRunAllowed(argv, compat, null, '.'), JSON.stringify(argv)).toThrow(/may not run izzy-ds build/);
     no(['izzy-ds', 'build', '--only-delete']);
-    no(['izzy-ds', 'build', '--only-delete', 'dist/a.css']);
+    no(['izzy-ds', 'build', '--only-delete', 'tokens-dist/a.css']);
     no(['izzy-ds', 'build', '--only-delete=src/app.css']);
-    no(['izzy-ds', 'build', '--only-delete=dist']);
-    no(['izzy-ds', 'build', '--only-delete=dist/../src/app.css']);
-    no(['izzy-ds', 'build', '--only-delete=dist/a.css,dist/a.css']);
-    no(['izzy-ds', 'build', '--only-delete=dist/a.css,']);
-    no(['izzy-ds', 'build', '--only-delete=dist/nul.css']);
+    no(['izzy-ds', 'build', '--only-delete=tokens-dist']);
+    no(['izzy-ds', 'build', '--only-delete=tokens-dist/../src/app.css']);
+    no(['izzy-ds', 'build', '--only-delete=tokens-dist/a.css,tokens-dist/a.css']);
+    no(['izzy-ds', 'build', '--only-delete=tokens-dist/a.css,']);
+    no(['izzy-ds', 'build', '--only-delete=tokens-dist/nul.css']);
     no(['izzy-ds', 'build', '--only-delete=', '--x']);
     no(['izzy-ds', 'build', '--only-delete=', '--only-delete=']);
   });
 
-  // Codex re-check 4 T3-6, T4-2 (a/cross §1): the destinations outside dist/ a build may write are named in its plan
-  it('allows --only-write=<p>,<p> naming repo paths outside dist/ after --only-delete=, and nothing else', () => {
+  // Codex re-check 4 T3-6, T4-2 (a/cross §1): the destinations outside tokens-dist/ a build may write are named in its plan
+  it('allows --only-write=<p>,<p> naming repo paths outside tokens-dist/ after --only-delete=, and nothing else', () => {
     const ok = (argv: string[]) => expect(() => assertRunAllowed(argv, compat, null, '.'), JSON.stringify(argv)).not.toThrow();
     const no = (argv: string[]) => expect(() => assertRunAllowed(argv, compat, null, '.'), JSON.stringify(argv)).toThrow(/may not run izzy-ds build/);
     ok(['izzy-ds', 'build', '--only-delete=', '--only-write=']);
-    ok(['izzy-ds', 'build', '--only-delete=dist/a.css', '--only-write=docs/CODEOWNERS,DESIGN.md,.impeccable/design.json']);
+    ok(['izzy-ds', 'build', '--only-delete=tokens-dist/a.css', '--only-write=docs/CODEOWNERS,DESIGN.md,.impeccable/design.json']);
     no(['izzy-ds', 'build', '--only-write=docs/CODEOWNERS']);
     no(['izzy-ds', 'build', '--only-write=docs/CODEOWNERS', '--only-delete=']);
-    no(['izzy-ds', 'build', '--only-delete=', '--only-write=dist/a.css']);
+    no(['izzy-ds', 'build', '--only-delete=', '--only-write=tokens-dist/a.css']);
     no(['izzy-ds', 'build', '--only-delete=', '--only-write=../x']);
     no(['izzy-ds', 'build', '--only-delete=', '--only-write=/etc/x']);
     no(['izzy-ds', 'build', '--only-delete=', '--only-write=DESIGN.md,DESIGN.md']);
     no(['izzy-ds', 'build', '--only-delete=', '--only-write=DESIGN.md,']);
     no(['izzy-ds', 'build', '--only-delete=src/a.css', '--only-write=DESIGN.md']);
     no(['izzy-ds', 'build', '--only-delete=', '--only-write=DESIGN.md', '--x']);
-    const e = refused(['izzy-ds', 'build', '--only-delete=', '--only-write=dist/a.css'], null);
-    expect(e.message).toContain('--only-write names repo paths outside dist/, each once, not "dist/a.css"');
+    const e = refused(['izzy-ds', 'build', '--only-delete=', '--only-write=tokens-dist/a.css'], null);
+    expect(e.message).toContain('--only-write names repo paths outside tokens-dist/, each once, not "tokens-dist/a.css"');
   });
 
 
@@ -93,7 +93,7 @@ describe('assertRunAllowed', () => {
     ok(['yarn', '--cwd', 'apps/site', 'install'], 'yarn-berry', 'apps/site');
     ok(['izzy-ds', 'build'], null);
     ok(['izzy-ds', 'build', '--only-delete='], null);
-    ok(['izzy-ds', 'build', '--only-delete=dist/css/aliases.css,dist/fixture/fixture-c-light.css'], null);
+    ok(['izzy-ds', 'build', '--only-delete=tokens-dist/css/aliases.css,tokens-dist/fixture/fixture-c-light.css'], null);
     ok(['izzy-ds', 'tools', 'fetch', 'android'], null);
     ok(['izzy-ds', 'tools', 'fetch', 'android', '--all'], 'npm');
     ok(['izzy-ds', 'tools', 'fetch', 'ios', '--root', 'apps/ios', '--all'], null);

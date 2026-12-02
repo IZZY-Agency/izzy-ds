@@ -1,4 +1,4 @@
-// The home artifact (spec §9.4) and the consumer's check of it. `dist/artifact.json` lists, with one sha256 each, every
+// The home artifact (spec §9.4) and the consumer's check of it. `tokens-dist/artifact.json` lists, with one sha256 each, every
 // data file a consumer mirrors from a home: the platform token outputs, the registry, DESIGN.md and its sidecar, the spec
 // index, the token sources, the specs and PRODUCT.md. A consumer pins the artifact's own digest in `config.home.digest`
 // (the artifact can't list itself), so a mounted copy that differs from what the home published fails `check`.
@@ -10,12 +10,13 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Config } from '../../core/config.js';
 import { loadCompat } from '../../core/compat.js';
-import { HOME_DIR, homeLayout } from '../../core/layout.js';
+import { HOME_DIR, OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { isRepoPath, readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { headCommit, remoteGit } from '../../check/git.js';
+import { GitError, headCommit, ignoredBy, remoteGit, type IgnoreRule } from '../../check/git.js';
+import { ignoredOutput } from '../../build/ignored-output.js';
 import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
@@ -27,7 +28,7 @@ import { fold } from '../../check/files.js';
 import { mirrorPathProblem } from '../plan/paths.js';
 import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
 
-export const ARTIFACT_PATH = 'dist/artifact.json';
+export const ARTIFACT_PATH = `${OUTPUT_DIR}/artifact.json`;
 export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
 const SIDECAR_PATH = '.impeccable/design.json';
 const UNIT = 'core:freshness:home-artifact';
@@ -40,7 +41,7 @@ export interface HomeArtifact {
   generators: string[]; // names of the generators whose output is included
   sourceCommit: string | null; // HEAD the artifact was last regenerated on
   inputsDigest: string; // sha256 of prettyJson(files)
-  files: Record<string, string>; // repo-relative path → 'sha256:<hex>'; never lists dist/artifact.json itself
+  files: Record<string, string>; // repo-relative path → 'sha256:<hex>'; never lists tokens-dist/artifact.json itself
 }
 
 export class ArtifactError extends Error {
@@ -88,7 +89,7 @@ export function artifactTreeProblem(paths: Iterable<string>): { path: string; re
   }
   // every folded file, and every folded folder above one, each with the first path that names it
   const files = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
-  const dirs = new Map<string, string>([[fold('dist'), ARTIFACT_PATH]]);
+  const dirs = new Map<string, string>([[fold(OUTPUT_DIR), ARTIFACT_PATH]]);
   for (const p of sorted) {
     const f = fold(p);
     const clash = files.get(f);
@@ -202,7 +203,7 @@ async function assertPlainSpecs(root: string, rel = 'specs'): Promise<void> {
   }
 }
 
-// The `files` of a committed `dist/artifact.json`, or null when there is none to read.
+// The `files` of a committed `tokens-dist/artifact.json`, or null when there is none to read.
 async function committedArtifact(root: string): Promise<HomeArtifact | null> {
   try {
     return parseArtifact(await readTextSafe(root, ARTIFACT_PATH));
@@ -313,11 +314,11 @@ export const homeArtifactGenerator: Generator = {
       files,
     };
     const contents = prettyJson(artifact);
-    // R4-8, Codex re-check 3 S4-6. Invariant: every path the release commits, each listed file and dist/artifact.json
+    // R4-8, Codex re-check 3 S4-6. Invariant: every path the release commits, each listed file and tokens-dist/artifact.json
     // itself (the one sync parses), passes the one check that git commits the bytes the working tree holds.
     if (EXPANDED_ID.test(contents)) expandedIds.add(ARTIFACT_PATH);
     await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
-    // the fetch's other caps (A4-11): the files listed, and every mirrored byte with dist/artifact.json's own
+    // the fetch's other caps (A4-11): the files listed, and every mirrored byte with tokens-dist/artifact.json's own
     if (Object.keys(files).length > MAX_HOME_FILES) {
       throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
     }
@@ -506,16 +507,29 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
   const listings = newListings(); // one per walk (S4-8)
   for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold, listings))) problems.add(rel);
   // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
+  const committed = [...mirrored];
   for (const { at, from } of consumerCopies(config)) {
     const want = artifact.files[from];
-    if (want !== undefined) await matches(root, at, want, problems);
+    if (want === undefined) continue;
+    await matches(root, at, want, problems);
+    committed.push(at);
   }
+  // Review 1 H03. Every file this check expects in the checkout, the mounted artifact, the mirror and the copies
+  // outside it, is one the consumer commits: a CI checkout lacks one git ignores. Asked in one batch.
+  let ignored: Map<string, IgnoreRule> | null;
+  try {
+    ignored = await ignoredBy(root, committed);
+  } catch (err) {
+    if (!(err instanceof GitError)) throw err;
+    return refuse(`git can't say which files of the mounted home it ignores: ${err.message}`);
+  }
+  const findings = [...(ignored ?? new Map<string, IgnoreRule>())].sort(([a], [b]) => byCodePoint(a, b)).map(([rel, rule]) => ignoredOutput(rel, rule));
 
-  if (problems.size === 0) return [verdict('pass')];
+  if (problems.size === 0) return [{ ...verdict(findings.length === 0 ? 'pass' : 'fail'), findings }];
   const sorted = [...problems].sort(byCodePoint);
   const named = sorted.slice(0, MAX_NAMED).join(', ');
   const more = sorted.length > MAX_NAMED ? `, and ${sorted.length - MAX_NAMED} more` : '';
-  return refuse(`${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run sync to restore them (never edit them by hand)`);
+  return [{ ...verdict('error', `${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run sync to restore them (never edit them by hand)`), findings }];
 }
 
 export const homeArtifactCheck: CoreCheck = {

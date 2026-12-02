@@ -60,7 +60,7 @@ const FILES: Record<string, string> = {
   'package.json': '{"browserslist":["defaults"]}\n',
   'public/fonts/inter.woff2': 'font bytes\n',
   'tsconfig.json': '{}\n',
-  'dist/registry.json': '{"version":1}\n',
+  'tokens-dist/registry.json': '{"version":1}\n',
   'tokens/color.tokens.json': '{"color":{}}\n',
   'specs/foundations/color.md': '# Color\n',
   'specs/index.md': '# Specs\n',
@@ -193,7 +193,6 @@ describe('getGraph', () => {
       { file: '.izzy-ds/ios/swiftlint.yml', platforms: ['ios'] }, // kit files: .izzy-ds/<p>/**
       { file: '.izzy-ds/web/playwright.config.mjs', platforms: ['web'] },
       { file: '.storybook/preview.tsx', platforms: ['web'] }, // a shared gallery file
-      { file: 'dist/registry.json', platforms: ['web', 'ios'] },
       { file: 'ios/Localizable.xcstrings', platforms: ['ios'] },
       { file: 'next.config.mjs', platforms: ['web'] }, // web build config
       { file: 'package-lock.json', platforms: ['web'] }, // web lockfile
@@ -208,6 +207,7 @@ describe('getGraph', () => {
       { file: 'styles/shared.css', platforms: ['web', 'ios'] },
       { file: 'tailwind.config.ts', platforms: ['web'] },
       { file: 'tailwind.preset.js', platforms: ['web'] }, // a build config's import closure
+      { file: 'tokens-dist/registry.json', platforms: ['web', 'ios'] },
       { file: 'tokens/color.tokens.json', platforms: ['web', 'ios'] },
       { file: 'tsconfig.json', platforms: ['web'] },
     ]);
@@ -424,7 +424,7 @@ describe('affectedComponents', () => {
   it('tokens/color.tokens.json → every component on every platform it lists', async () => {
     const { graph: g } = await build(await repo());
     expect(affectedComponents(g, ['tokens/color.tokens.json'])).toEqual({ web: ALL_WEB, ios: ALL_IOS });
-    for (const global of ['dist/registry.json', '.izzy-ds/config.json', 'specs/foundations/color.md', 'styles/shared.css'])
+    for (const global of ['tokens-dist/registry.json', '.izzy-ds/config.json', 'specs/foundations/color.md', 'styles/shared.css'])
       expect(affectedComponents(g, [global])).toEqual({ web: ALL_WEB, ios: ALL_IOS });
   });
 
@@ -480,7 +480,7 @@ describe('affectedComponents', () => {
       [home('tokens/color.tokens.json')]: '{"color":{}}\n',
       [home('specs/foundations/color.md')]: '# Color\n',
       [home('specs/components/button.md')]: 'Button spec\n',
-      [home('dist/registry.json')]: '{"version":1}\n',
+      [home('tokens-dist/registry.json')]: '{"version":1}\n',
       [home('DESIGN.md')]: '# Design\n',
       [home('.impeccable/design.json')]: '{}\n',
     });
@@ -492,11 +492,11 @@ describe('affectedComponents', () => {
     expect(affectedComponents(g, [home('tokens/color.tokens.json')])).toEqual(everything);
     expect(affectedComponents(g, [home('specs/foundations/color.md')])).toEqual(everything);
     expect(affectedComponents(g, [home('DESIGN.md')])).toEqual(everything);
-    expect(affectedComponents(g, [home('dist/registry.json')])).toEqual(everything);
+    expect(affectedComponents(g, [home('tokens-dist/registry.json')])).toEqual(everything);
     expect(affectedComponents(g, ['tokens/color.tokens.json'])).toEqual({}); // the home's tokens live under .izzy-ds/home
     const globals = g.globals.map((x) => x.file);
     expect(globals).toContain(home('DESIGN.md'));
-    expect(globals).toContain(home('dist/registry.json'));
+    expect(globals).toContain(home('tokens-dist/registry.json'));
     expect(globals).not.toContain(home('specs/components/button.md'));
     expect(globals).not.toContain('tokens/color.tokens.json');
     // Not a global input: Plan 0's matcher never lets '**' match a dot segment, and the walk and the classifier share
@@ -689,7 +689,6 @@ describe('reachableInputs', () => {
       '.izzy-ds/config.json',
       '.izzy-ds/web/playwright.config.mjs',
       '.storybook/preview.tsx',
-      'dist/registry.json',
       'next.config.mjs',
       'package-lock.json',
       'package.json',
@@ -711,13 +710,13 @@ describe('reachableInputs', () => {
       'styles/shared.css',
       'tailwind.config.ts',
       'tailwind.preset.js',
+      'tokens-dist/registry.json',
       'tokens/color.tokens.json',
       'tsconfig.json',
     ]);
     expect(reachableInputs(g, 'ios', 'Button')).toEqual([
       '.izzy-ds/config.json',
       '.izzy-ds/ios/swiftlint.yml',
-      'dist/registry.json',
       'ios/Components/Button.swift',
       'ios/Components/Icon.swift',
       'ios/Gallery/ButtonGallery.swift',
@@ -727,6 +726,7 @@ describe('reachableInputs', () => {
       'specs/components/icon.md',
       'specs/foundations/color.md',
       'styles/shared.css',
+      'tokens-dist/registry.json',
       'tokens/color.tokens.json',
     ]);
   });
@@ -754,7 +754,7 @@ describe('componentDigest', () => {
     let previous = base;
     for (const file of [
       'src/components/Icon.tsx', 'src/components/Button.stories.tsx', 'specs/components/icon.md', 'src/locales/en.json',
-      'tokens/color.tokens.json', 'dist/registry.json', 'src/gallery/index.ts', 'src/stories/fixtures.ts', 'src/gallery/theme.tsx',
+      'tokens/color.tokens.json', 'tokens-dist/registry.json', 'src/gallery/index.ts', 'src/stories/fixtures.ts', 'src/gallery/theme.tsx',
       '.storybook/preview.tsx', '.izzy-ds/web/playwright.config.mjs', 'package-lock.json', 'next.config.mjs', 'tsconfig.json',
       'package.json', 'tailwind.preset.js', 'public/fonts/inter.woff2',
     ]) {

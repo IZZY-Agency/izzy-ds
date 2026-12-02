@@ -50,7 +50,7 @@ describe('tailwind.css compiled by Tailwind v4', () => {
   beforeAll(async () => {
     const config = parseConfig(configJson({ outputOptions: { web: { tailwind: true } } }));
     const files = await webTokenOutput.generate(makeSet(['a', 'b'], ['light', 'dark'], { brand: 'a', appearance: 'light' }, withBody), config);
-    const generated = files.find((f) => f.path === 'dist/css/tailwind.css')?.contents;
+    const generated = files.find((f) => f.path === 'tokens-dist/css/tailwind.css')?.contents;
     if (typeof generated !== 'string') throw new Error('tailwind.css missing');
     built = (await compile(INPUT, withSheet(generated))).build(CANDIDATES);
   });
@@ -136,7 +136,7 @@ describe("the reset list against Tailwind's own utilities", () => {
 
   it('leaves Tailwind defaults in a constrained property only from the kept namespaces', { timeout: 60_000 }, async () => {
     const generated = await webTokenOutput.generate(makeSet(['a'], ['light'], { brand: 'a', appearance: 'light' }, () => new Map()), parseConfig(configJson({ outputOptions: { web: { tailwind: true } } })));
-    const sheet = generated.find((f) => f.path === 'dist/css/tailwind.css')?.contents;
+    const sheet = generated.find((f) => f.path === 'tokens-dist/css/tailwind.css')?.contents;
     if (typeof sheet !== 'string') throw new Error('tailwind.css missing');
     const kit = await rulesOf(sheet);
     const constrained = [...propertiesChanged(kit, await rulesOf('@theme {\n  --*: initial;\n}\n'))]

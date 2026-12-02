@@ -3508,7 +3508,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     throw new PlanError('invalid', `plan.json was made by izzy-ds ${plan.kitVersion}, but this is izzy-ds ${version}; re-run the command with izzy-ds ${version}`);
   }
   // A plan with conflicts is never partly applied: what it would leave out can change what the rest means, and the
-  // checks at write time can see what the plan check couldn't (a foreign dist/registry.json under a home config).
+  // checks at write time can see what the plan check couldn't (a foreign tokens-dist/registry.json under a home config).
   if (plan.conflicts.length > 0) throw new PlanError('conflicts', `the plan lists ${plan.conflicts.length} conflict(s); resolve them and plan again`);
   let journal = await loadJournal(root);
   const entry = journal.entries.find((e) => e.id === plan.digest);

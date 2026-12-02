@@ -8,6 +8,7 @@ import { checkCommand, type CheckCliOptions } from '../../src/cli/commands/check
 import { updateScreenshotsCommand } from '../../src/cli/commands/web.js';
 import { line } from '../../src/cli/command-io.js';
 import type { Compat } from '../../src/core/compat.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 import type { CoreCheck } from '../../src/core/seams.js';
 import { kitVersion, printedCli, printedSteps, printedTexts } from '../../src/lifecycle/package.js';
 import { psWord, shellWord } from '../../src/lifecycle/shell.js';
@@ -75,7 +76,7 @@ describe('G02: the missing-config hint, printed from another checkout with its o
       Object.defineProperty(process, 'platform', { value: platform });
       try {
         const target = await repo({ 'README.md': 'test input\n' });
-        const other = await repo({ '.izzy-ds/config.json': config(), 'dist/registry.json': JSON.stringify(testRegistry(['color.action.primary'])) });
+        const other = await repo({ '.izzy-ds/config.json': config(), [REGISTRY_PATH]: JSON.stringify(testRegistry(['color.action.primary'])) });
         installKit(target, VERSION);
         installKit(other, VERSION);
         const hint = `set the project up with ${HINT_LAUNCHER[platform === 'win32' ? 'powershell' : 'posix'](target)} init`;
@@ -120,9 +121,9 @@ describe('G03: a missing registry names a runnable, pinned izzy-ds', () => {
     const root = await repo({ '.izzy-ds/config.json': config(), 'specs/components/button.md': BUTTON, 'src/a.css': 'a {}\n' });
     const away = elsewhere();
     const json = await check(root, root, { json: true }, { adapters: [stubAdapter('web')] });
-    expect(json.out).toContain(`"detail": "dist/registry.json is missing; run ${STORED} build"`);
+    expect(json.out).toContain(`"detail": "${REGISTRY_PATH} is missing; run ${STORED} build"`);
     const human = await check(root, away, {}, { adapters: [stubAdapter('web')] });
-    expect(human.out).toContain(`dist/registry.json is missing; run ${await printedCli(root, '.', undefined, away)} build`);
+    expect(human.out).toContain(`${REGISTRY_PATH} is missing; run ${await printedCli(root, '.', undefined, away)} build`);
     expect(human.out).not.toContain('`izzy-ds build`');
   });
 
@@ -134,7 +135,7 @@ describe('G03: a missing registry names a runnable, pinned izzy-ds', () => {
       root: away, findRoot: async () => root, tier: 'pr', platform: 'linux', adapters: [stubAdapter('web')], out: () => {}, err: (s) => void err.push(s),
     });
     expect(code).toBe(2);
-    expect(err.join('')).toBe(`izzy-ds web update-screenshots: web:registry: dist/registry.json is missing; run ${await printedCli(root, '.', undefined, away)} build\n`);
+    expect(err.join('')).toBe(`izzy-ds web update-screenshots: web:registry: ${REGISTRY_PATH} is missing; run ${await printedCli(root, '.', undefined, away)} build\n`);
   });
 });
 
@@ -145,7 +146,7 @@ describe('G04: the package folder the run validated interprets its stored comman
     const root = await repo({
       '.izzy-ds/config.json': config({ packageDir: 'app' }),
       'app/package.json': JSON.stringify({ name: 'izzy-ds-test-app', private: true }),
-      'dist/registry.json': JSON.stringify(testRegistry(['color.action.primary'])),
+      [REGISTRY_PATH]: JSON.stringify(testRegistry(['color.action.primary'])),
       'specs/components/button.md': BUTTON,
       'src/a.css': 'a {}\n',
     });
@@ -171,7 +172,7 @@ describe('G04: the package folder the run validated interprets its stored comman
 // print for it (printedCli through the CLI's line()), so pasting it names the same folder
 describe('G05: a root with a tab in its path', () => {
   it.skipIf(process.platform === 'win32')('check prints the command as apply prints it', async () => {
-    const made = await repo({ '.izzy-ds/config.json': config(), 'dist/registry.json': JSON.stringify(testRegistry(['color.action.primary'])), 'specs/components/button.md': BUTTON, 'src/a.css': 'a {}\n' });
+    const made = await repo({ '.izzy-ds/config.json': config(), [REGISTRY_PATH]: JSON.stringify(testRegistry(['color.action.primary'])), 'specs/components/button.md': BUTTON, 'src/a.css': 'a {}\n' });
     const parent = elsewhere();
     const root = path.join(parent, 'a\tb');
     fs.cpSync(made, root, { recursive: true });

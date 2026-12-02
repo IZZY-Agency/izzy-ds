@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildCommand } from '../../src/cli/commands/build.js';
 import { checkCommand, type CheckCliOptions } from '../../src/cli/commands/check.js';
 import { LAST_REPORT_PATH } from '../../src/check/run.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 import { escapeControls } from '../../src/check/format.js';
 import type { Compat } from '../../src/core/compat.js';
 import { cliCommand, kitVersion, printedCli, printedSteps } from '../../src/lifecycle/package.js';
@@ -46,7 +47,7 @@ async function project(installed: boolean, unread = false): Promise<string> {
   const root = fs.realpathSync.native(
     await makeRepo({
       '.izzy-ds/config.json': CONFIG,
-      'dist/registry.json': JSON.stringify(testRegistry(['color.action.primary'])),
+      [REGISTRY_PATH]: JSON.stringify(testRegistry(['color.action.primary'])),
       'specs/components/button.md': unread ? BUTTON : BUTTON.replace('spec: izzy-ds/component@9', 'spec: izzy-ds/component@1'),
       'src/a.css': 'a {}\n',
     }),

@@ -41,7 +41,7 @@ beforeEach(() => {
 const base = (over: Partial<SdPlatformConfig> = {}): SdPlatformConfig => ({
   transformGroup: 'css',
   prefix: 'fx',
-  buildPath: 'dist/fixture/',
+  buildPath: 'tokens-dist/fixture/',
   files: [{ destination: 'a.css', format: 'css/variables' }],
   ...over,
 });
@@ -51,7 +51,7 @@ describe('runStyleDictionary', () => {
   it('formats in memory', async () => {
     const files = await runStyleDictionary(tokens, base());
     expect(files).toHaveLength(1);
-    expect(files[0]!.path).toBe('dist/fixture/a.css');
+    expect(files[0]!.path).toBe('tokens-dist/fixture/a.css');
     expect(text(files[0]!)).toContain('--fx-color-text-default: #333333;');
     expect(text(files[0]!)).toContain('--fx-space-inline-md: 12px;');
     expect(fs.readdirSync(scratch)).toEqual([]);
@@ -377,10 +377,10 @@ describe('fixture output', () => {
     expect(fixtureAdapter.tokenOutput).toBe(fixtureOutput);
     const files = await fixtureOutput.generate(source.set, config);
     expect(files.map((f) => f.path)).toEqual([
-      'dist/fixture/fixture-a-light.css',
-      'dist/fixture/fixture-a-dark.css',
-      'dist/fixture/fixture-b-light.css',
-      'dist/fixture/fixture-b-dark.css',
+      'tokens-dist/fixture/fixture-a-light.css',
+      'tokens-dist/fixture/fixture-a-dark.css',
+      'tokens-dist/fixture/fixture-b-light.css',
+      'tokens-dist/fixture/fixture-b-dark.css',
     ]);
     for (const f of files) {
       expect(text(f)).toContain('--fx-color-text-default:');
