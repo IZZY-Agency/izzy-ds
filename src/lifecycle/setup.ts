@@ -623,7 +623,12 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     'In Codex, open /hooks and approve the izzy-ds and impeccable hooks.',
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     // only what exists (guide finding 3): the template is the kit copy step 3 writes; the new-component playbook comes with Task 18
-    `Build Button through the full loop on every platform, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
+    // a consumer's checks read specs from its mirror of the home (homeLayout), never its own specs/ (PR #29 review F12)
+    consumer
+      ? `Build Button through the full loop on every platform, starting from its spec, which lives in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/button.md, ` +
+        'fill it in with the developer, rebuild and check the home with its own izzy-ds (its build, then its check), commit, and tag the release izzy-ds-home@<version>. ' +
+        `Then, here, run ${cli} sync --ref izzy-ds-home@<version> and apply its plan: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
+      : `Build Button through the full loop on every platform, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
     ...installNext,
   ];
   // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step

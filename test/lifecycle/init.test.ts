@@ -54,6 +54,7 @@ import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 import { CMD_SHIM } from './helpers/install-kit.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
+import { homeLayout } from '../../src/core/layout.js';
 import { webInstallSteps } from '../../src/adapters/web/install.js';
 
 const DATE = '2026-11-26'; // test input
@@ -1469,6 +1470,21 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
     ];
     expect(plans[1]!.conflicts).not.toEqual([]);
     for (const plan of plans) expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  // PR #29 review F12: a consumer's checks read specs from its mirror of the home (homeLayout), so its Button step authors
+  // the spec in the home, releases it, and moves this repository's pin with sync; a spec in its own specs/ is never read.
+  it("a consumer's Button line authors the spec in the home and syncs the new pin, where its checks read specs", async () => {
+    const plan = await setup(consumerRepo(), consumerOpts());
+    const layout = homeLayout(createdConfig(plan));
+    expect(layout.specs).toBe('.izzy-ds/home/specs');
+    const button = plan.next.filter((n) => n.includes('Button'));
+    expect(button).toHaveLength(1);
+    expect(button[0]).toContain('in the home repository');
+    expect(button[0]).toMatch(/sync --ref '?izzy-ds-home@<version>'?/);
+    expect(button[0]).toContain(layout.specs);
+    expect(button[0]).not.toMatch(/copy \S+ to specs\/components\/button\.md and fill it in with the developer\.$/);
+    expect(deadPointers(button)).toEqual([]);
   });
 
   it("the setup plan's Button line points at the component spec template it writes", async () => {
