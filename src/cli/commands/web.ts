@@ -3,6 +3,7 @@
 // `.izzy-ds/web/screenshots/` at the repo root; the developer reviews and commits them.
 import type { Command } from 'commander';
 import { adapters as registered } from '../../adapters/index.js';
+import { SCREENSHOTS_DIR } from '../../adapters/web/rendered/plan-file.js';
 import { runRendered } from '../../adapters/web/rendered/run-rendered.js';
 import type { Adapter, AdapterContext } from '../../core/adapter.js';
 import { checkPackageDir } from '../../check/files.js';
@@ -17,7 +18,7 @@ import type { CheckUnitResult } from '../../core/types.js';
 import { loadSpecs } from '../../spec/load.js';
 import { exitCodeTwo, line, plural, processIO } from '../command-io.js';
 
-const SHOTS = '.izzy-ds/web/screenshots';
+const SHOTS = SCREENSHOTS_DIR;
 const STAGE_UNIT = /^web:rendered:(setup|specs|browser|gallery)$/;
 
 /** `render` is the Playwright run; only a test replaces it. */

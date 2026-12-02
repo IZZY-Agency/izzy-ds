@@ -192,14 +192,14 @@ export async function renderUnit(
   }
 }
 
-/** One Playwright test per plan unit; each writes `.izzy-ds/cache/web/results/<sha256(id)>.json` under the plan's root. */
+/** One Playwright test per plan unit; each writes `<plan.results>/<sha256(id)>.json` under the plan's root. */
 export function defineRenderedSuite(playwright: RunnerPlaywright): void {
   const { test } = playwright;
   expect = playwright.expect;
   const planPath = process.env[PLAN_ENV];
   if (planPath === undefined || planPath === '') throw new Error(`${PLAN_ENV} is not set: izzy-ds check starts this suite with its plan`);
   const plan = JSON.parse(readFileSync(planPath, 'utf8')) as RenderPlan;
-  if (plan.v !== 1 || !Array.isArray(plan.units)) throw new Error(`${planPath} is not an izzy-ds render plan (v 1)`);
+  if (plan.v !== 1 || !Array.isArray(plan.units) || typeof plan.results !== 'string') throw new Error(`${planPath} is not an izzy-ds render plan (v 1)`);
   const update = process.env[UPDATE_ENV] === 'all';
   for (const unit of plan.units) {
     test(unit.id, async ({ browser }, testInfo) => {
@@ -209,7 +209,7 @@ export function defineRenderedSuite(playwright: RunnerPlaywright): void {
       // A test that timed out (or was interrupted) writes nothing: what its body caught afterwards is Playwright tearing
       // the page down, and runRendered gives the unit the report's own error ("Test timeout of 30000ms exceeded.").
       if (testInfo.status !== 'passed') return;
-      await writeFileSafe(plan.root, resultFile(unit.id), `${JSON.stringify(outcome)}\n`);
+      await writeFileSafe(plan.root, resultFile(unit.id, plan.results), `${JSON.stringify(outcome)}\n`);
     });
   }
 }

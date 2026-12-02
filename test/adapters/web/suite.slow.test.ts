@@ -51,7 +51,7 @@ afterAll(async () => {
 const unitAt = (url: string, checks: RenderUnit['checks']): RenderUnit => ({
   id: renderedUnitId('web', 'Links', 'default', config), component: 'Links', state: 'default', config, url, checks, forcedColors: false, screenshot: '',
 });
-const planOf = (u: RenderUnit): RenderPlan => ({ v: 1, root: site, a11yTags: A11Y_AA, units: [u] });
+const planOf = (u: RenderUnit): RenderPlan => ({ v: 1, root: site, results: 'results', a11yTags: A11Y_AA, units: [u] });
 // what the suite reads of Playwright's TestInfo: the test's timeout (and the screenshot path, unused without 'visual')
 const infoWith = (timeout: number) => ({ timeout, snapshotPath: () => path.join(site, 'unused.png') });
 

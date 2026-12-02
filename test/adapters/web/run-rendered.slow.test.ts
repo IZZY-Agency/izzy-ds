@@ -2,7 +2,7 @@
 // labels each one). Needs `npm run build` first: the kit's spec resolves `izzy-ds/web/rendered` to dist through the
 // package's self-reference (the fixture has no package.json). The fixture's server listens on its fixed port 4391.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,7 +15,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { impeccableBrowserEnv } from '../../../src/adapters/web/rendered/impeccable-browser.js';
-import { runRendered, screenshotsComparable } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { runRendered, screenshotsComparable, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { tempDir } from '../../helpers/temp.js';
 import { acquirePortLock, answers, materializeKitFiles, PORT_WAIT_MS } from './helpers.js';
 
@@ -274,9 +274,8 @@ describe('runRendered, other scopes and tiers', () => {
   it.each(['runner', 'browser'] as const)("a stop signal, once the %s is up, ends the stage's processes: nothing answers on the port, no runner, server or browser of the run is left", async (upTo) => {
     const tmp = tempDir('izzy-ds-rendered-stop-');
     const marker = `izzy-ds-test-input-${process.pid}-${Date.now()}`;
-    const planFile = path.join(root, '.izzy-ds/cache/web/plan.json');
-    rmSync(planFile, { force: true });
-    const configPath = path.join(root, '.izzy-ds/web/playwright.config.mjs');
+    // the run's Playwright config lives in its own run folder (Codex review of PR #29, F05): the runner's command line names it
+    const configPath = path.join(root, '.izzy-ds/cache/web/runs/');
     const child = spawn(process.execPath, [path.join(import.meta.dirname, 'rendered-child.mjs'), root, marker], {
       env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -291,7 +290,7 @@ describe('runRendered, other scopes and tiers', () => {
     try {
       // until plan.json exists, the runner runs and a browser of this run is up
       for (let i = 0; i < 240; i++) {
-        const runner = existsSync(planFile) ? commands().find((c) => c.command.includes(configPath) && c.pid !== process.pid) : undefined;
+        const runner = commands().find((c) => c.command.includes(configPath) && c.command.includes('playwright.config.mjs') && c.pid !== process.pid);
         if (runner !== undefined) runnerGroup = pgidOf(runner.pid);
         if (runnerGroup !== null && (upTo === 'runner' || commands().some((c) => c.command.includes(tmp) && /headless-shell|Chrome/.test(c.command)))) break;
         await sleep(250);
@@ -310,6 +309,10 @@ describe('runRendered, other scopes and tiers', () => {
       }
       expect(left.map((c) => c.command)).toEqual([]);
       expect(await answers(BASE)).toBe(false);
+      // a run stopped before its `finally` may leave its run folder; the next run's sweep removes it (its process is gone)
+      await sweepRuns(root);
+      const runs = path.join(root, '.izzy-ds/cache/web/runs');
+      expect(existsSync(runs) ? readdirSync(runs) : []).toEqual([]);
     } finally {
       // whatever a failure left: this run's processes only
       child.kill('SIGKILL');
@@ -329,9 +332,8 @@ describe('runRendered, other scopes and tiers', () => {
   it('a stop signal while the runner waits on a busy page ends the runner before izzy-ds exits', async () => {
     const tmp = tempDir('izzy-ds-rendered-stop-');
     const marker = `izzy-ds-test-input-${process.pid}-${Date.now()}`;
-    const planFile = path.join(root, '.izzy-ds/cache/web/plan.json');
-    rmSync(planFile, { force: true });
-    const configPath = path.join(root, '.izzy-ds/web/playwright.config.mjs');
+    // the run's Playwright config lives in its own run folder (Codex review of PR #29, F05): the runner's command line names it
+    const configPath = path.join(root, '.izzy-ds/cache/web/runs/');
     // test input: the fixture's busy route (README), which no config route lists
     const child = spawn(process.execPath, [path.join(import.meta.dirname, 'rendered-child.mjs'), root, marker, JSON.stringify(['/{locale}/busy/'])], {
       env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -355,7 +357,7 @@ describe('runRendered, other scopes and tiers', () => {
       // until plan.json exists, the runner runs and a browser of this run is up; then a moment for page.goto to begin
       let runner: { pid: number; command: string } | undefined;
       for (let i = 0; i < 240; i++) {
-        runner = existsSync(planFile) ? commands().find((c) => c.command.includes(configPath) && c.pid !== process.pid) : undefined;
+        runner = commands().find((c) => c.command.includes(configPath) && c.command.includes('playwright.config.mjs') && c.pid !== process.pid);
         if (runner !== undefined && commands().some((c) => c.command.includes(tmp) && /headless-shell|Chrome/.test(c.command))) break;
         await sleep(250);
       }
@@ -378,6 +380,10 @@ describe('runRendered, other scopes and tiers', () => {
       }
       expect(left.map((c) => c.command)).toEqual([]);
       expect(await answers(BASE)).toBe(false);
+      // a run stopped before its `finally` may leave its run folder; the next run's sweep removes it (its process is gone)
+      await sweepRuns(root);
+      const runs = path.join(root, '.izzy-ds/cache/web/runs');
+      expect(existsSync(runs) ? readdirSync(runs) : []).toEqual([]);
     } finally {
       child.kill('SIGKILL');
       for (const c of ofRun()) {

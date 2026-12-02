@@ -6,9 +6,13 @@
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
 // unit (axe, pseudo-locale, motion, impeccable), its '#screenshot' unit, and at nightly a '#forced-colors' unit; routes
 // split the same way. The server stops in a `finally`.
+import { randomBytes } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { readTextSafe, removeFileSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
+import { readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../../core/types.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
@@ -24,8 +28,8 @@ import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
 import {
-  PLAN_ENV, PLAN_FILE, REPORT_FILE, resultFile, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan, type RenderUnit,
-  type UnitOutcome,
+  PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
@@ -140,11 +144,11 @@ export function planUnits(
 }
 
 /** The Playwright json report's error for each test (by title), and its run-wide error, if any. */
-async function reportErrors(root: string): Promise<{ byTitle: Map<string, string>; runWide: string | null }> {
+async function reportErrors(root: string, file: string): Promise<{ byTitle: Map<string, string>; runWide: string | null }> {
   const byTitle = new Map<string, string>();
   let report: unknown;
   try {
-    report = JSON.parse(await readTextSafe(root, REPORT_FILE));
+    report = JSON.parse(await readTextSafe(root, file));
   } catch {
     return { byTitle, runWide: null };
   }
@@ -165,9 +169,9 @@ async function reportErrors(root: string): Promise<{ byTitle: Map<string, string
   return { byTitle, runWide: typeof first === 'string' ? first.replace(ANSI, '').split('\n').slice(0, 6).join(' ') : null };
 }
 
-async function readOutcome(root: string, id: string): Promise<UnitOutcome | null> {
+async function readOutcome(root: string, id: string, results: string): Promise<UnitOutcome | null> {
   try {
-    const o = JSON.parse(await readTextSafe(root, resultFile(id))) as UnitOutcome | null;
+    const o = JSON.parse(await readTextSafe(root, resultFile(id, results))) as UnitOutcome | null;
     return o !== null && typeof o === 'object' && o.id === id ? o : null;
   } catch {
     return null;
@@ -175,6 +179,9 @@ async function readOutcome(root: string, id: string): Promise<UnitOutcome | null
 }
 
 // ---- outcomes to units ----
+
+/** A unit's '#screenshot' unit id: renderedUnitId's for a gallery entry, the route unit's id + '#screenshot' for a route. */
+const shotUnitOf = (u: RenderUnit) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
 
 interface Built {
   unit: string;
@@ -252,7 +259,7 @@ export function unitResults(
     out.push(resultOf(main));
   }
   if (u.checks.includes('visual')) {
-    const shot = built(u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
+    const shot = built(shotUnitOf(u));
     const finding = (rule: string, message: string): Finding => ({
       rule, scope: 'web', stage: 'rendered', message, snippet: u.screenshot, render: renderOf(u, undefined, 'screenshot'),
     });
@@ -426,6 +433,66 @@ export function galleryGap(components: readonly string[], entries: readonly Gall
   return plain(GALLERY, 'not-run', `the gallery shows no state of ${components.join(', ')}, so none is rendered; ${add}`);
 }
 
+// ---- the run folder (Codex review of PR #29, F05) ----
+
+// A run folder's name: this host (a hash of its name), the izzy-ds process, and a random part. Two runs in one checkout
+// never share one, so neither reads the other's plan, report or outcomes.
+const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
+const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
+const processGone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+
+/**
+ * Removes the run folders a stopped run left (a signal or a crash ends izzy-ds before its `finally`): only this host's,
+ * and only those whose process is gone, so a run still going, here or on another host sharing the checkout, keeps its
+ * own. A leftover never breaks a run (each has its own folder); this keeps them from piling up.
+ */
+export async function sweepRuns(root: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(await resolveInside(root, RUNS_DIR));
+  } catch {
+    return; // no runs folder yet, or one izzy-ds can't read: nothing of its own to sweep
+  }
+  const host = hostTag();
+  for (const name of names) {
+    const m = RUN_NAME.exec(name);
+    if (m === null || m[1] !== host || Number(m[2]) === process.pid || !processGone(Number(m[2]))) continue;
+    await removeTreeSafe(root, `${RUNS_DIR}/${name}`).catch(() => undefined); // another run swept it, or it can't be: left
+  }
+}
+
+/** A new run folder's layout (nothing is written yet). */
+export const newRun = (): RunLayout => runLayout(`${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`);
+
+/**
+ * The run's Playwright config: the installed kit config with this run's paths. Its relative paths would resolve against
+ * the run folder, so every one is given absolute: the tests (the kit folder), outputDir and the json report in the run
+ * folder.
+ */
+export async function runConfig(root: string, run: RunLayout, update: boolean): Promise<string> {
+  const kit = await resolveInside(root, KIT_CONFIG);
+  const dir = await resolveInside(root, run.dir);
+  const at = (rel: string) => JSON.stringify(path.join(dir, path.relative(run.dir, rel)));
+  return [
+    "// izzy-ds's Playwright config for one rendered run: the kit's own, with this run's paths. Written and removed by izzy-ds.",
+    `import kit from ${JSON.stringify(pathToFileURL(kit).href)};`,
+    'export default {',
+    '  ...kit,',
+    `  testDir: ${JSON.stringify(path.dirname(kit))},`,
+    `  outputDir: ${at(run.output)},`,
+    `  reporter: [['json', { outputFile: ${at(run.report)} }]],`,
+    '};',
+    '',
+  ].join('\n');
+}
+
 /**
  * The rendered stage of a web project. `mode.update` writes every screenshot (izzy-ds web update-screenshots).
  * Throws nothing a project can cause: what stops the stage is the `web:rendered:setup` unit's error.
@@ -471,7 +538,9 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   }
 
   let running: Running | null = null;
+  const run = newRun();
   try {
+    await sweepRuns(ctx.root);
     const p = await projectOf(ctx);
     const update = await screenshotUpdateCommand(ctx.root, ctx.config.packageDir, ctx.tier);
     // before the build and the server: with no browser to render in, nothing else is worth starting
@@ -497,19 +566,19 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       return gap === null ? collisions : [gap, ...collisions];
     }
     const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
-    const plan: RenderPlan = { v: 1, root: ctx.root, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
+    const plan: RenderPlan = { v: 1, root: ctx.root, results: run.results, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
 
-    for (const u of units) await removeFileSafe(ctx.root, resultFile(u.id)); // never a stale outcome for this run
-    await removeFileSafe(ctx.root, REPORT_FILE);
-    await writeFileSafe(ctx.root, PLAN_FILE, `${JSON.stringify(plan, null, 2)}\n`);
+    // the run's own folder, new: no outcome, report or screenshot in it is another run's, or stale
+    await writeFileSafe(ctx.root, run.plan, `${JSON.stringify(plan, null, 2)}\n`);
+    await writeFileSafe(ctx.root, run.config, await runConfig(ctx.root, run, mode.update));
     const runner = await binOf(p.dir, '@playwright/test', 'playwright');
-    const ran = await spawnRunner([process.execPath, runner, 'test', '-c', path.join(ctx.root, KIT_CONFIG)], p.dir, {
-      [PLAN_ENV]: path.join(ctx.root, PLAN_FILE),
+    const ran = await spawnRunner([process.execPath, runner, 'test', '-c', await resolveInside(ctx.root, run.config)], p.dir, {
+      [PLAN_ENV]: await resolveInside(ctx.root, run.plan),
       [UPDATE_ENV]: mode.update ? 'all' : '',
     }, RUNNER_GRACE_MS);
 
     const comparable = screenshotsComparable(process.platform);
-    const report = await reportErrors(ctx.root);
+    const report = await reportErrors(ctx.root, run.report);
     const runError = ran.code === 0 || ran.code === 1 ? null
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
     const a11y = await storybookA11yAt(ctx, p, configs, entries, {
@@ -518,9 +587,12 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection);
 
+    const outcomes = new Map<string, UnitOutcome | null>();
+    for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
+
     const results: CheckUnitResult[] = [];
     for (const u of units) {
-      const outcome = (await readOutcome(ctx.root, u.id)) ?? {
+      const outcome = outcomes.get(u.id) ?? {
         id: u.id,
         error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
           `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
@@ -534,5 +606,6 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     return [plain(SETUP, 'error', errorText(err))];
   } finally {
     await running?.stop();
+    await removeTreeSafe(ctx.root, run.dir).catch(() => undefined); // a folder left here is a stopped run's: sweepRuns
   }
 }
