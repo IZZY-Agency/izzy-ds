@@ -10,7 +10,7 @@ import { line } from '../../src/cli/command-io.js';
 import type { Compat } from '../../src/core/compat.js';
 import type { CoreCheck } from '../../src/core/seams.js';
 import { kitVersion, printedCli, printedSteps, printedTexts } from '../../src/lifecycle/package.js';
-import { shellWord } from '../../src/lifecycle/shell.js';
+import { psWord, shellWord } from '../../src/lifecycle/shell.js';
 import { specIntegrityCheck } from '../../src/spec/integrity.js';
 import { testRegistry } from '../support/fixtures.js';
 import { isolateGit } from '../support/git.js';
@@ -42,6 +42,16 @@ async function repo(files: Record<string, string>): Promise<string> {
 }
 const elsewhere = () => real(tempDir('izzy-ds-elsewhere-'));
 
+// The target's launcher by its absolute path, then --root naming the target, as the reader's shell reads it.
+const HINT_LAUNCHER: Record<'posix' | 'powershell', (target: string) => string> = {
+  posix: (target) => `${shellWord(path.join(target, 'node_modules', '.bin', 'izzy-ds'))} --root ${shellWord(target)}`,
+  // PowerShell: the .cmd launcher, each word quoted only when it needs it (a quoted executable runs after `&`)
+  powershell: (target) => {
+    const exe = psWord(path.win32.join(target, 'node_modules', '.bin', 'izzy-ds.cmd'));
+    return `${exe.startsWith("'") ? `& ${exe}` : exe} --root ${psWord(target)}`;
+  },
+};
+
 // `check` with the reader's shell in `cwd`, the project found at `root` (as --root or the walk up does)
 async function check(root: string, cwd: string, opts: Partial<CheckCliOptions>, deps: { adapters?: never[] | ReturnType<typeof stubAdapter>[]; coreChecks?: CoreCheck[] }) {
   const io = fakeIO(cwd);
@@ -54,38 +64,52 @@ async function check(root: string, cwd: string, opts: Partial<CheckCliOptions>, 
 }
 
 // G02: before the config loads, the command that sets the project up runs from any folder: the target's own launcher by
-// its absolute path and --root naming the target, so another checkout's launcher in the reader's folder is never run
+// its absolute path and --root naming the target, so another checkout's launcher in the reader's folder is never run.
+// Each case runs for the POSIX shell and for PowerShell (process.platform faked to win32, as test/lifecycle/init.test.ts
+// does for the scaffold line; the kit is installed under that platform, so win32 gets its .cmd launcher).
 describe('G02: the missing-config hint, printed from another checkout with its own launcher', () => {
-  async function checkouts() {
-    const target = await repo({ 'README.md': 'test input\n' });
-    const other = await repo({ '.izzy-ds/config.json': config(), 'dist/registry.json': JSON.stringify(testRegistry(['color.action.primary'])) });
-    installKit(target, VERSION);
-    installKit(other, VERSION);
-    const hint = `set the project up with ${shellWord(path.join(target, 'node_modules', '.bin', 'izzy-ds'))} --root ${shellWord(target)} init`;
-    return { target, other, hint };
+  const PLATFORMS = ['darwin', 'win32'] as const;
+  async function forEachShell(run: (c: { target: string; other: string; hint: string }, platform: NodeJS.Platform) => Promise<void>) {
+    const real = process.platform;
+    for (const platform of PLATFORMS) {
+      Object.defineProperty(process, 'platform', { value: platform });
+      try {
+        const target = await repo({ 'README.md': 'test input\n' });
+        const other = await repo({ '.izzy-ds/config.json': config(), 'dist/registry.json': JSON.stringify(testRegistry(['color.action.primary'])) });
+        installKit(target, VERSION);
+        installKit(other, VERSION);
+        const hint = `set the project up with ${HINT_LAUNCHER[platform === 'win32' ? 'powershell' : 'posix'](target)} init`;
+        await run({ target, other, hint }, platform);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real });
+      }
+    }
   }
 
   it('check', async () => {
-    const { target, other, hint } = await checkouts();
-    const r = await check(target, other, {}, {});
-    expect(r.code).toBe(2);
-    expect(r.err).toContain(hint);
+    await forEachShell(async ({ target, other, hint }, platform) => {
+      const r = await check(target, other, {}, {});
+      expect(r.code, platform).toBe(2);
+      expect(r.err, platform).toContain(hint);
+    });
   });
 
   it('build', async () => {
-    const { target, other, hint } = await checkouts();
-    const err: string[] = [];
-    const code = await buildCommand({ root: other, findRoot: async () => target, out: () => {}, err: (s) => void err.push(s), generators: [] });
-    expect(code).toBe(2);
-    expect(err.join('')).toContain(hint);
+    await forEachShell(async ({ target, other, hint }, platform) => {
+      const err: string[] = [];
+      const code = await buildCommand({ root: other, findRoot: async () => target, out: () => {}, err: (s) => void err.push(s), generators: [] });
+      expect(code, platform).toBe(2);
+      expect(err.join(''), platform).toContain(hint);
+    });
   });
 
   it('web update-screenshots', async () => {
-    const { target, other, hint } = await checkouts();
-    const err: string[] = [];
-    const code = await updateScreenshotsCommand({ root: other, findRoot: async () => target, tier: 'pr', platform: 'linux', out: () => {}, err: (s) => void err.push(s) });
-    expect(code).toBe(2);
-    expect(err.join('')).toContain(hint);
+    await forEachShell(async ({ target, other, hint }, platform) => {
+      const err: string[] = [];
+      const code = await updateScreenshotsCommand({ root: other, findRoot: async () => target, tier: 'pr', platform: 'linux', out: () => {}, err: (s) => void err.push(s) });
+      expect(code, platform).toBe(2);
+      expect(err.join(''), platform).toContain(hint);
+    });
   });
 });
 
