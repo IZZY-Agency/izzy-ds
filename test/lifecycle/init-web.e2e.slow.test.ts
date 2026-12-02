@@ -341,6 +341,13 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     log.push(`== ${name} after ${bundler} build: ${JSON.stringify(againReport.results.map((u) => [u.unit, u.outcome, u.detail ?? '']), null, 1)}`);
     expect(againReport.findings.filter((f) => f.rule === 'core/stale-output'), log.at(-1)).toEqual([]);
     expect(again.code, log.at(-1)).toBe(check.code);
+    // review 1 H06: the same failures, not only the same exit: the Astro leg already exits 1 (SkipLink has no spec), so a
+    // committed output the app build removed (specs/index.md: core/spec-index-stale) would hide behind it
+    const failing = (r: typeof report) => ({
+      units: r.results.filter((u) => u.outcome !== 'pass').map((u) => `${u.unit} ${u.outcome}`).sort(),
+      findings: r.findings.map((f) => `${f.rule} ${f.file ?? ''}`).sort(),
+    });
+    expect(failing(againReport), log.at(-1)).toEqual(failing(report));
 
     // 4. the rendered stage
     await renderedLeg(root, local, name);
