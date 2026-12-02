@@ -237,7 +237,11 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     const paths = plan.steps.flatMap((s) => (s.path === undefined ? [] : [s.path]));
     expect(paths).toContain('izzy-ds.stylelint.config.mjs');
     expect(paths).toContain('.github/workflows/izzy-ds-web.yml');
-    expect(plan.steps.some((s) => s.kind === 'run' && s.command?.includes('--save-exact'))).toBe(true);
+    // the web tools (PR #29 review F01): a planned edit of package.json, then the plain install that reads it
+    const pin = plan.steps.findIndex((s) => s.kind === 'integrate' && s.path === 'package.json');
+    const install = plan.steps.findIndex((s) => s.kind === 'run' && JSON.stringify(s.command) === JSON.stringify(['npm', 'install']));
+    expect(pin).toBeGreaterThanOrEqual(0);
+    expect(install).toBeGreaterThan(pin);
 
     // the level the app can meet (owner ruling 2026-12-02): Astro has a states route to render with, so web stays strict
     // with no gap; a React/Vite app with no Storybook has nothing to render with, so init sets web at baseline with the
