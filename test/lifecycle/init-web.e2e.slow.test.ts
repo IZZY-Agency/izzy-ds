@@ -128,7 +128,7 @@ const GALLERY = {
   ].join('\n'),
 } as const;
 
-type Report = { results: { unit: string; outcome: string; detail?: string }[]; findings: { rule: string }[] };
+type Report = { results: { unit: string; outcome: string; detail?: string }[]; findings: { rule: string; message?: string }[] };
 
 async function renderedLeg(root: string, local: string, name: string): Promise<void> {
   const astro = name === 'web-install-astro';
@@ -179,14 +179,23 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
     expect(checks.some((u) => u.unit.endsWith(',en-XA')), 'the pseudo-locale pass ran').toBe(true);
     expect(checks.some((u) => u.unit.includes(',rtl,')), 'the rtl direction ran').toBe(true);
     expect(rendered.filter((u) => u.outcome === 'error' || u.unit === 'web:rendered:setup'), log.at(-1)).toEqual([]);
-    expect(report.findings, log.at(-1)).toEqual([]);
+    const missing = (r: Report) => r.findings.filter((f) => f.rule === 'web/screenshot-missing');
+    expect(report.findings.filter((f) => f.rule !== 'web/screenshot-missing'), log.at(-1)).toEqual([]);
     expect(shots.length).toBe(checks.length);
     if (process.platform !== 'linux') {
       // screenshots compare only on linux (the pinned image): here they are skipped locally, and the check passes
+      expect(missing(report)).toEqual([]);
       expect(shots.map((u) => u.outcome)).toEqual(shots.map(() => 'not-run'));
       expect(shots.every((u) => /linux/.test(u.detail ?? ''))).toBe(true);
       expect(check.code, log.at(-1)).toBe(0);
+      return;
     }
+    // linux (the pinned image): a new project has no committed screenshot, so each screenshot unit fails with one
+    // web/screenshot-missing finding that says how to record them, and the check fails until they are committed
+    expect(shots.map((u) => u.outcome), log.at(-1)).toEqual(shots.map(() => 'fail'));
+    expect(missing(report).length, log.at(-1)).toBe(shots.length);
+    expect(missing(report).every((f) => (f.message ?? '').includes('izzy-ds web update-screenshots')), log.at(-1)).toBe(true);
+    expect(check.code, log.at(-1)).not.toBe(0);
   } finally {
     release?.();
   }
