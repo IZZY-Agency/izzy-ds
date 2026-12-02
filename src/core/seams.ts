@@ -78,6 +78,9 @@ export type PlanStep =
       patch: Partial<Pick<PlatformConfig, 'source' | 'generated' | 'components' | 'galleries' | 'translations' | 'options'>>;
       // units this install can't cover (see UncoveredUnit); setup consumes it and never writes it into the plan
       uncovered?: UncoveredUnit[];
+      // changes the developer makes by hand after the apply (one the install can't make safely); setup moves them into
+      // the plan's `next` and never writes them into the plan's steps
+      next?: string[];
     };
 export type PackageManager = 'npm' | 'pnpm' | 'yarn-classic' | 'yarn-berry'; // Plan 3 detects it
 export interface InstallContext {

@@ -1525,6 +1525,31 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
   });
 });
 
+// PR #29 review F06/F08: a change the install can't make safely (Storybook's preview registration, Astro's i18n.locales
+// in a shape izzy-ds can't edit) reaches the reader as a next step after the apply, on a first run and on a re-run, and
+// never as part of the plan's steps. The step's text is a test input.
+const MANUAL = 'Add the pseudo-locale en-XA to i18n.locales in astro.config.mjs by hand (test input).';
+const manualSteps = (): PlanStep[] => [STUB_STEP, { kind: 'set-platform-config', platform: 'web', patch: { galleries: [] }, next: [MANUAL] }];
+
+describe("an install's manual changes are next steps", { timeout: SLOW }, () => {
+  it('puts them in the plan next steps on a first run, and keeps them out of plan.json steps', async () => {
+    const plan = await setup(await fixtureRepo(), { mode: 'init' }, [webStub(manualSteps), iosStub()]);
+    expect(plan.next).toContain(MANUAL);
+    expect(JSON.stringify(plan.steps)).not.toContain(MANUAL);
+    expect(createdConfig(plan).platforms.web).toMatchObject({ level: 'strict', gaps: [] });
+    expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  it('puts them in the plan next steps on a re-run too', async () => {
+    const r = await fixtureRepo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    await applyWithFakeRunner(r, await setup(r, { agents: undefined }, [webStub()]));
+    const again = await setup(r, { agents: undefined }, [webStub(manualSteps)]);
+    expect(again.next).toContain(MANUAL);
+    expect(JSON.stringify(again.steps)).not.toContain(MANUAL);
+  });
+});
+
 // Finding 4: the approval page is static; the message says who reads it, where an approval is recorded and how to render it again.
 describe('the approval-page message', { timeout: SLOW }, () => {
   it('says the page is read-only, names the fields an approval sets in the proposal, and init --page', async () => {

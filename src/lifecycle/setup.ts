@@ -537,6 +537,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (!consumer) steps.push(...(await foundationSteps(root, config, pkgRoot)));
 
   // 4. the adapters' install steps; their config patches are folded into step 1's config
+  const installNext: string[] = [];
   for (const p of chosen) {
     const adapter = deps.adapters.find((a) => a.platform === p);
     if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
@@ -557,7 +558,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         const checked = target?.optionsSchema.safeParse(s.patch.options);
         if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
       }
-      const { uncovered, ...step } = s; // the report is setup's to read: it never reaches the plan's steps
+      const { uncovered, next: manual, ...step } = s; // the reports are setup's to read: they never reach the plan's steps
+      installNext.push(...(manual ?? [])); // changes the developer makes by hand after the apply (F06, F08)
       if (configStep === null) {
         steps.push(step); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
         continue; // and an on-disk config's level is the project's: a re-run never lowers it
@@ -622,6 +624,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     // only what exists (guide finding 3): the template is the kit copy step 3 writes; the new-component playbook comes with Task 18
     `Build Button through the full loop on every platform, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
+    ...installNext,
   ];
   // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step
   await assertPlanBudget(root, steps);

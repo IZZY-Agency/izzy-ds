@@ -27,6 +27,7 @@ import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
 import { LOOPBACK } from './rendered/server.js';
 import { requiredTools } from './tools.js';
+import { parseScript, type Node } from './source/templates/jsx.js';
 import { packageRoot } from '../../core/package-root.js';
 
 export const WEB_WORKFLOW_PATH = '.github/workflows/izzy-ds-web.yml';
@@ -134,30 +135,110 @@ async function galleryKind(root: string, packageDir: string, project: WebProject
 
 const ASTRO_CONFIGS = ['astro.config.mjs', 'astro.config.js', 'astro.config.ts', 'astro.config.mts', 'astro.config.cjs', 'astro.config.cts'];
 
+// What astro.config's default export says about i18n.locales, read by structure (oxc), never by searching the text: an
+// integration's own `locales` option or a comment is not Astro's (PR #29 review F08).
+type AstroLocales =
+  | { kind: 'no-i18n' } // the config object has no i18n property and no spread that could carry one
+  | { kind: 'found'; prop: Node; value: Node } // the i18n.locales property and its value
+  | { kind: 'unknown' }; // anything izzy-ds can't read safely: the file stays as it is
+
+const unwrapExpr = (n: Node | null | undefined): Node | null => {
+  let x = n ?? null;
+  while (x !== null && (x.type === 'TSSatisfiesExpression' || x.type === 'TSAsExpression' || x.type === 'ParenthesizedExpression' || x.type === 'TSNonNullExpression')) x = x.expression as Node;
+  return x;
+};
+const keyName = (p: Node): string | null =>
+  p.computed === true ? null : p.key?.type === 'Identifier' ? (p.key.name as string) : p.key?.type === 'Literal' && typeof p.key.value === 'string' ? (p.key.value as string) : null;
+
+/** The property `name` of an object literal: absent, the one plain property of that name, or unknown (a spread, a repeat, a method). */
+function propertyOf(obj: Node, name: string): Node | 'absent' | 'unknown' {
+  const props = obj.properties as Node[];
+  const named = props.filter((p) => p.type === 'Property' && keyName(p) === name);
+  if (named.length > 1 || props.some((p) => p.type !== 'Property' || (p.computed === true && keyName(p) === null))) return 'unknown';
+  if (named.length === 0) return 'absent';
+  const p = named[0]!;
+  return p.kind === 'init' && p.method !== true ? p : 'unknown';
+}
+
+function astroLocalesOf(text: string, name: string): AstroLocales {
+  let program: Node;
+  try {
+    const ts = /\.[cm]?ts$/.test(name);
+    program = parseScript(text, ts ? 'ts' : 'js', /\.c[jt]s$/.test(name) ? 'commonjs' : 'module').program;
+  } catch {
+    return { kind: 'unknown' };
+  }
+  const body = program.body as Node[];
+  // a top-level `const x = …`, the one place an identifier the config names is resolved
+  const constInit = (id: string): Node | null => {
+    for (const s of body) {
+      if (s.type !== 'VariableDeclaration' || s.kind !== 'const') continue;
+      for (const d of s.declarations as Node[]) if (d.id?.type === 'Identifier' && d.id.name === id) return d.init as Node | null;
+    }
+    return null;
+  };
+  const objectOf = (n: Node | null | undefined): Node | null => {
+    let x = unwrapExpr(n);
+    if (x?.type === 'Identifier') x = unwrapExpr(constInit(x.name as string));
+    if (x?.type === 'CallExpression' && (x.arguments as Node[]).length === 1) x = unwrapExpr((x.arguments as Node[])[0]); // defineConfig({ … })
+    if (x?.type === 'Identifier') x = unwrapExpr(constInit(x.name as string));
+    return x?.type === 'ObjectExpression' ? x : null;
+  };
+  let exported: Node | null = null;
+  for (const s of body) {
+    if (s.type === 'ExportDefaultDeclaration') exported = s.declaration as Node;
+    const e = s.type === 'ExpressionStatement' ? (s.expression as Node) : null;
+    if (e?.type === 'AssignmentExpression' && e.left?.type === 'MemberExpression' && e.left.object?.name === 'module' && e.left.property?.name === 'exports') exported = e.right as Node;
+  }
+  const config = objectOf(exported);
+  if (config === null) return { kind: 'unknown' };
+  const i18n = propertyOf(config, 'i18n');
+  if (i18n === 'absent') return { kind: 'no-i18n' };
+  if (i18n === 'unknown') return { kind: 'unknown' };
+  const i18nObject = objectOf(i18n.value as Node);
+  if (i18nObject === null || unwrapExpr(i18n.value as Node)?.type === 'CallExpression') return { kind: 'unknown' };
+  const locales = propertyOf(i18nObject, 'locales');
+  if (locales === 'absent' || locales === 'unknown') return { kind: 'unknown' };
+  return { kind: 'found', prop: locales, value: locales.value as Node };
+}
+
 /**
- * The integrate step that appends the pseudo-locale to astro.config's literal `i18n.locales` array, behind
- * IZZY_DS_PSEUDO=1 (the rendered stage sets it for its build). Null when there is no literal array to extend, or when
- * the config already names IZZY_DS_PSEUDO (a re-run).
+ * The pseudo-locale in astro.config's i18n.locales, behind IZZY_DS_PSEUDO=1 (the rendered stage sets it for its build):
+ * an integrate step on the property itself (a literal array gets the entry appended, any other value is spread into a
+ * new array, a shorthand property is expanded), nothing when the config has no i18n block (the states route then uses
+ * the scaffold's locales) or the property already adds it (a re-run), and otherwise, when the property can't be found or
+ * edited safely, the change for the developer to make by hand, with the file left as it is.
  */
-async function astroLocalesStep(root: string, packageDir: string, pseudo: string): Promise<PlanStep | null> {
+async function astroLocalesStep(root: string, packageDir: string, pseudo: string): Promise<{ step: PlanStep } | { next: string } | null> {
   if (!/^[A-Za-z0-9-]+$/.test(pseudo)) return null;
+  const addition = `...(process.env.IZZY_DS_PSEUDO === '1' ? ['${pseudo}'] : [])`;
   for (const name of ASTRO_CONFIGS) {
     const rel = packageDir === '.' ? name : path.posix.join(packageDir, name);
     const before = await readMaybe(root, rel);
     if (before === null) continue;
-    if (before.includes('IZZY_DS_PSEUDO')) return null;
-    const i18n = /\bi18n\s*:\s*\{/.exec(before);
-    if (i18n === null) return null;
-    const locales = /\blocales\s*:\s*\[([^[\]]*)\]/.exec(before.slice(i18n.index));
-    if (locales === null) return null;
-    const inner = locales[1]!;
-    const close = i18n.index + locales.index + locales[0].length - 1; // the array's `]`
-    const addition = `...(process.env.IZZY_DS_PSEUDO === '1' ? ['${pseudo}'] : [])`;
-    const trimmed = inner.trimEnd();
-    const cut = close - (inner.length - trimmed.length);
-    const glue = trimmed.trim() === '' ? '' : trimmed.endsWith(',') ? ' ' : ', ';
-    const after = before.slice(0, cut) + glue + addition + before.slice(cut);
-    return { kind: 'integrate', path: rel, before, after, description: `Add the pseudo-locale ${pseudo} to i18n.locales in ${rel} when IZZY_DS_PSEUDO=1 (the rendered stage's build)` };
+    const manual = {
+      next:
+        `Add the pseudo-locale ${pseudo} to i18n.locales in ${rel} when IZZY_DS_PSEUDO is '1' (izzy-ds could not find that property safely to edit it): ` +
+        `for a literal array, append ${addition}. The rendered stage builds with IZZY_DS_PSEUDO=1 and loads its pages under /${pseudo}/.`,
+    };
+    const found = astroLocalesOf(before, name);
+    if (found.kind === 'no-i18n') return null;
+    if (found.kind === 'unknown') return manual;
+    const { prop, value } = found;
+    const valueText = before.slice(value.start, value.end);
+    if (valueText.includes('IZZY_DS_PSEUDO')) return null; // a re-run
+    let after: string;
+    if (prop.shorthand === true) {
+      after = `${before.slice(0, prop.start)}locales: [...${valueText}, ${addition}]${before.slice(prop.end)}`;
+    } else if (value.type === 'ArrayExpression') {
+      const elements = value.elements as (Node | null)[];
+      if (elements.some((e) => e === null)) return manual; // a hole: appending after it would move it
+      const at = elements.length === 0 ? value.start + 1 : elements.at(-1)!.end;
+      after = before.slice(0, at) + (elements.length === 0 ? '' : ', ') + addition + before.slice(at);
+    } else {
+      after = `${before.slice(0, value.start)}[...(${valueText}), ${addition}]${before.slice(value.end)}`;
+    }
+    return { step: { kind: 'integrate', path: rel, before, after, description: `Add the pseudo-locale ${pseudo} to i18n.locales in ${rel} when IZZY_DS_PSEUDO=1 (the rendered stage's build)` } };
   }
   return null;
 }
@@ -228,13 +309,15 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
     const contents = typeof f.contents === 'string' ? f.contents : new TextDecoder('utf-8', { fatal: true }).decode(f.contents);
     steps.push({ kind: 'create', path: f.path, contents, owner: 'generated' });
   }
+  const next: string[] = [];
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {
-    const integrate = await astroLocalesStep(root, packageDir, pseudoLocaleOf(parsed, config));
-    if (integrate !== null) steps.push(integrate);
+    const locales = await astroLocalesStep(root, packageDir, pseudoLocaleOf(parsed, config));
+    if (locales !== null && 'step' in locales) steps.push(locales.step);
+    else if (locales !== null) next.push(locales.next);
   }
 
   // 6. the config patch; 7. the web CI job
-  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender()] } : {}) });
+  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender()] } : {}), ...(next.length > 0 ? { next } : {}) });
   const image = compat.tools['playwright-image'];
   if (image === undefined) throw new Error('compat.json has no playwright-image');
   steps.push({ kind: 'create', path: WEB_WORKFLOW_PATH, contents: renderWebWorkflow(ctx.packageManager, packageDir, image), owner: 'kit' });
