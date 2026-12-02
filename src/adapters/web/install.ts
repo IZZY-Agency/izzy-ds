@@ -21,6 +21,7 @@ import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { PM_COMMANDS } from '../../lifecycle/plan/run.js';
 import { shellWord } from '../../lifecycle/shell.js';
 import { kitWebFiles } from './kit-files.js';
+import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
 import { fileKinds, readWebProject, type WebProject } from './project.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
@@ -310,6 +311,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
     steps.push({ kind: 'create', path: f.path, contents, owner: 'generated' });
   }
   const next: string[] = [];
+  if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {
     const locales = await astroLocalesStep(root, packageDir, pseudoLocaleOf(parsed, config));
     if (locales !== null && 'step' in locales) steps.push(locales.step);
@@ -325,6 +327,27 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   for (const s of steps) if ('path' in s && !isRepoPath(s.path)) throw new Error(`web install path ${s.path} is not repo-relative POSIX`);
   return steps;
 }
+
+const PREVIEWS = ['preview.ts', 'preview.tsx', 'preview.js', 'preview.jsx', 'preview.mts', 'preview.mjs'];
+// an import of the kit's decorator, './izzy-ds.decorator' with or without its extension
+const DECORATOR_IMPORT = /\bfrom\s*['"]\.\/izzy-ds\.decorator(?:\.tsx|\.jsx?)?['"]/;
+
+/**
+ * Whether the project's Storybook preview imports the kit's decorator (F06). init copies the decorator but never edits a
+ * preview: it is the project's own code, in any of Storybook's shapes (an object, definePreview, a re-export), so the
+ * registration is the developer's next step. A preview that imports it but leaves it out of `decorators` is caught when
+ * the stories render: the rendered suite never checks a page that isn't in its unit's configuration.
+ */
+async function previewImportsDecorator(root: string, configDir: string): Promise<boolean> {
+  for (const name of PREVIEWS) {
+    const text = await readMaybe(root, path.posix.join(configDir, name));
+    if (text !== null) return DECORATOR_IMPORT.test(text);
+  }
+  return false;
+}
+const registrationNext = (configDir: string) =>
+  `In Storybook, ${decoratorRegistration(configDir)}. Until it is registered, the rendered checks report each story's unit as an error: ` +
+  "a story Storybook didn't put in the brand, appearance, direction and language a unit asks for is never checked under that unit's name.";
 
 /** The states route with the scaffold's locales and pseudo-locale filled in: the ones it uses when Astro has no i18n block (F07). */
 function statesPage(text: string, locales: string[], pseudo: string): string {

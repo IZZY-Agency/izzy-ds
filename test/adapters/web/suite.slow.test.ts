@@ -27,11 +27,19 @@ beforeAll(async () => {
   mkdirSync(path.join(site, 'links'));
   // test input: 300 links, each one an interactive element the hover step visits
   const links = Array.from({ length: 300 }, (_, i) => `<a href="#l${i}">Link ${i}</a>`).join('\n');
-  writeFileSync(path.join(site, 'links/index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Links</title></head><body>${BANNER}<main>${links}</main></body></html>`);
+  writeFileSync(path.join(site, 'links/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Links</title></head><body>${BANNER}<main>${links}</main></body></html>`);
   // test input: three links, few enough that the hover step judges every one well inside any budget
   mkdirSync(path.join(site, 'few'));
   const few = Array.from({ length: 3 }, (_, i) => `<a href="#f${i}">Link ${i}</a>`).join('\n');
-  writeFileSync(path.join(site, 'few/index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Few links</title></head><body>${BANNER}<main>${few}</main></body></html>`);
+  writeFileSync(path.join(site, 'few/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Few links</title></head><body>${BANNER}<main>${few}</main></body></html>`);
+  // test input (PR #29 review F06): a page that ignores ?brand=, ?theme= and ?dir=, as a Storybook preview without the
+  // izzy-ds decorator ignores its globals
+  mkdirSync(path.join(site, 'deaf'));
+  writeFileSync(path.join(site, 'deaf/index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Deaf</title></head><body>${BANNER}<main><p>Test input</p></main></body></html>`);
+  // test input: the same page, setting <html> from its query as the states route does
+  mkdirSync(path.join(site, 'hears'));
+  const apply = "<script>var q=new URLSearchParams(location.search),h=document.documentElement;for(var [k,a] of [['brand','data-brand'],['theme','data-theme'],['dir','dir']])if(q.get(k))h.setAttribute(a,q.get(k));</script>";
+  writeFileSync(path.join(site, 'hears/index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hears</title>${apply}</head><body>${BANNER}<main><p>Test input</p></main></body></html>`);
   server = await serveStatic(site);
 }, 60_000);
 afterAll(async () => {
@@ -73,6 +81,25 @@ describe('renderUnit', () => {
     expect(outcome.error).toBeUndefined();
     expect(outcome.motion).toEqual([]);
     expect((outcome.motionNotes ?? []).filter((n) => n.includes('time budget')), JSON.stringify(outcome.motionNotes)).toEqual([]);
+  }, 60_000);
+
+  it("a page that isn't in the unit's configuration is the unit's error, naming what it asked and what the page had (F06)", async () => {
+    const rtl: RenderConfig = { ...config, direction: 'rtl' };
+    const u = { ...unitAt(`${server.url}/deaf/?brand=fx&theme=dark&dir=rtl`, ['axe']), config: rtl };
+    const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+    expect(outcome.axe).toBeUndefined();
+    expect(outcome.error).toBe(
+      'the page isn\'t in the configuration this unit names, so nothing was checked under its name: <html> has data-brand (absent), not "fx"; ' +
+        'data-theme (absent), not "dark"; dir (absent), not "rtl". The page must set these from its URL (?brand=, ?theme=, ?dir=) and its locale',
+    );
+  }, 60_000);
+
+  it("a page that sets the unit's configuration from its URL is checked", async () => {
+    const rtl: RenderConfig = { ...config, direction: 'rtl' };
+    const u = { ...unitAt(`${server.url}/hears/?brand=fx&theme=dark&dir=rtl`, ['axe']), config: rtl };
+    const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+    expect(outcome.error).toBeUndefined();
+    expect(Array.isArray(outcome.axe)).toBe(true);
   }, 60_000);
 
   it('a page answering HTTP 404 is the unit\'s error, never a pass', async () => {

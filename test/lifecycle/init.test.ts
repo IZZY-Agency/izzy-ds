@@ -54,6 +54,7 @@ import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 import { CMD_SHIM } from './helpers/install-kit.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
+import { webInstallSteps } from '../../src/adapters/web/install.js';
 
 const DATE = '2026-11-26'; // test input
 const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time (plan.createdAt)
@@ -1538,6 +1539,32 @@ describe("an install's manual changes are next steps", { timeout: SLOW }, () => 
     expect(JSON.stringify(plan.steps)).not.toContain(MANUAL);
     expect(createdConfig(plan).platforms.web).toMatchObject({ level: 'strict', gaps: [] });
     expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  it("the web install's own manual-change texts name no unbuilt command and no unwritten playbook", async () => {
+    // test inputs: the web-react fixture's Storybook without its preview (F06), the Astro fixture with a config izzy-ds
+    // can't edit safely (F08), each with a test-input `storybook` package.json where Storybook is read from node_modules
+    const fixtures = path.resolve('test/fixtures');
+    const sb = tempDir('izzy-ds-init-sbnext-');
+    fs.cpSync(path.join(fixtures, 'web-react'), sb, { recursive: true });
+    fs.rmSync(path.join(sb, '.storybook/preview.tsx'));
+    fs.mkdirSync(path.join(sb, 'node_modules/storybook'), { recursive: true });
+    fs.writeFileSync(path.join(sb, 'node_modules/storybook/package.json'), JSON.stringify({ name: 'storybook', version: '10.6.4' }));
+    const astro = tempDir('izzy-ds-init-astronext-');
+    fs.cpSync(path.join(fixtures, 'web-install-astro'), astro, { recursive: true });
+    fs.writeFileSync(path.join(astro, 'astro.config.mjs'), "import shared from './i18n.mjs';\nexport default { i18n: shared };\n");
+    const web = parseConfig(JSON.stringify({
+      version: 1, role: 'home', prefix: 'fx', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' },
+      outputs: ['web'], platforms: { web: { level: 'strict', source: [] } }, packageDir: '.',
+    }));
+    const texts: string[] = [];
+    for (const root of [sb, astro]) {
+      const steps = await webInstallSteps({ root, config: web, mode: 'init', packageManager: 'npm', plannedFiles: new Map() });
+      const patch = steps.find((s): s is Extract<PlanStep, { kind: 'set-platform-config' }> => s.kind === 'set-platform-config');
+      texts.push(...(patch?.next ?? []));
+    }
+    expect(texts).toHaveLength(2);
+    expect(deadPointers(texts)).toEqual([]);
   });
 
   it('puts them in the plan next steps on a re-run too', async () => {

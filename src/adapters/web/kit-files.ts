@@ -24,6 +24,7 @@ export function kitWebFiles(traits: ProjectTraits, packageDir: string): { path: 
   const at = (p: string) => (packageDir === '.' ? p : path.posix.join(packageDir, p));
   files.push({ path: at('izzy-ds.stylelint.config.mjs'), contents: template('izzy-ds.stylelint.config.mjs') });
   if (choosePacks(traits).length > 0) files.push({ path: at('izzy-ds.eslint.config.mjs'), contents: template('izzy-ds.eslint.config.mjs') });
+  // the decorator only: registering it in the project's preview is the developer's next step (install.ts, F06)
   if (traits.storybook !== null) files.push({ path: at('.storybook/izzy-ds.decorator.tsx'), contents: template('storybook/izzy-ds.decorator.tsx') });
   for (const f of files) if (!isRepoPath(f.path)) throw new Error(`kit file path ${f.path} is not repo-relative POSIX`);
   return files;
