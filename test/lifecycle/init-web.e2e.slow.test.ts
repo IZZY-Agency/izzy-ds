@@ -3,7 +3,10 @@
 // copy of each Plan 4 Task 15 fixture (test inputs; see their README.md):
 //   1. `izzy-ds init` (the wire) and its apply, from this worktree's build, as `npx izzy-ds init` would run it;
 //   2. the installed `./node_modules/.bin/izzy-ds init --scaffold …` and its apply: the plan carries the web install steps;
-//   3. `izzy-ds build`, then `izzy-ds check --tier pr --stage spec freshness source`;
+//   3. `izzy-ds build`, then `izzy-ds check --tier pr --stage spec freshness source`; then git ignores none of izzy-ds's
+//      outputs under the project's own .gitignore (each fixture carries the one its starter writes), and after the app's
+//      own build (`astro build`, `vite build`, which empty their output folder) the same `check` exits as it did, with no
+//      stale output;
 //   4. the rendered stage (Plan 4 Task 16): on the Astro app, with one gallery component, its states file and its spec added
 //      as the developer's own work, `izzy-ds check --stage rendered` renders it in Playwright's Chromium when the project's
 //      Playwright has one installed, and otherwise reports the `web:rendered:browser` not-run unit that says how to install
@@ -15,7 +18,7 @@
 // The inputs written before the first command are the two the wire's next steps ask the developer and agent for, not
 // setup: PRODUCT.md (what /impeccable init writes) and an approved token proposal (IZZY's real colours, spec §10).
 // Slow: real installs from the network. Run with IZZY_DS_SLOW_TESTS=1 after `npm run build`.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -23,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { clusterValues, PROPOSAL_PATH, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
 import { missingChromium } from '../../src/adapters/web/rendered/browser.js';
 import { packageRoot } from '../../src/core/package-root.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 import { startLocalRegistry, type LocalRegistry } from '../helpers/local-registry.js';
 import { tempDir } from '../helpers/temp.js';
 import { acquirePortLock, PORT_WAIT_MS } from '../adapters/web/helpers.js';
@@ -63,6 +67,19 @@ async function cli(root: string, file: string, args: string[]): Promise<{ code: 
     return { code: typeof x.code === 'number' ? x.code : -1, out: x.stdout ?? '', err: x.stderr ?? '' };
   }
 }
+
+// A command in the project, as the developer runs it (git, the app's own bundler); its exit status is the caller's to check.
+const sh = (root: string, file: string, args: string[]) =>
+  spawnSync(file, args, { cwd: root, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 10 * 60_000 });
+
+// The untracked entries git ignores in the project (an ignored folder listed once, as `<folder>/`).
+function ignoredEntries(root: string): string[] {
+  const r = sh(root, 'git', ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+  expect(r.status, r.stderr).toBe(0);
+  return r.stdout.split('\0').filter((e) => e !== '');
+}
+
+const FRESHNESS = 'core:freshness:';
 
 // The digest the plan's `next:` line names for its apply.
 const planDigest = (out: string) => /apply --plan '?(sha256:[0-9a-f]{64})'?/.exec(out)?.[1];
@@ -230,7 +247,8 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     const local = path.join(root, 'node_modules/izzy-ds/dist/cli/index.js');
     expect(existsSync(local)).toBe(true);
 
-    // 2. the setup, from the installed izzy-ds: the plan carries the web install steps
+    // 2. the setup, from the installed izzy-ds: the plan carries the web install steps (its apply runs a build too)
+    const ignoredBefore = ignoredEntries(root);
     const plan = await initThenApply(root, local, [
       'init', '--scaffold', '--agents', 'claude-code', '--platforms', 'web', '--role', 'home', '--locales', 'en', '--source-locale', 'en', '--a11y', 'AA',
     ]);
@@ -264,6 +282,7 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     // 3. build, then check
     const build = await cli(root, local, ['build']);
     expect(build.code, log.at(-1)).toBe(0);
+    const builtIgnored = ignoredEntries(root).filter((e) => !ignoredBefore.includes(e)); // the setup and the build; before check writes its own .izzy-ds/cache/
     const check = await cli(root, local, ['check', '--tier', 'pr', '--stage', 'spec', 'freshness', 'source', '--json']);
     const report = JSON.parse(check.out) as {
       results: { unit: string; outcome: string; detail?: string }[];
@@ -280,6 +299,31 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     expect(report.results.filter((u) => u.outcome === 'fail').map((u) => u.unit)).toEqual(specless ? ['web:spec:coverage'] : []);
     expect(report.findings.map((f) => f.rule)).toEqual(specless ? ['web/component-without-spec'] : []);
     expect(check.code).toBe(specless ? 1 : 0);
+
+    // 3a. izzy-ds's outputs reach git: the project's own .gitignore (the one its starter writes, in the fixture) ignores
+    // none of them, and each can be added, so they can be committed and CI's freshness check sees them. The outputs are
+    // the files the freshness check compares, and the build leaves nothing new that git ignores.
+    const outputs = report.results.filter((u) => u.unit.startsWith(FRESHNESS)).map((u) => u.unit.slice(FRESHNESS.length));
+    expect(outputs).toContain(REGISTRY_PATH);
+    const ignored = sh(root, 'git', ['check-ignore', '-v', '--', ...outputs]);
+    log.push(`== ${name}: git check-ignore -v over the ${outputs.length} outputs (exit ${ignored.status}):\n${ignored.stdout}${ignored.stderr}`);
+    expect.soft(ignored.stdout, log.at(-1)).toBe('');
+    expect.soft(ignored.status, log.at(-1)).toBe(1); // git check-ignore exits 1 when it ignores none of the paths
+    const added = sh(root, 'git', ['add', '--dry-run', '--', ...outputs]);
+    expect.soft(added.status, `${added.stdout}${added.stderr}`).toBe(0);
+    expect.soft(builtIgnored, 'what the setup and the build wrote that git ignores').toEqual([]);
+
+    // 3b. the app's own build (`astro build`, `vite build`) leaves izzy-ds's outputs alone: Astro and Vite empty their
+    // output folder first, so `check` without `build` exits as it did before, with no stale output
+    const bundler = name === 'web-install-astro' ? 'astro' : 'vite';
+    const appBuild = sh(root, path.join(root, 'node_modules/.bin', bundler), ['build']);
+    log.push(`$ ${bundler} build (exit ${appBuild.status})\n${appBuild.stdout}${appBuild.stderr}`);
+    expect(appBuild.status, log.at(-1)).toBe(0);
+    const again = await cli(root, local, ['check', '--tier', 'pr', '--stage', 'spec', 'freshness', 'source', '--json']);
+    const againReport = JSON.parse(again.out) as typeof report;
+    log.push(`== ${name} after ${bundler} build: ${JSON.stringify(againReport.results.map((u) => [u.unit, u.outcome, u.detail ?? '']), null, 1)}`);
+    expect(againReport.findings.filter((f) => f.rule === 'core/stale-output'), log.at(-1)).toEqual([]);
+    expect(again.code, log.at(-1)).toBe(check.code);
 
     // 4. the rendered stage
     await renderedLeg(root, local, name);
