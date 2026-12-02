@@ -251,7 +251,7 @@ describe('parseConfig', () => {
   // W1 Next.js run (L4): gaps at strict were accepted and then ignored. observe keeps them: they are recorded there
   // before the move to baseline (Plan 3, observe → baseline readiness).
   it('refuses gaps at level strict, for core and for a platform; baseline and observe keep them', () => {
-    const gaps = [{ unit: 'web:rendered', reason: 'the rendered stage is not built in W1' }];
+    const gaps = [{ unit: 'web:rendered:setup', reason: 'no gallery yet' }];
     const message = (json: string) => {
       try {
         parseConfig(json);

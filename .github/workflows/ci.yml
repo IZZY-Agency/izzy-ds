@@ -76,6 +76,10 @@ jobs:
       - run: npm ci --omit=optional --prefix test/fixtures/web-next-eslint
       - run: npm ci --prefix test/fixtures/web-tailwind-plugin
       - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web
+      # the cut A acceptance test (Plan 4 Task 15): init, then build, then check, on a new web project, with real installs
+      # (izzy-ds itself from a local registry serving this checkout's npm pack, until it is published). This image is
+      # where the rendered stage must render: IZZY_DS_REQUIRE_CHROMIUM=1 fails the test if its Chromium is missing.
+      - run: IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts
 
   # The Tailwind check (Plan 4 Task 22) against the newest tailwindcss 4.x that npm's three-day minimum release age
   # allows: every other job tests the lower bound of compat.json's range (the pinned devDependency). A 4.x whose API

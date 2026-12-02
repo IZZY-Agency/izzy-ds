@@ -74,6 +74,23 @@ describe('startServer', () => {
     expect(count('never-listens.mjs')).toBe(before);
   });
 
+  it('a server that never answers at the URL but answers at another loopback address says where it answers', async () => {
+    // test input: a server that listens on [::1] only, as astro preview does for localhost in a container with no global IPv6
+    const dir = tempDir('izzy-server-v6-');
+    writeFileSync(
+      path.join(dir, 'v6-server.mjs'),
+      "import { createServer } from 'node:http';\ncreateServer((q, r) => r.end('v6')).listen(Number(process.argv[2]), '::1');\n",
+    );
+    const port = await freePort();
+    const before = count('v6-server.mjs');
+    const err = await startServer(['node', 'v6-server.mjs', String(port)], dir, `http://127.0.0.1:${port}`, 1500, {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServerError);
+    const m = (err as ServerError).message;
+    expect(m).toContain(`did not answer at http://127.0.0.1:${port} within 1500 ms`);
+    expect(m).toContain(`it answers at http://[::1]:${port}`);
+    expect(count('v6-server.mjs')).toBe(before);
+  });
+
   it('a second server on a port in use is refused before anything is spawned', () => withPortLock(4391, async () => {
     const first = await startServer(SERVE, staticDir, URL_4391, 20000, {});
     running.push(first);

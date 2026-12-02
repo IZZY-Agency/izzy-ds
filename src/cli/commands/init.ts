@@ -30,6 +30,7 @@ import { isDirectoryRead } from '../../lifecycle/plan/paths.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
 import { assertRepoTop } from '../../lifecycle/repo-top.js';
+import { A11Y_LEVELS, ROLES, SCAFFOLD_REQUIRED } from '../../lifecycle/scaffold-flags.js';
 import { planSetup } from '../../lifecycle/setup.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
@@ -58,8 +59,6 @@ export interface InitDeps {
   cwd?: string;
 }
 
-const ROLES = ['home', 'consumer', 'both'] as const;
-const A11Y = ['AA', 'AAA'] as const;
 const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
 const AGENTS: readonly AgentId[] = ['claude-code', 'codex', 'cursor'];
 
@@ -71,9 +70,14 @@ function oneOf<T extends string>(flag: string, value: string, allowed: readonly 
   return value as T;
 }
 const listOf = <T extends string>(flag: string, value: string, allowed: readonly T[]): T[] => [...new Set(list(value).map((v) => oneOf(flag, v, allowed)))];
-function required(flag: string, value: string | undefined): string {
-  if (value === undefined || value.trim() === '') throw new UsageError(`${flag} is required with --scaffold`);
-  return value;
+// every flag SCAFFOLD_REQUIRED lists, checked at once (guide finding 2: one exit per missing flag sent the reader round
+// four times); the scaffold line the wire plan prints names the same list
+function requiredFlags(opts: InitCliOptions): Record<(typeof SCAFFOLD_REQUIRED)[number]['option'], string> {
+  const missing = SCAFFOLD_REQUIRED.filter((f) => (opts[f.option] ?? '').trim() === '');
+  if (missing.length > 0) {
+    throw new UsageError(`--scaffold requires ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}; missing: ${missing.map((f) => f.flag).join(', ')}`);
+  }
+  return Object.fromEntries(SCAFFOLD_REQUIRED.map((f) => [f.option, opts[f.option]!])) as Record<(typeof SCAFFOLD_REQUIRED)[number]['option'], string>;
 }
 
 const isAbsent = (e: unknown) => isMissing(e) || isDirectoryRead(e);
@@ -85,13 +89,24 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
     text = await readTextSafe(root, PROPOSAL_PATH);
   } catch (e) {
     if (!isAbsent(e)) throw e;
-    throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${await printedCli(root, '.', pkgRoot, cwd)} init --page`);
+    // `adopt` isn't built yet (guide finding 3): the proposal is written by hand or by the agent
+    throw new UsageError(`no ${PROPOSAL_PATH}; write it (by hand or with your agent), then run ${await printedCli(root, '.', pkgRoot, cwd)} init --page`);
   }
   const proposal = parseProposal(text);
   const html = renderApprovalPage(proposal, await detectPlatforms(root, adapters));
   await assertPlainAdoptionFolders(root); // again, just before the write
   await writeFileSafe(root, PAGE_PATH, html);
-  io.out(line(`izzy-ds init: wrote ${await readerPath(root, cwd, PAGE_PATH)}; open it with the developer to approve the brand, then save their choices to ${await readerPath(root, cwd, PROPOSAL_PATH)}`));
+  // the page is static, with no form or button (page.ts; guide finding 4): it shows the proposal, and the approval is
+  // recorded in the proposal's own fields, the ones writeTokenSource (dtcg.ts) reads when init --scaffold writes tokens/
+  const proposalAt = await readerPath(root, cwd, PROPOSAL_PATH);
+  io.out(
+    line(
+      `izzy-ds init: wrote ${await readerPath(root, cwd, PAGE_PATH)}, a read-only page of the proposal: open it in a browser and go through it with the developer. ` +
+        `Record their decisions in ${proposalAt}, by hand or with your agent: per cluster "approved": true or "skip": true, a "proposedName" for each approved one, ` +
+        `and "appearances" mapping semantic colours to palette slots. After a change, run ${await printedCli(root, '.', pkgRoot, cwd)} init --page to render the page again; ` +
+        `init --scaffold writes the token source once every cluster is approved or skipped.`,
+    ),
+  );
   return 0;
 }
 
@@ -171,10 +186,11 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
     const packageDir = opts.packageDir;
     let plan: Plan;
     if (opts.scaffold) {
-      const role = oneOf('--role', required('--role', opts.role), ROLES);
-      const locales = list(required('--locales', opts.locales));
-      const sourceLocale = required('--source-locale', opts.sourceLocale);
-      const a11y = oneOf('--a11y', required('--a11y', opts.a11y), A11Y);
+      const given = requiredFlags(opts);
+      const role = oneOf('--role', given.role, ROLES);
+      const locales = list(given.locales);
+      const sourceLocale = given.sourceLocale;
+      const a11y = oneOf('--a11y', given.a11y, A11Y_LEVELS);
       plan = await planSetup(
         root,
         {

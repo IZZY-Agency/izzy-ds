@@ -8,7 +8,7 @@ W1 is the first web milestone. It gives you:
 - the freshness, spec and token checks;
 - the web source checks: stylelint with the izzy-ds rules, the template and JSX scanner, Tailwind classes compiled with your own Tailwind, the ESLint accessibility pack, and impeccable.
 
-W1 has no working `init` command and no rendered checks. `izzy-ds init` only points to this guide. You write the setup files yourself, and you run the check with an explicit list of stages.
+`izzy-ds init` now exists, and so do the rendered checks. To set up a new project with them, follow [Get started on a web project with izzy-ds init](web-getting-started.md) instead. This guide is for a project that can't use `init` yet: you write the setup files yourself, and you run the check with an explicit list of stages.
 
 The run behind this guide used macOS, Node 22.23.4, npm 10.9.9, git 2.56.0, Next.js 16.4.3 (from `create-next-app`), Tailwind CSS 4.3.3, ESLint 9.39.5 and Storybook 10.6.5.
 
@@ -777,7 +777,7 @@ coverage web  23 source units · 0 components, 0 states, 0 configurations (0 cac
 0 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 0 not-run (0 blocking) · 0 ci-only → exit 0
 ```
 
-Always pass `--stage spec freshness source` in W1. Without `--stage`, the check also runs the `rendered` stage, which isn't built: it reports one `NOT-RUN web:rendered` unit, and a `strict` check exits 1.
+In a hand setup without a gallery, pass `--stage spec freshness source`. Without `--stage`, the check also runs the `rendered` stage. A project with no `platforms.web.options.rendered` gets one `NOT-RUN web:rendered:setup` unit that names the option to set; a project whose Playwright has no Chromium gets `NOT-RUN web:rendered:browser`, with the install command of the project's own Playwright; a project with no spec for web, or a gallery with no states, gets `web:rendered:specs` or `web:rendered:gallery`. A `strict` check exits 1 for any of them.
 
 What each stage checks:
 
@@ -786,7 +786,7 @@ What each stage checks:
 | `freshness` | the committed generated files match what `izzy-ds build` would write now |
 | `spec` | the token source, the token tests, contrast in every brand and appearance, and the specs |
 | `source` | each source file with stylelint and the izzy-ds rules, the template and JSX scanner, ESLint's accessibility pack, and impeccable |
-| `rendered` | not built in W1 |
+| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
 
 Add `--json` for the full report, with every unit and finding.
 
@@ -1048,7 +1048,7 @@ With another base config that registers the same plugins (by hand, or through an
 
 These rules came out of the W1 build and the first real run.
 
-**1. Leave `platforms.web.options.rendered` unset.** The rendered stage isn't built, so the option has nothing to drive yet. Setting it doesn't affect `check --stage spec freshness source`: the rendered stage's tools (`@playwright/test`, and `@axe-core/playwright` for a states page) are required only when the rendered stage runs. A plain `izzy-ds check`, which runs every stage, then needs them installed.
+**1. Leave `platforms.web.options.rendered` unset until you have a gallery.** (`izzy-ds init` sets it for an Astro project and for a Storybook project. A React/Vite app without Storybook has nothing to render states with: `init` sets it up at level `baseline` with a gap for `web:rendered:setup`, so it gets source checks only, and its rendered checks need Storybook or your own `platforms.web.options.rendered`, after which you remove the gap and set the level to `strict`.) The option drives the rendered stage: a build, a server and a gallery of component states. Without it, `check --stage rendered` reports `NOT-RUN web:rendered:setup`. Setting it doesn't affect `check --stage spec freshness source`: the rendered stage's tools (`@playwright/test`, and `@axe-core/playwright` for a states page) are required only when the rendered stage runs, and so is Playwright's Chromium (`izzy-ds` never downloads it; the `NOT-RUN web:rendered:browser` unit names the command).
 
 **2. An app in a subfolder: set `packageDir`, and never copy DESIGN.md by hand.** impeccable looks for `DESIGN.md` from each file's folder up to the nearest folder with a `package.json` or `.git`. `izzy-ds build` writes `DESIGN.md` at the repository root, which impeccable can't reach from an app in `app/` with its own `package.json`. So when `packageDir` isn't `"."`, the build also writes a mirror into the app: `<packageDir>/DESIGN.md` and `<packageDir>/.impeccable/design.json`. Commit them with the other generated files; the freshness check covers them.
 
@@ -1108,14 +1108,14 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 
 ## Known limits
 
-- **No rendered checks.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, and screenshots don't run. `izzy-ds check --stage rendered` reports one `NOT-RUN web:rendered` unit.
-- **No `init`, `scan` or `doctor`.** `izzy-ds init` and `izzy-ds scan` print that they aren't built yet, with a link to this guide, and exit 2. A missing config says the same.
+- **The rendered checks need a gallery and a browser.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, looping animations and screenshots run only when `platforms.web.options.rendered` is set, a spec lists web, the gallery shows its states and Playwright's Chromium is installed; otherwise `izzy-ds check --stage rendered` reports a `NOT-RUN` unit that says which. Screenshots compare on linux only (the pinned Playwright image); record them there with `izzy-ds web update-screenshots`.
+- **No `scan` or `doctor`.** `izzy-ds scan` prints that it isn't built yet, with a link to this guide, and exits 2. `izzy-ds doctor` prints that it isn't built yet and exits 2. A missing config tells you to set the project up with `init`.
 - **CSS-in-JS isn't checked** (spec §7.1a): styled-components, Emotion, Stitches, Linaria, goober, styled-jsx, vanilla-extract and Panda CSS. The example app uses none, and this guide doesn't cover one. If you add one, its styles are not checked, and W1 doesn't warn you.
 - **Unsupported files are errors**, not skips: `.mdx` markup, and `.sass`, `.styl` and `.sss` stylesheets. Keep them out of `source`.
 - **Tailwind.** Tailwind's default-scale classes (`p-4`, `font-semibold`) fail as `web/tailwind-off-scale`, with the token classes to use. `izzy-ds check` compiles each class with your own Tailwind and fails raw values, so utilities that carry their own value (`rounded-full`, `border`, `p-px`, `duration-150`, `transition`, `max-w-3xl`, `container`) fail too. A class string outside a class attribute, class directive or class helper (`clsx`, `cn`, `cva`, `tv`, …, or one you list in `platforms.web.options.classHelpers`), such as a constant passed to `className` later, isn't checked.
 - **Opacity modifiers** (`bg-action-primary/50`) fail until you declare an alpha token. This is the current ruling and may change.
 - **The required standard tokens** (spec §5.2) aren't enforced in W1.
-- **Gaps** are refused at `strict`. At `baseline`, a gap for `web:rendered` lets a plain `izzy-ds check` exit 0.
+- **Gaps** are refused at `strict`. At `baseline`, a gap for each `NOT-RUN` rendered unit (`web:rendered:setup`, for a project with no rendered options) lets a plain `izzy-ds check` exit 0.
 - **`npm audit`** reports advisories in two of izzy-ds's dependencies. [Dependency advisories](../security/dependency-advisories.md) says why they are accepted.
 
 ## Committed `node_modules`
@@ -1138,10 +1138,9 @@ npm ci
 
 ## What W2 adds
 
-W2 builds the rest of Plan 4 and the setup command from Plan 3:
+W2 builds the rest of Plan 4 and the setup command from Plan 3. Two parts are built:
 
 - the rendered stage: axe accessibility checks on each component state, through Playwright on a states page or through Storybook's accessibility addon; the pseudo-locale pass that finds hard-coded strings in the rendered output; and screenshots, with `izzy-ds web update-screenshots`;
-- the adoption scan for existing projects;
-- `izzy-ds init`, which plans and writes the files this guide makes by hand: the config, the tool installs, the editor configs, a states page or Storybook decorator, and the CI workflow.
+- `izzy-ds init`, which plans and writes the files this guide makes by hand: the config, the tool installs, the editor configs, a states page or Storybook decorator, and the CI workflow. Its install steps also set `platforms.web.options.rendered`, so the rendered stage has its gallery and tools. [Get started on a web project with izzy-ds init](web-getting-started.md) follows it.
 
-W2's install steps also set `platforms.web.options.rendered`, so the rendered stage has its gallery and tools.
+The adoption scan for existing projects isn't built yet.

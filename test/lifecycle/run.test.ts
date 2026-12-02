@@ -29,12 +29,12 @@ function refused(argv: string[], pm: PackageManager | null, packageDir = '.'): O
 }
 
 describe('PM_COMMANDS', () => {
-  it('is the table of install, frozen-install and exact dev-install commands per package manager', () => {
+  it('is the table of install and frozen-install commands per package manager', () => {
     expect(PM_COMMANDS).toEqual({
-      npm: { install: ['npm', 'install'], frozen: ['npm', 'ci'], addDevExact: ['npm', 'install', '--save-dev', '--save-exact'], dirFlag: '--prefix' },
-      pnpm: { install: ['pnpm', 'install'], frozen: ['pnpm', 'install', '--frozen-lockfile'], addDevExact: ['pnpm', 'add', '--save-dev', '--save-exact'], dirFlag: '--dir' },
-      'yarn-classic': { install: ['yarn', 'install'], frozen: ['yarn', 'install', '--frozen-lockfile'], addDevExact: ['yarn', 'add', '--dev', '--exact'], dirFlag: '--cwd' },
-      'yarn-berry': { install: ['yarn', 'install'], frozen: ['yarn', 'install', '--immutable'], addDevExact: ['yarn', 'add', '--dev', '--exact'], dirFlag: '--cwd' },
+      npm: { install: ['npm', 'install'], frozen: ['npm', 'ci'], dirFlag: '--prefix' },
+      pnpm: { install: ['pnpm', 'install'], frozen: ['pnpm', 'install', '--frozen-lockfile'], dirFlag: '--dir' },
+      'yarn-classic': { install: ['yarn', 'install'], frozen: ['yarn', 'install', '--frozen-lockfile'], dirFlag: '--cwd' },
+      'yarn-berry': { install: ['yarn', 'install'], frozen: ['yarn', 'install', '--immutable'], dirFlag: '--cwd' },
     });
   });
 
@@ -91,10 +91,6 @@ describe('assertRunAllowed', () => {
     ok(['pnpm', 'install'], 'pnpm');
     ok(['yarn', 'install'], 'yarn-classic');
     ok(['yarn', '--cwd', 'apps/site', 'install'], 'yarn-berry', 'apps/site');
-    ok(['npm', '--prefix', 'site', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'npm', 'site');
-    ok(['pnpm', '--dir', 'site', 'add', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'pnpm', 'site');
-    ok(['yarn', '--cwd', 'site', 'add', '--dev', '--exact', 'stylelint@17.16.0'], 'yarn-berry', 'site');
-    ok(['npm', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0', '@axe-core/playwright@4.14.0'], 'npm');
     ok(['izzy-ds', 'build'], null);
     ok(['izzy-ds', 'build', '--only-delete='], null);
     ok(['izzy-ds', 'build', '--only-delete=dist/css/aliases.css,dist/fixture/fixture-c-light.css'], null);
@@ -106,6 +102,21 @@ describe('assertRunAllowed', () => {
     ok(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/App.xcworkspace'], null);
     ok(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude', '--scope=project'], 'pnpm');
     ok(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude,codex,cursor', '--scope=project'], 'npm');
+  });
+
+  // PR #29 review F01: the exact dev add of compat tools was allowed while Plan 4's web install emitted it; no planner
+  // emits it now (the tools are a planned package.json edit, then the install), so each form, at the compat versions
+  // the allowlist used to accept, is refused with the allowlist's message.
+  it('refuses the package-manager add forms it accepted before, at compat versions', () => {
+    const no = (argv: string[], pm: PackageManager, packageDir: string, install: string) => {
+      const e = refused(argv, pm, packageDir);
+      expect(e.message, JSON.stringify(argv)).toContain(`runs only ${install}`);
+    };
+    no(['npm', '--prefix', 'site', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'npm', 'site', 'npm install');
+    no(['pnpm', '--dir', 'site', 'add', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'pnpm', 'site', 'pnpm install');
+    no(['yarn', '--cwd', 'site', 'add', '--dev', '--exact', 'stylelint@17.16.0'], 'yarn-berry', 'site', 'yarn install');
+    no(['yarn', 'add', '--dev', '--exact', 'stylelint@17.16.0'], 'yarn-classic', '.', 'yarn install');
+    no(['npm', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0', '@axe-core/playwright@4.14.0'], 'npm', '.', 'npm install');
   });
 
   it('refuses anything else with rule run-allowlist', () => {

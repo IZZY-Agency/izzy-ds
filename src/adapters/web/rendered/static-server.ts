@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
 import { readBytesSafe, resolveInside, UnsafePathError } from '../../../core/safe-fs.js';
-import type { Running } from './server.js';
+import { LOOPBACK, type Running } from './server.js';
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -44,7 +44,7 @@ async function fileFor(dir: string, urlPath: string): Promise<string | null> {
   return rel;
 }
 
-/** A static file server for `dir` on 127.0.0.1 and a random port. GET and HEAD only; whatever isn't inside `dir` is a 404. */
+/** A static file server for `dir` on LOOPBACK (127.0.0.1) and a random port. GET and HEAD only; whatever isn't inside `dir` is a 404. */
 export async function serveStatic(dir: string): Promise<Running> {
   const server: Server = createServer((req, res) => {
     void (async () => {
@@ -72,12 +72,12 @@ export async function serveStatic(dir: string): Promise<Running> {
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
+    server.listen(0, LOOPBACK, () => resolve());
   });
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('the static server has no port');
   return {
-    url: `http://127.0.0.1:${address.port}`,
+    url: `http://${LOOPBACK}:${address.port}`,
     pid: null,
     stop: () =>
       new Promise<void>((resolve) => {

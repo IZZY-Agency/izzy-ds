@@ -12,7 +12,7 @@ import { applyCommand } from '../../src/cli/commands/apply.js';
 import { initCommand } from '../../src/cli/commands/init.js';
 import { loadCompat } from '../../src/core/compat.js';
 import { CONFIG_PATH, loadConfig, parseConfig, type Config } from '../../src/core/config.js';
-import type { InstallContext, PlanStep } from '../../src/core/seams.js';
+import type { InstallContext, PlanStep, UncoveredUnit } from '../../src/core/seams.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { STANDARD_GROUPS, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
 import { clusterValues, PAGE_PATH, PROPOSAL_PATH, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
@@ -25,11 +25,14 @@ import { FOUNDATIONS } from '../../src/lifecycle/foundations.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import { inTheWayNote } from '../../src/lifecycle/home/sync.js';
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
-import { kitVersion } from '../../src/lifecycle/package.js';
+import { kitVersion, printedSteps } from '../../src/lifecycle/package.js';
+import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
+import { SCAFFOLD_REQUIRED, scaffoldFlagPlaceholders, type ScaffoldFlag } from '../../src/lifecycle/scaffold-flags.js';
 import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -51,6 +54,8 @@ import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 import { CMD_SHIM } from './helpers/install-kit.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
+import { homeLayout } from '../../src/core/layout.js';
+import { webInstallSteps } from '../../src/adapters/web/install.js';
 
 const DATE = '2026-11-26'; // test input
 const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time (plan.createdAt)
@@ -160,7 +165,7 @@ describe('planWire', { timeout: SLOW }, () => {
     expect(plan.next).toEqual([
       'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
       'Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ./node_modules/.bin/izzy-ds init --page for the developer to approve.',
-      "Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex … (see the izzy-ds skill's init playbook).",
+      "Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).",
     ]);
   });
 
@@ -205,7 +210,7 @@ describe('planWire', { timeout: SLOW }, () => {
     expect(plan.steps.find((s) => s.kind === 'integrate')).toEqual(expect.objectContaining({ path: 'web/package.json' }));
     expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', '--prefix', 'web', 'install'] }));
     expect(plan.packageDir).toBe('web');
-    expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web --agents claude-code,codex … (see the izzy-ds skill's init playbook).");
+    expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web --agents claude-code,codex --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
   });
 
   it('returns 2 without a lockfile, naming the way out, and writes nothing', async () => {
@@ -379,7 +384,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(ctx?.mode).toBe('init');
     expect(plan.phase).toBe('setup');
     expect(plan.next[0]).toMatch(/^Draft the decisions in specs\/foundations\/\*\.md/);
-    expect(plan.next).toContain(`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`);
+    expect(plan.next.some((n) => /\btrust\b/.test(n))).toBe(false); // trust isn't built yet (guide finding 3)
   });
 
   it('plans tokens/tests/core.json and tokens/contrast.json from the loaded source when they are absent', async () => {
@@ -638,7 +643,7 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     expect(plan.steps.some((s) => s.kind === 'run')).toBe(false);
     expect(plan.steps.some((s) => s.kind === 'integrate' && s.path === CONFIG_PATH)).toBe(false);
     expect(paths.some((p) => p.startsWith('specs/foundations/'))).toBe(false);
-    expect(plan.next[0]).toMatch(/^Ask the developer to run/);
+    expect(plan.next[0]).toMatch(/^In Codex, open \/hooks/);
   });
 
   it('keeps a config that parses at every step of the plan', async () => {
@@ -831,7 +836,7 @@ describe('init --page', { timeout: SLOW }, () => {
     const r = repo();
     const out = io(r.root, r.env);
     expect(await initCommand({ page: true }, out, { adapters: [] })).toBe(2);
-    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${cliAt(r.root)} init --page\n`);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (by hand or with your agent), then run ${cliAt(r.root)} init --page\n`);
     fs.mkdirSync(path.join(r.root, PROPOSAL_PATH), { recursive: true }); // test input: a folder in the proposal's place
     const dir = io(r.root, r.env);
     expect(await initCommand({ page: true }, dir, { adapters: [] })).toBe(2);
@@ -1006,7 +1011,7 @@ describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => 
   it('names --agents in the scaffold line, and setup defaults to the agents whose izzy-ds skill the wire installed', async () => {
     const r = await fixtureRepo();
     const wired = await wire(r, { agents: ['claude-code'] });
-    expect(wired.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code … (see the izzy-ds skill's init playbook).");
+    expect(wired.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
     await applyWithFakeRunner(r, wired);
     expect(exists(r.root, 'AGENTS.md')).toBe(true); // the wire wrote AGENTS.md, which detectAgents would read as Codex
     const plan = await setup(r, { agents: undefined });
@@ -1032,7 +1037,7 @@ describe("a wire re-run's agents", { timeout: SLOW }, () => {
 
   it('carries --platforms into the printed scaffold line, as --agents', async () => {
     const plan = await wire(repo(), { agents: ['codex'], platforms: ['web', 'ios'] });
-    expect(plan.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents codex --platforms web,ios … (see the izzy-ds skill's init playbook).");
+    expect(plan.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents codex --platforms web,ios --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
     expect((await wire(repo(), { agents: ['codex'] })).next[2]).not.toContain('--platforms');
   });
 });
@@ -1359,5 +1364,253 @@ describe('fix 2d: a plan from planSetup or planWire round-trips and lists only h
     await expectConsistent(r, noImpeccable);
     installKit(r.root);
     await expectConsistent(r, await wire(r, { agents: ['claude-code'] }));
+  });
+});
+
+// ---- guide findings 2, 3, 4 (cut A): what init and apply tell the reader to do next is true ----------------------------
+
+// Finding 2: the scaffold line names every flag init --scaffold requires, from the one list both read.
+describe('the scaffold line', { timeout: SLOW }, () => {
+  // a valid value per required flag (test inputs); a flag added to SCAFFOLD_REQUIRED fails to compile here until it has one
+  const VALID: Record<ScaffoldFlag['option'], string> = { role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA' };
+  const flags = scaffoldFlagPlaceholders();
+
+  it('names each required flag with its placeholder, where the values come from, and the init playbook', async () => {
+    const plan = await wire(repo(), { agents: ['claude-code', 'codex'] });
+    const line = plan.next[2]!;
+    for (const f of SCAFFOLD_REQUIRED) expect(line).toContain(`${f.flag} ${f.placeholder}`);
+    expect(line).toContain(`./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex ${flags}`);
+    expect(line).toContain('PRODUCT.md');
+    expect(line).toContain("the izzy-ds skill's init playbook");
+    expect(line).not.toContain('…');
+  });
+
+  it('is the list init --scaffold requires: all missing are named at once, and the list alone is enough', async () => {
+    const r = await fixtureRepo();
+    const none = io(r.root, r.env);
+    expect(await initCommand({ scaffold: true }, none, { adapters: [webStub()] })).toBe(2);
+    expect(none.stderr.join('')).toBe(`izzy-ds init: --scaffold requires ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}; missing: ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}\n`);
+    const all = io(r.root, r.env);
+    const given = Object.fromEntries(SCAFFOLD_REQUIRED.map((f) => [f.option, VALID[f.option]]));
+    expect(await initCommand({ scaffold: true, owners: OWNER, ...given }, all, { adapters: [webStub()] })).toBe(0);
+  });
+
+  it('keeps its placeholders through the saved plan diff, in the POSIX and the PowerShell form', async () => {
+    const real = process.platform;
+    for (const platform of ['darwin', 'win32'] as const) {
+      Object.defineProperty(process, 'platform', { value: platform });
+      try {
+        const r = repo();
+        const plan = await wire(r, { agents: ['claude-code'] });
+        // renderPlanDiff is what init saves as .izzy-ds/plan.diff; its next lines go through diffTexts, in this platform's shell
+        // the plan's own next step: the diff's "## After apply" items are plan.next in order (a file patch, such as the
+        // skill's SKILL.md, may quote `init --scaffold` too, so the line is found by its place, never by its text)
+        const lines = (await renderPlanDiff(r.root, plan)).split('\n');
+        const at = lines.indexOf('## After apply');
+        expect(at, platform).toBeGreaterThan(-1);
+        const after = lines[at + 1 + plan.next.findIndex((n) => n.startsWith('Then run '))];
+        expect(after, platform).toMatch(/^- Then run /);
+        expect(after, platform).toMatch(new RegExp(`init --scaffold --agents claude-code ${flags.replace(/[|.*+?^${}()[\]\\]/g, '\\$&')}`));
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real });
+      }
+    }
+  });
+
+  it('keeps its placeholders in the next lines apply prints, in the POSIX and the PowerShell form', async () => {
+    const real = process.platform;
+    for (const platform of ['darwin', 'win32'] as const) {
+      Object.defineProperty(process, 'platform', { value: platform });
+      try {
+        const r = repo();
+        installKit(r.root);
+        const plan = await wire(r, { agents: ['claude-code'] });
+        const lines = await printedSteps(plan.next, r.root, plan.packageDir, undefined, r.root); // apply.ts prints plan.next through it
+        expect(lines[2], platform).toContain(`izzy-ds${platform === 'win32' ? '.cmd' : ''} init --scaffold --agents claude-code ${flags}`);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real });
+      }
+    }
+  });
+});
+
+// Finding 3: no text a plan carries for the reader names an izzy-ds command that isn't built as something to run, or a
+// playbook that isn't written (init's comes with the skill's init playbook, Task 18's cut A slice).
+const UNBUILT = [...Object.keys(NOT_BUILT), 'hook'];
+const PLAYBOOK_DIR = path.resolve('skills/izzy-ds/playbooks');
+const PLAYBOOKS = new Set(['init', ...(fs.existsSync(PLAYBOOK_DIR) ? fs.readdirSync(PLAYBOOK_DIR).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)) : [])]);
+const noManifest = (): Repo => {
+  const r = { root: tempDir('izzy-ds-init-'), env: userEnv() };
+  write(r.root, 'package-lock.json', LOCK);
+  return r;
+};
+const readerTexts = (plan: Plan): string[] => [...plan.next, ...plan.notes, ...plan.conflicts.map((c) => c.reason)];
+function deadPointers(texts: readonly string[]): string[] {
+  const bad: string[] = [];
+  for (const t of texts) {
+    // an izzy-ds prefix in any form a planner writes (local binary, .cmd launcher, pinned npx, --root), then the command
+    for (const m of t.matchAll(/izzy-ds(?:@[\w.+-]+|\.cmd)?'?(?: --root (?:'[^']*'|\S+))? ([a-z][a-z-]*)\b/g)) if (UNBUILT.includes(m[1]!)) bad.push(`${m[1]}: ${t}`);
+    for (const m of t.matchAll(/\b([a-z][a-z-]*) playbook\b/g)) if (!PLAYBOOKS.has(m[1]!)) bad.push(`${m[1]} playbook: ${t}`);
+  }
+  return bad;
+}
+
+describe("a plan's texts for the reader", { timeout: SLOW }, () => {
+  it('the check finds an unbuilt command and a playbook that is not written', () => {
+    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
+  });
+
+  it('name no unbuilt command and no unwritten playbook: the wire plan, its conflict, and the setup plan for home, both and consumer', async () => {
+    const plans = [
+      await wire(repo(), { agents: ['claude-code', 'codex'] }),
+      await wire(noManifest(), { agents: ['codex'] }), // no package.json: a conflict
+      await setup(await fixtureRepo(), { role: 'home' }),
+      await setup(await fixtureRepo(), { role: 'both' }),
+      await setup(consumerRepo(), consumerOpts()),
+    ];
+    expect(plans[1]!.conflicts).not.toEqual([]);
+    for (const plan of plans) expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  // PR #29 review F12: a consumer's checks read specs from its mirror of the home (homeLayout), so its Button step authors
+  // the spec in the home, releases it, and moves this repository's pin with sync; a spec in its own specs/ is never read.
+  it("a consumer's Button line authors the spec in the home and syncs the new pin, where its checks read specs", async () => {
+    const plan = await setup(consumerRepo(), consumerOpts());
+    const layout = homeLayout(createdConfig(plan));
+    expect(layout.specs).toBe('.izzy-ds/home/specs');
+    const button = plan.next.filter((n) => n.includes('Button'));
+    expect(button).toHaveLength(1);
+    expect(button[0]).toContain('in the home repository');
+    expect(button[0]).toMatch(/sync --ref '?izzy-ds-home@<version>'?/);
+    expect(button[0]).toContain(layout.specs);
+    expect(button[0]).not.toMatch(/copy \S+ to specs\/components\/button\.md and fill it in with the developer\.$/);
+    expect(deadPointers(button)).toEqual([]);
+  });
+
+  it("the setup plan's Button line points at the component spec template it writes", async () => {
+    const plan = await setup(await fixtureRepo());
+    const button = plan.next.find((n) => n.includes('Button'));
+    expect(button).toContain('.izzy-ds/templates/specs/component.md');
+    expect(stepPaths(plan)).toContain('.izzy-ds/templates/specs/component.md');
+  });
+});
+
+// A platform whose install finds a unit it can't run (a web app with nothing to render states with) is set up at the level
+// it can meet: baseline with that unit as a gap, so the first check passes and says what is not covered. Setup owns the
+// level; the adapter only reports the unit (UncoveredUnit). The stubs here are test inputs.
+const UNCOVERED: UncoveredUnit = {
+  unit: 'web:rendered:setup',
+  reason: 'nothing to render component states with (test input)',
+  note: 'Rendered checks are not covered (test input): add Storybook or write platforms.web.options.rendered in .izzy-ds/config.json, then set platforms.web.level to "strict" and remove the gap.',
+};
+const uncoveredSteps = (): PlanStep[] => [STUB_STEP, { kind: 'set-platform-config', platform: 'web', patch: { galleries: [] }, uncovered: [UNCOVERED] }];
+const iosStub = () => lifecycleStub('ios', { detect: true, installSteps: () => [] });
+
+describe('a platform with a unit it cannot run is set up at baseline with a stated gap', { timeout: SLOW }, () => {
+  it('writes web at baseline with the gap, keeps core and the other platforms strict, and notes it in the plan and its diff', async () => {
+    const r = await fixtureRepo();
+    const plan = await setup(r, { mode: 'init' }, [webStub(uncoveredSteps), iosStub()]);
+    const config = createdConfig(plan);
+    expect(config.platforms.web).toMatchObject({ level: 'baseline', gaps: [{ unit: UNCOVERED.unit, reason: UNCOVERED.reason }] });
+    expect(config.platforms.ios).toMatchObject({ level: 'strict', gaps: [] });
+    expect(config.core).toMatchObject({ level: 'strict', gaps: [] });
+    const note = plan.notes.find((n) => n.includes(UNCOVERED.note));
+    expect(note, plan.notes.join('\n')).toBeDefined();
+    expect(note).toMatch(/web is set up at level baseline, not strict/);
+    expect(note).toContain(UNCOVERED.unit);
+    expect(await renderPlanDiff(r.root, plan)).toContain(UNCOVERED.note);
+    // setup consumed the report: the plan's steps (plan.json) never carry it
+    expect(JSON.stringify(plan.steps)).not.toContain('uncovered');
+    expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  it('keeps a platform strict, with no gap and no note, when its install reports nothing uncovered', async () => {
+    const plan = await setup(await fixtureRepo(), { mode: 'init' }, [webStub(), iosStub()]);
+    expect(createdConfig(plan).platforms.web).toMatchObject({ level: 'strict', gaps: [] });
+    expect(plan.notes.some((n) => /not strict/.test(n))).toBe(false);
+  });
+
+  it("leaves a re-run's config alone: the level on disk is the project's", async () => {
+    const r = await fixtureRepo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    await applyWithFakeRunner(r, await setup(r, { agents: undefined }, [webStub()])); // first setup: strict
+    const config = read(r.root, CONFIG_PATH);
+    const again = await setup(r, { agents: undefined }, [webStub(uncoveredSteps)]);
+    expect(again.steps.filter((s) => s.kind === 'set-platform-config')).toEqual([]);
+    expect(again.notes.some((n) => /not strict/.test(n))).toBe(false);
+    expect(read(r.root, CONFIG_PATH)).toBe(config);
+  });
+});
+
+// PR #29 review F06/F08: a change the install can't make safely (Storybook's preview registration, Astro's i18n.locales
+// in a shape izzy-ds can't edit) reaches the reader as a next step after the apply, on a first run and on a re-run, and
+// never as part of the plan's steps. The step's text is a test input.
+const MANUAL = 'Add the pseudo-locale en-XA to i18n.locales in astro.config.mjs by hand (test input).';
+const manualSteps = (): PlanStep[] => [STUB_STEP, { kind: 'set-platform-config', platform: 'web', patch: { galleries: [] }, next: [MANUAL] }];
+
+describe("an install's manual changes are next steps", { timeout: SLOW }, () => {
+  it('puts them in the plan next steps on a first run, and keeps them out of plan.json steps', async () => {
+    const plan = await setup(await fixtureRepo(), { mode: 'init' }, [webStub(manualSteps), iosStub()]);
+    expect(plan.next).toContain(MANUAL);
+    expect(JSON.stringify(plan.steps)).not.toContain(MANUAL);
+    expect(createdConfig(plan).platforms.web).toMatchObject({ level: 'strict', gaps: [] });
+    expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  it("the web install's own manual-change texts name no unbuilt command and no unwritten playbook", async () => {
+    // test inputs: the web-react fixture's Storybook without its preview (F06), the Astro fixture with a config izzy-ds
+    // can't edit safely (F08), each with a test-input `storybook` package.json where Storybook is read from node_modules
+    const fixtures = path.resolve('test/fixtures');
+    const sb = tempDir('izzy-ds-init-sbnext-');
+    fs.cpSync(path.join(fixtures, 'web-react'), sb, { recursive: true });
+    fs.rmSync(path.join(sb, '.storybook/preview.tsx'));
+    fs.mkdirSync(path.join(sb, 'node_modules/storybook'), { recursive: true });
+    fs.writeFileSync(path.join(sb, 'node_modules/storybook/package.json'), JSON.stringify({ name: 'storybook', version: '10.6.4' }));
+    const astro = tempDir('izzy-ds-init-astronext-');
+    fs.cpSync(path.join(fixtures, 'web-install-astro'), astro, { recursive: true });
+    fs.writeFileSync(path.join(astro, 'astro.config.mjs'), "import shared from './i18n.mjs';\nexport default { i18n: shared };\n");
+    const web = parseConfig(JSON.stringify({
+      version: 1, role: 'home', prefix: 'fx', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' },
+      outputs: ['web'], platforms: { web: { level: 'strict', source: [] } }, packageDir: '.',
+    }));
+    const texts: string[] = [];
+    for (const root of [sb, astro]) {
+      const steps = await webInstallSteps({ root, config: web, mode: 'init', packageManager: 'npm', plannedFiles: new Map() });
+      const patch = steps.find((s): s is Extract<PlanStep, { kind: 'set-platform-config' }> => s.kind === 'set-platform-config');
+      texts.push(...(patch?.next ?? []));
+    }
+    expect(texts).toHaveLength(2);
+    expect(deadPointers(texts)).toEqual([]);
+  });
+
+  it('puts them in the plan next steps on a re-run too', async () => {
+    const r = await fixtureRepo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    await applyWithFakeRunner(r, await setup(r, { agents: undefined }, [webStub()]));
+    const again = await setup(r, { agents: undefined }, [webStub(manualSteps)]);
+    expect(again.next).toContain(MANUAL);
+    expect(JSON.stringify(again.steps)).not.toContain(MANUAL);
+  });
+});
+
+// Finding 4: the approval page is static; the message says who reads it, where an approval is recorded and how to render it again.
+describe('the approval-page message', { timeout: SLOW }, () => {
+  it('says the page is read-only, names the fields an approval sets in the proposal, and init --page', async () => {
+    const r = repo({ [PROPOSAL_PATH]: JSON.stringify(approvedProposal(), null, 2) + '\n' });
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [webStub()] })).toBe(0);
+    const msg = out.stdout.join('');
+    expect(msg).not.toContain('save their choices');
+    expect(msg).toContain('read-only');
+    for (const field of ['"approved": true', '"skip": true', '"proposedName"', '"appearances"']) expect(msg).toContain(field);
+    expect(msg).toContain(`${cliAt(r.root)} init --page`);
+    expect(msg).toContain('init --scaffold');
+  });
+
+  it('names no unbuilt command when the proposal is missing', async () => {
+    const r = repo();
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [] })).toBe(2);
+    expect(out.stderr.join('')).not.toMatch(/\badopt\b/);
   });
 });

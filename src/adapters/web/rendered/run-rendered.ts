@@ -6,10 +6,14 @@
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
 // unit (axe, pseudo-locale, motion, impeccable), its '#screenshot' unit, and at nightly a '#forced-colors' unit; routes
 // split the same way. The server stops in a `finally`.
+import { randomBytes } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { readTextSafe, removeFileSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
-import type { CheckUnitResult, Finding, RenderConfig } from '../../../core/types.js';
+import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
+import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../../core/types.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
@@ -18,12 +22,14 @@ import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../so
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
 import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
+import { cliCommand, rootFlag } from '../../../lifecycle/package.js';
+import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
 import {
-  PLAN_ENV, PLAN_FILE, REPORT_FILE, resultFile, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan, type RenderUnit,
-  type UnitOutcome,
+  PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
@@ -36,7 +42,12 @@ export { screenshotsComparable };
 export const KIT_CONFIG = '.izzy-ds/web/playwright.config.mjs';
 export const KIT_SPEC = '.izzy-ds/web/rendered.spec.mjs';
 
-const SETUP = 'web:rendered:setup';
+/** The not-run unit of a web app with no rendered options (the unit setup excuses with a gap). */
+export const RENDERED_SETUP_UNIT = 'web:rendered:setup';
+const SETUP = RENDERED_SETUP_UNIT;
+const SPECS = 'web:rendered:specs';
+const BROWSER = 'web:rendered:browser';
+const GALLERY = 'web:rendered:gallery';
 const IMPECCABLE = 'web:rendered:impeccable';
 const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
 const STORYBOOK_A11Y_LEVEL = 'web:rendered:storybook-a11y:wcag-level';
@@ -133,11 +144,11 @@ export function planUnits(
 }
 
 /** The Playwright json report's error for each test (by title), and its run-wide error, if any. */
-async function reportErrors(root: string): Promise<{ byTitle: Map<string, string>; runWide: string | null }> {
+async function reportErrors(root: string, file: string): Promise<{ byTitle: Map<string, string>; runWide: string | null }> {
   const byTitle = new Map<string, string>();
   let report: unknown;
   try {
-    report = JSON.parse(await readTextSafe(root, REPORT_FILE));
+    report = JSON.parse(await readTextSafe(root, file));
   } catch {
     return { byTitle, runWide: null };
   }
@@ -158,9 +169,9 @@ async function reportErrors(root: string): Promise<{ byTitle: Map<string, string
   return { byTitle, runWide: typeof first === 'string' ? first.replace(ANSI, '').split('\n').slice(0, 6).join(' ') : null };
 }
 
-async function readOutcome(root: string, id: string): Promise<UnitOutcome | null> {
+async function readOutcome(root: string, id: string, results: string): Promise<UnitOutcome | null> {
   try {
-    const o = JSON.parse(await readTextSafe(root, resultFile(id))) as UnitOutcome | null;
+    const o = JSON.parse(await readTextSafe(root, resultFile(id, results))) as UnitOutcome | null;
     return o !== null && typeof o === 'object' && o.id === id ? o : null;
   } catch {
     return null;
@@ -168,6 +179,9 @@ async function readOutcome(root: string, id: string): Promise<UnitOutcome | null
 }
 
 // ---- outcomes to units ----
+
+/** A unit's '#screenshot' unit id: renderedUnitId's for a gallery entry, the route unit's id + '#screenshot' for a route. */
+const shotUnitOf = (u: RenderUnit) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
 
 interface Built {
   unit: string;
@@ -203,7 +217,20 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
 
 export type Impeccable = { findings: Finding[] } | { error: string };
 
-export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean): CheckUnitResult[] {
+/**
+ * The screenshot update command a rendered finding prints: the pinned izzy-ds prefix (lifecycle/package.ts
+ * cliCommand), `--root` when the reader's shell in `cwd` would reach another project (rootFlag), and the run's tier when
+ * it isn't the command's default, pr: nightly renders brands and units pr never records (Codex review of PR #29, F10).
+ */
+export async function screenshotUpdateCommand(root: string, packageDir: string, tier: Tier, cwd: string = process.cwd()): Promise<string> {
+  const cli = await cliCommand(root, packageDir);
+  return `${cli}${await rootFlag(root, cwd)} web update-screenshots${tier === 'pr' ? '' : ` --tier ${tier}`}`;
+}
+
+/** `update` is the screenshot update command the reader types (screenshotUpdateCommand), for the messages that name it. */
+export function unitResults(
+  u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update = 'izzy-ds web update-screenshots',
+): CheckUnitResult[] {
   const out: CheckUnitResult[] = [];
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
@@ -232,7 +259,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     out.push(resultOf(main));
   }
   if (u.checks.includes('visual')) {
-    const shot = built(u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
+    const shot = built(shotUnitOf(u));
     const finding = (rule: string, message: string): Finding => ({
       rule, scope: 'web', stage: 'rendered', message, snippet: u.screenshot, render: renderOf(u, undefined, 'screenshot'),
     });
@@ -242,9 +269,9 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     } else if (o.error !== undefined) shot.errors.push(o.error);
     else if (o.visual === undefined) shot.errors.push('the screenshot check recorded no result');
     else if (o.visual.status === 'diff') {
-      shot.findings.push(finding('web/visual-diff', `the page no longer matches screenshot ${u.screenshot}.png${o.visual.message ? `: ${o.visual.message}` : ''}; if the change is intended, run izzy-ds web update-screenshots`));
+      shot.findings.push(finding('web/visual-diff', `the page no longer matches screenshot ${u.screenshot}.png${o.visual.message ? `: ${o.visual.message}` : ''}; if the change is intended, run ${update}`));
     } else if (o.visual.status === 'missing') {
-      shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run izzy-ds web update-screenshots on linux (the pinned CI image) and commit it`));
+      shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run ${update} on linux (the pinned CI image) and commit it`));
     }
     out.push(resultOf(shot));
   }
@@ -380,12 +407,121 @@ async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
 }
 
 /**
+ * The unit for a gallery that shows nothing of the spec components and has no route to render: not-run, naming what to
+ * add. Null when there is a state or a route to render, or no component. (A component with some states missing is the
+ * check layer's `web:coverage` unit.)
+ */
+/**
+ * The environment of the build and the server over the process's own. astro preview and astro dev (7.2 and later) detach
+ * and exit 0 when they see an AI coding agent (AI_AGENT, CLAUDECODE); the stage owns its server and stops it, so Astro's
+ * documented opt-out keeps both in the foreground (docs: guides/build-with-ai, "Background mode").
+ */
+export function renderedEnv(kind: 'states-route' | 'storybook'): Record<string, string> {
+  return {
+    IZZY_DS_PSEUDO: '1',
+    ASTRO_PREVIEW_BACKGROUND: '0',
+    ASTRO_DEV_BACKGROUND: '0',
+    ...(kind === 'storybook' ? { STORYBOOK_DISABLE_TELEMETRY: '1' } : {}),
+  };
+}
+
+export function galleryGap(components: readonly string[], entries: readonly GalleryEntry[], routes: readonly string[], kind: 'states-route' | 'storybook'): CheckUnitResult | null {
+  if (components.length === 0 || entries.length > 0 || routes.length > 0) return null;
+  const add = kind === 'storybook'
+    ? 'add a story for each, with a title that ends in its name'
+    : "add a <Component>.states.ts file beside each component's gallery file (src/izzy-ds/gallery/ in a project izzy-ds init set up)";
+  return plain(GALLERY, 'not-run', `the gallery shows no state of ${components.join(', ')}, so none is rendered; ${add}`);
+}
+
+// ---- the run folder (Codex review of PR #29, F05, F02) ----
+
+// A run folder's name: this host (a hash of its name), the izzy-ds process, and a random part. Two runs in one checkout
+// never share one, so neither reads the other's plan, report or outcomes.
+const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
+const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
+const processGone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+
+/**
+ * Removes the run folders a stopped run left (a signal or a crash ends izzy-ds before its `finally`): only this host's,
+ * and only those whose process is gone, so a run still going, here or on another host sharing the checkout, keeps its
+ * own. A leftover never breaks a run (each has its own folder); this keeps them from piling up.
+ */
+export async function sweepRuns(root: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(await resolveInside(root, RUNS_DIR));
+  } catch {
+    return; // no runs folder yet, or one izzy-ds can't read: nothing of its own to sweep
+  }
+  const host = hostTag();
+  for (const name of names) {
+    const m = RUN_NAME.exec(name);
+    if (m === null || m[1] !== host || Number(m[2]) === process.pid || !processGone(Number(m[2]))) continue;
+    await removeTreeSafe(root, `${RUNS_DIR}/${name}`).catch(() => undefined); // another run swept it, or it can't be: left
+  }
+}
+
+/** A new run folder's layout (nothing is written yet). */
+export const newRun = (): RunLayout => runLayout(`${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`);
+
+/**
+ * The run's Playwright config: the installed kit config with this run's paths. Its relative paths would resolve against
+ * the run folder, so every one is given absolute: the tests (the kit folder), outputDir and the json report in the run
+ * folder, and, for an update, the screenshots into the run folder, where izzy-ds takes them from (publishScreenshots).
+ */
+export async function runConfig(root: string, run: RunLayout, update: boolean): Promise<string> {
+  const kit = await resolveInside(root, KIT_CONFIG);
+  const dir = await resolveInside(root, run.dir);
+  const at = (rel: string) => JSON.stringify(path.join(dir, path.relative(run.dir, rel)));
+  return [
+    "// izzy-ds's Playwright config for one rendered run: the kit's own, with this run's paths. Written and removed by izzy-ds.",
+    `import kit from ${JSON.stringify(pathToFileURL(kit).href)};`,
+    'export default {',
+    '  ...kit,',
+    `  testDir: ${JSON.stringify(path.dirname(kit))},`,
+    `  outputDir: ${at(run.output)},`,
+    `  reporter: [['json', { outputFile: ${at(run.report)} }]],`,
+    ...(update ? [`  snapshotPathTemplate: ${JSON.stringify(`${path.join(dir, path.relative(run.dir, run.shots))}${path.sep}{arg}{ext}`)},`] : []),
+    '};',
+    '',
+  ].join('\n');
+}
+
+/**
+ * An update run's screenshots go to the run folder; each one its unit recorded is written to SCREENSHOTS_DIR through
+ * writeFileSafe, so a linked folder or a linked screenshot there is refused, never written through (F02). Returns the
+ * error of each screenshot unit that couldn't be written, by unit id.
+ */
+async function publishScreenshots(root: string, run: RunLayout, recorded: { shotUnit: string; screenshot: string }[]): Promise<Map<string, string>> {
+  const failed = new Map<string, string>();
+  for (const { shotUnit, screenshot } of recorded) {
+    const dest = `${SCREENSHOTS_DIR}/${screenshot}.png`;
+    try {
+      await writeFileSafe(root, dest, await readBytesSafe(root, `${run.shots}/${screenshot}.png`));
+    } catch (err) {
+      failed.set(shotUnit, `couldn't write ${dest}: ${errorText(err)}`);
+    }
+  }
+  return failed;
+}
+
+/**
  * The rendered stage of a web project. `mode.update` writes every screenshot (izzy-ds web update-screenshots).
  * Throws nothing a project can cause: what stops the stage is the `web:rendered:setup` unit's error.
  */
 export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { update: boolean } = { update: false }): Promise<CheckUnitResult[]> {
   const r = ctx.options.rendered;
-  if (r === null) return [plain(SETUP, 'not-run', 'no rendered options')];
+  if (r === null) {
+    return [plain(SETUP, 'not-run', 'no rendered options: set platforms.web.options.rendered in .izzy-ds/config.json (a build, a server and a ' +
+      'gallery of component states) to render components in a browser; izzy-ds init writes it for an Astro project and for a Storybook project; a React/Vite app without Storybook gets source checks only, and its rendered checks need Storybook or your own options')];
+  }
   const themesFile = `${webDistDir(ctx.config)}/themes.json`;
   let themes: ThemesManifest;
   try {
@@ -395,9 +531,22 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run izzy-ds build` : `${themesFile}: ${errorText(err)}`)];
   }
   const configs = renderMatrix(themes, ctx.config, pseudoLocaleOf(ctx.options, ctx.config), ctx.tier);
-  const components = ctx.scope.all ? ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name) : ctx.scope.components;
-  const routes = ctx.scope.all || ctx.scope.files.length > 0 ? r.routes : [];
-  if (configs.length === 0 || (components.length === 0 && routes.length === 0)) return [];
+  const webSpecs = ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name);
+  const components = ctx.scope.all ? webSpecs : ctx.scope.components;
+  // A call with `all` or with files owes the platform-wide answer (check/rendered.ts stores what it returns as the
+  // platform's whole '@platform' result); a call for components only (no files) owes none.
+  const platformWide = ctx.scope.all || ctx.scope.files.length > 0;
+  const routes = platformWide ? r.routes : [];
+  if (configs.length === 0) return [];
+  if (components.length === 0 && routes.length === 0) {
+    // A project with nothing to render says so in every call that owes the platform-wide answer, a file-scoped one
+    // included: an empty answer there would be cached as the platform's pass (Codex review of PR #29, F03). A project
+    // that has web specs answers a call naming none of them with nothing.
+    return platformWide && webSpecs.length === 0 && r.routes.length === 0
+      ? [plain(SPECS, 'not-run', 'no component spec lists web, so there is nothing to render; ' +
+        "write a spec for each web component (its platforms list web) and give it states in the gallery")]
+      : [];
+  }
   for (const kit of [KIT_CONFIG, KIT_SPEC]) {
     try {
       await readTextSafe(ctx.root, kit);
@@ -408,9 +557,15 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   }
 
   let running: Running | null = null;
+  const run = newRun();
   try {
+    await sweepRuns(ctx.root);
     const p = await projectOf(ctx);
-    const env = { IZZY_DS_PSEUDO: '1', ...(r.gallery.kind === 'storybook' ? { STORYBOOK_DISABLE_TELEMETRY: '1' } : {}) };
+    const update = await screenshotUpdateCommand(ctx.root, ctx.config.packageDir, ctx.tier);
+    // before the build and the server: with no browser to render in, nothing else is worth starting
+    const noBrowser = await missingChromium(p.dir);
+    if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
+    const env = renderedEnv(r.gallery.kind);
     if (r.build !== null) await runBuild(r.build, p.dir, env, r.startTimeoutMs);
     let baseUrl: string;
     if (r.gallery.kind === 'storybook') {
@@ -425,21 +580,24 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const { unique: entries, collided } = splitCollisions((await galleryEntries(r.gallery, baseUrl, p.dir)).filter((e) => wanted.has(e.component)));
     const collisions = collided.flatMap(({ component, state, entries: same }) => configs.map((c) => plain(renderedUnitId('web', component, state, c), 'error',
       `${same.length} gallery entries give ${component}/${state} (${same.map((e) => e.storyId ?? `${e.component}/${e.state}`).join(', ')}); a unit id names one, so none is checked`)));
-    if (entries.length === 0 && routes.length === 0) return collisions;
+    if (entries.length === 0 && routes.length === 0) {
+      const gap = galleryGap(components, entries, routes, r.gallery.kind);
+      return gap === null ? collisions : [gap, ...collisions];
+    }
     const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
-    const plan: RenderPlan = { v: 1, root: ctx.root, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
+    const plan: RenderPlan = { v: 1, root: ctx.root, results: run.results, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
 
-    for (const u of units) await removeFileSafe(ctx.root, resultFile(u.id)); // never a stale outcome for this run
-    await removeFileSafe(ctx.root, REPORT_FILE);
-    await writeFileSafe(ctx.root, PLAN_FILE, `${JSON.stringify(plan, null, 2)}\n`);
+    // the run's own folder, new: no outcome, report or screenshot in it is another run's, or stale
+    await writeFileSafe(ctx.root, run.plan, `${JSON.stringify(plan, null, 2)}\n`);
+    await writeFileSafe(ctx.root, run.config, await runConfig(ctx.root, run, mode.update));
     const runner = await binOf(p.dir, '@playwright/test', 'playwright');
-    const ran = await spawnRunner([process.execPath, runner, 'test', '-c', path.join(ctx.root, KIT_CONFIG)], p.dir, {
-      [PLAN_ENV]: path.join(ctx.root, PLAN_FILE),
+    const ran = await spawnRunner([process.execPath, runner, 'test', '-c', await resolveInside(ctx.root, run.config)], p.dir, {
+      [PLAN_ENV]: await resolveInside(ctx.root, run.plan),
       [UPDATE_ENV]: mode.update ? 'all' : '',
     }, RUNNER_GRACE_MS);
 
     const comparable = screenshotsComparable(process.platform);
-    const report = await reportErrors(ctx.root);
+    const report = await reportErrors(ctx.root, run.report);
     const runError = ran.code === 0 || ran.code === 1 ? null
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
     const a11y = await storybookA11yAt(ctx, p, configs, entries, {
@@ -448,14 +606,22 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection);
 
+    const outcomes = new Map<string, UnitOutcome | null>();
+    for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
+    const unpublished = mode.update
+      ? await publishScreenshots(ctx.root, run, units.filter((u) => u.screenshot !== '' && outcomes.get(u.id)?.visual?.status === 'updated')
+        .map((u) => ({ shotUnit: shotUnitOf(u), screenshot: u.screenshot })))
+      : new Map<string, string>();
+
     const results: CheckUnitResult[] = [];
     for (const u of units) {
-      const outcome = (await readOutcome(ctx.root, u.id)) ?? {
+      const outcome = outcomes.get(u.id) ?? {
         id: u.id,
         error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
           `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
       };
-      results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable));
+      const unit = unitResults(u, outcome, imp.byId.get(u.id), comparable, update);
+      results.push(...unit.map((r) => (unpublished.has(r.unit) ? plain(r.unit, 'error', unpublished.get(r.unit)!) : r)));
     }
     if (imp.unit !== null) results.push(imp.unit);
     results.push(...a11y.units, ...collisions);
@@ -464,5 +630,6 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     return [plain(SETUP, 'error', errorText(err))];
   } finally {
     await running?.stop();
+    await removeTreeSafe(ctx.root, run.dir).catch(() => undefined); // a folder left here is a stopped run's: sweepRuns
   }
 }

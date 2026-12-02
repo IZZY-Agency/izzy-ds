@@ -287,7 +287,7 @@ function specFileUnits(problems: SpecProblem[]): CheckUnitResult[] {
 }
 
 // Every installed tool must be pinned in compat.json at exactly its version; each mismatch is its own error unit.
-async function compareCompat(
+export async function compareCompat(
   pa: PreparedAdapter,
   root: string,
   compat: () => Promise<Compat>,

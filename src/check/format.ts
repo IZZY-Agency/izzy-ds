@@ -58,6 +58,8 @@ export function formatHuman(report: CheckReport, run: FormatOptions = {}): strin
   const lines = [`izzy-ds check · tier ${report.tier} · stages ${report.stages.join(', ') || '-'}${coreOnly}`];
   for (const u of ev.errors) lines.push(unitLine('ERROR', u));
   for (const u of ev.blockingNotRun) lines.push(unitLine('NOT-RUN', u));
+  // GAP is the config's own word: a not-run unit a gap excused, with the gap's reason, so a passing check still says what did not run
+  for (const g of ev.excused) lines.push(unitLine('GAP', { unit: g.unit, detail: g.reason }));
   for (const u of ev.blockingFails) lines.push(unitLine('FAIL', u));
   for (const u of ev.skippedLocally) lines.push(unitLine('CI-ONLY', u));
   for (const f of ev.newFindings) lines.push(findingLine('FAIL', f));

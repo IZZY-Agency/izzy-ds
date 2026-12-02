@@ -62,6 +62,7 @@ describe('ci.yml', () => {
         'npm ci --omit=optional --prefix test/fixtures/web-next-eslint',
         'npm ci --prefix test/fixtures/web-tailwind-plugin',
         'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web',
+        'IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts',
       ]);
     });
   });

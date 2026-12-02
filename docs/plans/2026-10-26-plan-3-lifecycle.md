@@ -1965,7 +1965,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   Its `hooks` are impeccable's listings. Agents default to those detected, or `['claude-code','codex']` when none is found. Its `next` lines are printed after the plan is applied, when its own steps 5–6 have installed izzy-ds at that version, so they name `<cli>` = `localCli(packageDir)`:
   - `Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.`
   - `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run <cli> init --page for the developer to approve.`
-  - `Then run <cli> init --scaffold … (see the izzy-ds skill's init playbook).` When `packageDir` isn't `.`, the line reads `<cli> init --scaffold --package-dir <dir> …`.
+  - `Then run <cli> init --scaffold --agents <agents> --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).` When `packageDir` isn't `.`, the line reads `<cli> init --scaffold --package-dir <dir> --agents …`, and an explicit `--platforms` follows `--agents`. The required flags and their placeholders come from `SCAFFOLD_REQUIRED` (`src/lifecycle/scaffold-flags.ts`), the list `init --scaffold` checks, so the line never hides a required flag (guide finding 2).
 - **`planSetup`** covers spec §9.1 step 4 and §9.2. In a home or `both` repo it requires `PRODUCT.md`, or throws `PlanError('invalid')`: `run /impeccable init first`. A consumer gets its PRODUCT.md from `sync`. It calls `detectPackageManager(root, opts.packageDir ?? '.')` (errors return 2), which sets `plan.packageManager` and `plan.packageDir`. `opts.owners`, when given, goes through `parseOwners` (one owner per line); an `OwnersError` becomes `PlanError('invalid')` naming the owner. For a consumer it then fetches once, `fetched = fetchHomeArtifact(root, parseHomeSpec(opts.home))`, and steps 1, 2 and 9 use that one result. Then it plans:
   1. A `create` for `.izzy-ds/config.json`, built through `parseConfig`:
      - Every scope is `strict` for `init` and `observe` for `adopt`.
@@ -1995,10 +1995,11 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
 
   Its `next` lines:
   - For home and both only: `Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.`
-  - `Ask the developer to run <cliCommand(root, packageDir)> trust in a terminal.` After the wire plan, that is the local binary.
   - `In Codex, open /hooks and approve the izzy-ds and impeccable hooks.`
   - `Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).`
-  - `Build Button through the full loop on every platform (new-component playbook).`
+  - `Build Button through the full loop on every platform, starting from its spec: copy .izzy-ds/templates/specs/component.md to specs/components/button.md and fill it in with the developer.`
+
+  No line names a command that isn't built or a playbook that isn't written (guide finding 3): the `trust` line returns with Task 17, the new-component playbook pointer with Task 18.
 - **`plannedContents`** replays the given steps in order into a map of repo-relative path → contents, the result each step would leave:
   - a `create` gives its `contents`, and an `integrate` its `after`
   - a `managed-block` gives `upsertBlock(<the map's text for the path, else its disk text, else ''>, path, marker, block)`. A `BlockError` leaves the path out, and `finalizePlan` reports that conflict.
@@ -2375,6 +2376,8 @@ git commit -m "feat(lifecycle): izzy-ds remove reverses journaled edits and deta
 
 ### Task 17: The trust store, native executables and `izzy-ds trust`
 
+When this task lands, `planSetup`'s next steps get back the line `Ask the developer to run <cliCommand(root, packageDir)> trust in a terminal.`, left out while `trust` isn't built (guide finding 3).
+
 **Files:**
 - Create: `src/lifecycle/trust/store.ts`, `src/lifecycle/trust/kit-integrity.ts`, `src/cli/commands/trust.ts`
 - Modify: `src/cli/program.ts`, `src/check/core-checks.ts` (one import line and one `kitIntegrityCheck` entry in the array literal), `test/repo/hygiene.test.ts` (one `WRITE_ALLOWLIST` line for `src/lifecycle/trust/store.ts`, Global Constraints)
@@ -2472,6 +2475,8 @@ git commit -m "feat(lifecycle): per-machine trust store covering config, package
 
 ### Task 18: The `izzy-ds` skill and its playbooks (after Tasks 13–17, 22 and 23, after Plans 1–2 merge, and after the unslop plan's Task 5)
 
+When `new-component.md` lands, `planSetup`'s Button line points at it again (`… (new-component playbook)`), as it points at the spec template until then (guide finding 3).
+
 **Files:**
 - Create: `skills/izzy-ds/playbooks/init.md`, `adopt.md`, `new-component.md`, `token-change.md`, `migration-wave.md`, `skills/izzy-ds/reference/proposal.md`
 - Modify: `skills/izzy-ds/SKILL.md` (replaces Task 5's placeholder)
@@ -2509,7 +2514,7 @@ license: MIT AND CC-BY-4.0
     1. `npx --prefix=/ izzy-ds@<version> init`, show the diff, get approval, then the `apply --plan <digest>` command init printed.
     2. `/impeccable init`.
     3. Set up the brand through impeccable new-work or an existing brand file, into `.izzy-ds/adoption/proposal.json` per `reference/proposal.md`. Map every appearance the product has. One is enough, and every mapped appearance must name the same tokens.
-    4. `npx izzy-ds init --page`; the developer approves on the page.
+    4. `npx izzy-ds init --page`, which writes a read-only page: the developer reads it, and the approval is recorded in `proposal.json` (`approved: true`, or `skip: true`, per cluster, only on the developer's word); `init --page` again after each change.
     5. `npx izzy-ds init --scaffold …`, then apply.
     6. Draft the foundations specs with the developer.
     7. Take Button through new-component on every platform.

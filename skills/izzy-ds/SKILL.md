@@ -3,3 +3,53 @@ name: izzy-ds
 description: Set up and run izzy-ds, the kit that makes a team's own design system enforceable for AI agents on web, SwiftUI and Jetpack Compose. Use when installing izzy-ds in a new or existing project, adding or changing a component or token, syncing a design-system home repository, migrating raw values to tokens, or when an izzy-ds command, plan or hook message appears.
 license: MIT AND CC-BY-4.0
 ---
+
+# izzy-ds
+
+The izzy-ds command line does the mechanical steps: it plans changes, applies them, builds the token files and checks the project. You do the work that needs a decision, with the developer. The kit never invents a value. Neither do you.
+
+This version covers a new web project: `init`, `build` and `check`. Playbooks, commands and platforms the kit does not have yet are named below, so you never reach for one that is not there.
+
+## Hard rules
+
+- Show the developer `.izzy-ds/plan.diff`, including its hooks section, and get their approval before you run `apply`. Run the `apply --plan <digest>` line the planning command printed, and no other.
+- Never run `izzy-ds trust`. It is not built in this version. When a message asks the developer to trust the repository, tell them it is not built yet.
+- Never edit a generated file: anything `build` writes (`dist/`, the token outputs, `specs/index.md`, the DESIGN.md front matter). Never edit `.izzy-ds/baseline.json`, `.izzy-ds/journal.json` or `.izzy-ds/manifest.json`. Change the source and run `build` again.
+- Use exact versions. Never write a version range or a floating tag such as `latest`.
+- Run izzy-ds the way the last line the CLI printed names it. Before the first install that is `npx --prefix=/ izzy-ds@<version> --root <root> <command>`. After it, that is `<packageDir>/node_modules/.bin/izzy-ds <command>`. The playbooks write `npx izzy-ds <command>` for short. That runs the installed copy only when `packageDir` is `.`. Copy the printed form, and do not retype it from memory.
+- Never invent content. A colour, a name, a locale, an accessibility level, an owner, a brand or a product fact is the developer's decision. Ask. If nothing answers, leave it out and say so.
+
+## Which playbook
+
+| You are | Read |
+| --- | --- |
+| Setting up izzy-ds on a new project | `playbooks/init.md` |
+| Writing or reading `.izzy-ds/adoption/proposal.json` | `reference/proposal.md` |
+| Reviewing a screen for generic design | `unslop.md` |
+
+Not written in this version: the adopt, new-component, token-change and migration-wave playbooks. If the work needs one, say so to the developer. Do not improvise it from this file.
+
+## Commands
+
+Every row is built. Run a command as the hard rules say.
+
+| Command | What it does |
+| --- | --- |
+| `init` | Plans the wiring of izzy-ds into the repository. Writes only `.izzy-ds/plan.json` and `.izzy-ds/plan.diff`. |
+| `init --scaffold` | Plans the project setup, after the wiring is applied. Needs `--role`, `--locales`, `--source-locale` and `--a11y`. |
+| `init --page` | Renders `.izzy-ds/adoption/proposal.html` from `.izzy-ds/adoption/proposal.json`. |
+| `apply` | Applies the plan in `.izzy-ds/plan.json`. Use it with `--plan <digest>`, after the developer has approved the diff. |
+| `build` | Writes the generated files from the token source. |
+| `check` | Checks tokens, specs, source and rendered components. Exits 0 when nothing blocks. |
+| `sync` | In a consumer repository, plans mirroring the pinned home. Not used by the init playbook. |
+| `web update-screenshots` | Records the screenshots the rendered stage compares. Not used by the init playbook. |
+
+Not built in this version: `scan`, `trust`, `update`, `adopt`, `migrate`, `remove`, `doctor`, `attest`.
+
+Each of them exits 2 and prints that it is not built. The `scan` message names the web setup guide. If a message tells you to run one of them, do not. The hook command the agent hooks run is not built either: it exits 0 and prints nothing, so an edit is never blocked.
+
+Exit codes of `init`: 0 planned or written, 1 planned with conflicts (`apply` refuses it until they are resolved), 2 an error.
+
+## Credits
+
+`unslop.md` adapts [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)) and is licensed CC BY 4.0; the rest of the skill is MIT.

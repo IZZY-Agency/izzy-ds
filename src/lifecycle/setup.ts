@@ -40,10 +40,11 @@ import { cliCommand } from './package.js';
 import { BlockError, upsertBlock } from './plan/blocks.js';
 import { finalizePlan } from './plan/finalize.js';
 import { blockKey } from './plan/manifest.js';
-import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js';
+import { PlatformPatchError, excusePlatformUnits, mergePlatformPatch } from './plan/platform-patch.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan } from './plan/types.js';
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
+import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
@@ -387,7 +388,7 @@ const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.l
 
 // A re-run's explicit options must agree with the config on disk: init never edits a config it didn't just create, so
 // a different value is the config's to change, through `update`.
-const REQUIRED_FLAGS = new Set(['--role', '--locales', '--source-locale', '--a11y']);
+const REQUIRED_FLAGS = new Set(SCAFFOLD_REQUIRED.map((f) => f.flag));
 function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   const differs: [flag: string, given: string, current: string][] = [];
   const check = (flag: string, given: string | undefined, current: string, same = given === current) => {
@@ -535,7 +536,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
   if (!consumer) steps.push(...(await foundationSteps(root, config, pkgRoot)));
 
-  // 4. the adapters' install steps; their config patches are folded into step 1's config
+  // 4. the adapters' install steps; their config patches are folded into step 1's config (a re-run's into `config` alone)
+  const installNext: string[] = [];
+  let rerunText = configStep === null ? await readTextOptional(root, CONFIG_PATH) : null;
   for (const p of chosen) {
     const adapter = deps.adapters.find((a) => a.platform === p);
     if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
@@ -556,12 +559,31 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         const checked = target?.optionsSchema.safeParse(s.patch.options);
         if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
       }
+      const { uncovered, next: manual, ...step } = s; // the reports are setup's to read: they never reach the plan's steps
+      installNext.push(...(manual ?? [])); // changes the developer makes by hand after the apply (F06, F08)
       if (configStep === null) {
-        steps.push(s); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
+        // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing, and an
+        // on-disk config's level is the project's: a re-run never lowers it. PR #29 review F09: every later step (the next
+        // adapter, the product facts, the build's --only-write) plans from the config this apply leaves, so the patch is
+        // folded into `config` as apply folds it into the file, level and gaps as they are.
+        steps.push(step);
+        try {
+          rerunText = mergePlatformPatch(rerunText ?? `${JSON.stringify(config)}\n`, s.platform, s.patch);
+        } catch (e) {
+          if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);
+          throw e;
+        }
+        config = parsedConfig(rerunText);
         continue;
       }
       try {
         configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
+        // a platform with a unit its install can't run is set up at the level it can meet (design §7.1), not at strict,
+        // which would block the first check on it and refuses gaps. Only a config created now at strict is lowered.
+        if (uncovered !== undefined && uncovered.length > 0 && level === 'strict') {
+          configStep.contents = excusePlatformUnits(configStep.contents, s.platform, uncovered);
+          notes.push(`${s.platform} is set up at level baseline, not strict, with a gap for ${uncovered.map((u) => u.unit).join(', ')}. ${uncovered.map((u) => u.note).join(' ')}`);
+        }
       } catch (e) {
         if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);
         throw e;
@@ -609,10 +631,17 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       : [
           'Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.',
         ]),
-    `Ask the developer to run ${cli} trust in a terminal.`,
+    // no `trust` line: trust isn't built yet (it exits 2, guide finding 3); it returns with Plan 3 Task 17
     'In Codex, open /hooks and approve the izzy-ds and impeccable hooks.',
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
-    'Build Button through the full loop on every platform (new-component playbook).',
+    // only what exists (guide finding 3): the template is the kit copy step 3 writes; the new-component playbook comes with Task 18
+    // a consumer's checks read specs from its mirror of the home (homeLayout), never its own specs/ (PR #29 review F12)
+    consumer
+      ? `Build Button through the full loop on every platform, starting from its spec, which lives in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/button.md, ` +
+        'fill it in with the developer, rebuild and check the home with its own izzy-ds (its build, then its check), commit, and tag the release izzy-ds-home@<version>. ' +
+        `Then, here, run ${cli} sync --ref izzy-ds-home@<version> and apply its plan: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
+      : `Build Button through the full loop on every platform, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
+    ...installNext,
   ];
   // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step
   await assertPlanBudget(root, steps);

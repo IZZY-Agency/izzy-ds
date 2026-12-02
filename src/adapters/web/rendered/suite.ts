@@ -14,6 +14,8 @@ import type { Browser, Page, TestInfo, expect as Expect, test as Test } from '@p
 import { writeFileSafe } from '../../../core/safe-fs.js';
 import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
 import { appearanceAttributes } from '../tokens/appearance.js';
+import { decoratorRegistration } from '../storybook-registration.js';
+import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
 import { loopingAnimations } from './looping-animations.js';
 import { viewportFor } from './matrix.js';
@@ -95,6 +97,37 @@ export async function storyRendered(page: Pick<Page, 'waitForFunction' | 'evalua
 
 export type SuiteTestInfo = Pick<TestInfo, 'timeout' | 'snapshotPath'>;
 
+/** What a rendered page's <html> says about its configuration (null: the attribute is absent). */
+export interface PageConfig {
+  brand: string | null;
+  theme: string | null;
+  contrast: string | null;
+  dir: string | null;
+  lang: string | null;
+}
+
+/**
+ * Why a page is not in the configuration its unit names, or null when it is: <html> must carry the unit's brand
+ * (`data-brand`), appearance (`data-theme`, and `data-contrast="more"` exactly when the appearance is high-contrast),
+ * direction (`dir`) and locale (`lang`, case-insensitive as BCP 47 is). A page the gallery didn't put in that
+ * configuration (a Storybook preview without the izzy-ds decorator, a page that ignores the query) would otherwise be
+ * judged and screenshotted under a configuration it doesn't show (PR #29 review F06).
+ */
+export function pageConfigProblem(had: PageConfig, c: RenderConfig, storybook: boolean): string | null {
+  const attrs = appearanceAttributes(c.appearance);
+  const want: PageConfig = { brand: c.brand, theme: attrs['data-theme'], contrast: attrs['data-contrast'] ?? null, dir: c.direction, lang: c.locale };
+  const same = (k: keyof PageConfig) => (k === 'lang' ? want.lang?.toLowerCase() === had.lang?.toLowerCase() : want[k] === had[k]);
+  const names: Record<keyof PageConfig, string> = { brand: 'data-brand', theme: 'data-theme', contrast: 'data-contrast', dir: 'dir', lang: 'lang' };
+  const off = (Object.keys(names) as (keyof PageConfig)[]).filter((k) => !same(k));
+  if (off.length === 0) return null;
+  const show = (v: string | null) => (v === null ? '(absent)' : JSON.stringify(v));
+  const diff = off.map((k) => `${names[k]} ${show(had[k])}, not ${show(want[k])}`).join('; ');
+  return (
+    `the page isn't in the configuration this unit names, so nothing was checked under its name: <html> has ${diff}` +
+    (storybook ? `. Storybook didn't apply the izzy-ds globals to this story: ${decoratorRegistration('.storybook')} (or your Storybook config folder)` : '. The page must set these from its URL (?brand=, ?theme=, ?dir=) and its locale')
+  );
+}
+
 // One unit: a context in its configuration (reduced motion, as every check but the motion pass wants), one page visit.
 async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
   const outcome: UnitOutcome = { id: unit.id };
@@ -118,6 +151,12 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     if (response !== null && response.status() >= 400) throw new Error(`${unit.url} answered HTTP ${response.status()}`);
     if (unit.gallery === 'storybook') await storyRendered(page);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const had = await page.evaluate(() => {
+      const h = document.documentElement;
+      return { brand: h.getAttribute('data-brand'), theme: h.getAttribute('data-theme'), contrast: h.getAttribute('data-contrast'), dir: h.getAttribute('dir'), lang: h.getAttribute('lang') };
+    });
+    const problem = pageConfigProblem(had, unit.config, unit.gallery === 'storybook');
+    if (problem !== null) throw new Error(problem); // the unit's error, as for a page that answered HTTP >= 400
     if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
@@ -153,14 +192,14 @@ export async function renderUnit(
   }
 }
 
-/** One Playwright test per plan unit; each writes `.izzy-ds/cache/web/results/<sha256(id)>.json` under the plan's root. */
+/** One Playwright test per plan unit; each writes `<plan.results>/<sha256(id)>.json` under the plan's root. */
 export function defineRenderedSuite(playwright: RunnerPlaywright): void {
   const { test } = playwright;
   expect = playwright.expect;
   const planPath = process.env[PLAN_ENV];
   if (planPath === undefined || planPath === '') throw new Error(`${PLAN_ENV} is not set: izzy-ds check starts this suite with its plan`);
   const plan = JSON.parse(readFileSync(planPath, 'utf8')) as RenderPlan;
-  if (plan.v !== 1 || !Array.isArray(plan.units)) throw new Error(`${planPath} is not an izzy-ds render plan (v 1)`);
+  if (plan.v !== 1 || !Array.isArray(plan.units) || typeof plan.results !== 'string') throw new Error(`${planPath} is not an izzy-ds render plan (v 1)`);
   const update = process.env[UPDATE_ENV] === 'all';
   for (const unit of plan.units) {
     test(unit.id, async ({ browser }, testInfo) => {
@@ -170,7 +209,7 @@ export function defineRenderedSuite(playwright: RunnerPlaywright): void {
       // A test that timed out (or was interrupted) writes nothing: what its body caught afterwards is Playwright tearing
       // the page down, and runRendered gives the unit the report's own error ("Test timeout of 30000ms exceeded.").
       if (testInfo.status !== 'passed') return;
-      await writeFileSafe(plan.root, resultFile(unit.id), `${JSON.stringify(outcome)}\n`);
+      await writeFileSafe(plan.root, resultFile(unit.id, plan.results), `${JSON.stringify(outcome)}\n`);
     });
   }
 }

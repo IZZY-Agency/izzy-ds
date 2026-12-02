@@ -62,14 +62,16 @@ describe('impeccableBrowserEnv', () => {
     expect(await impeccableBrowserEnv(repoRoot, env)).toEqual({ env: { IMPECCABLE_BROWSER: '/user/chosen/chrome' } });
   });
 
-  it('says so when Playwright has no browser installed, and names npx playwright install chromium', async () => {
+  it("says so when Playwright has no browser installed, and names the project's own playwright install chromium", async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, PLAYWRIGHT_BROWSERS_PATH: tempDir('izzy-ds-no-browsers-') };
     delete env.IMPECCABLE_BROWSER;
     const got = await impeccableBrowserEnv(repoRoot, env);
     expect(got).toHaveProperty('error');
     const error = (got as { error: string }).error;
     expect(error).toContain("Playwright's headless chromium isn't installed");
-    expect(error).toContain('npx playwright install chromium');
+    expect(error).toContain('install chromium');
+    expect(error).toContain('node_modules'); // the project's own Playwright, by its path
+    expect(error).not.toContain('npx');
   }, 60_000);
 });
 
@@ -118,7 +120,7 @@ describe('runImpeccable', () => {
 
 describe('the kit Playwright config', () => {
   it("sets Playwright's default per-test timeout explicitly (30 s), so a slow page is bounded per unit", async () => {
-    const files = kitWebFiles(classifyProject({}, {}), '.');
+    const files = kitWebFiles(classifyProject({}, {}), '.').filter((f) => f.path.startsWith('.izzy-ds/web/'));
     expect(files.map((f) => f.path)).toEqual(['.izzy-ds/web/playwright.config.mjs', '.izzy-ds/web/rendered.spec.mjs']);
     for (const f of files) expect(isRepoPath(f.path)).toBe(true);
     const config = (await import(pathToFileURL(path.join(repoRoot, 'templates/web/playwright.config.mjs')).href)) as { default: { timeout?: number } };

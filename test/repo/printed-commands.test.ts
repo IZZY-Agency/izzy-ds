@@ -48,7 +48,6 @@ const PLANS_0_2: Record<string, number> = {
   'src/spec/index-md.ts': 1,
   'src/spec/integrity.ts': 1,
   'src/spec/parse.ts': 1,
-  'src/adapters/web/index.ts': 2,
   'src/tokens/design-md/mirror.ts': 2,
   'src/adapters/web/rendered/run-rendered.ts': 1,
   'src/adapters/web/source/impeccable-run.ts': 4,

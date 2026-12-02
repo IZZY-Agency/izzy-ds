@@ -5,7 +5,8 @@ izzy-ds is an open-source kit that makes a team's own design system something AI
 **Status:** pre-release, not yet published.
 
 - [Design document](docs/design/2026-10-26-izzy-ds-design.md)
-- [Web setup by hand (W1)](docs/guides/web-w1-setup.md): set up izzy-ds's web checks in a project before `izzy-ds init` exists
+- [Get started on a web project](docs/guides/web-getting-started.md): set a new web project up with `izzy-ds init`, then run `build` and `check`
+- [Web setup by hand (W1)](docs/guides/web-w1-setup.md): set the web checks up by hand, for a project that can't use `init` yet
 - [Credits](CREDITS.md)
 
 ## Credits

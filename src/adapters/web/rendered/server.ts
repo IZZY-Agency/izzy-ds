@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { withHint } from '../../../check/hints.js';
 import { track } from '../process-guard.js';
 
 export interface Running {
@@ -16,6 +17,14 @@ export class ServerError extends Error {
   }
 }
 
+/**
+ * The address every server the rendered stage starts or is told to reach listens on: an address, never `localhost`.
+ * A server told `localhost` (astro preview's default) binds getaddrinfo's first answer, `::1` where IPv6 is on, while
+ * Node's HTTP client resolves `localhost` with AI_ADDRCONFIG, which drops `::1` on a host with no global IPv6 address
+ * (a Docker container, CI's included): there the two never meet.
+ */
+export const LOOPBACK = '127.0.0.1';
+
 const POLL_MS = 250;
 const KILL_AFTER_MS = 5000;
 const STDERR_KEEP = 4000;
@@ -31,6 +40,19 @@ async function answers(url: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// The loopback addresses other than the URL's own host that answer on its port: a server that listens on another
+// loopback address than the client reaches (the localhost split, LOOPBACK) never answers, and the detail says where it did.
+async function answersElsewhere(url: string): Promise<string[]> {
+  const u = new URL(url);
+  const found: string[] = [];
+  for (const host of [LOOPBACK, '[::1]', 'localhost']) {
+    if (host === u.hostname) continue; // URL keeps the brackets of an IPv6 hostname
+    const other = `${u.protocol}//${host}:${u.port}`;
+    if (await answers(`${other}${u.pathname}`)) found.push(other);
+  }
+  return found;
 }
 
 interface Child {
@@ -131,8 +153,14 @@ export async function startServer(cmd: string[], cwd: string, url: string, timeo
       break;
     }
     if (Date.now() >= deadline) {
+      const elsewhere = await answersElsewhere(url);
       await terminate(c);
-      throw new ServerError(cmd, `${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
+      // the hint joins the message through withHint, the one joiner (test/check/hints.test.ts)
+      const hint = elsewhere.length === 0 ? '' : `it answers at ${elsewhere.join(' and ')}: ` +
+        `make the server listen on ${LOOPBACK} (astro preview: --host ${LOOPBACK}) and set baseUrl to http://${LOOPBACK}:<port>, ` +
+        `since localhost can resolve to ::1 for the server and to ${LOOPBACK} only for the client`;
+      const unanswered = withHint(`${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms`, hint);
+      throw new ServerError(cmd, `${unanswered}${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
     }
     await Promise.race([sleep(POLL_MS), c.exited]);
   }

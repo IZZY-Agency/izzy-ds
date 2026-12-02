@@ -71,6 +71,7 @@ const REPORT: CheckReport = {
     errors: [errorUnit],
     observed: [observedFinding],
     skippedLocally: [ciOnly],
+    excused: [],
   },
   coverage: {
     stages: ['freshness', 'spec', 'source', 'rendered'],
@@ -99,7 +100,7 @@ const CLEAN: CheckReport = {
   results: [{ unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'pass', findings: [] }],
   findings: [],
   suppressions: [],
-  evaluation: { exitCode: 0, newFindings: [], blockingNotRun: [], blockingFails: [], errors: [], observed: [], skippedLocally: [] },
+  evaluation: { exitCode: 0, newFindings: [], blockingNotRun: [], blockingFails: [], errors: [], observed: [], skippedLocally: [], excused: [] },
   coverage: {
     stages: ['source'],
     affected: 'all',
@@ -135,6 +136,23 @@ describe('formatHuman', () => {
         '',
       ].join('\n'),
     );
+  });
+
+  it('prints one GAP line per excused unit after the NOT-RUN lines, and leaves the count line as it is', () => {
+    const excused = [{ unit: 'web:rendered:setup', reason: 'nothing to render with\u202E (test input)' }, { unit: 'ios:rendered:setup', reason: 'no simulator' }];
+    const report: CheckReport = {
+      ...REPORT,
+      evaluation: { ...REPORT.evaluation, excused },
+      results: [...REPORT.results, ...excused.map((e): CheckUnitResult => ({ unit: e.unit, scope: e.unit.startsWith('ios') ? 'ios' : 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'd' }))],
+    };
+    const out = lines(formatHuman(report));
+    expect(out.slice(2, 5)).toEqual([
+      'NOT-RUN  web:coverage:Button/disabled  no rendered unit for this state',
+      'GAP      web:rendered:setup  nothing to render with\\u{202E} (test input)',
+      'GAP      ios:rendered:setup  no simulator',
+    ]);
+    expect(out.find((l) => l.includes('not-run'))).toContain('4 not-run (1 blocking)');
+    expect(lines(formatHuman(REPORT)).some((l) => l.startsWith('GAP'))).toBe(false);
   });
 
   it('spot checks: the new finding, the blocking fail above it, and the ci-only unit', () => {
