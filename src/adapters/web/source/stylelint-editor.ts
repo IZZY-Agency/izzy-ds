@@ -1,8 +1,8 @@
 // izzy-ds/stylelint/editor (Plan 4 Task 4): the kit's stylelint config for editors, built when imported. The project's
 // `<packageDir>/izzy-ds.stylelint.config.mjs` re-exports it. The root is found from the editor's working directory.
 import path from 'node:path';
-import { CONFIG_PATH } from '../../../core/config.js';
-import { homeLayout } from '../../../core/layout.js';
+import { CONFIG_PATH, type Config } from '../../../core/config.js';
+import { homeFilesCommand, homeLayout } from '../../../core/layout.js';
 import { loadRegistry, REGISTRY_PATH, type Registry } from '../../../core/registry.js';
 import { readTailwindMap } from '../tokens/output.js';
 import { resolveFromProject } from '../tools.js';
@@ -11,15 +11,16 @@ import { kitStylelintConfig, loadSyntaxes, resolveOptional } from './stylelint-c
 import { pluginPath } from './stylelint-rules.js';
 import { runnableCli } from '../../../lifecycle/package.js';
 
-// In a project, a missing registry is an error to fix: run the build. The error is printed only, in the editor, whose
-// working folder isn't the reader's shell: runnableCli's form with --root, which runs from any folder (pinned2).
-async function registryAt(root: string, packageDir: string, registryRoot: string): Promise<Registry> {
+// In a project, a missing registry is an error to fix: run the command that restores it for the role (homeFilesCommand:
+// a consumer syncs its home's, PR #37 review G09). The error is printed only, in the editor, whose working folder isn't
+// the reader's shell: runnableCli's form with --root, which runs from any folder (pinned2).
+async function registryAt(root: string, config: Config, registryRoot: string): Promise<Registry> {
   try {
     return await loadRegistry(registryRoot);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    const cli = await runnableCli(root, packageDir, undefined, { selectRoot: true });
-    throw new Error(`izzy-ds: no ${REGISTRY_PATH} under ${registryRoot}; run ${cli} build`, { cause: err });
+    const cli = await runnableCli(root, config.packageDir, undefined, { selectRoot: true });
+    throw new Error(`izzy-ds: no ${REGISTRY_PATH} under ${registryRoot}; run ${cli} ${homeFilesCommand(config)}`, { cause: err });
   }
 }
 
@@ -37,7 +38,7 @@ export default kitStylelintConfig({
   strictValuePlugin: found ? resolveFromProject(dir, strictValue) : resolveOptional(dir, strictValue),
   izzyPlugin: pluginPath(),
   syntaxes: await loadSyntaxes(dir),
-  registry: found ? await registryAt(root, config.packageDir, path.join(root, homeLayout(config).registryRoot)) : null,
+  registry: found ? await registryAt(root, config, path.join(root, homeLayout(config).registryRoot)) : null,
   tailwind: await readTailwindMap(root, config),
   feeds: {},
   generated: config.platforms.web?.generated ?? [],

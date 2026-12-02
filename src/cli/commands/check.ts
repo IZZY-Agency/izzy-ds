@@ -7,7 +7,7 @@ import { acceptedHex, acceptFinding, checkReason, CheckUsageError, updateBaselin
 import { TRUST_CACHE_ENV } from '../../check/cache.js';
 import { escapeControls, formatHuman, shortId } from '../../check/format.js';
 import { changedInWorkingTree, changedSince, GitError } from '../../check/git.js';
-import { runCheck, type RunCheckExtras } from '../../check/run.js';
+import { checkRun, type RunCheckExtras } from '../../check/run.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { printedCli, printedTexts } from '../../lifecycle/package.js';
 import { isCI } from '../../core/env.js';
@@ -115,16 +115,11 @@ const JSON_UNSAFE = /[\u007F-\u009F\p{Bidi_Control}\u2028\u2029]/gu;
 const safeJson = (value: unknown): string =>
   JSON.stringify(value, null, 2).replace(JSON_UNSAFE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
-// printedTexts for the project's packageDir. A config that can't be loaded (runCheck reports it) produced no finding
-// that names izzy-ds (every such text is made from the config), so there is nothing to rewrite.
-async function readerTexts(root: string, cwd: string): Promise<(s: string) => string> {
-  let packageDir: string;
-  try {
-    packageDir = (await loadConfig(root)).packageDir;
-  } catch {
-    return (s) => s;
-  }
-  return printedTexts(root, packageDir, undefined, cwd);
+// printedTexts for the package folder the run validated (PR #37 review G04: not one read again after the run). A run
+// with no config (`null`, runCheck reports why) produced no finding that names izzy-ds (every such text is made from the
+// config), so there is nothing to rewrite.
+async function readerTexts(root: string, packageDir: string | null, cwd: string): Promise<(s: string) => string> {
+  return packageDir === null ? (s) => s : printedTexts(root, packageDir, undefined, cwd);
 }
 
 export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras: RunCheckExtras = {}): Promise<0 | 1 | 2> {
@@ -144,10 +139,10 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
     if (stages !== undefined) runOpts.stages = stages;
     if (platforms !== undefined) runOpts.platforms = platforms;
     // io.env everywhere: runCheck's CI detection reads the same environment as --changed's.
-    const report = await runCheck(runOpts, { ...extras, env: io.env });
+    const { report, packageDir } = await checkRun(runOpts, { ...extras, env: io.env });
     // --json prints the report as stored (cliCommand's form, no checkout path); the human report is for the reader's
     // terminal, so each stored izzy-ds command is rewritten there, as apply prints its next steps (printedTexts)
-    io.out(opts.json ? `${safeJson(report)}\n` : formatHuman(report, { platforms, text: await readerTexts(root, io.root) }));
+    io.out(opts.json ? `${safeJson(report)}\n` : formatHuman(report, { platforms, text: await readerTexts(root, packageDir, io.root) }));
     if (opts.updateBaseline) {
       // a run with errors prunes nothing: what it couldn't check proves nothing fixed
       const said =

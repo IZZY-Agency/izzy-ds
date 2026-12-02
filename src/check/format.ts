@@ -26,7 +26,7 @@ export function escapeControls(s: string): string {
 const tag = (t: string): string => `${t.padEnd(8)} `;
 type Text = (s: string) => string;
 const unitLine = (t: string, u: { unit: string; detail?: string }, text: Text): string =>
-  `${tag(t)}${escapeControls(u.unit)}  ${u.detail ? escapeControls(text(u.detail)) : '-'}`;
+  `${tag(t)}${escapeControls(u.unit)}  ${u.detail ? text(escapeControls(u.detail)) : '-'}`;
 
 /**
  * Source: 'file:line', 'file' or '-'. Rendered: '<platform> <component>/<state> @<config>' and the element, if any.
@@ -46,7 +46,7 @@ function rawLocation(f: Finding): string {
 }
 
 const findingLine = (t: string, f: Finding, text: Text): string =>
-  `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${escapeControls(text(f.message))}  [${shortId((f as FingerprintedFinding).id)}]`;
+  `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${text(escapeControls(f.message))}  [${shortId((f as FingerprintedFinding).id)}]`;
 
 /**
  * What the run was asked for that the report doesn't record: `platforms` as passed to runCheck ([] = core only). `text`

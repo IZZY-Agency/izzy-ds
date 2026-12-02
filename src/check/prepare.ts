@@ -1,6 +1,8 @@
+import { posix } from 'node:path';
 import type { Adapter, AdapterContext } from '../core/adapter.js';
 import type { Config } from '../core/config.js';
-import type { Registry } from '../core/registry.js';
+import { homeFilesCommand, homeLayout } from '../core/layout.js';
+import { REGISTRY_PATH, type Registry } from '../core/registry.js';
 import type { CheckScope, CoreCheckContext, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Stage, Tier } from '../core/types.js';
 
@@ -41,6 +43,8 @@ function errorUnit(unit: string, platform: Platform, detail: string): CheckUnitR
 
 export function prepareAdapters(input: {
   root: string;
+  // the pinned izzy-ds a missing registry's detail names, in cliCommand's form (stored; the terminal rewrites it)
+  cli: string;
   config: Config;
   registry: Registry | null;
   specs: Spec[];
@@ -60,8 +64,9 @@ export function prepareAdapters(input: {
       continue;
     }
     if (!input.registry) {
-      const cmd = input.config.role === 'consumer' ? 'izzy-ds sync' : 'izzy-ds build';
-      errors.push(errorUnit(`${platform}:registry`, platform, `dist/registry.json is missing; run \`${cmd}\``));
+      // PR #37 review G03, G09: the registry where this role's layout reads it, and the command that restores it for the role
+      const at = posix.join(homeLayout(input.config).registryRoot, REGISTRY_PATH);
+      errors.push(errorUnit(`${platform}:registry`, platform, `${at} is missing; run ${input.cli} ${homeFilesCommand(input.config)}`));
       continue;
     }
     const platformConfig = input.config.platforms[platform]!;

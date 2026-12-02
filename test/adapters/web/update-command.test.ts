@@ -36,12 +36,13 @@ describe('screenshotUpdateCommand', () => {
 
   it('prints the reader’s form: the project named with --root from another folder, nothing extra from the project', async () => {
     const elsewhere = realpathSync(tempDir('izzy-f10-'));
-    const stored = screenshotUpdateCommand(await cliCommand(root, '.'), 'nightly');
+    // as the findings name it: after `run ` (the seam rewrites only a stored command there, PR #37 review G08)
+    const stored = `run ${screenshotUpdateCommand(await cliCommand(root, '.'), 'nightly')}`;
     const away = (await printedTexts(root, '.', undefined, elsewhere))(stored);
-    expect(away).toBe(`${await printedCli(root, '.', undefined, elsewhere)} web update-screenshots --tier nightly`);
+    expect(away).toBe(`run ${await printedCli(root, '.', undefined, elsewhere)} web update-screenshots --tier nightly`);
     expect(away).toContain(` --root ${root} web update-screenshots`);
     const home = (await printedTexts(root, '.', undefined, root))(stored);
-    expect(home).toBe(`${await printedCli(root, '.', undefined, root)} web update-screenshots --tier nightly`);
+    expect(home).toBe(`run ${await printedCli(root, '.', undefined, root)} web update-screenshots --tier nightly`);
   });
 
   it('with the kit installed, prints the launcher by its absolute path with --root from another folder', async () => {
@@ -50,8 +51,8 @@ describe('screenshotUpdateCommand', () => {
     const stored = screenshotUpdateCommand(await cliCommand(at, '.'), 'pr');
     expect(stored).toBe('./node_modules/.bin/izzy-ds web update-screenshots');
     const elsewhere = realpathSync(tempDir('izzy-f10-'));
-    const away = (await printedTexts(at, '.', undefined, elsewhere))(stored);
-    expect(away).toBe(`${path.join(at, 'node_modules/.bin/izzy-ds')} --root ${at} web update-screenshots`);
+    const away = (await printedTexts(at, '.', undefined, elsewhere))(`run ${stored}`);
+    expect(away).toBe(`run ${path.join(at, 'node_modules/.bin/izzy-ds')} --root ${at} web update-screenshots`);
   });
 });
 

@@ -39,7 +39,7 @@ async function stage(root: string, scope: CheckScope) {
   const config = await loadConfig(root);
   const { specs } = await loadSpecs(root);
   const registry = await loadRegistry(root);
-  const { ready } = prepareAdapters({ root, config, registry, specs, tier: 'pr', scope, adapters: [webAdapter], platforms: ['web'], host: 'linux' });
+  const { ready } = prepareAdapters({ root, cli: 'npx izzy-ds@0.0.0', config, registry, specs, tier: 'pr', scope, adapters: [webAdapter], platforms: ['web'], host: 'linux' });
   const graph = await getGraph({ root, config, specs, prepared: ready });
   return runRenderedStage({ root, tier: 'pr', scope, graph, specs, prepared: ready, digester: createDigester(root), extras: { web: EXTRAS }, readOnly: false });
 }

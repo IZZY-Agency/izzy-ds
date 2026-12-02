@@ -602,7 +602,7 @@ describe('runCheck: complete, pruning and the last report', () => {
       stage: 'spec',
       async run(ctx) {
         const { platforms, host } = selectionOf(ctx);
-        const { ready } = prepareAdapters({ ...ctx, adapters: [web], platforms, host });
+        const { ready } = prepareAdapters({ ...ctx, cli: 'npx izzy-ds@0.0.0', adapters: [web], platforms, host }); // cli: test input
         await getGraph({ root: ctx.root, config: ctx.config, specs: ctx.specs, prepared: ready });
         return [];
       },

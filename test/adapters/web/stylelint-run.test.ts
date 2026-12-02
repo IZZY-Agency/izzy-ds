@@ -19,7 +19,8 @@ import { classifyProject, type WebProject } from '../../../src/adapters/web/proj
 import { installedVersion, resolveFromProject } from '../../../src/adapters/web/tools.js';
 import { compiledRows as compiled, LINTERS, linkKitPackages, runOn } from './run-on.js';
 import { tempDir } from '../../helpers/temp.js';
-import { kitVersion, runnableCli } from '../../../src/lifecycle/package.js';
+import { kitVersion } from '../../../src/lifecycle/package.js';
+import { psWord, shellWord } from '../../../src/lifecycle/shell.js';
 import { installKit } from '../../lifecycle/helpers/install-kit.js';
 
 // test/fixtures/web-css is a test input; its README.md holds the expected findings, written before the runner.
@@ -762,11 +763,18 @@ describe('izzy-ds/stylelint/editor (built)', () => {
 
   // Plans 0-2's printed commands (pinned2): the editor's error is printed only, to a reader whose shell folder the kit
   // can't know, so it names runnableCli's form with --root: the install under packageDir by its absolute path when it is
-  // at this version and runs, else the neutral pinned npx form naming the root.
+  // at this version and runs, else the neutral pinned npx form naming the root. PR #37 review G11: each expected form is
+  // written out for the shell that reads it, not derived from the helper under test.
+  const launcher = (dir: string) => {
+    if (process.platform !== 'win32') return `${shellWord(path.join(dir, 'node_modules', '.bin', 'izzy-ds'))} --root ${shellWord(dir)}`;
+    const exe = psWord(path.win32.join(dir, 'node_modules', '.bin', 'izzy-ds.cmd'));
+    return `${exe.startsWith("'") ? `& ${exe}` : exe} --root ${psWord(dir)}`;
+  };
+  const neutral = (dir: string) => `npx --prefix=/ izzy-ds@${kitVersion()} --root ${process.platform === 'win32' ? psWord(dir) : shellWord(dir)}`;
   it.each([
-    ['at this version', () => kitVersion()],
-    ['at another version', () => '0.0.1'],
-  ])('names a runnable, pinned izzy-ds to build with when the registry is missing and the install is %s', async (_name, version) => {
+    ['at this version', () => kitVersion(), launcher],
+    ['at another version', () => '0.0.1', neutral],
+  ])('names a runnable, pinned izzy-ds to build with when the registry is missing and the install is %s', async (_name, version, expected) => {
     const dir = realpathSync(tempDir('izzy-editor-registry-'));
     try {
       // Test input: the fixture's config, no registry, the kit's packages, and an izzy-ds install at `version`.
@@ -774,11 +782,28 @@ describe('izzy-ds/stylelint/editor (built)', () => {
       copyFileSync(path.join(root, '.izzy-ds/config.json'), path.join(dir, '.izzy-ds/config.json'));
       linkKitPackages(dir, readdirSync(path.join(packageRoot(), 'node_modules')).filter((n) => !n.startsWith('.') && n !== 'izzy-ds'));
       installKit(dir, version());
-      const cli = await runnableCli(dir, '.', undefined, { selectRoot: true });
-      expect(cli).not.toContain('npx izzy-ds@'); // the reader's form, never the stored one
       const r = importEditor(dir);
       expect(r.status).not.toBe(0);
-      expect(r.stderr).toContain(`izzy-ds: no dist/registry.json under ${dir}; run ${cli} build`);
+      expect(r.stderr).toContain(`izzy-ds: no dist/registry.json under ${dir}; run ${expected(dir)} build`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // PR #37 review G09: a consumer's registry is its home's, synced under .izzy-ds/home; its build never writes it, so the
+  // editor names sync
+  it('names sync, not build, when a consumer’s synced registry is missing', async () => {
+    const dir = realpathSync(tempDir('izzy-editor-consumer-'));
+    try {
+      // Test input: the fixture's config as a consumer's (a home pin, no outputs), no synced home, the kit's packages.
+      mkdirSync(path.join(dir, '.izzy-ds'));
+      const own = JSON.parse(readFileSync(path.join(root, '.izzy-ds/config.json'), 'utf8')) as Record<string, unknown>;
+      const home = { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` };
+      writeFileSync(path.join(dir, '.izzy-ds/config.json'), JSON.stringify({ ...own, role: 'consumer', home, outputs: [] }));
+      linkKitPackages(dir, readdirSync(path.join(packageRoot(), 'node_modules')).filter((n) => !n.startsWith('.') && n !== 'izzy-ds'));
+      const r = importEditor(dir);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain(`izzy-ds: no dist/registry.json under ${path.join(dir, '.izzy-ds/home')}; run ${neutral(dir)} sync`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

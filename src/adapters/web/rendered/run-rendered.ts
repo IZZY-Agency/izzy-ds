@@ -22,6 +22,7 @@ import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../so
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
 import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
+import { homeFilesCommand } from '../../../core/layout.js';
 import { cliCommand } from '../../../lifecycle/package.js';
 import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
@@ -531,7 +532,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   } catch (err) {
     const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
     // cliCommand's form, stored in the report; check's terminal output rewrites it for the reader (printedTexts)
-    return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run ${await cliCommand(ctx.root, ctx.config.packageDir)} build` : `${themesFile}: ${errorText(err)}`)];
+    // the command that restores it for the role: a consumer's manifest is its home's, synced (PR #37 review G09)
+    return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run ${await cliCommand(ctx.root, ctx.config.packageDir)} ${homeFilesCommand(ctx.config)}` : `${themesFile}: ${errorText(err)}`)];
   }
   const configs = renderMatrix(themes, ctx.config, pseudoLocaleOf(ctx.options, ctx.config), ctx.tier);
   const webSpecs = ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name);

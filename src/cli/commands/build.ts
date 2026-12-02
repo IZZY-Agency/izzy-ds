@@ -50,8 +50,9 @@ export async function buildCommand(o: {
     const message = err instanceof Error ? err.message : String(err);
     // the error line is the reader's: each izzy-ds command a message names in cliCommand's form is rewritten for the
     // reader's folder, as apply prints its next steps (printedTexts)
-    const text = project === undefined ? message : (await printedTexts(project.root, project.packageDir, undefined, o.root))(message);
-    o.err(`izzy-ds build: ${oneLine(text)}\n`);
+    // escaped first, then the seam, which inserts the printed command as apply prints it (PR #37 review G05)
+    const text = project === undefined ? oneLine(message) : (await printedTexts(project.root, project.packageDir, undefined, o.root))(oneLine(message));
+    o.err(`izzy-ds build: ${text}\n`);
     return 2;
   }
 }

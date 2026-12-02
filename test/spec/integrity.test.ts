@@ -290,7 +290,7 @@ describe('spec integrity check', () => {
     const afterCheck = web.calls.length;
     expect(web.calls.some((c) => c.method === 'dependencies')).toBe(true);
     const loaded = await loadSpecs(root);
-    const { ready } = prepareAdapters({ root, config, registry: registry(), specs: loaded.specs, tier: 'pr', scope: { all: true }, adapters: [web], platforms: ['web'], host: process.platform });
+    const { ready } = prepareAdapters({ root, cli: 'npx izzy-ds@0.0.0', config, registry: registry(), specs: loaded.specs, tier: 'pr', scope: { all: true }, adapters: [web], platforms: ['web'], host: process.platform });
     const g1 = getGraph({ root, config, specs: loaded.specs, prepared: ready });
     const g2 = getGraph({ root, config, specs: loaded.specs, prepared: ready });
     expect(g1).toBe(g2);

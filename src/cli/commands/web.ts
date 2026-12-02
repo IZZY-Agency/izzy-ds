@@ -60,7 +60,7 @@ export async function updateScreenshotsCommand(o: {
       return 2;
     }
     const { ready, errors } = prepareAdapters({
-      root, config, registry, specs: loaded.specs, tier: o.tier, scope: { all: true }, adapters: o.adapters ?? registered, platforms: ['web'],
+      root, cli: await cliCommand(root, config.packageDir), config, registry, specs: loaded.specs, tier: o.tier, scope: { all: true }, adapters: o.adapters ?? registered, platforms: ['web'],
     });
     for (const e of errors) o.err(line(`izzy-ds web update-screenshots: ${e.unit}: ${text(e.detail ?? e.outcome)}`));
     if (errors.length > 0) return 2;

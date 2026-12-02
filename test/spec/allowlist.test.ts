@@ -217,7 +217,7 @@ describe('per-platform token allowlist', () => {
     cleanup.push(root);
     const config = testConfig({ platforms: { web: WEB }, outputs: ['web'] });
     const { ready } = prepareAdapters({
-      root, config, registry: testRegistry(TOKENS), specs, tier: 'pr', scope: { all: true }, adapters: [adapter], platforms: ['web'], host: process.platform,
+      root, cli: 'npx izzy-ds@0.0.0', config, registry: testRegistry(TOKENS), specs, tier: 'pr', scope: { all: true }, adapters: [adapter], platforms: ['web'], host: process.platform,
     });
     const g = await getGraph({ root, config, specs, prepared: ready });
     expect(g.components.Button?.inputs.web?.implementation).toEqual([BTN, ICO]);

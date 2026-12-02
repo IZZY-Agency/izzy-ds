@@ -181,7 +181,7 @@ function entryFinding(e: ConfigEntry, root: string, cli: string): ImpeccableFind
   const fix = reason !== undefined ? ''
     : e.kind === 'ignoreValues'
       ? 'add a reason to the entry (impeccable ignores add-value --reason), or remove it and use an izzy-ds suppression'
-      : `impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or ${cli} check --accept <id> --reason "<who: why>"`;
+      : `impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or run ${cli} check --accept <id> --reason "<who: why>"`;
   const message = withHint(`impeccable config hides ${rule}${detail}; izzy-ds reports the ignore as a suppression`, fix);
   return {
     antipattern: rule, name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
@@ -195,7 +195,7 @@ function entryFinding(e: ConfigEntry, root: string, cli: string): ImpeccableFind
 // there is hidden, and impeccable has no reason form for it, so the finding carries no reason and always fails.
 function routingFinding(e: Extension & { at: EntryAt }, root: string, cli: string): ImpeccableFinding {
   const message = `impeccable config hides extensions ${e.ext} (its ${e.engine} engine reads them); izzy-ds reports the ignore as a suppression; ` +
-    `impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or ${cli} check --accept <id> --reason "<who: why>"`;
+    `impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or run ${cli} check --accept <id> --reason "<who: why>"`;
   return {
     antipattern: 'extensions', name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
     ...located(e.at, root),

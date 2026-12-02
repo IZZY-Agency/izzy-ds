@@ -10,7 +10,7 @@ import {
 } from '../../src/check/baseline.js';
 import { shortId } from '../../src/check/format.js';
 import type { CheckReport } from '../../src/check/report.js';
-import { LAST_REPORT_PATH, runCheck, type RunCheckDeps } from '../../src/check/run.js';
+import { checkRun, LAST_REPORT_PATH, type CheckRun, type RunCheckDeps } from '../../src/check/run.js';
 import { renderedUnitId } from '../../src/check/units.js';
 import { buildProgram } from '../../src/cli/program.js';
 import { checkCommand, type CheckCliOptions } from '../../src/cli/commands/check.js';
@@ -28,10 +28,11 @@ import { tempDir } from '../helpers/temp.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
-// The real runCheck, wrapped so a test can see whether the command reached it and what it returned.
+// The real checkRun (runCheck's report and the package folder it validated), wrapped so a test can see whether the
+// command reached it and what it returned.
 vi.mock(import('../../src/check/run.js'), async (importOriginal) => {
   const mod = await importOriginal();
-  return { ...mod, runCheck: vi.fn(mod.runCheck) };
+  return { ...mod, checkRun: vi.fn(mod.checkRun) };
 });
 
 const WEB = { level: 'strict', source: ['src/**/*.css'] };
@@ -78,7 +79,7 @@ const repo = (over: Record<string, unknown> = {}, files: Record<string, string> 
 
 beforeEach(() => {
   isolateGit();
-  vi.mocked(runCheck).mockClear();
+  vi.mocked(checkRun).mockClear();
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -118,10 +119,10 @@ async function check(root: string, opts: Partial<CheckCliOptions> = {}, deps: Pa
   });
   return { code, out: io.stdout.join(''), err: io.stderr.join('') };
 }
-// The report the last runCheck call produced.
+// The report the last checkRun call produced.
 async function lastReport(): Promise<CheckReport> {
-  const results = vi.mocked(runCheck).mock.results;
-  return (await results.at(-1)!.value) as CheckReport;
+  const results = vi.mocked(checkRun).mock.results;
+  return ((await results.at(-1)!.value) as CheckRun).report;
 }
 
 async function accept(root: string, findings: Finding[]): Promise<void> {
@@ -192,7 +193,7 @@ describe('scope from git', () => {
     const r = await check(root, { changed: true }, {}, { CI: 'true' });
     expect(r.code).toBe(2);
     expect(r.err).toBe('--changed is for local runs; use --base <ref> in CI\n');
-    expect(runCheck).not.toHaveBeenCalled();
+    expect(checkRun).not.toHaveBeenCalled();
   });
 
   it("--changed with CI='false' → allowed: the scope is the changed files", async () => {
@@ -201,8 +202,8 @@ describe('scope from git', () => {
     await writeRepoFile(root, 'src/a.css', 'a { padding: 0 }\n');
     const r = await check(root, { changed: true }, { adapters: [adapter('web')] }, { CI: 'false' });
     expect(r.code).toBe(0);
-    expect(runCheck).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(runCheck).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
+    expect(checkRun).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(checkRun).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
   });
 
   // Windows has no such name: a backslash there is a path separator, so the file can't be made
@@ -214,7 +215,7 @@ describe('scope from git', () => {
     const r = await check(root, { changed: true }, { adapters: [adapter('web')] }, { CI: 'false' });
     expect(r.code).toBe(0);
     expect(r.err).toBe('skipping "src/we\\\\ird.css": not a repo-relative POSIX path\n');
-    expect(vi.mocked(runCheck).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
+    expect(vi.mocked(checkRun).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
   });
 
   it('--base main → the scope is the branch changes, and runCheck gets io.env', async () => {
@@ -227,7 +228,7 @@ describe('scope from git', () => {
     const env = { CI: 'true' };
     const r = await check(root, { base: 'main' }, { adapters: [adapter('web')] }, env);
     expect(r.code).toBe(0);
-    const [opts, extras] = vi.mocked(runCheck).mock.calls[0]!;
+    const [opts, extras] = vi.mocked(checkRun).mock.calls[0]!;
     expect(opts.scope).toEqual({ all: false, files: ['src/b.css'], components: [] });
     expect(extras?.env).toBe(env);
   });
@@ -239,14 +240,14 @@ describe('scope from git', () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain('Not a valid object name');
     expect(r.err.split('\n')).toHaveLength(2); // one line
-    expect(runCheck).not.toHaveBeenCalled();
+    expect(checkRun).not.toHaveBeenCalled();
   });
 
   it('--files gives a narrowed scope', async () => {
     const root = await repo();
     const r = await check(root, { files: ['src/a.css', 'src/a.css'] }, { adapters: [adapter('web')] });
     expect(r.code).toBe(0);
-    expect(vi.mocked(runCheck).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
+    expect(vi.mocked(checkRun).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
   });
 });
 
@@ -284,7 +285,7 @@ describe('usage errors exit 2 before the repo is read', () => {
     expect(r.code).toBe(2);
     expect(r.err).toBe(`${message}\n`);
     expect(r.out).toBe('');
-    expect(runCheck).not.toHaveBeenCalled();
+    expect(checkRun).not.toHaveBeenCalled();
   });
 
   it('the registered command maps the flags onto CheckCliOptions and sets process.exitCode', async () => {
@@ -336,7 +337,7 @@ describe('platforms', () => {
     expect(ios.calls.filter((c) => c.method === 'run').map((c) => c.stage)).toEqual(['source', 'rendered']);
     expect(report.results.some((u) => u.scope === 'web')).toBe(false);
     expect(report.findings.some((f) => f.scope === 'web')).toBe(false);
-    expect(vi.mocked(runCheck).mock.calls[0]![0].platforms).toEqual(['ios']);
+    expect(vi.mocked(checkRun).mock.calls[0]![0].platforms).toEqual(['ios']);
   });
 
   it("--core-only → every report unit has scope 'core', and no stub records a call", async () => {
@@ -353,7 +354,7 @@ describe('platforms', () => {
     expect(report.results.every((u) => u.scope === 'core')).toBe(true);
     expect(web.calls).toEqual([]);
     expect(ios.calls).toEqual([]);
-    expect(vi.mocked(runCheck).mock.calls[0]![0].platforms).toEqual([]);
+    expect(vi.mocked(checkRun).mock.calls[0]![0].platforms).toEqual([]);
   });
 
   it("--core-only → the human header ends with ' · core only'", async () => {
@@ -370,7 +371,7 @@ describe('platforms', () => {
     expect(r.code).toBe(0);
     expect(web.calls.some((c) => c.method === 'run')).toBe(true);
     expect(ios.calls.some((c) => c.method === 'run')).toBe(true);
-    expect(vi.mocked(runCheck).mock.calls[0]![0]).not.toHaveProperty('platforms');
+    expect(vi.mocked(checkRun).mock.calls[0]![0]).not.toHaveProperty('platforms');
   });
 });
 
@@ -559,12 +560,12 @@ describe('--accept', () => {
   it("--accept <12-hex> --reason 'Jane Doe: legacy colour, wave 3' → entry added with today's date, out names it, return 0", async () => {
     const { root, report } = await ranOnce();
     const finding = report.findings[0]!;
-    vi.mocked(runCheck).mockClear();
+    vi.mocked(checkRun).mockClear();
     const r = await check(root, { accept: shortId(finding.id), reason: REASON_OK });
     expect(r.code).toBe(0);
     expect(r.out).toBe(`baseline: accepted ${shortId(finding.id)} web/registry-only\n`);
     expect(r.err).toBe('');
-    expect(runCheck).not.toHaveBeenCalled();
+    expect(checkRun).not.toHaveBeenCalled();
     expect(await entries(root)).toEqual([
       {
         id: finding.id, scope: 'web', stage: 'source', identity: finding.identity, message: 'raw value 13px in padding',

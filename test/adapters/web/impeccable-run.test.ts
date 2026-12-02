@@ -166,7 +166,7 @@ describe('config ignores in a copy of the fixture', () => {
     const entry = found.find((x) => x.rule === 'web/impeccable/ignore-files')!;
     expect(entry).toMatchObject({
       file: '.impeccable/config.json', line: 4, symbol: 'detector.ignoreFiles[0]', snippet: '"src/*.css"',
-      message: `impeccable config hides ignore-files src/*.css; izzy-ds reports the ignore as a suppression; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or ${CLI} check --accept <id> --reason "<who: why>"`,
+      message: `impeccable config hides ignore-files src/*.css; izzy-ds reports the ignore as a suppression; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or run ${CLI} check --accept <id> --reason "<who: why>"`,
     });
     expect(entry.suppression).toEqual({ marker: 'impeccable-config:ignoreFiles' });
     const font = found.find((x) => x.rule === 'web/impeccable/overused-font')!;
@@ -309,7 +309,7 @@ describe('the extensions impeccable routes to another engine', () => {
       const entry = found.find((f) => f.file === '.impeccable/config.json')!;
       expect(entry).toMatchObject({
         rule: 'web/impeccable/extensions', line: 4, symbol: 'detector.extensions[0]', snippet: '".vue"',
-        message: `impeccable config hides extensions .vue (its html engine reads them); izzy-ds reports the ignore as a suppression; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or ${CLI} check --accept <id> --reason "<who: why>"`,
+        message: `impeccable config hides extensions .vue (its html engine reads them); izzy-ds reports the ignore as a suppression; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or run ${CLI} check --accept <id> --reason "<who: why>"`,
       });
       expect(entry.suppression).toEqual({ marker: 'impeccable-config:extensions' });
     } finally {

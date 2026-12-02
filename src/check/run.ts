@@ -39,6 +39,7 @@ import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-f
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, Scope, ScopePolicy, Stage, Tier } from '../core/types.js';
 import { loadSpecs, type SpecProblem } from '../spec/load.js';
+import { cliCommand } from '../lifecycle/package.js';
 import {
   BaselineError, fingerprintAll, loadBaseline, splitSuppressions, type Baseline, type FindingIdentity, type FingerprintedFinding,
 } from './baseline.js';
@@ -97,6 +98,21 @@ const errorUnit = (unit: string, scope: Scope, stage: Stage, detail: string): Ch
 const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';
 
 export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {}): Promise<CheckReport> {
+  return (await checkRun(opts, extras)).report;
+}
+
+/**
+ * A run's report and, beside it (never serialized into it), the package folder the run validated (checkPackageDir), or
+ * null when no config loaded. The human report reads the run's stored izzy-ds commands with that folder (PR #37 review
+ * G04): the config may change while a later stage runs, and a folder read again afterwards wouldn't name the launcher a
+ * stored command was written with.
+ */
+export interface CheckRun {
+  report: CheckReport;
+  packageDir: string | null;
+}
+
+export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {}): Promise<CheckRun> {
   const { root, tier, scope } = opts;
   const stages = stagesFor(tier, opts.stages);
   const has = (s: Stage) => stages.includes(s);
@@ -123,8 +139,8 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
   const readOnly = extras.readOnly ?? false;
   const done = (state: {
     config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage; specced?: Partial<Record<Platform, string[]>>;
-  }) =>
-    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state });
+  }): Promise<CheckRun> =>
+    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state }).then((report) => ({ report, packageDir: state.config?.packageDir ?? null }));
   if (config === null) return done({ config, selection: [], unrun: [] });
 
   const layout = homeLayout(config);
@@ -156,7 +172,7 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
   let ready: PreparedAdapter[] = [];
   if (has('spec') || has('source') || has('rendered')) {
     const prepared = prepareAdapters({
-      root, config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host,
+      root, cli: await cliCommand(root, config.packageDir), config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host,
     });
     ready = prepared.ready;
     results.push(...prepared.errors);
