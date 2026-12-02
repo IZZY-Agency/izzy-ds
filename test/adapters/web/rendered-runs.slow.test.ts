@@ -83,3 +83,28 @@ describe('F05: a run reads only its own outcomes', () => {
     expect(existsSync(RUNS) ? readdirSync(RUNS) : []).toEqual([]);
   }, PORT_WAIT_MS);
 });
+
+describe.runIf(process.platform === 'linux')('F02: update-screenshots never writes through a link', () => {
+  it('refuses a committed screenshot that is a link, and the file it points at keeps its bytes', async () => {
+    const first = await runRendered(await ctxOf(BUTTON), { update: true });
+    expect(first.filter((r) => r.outcome === 'error'), show(first)).toEqual([]);
+    const pngs = readdirSync(SHOTS).filter((f) => f.endsWith('.png') && f.startsWith('Button-')).sort();
+    // two screenshots with different bytes: the link's own name, and the file it points at
+    const a = pngs[0]!;
+    const b = pngs.find((f) => !readFileSync(path.join(SHOTS, f)).equals(readFileSync(path.join(SHOTS, a))));
+    expect(b, pngs.join(', ')).toBeDefined();
+    const outside = path.join(tempDir('izzy-f02-'), 'target.png');
+    const bytes = readFileSync(path.join(SHOTS, b!));
+    writeFileSync(outside, bytes);
+    unlinkSync(path.join(SHOTS, a));
+    symlinkSync(outside, path.join(SHOTS, a));
+
+    const second = await runRendered(await ctxOf(BUTTON), { update: true });
+    expect(readFileSync(outside).equals(bytes)).toBe(true); // nothing was written through the link
+    expect(lstatSync(path.join(SHOTS, a)).isSymbolicLink()).toBe(true);
+    const refused = second.filter((r) => r.outcome === 'error' && (r.detail ?? '').includes(`.izzy-ds/web/screenshots/${a}`));
+    expect(refused.map((r) => r.unit), show(second)).toHaveLength(1);
+    expect(refused[0]!.unit.endsWith('#screenshot')).toBe(true);
+    unlinkSync(path.join(SHOTS, a));
+  }, PORT_WAIT_MS);
+});

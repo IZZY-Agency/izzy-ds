@@ -12,7 +12,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
+import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../../core/types.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
@@ -433,7 +433,7 @@ export function galleryGap(components: readonly string[], entries: readonly Gall
   return plain(GALLERY, 'not-run', `the gallery shows no state of ${components.join(', ')}, so none is rendered; ${add}`);
 }
 
-// ---- the run folder (Codex review of PR #29, F05) ----
+// ---- the run folder (Codex review of PR #29, F05, F02) ----
 
 // A run folder's name: this host (a hash of its name), the izzy-ds process, and a random part. Two runs in one checkout
 // never share one, so neither reads the other's plan, report or outcomes.
@@ -474,7 +474,7 @@ export const newRun = (): RunLayout => runLayout(`${hostTag()}-${process.pid}-${
 /**
  * The run's Playwright config: the installed kit config with this run's paths. Its relative paths would resolve against
  * the run folder, so every one is given absolute: the tests (the kit folder), outputDir and the json report in the run
- * folder.
+ * folder, and, for an update, the screenshots into the run folder, where izzy-ds takes them from (publishScreenshots).
  */
 export async function runConfig(root: string, run: RunLayout, update: boolean): Promise<string> {
   const kit = await resolveInside(root, KIT_CONFIG);
@@ -488,9 +488,28 @@ export async function runConfig(root: string, run: RunLayout, update: boolean): 
     `  testDir: ${JSON.stringify(path.dirname(kit))},`,
     `  outputDir: ${at(run.output)},`,
     `  reporter: [['json', { outputFile: ${at(run.report)} }]],`,
+    ...(update ? [`  snapshotPathTemplate: ${JSON.stringify(`${path.join(dir, path.relative(run.dir, run.shots))}${path.sep}{arg}{ext}`)},`] : []),
     '};',
     '',
   ].join('\n');
+}
+
+/**
+ * An update run's screenshots go to the run folder; each one its unit recorded is written to SCREENSHOTS_DIR through
+ * writeFileSafe, so a linked folder or a linked screenshot there is refused, never written through (F02). Returns the
+ * error of each screenshot unit that couldn't be written, by unit id.
+ */
+async function publishScreenshots(root: string, run: RunLayout, recorded: { shotUnit: string; screenshot: string }[]): Promise<Map<string, string>> {
+  const failed = new Map<string, string>();
+  for (const { shotUnit, screenshot } of recorded) {
+    const dest = `${SCREENSHOTS_DIR}/${screenshot}.png`;
+    try {
+      await writeFileSafe(root, dest, await readBytesSafe(root, `${run.shots}/${screenshot}.png`));
+    } catch (err) {
+      failed.set(shotUnit, `couldn't write ${dest}: ${errorText(err)}`);
+    }
+  }
+  return failed;
 }
 
 /**
@@ -589,6 +608,10 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
 
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
+    const unpublished = mode.update
+      ? await publishScreenshots(ctx.root, run, units.filter((u) => u.screenshot !== '' && outcomes.get(u.id)?.visual?.status === 'updated')
+        .map((u) => ({ shotUnit: shotUnitOf(u), screenshot: u.screenshot })))
+      : new Map<string, string>();
 
     const results: CheckUnitResult[] = [];
     for (const u of units) {
@@ -597,7 +620,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
         error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
           `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
       };
-      results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, update));
+      const unit = unitResults(u, outcome, imp.byId.get(u.id), comparable, update);
+      results.push(...unit.map((r) => (unpublished.has(r.unit) ? plain(r.unit, 'error', unpublished.get(r.unit)!) : r)));
     }
     if (imp.unit !== null) results.push(imp.unit);
     results.push(...a11y.units, ...collisions);

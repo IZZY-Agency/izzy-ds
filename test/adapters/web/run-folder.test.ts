@@ -61,4 +61,9 @@ describe('runConfig', () => {
     expect(text).toContain(JSON.stringify(path.join(root, run.report)));
     expect(text).not.toContain('snapshotPathTemplate');
   });
+
+  it('an update writes its screenshots into the run folder, never into the committed screenshots folder', async () => {
+    const text = await runConfig(root, run, true);
+    expect(text).toContain(`snapshotPathTemplate: ${JSON.stringify(`${path.join(root, run.shots)}${path.sep}{arg}{ext}`)}`);
+  });
 });
