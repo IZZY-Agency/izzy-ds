@@ -1,4 +1,4 @@
-// Codex pass 5 U4-2. Invariant: a destination whose first segment is `tokens-dist` in another letter case (`Tokens-Dist/…`) is a path
+// Codex pass 5 U4-2 (review 1 H01 widens it below). Invariant: a destination whose first segment is `tokens-dist` in another letter case (`Tokens-Dist/…`) is a path
 // in tokens-dist/ on a case-insensitive checkout, so it is never treated as a destination outside tokens-dist/: the setup planner makes
 // it a conflict, the run allowlist refuses it in `--only-write=`, and the approved plan's build refuses it before its
 // first write, on every platform, each with its own message. No filesystem probing. The token fixture is the labelled
@@ -47,7 +47,7 @@ afterEach(() => {
 describe('U4-2: a Tokens-Dist/… destination is never a destination outside tokens-dist/', { timeout: SLOW }, () => {
   it('the run allowlist refuses it in --only-write=, with its own message', () => {
     for (const p of ['Tokens-Dist/messages/en-XA.json', 'TOKENS-DIST', 'tOkEnS-dIsT/x.css']) {
-      expect(onlyWriteProblem(p)).toBe(`--only-write names ${JSON.stringify(p)}, whose first folder is tokens-dist in another letter case: a case-insensitive checkout takes it for a path in tokens-dist/`);
+      expect(onlyWriteProblem(p)).toBe(`--only-write names ${JSON.stringify(p)}, whose first folder is tokens-dist spelled another way (letter case, a folded letter such as \u017f, an ignorable character, or a trailing dot or space): a case-insensitive or Windows checkout takes it for a path in tokens-dist/`);
     }
     expect(onlyWriteProblem('distribution/x.css')).toBeNull();
     expect(onlyWriteProblem('docs/tokens-dist/x.css')).toBeNull();
@@ -59,7 +59,7 @@ describe('U4-2: a Tokens-Dist/… destination is never a destination outside tok
     const plan = await planSetup(r.root, opts, { adapters: [lifecycleStub('web', { detect: true, installSteps: () => [] })], env: r.env });
     const conflict = plan.conflicts.find((c) => c.path === ALIAS);
     expect(conflict?.reason).toBe(
-      `"${ALIAS}" has tokens-dist as its first folder in another letter case, which a case-insensitive checkout takes for tokens-dist/, so the setup plan's build can't name it as a destination outside tokens-dist/; spell that folder tokens-dist (lowercase), or move the destination out of it`,
+      `"${ALIAS}" has as its first folder tokens-dist spelled another way (letter case, a folded letter such as \u017f, an ignorable character, or a trailing dot or space), which a case-insensitive or Windows checkout takes for tokens-dist/, so the setup plan's build can't name it as a destination outside tokens-dist/; spell that folder tokens-dist, or move the destination out of it`,
     );
     expect(read(r.root, 'tokens-dist/messages/en-XA.json')).toBe(HAND);
   });
@@ -74,9 +74,58 @@ describe('U4-2: a Tokens-Dist/… destination is never a destination outside tok
     );
     expect(err).toBeInstanceOf(BuildError);
     expect((err as BuildError).message).toBe(
-      `"${ALIAS}" would be written by this build, but its first folder is tokens-dist in another letter case, which a case-insensitive checkout takes for tokens-dist/; spell that folder tokens-dist (lowercase) in the configuration that names it, then plan the setup again`,
+      `"${ALIAS}" would be written by this build, but its first folder is tokens-dist spelled another way (letter case, a folded letter such as \u017f, an ignorable character, or a trailing dot or space), which a case-insensitive or Windows checkout takes for tokens-dist/; spell that folder tokens-dist in the configuration that names it, then plan the setup again`,
     );
     expect(read(r.root, 'tokens-dist/messages/en-XA.json')).toBe(HAND);
     expect(fs.readdirSync(r.root, { recursive: true }).length).toBe(before);
+  });
+});
+
+// Review 1 H01. Invariant: a first segment that is tokens-dist spelled another way — another letter case, a letter whose
+// full case fold differs from its lowercase (U+017F 'ſ' folds to 's'), a default-ignorable character HFS+ drops, or a
+// trailing '.' or ' ' Windows discards — is never a destination outside tokens-dist/: one predicate (isDistCaseAlias),
+// asked by the run allowlist, the setup planner and the approved plan's build. APFS here resolves 'tokenſ-dist' to
+// tokens-dist/ (LEDGER/review1/probe/h01-apfs.txt).
+const SPELLINGS = ['tokenſ-dist/messages/en-XA.json', 'tokens-dist./x.css', 'tokens-dist /x.css', 'tokens-dist../x.css', 'tokens‌-dist/x.css', 'TOKENſ-DIST.'];
+const why = (p: string) =>
+  `--only-write names ${JSON.stringify(p)}, whose first folder is tokens-dist spelled another way (letter case, a folded letter such as ſ, an ignorable character, or a trailing dot or space): a case-insensitive or Windows checkout takes it for a path in tokens-dist/`;
+
+describe('H01: tokens-dist spelled another way is never a destination outside tokens-dist/', { timeout: SLOW }, () => {
+  it('the run allowlist refuses every spelling, and still allows a distinct folder', () => {
+    for (const p of SPELLINGS) expect(onlyWriteProblem(p)).toBe(why(p));
+    for (const p of ['tokens-dists/x.css', 'tokens-dist-old/x.css', 'docs/tokens-dist./x.css', '.tokens-dist/x.css']) expect(onlyWriteProblem(p)).toBeNull();
+  });
+
+  // The planner already refuses these spellings before the alias check: every role that runs generators mirrors them into
+  // a consumer, and the mirror rule refuses a trailing dot or space, a folded letter and an ignorable character. Pinned here.
+  it('the setup planner refuses a trailing-dot spelling before naming it as a write', async () => {
+    const r = await home();
+    const DOT = 'tokens-dist./messages/en-XA.json';
+    const dotGen: Generator = { name: 'test-dist-dot', generate: async () => [{ path: DOT, contents: '{ "greeting": "generated (test input)" }\n' }] };
+    generators.push(dotGen);
+    try {
+      await expect(planSetup(r.root, opts, { adapters: [lifecycleStub('web', { detect: true, installSteps: () => [] })], env: r.env })).rejects.toThrow(
+        `generator "test-dist-dot" produced "${DOT}" can't be mirrored into a consumer`,
+      );
+      expect(read(r.root, 'tokens-dist/messages/en-XA.json')).toBe(HAND);
+    } finally {
+      generators.splice(generators.indexOf(dotGen), 1);
+    }
+  });
+
+  it("the approved plan's build refuses 'tokenſ-dist/…' before its first write, so it never replaces the file there", async () => {
+    const r = await home();
+    const LONG_S = SPELLINGS[0]!;
+    const config = await loadConfig(r.root);
+    const gen: Generator = { name: 'test-dist-long-s', generate: async () => [{ path: LONG_S, contents: '{ "greeting": "generated (test input)" }\n' }] };
+    const err = await runBuild(r.root, config, [...generators, gen], { allowDeletes: [], allowWrites: [LONG_S, 'specs/index.md', 'DESIGN.md', '.impeccable/design.json'] }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(read(r.root, 'tokens-dist/messages/en-XA.json')).toBe(HAND); // the hand-maintained file is still there
+    expect(err).toBeInstanceOf(BuildError);
+    expect((err as BuildError).message).toBe(
+      `"${LONG_S}" would be written by this build, but its first folder is tokens-dist spelled another way (letter case, a folded letter such as ſ, an ignorable character, or a trailing dot or space), which a case-insensitive or Windows checkout takes for tokens-dist/; spell that folder tokens-dist in the configuration that names it, then plan the setup again`,
+    );
   });
 });

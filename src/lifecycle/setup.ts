@@ -48,7 +48,7 @@ import { defaultAgents, packageInfo } from './wire/wire.js';
 import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
+import { DIST_ALIAS_WHY, PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -313,14 +313,14 @@ export async function ignoredFolder(root: string, conflicts: Conflict[]): Promis
 // A destination outside tokens-dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
 // conflict naming it: planning never emits a step the allowlist refuses. True, with `writesOut` filled, when all fit.
 const ONE_ARG_PATH = /^[A-Za-z0-9@._/:=+-]+$/;
-// Codex pass 5 U4-2: a `Tokens-Dist/…` destination (isDistCaseAlias) is tokens-dist/ on a case-insensitive checkout, a conflict too.
+// Codex pass 5 U4-2, review 1 H01: tokens-dist spelled another way (isDistCaseAlias) is tokens-dist/ on some checkout, a conflict too.
 function nameableWrites(rels: readonly string[], conflicts: Conflict[], writesOut: string[]): boolean {
   const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel) || isDistCaseAlias(rel));
   for (const rel of bad) {
     conflicts.push({
       path: rel,
       reason: isDistCaseAlias(rel)
-        ? `${JSON.stringify(rel)} has ${OUTPUT_DIR} as its first folder in another letter case, which a case-insensitive checkout takes for ${OUTPUT_DIR}/, so the setup plan's build can't name it as a destination outside ${OUTPUT_DIR}/; spell that folder ${OUTPUT_DIR} (lowercase), or move the destination out of it`
+        ? `${JSON.stringify(rel)} has as its first folder ${DIST_ALIAS_WHY}, which a case-insensitive or Windows checkout takes for ${OUTPUT_DIR}/, so the setup plan's build can't name it as a destination outside ${OUTPUT_DIR}/; spell that folder ${OUTPUT_DIR}, or move the destination out of it`
         : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside ${OUTPUT_DIR}/ must use only these characters`,
     });
   }

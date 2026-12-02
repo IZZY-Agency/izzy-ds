@@ -18,7 +18,7 @@ import { isRepoPath } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from './diff.js';
 import { enclosingCheckouts } from '../user-dir.js';
-import { isKitAuthoredPath } from './paths.js';
+import { fold, isKitAuthoredPath } from './paths.js';
 import { OwnershipError } from './ownership.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
@@ -108,21 +108,26 @@ export function onlyDeleteProblem(value: string, work: { paths: number } = { pat
 export const ONLY_WRITE = '--only-write=';
 export const onlyWriteArg = (paths: readonly string[]): string => `${ONLY_WRITE}${paths.join(',')}`;
 /**
- * Codex pass 5 U4-2. Whether `p`'s first segment is the output folder (OUTPUT_DIR) in another letter case: a
- * case-insensitive checkout takes it for a path in that folder, so it is never a destination outside it. Decided from the spelling alone, on
- * every platform (no filesystem probing); the planner (setup.ts nameableWrites), this allowlist (onlyWriteProblem) and
- * the approved plan's build (runBuild) all ask it.
+ * Codex pass 5 U4-2, review 1 H01. Whether `p`'s first segment is the output folder (OUTPUT_DIR) spelled another way that a
+ * checkout can resolve to the same folder: another letter case, a letter whose full case fold differs from its lowercase
+ * (APFS here resolves `tokenſ-dist` to tokens-dist/), a default-ignorable character (HFS+ drops some), or a trailing '.'
+ * or ' ' (Windows discards them). Compared through the kit's full path fold (paths.ts `fold`) after dropping trailing
+ * dots and spaces, so where the comparison can't prove the name distinct it is an alias. Decided from the spelling
+ * alone, on every platform (no filesystem probing); the planner (setup.ts nameableWrites), this allowlist
+ * (onlyWriteProblem) and the approved plan's build (runBuild) all ask it.
  */
 export function isDistCaseAlias(p: string): boolean {
   const first = p.split('/')[0]!;
-  return first !== OUTPUT_DIR && first.toLowerCase() === OUTPUT_DIR;
+  return first !== OUTPUT_DIR && fold(first).replace(/[. ]+$/u, '') === OUTPUT_DIR;
 }
+/** How isDistCaseAlias's spellings are named in the three refusals that ask it. */
+export const DIST_ALIAS_WHY = `${OUTPUT_DIR} spelled another way (letter case, a folded letter such as \u017f, an ignorable character, or a trailing dot or space)`;
 /** Why an `--only-write=` value isn't allowed, or null: one pass through a set, as onlyDeleteProblem. */
 export function onlyWriteProblem(value: string, work: { paths: number } = { paths: 0 }): string | null {
   const seen = new Set<string>();
   for (const p of onlyDeletePaths(value)) {
     work.paths++;
-    if (isDistCaseAlias(p)) return `--only-write names ${JSON.stringify(p)}, whose first folder is ${OUTPUT_DIR} in another letter case: a case-insensitive checkout takes it for a path in ${OUTPUT_DIR}/`;
+    if (isDistCaseAlias(p)) return `--only-write names ${JSON.stringify(p)}, whose first folder is ${DIST_ALIAS_WHY}: a case-insensitive or Windows checkout takes it for a path in ${OUTPUT_DIR}/`;
     if (!isRepoPath(p) || p.startsWith('-') || p === OUTPUT_DIR || p.startsWith(`${OUTPUT_DIR}/`) || p.includes(',') || seen.has(p)) {
       return `--only-write names repo paths outside ${OUTPUT_DIR}/, each once, not ${JSON.stringify(p)}`;
     }
