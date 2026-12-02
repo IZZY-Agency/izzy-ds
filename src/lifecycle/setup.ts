@@ -40,7 +40,7 @@ import { cliCommand } from './package.js';
 import { BlockError, upsertBlock } from './plan/blocks.js';
 import { finalizePlan } from './plan/finalize.js';
 import { blockKey } from './plan/manifest.js';
-import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js';
+import { PlatformPatchError, excusePlatformUnits, mergePlatformPatch } from './plan/platform-patch.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan } from './plan/types.js';
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
@@ -557,12 +557,19 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         const checked = target?.optionsSchema.safeParse(s.patch.options);
         if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
       }
+      const { uncovered, ...step } = s; // the report is setup's to read: it never reaches the plan's steps
       if (configStep === null) {
-        steps.push(s); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
-        continue;
+        steps.push(step); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
+        continue; // and an on-disk config's level is the project's: a re-run never lowers it
       }
       try {
         configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
+        // a platform with a unit its install can't run is set up at the level it can meet (design §7.1), not at strict,
+        // which would block the first check on it and refuses gaps. Only a config created now at strict is lowered.
+        if (uncovered !== undefined && uncovered.length > 0 && level === 'strict') {
+          configStep.contents = excusePlatformUnits(configStep.contents, s.platform, uncovered);
+          notes.push(`${s.platform} is set up at level baseline, not strict, with a gap for ${uncovered.map((u) => u.unit).join(', ')}. ${uncovered.map((u) => u.note).join(' ')}`);
+        }
       } catch (e) {
         if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);
         throw e;

@@ -38,7 +38,9 @@ export { screenshotsComparable };
 export const KIT_CONFIG = '.izzy-ds/web/playwright.config.mjs';
 export const KIT_SPEC = '.izzy-ds/web/rendered.spec.mjs';
 
-const SETUP = 'web:rendered:setup';
+/** The not-run unit of a web app with no rendered options (the unit setup excuses with a gap). */
+export const RENDERED_SETUP_UNIT = 'web:rendered:setup';
+const SETUP = RENDERED_SETUP_UNIT;
 const SPECS = 'web:rendered:specs';
 const BROWSER = 'web:rendered:browser';
 const GALLERY = 'web:rendered:gallery';

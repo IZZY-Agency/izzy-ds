@@ -12,7 +12,7 @@ import { applyCommand } from '../../src/cli/commands/apply.js';
 import { initCommand } from '../../src/cli/commands/init.js';
 import { loadCompat } from '../../src/core/compat.js';
 import { CONFIG_PATH, loadConfig, parseConfig, type Config } from '../../src/core/config.js';
-import type { InstallContext, PlanStep } from '../../src/core/seams.js';
+import type { InstallContext, PlanStep, UncoveredUnit } from '../../src/core/seams.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { STANDARD_GROUPS, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
 import { clusterValues, PAGE_PATH, PROPOSAL_PATH, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
@@ -1475,6 +1475,53 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
     const button = plan.next.find((n) => n.includes('Button'));
     expect(button).toContain('.izzy-ds/templates/specs/component.md');
     expect(stepPaths(plan)).toContain('.izzy-ds/templates/specs/component.md');
+  });
+});
+
+// A platform whose install finds a unit it can't run (a web app with nothing to render states with) is set up at the level
+// it can meet: baseline with that unit as a gap, so the first check passes and says what is not covered. Setup owns the
+// level; the adapter only reports the unit (UncoveredUnit). The stubs here are test inputs.
+const UNCOVERED: UncoveredUnit = {
+  unit: 'web:rendered:setup',
+  reason: 'nothing to render component states with (test input)',
+  note: 'Rendered checks are not covered (test input): add Storybook or write platforms.web.options.rendered in .izzy-ds/config.json, then set platforms.web.level to "strict" and remove the gap.',
+};
+const uncoveredSteps = (): PlanStep[] => [STUB_STEP, { kind: 'set-platform-config', platform: 'web', patch: { galleries: [] }, uncovered: [UNCOVERED] }];
+const iosStub = () => lifecycleStub('ios', { detect: true, installSteps: () => [] });
+
+describe('a platform with a unit it cannot run is set up at baseline with a stated gap', { timeout: SLOW }, () => {
+  it('writes web at baseline with the gap, keeps core and the other platforms strict, and notes it in the plan and its diff', async () => {
+    const r = await fixtureRepo();
+    const plan = await setup(r, { mode: 'init' }, [webStub(uncoveredSteps), iosStub()]);
+    const config = createdConfig(plan);
+    expect(config.platforms.web).toMatchObject({ level: 'baseline', gaps: [{ unit: UNCOVERED.unit, reason: UNCOVERED.reason }] });
+    expect(config.platforms.ios).toMatchObject({ level: 'strict', gaps: [] });
+    expect(config.core).toMatchObject({ level: 'strict', gaps: [] });
+    const note = plan.notes.find((n) => n.includes(UNCOVERED.note));
+    expect(note, plan.notes.join('\n')).toBeDefined();
+    expect(note).toMatch(/web is set up at level baseline, not strict/);
+    expect(note).toContain(UNCOVERED.unit);
+    expect(await renderPlanDiff(r.root, plan)).toContain(UNCOVERED.note);
+    // setup consumed the report: the plan's steps (plan.json) never carry it
+    expect(JSON.stringify(plan.steps)).not.toContain('uncovered');
+    expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  it('keeps a platform strict, with no gap and no note, when its install reports nothing uncovered', async () => {
+    const plan = await setup(await fixtureRepo(), { mode: 'init' }, [webStub(), iosStub()]);
+    expect(createdConfig(plan).platforms.web).toMatchObject({ level: 'strict', gaps: [] });
+    expect(plan.notes.some((n) => /not strict/.test(n))).toBe(false);
+  });
+
+  it("leaves a re-run's config alone: the level on disk is the project's", async () => {
+    const r = await fixtureRepo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    await applyWithFakeRunner(r, await setup(r, { agents: undefined }, [webStub()])); // first setup: strict
+    const config = read(r.root, CONFIG_PATH);
+    const again = await setup(r, { agents: undefined }, [webStub(uncoveredSteps)]);
+    expect(again.steps.filter((s) => s.kind === 'set-platform-config')).toEqual([]);
+    expect(again.notes.some((n) => /not strict/.test(n))).toBe(false);
+    expect(read(r.root, CONFIG_PATH)).toBe(config);
   });
 });
 

@@ -7,7 +7,8 @@
 //   4. the rendered stage (Plan 4 Task 16): on the Astro app, with one gallery component, its states file and its spec added
 //      as the developer's own work, `izzy-ds check --stage rendered` renders it in Playwright's Chromium when the project's
 //      Playwright has one installed, and otherwise reports the `web:rendered:browser` not-run unit that says how to install
-//      it; the test never downloads a browser. The React/Vite app has no rendered options (Task 15 gap 3): its unit says so.
+//      it; the test never downloads a browser. The React/Vite app has no rendered options
+//      (Task 15 gap 3): its unit says so, and init set it up at baseline with that unit as a gap, so a plain `check` exits 0.
 // The one step the test does in place of a registry: izzy-ds isn't published yet, so a local registry
 // (test/helpers/local-registry.ts) serves the real package, an `npm pack` of this worktree's build, under its own name and
 // version, and forwards every other package to registry.npmjs.org. The wire's own `npm install` fetches it from there.
@@ -72,9 +73,10 @@ async function initThenApply(root: string, file: string, args: string[]) {
   const digest = planDigest(planned.out);
   expect(digest, log.at(-1)).toBeDefined();
   const plan = JSON.parse(readFileSync(path.join(root, '.izzy-ds/plan.json'), 'utf8')) as { steps: { kind: string; path?: string; command?: string[]; contents?: string }[] };
+  const diff = readFileSync(path.join(root, '.izzy-ds/plan.diff'), 'utf8'); // apply removes it
   const applied = await cli(root, file, ['apply', '--plan', digest!, '--yes']);
   expect(applied.code, log.at(-1)).toBe(0);
-  return plan;
+  return { ...plan, out: planned.out, diff };
 }
 
 beforeAll(async () => {
@@ -216,6 +218,24 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     expect(paths).toContain('.github/workflows/izzy-ds-web.yml');
     expect(plan.steps.some((s) => s.kind === 'run' && s.command?.includes('--save-exact'))).toBe(true);
 
+    // the level the app can meet (owner ruling 2026-12-02): Astro has a states route to render with, so web stays strict
+    // with no gap; a React/Vite app with no Storybook has nothing to render with, so init sets web at baseline with the
+    // one gap, and says so in its report and in the saved plan diff
+    const level = (JSON.parse(readFileSync(path.join(root, '.izzy-ds/config.json'), 'utf8')) as { platforms: { web: { level: string; gaps: { unit: string; reason: string }[] } } }).platforms.web;
+    if (name === 'web-install-astro') {
+      expect(level).toMatchObject({ level: 'strict', gaps: [] });
+      expect(plan.out).not.toContain('not strict');
+    } else {
+      expect(level.level).toBe('baseline');
+      expect(level.gaps.map((g) => g.unit)).toEqual(['web:rendered:setup']);
+      expect(level.gaps[0]!.reason).toContain('nothing to render component states with');
+      for (const text of [plan.out, plan.diff]) {
+        expect(text).toContain('web is set up at level baseline, not strict');
+        expect(text).toContain('Rendered checks are not covered');
+      }
+      log.push(`== ${name} init's note:\n${plan.out.split('\n').filter((l) => l.includes('not strict')).join('\n')}\n== config platforms.web.level/gaps: ${JSON.stringify({ level: level.level, gaps: level.gaps })}`);
+    }
+
     // 3. build, then check
     const build = await cli(root, local, ['build']);
     expect(build.code, log.at(-1)).toBe(0);
@@ -238,5 +258,14 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
 
     // 4. the rendered stage
     await renderedLeg(root, local, name);
+
+    // 5. a plain `check` on the React/Vite app passes at baseline: the gap excuses the one not-run unit, so the summary
+    // line counts it as not-run and not blocking (the excused unit has no line of its own: owner question, 2026-12-02)
+    if (name === 'web-install-react') {
+      const plain = await cli(root, local, ['check']);
+      expect(plain.code, log.at(-1)).toBe(0);
+      expect(plain.out).toContain('1 not-run (0 blocking)');
+      expect(plain.out).not.toContain('NOT-RUN');
+    }
   }, 30 * 60_000);
 });

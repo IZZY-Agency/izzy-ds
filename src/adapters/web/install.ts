@@ -7,14 +7,15 @@
 //   3. the project's stylelint.config.mjs, which re-exports the kit's editor config (a collision if one exists).
 //   4. the states route when there is no Storybook: Astro's route and index (a React/Vite app gets none).
 //   5. the pseudo-locale catalogs for the config with step 6's patch, and Astro's locales extended behind IZZY_DS_PSEUDO.
-//   6. set-platform-config for web: options (i18n catalogs, rendered) and galleries.
+//   6. set-platform-config for web: options (i18n catalogs, rendered) and galleries. When the options hold no rendered
+//      options (nothing to render component states with), the step also reports the one unit that can't run (UncoveredUnit).
 //   7. the web CI workflow (renderWebWorkflow).
 import path from 'node:path';
 import { stringify } from 'yaml';
 import { loadCompat } from '../../core/compat.js';
 import type { Config } from '../../core/config.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
-import type { InstallContext, PackageManager, PlanStep } from '../../core/seams.js';
+import type { InstallContext, PackageManager, PlanStep, UncoveredUnit } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { PM_COMMANDS } from '../../lifecycle/plan/run.js';
@@ -23,6 +24,7 @@ import { kitWebFiles } from './kit-files.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
 import { fileKinds, readWebProject, type WebProject } from './project.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
+import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
 import { requiredTools } from './tools.js';
 import { packageRoot } from '../../core/package-root.js';
 
@@ -84,6 +86,25 @@ function renderedFor(g: WebGalleryKind): RenderedOptions | null {
   // states index that a Vite build can't serve. Its source checks run; the rendered ones need Storybook or the
   // developer's own platforms.web.options.rendered (web:rendered:setup says so).
   return null;
+}
+
+/**
+ * What `init` tells setup when a web app has nothing to render component states with: no Storybook, no states route
+ * and no rendered options of its own. The rendered stage then has one not-run unit, and setup sets the platform up at
+ * the level that can meet it (baseline, this unit as a gap) instead of leaving a first `check` blocked.
+ */
+function nothingToRender(): UncoveredUnit {
+  return {
+    unit: RENDERED_SETUP_UNIT,
+    reason:
+      'no Storybook and no platforms.web.options.rendered, so this app has nothing to render component states with; the rendered checks cannot run. ' +
+      'init set web up at baseline for it: once Storybook or your own rendered options exist, remove this gap and set platforms.web.level to "strict"',
+    note:
+      'Rendered checks are not covered. This app has no Storybook and no platforms.web.options.rendered, so it has nothing to render component states with. ' +
+      "The source checks run (stylelint, impeccable and, where the project has it, ESLint); nothing is rendered in a browser: no axe, no screenshots, no pseudo-locale pass. " +
+      'To cover the rendered checks, add Storybook, or write platforms.web.options.rendered in .izzy-ds/config.json (a build, a server and a gallery of component states); ' +
+      'then remove this gap from platforms.web.gaps and set platforms.web.level to "strict".',
+  };
 }
 
 async function readMaybe(root: string, rel: string): Promise<string | null> {
@@ -210,7 +231,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   }
 
   // 6. the config patch; 7. the web CI job
-  steps.push({ kind: 'set-platform-config', platform: 'web', patch });
+  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender()] } : {}) });
   const image = compat.tools['playwright-image'];
   if (image === undefined) throw new Error('compat.json has no playwright-image');
   steps.push({ kind: 'create', path: WEB_WORKFLOW_PATH, contents: renderWebWorkflow(ctx.packageManager, packageDir, image), owner: 'kit' });

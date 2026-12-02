@@ -1,6 +1,6 @@
 // Plan 4 Task 15: the web install steps, the kit files they create and the generated web CI job.
 import { execFileSync } from 'node:child_process';
-import { cpSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -213,6 +213,53 @@ describe('webInstallSteps on the React/Vite fixture (no Storybook)', () => {
     const paths = steps.flatMap((s) => ('path' in s ? [s.path] : []));
     expect(paths).toContain('izzy-ds.stylelint.config.mjs');
     expect(paths).toContain('stylelint.config.mjs');
+  });
+});
+
+// An app with nothing to render component states with reports the one unit it can't run, so setup can set the web
+// platform up at the level the app can meet. The rule is "no rendered options planned", whatever the project kind.
+describe('webInstallSteps reports what it cannot render with', () => {
+  const uncoveredOf = (steps: PlanStep[]) => patchOf(steps).uncovered;
+  // test inputs: a Vue project (no Astro, no Storybook, no Vite+React: the install's `none` kind) and a bare package.json
+  const bare = (pkg: Record<string, unknown>) => {
+    const root = tempDir('izzy-ds-norender-');
+    writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fx', private: true, ...pkg }));
+    mkdirSync(path.join(root, 'src'));
+    writeFileSync(path.join(root, 'src/app.css'), '.a { color: red; }\n');
+    return root;
+  };
+
+  it.each([
+    ['a React/Vite app without Storybook', () => fixture('web-install-react')],
+    ['a Vue app (no gallery kind at all)', () => bare({ dependencies: { vue: '3.5.0' } })],
+    ['a package.json with no framework', () => bare({})],
+  ])('%s: one uncovered unit, web:rendered:setup, with a reason and a note', async (_name, root) => {
+    const uncovered = uncoveredOf(await webInstallSteps(ctxOf(root(), configFor('.'))));
+    expect(uncovered).toHaveLength(1);
+    expect(uncovered![0]!.unit).toBe('web:rendered:setup');
+    expect(uncovered![0]!.reason).toMatch(/nothing to render component states with/);
+    expect(uncovered![0]!.note).toContain('platforms.web.options.rendered');
+    expect(uncovered![0]!.note).toContain('Storybook');
+    expect(uncovered![0]!.note).toMatch(/source checks/);
+  });
+
+  it('an Astro project and a Storybook project plan rendered options, so nothing is uncovered', async () => {
+    // Storybook is read from node_modules (the install has run): the React fixture with a test-input storybook package
+    const storybook = tempDir('izzy-ds-storybook-');
+    cpSync(fixture('web-react'), storybook, { recursive: true });
+    mkdirSync(path.join(storybook, 'node_modules/storybook'), { recursive: true });
+    writeFileSync(path.join(storybook, 'node_modules/storybook/package.json'), JSON.stringify({ name: 'storybook', version: '10.6.4' }));
+    for (const [name, root] of [['astro', fixture('web-install-astro')], ['storybook', storybook]] as const) {
+      const steps = await webInstallSteps(ctxOf(root, configFor('.')));
+      expect(uncoveredOf(steps), name).toBeUndefined();
+      expect((patchOf(steps).patch.options as { rendered?: unknown }).rendered, name).not.toBeNull();
+    }
+  });
+
+  it("a re-run whose config already holds the developer's rendered options reports nothing uncovered", async () => {
+    const rendered = { build: ['npm', 'run', 'build'], serve: ['npm', 'run', 'preview'], baseUrl: 'http://localhost:4173', gallery: { kind: 'states-route', index: '/states.json', page: '/states/{component}/{state}' } };
+    const config = configFor('.', { options: { rendered } });
+    expect(uncoveredOf(await webInstallSteps(ctxOf(fixture('web-install-react'), config)))).toBeUndefined();
   });
 });
 
