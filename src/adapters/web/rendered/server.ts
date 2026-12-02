@@ -41,6 +41,19 @@ async function answers(url: string): Promise<boolean> {
   }
 }
 
+// The loopback addresses other than the URL's own host that answer on its port: a server that listens on another
+// loopback address than the client reaches (the localhost split, LOOPBACK) never answers, and the detail says where it did.
+async function answersElsewhere(url: string): Promise<string[]> {
+  const u = new URL(url);
+  const found: string[] = [];
+  for (const host of [LOOPBACK, '[::1]', 'localhost']) {
+    if (host === u.hostname) continue; // URL keeps the brackets of an IPv6 hostname
+    const other = `${u.protocol}//${host}:${u.port}`;
+    if (await answers(`${other}${u.pathname}`)) found.push(other);
+  }
+  return found;
+}
+
 interface Child {
   child: ChildProcess;
   stderr: () => string;
@@ -139,8 +152,12 @@ export async function startServer(cmd: string[], cwd: string, url: string, timeo
       break;
     }
     if (Date.now() >= deadline) {
+      const elsewhere = await answersElsewhere(url);
       await terminate(c);
-      throw new ServerError(cmd, `${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
+      const hint = elsewhere.length === 0 ? '' : `; it answers at ${elsewhere.join(' and ')}: ` +
+        `make the server listen on ${LOOPBACK} (astro preview: --host ${LOOPBACK}) and set baseUrl to http://${LOOPBACK}:<port>, ` +
+        `since localhost can resolve to ::1 for the server and to ${LOOPBACK} only for the client`;
+      throw new ServerError(cmd, `${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms${hint}${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
     }
     await Promise.race([sleep(POLL_MS), c.exited]);
   }
