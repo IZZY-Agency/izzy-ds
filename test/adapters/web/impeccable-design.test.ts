@@ -9,6 +9,7 @@ import { classifyProject } from '../../../src/adapters/web/project.js';
 import { designLookups } from '../../../src/adapters/web/source/impeccable-design.js';
 import { runImpeccable } from '../../../src/adapters/web/source/impeccable-run.js';
 import { tempDir } from '../../helpers/temp.js';
+import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
 // Every fs/promises call goes through the real one; the outside tests check which folders and files were opened.
 vi.mock('node:fs/promises', { spy: true });
@@ -51,7 +52,7 @@ describe('a workspace root shares its DESIGN.md as impeccable does', () => {
     const target = path.join(root, 'apps/web/src/a.css');
     const lookup = await designLookups(root)(target);
     expect(lookup).toMatchObject(inherits ? { kind: 'found', dir: root } : { kind: 'none', dir: path.join(root, 'apps/web') });
-    const run = await runImpeccable({ ...classifyProject({}, {}), root, dir: repoRoot }, [target]);
+    const run = await runImpeccable({ ...classifyProject({}, {}), root, dir: repoRoot }, [target], { cli: CLI });
     expect(run.failed).toEqual([]);
     expect(run.raw.some((f) => f.antipattern === 'design-system-font')).toBe(inherits); // the engine agrees
   }, 60_000);
@@ -88,7 +89,7 @@ describe('the lookup never lists or reads anything outside the repo', () => {
     const lookup = await designLookups(root)(target);
     expect(touched(outside, root)).toEqual([]);
     expect(lookup).toEqual({ kind: 'outside' });
-    const run = await runImpeccable({ ...classifyProject({}, {}), root, dir: repoRoot }, [target]);
+    const run = await runImpeccable({ ...classifyProject({}, {}), root, dir: repoRoot }, [target], { cli: CLI });
     expect(run.failed).toEqual([{ file: 'src/a.css', error: refusal }]);
   }, 60_000);
 

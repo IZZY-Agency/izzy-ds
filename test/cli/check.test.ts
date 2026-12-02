@@ -626,7 +626,7 @@ describe('--accept', () => {
     const root = await repo();
     const r = await check(root, { accept: '9f3a1c2b4d5e', reason: REASON_OK });
     expect(r.code).toBe(2);
-    expect(r.err).toBe('no previous run; run izzy-ds check first\n');
+    expect(r.err).toBe(`no previous run; run ${cliAt(root)} check first\n`);
   });
 
   it('a last report that is not a check report → 2', async () => {
@@ -634,7 +634,7 @@ describe('--accept', () => {
     await writeRepoFile(root, LAST_REPORT_PATH, '{"version":1}');
     const r = await check(root, { accept: '9f3a1c2b4d5e', reason: REASON_OK });
     expect(r.code).toBe(2);
-    expect(r.err).toBe(`${LAST_REPORT_PATH} is not a check report; run izzy-ds check again\n`);
+    expect(r.err).toBe(`${LAST_REPORT_PATH} is not a check report; run ${cliAt(root)} check again\n`);
   });
 });
 
@@ -651,7 +651,7 @@ describe('a malformed last report', () => {
     await writeRepoFile(root, LAST_REPORT_PATH, JSON.stringify({ version: 1, findings: [finding] }));
     const r = await check(root, { accept: 'abcdef01', reason: REASON_OK });
     expect(r.code).toBe(2);
-    expect(r.err).toBe(`${LAST_REPORT_PATH} is not a check report; run izzy-ds check again\n`);
+    expect(r.err).toBe(`${LAST_REPORT_PATH} is not a check report; run ${cliAt(root)} check again\n`);
     expect(await entries(root)).toEqual([]);
   });
 });

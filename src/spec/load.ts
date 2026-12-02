@@ -9,6 +9,7 @@ export interface SpecProblem {
   field: string;
   line?: number;
   message: string;
+  next?: 'migrate'; // the izzy-ds subcommand that fixes it (SpecError.next)
 }
 export interface SpecLoadResult {
   specs: Spec[];
@@ -87,6 +88,7 @@ export async function loadSpecs(root: string, specsDir = 'specs'): Promise<SpecL
           field: err.field,
           ...(err.line !== undefined ? { line: err.line } : {}),
           message: err.message,
+          ...(err.next !== undefined ? { next: err.next } : {}),
         });
       }
     }

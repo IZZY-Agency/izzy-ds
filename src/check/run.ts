@@ -39,6 +39,7 @@ import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-f
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, Scope, ScopePolicy, Stage, Tier } from '../core/types.js';
 import { loadSpecs, type SpecProblem } from '../spec/load.js';
+import { cliCommand } from '../lifecycle/package.js';
 import {
   BaselineError, fingerprintAll, loadBaseline, splitSuppressions, type Baseline, type FindingIdentity, type FingerprintedFinding,
 } from './baseline.js';
@@ -138,7 +139,7 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     const loaded = await loadSpecs(root, layout.specs);
     specs = loaded.specs;
     if (loaded.problems.length > 0) specInputsRead = false;
-    if (has('spec')) results.push(...specFileUnits(loaded.problems));
+    if (has('spec')) results.push(...(await specFileUnits(loaded.problems, () => cliCommand(root, config.packageDir))));
   } catch (err) {
     specInputsRead = false;
     results.push(errorUnit('core:specs', 'core', 'spec', messageOf(err)));
@@ -271,11 +272,15 @@ async function readRegistry(root: string, registryRoot: string): Promise<{ regis
   }
 }
 
-function specFileUnits(problems: SpecProblem[]): CheckUnitResult[] {
+// A problem's fix command (SpecProblem.next) is composed into the message only, in cliCommand's form (`cli`, worked out
+// only when one is named; check's terminal output rewrites it for the reader): the snippet, part of the baseline
+// identity, stays the command-free text, so no install or kit version reaches a finding's id (pinned2).
+async function specFileUnits(problems: SpecProblem[], cli: () => Promise<string>): Promise<CheckUnitResult[]> {
   const byUnit = new Map<string, CheckUnitResult>();
   for (const p of problems) {
+    const message = p.next === undefined ? p.message : `${p.message}; run ${await cli()} ${p.next}`;
     const finding: Finding = {
-      rule: 'core/spec-format', scope: 'core', stage: 'spec', message: p.message, file: p.file,
+      rule: 'core/spec-format', scope: 'core', stage: 'spec', message, file: p.file,
       ...(p.line !== undefined ? { line: p.line } : {}), symbol: p.field, snippet: p.message,
     };
     const unit = `core:spec-file:${p.file}`;

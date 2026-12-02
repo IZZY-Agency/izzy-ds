@@ -23,12 +23,17 @@ export class SpecError extends Error {
   readonly file: string;
   readonly field: string;
   readonly line?: number;
-  constructor(file: string, field: string, message: string, line?: number) {
+  // The izzy-ds subcommand that fixes it, kept out of `message` (pinned2): the message is a finding's snippet, so part of
+  // its baseline identity, and a command prefix there would tie the id to the install and the kit version. The check
+  // report composes the command into the finding's message (check/run.ts specFileUnits).
+  readonly next?: 'migrate';
+  constructor(file: string, field: string, message: string, line?: number, next?: 'migrate') {
     super(message);
     this.name = 'SpecError';
     this.file = file;
     this.field = field;
     if (line !== undefined) this.line = line;
+    if (next !== undefined) this.next = next;
   }
 }
 
@@ -269,7 +274,7 @@ export function parseSpec(text: string, file: string): Spec {
     format !== SPEC_FORMATS.component &&
     format !== SPEC_FORMATS.pattern
   ) {
-    throw new SpecError(file, 'spec', `unsupported spec format ${format}; run izzy-ds migrate`);
+    throw new SpecError(file, 'spec', `unsupported spec format ${format}`, undefined, 'migrate');
   }
 
   const placeholder = findPlaceholder(raw, []);

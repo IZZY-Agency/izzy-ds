@@ -39,22 +39,6 @@ function bareCommands(text: string, subcommands: readonly string[]): string[] {
   return found;
 }
 
-// Plans 0-2's messages (build, check, spec, the web adapter) predate the constraint and have no packageDir to hand to
-// cliCommand. Each file with how many bare forms it holds today, so a new one anywhere fails; reported in PR #21 fix round
-// 2d for a ruling (route them through cliCommand, or name them as shorthand in the constraint).
-const PLANS_0_2: Record<string, number> = {
-  'src/build/freshness.ts': 2,
-  'src/check/baseline-ops.ts': 2,
-  'src/spec/index-md.ts': 1,
-  'src/spec/integrity.ts': 1,
-  'src/spec/parse.ts': 1,
-  'src/tokens/design-md/mirror.ts': 2,
-  'src/adapters/web/rendered/run-rendered.ts': 1,
-  'src/adapters/web/source/impeccable-run.ts': 4,
-  'src/adapters/web/source/run-source.ts': 2,
-  'src/adapters/web/source/stylelint-editor.ts': 1,
-};
-
 describe('printed commands', () => {
   const subcommands = buildProgram().commands.map((c) => c.name());
 
@@ -83,7 +67,7 @@ describe('printed commands', () => {
     for (const file of sources()) {
       const rel = path.relative(REPO, file).split(path.sep).join('/');
       const hits = bareCommands(readFileSync(file, 'utf8'), subcommands);
-      if (hits.length !== (PLANS_0_2[rel] ?? 0)) found.push(...(hits.length === 0 ? [`${rel}: none left; drop it from PLANS_0_2`] : hits.map((h) => `${rel}:${h}`)));
+      found.push(...hits.map((h) => `${rel}:${h}`));
     }
     expect(found).toEqual([]);
   });

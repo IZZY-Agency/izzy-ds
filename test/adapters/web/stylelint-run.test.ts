@@ -19,6 +19,8 @@ import { classifyProject, type WebProject } from '../../../src/adapters/web/proj
 import { installedVersion, resolveFromProject } from '../../../src/adapters/web/tools.js';
 import { compiledRows as compiled, LINTERS, linkKitPackages, runOn } from './run-on.js';
 import { tempDir } from '../../helpers/temp.js';
+import { kitVersion, runnableCli } from '../../../src/lifecycle/package.js';
+import { installKit } from '../../lifecycle/helpers/install-kit.js';
 
 // test/fixtures/web-css is a test input; its README.md holds the expected findings, written before the runner.
 const root = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-css'));
@@ -753,6 +755,30 @@ describe('izzy-ds/stylelint/editor (built)', () => {
       const r = importEditor(dir);
       expect(r.status).not.toBe(0);
       expect(r.stderr).toContain('dist/css/themes.json: not valid JSON');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Plans 0-2's printed commands (pinned2): the editor's error is printed only, to a reader whose shell folder the kit
+  // can't know, so it names runnableCli's form with --root: the install under packageDir by its absolute path when it is
+  // at this version and runs, else the neutral pinned npx form naming the root.
+  it.each([
+    ['at this version', () => kitVersion()],
+    ['at another version', () => '0.0.1'],
+  ])('names a runnable, pinned izzy-ds to build with when the registry is missing and the install is %s', async (_name, version) => {
+    const dir = realpathSync(tempDir('izzy-editor-registry-'));
+    try {
+      // Test input: the fixture's config, no registry, the kit's packages, and an izzy-ds install at `version`.
+      mkdirSync(path.join(dir, '.izzy-ds'));
+      copyFileSync(path.join(root, '.izzy-ds/config.json'), path.join(dir, '.izzy-ds/config.json'));
+      linkKitPackages(dir, readdirSync(path.join(packageRoot(), 'node_modules')).filter((n) => !n.startsWith('.') && n !== 'izzy-ds'));
+      installKit(dir, version());
+      const cli = await runnableCli(dir, '.', undefined, { selectRoot: true });
+      expect(cli).not.toContain('npx izzy-ds@'); // the reader's form, never the stored one
+      const r = importEditor(dir);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain(`izzy-ds: no dist/registry.json under ${dir}; run ${cli} build`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

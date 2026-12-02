@@ -9,14 +9,17 @@ import { resolveFromProject } from '../tools.js';
 import { editorRoot } from './editor-root.js';
 import { kitStylelintConfig, loadSyntaxes, resolveOptional } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
+import { runnableCli } from '../../../lifecycle/package.js';
 
-// In a project, a missing registry is an error to fix: run the build.
-async function registryAt(registryRoot: string): Promise<Registry> {
+// In a project, a missing registry is an error to fix: run the build. The error is printed only, in the editor, whose
+// working folder isn't the reader's shell: runnableCli's form with --root, which runs from any folder (pinned2).
+async function registryAt(root: string, packageDir: string, registryRoot: string): Promise<Registry> {
   try {
     return await loadRegistry(registryRoot);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    throw new Error(`izzy-ds: no ${REGISTRY_PATH} under ${registryRoot}; run izzy-ds build`, { cause: err });
+    const cli = await runnableCli(root, packageDir, undefined, { selectRoot: true });
+    throw new Error(`izzy-ds: no ${REGISTRY_PATH} under ${registryRoot}; run ${cli} build`, { cause: err });
   }
 }
 
@@ -34,7 +37,7 @@ export default kitStylelintConfig({
   strictValuePlugin: found ? resolveFromProject(dir, strictValue) : resolveOptional(dir, strictValue),
   izzyPlugin: pluginPath(),
   syntaxes: await loadSyntaxes(dir),
-  registry: found ? await registryAt(path.join(root, homeLayout(config).registryRoot)) : null,
+  registry: found ? await registryAt(root, config.packageDir, path.join(root, homeLayout(config).registryRoot)) : null,
   tailwind: await readTailwindMap(root, config),
   feeds: {},
   generated: config.platforms.web?.generated ?? [],

@@ -35,6 +35,7 @@ import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
 import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
 import { ANSI, spawnRunner, tail } from './spawn-runner.js';
+import { cliCommand } from '../../../lifecycle/package.js';
 
 export { screenshotsComparable };
 
@@ -313,14 +314,15 @@ export function impeccableByUnit(units: RenderUnit[], out: ImpeccableOut, root: 
   return { byId, unit: null };
 }
 
-async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
+// `cli`: the izzy-ds impeccable's config findings name, in cliCommand's form (stored in the report)
+async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
   if (units.length === 0) return { byId: new Map(), unit: null };
   // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
   const browser = await impeccableBrowserEnv(p.dir);
   if ('error' in browser) return impeccableByUnit(units, { error: browser.error }, p.root);
   let out: ImpeccableOut;
   try {
-    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env });
+    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env, cli });
   } catch (err) {
     out = { error: errorText(err) };
   }
@@ -528,7 +530,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     themes = parseThemes(await readTextSafe(ctx.root, themesFile), themesFile);
   } catch (err) {
     const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
-    return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run izzy-ds build` : `${themesFile}: ${errorText(err)}`)];
+    // cliCommand's form, stored in the report; check's terminal output rewrites it for the reader (printedTexts)
+    return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run ${await cliCommand(ctx.root, ctx.config.packageDir)} build` : `${themesFile}: ${errorText(err)}`)];
   }
   const configs = renderMatrix(themes, ctx.config, pseudoLocaleOf(ctx.options, ctx.config), ctx.tier);
   const webSpecs = ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name);
@@ -604,7 +607,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       a11yTags: plan.a11yTags, ...(ctx.tier === 'nightly' ? { forcedColors: forcedColorsLook(ctx, themes) } : {}),
     });
     const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
-    const imp = await impeccableAt(p, atProjection);
+    const imp = await impeccableAt(p, atProjection, await cliCommand(ctx.root, ctx.config.packageDir));
 
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));

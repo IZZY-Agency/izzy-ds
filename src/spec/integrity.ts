@@ -13,6 +13,7 @@ import type { CoreCheck, CoreCheckContext, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform } from '../core/types.js';
 import { checkAllowlist, ownedFiles } from './allowlist.js';
 import { renderSpecIndex } from './index-md.js';
+import { cliCommand } from '../lifecycle/package.js';
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -163,7 +164,8 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
       if (config.role !== 'consumer') {
         const file = `${layout.specs}/index.md`;
         const findings: Finding[] = (await indexIsStale(ctx, layout.specs))
-          ? [{ rule: 'core/spec-index-stale', scope: 'core', stage: 'spec', file, message: `${file} is missing or out of date; run izzy-ds build` }]
+          // cliCommand's form, stored in the report; check's terminal output rewrites it for the reader (printedTexts)
+          ? [{ rule: 'core/spec-index-stale', scope: 'core', stage: 'spec', file, message: `${file} is missing or out of date; run ${await cliCommand(root, config.packageDir)} build` }]
           : [];
         units.push(unit('core:spec:index', 'core', findings));
       }

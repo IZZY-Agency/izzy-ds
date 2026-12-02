@@ -14,6 +14,7 @@ import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
 import { assertPlainPath, generateAll, registryAsWritten, unownedOrphan } from './run-build.js';
 import { generators } from './generators.js';
+import { cliCommand } from '../lifecycle/package.js';
 
 const UNIT = 'core:freshness';
 const bytes = (c: string | Uint8Array) => (typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c));
@@ -102,20 +103,24 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
     const files = written.files.filter((f) => !elsewhere.has(f.path));
     const sidecar = homeLayout(config).sidecar;
     const mirrors = mirrorHomes(config); // a stale mirror the build won't overwrite was edited by hand (design-md/mirror.ts)
+    // the izzy-ds a message names: cliCommand's form, stored in the report as plans store it (no checkout path); check's
+    // terminal output rewrites it for the reader (printedTexts). Worked out once, and only when a message needs it.
+    let cliOnce: Promise<string> | undefined;
+    const cli = (): Promise<string> => (cliOnce ??= cliCommand(root, config.packageDir));
     const out: CheckUnitResult[] = [];
     for (const f of files) {
       const state = await compare(root, f, sidecar);
       const home = mirrors.get(f.path);
       if (state === 'same') out.push(unit(`${UNIT}:${f.path}`, [], 'pass'));
       else if (state === 'stale' && home !== undefined && !(await mirrorWritable(root, f.path, home, f.contents))) {
-        out.push(fail(f.path, 'core/stale-output', handEditedMirror(f.path, home)));
+        out.push(fail(f.path, 'core/stale-output', handEditedMirror(f.path, home, await cli())));
       } else {
         const what = state === 'missing' ? 'is missing' : state === 'not-plain' ? 'is not a plain file (a symlink or a directory)' : 'is out of date';
-        out.push(fail(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
+        out.push(fail(f.path, 'core/stale-output', `${f.path} ${what}; run ${await cli()} build`));
       }
     }
     // An orphan the build removes says to rebuild; one it can't tell it wrote (run-build.ts findOrphans) is a person's to delete.
-    for (const rel of orphans.deletable) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));
+    for (const rel of orphans.deletable) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run ${await cli()} build`));
     for (const rel of orphans.unowned) out.push(fail(rel, 'core/orphaned-output', unownedOrphan(rel)));
     return out;
   } catch (err) {

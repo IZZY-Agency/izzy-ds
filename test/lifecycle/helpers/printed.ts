@@ -13,3 +13,6 @@ export const cliAt = (root: string): string => neutralNpx(kitVersion(), realpath
 // Codex re-check R2-1: it starts in `/` (env -C /), so npm puts no node_modules/.bin of the reader's folder on PATH, and
 // names the project root (`root`, as its real path), which `/` isn't.
 export const pinned = (root: string): string => `env -C / npx --prefix=/ izzy-ds@${kitVersion()} --root ${shellWord(realpathSync.native(root))}`;
+// pinned2: the form a stored text (a check finding's message, a unit's detail, a build error before the terminal rewrites
+// it) names izzy-ds in for a test repo with no local install: cliCommand's npx fallback, no checkout path.
+export const STORED_CLI = `npx izzy-ds@${kitVersion()}`;

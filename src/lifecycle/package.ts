@@ -289,7 +289,19 @@ export async function diffTexts(texts: readonly string[], root: string, packageD
  * printedCli's form, as it is now (after an apply, the install the plan made).
  */
 export async function printedSteps(lines: readonly string[], root: string, packageDir: string, pkgRoot: string | undefined, cwd: string | undefined): Promise<string[]> {
+  return lines.map(await printedTexts(root, packageDir, pkgRoot, cwd));
+}
+
+/**
+ * The one seam between a stored text and the terminal (pinned2: Plans 0-2's messages). A text that is stored or compared
+ * (a plan's next step, a check finding's message or a unit's detail in `check --json` and the last report, a build
+ * error) names izzy-ds in cliCommand's form, which holds no checkout path; what a command prints goes through the
+ * function this returns, which rewrites each of those prefixes (localCli's, cliCommand's, `npx izzy-ds@<version>`) into
+ * printedCli's form for a shell in `cwd`, as apply's next steps are printed (printedSteps). Text with no such prefix is
+ * returned as it is.
+ */
+export async function printedTexts(root: string, packageDir: string, pkgRoot: string | undefined, cwd: string | undefined): Promise<(text: string) => string> {
   const printed = await printedCli(root, packageDir, pkgRoot, cwd);
   const plains = [localCli(packageDir), await cliCommand(root, packageDir, pkgRoot), `npx izzy-ds@${kitVersion(pkgRoot)}`];
-  return lines.map((n) => asPrinted(n, plains, printed));
+  return (text) => asPrinted(text, plains, printed);
 }

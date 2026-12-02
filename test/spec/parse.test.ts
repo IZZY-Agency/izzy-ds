@@ -109,7 +109,9 @@ describe('parseSpec', () => {
     it('rejects another format version with a migrate hint', () => {
       const err = failure(swap(BUTTON, 'izzy-ds/component@1', 'izzy-ds/component@2'), BUTTON_FILE);
       expect(err.field).toBe('spec');
-      expect(err.message).toContain('izzy-ds migrate');
+      // the fix is a structured field: the message is a finding's snippet, so it holds no command prefix (pinned2)
+      expect(err.message).toBe('unsupported spec format izzy-ds/component@2');
+      expect(err.next).toBe('migrate');
       expect(err.file).toBe(BUTTON_FILE);
     });
     it('rejects an unknown key', () => {
