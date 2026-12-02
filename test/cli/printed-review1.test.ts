@@ -43,11 +43,13 @@ async function repo(files: Record<string, string>): Promise<string> {
 }
 const elsewhere = () => real(tempDir('izzy-ds-elsewhere-'));
 
-// The target's launcher by its absolute path, then --root naming the target, as the reader's shell reads it.
-const HINT_LAUNCHER: Record<'posix' | 'powershell', (target: string) => string> = {
-  posix: (target) => `${shellWord(path.join(target, 'node_modules', '.bin', 'izzy-ds'))} --root ${shellWord(target)}`,
+// The target's launcher by its absolute path, then --root naming the target, as the reader's shell reads it. `sep` is the
+// host's path separator: the POSIX form spells the launcher with `/` whatever the host (lifecycle/package.ts launcherAt
+// joins it with path.posix after turning the host's separators into `/`), and names the root as the host spells it.
+const HINT_LAUNCHER: Record<'posix' | 'powershell', (target: string, sep: string) => string> = {
+  posix: (target, sep) => `${shellWord([...target.split(sep), 'node_modules', '.bin', 'izzy-ds'].join('/'))} --root ${shellWord(target)}`,
   // PowerShell: the .cmd launcher, each word quoted only when it needs it (a quoted executable runs after `&`)
-  powershell: (target) => {
+  powershell: (target, _sep) => {
     const exe = psWord(path.win32.join(target, 'node_modules', '.bin', 'izzy-ds.cmd'));
     return `${exe.startsWith("'") ? `& ${exe}` : exe} --root ${psWord(target)}`;
   },
@@ -69,6 +71,12 @@ async function check(root: string, cwd: string, opts: Partial<CheckCliOptions>, 
 // Each case runs for the POSIX shell and for PowerShell (process.platform faked to win32, as test/lifecycle/init.test.ts
 // does for the scaffold line; the kit is installed under that platform, so win32 gets its .cmd launcher).
 describe('G02: the missing-config hint, printed from another checkout with its own launcher', () => {
+  // CI on a6f86e8 (windows-latest, platform faked to darwin): the launcher is spelled with `/`, the root as Windows spells it
+  it('the expected POSIX form, for a host whose paths are Windows paths', () => {
+    expect(HINT_LAUNCHER.posix('C:\\Users\\runner\\Temp\\p', '\\')).toBe("'C:/Users/runner/Temp/p/node_modules/.bin/izzy-ds' --root 'C:\\Users\\runner\\Temp\\p'");
+    expect(HINT_LAUNCHER.posix('/tmp/p', '/')).toBe('/tmp/p/node_modules/.bin/izzy-ds --root /tmp/p');
+  });
+
   const PLATFORMS = ['darwin', 'win32'] as const;
   async function forEachShell(run: (c: { target: string; other: string; hint: string }, platform: NodeJS.Platform) => Promise<void>) {
     const real = process.platform;
@@ -79,7 +87,7 @@ describe('G02: the missing-config hint, printed from another checkout with its o
         const other = await repo({ '.izzy-ds/config.json': config(), [REGISTRY_PATH]: JSON.stringify(testRegistry(['color.action.primary'])) });
         installKit(target, VERSION);
         installKit(other, VERSION);
-        const hint = `set the project up with ${HINT_LAUNCHER[platform === 'win32' ? 'powershell' : 'posix'](target)} init`;
+        const hint = `set the project up with ${HINT_LAUNCHER[platform === 'win32' ? 'powershell' : 'posix'](target, path.sep)} init`;
         await run({ target, other, hint }, platform);
       } finally {
         Object.defineProperty(process, 'platform', { value: real });
