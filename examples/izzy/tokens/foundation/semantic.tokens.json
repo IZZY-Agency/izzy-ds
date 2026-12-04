@@ -177,21 +177,21 @@
         "value": 0.78,
         "unit": "px"
       },
-      "$description": "izzy.agency@b078e5c src/styles/components.css:25 (.btn-primary letter-spacing: .06em at 13px, :24; DTCG dimensions are px or rem)"
+      "$description": "izzy.agency@b078e5c src/styles/components.css:25 (.btn-primary letter-spacing: .06em) at src/styles/components.css:24 (font-size: var(--text-sm), 13px); em converted to px because DTCG dimensions are px or rem"
     },
     "nav": {
       "$value": {
         "value": 1.3,
         "unit": "px"
       },
-      "$description": "izzy.agency@b078e5c src/styles/nav.css:97 (.nav-links a letter-spacing: .1em at 13px, :96; also components.css:656)"
+      "$description": "izzy.agency@b078e5c src/styles/nav.css:97 (.nav-links a letter-spacing: .1em) at src/styles/nav.css:96 (font-size: var(--text-sm), 13px); also .form-group label src/styles/components.css:656 at src/styles/components.css:653; em converted to px"
     },
     "eyebrow": {
       "$value": {
         "value": 1.95,
         "unit": "px"
       },
-      "$description": "izzy.agency@b078e5c src/styles/pages.css:1723 (.error-title letter-spacing: 0.15em at 13px, :1721)"
+      "$description": "izzy.agency@b078e5c src/styles/pages.css:1723 (.error-title letter-spacing: 0.15em) at src/styles/pages.css:1721 (font-size: var(--text-sm), 13px); em converted to px"
     }
   },
   "typography": {
@@ -222,7 +222,7 @@
         },
         "lineHeight": 1.5
       },
-      "$description": "izzy.agency@b078e5c src/styles/base.css:14, 18 (body font-family, line-height: 1.5)"
+      "$description": "izzy.agency@b078e5c src/styles/base.css:14, 18 (body font-family, line-height: 1.5); font-size, font-weight and letter-spacing are not declared on body: the CSS initial values medium (16px), normal (400) and normal (0)"
     },
     "title": {
       "$value": {
@@ -235,7 +235,7 @@
         },
         "lineHeight": 1.5
       },
-      "$description": "izzy.agency@b078e5c src/styles/components.css:1017-1019 (.acc-title); line-height 1.5 inherited from src/styles/base.css:18"
+      "$description": "izzy.agency@b078e5c src/styles/components.css:1017-1019 (.acc-title); font-family and line-height 1.5 inherited from src/styles/base.css:14, 18; letter-spacing not declared: the CSS initial value normal (0)"
     },
     "eyebrow": {
       "$value": {

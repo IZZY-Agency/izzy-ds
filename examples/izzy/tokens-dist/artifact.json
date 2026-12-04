@@ -11,16 +11,16 @@
     "tokens/appearance/light.tokens.json": "sha256:1d0bdbcd6874cf9015794e0467e3d93e909c14cce0a3f4a10a62d95eb3dc635d",
     "tokens/brands/izzy.tokens.json": "sha256:3ad68cfc67299f18a4be5764668880caede7aae3c4d9a4d84beb9f576625a4a0",
     "tokens/foundation/scale.tokens.json": "sha256:d62e6c463f93acb5b5b48d55a79fcc636fb3a53dc36fa5a4ea3765f8804bff3f",
-    "tokens/foundation/semantic.tokens.json": "sha256:9a7571c266ca1cb1af8194b09ab4d79e03551583803fa0cffbdf599cd0f82fd4",
+    "tokens/foundation/semantic.tokens.json": "sha256:4b68e986baa44d3b286c49caaae92eae9e05cf9f7758a206fed52d0af5862585",
     "tokens/izzy-ds.resolver.json": "sha256:2c8a68b874f22ca16614fc402421f2e0d66553bfae6c0389611a314f4e49c2e5"
   },
   "generators": [
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:f1a3dbebdd0793526766ed57b8c5aab237e4a2308f2129353e288c5423de4833",
+  "inputsDigest": "sha256:9176aa32c02ed22ecc3f26bf7c1f2183bfe0314b724c890aa394d2db11e2ff60",
   "kit": "0.0.0",
-  "sourceCommit": "9e45545ab2fe80423957637176d07bf6fcd08d20",
+  "sourceCommit": "59cd7466abd2859e12bb635f3de02b3652e0c13f",
   "tools": {
     "style-dictionary": "5.7.1"
   },
