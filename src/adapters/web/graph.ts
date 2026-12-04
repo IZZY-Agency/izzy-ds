@@ -12,6 +12,7 @@ import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
 import { htmlStylesheetLinks } from './source/templates/html.js';
+import { astroScriptSources } from './source/templates/astro.js';
 import { scriptRefusal } from './source/templates/nesting.js';
 import { parseTemplate, scriptBlocksOf, styleBlocksOf, type ScriptBlock } from './source/templates/index.js';
 import { byCodePoint } from '../../core/order.js';
@@ -250,6 +251,52 @@ const isGlobMember = (n: unknown): boolean =>
  */
 export const RETURN_OUTSIDE_FUNCTION = "A 'return' statement can only be used within a function body.";
 
+/**
+ * The glob Vite makes of `new URL(`./icons/${name}.svg`, import.meta.url)` (review round 1, Z02): vite 8.4.1's
+ * assetImportMetaUrlPlugin cuts the raw template at its first `?` outside `${}`, writes each run of expressions as one `*`
+ * (buildGlobPattern) and hands the pattern to import.meta.glob; a pattern that would start with `*` it leaves to the
+ * runtime. null: not such a template, or one Vite leaves alone.
+ */
+function urlTemplateGlob(n: unknown): string | null {
+  if (!isNode(n) || n.type !== 'TemplateLiteral') return null;
+  const quasis = n.quasis as { value: { raw: string } }[];
+  const expressions = n.expressions as unknown[];
+  if (expressions.length === 0) return null;
+  let pattern = '';
+  let lastIsGlob = false;
+  for (let i = 0; i < quasis.length; i++) {
+    const raw = quasis[i]!.value.raw;
+    const query = raw.indexOf('?');
+    if (query !== -1) {
+      pattern += raw.slice(0, query);
+      break; // the query is no part of the pattern, and nor is what follows it
+    }
+    if (raw !== '') { pattern += raw; lastIsGlob = false; }
+    if (i < expressions.length && !lastIsGlob) { pattern += '*'; lastIsGlob = true; }
+  }
+  return pattern === '' || pattern.startsWith('*') ? null : pattern;
+}
+
+// Statements a return can stand in and still return from the component body: blocks and control flow, nothing that opens
+// a scope of its own (a function, a class, a namespace, a declared module).
+const BODY_STATEMENTS = new Set([
+  'BlockStatement', 'IfStatement', 'TryStatement', 'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement',
+  'WhileStatement', 'DoWhileStatement', 'SwitchStatement', 'SwitchCase', 'LabeledStatement',
+]);
+// Where each return of the component body starts (UTF-16 offsets, as oxc gives both node spans and diagnostic labels).
+function componentBodyReturns(program: { body: unknown[] }): Set<number> {
+  const starts = new Set<number>();
+  const visit = (n: unknown): void => {
+    if (Array.isArray(n)) { for (const c of n) visit(c); return; }
+    if (!isNode(n)) return;
+    if (n.type === 'ReturnStatement') { starts.add(n.start as number); return; }
+    if (!BODY_STATEMENTS.has(n.type)) return;
+    for (const key of ['body', 'consequent', 'alternate', 'block', 'handler', 'finalizer', 'cases']) visit(n[key]);
+  };
+  visit(program.body);
+  return starts;
+}
+
 function scanScript({ code, lang, frontmatter }: ScriptBlock, out: Imports): void {
   // a script nested deeper than oxc survives is one whose imports can't be read (PR #16 round 8: oxc aborts the process)
   if (scriptRefusal(code, lang === 'tsx' || lang === 'jsx', lang === 'ts' || lang === 'tsx') !== null) {
@@ -259,7 +306,12 @@ function scanScript({ code, lang, frontmatter }: ScriptBlock, out: Imports): voi
   // Astro compiles a frontmatter inside a module, so `await` is never a name there; left to guess, oxc reads one with
   // no import or export as a script
   const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false, ...(frontmatter ? { sourceType: 'module' as const } : {}) });
-  if (result.errors.some((e) => String(e.severity) === 'Error' && !(frontmatter && e.message === RETURN_OUTSIDE_FUNCTION))) {
+  const bodyReturns = frontmatter ? componentBodyReturns(result.program) : new Set<number>();
+  // each tolerated diagnostic must point at a return of the component body (review round 1, Z03): oxc words a return in a
+  // namespace or a declared module the same way, and Astro can't compile those
+  const tolerated = (e: (typeof result.errors)[number]) =>
+    e.message === RETURN_OUTSIDE_FUNCTION && e.labels.length > 0 && e.labels.every((l) => bodyReturns.has(l.start));
+  if (result.errors.some((e) => String(e.severity) === 'Error' && !tolerated(e))) {
     out.unknownDynamic = true; // cannot tell what an unparsable file imports
     return;
   }
@@ -310,6 +362,8 @@ function scanScript({ code, lang, frontmatter }: ScriptBlock, out: Imports): voi
         if (isNode(n.callee) && n.callee.type === 'Identifier' && n.callee.name === 'URL' && isImportMetaUrl(args[1])) {
           const lit = literalOf(args[0]);
           if (lit !== undefined && /^\.{1,2}\//.test(lit)) out.specifiers.push(lit);
+          const glob = urlTemplateGlob(args[0]);
+          if (glob !== null) out.globs.push(glob);
         }
         break;
       }
@@ -383,12 +437,18 @@ function mdxEsm(text: string): string[] {
 }
 
 /** What `importsOf` found, plus the specifiers that came from Sass-style stylesheets (looked up as partials and folders). */
-interface Scan { imports: Imports; entries: { spec: string; sass: boolean }[]; links: string[] }
+interface Scan {
+  imports: Imports;
+  entries: { spec: string; sass: boolean }[];
+  links: string[];
+  scriptSrcs: string[]; // the `src` of each <script> an .astro file has bundled (astroScriptSources)
+}
 
 async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   const out: Imports = { specifiers: [], globs: [], unknownDynamic: false };
   const entries: Scan['entries'] = [];
   const links = HTML_EXT.has(extOf(file)) ? htmlStylesheetLinks(text) : [];
+  const scriptSrcs: string[] = [];
   const add = (specs: string[], sass: boolean) => { for (const spec of specs) entries.push({ spec, sass }); };
   const ext = extOf(file);
   if (CSS_EXT.has(ext)) {
@@ -406,6 +466,12 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
     for (const b of blocks) scanScript(b, out);
     // a block the Astro compiler can't parse is missing from its tree: its imports are unknown, not none
     if (parsed?.kind === 'astro' && parsed.refused) out.unknownDynamic = true;
+    if (parsed?.kind === 'astro') {
+      for (const src of astroScriptSources(parsed.ast)) {
+        if (src === null) out.unknownDynamic = true;
+        else scriptSrcs.push(src);
+      }
+    }
     add(out.specifiers, false);
     if (MARKUP_EXT.has(ext)) {
       for (const block of parsed === null ? [] : styleBlocksOf(parsed)) {
@@ -418,7 +484,7 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   }
   out.specifiers = [...new Set(out.specifiers)];
   out.globs = [...new Set(out.globs)];
-  return { imports: out, entries, links };
+  return { imports: out, entries, links, scriptSrcs: [...new Set(scriptSrcs)] };
 }
 
 export async function importsOf(file: string, text: string, p: WebProject): Promise<Imports> {
@@ -567,7 +633,7 @@ async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> 
     // a parser's own message (Svelte's, a missing tool's) names no file
     throw new Error(`${fileRel}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
-  const { imports, entries, links } = scanned;
+  const { imports, entries, links, scriptSrcs } = scanned;
   if (imports.unknownDynamic) return null;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
@@ -575,6 +641,12 @@ async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> 
     const e = await resolveSpecifier(g, fileAbs, spec, sass);
     if (e === UNKNOWN) return null;
     if (e !== null) edges.add(e);
+  }
+  for (const src of scriptSrcs) {
+    const e = await resolveSpecifier(g, fileAbs, src, false);
+    // a root URL that is no file under the package root is one in its public folder, which Vite serves as it is
+    if (e === UNKNOWN && !(src.startsWith('/') && !src.startsWith('//'))) return null;
+    if (e !== null && e !== UNKNOWN) edges.add(e);
   }
   for (const href of links) {
     const e = await resolveLink(g, fileAbs, href);

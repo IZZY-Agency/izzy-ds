@@ -297,6 +297,23 @@ export function astroScriptsOf(ast: Node, text: string): ScriptBlock[] {
   return blocks;
 }
 
+/**
+ * The `src` of each `<script>` Astro bundles (review round 1, Z01): Astro processes a script whose only attribute is `src`
+ * (docs: "Astro will not process a `<script>` tag if it has any attribute other than `src`"; @astrojs/compiler-rs 0.5.2's
+ * transform hoists exactly those, and none with `is:inline`, `type`, `defer` or a spread) and Vite imports the file.
+ * null: a `src` written as an expression, which can't be read without running the file.
+ */
+export function astroScriptSources(ast: Node): (string | null)[] {
+  const out: (string | null)[] = [];
+  for (const el of elementsNamed(ast.body, 'script')) {
+    const attrs = (el.openingElement?.attributes ?? []) as Node[];
+    const only = attrs.length === 1 ? attrs[0]! : undefined;
+    if (only?.type !== 'JSXAttribute' || only.name?.type !== 'JSXIdentifier' || only.name.name !== 'src' || only.value === null) continue;
+    out.push(only.value?.type === 'Literal' && typeof only.value.value === 'string' ? only.value.value : null);
+  }
+  return out;
+}
+
 export function astroStyleBlocksOf(ast: Node, text: string): StyleBlock[] {
   return elementsNamed(ast.body, 'style').map((el) => ({
     css: text.slice(el.openingElement.end, el.closingElement?.start ?? el.end),
