@@ -88,8 +88,17 @@ class Graph {
   private readonly aliasCache = new Map<string, Promise<AliasConfig>>();
   private readonly levelCache = new Map<string, Promise<Level[] | null>>();
 
-  // packageDir: Plan 0 config's repo-relative POSIX package directory (the Vite root)
-  constructor(readonly root: string, readonly p: WebProject, readonly packageDir: string) {}
+  readonly root: string;
+  readonly p: WebProject;
+  readonly packageDir: string;
+
+  // packageDir: Plan 0 config's repo-relative POSIX package directory (the Vite root). Fields assigned by hand, not as
+  // parameter properties: node runs src through type stripping, which refuses non-erasable syntax (erasableSyntaxOnly).
+  constructor(root: string, p: WebProject, packageDir: string) {
+    this.root = root;
+    this.p = p;
+    this.packageDir = packageDir;
+  }
 
   // The tsconfig levels of `configAbs` and its `extends`, nearest first (a child's value beats its parents'). null: unreadable.
   private levels(configAbs: string, seen: string[] = []): Promise<Level[] | null> {

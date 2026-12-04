@@ -1,0 +1,17 @@
+/* Space Grotesk and JetBrains Mono, SIL Open Font License 1.1 (OFL-*.txt beside this file), from google/fonts at
+   e7db6ca603fd4862010383ff17ffd6cc4ffac1c0 (fonts.lock.json). Weight ranges: each family's METADATA.pb wght axis. */
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("./SpaceGrotesk-Variable.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("./JetBrainsMono-Variable.ttf") format("truetype");
+}
