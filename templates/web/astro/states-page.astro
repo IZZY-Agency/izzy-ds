@@ -42,12 +42,19 @@ const { locale, component, state } = Astro.params;
 
       const query = new URLSearchParams(location.search);
       const html = document.documentElement;
-      const theme = query.get('theme');
-      if (theme !== null) for (const [name, value] of Object.entries(appearanceAttributes(theme))) html.setAttribute(name, value);
+      // brand and direction first: an appearance outside the izzy-ds profile leaves the default one and drops nothing else
       const brand = query.get('brand');
       if (brand !== null) html.setAttribute('data-brand', brand);
       const dir = query.get('dir');
       if (dir === 'ltr' || dir === 'rtl') html.setAttribute('dir', dir);
+      const theme = query.get('theme');
+      let attributes = {};
+      try {
+        if (theme !== null) attributes = appearanceAttributes(theme);
+      } catch {
+        // not an appearance of the izzy-ds profile (appearanceAttributes says which ones are): the default appearance
+      }
+      for (const [name, value] of Object.entries(attributes)) html.setAttribute(name, value);
     </script>
   </head>
   <body>
