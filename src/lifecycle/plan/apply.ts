@@ -2628,14 +2628,25 @@ async function resultStates(root: string, record: PendingRecord): Promise<Map<st
 // resultStates) is recorded, so an edit the team made before the command started (one izzy-ds never wrote) stays the
 // team's; a path unreadable then or now records nothing (a rollback keeps it, naming the copy). Known limit (round 9, row
 // 4): a change the team makes while the command runs can't be told from the command's, and counts as the apply's.
-async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, before: ReadonlyMap<string, string | null | undefined>, step: number): Promise<PendingRecord> {
+async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, changes: RunChanges, step: number): Promise<PendingRecord> {
+  return recordResults(root, record, env, changes.now, step);
+}
+// What a run step's command changed, against `before` (resultStates): each path whose state differs, and whether every
+// path could be read before and after (`complete`). Review 1, L02: read once, before anything is recorded, so the
+// in-process rollback knows the command's paths even when recording them fails.
+interface RunChanges {
+  now: [string, string | null][];
+  complete: boolean;
+}
+async function runChanges(root: string, before: ReadonlyMap<string, string | null | undefined>): Promise<RunChanges> {
   const now: [string, string | null][] = [];
+  let complete = true;
   for (const [p, was] of before) {
-    if (was === undefined) continue;
     const is = await readOrNull(root, p).then(digestOf, () => undefined);
-    if (is !== undefined && is !== was) now.push([p, is]);
+    if (was === undefined || is === undefined) complete = false;
+    else if (is !== was) now.push([p, is]);
   }
-  return recordResults(root, record, env, now, step);
+  return { now, complete };
 }
 
 /**
@@ -3650,17 +3661,28 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         await launch.recheck(); // S3-3: nothing awaited between it and the start
         ran.push(step.command);
         unrecordedRun = true;
+        // review 1, L02: the paths the command changed join `wrote` once they are read, before they are recorded, so a
+        // failed record write leaves the write guard on for every other path. A path unreadable before or after keeps
+        // the guard off (any path may hold the command's change), as an unrecorded run did
+        const known = async () => {
+          const changes = await runChanges(root, before);
+          for (const [p] of changes.now) wrote.add(p);
+          if (changes.complete) unrecordedRun = false;
+          return changes;
+        };
         try {
           await launch.start(); // re-run on resume: only idempotent installs are allowed
         } catch (e) {
           const failed = record;
-          record = await recordRunResults(root, failed, env, before, i).then(
-            (r) => ((unrecordedRun = false), r),
-            () => failed,
-          ); // the step's own failure is what is reported
+          record = await known()
+            .then((changes) => recordRunResults(root, failed, env, changes, i))
+            .then(
+              (r) => ((unrecordedRun = false), r),
+              () => failed,
+            ); // the step's own failure is what is reported
           throw e;
         }
-        record = await recordRunResults(root, record, env, before, i);
+        record = await recordRunResults(root, record, env, await known(), i);
         unrecordedRun = false;
         // Codex IMP-1: an impeccable install's bundle, as the install left it, recorded before the step's checkpoint
         const previous = record.impeccable ?? (await loadManifest(root)).impeccable;

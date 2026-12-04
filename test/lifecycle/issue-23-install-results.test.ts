@@ -78,6 +78,40 @@ describe.skipIf(!posix)('U2-2: the per-user record write of an install\'s result
   });
 });
 
+// Review 1, L02: the team saves a later step's file after the backups and before the install starts; the install changes
+// only the lockfile, and the per-user record write of that result fails after staging recorded it.
+describe.skipIf(!posix)('L02: an install result-write failure, with a team edit made before the install started', { timeout: 60_000 }, () => {
+  it("the in-process rollback restores the lockfile and never writes over the team's file", async () => {
+    const p = await plan();
+    const real = fsp.rename;
+    let edited = false;
+    fsp.rename = (async (from: string, to: string) => {
+      const out = await real(from, to);
+      // test input: a second terminal saves docs/x.md once the begin has staged its copy of the steps (after the backups)
+      if (!edited && String(to).endsWith(path.join('.izzy-ds', 'transaction.json'))) {
+        edited = true;
+        writeFileSync(at('docs/x.md'), 'team\n');
+      }
+      return out;
+    }) as typeof fsp.rename;
+    syncBuiltinESMExports();
+    let out: string | null;
+    try {
+      out = await failRecordWriteOnce(
+        () => read('package-lock.json') === A,
+        () => failure(applyPlan(f.root, applyOpts(f, p, { runner: writes(A).runner }))),
+      );
+    } finally {
+      fsp.rename = real;
+      syncBuiltinESMExports();
+    }
+    expect(edited).toBe(true);
+    expect(out).toMatch(/^step 1 failed: .*EIO/);
+    expect(read('docs/x.md'), "the team's save").toBe('team\n');
+    expect(read('package-lock.json'), 'the lockfile the install changed').toBe(FIXTURE_LOCKFILE);
+  });
+});
+
 describe.skipIf(!posix)('U3-2: a resumed install fails without changing the lockfile, after a stop between the two record writes', { timeout: 60_000 }, () => {
   it('the in-process rollback restores the lockfile the first launch left', async () => {
     const p = await plan();
@@ -123,3 +157,4 @@ describe.skipIf(!posix)('U2-3, U4-4: two attempts of one install leave different
     expect([read('package-lock.json'), read('docs/x.md')]).toEqual([A, 'x2\n']);
   });
 });
+
