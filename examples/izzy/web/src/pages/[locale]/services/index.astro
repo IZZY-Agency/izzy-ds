@@ -1,7 +1,9 @@
 ---
 // The services screen (Plan 4 Task 20), after izzy.agency's src/pages/{en,fr}/services/index.astro at b078e5c: the
-// hero (label, heading, description), one Card per service, the contact call to action and the footer line. Every
-// string is the site's own, from src/i18n/<locale>.json and src/content/services/<locale>.json.
+// hero (heading, description), one Card per service, the contact call to action and the footer line. Every string is
+// the site's own, from src/i18n/<locale>.json and src/content/services/<locale>.json. The site's hero label
+// (services.heroLabel) is left out: impeccable flags a label block above the h1 (kicker-above-heading), and the
+// navigation's current item already names the page (coordinator ruling 2026-12-04; the owner decides later).
 import Button from '../../../components/Button.astro';
 import Card from '../../../components/Card.astro';
 import Base from '../../../layouts/Base.astro';
@@ -20,7 +22,6 @@ const year = String(new Date().getFullYear()); // filled at build time
 ---
 <Base title={t('services.pageTitle')} path="services/" active="services">
   <header class="hero">
-    <p class="hero-label">{t('services.heroLabel')}</p>
     <h1 class="heading">{t('services.heading1')}</h1>
     <p class="description">{t('services.heroDesc')}</p>
   </header>
@@ -51,19 +52,13 @@ const year = String(new Date().getFullYear()); // filled at build time
     padding-inline: var(--izzy-space-page-gutter);
   }
 
-  .hero-label {
-    margin: 0;
-    color: var(--izzy-color-text-link);
-    font: var(--izzy-typography-eyebrow);
-    letter-spacing: var(--izzy-letter-spacing-eyebrow);
-  }
-
   .heading {
     margin: 0;
     font: var(--izzy-typography-title);
   }
 
   .description {
+    max-inline-size: 60ch;
     margin: 0;
     color: var(--fg-body);
   }
@@ -101,7 +96,6 @@ const year = String(new Date().getFullYear()); // filled at build time
     color: var(--muted);
     font: var(--izzy-typography-label);
     font-weight: normal;
-    letter-spacing: var(--izzy-letter-spacing-label);
   }
 
   .footer p {
