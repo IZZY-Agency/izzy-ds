@@ -1,6 +1,6 @@
-// Issue #33, item 1: a project build that fails and a server that never answers are prerequisites the rendered stage
-// could not meet. Each reaches the reader as its own not-run unit, with the exit or timeout detail, never as the
-// `web:rendered:setup` error. The project is test/fixtures/web-static (a test input, its README labels each page); the
+// Issue #33, item 1, and review W01 of PR #47: a project build that fails and a server that never answers are
+// operational failures. Each reaches the reader as its own unit (`web:rendered:build`, `web:rendered:server`) with the
+// exit or timeout detail, and its outcome is 'error': exit 2 at every enforcement level, never excused by a gap. The project is test/fixtures/web-static (a test input, its README labels each page); the
 // build and serve commands below are test inputs: node one-liners that exit 3, and that run without answering.
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -11,6 +11,8 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import { loadSpecs } from '../../../src/spec/load.js';
+import { evaluate } from '../../../src/core/outcomes.js';
+import type { CheckUnitResult, ScopePolicy } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 import { headlessShellAt, materializeKitFiles } from './helpers.js';
 
@@ -40,18 +42,39 @@ describe('the rendered stage when the build or the server fails (#33)', () => {
     else process.env.PLAYWRIGHT_BROWSERS_PATH = saved;
   });
 
-  it('a build that exits nonzero is the web:rendered:build not-run unit, with the exit code and stderr', async () => {
+  it('a build that exits nonzero is the web:rendered:build error unit, with the exit code and stderr', async () => {
     const results = await runRendered(await ctxWith({ build: ['node', '-e', "console.error('build broke (test input)'); process.exit(3)"] }));
-    expect(results.map((r) => [r.unit, r.outcome])).toEqual([['web:rendered:build', 'not-run']]);
+    expect(results.map((r) => [r.unit, r.outcome])).toEqual([['web:rendered:build', 'error']]);
     expect(results[0]!.detail).toContain('code 3');
     expect(results[0]!.detail).toContain('build broke (test input)');
   });
 
-  it('a server that never answers is the web:rendered:server not-run unit, with the address and the time it waited', async () => {
+  it('a server that never answers is the web:rendered:server error unit, with the address and the time it waited', async () => {
     const results = await runRendered(await ctxWith({ build: null, serve: ['node', '-e', 'setInterval(() => {}, 1000)'], startTimeoutMs: 1500 }));
-    expect(results.map((r) => [r.unit, r.outcome])).toEqual([['web:rendered:server', 'not-run']]);
+    expect(results.map((r) => [r.unit, r.outcome])).toEqual([['web:rendered:server', 'error']]);
     expect(results[0]!.detail).toContain('http://127.0.0.1:4391');
     expect(results[0]!.detail).toContain('1500 ms');
   });
-});
 
+  // W01: the exit code an otherwise clean check gives for each failure, at observe, at baseline with a gap that names
+  // the unit exactly, and at strict
+  it('a failed build or a silent server exits 2 at observe, at baseline with a matching gap, and at strict', async () => {
+    const failed: CheckUnitResult[][] = [
+      await runRendered(await ctxWith({ build: ['node', '-e', 'process.exit(3)'] })),
+      await runRendered(await ctxWith({ build: null, serve: ['node', '-e', 'setInterval(() => {}, 1000)'], startTimeoutMs: 1500 })),
+    ];
+    for (const results of failed) {
+      const id = results[0]!.unit;
+      const levels: ScopePolicy[] = [
+        { level: 'observe', gaps: [] },
+        { level: 'baseline', gaps: [{ unit: id, reason: 'test input: a gap that names the unit' }] },
+        { level: 'strict', gaps: [] },
+      ];
+      for (const policy of levels) {
+        const ev = evaluate(results, { web: policy }, () => true, { ci: false });
+        expect([id, policy.level, ev.exitCode]).toEqual([id, policy.level, 2]);
+        expect(ev.excused).toEqual([]);
+      }
+    }
+  });
+});

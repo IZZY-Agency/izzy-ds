@@ -48,7 +48,8 @@ export const RENDERED_SETUP_UNIT = 'web:rendered:setup';
 const SETUP = RENDERED_SETUP_UNIT;
 const SPECS = 'web:rendered:specs';
 const BROWSER = 'web:rendered:browser';
-// The project's own build and server: a prerequisite the stage could not meet, each its own not-run unit (issue #33)
+// The project's own build and server: an operational failure, each its own error unit with its detail (issue #33;
+// PR #47 review W01): exit 2 at every enforcement level, never excused by a gap
 const BUILD = 'web:rendered:build';
 const SERVER = 'web:rendered:server';
 const GALLERY = 'web:rendered:gallery';
@@ -581,7 +582,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       try {
         await runBuild(r.build, p.dir, env, r.startTimeoutMs);
       } catch (err) {
-        return [plain(BUILD, 'not-run', `the project's build (platforms.web.options.rendered.build) did not succeed, so nothing was rendered: ${errorText(err)}`)];
+        return [plain(BUILD, 'error', `the project's build (platforms.web.options.rendered.build) did not succeed, so nothing was rendered: ${errorText(err)}`)];
       }
     }
     let baseUrl: string;
@@ -592,7 +593,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       try {
         running = await startServer(r.serve!, p.dir, r.baseUrl!, r.startTimeoutMs, env);
       } catch (err) {
-        return [plain(SERVER, 'not-run', `the project's server (platforms.web.options.rendered.serve) did not start answering, so nothing was rendered: ${errorText(err)}`)];
+        return [plain(SERVER, 'error', `the project's server (platforms.web.options.rendered.serve) did not start answering, so nothing was rendered: ${errorText(err)}`)];
       }
       baseUrl = r.baseUrl!;
     }

@@ -83,7 +83,7 @@ describe('izzy-ds web update-screenshots', () => {
     expect(notRun.out).not.toContain('recorded');
     // issue #33: the project's build and server are prerequisites too
     for (const id of ['web:rendered:build', 'web:rendered:server']) {
-      const r = await run('pr', 'linux', [unit(id, 'not-run', 'exited with code 3 (test input)')]);
+      const r = await run('pr', 'linux', [unit(id, 'error', 'exited with code 3 (test input)')]);
       expect(r.code).toBe(2);
       expect(r.err).toContain(`${id}: exited with code 3 (test input)`);
     }

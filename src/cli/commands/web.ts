@@ -21,7 +21,7 @@ import { cliCommand, printedTexts } from '../../lifecycle/package.js';
 import { exitCodeTwo, line, plural, processIO } from '../command-io.js';
 
 const SHOTS = SCREENSHOTS_DIR;
-const STAGE_UNIT = /^web:rendered:(setup|specs|browser|build|server|gallery)$/;
+const STAGE_UNIT = /^web:rendered:(setup|specs|browser|gallery)$/;
 
 /** `render` is the Playwright run; only a test replaces it. */
 export async function updateScreenshotsCommand(o: {
