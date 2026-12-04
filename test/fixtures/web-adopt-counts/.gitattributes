@@ -1,0 +1,2 @@
+# Test input: the CR and CRLF stylesheets keep their line breaks byte for byte.
+*.css -text

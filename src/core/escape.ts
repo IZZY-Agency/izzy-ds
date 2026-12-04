@@ -336,3 +336,20 @@ export function markdownInline(s: string): string {
     .replace(/^([-+=])/, '\\$1')
     .replace(/^(\d+)([.)])/, '$1\\$2');
 }
+
+// C0 controls (but tab and line breaks), DEL and a lone surrogate: markdownInline refuses them.
+const INVISIBLE_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Text a project or a repository wrote (a path, a dependency's version, a value), as one line of inline Markdown that
+ * renders as that text and nothing else, wherever a report puts it: in a paragraph, a list item, a heading, a table cell
+ * or at a line's start (PR #44 review 1, S04). Each C0 control, DEL and lone surrogate becomes a visible `\u{XXXX}` (text
+ * from a repo can hold them, and the report is never lost to one); then markdownInline escapes it; then every `:` and
+ * `@`, and the `.` after `www`, get a backslash, so GitHub-flavoured Markdown's autolink extension (`https://…`,
+ * `www.…`, `mailto:`/`xmpp:`, `a@b.c`) never turns it into a link: an escaped character is literal text, never part of
+ * an autolink's literal.
+ */
+export function markdownText(s: string): string {
+  const visible = s.replace(INVISIBLE_TEXT, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`);
+  return markdownInline(visible).replace(/[:@]/g, '\\$&').replace(/(www)\./gi, '$1\\.');
+}

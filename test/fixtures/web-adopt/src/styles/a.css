@@ -1,0 +1,16 @@
+/* Test input: raw values, and exactly three declarations property-layout-mappings flags. */
+.card {
+  color: #b00020;
+  background-color: var(--bg);
+  margin-left: 13px;
+  padding-right: 13px;
+  width: 320px;
+  border-radius: 6px;
+  font-size: 15px;
+  transition: opacity 200ms ease-in;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+/* margin-left: 99px; a comment, not a declaration */
+.link::after {
+  content: "padding-right: 1px";
+}
