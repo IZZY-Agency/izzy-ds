@@ -18,7 +18,8 @@ import { planLevelChange } from '../../src/lifecycle/adopt/levels.js';
 import { PAGE_PATH, PROPOSAL_PATH, type Proposal } from '../../src/lifecycle/adopt/proposal.js';
 import { writeTokenSource } from '../../src/lifecycle/adopt/dtcg.js';
 import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
-import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
+import { REPORT_PATH, isNotBuilt } from '../../src/lifecycle/adopt/scan.js';
+import { adapters as registered } from '../../src/adapters/index.js';
 import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { blockKey, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -31,7 +32,7 @@ import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
-import { lifecycleStub } from './helpers/adapter-stub.js';
+import { lifecycleStub, scanNotBuiltStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 
 const DATE = '2026-10-26'; // fakeIO's today()
@@ -140,13 +141,7 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
   it("fails naming the platform when an adapter's scan isn't built, and writes nothing", async () => {
     const r = repo();
     const before = digestTree(r.root);
-    const ios = stub('ios', { detect: true });
-    // test input: an adapter that is registered before its scan is built
-    ios.scan = async () => {
-      const e = new Error("the ios adoption scan isn't built yet (test input)");
-      e.name = 'NotBuiltError';
-      throw e;
-    };
+    const ios = scanNotBuiltStub('ios');
     for (const opts of [{}, { propose: true }]) {
       const o = io(r.root, r.env);
       expect(await adoptCommand(opts, o, { adapters: [ios] })).toBe(2);
@@ -518,15 +513,7 @@ describe('adopt --import and --home', { timeout: SLOW }, () => {
 });
 
 describe('review round 1: one flag table per phase (D08) and recoveries that work today (D07)', { timeout: SLOW }, () => {
-  const notBuiltIos = () => {
-    const ios = stub('ios', { detect: true });
-    ios.scan = async () => {
-      const e = new Error("the ios adoption scan isn't built yet (test input)");
-      e.name = 'NotBuiltError';
-      throw e;
-    };
-    return ios;
-  };
+  const notBuiltIos = () => scanNotBuiltStub('ios');
 
   it('D08: refuses a flag or role its phase does not take, and writes nothing', async () => {
     const r = repo();
@@ -664,6 +651,38 @@ describe('adopt writes only through real folders of its own, spelled exactly (re
     await refuses(repo({ '.Izzy-DS/notes.md': TEAM }), { propose: true }, '.Izzy-DS is spelled otherwise than .izzy-ds');
     await refuses(repo({ '.izzy-ds/Adoption/notes.md': TEAM }), { propose: true }, '.izzy-ds/Adoption is spelled otherwise than .izzy-ds/adoption');
     await refuses(repo({ '.izzy-ds/adoption/Proposal.html': TEAM }), { propose: true }, '.izzy-ds/adoption/Proposal.html is spelled otherwise than .izzy-ds/adoption/proposal.html');
+  });
+});
+
+describe("an unbuilt adoption scan is declared, so planning runs none", { timeout: SLOW }, () => {
+  const scans = (a: ReturnType<typeof stub>) => a.calls.filter((c) => c.method === 'scan').length;
+
+  it('adopt --wire planning calls no scan(), of a built adapter or a declared one', async () => {
+    for (const [adapter, route] of [[stub('web', { detect: true }), 'adopt --propose'], [scanNotBuiltStub('ios'), 'init --page']] as const) {
+      const r = repo();
+      expect(await adoptCommand({ wire: true, agents: 'codex' }, io(r.root, r.env), { adapters: [adapter] })).toBe(0);
+      expect((await planOf(r)).next.join('\n')).toContain(route);
+      expect(scans(adapter)).toBe(0);
+    }
+  });
+
+  it('the "no token source" refusal calls no scan()', async () => {
+    for (const [adapter, route] of [[stub('web', { detect: true }), 'adopt --propose'], [scanNotBuiltStub('ios'), 'by hand or with your agent']] as const) {
+      const r = repo({ 'PRODUCT.md': PRODUCT });
+      const o = io(r.root, r.env);
+      expect(await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy' }, o, { adapters: [adapter] })).toBe(2);
+      expect(o.stderr.join('')).toContain(route);
+      expect(scans(adapter)).toBe(0);
+    }
+  });
+
+  it('every adapter that declares it throws NotBuiltError from scan(), and no other one does', async () => {
+    expect(registered.length).toBeGreaterThan(0);
+    for (const adapter of [...registered, stub('web'), scanNotBuiltStub('ios')]) {
+      const empty = tempDir('izzy-ds-empty-');
+      const thrown: unknown = await adapter.scan(empty).then(() => null, (e: unknown) => e);
+      expect([adapter.platform, isNotBuilt(thrown)]).toEqual([adapter.platform, adapter.scanNotBuilt === true]);
+    }
   });
 });
 
