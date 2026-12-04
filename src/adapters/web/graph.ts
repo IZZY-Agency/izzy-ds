@@ -2,7 +2,7 @@
 // Conservative by design: a missing edge is a stale cached pass, so anything that cannot be resolved to repo files
 // (an unresolvable relative or aliased specifier, a non-literal dynamic import, an unmappable glob alias) makes the
 // whole call return null.
-import { readdir } from 'node:fs/promises';
+import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseSync } from 'oxc-parser';
 import { ResolverFactory } from 'oxc-resolver';
@@ -567,7 +567,10 @@ async function resolveSpecifier(g: Graph, fileAbs: string, specIn: string, sass:
   if (alias.baseUrl !== null) {
     const first = bare.split('/')[0]!;
     try {
-      const names = await readdir(alias.baseUrl);
+      // review round 1, Z07: listed only where its real path is inside the repository; elsewhere (a sibling folder, a
+      // symlink out) the lookup is unresolved, as a baseUrl we cannot read
+      const rel = path.relative(g.root, alias.baseUrl).split(path.sep).join('/');
+      const names = await readdir(rel === '' ? await realpath(g.root) : await resolveInside(g.root, rel));
       if (names.some((n) => n === first || n.replace(/\.[^.]+$/, '') === first)) return UNKNOWN;
     } catch {
       return UNKNOWN; // a baseUrl we cannot read might hold it
@@ -616,63 +619,55 @@ async function repoGlob(g: Graph, fileRel: string, fileAbs: string, pattern: str
   return out;
 }
 
-async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> {
+/**
+ * A file's direct edges. `unresolved`: it has an edge that can't be followed (a computed import, an alias, a file it
+ * can't parse); `edges` then holds the ones it could follow, for the walk that names files only (review round 1, Z08).
+ */
+interface Direct { edges: string[]; unresolved: boolean }
+
+async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
   const ext = extOf(fileRel);
-  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext) && ext !== '.mdx') return [];
+  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext) && ext !== '.mdx') return { edges: [], unresolved: false };
   let text: string;
   try {
     text = await readTextSafe(g.root, fileRel);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // gone: it imports nothing
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { edges: [], unresolved: false }; // gone: it imports nothing
     throw err;
   }
-  let scanned: Scan;
-  try {
-    scanned = await scan(fileRel, text, g.p);
-  } catch (err) {
-    // a parser's own message (Svelte's, a missing tool's) names no file
-    throw new Error(`${fileRel}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-  }
-  const { imports, entries, links, scriptSrcs } = scanned;
-  if (imports.unknownDynamic) return null;
+  const { imports, entries, links, scriptSrcs } = await scan(fileRel, text, g.p);
+  let unresolved = imports.unknownDynamic;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
-  for (const { spec, sass } of entries) {
-    const e = await resolveSpecifier(g, fileAbs, spec, sass);
-    if (e === UNKNOWN) return null;
-    if (e !== null) edges.add(e);
-  }
+  const add = (e: Edge) => {
+    if (e === UNKNOWN) unresolved = true;
+    else if (e !== null) edges.add(e);
+  };
+  for (const { spec, sass } of entries) add(await resolveSpecifier(g, fileAbs, spec, sass));
   for (const src of scriptSrcs) {
     const e = await resolveSpecifier(g, fileAbs, src, false);
     // a root URL that is no file under the package root is one in its public folder, which Vite serves as it is
-    if (e === UNKNOWN && !(src.startsWith('/') && !src.startsWith('//'))) return null;
-    if (e !== null && e !== UNKNOWN) edges.add(e);
+    add(e === UNKNOWN && src.startsWith('/') && !src.startsWith('//') ? null : e);
   }
-  for (const href of links) {
-    const e = await resolveLink(g, fileAbs, href);
-    if (e === UNKNOWN) return null;
-    if (e !== null) edges.add(e);
-  }
+  for (const href of links) add(await resolveLink(g, fileAbs, href));
   if (imports.globs.length > 0) {
     const positives: string[] = [];
     const negatives: string[] = [];
     for (const raw of imports.globs) {
       const negative = raw.startsWith('!');
       const mapped = await repoGlob(g, fileRel, fileAbs, negative ? raw.slice(1) : raw);
-      if (mapped === UNKNOWN) return null;
-      (negative ? negatives : positives).push(mapped);
+      if (mapped === UNKNOWN) unresolved = true;
+      else (negative ? negatives : positives).push(mapped);
     }
     if (positives.length > 0) {
-      let matched: string[];
       try {
-        matched = await expandRepoGlobs(g.root, positives, negatives);
+        for (const m of await expandRepoGlobs(g.root, positives, negatives)) edges.add(m);
       } catch {
-        return null; // a pattern the contained walk refuses is an unknown edge
+        unresolved = true; // a pattern the contained walk refuses is an unknown edge
       }
-      for (const m of matched) edges.add(m);
     }
   }
-  return [...edges];
+  return { edges: [...edges], unresolved };
 }
 
 async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
@@ -689,41 +684,59 @@ export async function webDependencies(
   ctx: AdapterContext<WebOptions>, files: string[], onUnresolved?: (file: string) => void,
 ): Promise<Record<string, string[]> | null> {
   const g = new Graph(ctx.root, await projectOf(ctx), ctx.config.packageDir);
-  const direct = new Map<string, string[] | null>();
-  const edgesOf = async (file: string): Promise<string[] | null> => {
-    if (!direct.has(file)) direct.set(file, await directEdges(g, file));
-    return direct.get(file)!;
+  // Review round 1, Z05 and Z06: every direct read is memoized, a reader that throws included, so a file is read once.
+  const direct = new Map<string, Promise<Direct | { thrown: unknown }>>();
+  const edgesOf = (file: string) => {
+    let hit = direct.get(file);
+    if (hit === undefined) {
+      hit = directEdges(g, file).catch((thrown: unknown) => ({ thrown }));
+      direct.set(file, hit);
+    }
+    return hit;
   };
+  const unknown = new Set<string>(); // files with an edge that can't be followed
+  const thrown = new Map<string, unknown>(); // files whose reader threw, with what it threw
   const result: Record<string, string[]> = {};
-  // The answer is null at the first file that can't be followed; the walk goes on only to name the others.
-  const unknown = new Set<string>();
-  for (const file of files) {
+  let i = 0;
+  // The closures, until the first file that can't be followed or read.
+  for (; i < files.length && unknown.size === 0 && thrown.size === 0; i++) {
+    const file = files[i]!;
     const seen = new Set<string>();
     const queue = [file];
     while (queue.length > 0) {
       const cur = queue.pop()!;
-      let next: string[] | null;
-      try {
-        next = await edgesOf(cur);
-      } catch (err) {
-        if (unknown.size === 0) throw err;
-        next = null; // the answer is null already: a later file that can't be read is one more to name
-      }
-      if (next === null) {
-        if (onUnresolved === undefined) return null;
-        unknown.add(cur);
-        continue;
-      }
-      for (const n of next) {
+      const d = await edgesOf(cur);
+      if ('thrown' in d) { thrown.set(cur, d.thrown); break; }
+      if (d.unresolved) { unknown.add(cur); break; }
+      for (const n of d.edges) {
         if (n !== file && !seen.has(n)) {
           seen.add(n);
           queue.push(n);
         }
       }
     }
-    result[file] = [...seen].sort(byCodePoint);
+    if (unknown.size === 0 && thrown.size === 0) result[file] = [...seen].sort(byCodePoint);
   }
-  if (unknown.size === 0) return result;
-  for (const file of [...unknown].sort(byCodePoint)) onUnresolved!(file);
+  if (unknown.size === 0 && thrown.size === 0) return result;
+  // The answer is null now; the rest of the walk only names files. It visits every file reachable from any root once,
+  // builds no closure, and follows the edges an unresolved file could resolve (Z08).
+  const visited = new Set<string>();
+  const queue = [...files];
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const d = await edgesOf(cur);
+    if ('thrown' in d) { thrown.set(cur, d.thrown); continue; }
+    if (d.unresolved) unknown.add(cur);
+    for (const n of d.edges) if (!visited.has(n)) queue.push(n);
+  }
+  if (onUnresolved !== undefined) for (const file of [...unknown].sort(byCodePoint)) onUnresolved(file);
+  if (thrown.size > 0) {
+    // a parser's own message (Svelte's, a missing tool's) names no file; every one is told, in file order (Z06)
+    const sorted = [...thrown.keys()].sort(byCodePoint);
+    const text = (err: unknown) => (err instanceof Error ? err.message : String(err));
+    throw new Error(sorted.map((f) => `${f}: ${text(thrown.get(f))}`).join('; '), { cause: thrown.get(sorted[0]!) });
+  }
   return null;
 }
