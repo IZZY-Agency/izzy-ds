@@ -29,8 +29,11 @@ export interface Adapter<O = unknown> {
   toolVersions(root: string, stages?: readonly Stage[]): Promise<Record<string, string | null>>;
   run(ctx: AdapterContext<O>, stage: 'source' | 'rendered'): Promise<CheckUnitResult[]>;
   tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
-  dependencies(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]> | null>; // file -> import closure; null = can't resolve (spec §7.1)
+  // file -> import closure; null = can't resolve (spec §7.1). Before a null, `onUnresolved` is told each file whose
+  // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
+  dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void): Promise<Record<string, string[]> | null>;
   scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  readonly scanNotBuilt?: true; // set only while scan() isn't built (it then throws a NotBuiltError)
   installSteps(ctx: InstallContext): Promise<PlanStep[]>;
 }
 

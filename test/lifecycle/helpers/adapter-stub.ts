@@ -28,3 +28,15 @@ export function lifecycleStub(platform: Platform, init: LifecycleStubInit = {}):
   };
   return adapter;
 }
+
+/** A detected adapter registered before its scan is built: it declares so, and its scan() throws a NotBuiltError. */
+export function scanNotBuiltStub(platform: Platform): StubAdapter {
+  const adapter = lifecycleStub(platform, { detect: true });
+  adapter.scan = async () => {
+    adapter.calls.push({ method: 'scan' });
+    const e = new Error(`the ${platform} adoption scan isn't built yet (test input)`);
+    e.name = 'NotBuiltError';
+    throw e;
+  };
+  return Object.assign(adapter, { scanNotBuilt: true as const });
+}

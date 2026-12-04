@@ -8,6 +8,7 @@ export interface StubInit {
   run?: (stage: 'source' | 'rendered', scope: CheckScope) => CheckUnitResult[] | Error;
   tokenUsage?: Record<string, string[]> | Error;
   dependencies?: Record<string, string[]> | null | Error;
+  unresolved?: string[]; // the files it reports with a null dependencies()
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
 }
@@ -47,10 +48,13 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
       if (init.tokenUsage instanceof Error) throw init.tokenUsage;
       return init.tokenUsage ? restrict(init.tokenUsage, files) : {};
     },
-    async dependencies(_ctx, files) {
+    async dependencies(_ctx, files, onUnresolved) {
       calls.push({ method: 'dependencies', files });
       if (init.dependencies instanceof Error) throw init.dependencies;
-      if (init.dependencies === null) return null;
+      if (init.dependencies === null) {
+        for (const file of init.unresolved ?? []) onUnresolved?.(file);
+        return null;
+      }
       return init.dependencies ? restrict(init.dependencies, files) : {};
     },
     scan: async () => ({ platform, markdown: '', values: [], unsupported: [] }),

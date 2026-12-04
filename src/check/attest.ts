@@ -208,6 +208,32 @@ function fieldOf(issue: z.core.$ZodIssue): string {
   return field === '' ? '(root)' : field;
 }
 
+// At most three paths, within a display budget (PR #56 review round 1, Z09): the message repeats for every affected
+// attestation, and a deep path can be long. The graph keeps every path whole.
+const SHOWN_UNRESOLVED = 3;
+const SHOWN_CHARS = 200; // code points, for the paths and their separators together
+const PATH_MAX = 120;
+const PATH_HEAD = 40; // the head says where the path starts, the tail keeps its file name
+// A path past PATH_MAX as its head, `…` and its tail, cut by code point so no character is split.
+function shownPath(file: string): string {
+  const points = Array.from(file);
+  if (points.length <= PATH_MAX) return file;
+  return `${points.slice(0, PATH_HEAD).join('')}…${points.slice(points.length - (PATH_MAX - PATH_HEAD - 1)).join('')}`;
+}
+function unresolvedIn(files: readonly string[]): string {
+  if (files.length === 0) return '';
+  const shown: string[] = [];
+  for (const file of files.slice(0, SHOWN_UNRESOLVED)) {
+    const s = shownPath(file);
+    // code points throughout, the first path and each separator included (PR #56 review round 2, Y11); shownPath keeps
+    // any one path within PATH_MAX, so the first always fits
+    if (Array.from([...shown, s].join(', ')).length > SHOWN_CHARS) break;
+    shown.push(s);
+  }
+  const more = files.length > shown.length ? `, and ${files.length - shown.length} more` : '';
+  return `: unresolved in ${shown.join(', ')}${more}`;
+}
+
 /**
  * Why the reviewed context of a spec listing `platforms` can't be computed (review round 1, A02, A03): each platform
  * whose adapter resolves import closures (CLOSURE_PLATFORMS) but left it unresolved in `graph`, as `<platform>: <why>`.
@@ -230,7 +256,7 @@ export function unverifiedClosures(
         ? 'no adapter was prepared for it'
         : !pa.onHost
           ? `its adapter runs on ${pa.adapter.hosts?.join(', ') ?? 'other hosts'}, not on this one`
-          : 'its adapter could not resolve every import closure (a computed import, an alias it cannot follow or a file it cannot parse), so the reviewed files are unknown';
+          : `its adapter could not resolve every import closure${unresolvedIn(graph.unresolvedFiles[p] ?? [])} (a computed import, an alias it cannot follow or a file it cannot parse), so the reviewed files are unknown`;
     out.push(`${p}: ${why}`);
   }
   return out;

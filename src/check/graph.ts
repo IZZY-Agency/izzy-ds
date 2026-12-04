@@ -59,6 +59,8 @@ export interface DependencyGraph {
   // ([] when it has none, or on an unresolved platform): platform-wide work, so `platformDigest` covers it
   speclessGalleries: Partial<Record<Platform, Record<string, string[]>>>;
   unresolved: Platform[]; // dependencies() null, threw or unusable, no ready adapter, or adapter off-host
+  // on an unresolved platform, the files its adapter said it couldn't follow, sorted; no entry when it named none
+  unresolvedFiles: Partial<Record<Platform, string[]>>;
   components: Record<string, GraphComponent>;
   errors: CheckUnitResult[];
 }
@@ -207,13 +209,16 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   // One dependencies() call per ready, on-host platform, for its implementation and gallery files; every other built
   // platform is unresolved.
   const onHost = new Map(prepared.filter((pa) => pa.onHost).map((pa) => [pa.platform, pa]));
-  const closureOf = async (p: Platform, files: string[]): Promise<{ deps: Record<string, string[]> | null; error?: CheckUnitResult }> => {
+  const closureOf = async (p: Platform, files: string[]): Promise<{ deps: Record<string, string[]> | null; unknown: string[]; error?: CheckUnitResult }> => {
     const pa = onHost.get(p);
-    if (!pa) return { deps: null };
+    if (!pa) return { deps: null, unknown: [] };
+    const unknown: string[] = [];
     try {
-      return { deps: usableClosure(await pa.adapter.dependencies(pa.ctx, files), files) };
+      const deps = usableClosure(await pa.adapter.dependencies(pa.ctx, files, (file) => unknown.push(file)), files);
+      return { deps, unknown: sortedUnique(unknown.filter(isRepoPath)) };
     } catch (err) {
-      return { deps: null, error: { unit: `${p}:dependencies`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) } };
+      // the files it named before the failure are kept beside it (PR #56 review round 2, Y10)
+      return { deps: null, unknown: sortedUnique(unknown.filter(isRepoPath)), error: { unit: `${p}:dependencies`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) } };
     }
   };
 
@@ -254,6 +259,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   const sourceClosures: Partial<Record<Platform, Record<string, string[]>>> = {};
   const speclessGalleries: Partial<Record<Platform, Record<string, string[]>>> = {};
   const unresolved: Platform[] = [];
+  const unresolvedFiles: Partial<Record<Platform, string[]>> = {};
   const errors: CheckUnitResult[] = [];
   const closures = new Map<Platform, Record<string, string[]>>();
   const galleryFiles = new Map<Platform, Map<string, string[]>>();
@@ -274,6 +280,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     speclessGalleries[p] = Object.fromEntries(specless.map((f) => [f, sortedUnique((closure.deps && own(closure.deps, f)) ?? [])]));
     if (closure.deps === null) {
       unresolved.push(p);
+      if (closure.unknown.length > 0) unresolvedFiles[p] = closure.unknown;
       continue;
     }
     const deps = closure.deps;
@@ -309,7 +316,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   }
   for (const c of Object.values(components)) c.usedBy = sortedUnique(c.usedBy);
 
-  return { config, platforms, globals, sourceFiles, sourceClosures, speclessGalleries, unresolved, components, errors };
+  return { config, platforms, globals, sourceFiles, sourceClosures, speclessGalleries, unresolved, unresolvedFiles, components, errors };
 }
 
 const componentsOn = (g: DependencyGraph, p: Platform): string[] =>

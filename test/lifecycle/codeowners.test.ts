@@ -164,13 +164,33 @@ describe('codeownersSteps', () => {
     expect(await codeownersSteps(root, consumerConfig(), [], [])).toEqual({ steps: [], conflicts: [], notes: [NO_OWNERS_NOTE], kitBlocks: {} });
     expect(NO_OWNERS_NOTE).toBe('set owners in .izzy-ds/codeowners to enable CODEOWNERS');
   });
-  it("keeps an existing kit block as the expected text, and a block holding a team line makes finalizePlan ask", async () => {
+  it('D04: a block whose own digest line matches is never taken for the kit\'s: the expected text is regenerated, so finalizePlan asks', async () => {
+    const config = consumerConfig();
+    const fresh = renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true });
+    // test input: the team changed a fixed rule's owner and signed the block themselves; the implementation lines are the kit's
+    const [, ...body] = fresh.split('\n');
+    const teamBody = body.map((l) => (l.startsWith('/PRODUCT.md ') ? '/PRODUCT.md @octo-org/someone-else' : l)).join('\n');
+    const forged = `# izzy-ds sha256:${sha256(teamBody.replace(/\n$/, '')).slice('sha256:'.length)}\n${teamBody}`; // signed as findBlock reads it
+    expect(forged).not.toBe(fresh);
+    const root = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', forged), [CONFIG_PATH]: JSON.stringify(config, null, 2) + '\n' });
+    const out = await codeownersSteps(root, config, [], [OWNER]);
+    expect(out.kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: fresh });
+    const plan = await finalizePlan(root, { command: 'adopt', phase: 'test', createdAt: '2026-11-26', steps: out.steps, kitBlocks: out.kitBlocks });
+    expect(plan.steps).toEqual([{ ...out.steps[0], confirm: 'needs-confirmation', expect: fresh }]);
+  });
+  it('D04: the previous sync\'s block, regenerated from the mounted home, is the expected text; any other is not', async () => {
+    const config = consumerConfig();
+    const old = renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true });
+    const root = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', old) });
+    expect((await codeownersSteps(root, config, [], [OWNER], [])).kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: old.replace(/\n$/, '') });
+  });
+  it("a block of the kit's lines but not its regenerated text, or holding a team line, makes finalizePlan ask", async () => {
     const config = consumerConfig();
     const fresh = renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true });
     const older = lines(['/tokens/', '/specs/']); // the kit's own lines, from an older block
     const kitRoot = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', older) });
-    const kit = await codeownersSteps(kitRoot, config, [], [OWNER]);
-    expect(kit.kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: older.replace(/\n$/, '') }); // as findBlock reads it
+    const kit = await codeownersSteps(kitRoot, config, [], [OWNER], []);
+    expect(kit.kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: fresh }); // D04: derived, never trusted
 
     const planted = upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', `/secrets/ @octo-org/security\n${older}`);
     const root = await repo({ '.github/CODEOWNERS': planted, [CONFIG_PATH]: JSON.stringify(config, null, 2) + '\n' });
@@ -179,11 +199,12 @@ describe('codeownersSteps', () => {
     const plan = await finalizePlan(root, { command: 'sync', phase: 'test', createdAt: '2026-11-26', steps: out.steps, kitBlocks: out.kitBlocks });
     expect(plan.steps).toEqual([{ ...out.steps[0], confirm: 'needs-confirmation', expect: fresh }]);
   });
-  it('keeps a signed block as the kit\'s after the owners change, and asks for a hand-added line under the digest', async () => {
+  it('asks for a signed block whose owners changed, and for a hand-added line under the digest (D04: derived, not trusted)', async () => {
     const config = consumerConfig();
     const signedOld = renderCodeownersBlock({ owners: ['@octo-org/old-team'], implementations: ['src/gone.tsx'], consumer: true }); // test input
     const kitRoot = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', signedOld) });
-    expect((await codeownersSteps(kitRoot, config, [], [OWNER])).kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: signedOld.replace(/\n$/, '') });
+    const freshNow = renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true });
+    expect((await codeownersSteps(kitRoot, config, [], [OWNER], [])).kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: freshNow });
     const [digestLine, ...rest] = signedOld.split('\n');
     const tampered = [digestLine, '/secrets/ @octo-org/security', ...rest].join('\n');
     const root = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', tampered) });

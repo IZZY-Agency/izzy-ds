@@ -3,12 +3,14 @@ import { packageRoot } from '../../../../core/package-root.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, resolveFromProject, ToolMissingError } from '../../tools.js';
 import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, walkTree, type ClassSink, type Node, type ScriptLang } from './jsx.js';
-import type { StyleBlock, StyleSite } from './index.js';
+import type { ScriptBlock, StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
 import { MAX_CHAIN, MAX_NESTING, NestingError, scriptShape } from './nesting.js';
 
+// @astrojs/compiler-rs 0.5.2's diagnostic, as far as this kit reads it
+interface AstroDiagnostic { severity: string }
 interface AstroCompiler {
-  parse(input: string): { ast: Node };
+  parse(input: string): { ast: Node; diagnostics?: AstroDiagnostic[] };
 }
 const loaded = new Map<string, Promise<AstroCompiler>>();
 
@@ -253,12 +255,36 @@ export function astroShape(text: string): { nesting: number; chain: number } {
   return { nesting: deepest, chain };
 }
 
-export async function astroAst(text: string, p: WebProject): Promise<Node> {
+/**
+ * Whether a parse with these diagnostics must not be read as all the file says: any error, with either compiler (review
+ * round 2, Y01, Y06, Y07; Z04's narrowing for the fallback compiler is withdrawn). The tree compiler-rs recovers after an
+ * error can lack a whole subtree (a `<script src>`, a `<style>` with an `@import`) or an unclosed frontmatter, and Astro
+ * 7.4.2 itself throws on any error diagnostic (core/compile/compile.js). Warnings, hints and information change nothing.
+ */
+export function astroRefused(diagnostics: readonly AstroDiagnostic[]): boolean {
+  return diagnostics.some((d) => d.severity === 'error');
+}
+
+/**
+ * The file's tree. `refused`: the compiler reports an error, and the tree it gives then may be partial (astroRefused),
+ * so whoever needs everything the file says must not read it as that.
+ */
+export async function astroAst(text: string, p: WebProject): Promise<{ ast: Node; refused: boolean }> {
   const compiler = await loadAstro(p);
   const shape = astroShape(text);
   if (shape.nesting > MAX_ASTRO_NESTING) throw new NestingError('elements and brackets', '@astrojs/compiler-rs');
   if (shape.chain > MAX_CHAIN) throw new NestingError('chained operators and keywords', '@astrojs/compiler-rs', MAX_CHAIN);
-  return compiler.parse(text).ast;
+  const { ast, diagnostics = [] } = compiler.parse(text);
+  return { ast, refused: astroRefused(diagnostics) || unclosedFrontmatter(text, ast) };
+}
+
+/**
+ * A source that opens a frontmatter fence the tree has no frontmatter for (review round 2, Y06). compiler-rs 0.5.2 gives
+ * no diagnostic for a fence that is never closed and an empty frontmatter node, yet its transform still emits the
+ * imports written after the fence (evidence: review2 probe-unclosed-fence*). Any text before the fence counts as none.
+ */
+function unclosedFrontmatter(text: string, ast: Node): boolean {
+  return /^\uFEFF?\s*---/.test(text) && !((ast.frontmatter?.end as number | undefined) ?? 0);
 }
 
 /** The style sites of a parsed Astro file. */
@@ -280,16 +306,33 @@ function elementsNamed(root: unknown, tag: string): Node[] {
   return out;
 }
 
-export function astroScriptsOf(ast: Node, text: string): { code: string; lang: ScriptLang }[] {
-  const blocks: { code: string; lang: ScriptLang }[] = [];
+export function astroScriptsOf(ast: Node, text: string): ScriptBlock[] {
+  const blocks: ScriptBlock[] = [];
   const program = ast.frontmatter?.program as Node | undefined;
-  if (program) blocks.push({ code: text.slice(program.start, program.end), lang: 'ts' });
+  if (program) blocks.push({ code: text.slice(program.start, program.end), lang: 'ts', frontmatter: true });
   for (const el of elementsNamed(ast.body, 'script')) {
     for (const child of el.children ?? []) {
       if (child.type === 'AstroScript' && isNode(child.program)) blocks.push({ code: text.slice(child.program.start, child.program.end), lang: 'ts' });
     }
   }
   return blocks;
+}
+
+/**
+ * The `src` of each `<script>` Astro bundles (review round 1, Z01): Astro processes a script whose only attribute is `src`
+ * (docs: "Astro will not process a `<script>` tag if it has any attribute other than `src`"; @astrojs/compiler-rs 0.5.2's
+ * transform hoists exactly those, and none with `is:inline`, `type`, `defer` or a spread) and Vite imports the file.
+ * null: a `src` written as an expression, which can't be read without running the file.
+ */
+export function astroScriptSources(ast: Node): (string | null)[] {
+  const out: (string | null)[] = [];
+  for (const el of elementsNamed(ast.body, 'script')) {
+    const attrs = (el.openingElement?.attributes ?? []) as Node[];
+    const only = attrs.length === 1 ? attrs[0]! : undefined;
+    if (only?.type !== 'JSXAttribute' || only.name?.type !== 'JSXIdentifier' || only.name.name !== 'src' || only.value === null) continue;
+    out.push(only.value?.type === 'Literal' && typeof only.value.value === 'string' ? only.value.value : null);
+  }
+  return out;
 }
 
 export function astroStyleBlocksOf(ast: Node, text: string): StyleBlock[] {

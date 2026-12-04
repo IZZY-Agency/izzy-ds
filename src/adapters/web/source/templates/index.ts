@@ -64,6 +64,9 @@ export interface MotionList {
 export interface ScriptBlock {
   code: string;
   lang: ScriptLang;
+  // an `.astro` frontmatter: Astro compiles it as the body of an async function, so a `return` may stand outside any
+  // function there. Every other block is a module or a script of its own.
+  frontmatter?: true;
 }
 
 // ---- derived from one parse ----
