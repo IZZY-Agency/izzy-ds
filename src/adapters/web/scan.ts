@@ -1,15 +1,17 @@
 // The web adoption scan (Plan 4 Task 14; spec §9.2 step 1): what a web project holds before izzy-ds checks it. Read-only:
 // - it writes nothing (no fs write API here; Plan 0's hygiene test holds every module to that);
 // - it runs no project code and no package manager: it loads none of the project's packages, parsers or config files.
-//   Stylesheets and `<style>` blocks are read by the kit's own reader (scan/declarations.ts, on the kit's CSS tokenizer;
-//   markup through the kit's htmlparser2 reading), package.json files are parsed as JSON, and an Astro config is parsed
-//   with the kit's oxc-parser, never evaluated (scan/astro-config.ts);
+//   Stylesheets and `<style>` blocks are parsed by the kit's own pinned postcss, postcss-scss and postcss-less, parse
+//   only (scan/styles.ts; markup through the kit's htmlparser2 reading), package.json files are parsed as JSON, and an
+//   Astro config is parsed with the kit's oxc-parser, never evaluated (scan/astro-config.ts);
 // - every read is contained: one walk, Plan 0's expandRepoGlobs (it never enters or returns a symlink and keeps every
 //   path inside the root), finds every file the scan reads (package.json files, Astro configs, style and markup files),
 //   with one exclusion rule (generated folders by path segment, at every depth); each is read through readTextCapped
 //   (no-follow open, a regular file only, at most the cap + 1 bytes), and counts in one file budget.
 // Bounded: it reads at most `maxFiles` files, each at most `maxFileBytes`, so its work is linear in what it reads. A file
-// over the cap is named and skipped; past the file budget the scan stops and says its figures are lower bounds.
+// over the cap is named and skipped; past the file budget the scan stops and says its figures are lower bounds. A style
+// or markup file a parser refuses is named with the parser's message, none of its figures count, and the report says
+// its figures are lower bounds.
 import path from 'node:path';
 import valueParser from 'postcss-value-parser';
 import { markdownText as md } from '../../core/escape.js';
@@ -21,10 +23,10 @@ import { readTextCapped } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { CSS_EXT, MARKUP_EXT, UNSUPPORTED_EXT, classifyProject, type PackageJson } from './project.js';
 import { astroI18nRouting, type I18nRouting } from './scan/astro-config.js';
-import { readStylesheet, type ScannedDeclaration } from './scan/declarations.js';
 import { literalFallbacks } from './scan/fallbacks.js';
 import { familyList, namedKind, TYPE_OF } from './scan/grammar.js';
 import { lineAt, lineIndex } from './scan/lines.js';
+import { readStyles, type ScannedDeclaration, type StyleSyntax } from './scan/styles.js';
 import { groupOf, type Group } from './source/constrained.js';
 import { asciiLower } from './source/css-tokens.js';
 import { markupStyleBlocks } from './source/preprocessor-compile.js';
@@ -98,6 +100,8 @@ const GENERATED_DIRS = [
 const STYLE_LANGS = new Set(['css', 'pcss', 'postcss', 'scss', 'less']);
 
 const extOf = (f: string) => path.posix.extname(f).toLowerCase();
+// `.scss` / `lang="scss"` and `.less` / `lang="less"` by their parsers; CSS, `.pcss` and `.postcss` by postcss.
+const syntaxOf = (lang: string): StyleSyntax => (lang === 'scss' ? 'scss' : lang === 'less' ? 'less' : 'css');
 
 export interface WebScanFacts {
   packages: { dir: string; pkg: PackageJson & { name?: string } }[]; // every package.json read, root and workspaces
@@ -113,6 +117,7 @@ export interface WebScanFacts {
   unsupportedFiles: string[];
   tooLarge: string[];
   unreadable: { file: string; reason: string }[];
+  notParsed: { file: string; line: number; message: string }[]; // a parser refused it: nothing of the file counts
   stopped: { read: number; total: number } | null;
 }
 
@@ -123,7 +128,7 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
   const facts: WebScanFacts = {
     packages: [], values: [], rawByFile: new Map(), tokenFiles: new Map(), physicalByFile: new Map(),
     layoutByProperty: new Map(), catalogs: [], astroI18n: [], suppressionFiles: [], markers: new Map(),
-    unsupportedFiles: [], tooLarge: [], unreadable: [], stopped: null,
+    unsupportedFiles: [], tooLarge: [], unreadable: [], notParsed: [], stopped: null,
   };
 
   const styleExts = [...CSS_EXT, ...MARKUP_EXT].map((e) => e.slice(1));
@@ -185,19 +190,31 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
       }
     } else if (!CSS_EXT.has(ext) && !MARKUP_EXT.has(ext)) {
       facts.astroI18n.push({ file, routing: astroI18nRouting(file, text) });
-    } else if (CSS_EXT.has(ext)) {
-      const lines = lineIndex(text);
-      const read = readStylesheet(text, { lineComments: ext === '.scss' || ext === '.less' });
-      countMarkers(facts, read.comments.map((c) => c.text));
-      scanDeclarations(facts, file, read.declarations, lines);
     } else {
+      // Every stylesheet of the file is parsed before anything of it counts: a file a parser refuses is never half-read.
       const lines = lineIndex(text);
       const astro = ext === '.astro';
-      countMarkers(facts, htmlComments(text, undefined, astro).map((c) => c.body));
-      for (const block of markupStyleBlocks(text, astro)) {
-        if (block.external || !STYLE_LANGS.has(block.lang)) continue;
-        const read = readStylesheet(block.content, { lineComments: block.lang === 'scss' || block.lang === 'less', base: block.contentStart });
-        countMarkers(facts, read.comments.map((c) => c.text));
+      const sheets = CSS_EXT.has(ext)
+        ? [{ content: text, syntax: syntaxOf(ext.slice(1)), base: 0 }]
+        : markupStyleBlocks(text, astro)
+            .filter((b) => !b.external && STYLE_LANGS.has(b.lang))
+            .map((b) => ({ content: b.content, syntax: syntaxOf(b.lang), base: b.contentStart }));
+      const reads = [];
+      let refused = false;
+      for (const sheet of sheets) {
+        const read = readStyles(sheet.content, sheet.syntax, sheet.base);
+        if (!read.ok) {
+          // the parser's line is in the sheet; the report's is the file's
+          facts.notParsed.push({ file, line: lineAt(lines, sheet.base) + read.line - 1, message: read.message });
+          refused = true;
+          break;
+        }
+        reads.push(read);
+      }
+      if (refused) continue;
+      if (!CSS_EXT.has(ext)) countMarkers(facts, htmlComments(text, undefined, astro).map((c) => c.body));
+      for (const read of reads) {
+        countMarkers(facts, read.comments);
         scanDeclarations(facts, file, read.declarations, lines);
       }
     }
@@ -326,6 +343,12 @@ export function renderWebScan(f: WebScanFacts, cssInJs: readonly string[]): stri
   if (f.unreadable.length > 0) {
     out.push(`Not read: ${f.unreadable.map((u) => `${md(u.file)} (${md(u.reason)})`).join(', ')}.`, '');
   }
+  if (f.notParsed.length > 0) {
+    out.push(
+      `${plural(f.notParsed.length, 'style or markup file was', 'style or markup files were')} not read because a parser refused ${f.notParsed.length === 1 ? 'it' : 'them'} (listed under "Not read: does not parse"); every figure below is a lower bound.`,
+      '',
+    );
+  }
 
   out.push('### Frameworks', '');
   const webPackages = f.packages.filter(({ pkg }) => classifyProject(pkg, {}).frameworks.length > 0);
@@ -451,6 +474,18 @@ export function renderWebScan(f: WebScanFacts, cssInJs: readonly string[]): stri
   );
   out.push(notChecked.join('\n'));
   out.push('');
+
+  if (f.notParsed.length > 0) {
+    out.push('### Not read: does not parse', '');
+    out.push(
+      ...capped(
+        f.notParsed,
+        (n) => `- ${md(n.file)}, line ${n.line}: ${md(n.message)}`,
+        (rest) => `- and ${plural(rest.length, 'more file')}`,
+      ),
+    );
+    out.push('');
+  }
   return out.join('\n');
 }
 

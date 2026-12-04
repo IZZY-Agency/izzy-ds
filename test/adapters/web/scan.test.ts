@@ -3,8 +3,8 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkS
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { webAdapter } from '../../../src/adapters/web/index.js';
-import { declarationsOf } from '../../../src/adapters/web/scan/declarations.js';
 import { lineAt, lineIndex } from '../../../src/adapters/web/scan/lines.js';
+import { readStyles, type StyleSyntax } from '../../../src/adapters/web/scan/styles.js';
 import { collectWebScan, webScan } from '../../../src/adapters/web/scan.js';
 import { tempDir } from '../../helpers/temp.js';
 
@@ -111,20 +111,26 @@ describe('webScan on the web-adopt fixture (test inputs)', () => {
   });
 });
 
-describe('the declaration reader', () => {
+const declarationsOf = (text: string, syntax: StyleSyntax) => {
+  const read = readStyles(text, syntax);
+  if (!read.ok) throw new Error(read.message);
+  return read.declarations;
+};
+
+describe('the style reader', () => {
   it('skips comments, strings, url() and SCSS line comments, and gives each declaration its line', () => {
-    const lines = (text: string, lineComments: boolean) => {
+    const lines = (text: string, syntax: StyleSyntax) => {
       const starts = lineIndex(text);
-      return declarationsOf(text, { lineComments }).map((d) => [d.prop, d.value, lineAt(starts, d.offset)]);
+      return declarationsOf(text, syntax).map((d) => [d.prop, d.value, lineAt(starts, d.offset)]);
     };
     const css = 'a {\n  /* margin-left: 1px; */\n  content: "x; y";\n  background: url(data:a;b);\n  margin-left: 2px\n}\n';
-    expect(lines(css, false)).toEqual([
+    expect(lines(css, 'css')).toEqual([
       ['content', '"x; y"', 3],
       ['background', 'url(data:a;b)', 4],
       ['margin-left', '2px', 5],
     ]);
     const scss = '$gap: 4px; // padding-left: 9px;\n.a { #{$p}: 1px; &:hover { color: red } }';
-    expect(lines(scss, true)).toEqual([
+    expect(lines(scss, 'scss')).toEqual([
       ['$gap', '4px', 1],
       ['#{$p}', '1px', 2],
       ['color', 'red', 2],
@@ -132,7 +138,7 @@ describe('the declaration reader', () => {
   });
 
   it('marks @theme and @page context', () => {
-    const d = declarationsOf('@theme { --c: #fff; }\n@page { margin-left: 1cm }\n', { lineComments: false });
+    const d = declarationsOf('@theme { --c: #fff; }\n@page { margin-left: 1cm }\n', 'css');
     expect(d.map((x) => [x.prop, x.inTheme, x.inPage])).toEqual([['--c', true, false], ['margin-left', false, true]]);
   });
 });

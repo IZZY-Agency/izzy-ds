@@ -3,8 +3,8 @@
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { declarationsOf } from '../../../src/adapters/web/scan/declarations.js';
 import { collectWebScan, webScan } from '../../../src/adapters/web/scan.js';
+import { readStyles } from '../../../src/adapters/web/scan/styles.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // A temp project holding `files` (test inputs).
@@ -42,10 +42,10 @@ describe('S01: every read goes through one capped reader and one budget, regular
   });
 });
 
-describe('S02: block flags live in the frame; the work is linear', () => {
+describe('S02: block flags are carried down the walk; the work is linear', () => {
   const steps = (css: string) => {
     const counter = { n: 0 };
-    declarationsOf(css, { lineComments: false, steps: counter });
+    expect(readStyles(css, 'css', 0, counter).ok).toBe(true);
     return counter.n;
   };
   it('N nested blocks, each with a declaration: steps grow linearly', () => {
