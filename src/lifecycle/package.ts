@@ -225,7 +225,9 @@ export function asPrinted(step: string, plain: string | readonly string[], print
   const plains = (typeof plain === 'string' ? [plain] : [...plain]).filter((p) => p !== '' && p !== printed);
   if (plains.length === 0) return step;
   const alternatives = [...new Set(plains)].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
-  return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )`, 'g'), () => printed);
+  // issue #27 (U3-3): a command that already names its root (` --root ` right after it) is one the engine rendered: that
+  // fragment is left as it is, and every other command in the same text is still rewritten
+  return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )(?! --root )`, 'g'), () => printed);
 }
 
 /**
@@ -276,13 +278,13 @@ export async function printedCli(
  * --root <root>` for this platform's shell, so a reader following it from another folder or checkout acts on this one. It
  * reads nothing an apply or the reader's folder changes (no launcher check, no cwd): `version` is the plan's own and the
  * diff renders the same for the same checkout before and after the plan's install, so assertDiffOfPlan's re-render stays
- * reproducible; the plan (and its digest) keeps the planners' form. A text already naming a root is left as it is.
+ * reproducible; the plan (and its digest) keeps the planners' form. A command already naming a root is left as it is.
  */
 export async function diffTexts(texts: readonly string[], root: string, packageDir: string, version: string): Promise<string[]> {
   if (texts.length === 0) return [];
   const printed = neutralNpx(version, await realOr(root), printShell());
   const plains = [localCli(packageDir), `npx izzy-ds@${version}`];
-  return texts.map((t) => (t.includes(' --root ') ? t : asPrinted(t, plains, printed)));
+  return texts.map((t) => asPrinted(t, plains, printed)); // a command already naming a root is left as it is (asPrinted)
 }
 
 /**
