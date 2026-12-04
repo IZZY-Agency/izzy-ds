@@ -13,7 +13,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
-import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../../core/types.js';
+import type { Spec } from '../../../core/seams.js';
+import type { CheckUnitResult, Finding, Gap, RenderConfig, Tier } from '../../../core/types.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
@@ -501,6 +502,43 @@ export async function runConfig(root: string, run: RunLayout, update: boolean): 
   ].join('\n');
 }
 
+// The rendered stage's own prerequisites: a not-run one stops the stage, so an update records nothing
+const STAGE_UNIT = /^web:rendered:(setup|specs|browser|gallery)$/;
+/** A missing spec state's unit, as check's stateCoverage names it. */
+export const COVERAGE_PREFIX = 'web:coverage:';
+
+/**
+ * The results that refuse an update (`izzy-ds web update-screenshots`): an error; a not-run stage prerequisite; a
+ * screenshot unit that didn't record its screenshot (F04); a spec state with no gallery entry (uncoveredStates).
+ * runRendered publishes nothing when one exists, and the updater names each and exits 2.
+ */
+export function updateBlockers(results: readonly CheckUnitResult[]): CheckUnitResult[] {
+  return results.filter((u) => u.outcome === 'error' ||
+    (u.outcome === 'not-run' && (STAGE_UNIT.test(u.unit) || u.unit.startsWith(COVERAGE_PREFIX))) ||
+    (u.unit.endsWith('#screenshot') && u.outcome !== 'pass'));
+}
+
+/**
+ * Each declared state of each web spec in `components` that the discovered gallery gives no entry, as the not-run
+ * unit check's stateCoverage names (`web:coverage:<component>/<state>`), except one a configured gap names exactly, as
+ * check's evaluation excuses it. Read from the gallery itself, so no other not-run unit can hide it (PR #47 review W05).
+ */
+export function uncoveredStates(specs: readonly Spec[], components: readonly string[], entries: readonly { component: string; state: string }[], gaps: readonly Gap[]): CheckUnitResult[] {
+  const given = new Set(entries.map((e) => JSON.stringify([e.component, e.state])));
+  const excused = new Set(gaps.map((g) => g.unit));
+  const out: CheckUnitResult[] = [];
+  for (const name of [...new Set(components)].sort()) {
+    const spec = specs.find((s) => s.name === name); // the first, as the graph takes it
+    for (const state of spec?.states ?? []) {
+      const unit = `${COVERAGE_PREFIX}${name}/${state}`;
+      if (given.has(JSON.stringify([name, state])) || excused.has(unit)) continue;
+      out.push({ unit, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [],
+        detail: 'the gallery gives no entry for this state, so no screenshot was recorded or published' });
+    }
+  }
+  return out;
+}
+
 /**
  * An update run's screenshots go to the run folder; each one its unit recorded is written to SCREENSHOTS_DIR through
  * writeFileSafe, so a linked folder or a linked screenshot there is refused, never written through (F02). Returns the
@@ -606,6 +644,12 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       const gap = galleryGap(components, entries, routes, r.gallery.kind);
       return gap === null ? collisions : [gap, ...collisions];
     }
+    // an update records a whole set or nothing: a spec state the discovered gallery doesn't give, and that no exact gap
+    // excuses, stops it before anything renders (PR #47 review W04, W05, W11)
+    if (mode.update) {
+      const uncovered = uncoveredStates(ctx.specs, components, [...entries, ...collided], ctx.config.platforms.web?.gaps ?? []);
+      if (uncovered.length > 0) return [...uncovered, ...collisions];
+    }
     const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
     const plan: RenderPlan = { v: 1, root: ctx.root, results: run.results, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
 
@@ -630,24 +674,25 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
 
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
-    const unpublished = mode.update
-      ? await publishScreenshots(ctx.root, run, units.filter((u) => u.screenshot !== '' && outcomes.get(u.id)?.visual?.status === 'updated')
-        .map((u) => ({ shotUnit: shotUnitOf(u), screenshot: u.screenshot })))
-      : new Map<string, string>();
 
-    const results: CheckUnitResult[] = [];
+    const rendered: CheckUnitResult[] = [];
     for (const u of units) {
       const outcome = outcomes.get(u.id) ?? {
         id: u.id,
         error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
           `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
       };
-      const unit = unitResults(u, outcome, imp.byId.get(u.id), comparable, update);
-      results.push(...unit.map((r) => (unpublished.has(r.unit) ? plain(r.unit, 'error', unpublished.get(r.unit)!) : r)));
+      rendered.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, update));
     }
-    if (imp.unit !== null) results.push(imp.unit);
-    results.push(...a11y.units, ...collisions);
-    return mergeStorybookA11y(results, a11y.byUnit);
+    if (imp.unit !== null) rendered.push(imp.unit);
+    rendered.push(...a11y.units, ...collisions);
+    const results = mergeStorybookA11y(rendered, a11y.byUnit);
+    // an update publishes only a whole set: any result that refuses it (updateBlockers, the updater's own rule) leaves
+    // every screenshot already in SCREENSHOTS_DIR byte for byte as it was (PR #47 review W04)
+    if (!mode.update || updateBlockers(results).length > 0) return results;
+    const unpublished = await publishScreenshots(ctx.root, run, units.filter((u) => u.screenshot !== '' && outcomes.get(u.id)?.visual?.status === 'updated')
+      .map((u) => ({ shotUnit: shotUnitOf(u), screenshot: u.screenshot })));
+    return results.map((r) => (unpublished.has(r.unit) ? plain(r.unit, 'error', unpublished.get(r.unit)!) : r));
   } catch (err) {
     return [plain(SETUP, 'error', errorText(err))];
   } finally {

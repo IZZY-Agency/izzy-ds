@@ -92,8 +92,9 @@ describe('izzy-ds web update-screenshots', () => {
   // Issue #33, item 3. Invariant: the updater reports a complete recording only when every state of every web spec has
   // a rendered unit, as check's coverage (stateCoverage) asks; a state the gallery doesn't give is named, exit 2.
   it("exits 2 and names a spec state the gallery gave no unit, as check's coverage would", async () => {
-    // the fixture's Button spec declares default and disabled; the gallery here gave default only (test input)
-    const r = await run('pr', 'linux', [unit('web:rendered:Button/default@x#screenshot', 'pass'), unit('web:rendered:Button/default@x', 'pass')]);
+    // the fixture's Button spec declares default and disabled; the gallery here gave default only, so runRendered
+    // stopped with the coverage unit (uncoveredStates, PR #47 review W04) (test input)
+    const r = await run('pr', 'linux', [unit('web:coverage:Button/disabled', 'not-run', 'no rendered unit for this state')]);
     expect(r.code).toBe(2);
     expect(r.err).toContain('web:coverage:Button/disabled: no rendered unit for this state');
     expect(r.out).not.toContain('recorded');
