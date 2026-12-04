@@ -16,6 +16,7 @@ import { ConfigError, loadConfig } from '../../core/config.js';
 import { UnsafePathError, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import type { Platform } from '../../core/types.js';
 import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
+import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
 import { assertPlainAdoptionFolders, PAGE_PATH, PROPOSAL_PATH, parseProposal } from '../../lifecycle/adopt/proposal.js';
 import { detectPlatforms } from '../../lifecycle/detect.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
@@ -94,6 +95,7 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
   const proposal = parseProposal(text);
   const html = renderApprovalPage(proposal, await detectPlatforms(root, adapters));
   await assertPlainAdoptionFolders(root); // again, just before the write
+  await assertOwnPath(root, PAGE_PATH, 'file', `writes ${PAGE_PATH}`);
   await writeFileSafe(root, PAGE_PATH, html);
   // the page is static, with no form or button (page.ts; guide finding 4): it shows the proposal, and the approval is
   // recorded in the proposal's own fields, the ones writeTokenSource (dtcg.ts) reads when init --scaffold writes tokens/

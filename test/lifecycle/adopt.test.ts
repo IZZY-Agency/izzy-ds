@@ -63,7 +63,8 @@ function digestTree(root: string): Record<string, string> {
   const walk = (dir: string) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
-      if (e.isDirectory()) walk(p);
+      if (e.isSymbolicLink()) out[path.relative(root, p).split(path.sep).join('/')] = `link:${fs.readlinkSync(p)}`;
+      else if (e.isDirectory()) walk(p);
       else out[path.relative(root, p).split(path.sep).join('/')] = createHash('sha256').update(fs.readFileSync(p)).digest('hex');
     }
   };
@@ -613,6 +614,56 @@ describe('review round 1: a pair of files is published whole or not at all (D02,
     expect(o.stderr.join('')).toContain(PAGE_PATH);
     expect(read(r.root, PROPOSAL_PATH)).toBe(previous);
     expect(read(r.root, 'docs/page.html')).toBe('<p>team page (test input)</p>\n');
+  });
+});
+
+describe('adopt writes only through real folders of its own, spelled exactly (review D01)', () => {
+  const web = () => stub('web', { detect: true, scan: { values: [{ type: 'color', value: '#3366ff', name: '--brand', file: 'src/app.css', line: 1 }] } });
+  const refuses = async (r: Repo, opts: { propose?: boolean }, found: string) => {
+    const before = digestTree(r.root);
+    const o = io(r.root, r.env);
+    expect(await adoptCommand(opts, o, { adapters: [web()] })).toBe(2);
+    expect(o.stderr.join('')).toContain(found);
+    expect(digestTree(r.root)).toEqual(before);
+  };
+  const linked = (target: string, files: Record<string, string>) => {
+    const r = repo(files);
+    fs.symlinkSync(target, path.join(r.root, '.izzy-ds')); // test input: a link inside the repository
+    return r;
+  };
+  const TEAM = '# Team report (test input)\n';
+
+  it.skipIf(process.platform === 'win32')('the scan refuses a linked .izzy-ds, and the file it would reach stays', async () => {
+    await refuses(linked('docs', { 'docs/adoption-report.md': TEAM }), {}, '.izzy-ds is a symbolic link');
+  });
+
+  it.skipIf(process.platform === 'win32')('the scan refuses a dangling .izzy-ds link', async () => {
+    await refuses(linked('gone', {}), {}, '.izzy-ds is a symbolic link');
+  });
+
+  it('the scan refuses a .izzy-ds that is a file', async () => {
+    await refuses(repo({ '.izzy-ds': 'test input\n' }), {}, '.izzy-ds is a file, not a folder');
+  });
+
+  it('the scan refuses another spelling of the folder or of the report, on every file system', async () => {
+    await refuses(repo({ '.Izzy-DS/notes.md': TEAM }), {}, '.Izzy-DS is spelled otherwise than .izzy-ds');
+    await refuses(repo({ '.izzy-ds/Adoption-Report.md': TEAM }), {}, '.izzy-ds/Adoption-Report.md is spelled otherwise than .izzy-ds/adoption-report.md');
+  });
+
+  it('the scan writes its report into a real .izzy-ds, over its own previous report', async () => {
+    const r = repo({ '.izzy-ds/adoption-report.md': TEAM });
+    expect(await adoptCommand({}, io(r.root, r.env), { adapters: [web()] })).toBe(0);
+    expect(read(r.root, REPORT_PATH)).not.toBe(TEAM);
+  });
+
+  it.skipIf(process.platform === 'win32')('--propose refuses a linked .izzy-ds', async () => {
+    await refuses(linked('docs', { 'docs/notes.md': TEAM }), { propose: true }, '.izzy-ds is a symbolic link');
+  });
+
+  it('--propose refuses another spelling of the folders or of either file of the pair', async () => {
+    await refuses(repo({ '.Izzy-DS/notes.md': TEAM }), { propose: true }, '.Izzy-DS is spelled otherwise than .izzy-ds');
+    await refuses(repo({ '.izzy-ds/Adoption/notes.md': TEAM }), { propose: true }, '.izzy-ds/Adoption is spelled otherwise than .izzy-ds/adoption');
+    await refuses(repo({ '.izzy-ds/adoption/Proposal.html': TEAM }), { propose: true }, '.izzy-ds/adoption/Proposal.html is spelled otherwise than .izzy-ds/adoption/proposal.html');
   });
 });
 

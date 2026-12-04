@@ -9,7 +9,7 @@
 // A planning run writes only .izzy-ds/plan.json and plan.diff, after recording the plan's digest in this user's
 // per-user record (recordPlan), as init does. Two phase flags, a refusal or an error exit 2 and write nothing; a plan
 // with conflicts exits 1; anything else 0. A platform whose adoption scan isn't built yet makes the scan phases exit 2.
-import { lstat, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
@@ -21,6 +21,7 @@ import { UnsafePathError, writeFileSafe } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
 import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js';
 import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
+import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
 import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, mergeProposal, parseProposal, scanMembers } from '../../lifecycle/adopt/proposal.js';
 import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type ScanResult } from '../../lifecycle/adopt/scan.js';
 import { readTextOptional } from '../../lifecycle/errno.js';
@@ -112,18 +113,12 @@ async function packageDirOf(root: string): Promise<string> {
   }
 }
 
-// Review D02: the proposal and its page are written as a pair, so each destination is checked first: absent or a
-// regular file (writeFileSafe refuses a link only when it reaches it, after the first was replaced). A crash between the
-// two writes leaves a new proposal beside the old page; running --propose again renders the page from it (the
-// developer's decisions are kept by mergeProposal).
+// Review D02: the proposal and its page are written as a pair, so each destination is checked first: absent or a regular
+// file spelled exactly (writeFileSafe refuses a link only when it reaches it, after the first was replaced). A crash
+// between the two writes leaves a new proposal beside the old page; running --propose again renders the page from it
+// (the developer's decisions are kept by mergeProposal).
 async function assertPairDestinations(root: string, rels: readonly string[], again: string): Promise<void> {
-  const real = await realpath(root);
-  for (const rel of rels) {
-    const st = await lstat(path.join(real, ...rel.split('/'))).catch(() => null);
-    if (st !== null && !st.isFile()) {
-      throw new UnsafePathError(rel, `${rel} is ${st.isSymbolicLink() ? 'a link' : 'not a regular file'}; izzy-ds replaces only a regular file there, and wrote neither ${rels.join(' nor ')}: remove it, then run ${again}`);
-    }
-  }
+  for (const rel of rels) await assertOwnPath(root, rel, 'file', `writes ${rels.join(' and ')}`, again);
 }
 
 async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter[], deps: AdoptDeps): Promise<0> {
@@ -131,7 +126,9 @@ async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter
   const packageDir = await packageDirOf(root);
   // D06: the saved report travels with the repository, so it holds the stored form (cliCommand: no checkout path); the
   // terminal line is the reader's form (printedCli), which names this root where the reader needs it
-  await writeFileSafe(root, REPORT_PATH, renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot)));
+  const report = renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot));
+  await assertOwnPath(root, REPORT_PATH, 'file', 'writes the adoption report'); // review D01: just before the write
+  await writeFileSafe(root, REPORT_PATH, report);
   io.out(line(`Read ${await readerPath(root, deps.cwd, REPORT_PATH)}, then run ${await printedCli(root, packageDir, deps.pkgRoot, deps.cwd)} adopt --propose`));
   return 0;
 }
