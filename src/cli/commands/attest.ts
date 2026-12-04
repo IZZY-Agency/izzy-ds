@@ -7,6 +7,7 @@ import { adapters as registeredAdapters } from '../../adapters/index.js';
 import { AttestationError, computeContext, reviewPath, serializeAttestation, validateCommands, type Attestation } from '../../check/attest.js';
 import { createDigester } from '../../check/digest.js';
 import { getGraph } from '../../check/graph.js';
+import { withHint } from '../../check/hints.js';
 import { builtPlatforms, prepareAdapters } from '../../check/prepare.js';
 import type { Adapter } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
@@ -71,8 +72,8 @@ export async function attestCommand(specName: string, opts: AttestCliOptions, io
       // a spec that fails to parse isn't loaded: say why, so "no spec" isn't the whole story
       const shown = loaded.problems.slice(0, 3).map((p) => `${p.file}${p.line === undefined ? '' : `:${p.line}`} at ${p.field}: ${p.message}`);
       const more = loaded.problems.length > 3 ? `, +${loaded.problems.length - 3} more` : '';
-      const unloaded = shown.length > 0 ? `; specs not loaded: ${shown.join('; ')}${more}` : '';
-      return fail(`no spec named ${specName} under ${layout.specs}${unloaded}`);
+      const unknown = `no spec named ${specName} under ${layout.specs}`;
+      return fail(shown.length > 0 ? withHint(unknown, `specs not loaded: ${shown.join('; ')}${more}`) : unknown);
     }
     const built = builtPlatforms(config);
     const platforms = built.filter((p) => spec.platforms.includes(p));

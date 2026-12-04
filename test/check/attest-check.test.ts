@@ -1,0 +1,237 @@
+// The attestation freshness check (Plan 2 Task 14; spec §7.6). Every repo, spec, record, token value and stub here is a
+// labelled test input.
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { attestationCheck, createAttestationCheck } from '../../src/check/attest-check.js';
+import { computeContext, reviewPath, serializeAttestation, type Attestation } from '../../src/check/attest.js';
+import { fingerprintAll } from '../../src/check/baseline.js';
+import { coreChecks } from '../../src/check/core-checks.js';
+import { createDigester } from '../../src/check/digest.js';
+import { getGraph } from '../../src/check/graph.js';
+import { prepareAdapters, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
+import type { Config } from '../../src/core/config.js';
+import type { ResolvedSet, Spec } from '../../src/core/seams.js';
+import type { TokenResolver } from '../../src/core/token-resolvers.js';
+import type { CheckUnitResult, Platform } from '../../src/core/types.js';
+import { kitVersion, printedTexts } from '../../src/lifecycle/package.js';
+import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
+import { makeRepo, writeRepoFile } from '../support/repo.js';
+import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+
+// test inputs
+const WEB = {
+  level: 'baseline',
+  source: ['src/**/*.{ts,tsx,css}'],
+  generated: ['src/generated/**'],
+  components: ['src/components/*.tsx'],
+  galleries: ['src/components/<component>.stories.tsx'],
+  translations: ['src/locales/*.json'],
+};
+const IOS = { level: 'baseline', source: ['Sources/**/*.swift'], generated: [], components: ['Sources/DesignSystem/*.swift'], galleries: [], translations: [] };
+const BUTTON = testSpec({
+  name: 'Button', tokens: { web: ['color.action.primary'] }, implementations: { web: 'src/components/Button.tsx' }, file: 'specs/components/button.md',
+});
+const WEB_IOS_BUTTON = testSpec({
+  ...BUTTON, platforms: ['web', 'ios'], implementations: { web: 'src/components/Button.tsx', ios: 'Sources/DesignSystem/Button.swift' },
+});
+const FILES: Record<string, string> = {
+  'specs/components/button.md': 'button spec\n',
+  'specs/foundations/color.md': 'colour foundations\n',
+  'PRODUCT.md': 'product\n',
+  'DESIGN.md': 'design\n',
+  'src/components/Button.tsx': 'button\n',
+  'src/components/Icon.tsx': 'icon\n',
+  'src/components/Button.stories.tsx': 'stories\n',
+  'src/locales/en.json': '{}\n',
+  'src/locales/fr.json': '{}\n',
+  'Sources/DesignSystem/Button.swift': 'swift\n',
+};
+const WEB_DEPS = { 'src/components/Button.tsx': ['src/components/Icon.tsx', 'src/locales/en.json'] };
+const SET: ResolvedSet = {
+  brands: ['izzy'],
+  appearances: ['light', 'dark'],
+  defaultPermutation: { brand: 'izzy', appearance: 'light' },
+  permutations: (['light', 'dark'] as const).map((appearance) => ({
+    input: { brand: 'izzy', appearance },
+    tokens: new Map([['color.action.primary', { name: 'color.action.primary', type: 'color' as const, tier: 'semantic' as const, value: appearance === 'light' ? '#0055ff' : '#88aaff' }]]),
+  })),
+};
+const resolver: TokenResolver = async () => SET;
+const CLI = `npx izzy-ds@${kitVersion()}`; // cliCommand's form in a repo with no local install
+const webConfig = (): Config => testConfig({ platforms: { web: WEB }, outputs: ['web'] });
+const webIosConfig = (): Config => testConfig({ platforms: { web: WEB, ios: IOS }, outputs: ['web', 'ios'] });
+
+interface Setup {
+  config?: () => Config;
+  specs?: Spec[];
+  web?: StubInit;
+  ios?: StubInit;
+  platforms?: Platform[];
+  resolvers?: TokenResolver[];
+}
+function stubs(s: Setup): StubAdapter[] {
+  return [stubAdapter('web', s.web ?? { dependencies: WEB_DEPS }), stubAdapter('ios', s.ios ?? { dependencies: null })];
+}
+
+// The context `izzy-ds attest` records: every built platform, a fresh graph
+async function recordFresh(root: string, s: Setup = {}, over: Partial<Attestation> = {}): Promise<Attestation> {
+  const config = (s.config ?? webConfig)();
+  const specs = s.specs ?? [BUTTON];
+  const { ready } = prepareAdapters({ root, cli: CLI, config, registry: testRegistry(['color.action.primary']), specs, tier: 'pr', scope: { all: true }, adapters: stubs(s) });
+  const graph = await getGraph({ root, config, specs, prepared: ready });
+  const spec = specs[0]!;
+  const context = await computeContext({ root, config, spec, specs, graph, resolved: SET, digester: createDigester(root) });
+  const platforms = spec.platforms.filter((p) => config.platforms[p] !== undefined);
+  const audits = [...(platforms.includes('web') ? ['audit' as const] : []), ...(platforms.some((p) => p !== 'web') ? ['audit.native' as const] : [])];
+  const record: Attestation = {
+    version: 1, spec: spec.name, date: '2026-10-26', impeccable: '4.7.0', commands: ['harden', ...audits, 'unslop', 'polish', ...audits], findings: { p0: 0, p1: 0 }, context, ...over,
+  };
+  await writeRepoFile(root, reviewPath(spec), serializeAttestation(record));
+  return record;
+}
+
+async function runCheckOf(root: string, s: Setup = {}) {
+  const config = (s.config ?? webConfig)();
+  const adapters = stubs(s);
+  const check = createAttestationCheck({ adapters: () => adapters, resolvers: () => s.resolvers ?? [resolver] });
+  const ctx: SelectedCoreCheckContext = {
+    root, config, registry: testRegistry(['color.action.primary']), specs: s.specs ?? [BUTTON], tier: 'pr', scope: { all: true },
+    selection: { platforms: s.platforms ?? Object.keys(config.platforms) as Platform[], host: process.platform },
+  };
+  const units = await check.run(ctx);
+  return { units, adapters, unit: (id: string): CheckUnitResult | undefined => units.find((u) => u.unit === id) };
+}
+
+describe('attestation check', () => {
+  it('a fresh attestation passes', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root);
+    const { units } = await runCheckOf(root);
+    expect(units).toEqual([{ unit: 'core:attestation:Button', scope: 'core', stage: 'spec', outcome: 'pass', findings: [] }]);
+  });
+
+  it('missing → core/attestation-missing on the review file, with the context digest as snippet and the attest command', async () => {
+    const root = await makeRepo(FILES);
+    const { context } = await recordFresh(root);
+    await rm(path.join(root, '.izzy-ds/reviews/button.json'));
+    const { unit } = await runCheckOf(root);
+    const u = unit('core:attestation:Button')!;
+    expect(u.outcome).toBe('fail');
+    expect(u.findings).toHaveLength(1);
+    const f = u.findings[0]!;
+    expect(f).toMatchObject({ rule: 'core/attestation-missing', scope: 'core', stage: 'spec', file: '.izzy-ds/reviews/button.json', symbol: 'Button', snippet: context.digest });
+    expect(f.message).toContain(`run ${CLI} attest Button `);
+  });
+
+  it('stale after Button.tsx changes, naming the input and the attest command', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root);
+    await writeRepoFile(root, 'src/components/Button.tsx', 'button v2\n');
+    const f = (await runCheckOf(root)).unit('core:attestation:Button')!.findings[0]!;
+    expect(f.rule).toBe('core/attestation-stale');
+    expect(f.message).toContain('context changed: file:src/components/Button.tsx');
+    expect(f.message).toContain(`run ${CLI} attest Button `);
+    // the terminal prints it through the reader seam: the stored prefix becomes the pinned form naming this root
+    const printed = (await printedTexts(root, '.', undefined, root))(f.message);
+    expect(printed).not.toContain(`run ${CLI} attest`);
+    expect(printed).toMatch(/run npx --prefix=\/ izzy-ds@[^ ]+ --root .+ attest Button --impeccable/);
+  });
+
+  it('editing a translation file, in the closure or not, leaves the attestation fresh', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root);
+    await writeRepoFile(root, 'src/locales/fr.json', '{"a":"b"}\n');
+    await writeRepoFile(root, 'src/locales/en.json', '{"a":"c"}\n');
+    expect((await runCheckOf(root)).unit('core:attestation:Button')!.outcome).toBe('pass');
+  });
+
+  it('--platform ios or --core-only on a web+ios repo: the context is still the full one', async () => {
+    const root = await makeRepo(FILES);
+    const s: Setup = { config: webIosConfig, specs: [WEB_IOS_BUTTON] };
+    await recordFresh(root, s);
+    for (const platforms of [['ios'], []] as Platform[][]) {
+      expect((await runCheckOf(root, { ...s, platforms })).unit('core:attestation:Button')!.outcome, platforms.join()).toBe('pass');
+    }
+  });
+
+  it('--core-only on a web+ios repo: every call the stubs record is dependencies()', async () => {
+    const root = await makeRepo(FILES);
+    const s: Setup = { config: webIosConfig, specs: [WEB_IOS_BUTTON], ios: { dependencies: {} } };
+    await recordFresh(root, s);
+    const { adapters } = await runCheckOf(root, { ...s, platforms: [] });
+    const calls = adapters.flatMap((a) => a.calls.map((c) => c.method));
+    expect(calls.length).toBeGreaterThan(0);
+    expect(new Set(calls)).toEqual(new Set(['dependencies']));
+  });
+
+  it('seven changed inputs → the first five, then +2 more', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root);
+    for (const f of ['specs/components/button.md', 'specs/foundations/color.md', 'PRODUCT.md', 'DESIGN.md', 'src/components/Button.tsx', 'src/components/Icon.tsx', 'src/components/Button.stories.tsx']) {
+      await writeRepoFile(root, f, 'changed\n');
+    }
+    const message = (await runCheckOf(root)).unit('core:attestation:Button')!.findings[0]!.message;
+    expect(message).toMatch(/^context changed: (file:[^,]+, ){5}\+2 more; /);
+  });
+
+  it('a missing-attestation finding keeps its baseline id while the context is unchanged, and gets a new one after Button.tsx changes', async () => {
+    const root = await makeRepo(FILES);
+    const id = async () => {
+      const f = (await runCheckOf(root)).unit('core:attestation:Button')!.findings[0]!;
+      return fingerprintAll([f]).get(f)!.id;
+    };
+    const first = await id();
+    expect(await id()).toBe(first);
+    await writeRepoFile(root, 'src/components/Button.tsx', 'button v2\n');
+    expect(await id()).not.toBe(first);
+  });
+
+  it('draft specs, and specs listing only platforms built elsewhere, need no attestation', async () => {
+    const root = await makeRepo(FILES);
+    const draft = { ...BUTTON, status: 'draft' as const };
+    const iosOnly = testSpec({ name: 'Toggle', platforms: ['ios'], file: 'specs/components/toggle.md' });
+    expect((await runCheckOf(root, { specs: [draft, iosOnly] })).units).toEqual([]);
+  });
+
+  it('invalid records → core/attestation-invalid naming the field', async () => {
+    const cases: [string, (r: Attestation) => string, string][] = [
+      ['bad JSON', () => '{nope', '(root)'],
+      ['an unknown key', (r) => JSON.stringify({ ...r, extra: 1 }), 'extra'],
+      ['p1 1', (r) => serializeAttestation({ ...r, findings: { p0: 0, p1: 1 } }), 'findings.p1'],
+      ['wrong command order', (r) => serializeAttestation({ ...r, commands: ['harden', 'unslop', 'audit', 'polish', 'audit'] }), 'commands'],
+      ["spec 'Card' in button.json", (r) => serializeAttestation({ ...r, spec: 'Card' }), 'spec'],
+    ];
+    for (const [label, text, field] of cases) {
+      const root = await makeRepo(FILES);
+      const record = await recordFresh(root);
+      await writeRepoFile(root, '.izzy-ds/reviews/button.json', text(record));
+      const u = (await runCheckOf(root)).unit('core:attestation:Button')!;
+      expect(u.findings[0]?.rule, label).toBe('core/attestation-invalid');
+      expect(u.findings[0]!.message, label).toContain(` ${field}: `);
+      expect(u.findings[0]!.message, label).toContain(`run ${CLI} attest Button `);
+    }
+  });
+
+  it('no resolver → one error unit core:attestations', async () => {
+    const root = await makeRepo(FILES);
+    const { units } = await runCheckOf(root, { resolvers: [] });
+    expect(units).toEqual([{ unit: 'core:attestations', scope: 'core', stage: 'spec', outcome: 'error', findings: [], detail: 'no token resolver registered' }]);
+  });
+
+  it('web dependencies() throwing → one error unit core:attestations naming web:dependencies, also under --platform ios', async () => {
+    const root = await makeRepo(FILES);
+    for (const s of [{ config: webConfig, specs: [BUTTON] }, { config: webIosConfig, specs: [WEB_IOS_BUTTON], platforms: ['ios'] as Platform[] }]) {
+      const { units } = await runCheckOf(root, { ...s, web: { dependencies: new Error('tsc exploded') } });
+      expect(units).toHaveLength(1);
+      expect(units[0]).toMatchObject({ unit: 'core:attestations', scope: 'core', stage: 'spec', outcome: 'error' });
+      expect(units[0]!.detail).toBe('dependency graph errors: web:dependencies: tsc exploded');
+    }
+  });
+
+  it('is registered in coreChecks as attestations, at the spec stage', () => {
+    expect(coreChecks).toContain(attestationCheck);
+    expect(attestationCheck.name).toBe('attestations');
+    expect(attestationCheck.stage).toBe('spec');
+  });
+});
