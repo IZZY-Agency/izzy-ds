@@ -48,7 +48,7 @@ describe('Z05: after the first unresolved file, the walk is linear', () => {
     const files = ['src/chain/bad.ts', ...Array.from({ length: N }, (_, i) => `src/chain/c${i}.ts`)];
     expect(await report(root, files)).toEqual({ deps: null, named: ['src/chain/bad.ts'] });
     expect(calls.compare).toBeLessThan(10 * N); // the old walk sorted every suffix closure: about N^2/2 * log N comparisons
-  });
+  }, 30_000); // 400 files written: slow under load, and the bound is a count, not a time
   it('a file whose reader threw is read once, however many files import it, after an unresolved one', async () => {
     await write(root, 'src/thrown/s.svelte', '<script>\nlet a = 1;\n</script>\n'); // this temp project has no svelte
     for (let i = 0; i < 5; i++) await write(root, `src/thrown/u${i}.ts`, "import s from './s.svelte';\n");
@@ -107,5 +107,36 @@ describe('Z08: an unresolved file still leads the naming walk to what it imports
     await write(root, 'lib/helper.ts', 'const = ;\n'); // outside the files the call is given
     await write(root, 'src/z08/page.ts', "import h from '../../lib/helper';\nconst m = await import(name);\n");
     expect(await report(root, ['src/z08/page.ts'])).toEqual({ deps: null, named: ['lib/helper.ts', 'src/z08/page.ts'] });
+  });
+});
+
+describe('Y10: what a reader threw reaches the caller as it was', () => {
+  it('one parser failure: the original error object, its class kept, its message led by the file', async () => {
+    await write(root, 'src/y10/s.svelte', '<script>\nlet a = 1;\n</script>\n'); // this temp project has no svelte
+    const err = await webDependencies(ctxOf(root), ['src/y10/s.svelte']).catch((e: unknown) => e);
+    const { ToolMissingError } = await import('../../../src/adapters/web/tools.js');
+    expect(err).toBeInstanceOf(ToolMissingError);
+    expect((err as Error).message).toMatch(/^src\/y10\/s\.svelte: svelte is not installed/);
+    expect((err as Error & { cause?: unknown }).cause).toBeUndefined();
+  });
+  it('one read failure: the original UnsafePathError, message unchanged', async () => {
+    const parent = tempDir('izzy-web-y10-');
+    const repo = path.join(parent, 'repo');
+    await write(parent, 'outside/x.ts', 'export default 1;\n');
+    await write(repo, 'src/a.ts', "import x from './link';\n");
+    symlinkSync(path.join(parent, 'outside', 'x.ts'), path.join(repo, 'src', 'link.ts'));
+    const { UnsafePathError } = await import('../../../src/core/safe-fs.js');
+    const err = await webDependencies(ctxOf(repo), ['src/link.ts']).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnsafePathError);
+    expect((err as Error).message).not.toMatch(/^src\/link\.ts: /);
+  });
+  it('several failures: an AggregateError holding each original, named by file in its message', async () => {
+    await write(root, 'src/y10/t.svelte', '<script>\nlet b = 1;\n</script>\n');
+    const err = await webDependencies(ctxOf(root), ['src/y10/t.svelte', 'src/y10/s.svelte']).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AggregateError);
+    expect((err as AggregateError).message).toMatch(/^2 files could not be read: src\/y10\/s\.svelte: svelte is not installed.*; src\/y10\/t\.svelte: svelte is not installed/);
+    const { ToolMissingError } = await import('../../../src/adapters/web/tools.js');
+    expect((err as AggregateError).errors).toHaveLength(2);
+    for (const e of (err as AggregateError).errors) expect(e).toBeInstanceOf(ToolMissingError);
   });
 });

@@ -217,7 +217,8 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
       const deps = usableClosure(await pa.adapter.dependencies(pa.ctx, files, (file) => unknown.push(file)), files);
       return { deps, unknown: sortedUnique(unknown.filter(isRepoPath)) };
     } catch (err) {
-      return { deps: null, unknown: [], error: { unit: `${p}:dependencies`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) } };
+      // the files it named before the failure are kept beside it (PR #56 review round 2, Y10)
+      return { deps: null, unknown: sortedUnique(unknown.filter(isRepoPath)), error: { unit: `${p}:dependencies`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) } };
     }
   };
 

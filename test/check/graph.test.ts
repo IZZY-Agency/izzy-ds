@@ -9,6 +9,7 @@ import {
   affectedComponents, CLOSURE_PLATFORMS, componentDigest, getGraph, platformDigest, reachableInputs, type DigestExtras,
 } from '../../src/check/graph.js';
 import { prepareAdapters } from '../../src/check/prepare.js';
+import { unverifiedClosures } from '../../src/check/attest.js';
 import type { Config } from '../../src/core/config.js';
 import { expandRepoGlobs } from '../../src/core/glob.js';
 import { UnsafePathError } from '../../src/core/safe-fs.js';
@@ -823,5 +824,42 @@ describe('platformDigest', () => {
       await writeRepoFile(root, file, `changed ${file}\n`);
       expect(await digest(root, 'web'), file).toBe(previous);
     }
+  });
+});
+
+// PR #56 review round 2, Y10: what each consumer gets when web's dependencies() (a) names an unresolved file and returns
+// null, (b) throws, (c) names one and throws (what the web walk now does in both orders, graph-review1-walk.test.ts Z06).
+describe('an unresolved web closure and a reader failure, as the consumers see them (Y10)', () => {
+  const FAILED = 'src/util/format.ts: svelte is not installed in the project'; // test input
+  const scenarios: [string, StubAdapter['dependencies']][] = [
+    ['(a) one unresolved', async (_ctx, _files, on) => { on?.('src/util/format.ts'); return null; }],
+    ['(b) one reader throws', async () => { throw new Error(FAILED); }],
+    ['(c) both', async (_ctx, _files, on) => { on?.('src/util/format.ts'); throw new Error(FAILED); }],
+  ];
+  it.each(scenarios)('%s', async (name, dependencies) => {
+    const root = await repo();
+    const cfg = config();
+    const web = stubAdapter('web', { dependencies: WEB_DEPS });
+    web.dependencies = dependencies;
+    const ios = stubAdapter('ios', { dependencies: null });
+    const ready = prepare(root, cfg, SPECS, [web, ios]);
+    const g = await getGraph({ root, config: cfg, specs: SPECS, prepared: ready });
+    const seen = {
+      unresolved: g.unresolved.includes('web'),
+      names: g.unresolvedFiles.web ?? [],
+      errors: g.errors.map((e) => `${e.unit}: ${e.detail}`),
+      fileScope: affectedComponents(g, ['src/util/format.ts']).web ?? [],
+      attest: unverifiedClosures(g, ['web'], { ready, errors: [] }),
+    };
+    const thrown = name !== '(a) one unresolved';
+    expect(seen).toEqual({
+      unresolved: true,
+      names: name === '(b) one reader throws' ? [] : ['src/util/format.ts'],
+      errors: thrown ? [`web:dependencies: ${FAILED}`] : [],
+      fileScope: ALL_WEB, // an unresolved platform: every component of it
+      attest: [expect.stringMatching(name === '(b) one reader throws'
+        ? /^web: its adapter could not resolve every import closure \(a computed/
+        : /^web: its adapter could not resolve every import closure: unresolved in src\/util\/format\.ts \(/)],
+    });
   });
 });

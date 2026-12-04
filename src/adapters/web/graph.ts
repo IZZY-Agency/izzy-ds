@@ -623,6 +623,14 @@ async function repoGlob(g: Graph, fileRel: string, fileAbs: string, pattern: str
   return out;
 }
 
+// What a parser or a tool threw while scanning a file, told apart from a failed read, whose message names the file.
+class ParserFailure {
+  readonly error: unknown;
+  constructor(error: unknown) {
+    this.error = error;
+  }
+}
+
 /**
  * A file's direct edges. `unresolved`: it has an edge that can't be followed (a computed import, an alias, a file it
  * can't parse); `edges` then holds the ones it could follow, for the walk that names files only (review round 1, Z08).
@@ -639,7 +647,13 @@ async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { edges: [], unresolved: false }; // gone: it imports nothing
     throw err;
   }
-  const { imports, entries, links, scriptSrcs } = await scan(fileRel, text, g.p);
+  let scanned: Scan;
+  try {
+    scanned = await scan(fileRel, text, g.p);
+  } catch (err) {
+    throw new ParserFailure(err); // its message names no file: the walk adds it (webDependencies)
+  }
+  const { imports, entries, links, scriptSrcs } = scanned;
   let unresolved = imports.unknownDynamic;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
@@ -683,6 +697,28 @@ async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     return { ...classifyProject({}, {}), root: ctx.root, dir: await resolveInside(ctx.root, packageDir) };
   }
+}
+
+/**
+ * What the walk throws when readers threw (review round 2, Y10; Z06: the same whichever file came first). One failure is
+ * the original error object: a parser's or a tool's message (Svelte's, a missing tool's) names no file, so it is led
+ * by `<file>: `; a failed read (an UnsafePathError) is thrown as it is. Several are an AggregateError holding each
+ * original, its message naming each file in file order.
+ */
+function readerFailure(thrown: ReadonlyMap<string, unknown>): unknown {
+  const files = [...thrown.keys()].sort(byCodePoint);
+  const original = (f: string) => { const t = thrown.get(f); return t instanceof ParserFailure ? t.error : t; };
+  const text = (f: string) => {
+    const err = original(f);
+    const message = err instanceof Error ? err.message : String(err);
+    return thrown.get(f) instanceof ParserFailure && !message.startsWith(`${f}: `) ? `${f}: ${message}` : message;
+  };
+  if (files.length > 1) return new AggregateError(files.map(original), `${files.length} files could not be read: ${files.map(text).join('; ')}`);
+  const [file] = files as [string];
+  const err = original(file);
+  if (!(err instanceof Error)) return new Error(text(file), { cause: err });
+  err.message = text(file);
+  return err;
 }
 
 export async function webDependencies(
@@ -737,11 +773,6 @@ export async function webDependencies(
     for (const n of d.edges) if (!visited.has(n)) queue.push(n);
   }
   if (onUnresolved !== undefined) for (const file of [...unknown].sort(byCodePoint)) onUnresolved(file);
-  if (thrown.size > 0) {
-    // a parser's own message (Svelte's, a missing tool's) names no file; every one is told, in file order (Z06)
-    const sorted = [...thrown.keys()].sort(byCodePoint);
-    const text = (err: unknown) => (err instanceof Error ? err.message : String(err));
-    throw new Error(sorted.map((f) => `${f}: ${text(thrown.get(f))}`).join('; '), { cause: thrown.get(sorted[0]!) });
-  }
+  if (thrown.size > 0) throw readerFailure(thrown);
   return null;
 }
