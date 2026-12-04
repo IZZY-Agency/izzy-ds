@@ -650,10 +650,63 @@ async function partialOwnerRecord(dir: string, name: string, pid: number): Promi
   const head = `{"pid":${pid},"startedAt":"`;
   try {
     const read = await readTextCapped(dir, name, 4096);
-    return !read.tooLarge && (head.startsWith(read.text) || read.text.startsWith(head));
+    return !read.tooLarge && (head.startsWith(read.text) || (read.text.startsWith(head) && ownerRecordTail(read.text.slice(head.length))));
   } catch {
     return false;
   }
+}
+// Issue #24 (U2-4): whether `s`, what follows an owner record's `{"pid":<pid>,"startedAt":"`, is a beginning of the rest of
+// one as holdLock (JSON.stringify of pid, startedAt, host) or a takeover (with reserving and reservingIn) writes it, the
+// whole record and its newline included, and nothing after: text that goes on with anything else is not izzy-ds's.
+function ownerRecordTail(s: string): boolean {
+  let i = 0;
+  // each part consumes from `i`: 'ok' when it matched in full, 'end' when `s` ended inside it, 'no' on a mismatch
+  type Part = () => 'ok' | 'end' | 'no';
+  const lit = (l: string): Part => () => {
+    const n = Math.min(l.length, s.length - i);
+    if (s.slice(i, i + n) !== l.slice(0, n)) return 'no';
+    i += n;
+    return n < l.length ? 'end' : 'ok';
+  };
+  const chars = (ok: RegExp, max: number, close: string): Part => () => {
+    const from = i;
+    while (i < s.length && i - from < max && ok.test(s[i]!)) i++;
+    return i === s.length ? 'end' : lit(close)();
+  };
+  const jsonString: Part = () => {
+    while (i < s.length) {
+      const c = s[i]!;
+      if (c === '"') return (i++, 'ok');
+      if (c < ' ') return 'no';
+      if (c === '\\') {
+        if (++i === s.length) return 'end';
+        if (s[i] === 'u') {
+          const hex = s.slice(i + 1, i + 5);
+          if (!/^[0-9a-fA-F]*$/.test(hex)) return 'no';
+          if (hex.length < 4) return 'end';
+          i += 5;
+        } else if ('"\\/bfnrt'.includes(s[i]!)) i++;
+        else return 'no';
+      } else i++;
+    }
+    return 'end';
+  };
+  const run = (parts: readonly Part[]): 'ok' | 'end' | 'no' => {
+    for (const part of parts) {
+      const r = part();
+      if (r !== 'ok') return r;
+    }
+    return 'ok';
+  };
+  const start = run([chars(/[0-9T:.Z+-]/, 40, '"'), lit(',"host":"'), jsonString]);
+  if (start !== 'ok') return start === 'end';
+  const after = i;
+  for (const rest of [[lit('}\n')], [lit(',"reserving":"sha256:'), chars(/[0-9a-f]/, 64, '"'), lit(',"reservingIn":"'), jsonString, lit('}\n')]]) {
+    i = after;
+    const r = run(rest);
+    if ((r === 'ok' && i === s.length) || r === 'end') return true;
+  }
+  return false;
 }
 
 // Removes a lock folder izzy-ds made: the regular files in it (its owner record, a record staged there, writeFileSafe's
