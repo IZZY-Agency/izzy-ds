@@ -378,9 +378,9 @@ const feedOptions = (feeds: Feeds) =>
 
 /** Lints each file with the project's stylelint and the kit config; a file stylelint can't parse ends in `failed`. */
 export async function runStylelint(p: WebProject, files: string[], opts: StylelintRunOptions): Promise<ToolRun> {
-  const linter = (await importFromProject<{ default: typeof stylelint }>(p.dir, 'stylelint')).default;
+  const linter = (await importFromProject<{ default: typeof stylelint }>(p.dir, 'stylelint', p.root)).default;
   // the kit's own syntax instances: stylelint never loads a syntax by name (PR #13 row 2)
-  const syntaxes = await loadSyntaxes(p.dir);
+  const syntaxes = await loadSyntaxes(p.dir, p.root);
   const compile = opts.compile !== false;
   // The compile runs first: its entries' facts join the run's feeds before anything is judged, the source pass included.
   const outcome = compile
@@ -394,7 +394,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   const runFeeds = outcome === null ? opts.feeds : compiledFeeds(opts.feeds, opts.aliases ?? new Map(), outcome.compiled);
   const feeds = feedOptions(runFeeds);
   const config = kitStylelintConfig({
-    strictValuePlugin: resolveFromProject(p.dir, 'stylelint-declaration-strict-value'),
+    strictValuePlugin: resolveFromProject(p.dir, 'stylelint-declaration-strict-value', p.root),
     izzyPlugin: pluginPath(),
     syntaxes,
     registry: opts.registry,

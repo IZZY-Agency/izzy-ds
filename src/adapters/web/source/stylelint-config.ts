@@ -8,6 +8,7 @@ import type stylelint from 'stylelint';
 import type { Registry } from '../../../core/registry.js';
 import { MARKUP_EXT } from '../project.js';
 const PLAIN_CSS_EXT = new Set(['.css', '.pcss', '.postcss']);
+import { repoOf } from '../packages.js';
 import { importFromProject, resolveFromProject, ToolMissingError, toolPackage } from '../tools.js';
 import { ALLOWED, groupPropertyPatterns, STRICT_VALUE_PROPERTIES } from './constrained.js';
 import { RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
@@ -134,9 +135,9 @@ export function compiledStylelintConfig(
 }
 
 /** The absolute path `spec` resolves to from `dir`, or null when it isn't installed there. */
-export function resolveOptional(dir: string, spec: string): string | null {
+export function resolveOptional(dir: string, spec: string, root: string = repoOf(dir)): string | null {
   try {
-    return resolveFromProject(dir, spec);
+    return resolveFromProject(dir, spec, root);
   } catch (err) {
     if (err instanceof ToolMissingError) return null;
     throw err;
@@ -409,12 +410,12 @@ function inlineComment(parser: ParserLike, start: Token, text: string, chunkInpu
   return false;
 }
 
-async function linearLess(dir: string, syntax: KitSyntax): Promise<KitSyntax | null> {
+async function linearLess(dir: string, syntax: KitSyntax, root: string): Promise<KitSyntax | null> {
   try {
-    const less = await toolPackage(dir, 'postcss-less');
+    const less = await toolPackage(dir, 'postcss-less', root);
     if (less === null) return null;
     const load = async <T>(from: string, specifier: string) => {
-      const mod = await importFromProject<{ default?: T }>(from, specifier);
+      const mod = await importFromProject<{ default?: T }>(from, specifier, root);
       return (mod.default ?? mod) as T;
     };
     const LessParser = await load<LessParserLike>(dir, 'postcss-less/lib/LessParser');
@@ -492,8 +493,8 @@ function markupSyntax(factory: HtmlSyntaxFactory, scss: KitSyntax | null, less: 
   });
 }
 
-async function syntaxModule<T>(dir: string, spec: string): Promise<T> {
-  const mod = await importFromProject<{ default?: T } & Partial<T>>(dir, spec);
+async function syntaxModule<T>(dir: string, spec: string, root: string): Promise<T> {
+  const mod = await importFromProject<{ default?: T } & Partial<T>>(dir, spec, root);
   return (mod.default ?? mod) as T;
 }
 async function optional<T>(load: Promise<T>): Promise<T | null> {
@@ -509,20 +510,20 @@ async function optional<T>(load: Promise<T>): Promise<T | null> {
  * The syntax stylelint parses `kind` with, loaded from the project under `dir` (ToolMissingError when absent), parsing
  * with `map: false` (withoutMaps).
  */
-export async function loadSyntaxOf(dir: string, kind: SyntaxKind): Promise<KitSyntax> {
+export async function loadSyntaxOf(dir: string, kind: SyntaxKind, root: string = repoOf(dir)): Promise<KitSyntax> {
   if (kind !== 'html') {
-    const syntax = await syntaxModule<KitSyntax>(dir, SYNTAX_PACKAGES[kind]);
+    const syntax = await syntaxModule<KitSyntax>(dir, SYNTAX_PACKAGES[kind], root);
     if (typeof syntax.parse !== 'function') throw new Error(`${SYNTAX_PACKAGES[kind]} has no parse function`);
-    return withoutMaps(kind === 'less' ? ((await linearLess(dir, syntax)) ?? withLessLimit(syntax)) : syntax);
+    return withoutMaps(kind === 'less' ? ((await linearLess(dir, syntax, root)) ?? withLessLimit(syntax)) : syntax);
   }
-  const factory = await syntaxModule<HtmlSyntaxFactory>(dir, SYNTAX_PACKAGES.html);
+  const factory = await syntaxModule<HtmlSyntaxFactory>(dir, SYNTAX_PACKAGES.html, root);
   if (typeof factory !== 'function') throw new Error(`${SYNTAX_PACKAGES.html} has no syntax factory as its default export`);
-  return withoutMaps(markupSyntax(factory, await optional(loadSyntaxOf(dir, 'scss')), await optional(loadSyntaxOf(dir, 'less'))));
+  return withoutMaps(markupSyntax(factory, await optional(loadSyntaxOf(dir, 'scss', root)), await optional(loadSyntaxOf(dir, 'less', root))));
 }
 
 /** Each syntax the project has installed under `dir`, loaded by the kit; null for one that isn't installed. */
-export async function loadSyntaxes(dir: string): Promise<Syntaxes> {
-  return { html: await optional(loadSyntaxOf(dir, 'html')), scss: await optional(loadSyntaxOf(dir, 'scss')), less: await optional(loadSyntaxOf(dir, 'less')) };
+export async function loadSyntaxes(dir: string, root: string = repoOf(dir)): Promise<Syntaxes> {
+  return { html: await optional(loadSyntaxOf(dir, 'html', root)), scss: await optional(loadSyntaxOf(dir, 'scss', root)), less: await optional(loadSyntaxOf(dir, 'less', root)) };
 }
 
 /**

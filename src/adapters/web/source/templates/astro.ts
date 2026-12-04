@@ -19,7 +19,7 @@ export function loadAstro(p: WebProject): Promise<AstroCompiler> {
     hit = (async () => {
       const name = '@astrojs/compiler-rs';
       try {
-        return await importFromProject<AstroCompiler>(path.dirname(resolveFromProject(p.dir, 'astro')), name);
+        return await importFromProject<AstroCompiler>(path.dirname(resolveFromProject(p.dir, 'astro', p.root)), name, p.root);
       } catch (err) {
         if (!(err instanceof ToolMissingError)) throw err;
       }

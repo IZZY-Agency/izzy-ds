@@ -26,6 +26,12 @@ async function stepsWith(text: string, name = 'astro.config.mjs'): Promise<PlanS
   return webInstallSteps({ root, config, mode: 'init', packageManager: 'npm', plannedFiles: new Map() });
 }
 // the astro.config edit: every install also pins the tools in package.json (PR #29 review F01), an integrate of its own
+const notLiteral = (line: number, value: string) =>
+  `In astro.config.mjs, line ${line}: i18n.locales is ${value}, not a literal array, so izzy-ds left it as it is (it can't tell whether that value already lists en-XA). ` +
+  (value.startsWith('[')
+    ? `If it doesn't, append ${ENV} to that array, or add en-XA where its other values are built, behind the same IZZY_DS_PSEUDO check; `
+    : `If it doesn't, write the property as \`locales: [...${value}, ${ENV}]\`, or add en-XA where that value is built, behind the same IZZY_DS_PSEUDO check; `) +
+  'if it already does, change nothing, since adding it again lists en-XA twice. The rendered stage builds with IZZY_DS_PSEUDO=1 and loads its pages under /en-XA/.';
 const integrateOf = (steps: PlanStep[]) => steps.find((s): s is Extract<PlanStep, { kind: 'integrate' }> => s.kind === 'integrate' && !s.path.endsWith('package.json'));
 const nextOf = (steps: PlanStep[]) => steps.find((s): s is Extract<PlanStep, { kind: 'set-platform-config' }> => s.kind === 'set-platform-config')?.next ?? [];
 
@@ -41,9 +47,11 @@ describe("the pseudo-locale goes into Astro's i18n.locales, found by structure",
       '});',
       '',
     ].join('\n');
-    const step = integrateOf(await stepsWith(text));
-    expect(step?.after).toBe(text.replace('locales: projectLocales }', `locales: [...(projectLocales), ${ENV}] }`));
-    expect(nextOf(await stepsWith(text))).toEqual([]);
+    // example finding: a value that isn't a literal array is never rewritten (it may already add the pseudo-locale);
+    // the developer gets the change to make instead
+    const steps = await stepsWith(text);
+    expect(integrateOf(steps)).toBeUndefined();
+    expect(nextOf(steps)).toEqual([notLiteral(5, 'projectLocales')]);
   });
 
   it('appends to a literal array with object locales and a trailing comma, past a `locales: [` in a comment', async () => {
@@ -61,10 +69,26 @@ describe("the pseudo-locale goes into Astro's i18n.locales, found by structure",
     expect(step?.after).toBe(text.replace("codes: ['fr', 'fr-CA'] },]", `codes: ['fr', 'fr-CA'] }, ${ENV},]`));
   });
 
-  it('expands a shorthand `locales` property', async () => {
-    const text = "import { defineConfig } from 'astro/config';\nconst locales = ['en'];\nexport default defineConfig({ i18n: { defaultLocale: 'en', locales } });\n";
-    const step = integrateOf(await stepsWith(text));
-    expect(step?.after).toBe(text.replace("'en', locales }", `'en', locales: [...locales, ${ENV}] }`));
+  // Example finding (the IZZY example app): `locales` imported from a module that already adds en-XA behind its own
+  // flag was rewritten to spread it and add en-XA again, so the rendered build listed en-XA twice. Every value but a
+  // literal array is left as it is, with the change named for the developer.
+  it.each([
+    ['a shorthand property bound to an import (the example)', "import { defineConfig } from 'astro/config';\nimport { locales } from './src/i18n/locales.mjs';\n\nexport default defineConfig({\n  i18n: {\n    defaultLocale: 'en',\n    locales,\n  },\n});\n", 7, 'locales'],
+    ['a call', "import { all } from './locales.mjs';\nexport default { i18n: { defaultLocale: 'en', locales: all() } };\n", 2, 'all()'],
+    ['an array that spreads another value', "import base from './locales.mjs';\nexport default { i18n: { defaultLocale: 'en', locales: [...base, 'fr'] } };\n", 2, "[...base, 'fr']"],
+    ['an array with an identifier element', "import fr from './fr.mjs';\nexport default { i18n: { defaultLocale: 'en', locales: ['en', fr] } };\n", 2, "['en', fr]"],
+  ])('leaves %s alone and names the change to make', async (_what, text, line, value) => {
+    const steps = await stepsWith(text);
+    expect(integrateOf(steps)).toBeUndefined();
+    expect(nextOf(steps)).toEqual([notLiteral(line, value)]);
+  });
+
+  it('plans no edit and no next step for a literal array that already lists the pseudo-locale', async () => {
+    for (const locales of ["['en', 'en-XA']", "['en', { path: 'pseudo', codes: ['en-XA'] }]"]) {
+      const steps = await stepsWith(`export default { i18n: { defaultLocale: 'en', locales: ${locales} } };\n`);
+      expect(integrateOf(steps)).toBeUndefined();
+      expect(nextOf(steps)).toEqual([]);
+    }
   });
 
   it('reads a config bound to a const, in a TypeScript file with `satisfies`', async () => {

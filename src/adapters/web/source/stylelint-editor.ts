@@ -35,9 +35,9 @@ const strictValue = 'stylelint-declaration-strict-value';
 if (!found) process.stderr.write(`izzy-ds: no ${CONFIG_PATH} at or above ${root}; stylelint runs without the registry rules\n`);
 
 export default kitStylelintConfig({
-  strictValuePlugin: found ? resolveFromProject(dir, strictValue) : resolveOptional(dir, strictValue),
+  strictValuePlugin: found ? resolveFromProject(dir, strictValue, root) : resolveOptional(dir, strictValue, root),
   izzyPlugin: pluginPath(),
-  syntaxes: await loadSyntaxes(dir),
+  syntaxes: await loadSyntaxes(dir, root),
   registry: found ? await registryAt(root, config, path.join(root, homeLayout(config).registryRoot)) : null,
   tailwind: await readTailwindMap(root, config),
   feeds: {},

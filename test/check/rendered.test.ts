@@ -359,11 +359,70 @@ describe('runRenderedStage through runCheck: errors', () => {
     expect(renderedCalls(web)).toEqual([{ all: false, files: ['src/app/page.tsx'], components: [] }]);
     expect(r.results).toEqual([unaffected]);
     expect(r.evaluation.exitCode).toBe(0);
-    // the empty platform-wide result is cached under @platform: the same run again reads it and is still unaffected
+    // issue #36: a call that answered nothing at all is never cached under @platform, so the same run again asks again
+    expect(await cacheKeys(root)).toEqual([]);
     const again = await go(root, { scope }, { deps: { adapters: [web] } });
-    expect(renderedCalls(web)).toHaveLength(1);
+    expect(renderedCalls(web)).toHaveLength(2);
     expect(again.results).toEqual([unaffected]);
     expect(again.evaluation.exitCode).toBe(0);
+  });
+
+  // Issue #36. Invariant: '@platform' holds only a platform-wide answer some call actually gave. An adapter that answers
+  // [] to a files call, where a full call reports a platform-wide not-run, can't make the next full run skip it.
+  it('an empty answer to a files call is not cached as the platform-wide result, so a full run still asks for it', async () => {
+    const root = await repo();
+    const setup = { unit: 'web:rendered:setup', scope: 'web' as const, stage: 'rendered' as const, outcome: 'not-run' as const, findings: [], detail: 'no browser (test input)' };
+    const states = gallery('web')!;
+    const web = webStub({
+      run: (stage, scope) => (stage === 'source' ? [] : scope.all ? [setup] : scope.files.length > 0 ? [] : states(stage, scope)),
+    });
+    await go(root, { scope: { all: false, files: ['src/app/page.tsx'], components: [] } }, { deps: { adapters: [web] } });
+    const full = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web).at(-1)).toEqual({ all: true });
+    expect(full.results.find((u) => u.unit === 'web:rendered:setup')).toMatchObject({ outcome: 'not-run' });
+    expect(full.evaluation.exitCode).toBe(1);
+  });
+
+  // PR #47 review W06. A '@platform' entry an earlier format wrote may hold a files call's unanswered []; the format
+  // was raised, so such an entry is never read, and a full run still asks for the platform-wide answer.
+  it("an empty '@platform' entry in the previous format is never read after the upgrade", async () => {
+    const root = await repo();
+    const setup = { unit: 'web:rendered:setup', scope: 'web' as const, stage: 'rendered' as const, outcome: 'not-run' as const, findings: [], detail: 'no browser (test input)' };
+    const states = gallery('web')!;
+    let broken = false;
+    const web = webStub({ run: (stage, scope) => (stage === 'source' ? [] : broken && (scope.all || scope.files.length > 0) ? [setup] : states(stage, scope)) });
+    await go(root, { scope: { all: false, files: ['src/app/page.tsx'], components: [] } }, { deps: { adapters: [web] } });
+    // the entry as format 2 code wrote it for an unanswered files call: the same key and digest, no results (test input)
+    const file = (await cacheEntryFile(root, '@platform'))!;
+    const old = JSON.parse(await readTextSafe(root, file)) as Record<string, unknown>;
+    await writeFile(path.join(root, file), JSON.stringify({ ...old, version: 2, results: [] }));
+    broken = true;
+    const full = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web).at(-1)).toEqual({ all: true });
+    expect(full.results.find((u) => u.unit === 'web:rendered:setup')).toMatchObject({ outcome: 'not-run' });
+    expect(full.evaluation.exitCode).toBe(1);
+  });
+
+  // PR #47 review W12. A call that owed the platform-wide answer and gave none drops the same-digest '@platform' entry
+  // it could not refresh, so a later run that reads the cache asks again instead of reusing it.
+  it("a call that owed the platform-wide answer and gave none drops the '@platform' entry, also when the cache isn't read", async () => {
+    const root = await repo();
+    const setup = { unit: 'web:rendered:setup', scope: 'web' as const, stage: 'rendered' as const, outcome: 'not-run' as const, findings: [], detail: 'no browser (test input)' };
+    const states = gallery('web')!;
+    let mode: 'ok' | 'silent' | 'broken' = 'ok';
+    const web = webStub({
+      run: (stage, scope) => (stage === 'source' ? [] : mode === 'silent' && !scope.all && scope.files.length > 0 ? [] : mode === 'broken' && (scope.all || scope.files.length > 0) ? [setup] : states(stage, scope)),
+    });
+    const files: CheckScope = { all: false, files: ['src/app/page.tsx'], components: [] };
+    await go(root, { scope: files }, { deps: { adapters: [web] } });
+    expect((await cacheKeys(root)).map((k) => k[2])).toContain('@platform');
+    mode = 'silent';
+    await go(root, { scope: files }, { env: { CI: 'true' }, deps: { adapters: [web] } }); // CI: written, not read
+    expect((await cacheKeys(root)).map((k) => k[2])).not.toContain('@platform');
+    mode = 'broken';
+    const full = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web).at(-1)).toEqual({ all: true });
+    expect(full.evaluation.exitCode).toBe(1);
   });
 
   it.skipIf(process.platform === 'win32')(
