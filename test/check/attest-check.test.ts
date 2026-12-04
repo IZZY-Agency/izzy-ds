@@ -155,14 +155,21 @@ describe('attestation check', () => {
     }
   });
 
-  it('--core-only on a web+ios repo: every call the stubs record is dependencies()', async () => {
-    const root = await makeRepo(FILES);
-    const s: Setup = { config: webIosConfig, specs: [WEB_IOS_BUTTON], ios: { dependencies: {} } };
+  it('--core-only on a web+ios repo: each adapter gets dependencies() and nothing else, and an iOS closure edit makes the record stale (A12)', async () => {
+    const root = await makeRepo({ ...FILES, 'Sources/DesignSystem/Theme.swift': 'theme\n' });
+    const s: Setup = { config: webIosConfig, specs: [WEB_IOS_BUTTON], ios: { dependencies: { 'Sources/DesignSystem/Button.swift': ['Sources/DesignSystem/Theme.swift'] } } };
     await recordFresh(root, s);
-    const { adapters } = await runCheckOf(root, { ...s, platforms: [] });
-    const calls = adapters.flatMap((a) => a.calls.map((c) => c.method));
-    expect(calls.length).toBeGreaterThan(0);
-    expect(new Set(calls)).toEqual(new Set(['dependencies']));
+    const fresh = await runCheckOf(root, { ...s, platforms: [] });
+    expect(fresh.unit('core:attestation:Button')!.outcome).toBe('pass');
+    for (const a of fresh.adapters) {
+      const methods = a.calls.map((c) => c.method);
+      expect(methods.length, a.platform).toBeGreaterThan(0);
+      expect(new Set(methods), a.platform).toEqual(new Set(['dependencies']));
+    }
+    await writeRepoFile(root, 'Sources/DesignSystem/Theme.swift', 'theme v2\n');
+    const stale = (await runCheckOf(root, { ...s, platforms: [] })).unit('core:attestation:Button')!.findings[0]!;
+    expect(stale.rule).toBe('core/attestation-stale');
+    expect(stale.message).toContain('file:Sources/DesignSystem/Theme.swift');
   });
 
   it('seven changed inputs → the first five, then +2 more', async () => {
