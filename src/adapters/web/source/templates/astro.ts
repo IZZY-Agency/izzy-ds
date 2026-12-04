@@ -7,31 +7,26 @@ import type { ScriptBlock, StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
 import { MAX_CHAIN, MAX_NESTING, NestingError, scriptShape } from './nesting.js';
 
-// @astrojs/compiler-rs 0.5.2's diagnostic: label offsets are UTF-8 bytes (evidence: review1 probe-label-offsets)
-interface AstroDiagnostic { severity: string; labels?: { start: number }[] }
+// @astrojs/compiler-rs 0.5.2's diagnostic, as far as this kit reads it
+interface AstroDiagnostic { severity: string }
 interface AstroCompiler {
   parse(input: string): { ast: Node; diagnostics?: AstroDiagnostic[] };
 }
-// own: the compiler came with the project's astro, so it is the one that builds the project
-const loaded = new Map<string, Promise<{ compiler: AstroCompiler; own: boolean }>>();
+const loaded = new Map<string, Promise<AstroCompiler>>();
 
 // Resolved from the project's `astro` (so the versions match), else from this package.
-export async function loadAstro(p: WebProject): Promise<AstroCompiler> {
-  return (await loadAstroCompiler(p)).compiler;
-}
-
-function loadAstroCompiler(p: WebProject): Promise<{ compiler: AstroCompiler; own: boolean }> {
+export function loadAstro(p: WebProject): Promise<AstroCompiler> {
   let hit = loaded.get(p.dir);
   if (hit === undefined) {
     hit = (async () => {
       const name = '@astrojs/compiler-rs';
       try {
-        return { compiler: await importFromProject<AstroCompiler>(path.dirname(resolveFromProject(p.dir, 'astro', p.root)), name, p.root), own: true };
+        return await importFromProject<AstroCompiler>(path.dirname(resolveFromProject(p.dir, 'astro', p.root)), name, p.root);
       } catch (err) {
         if (!(err instanceof ToolMissingError)) throw err;
       }
       try {
-        return { compiler: await importFromProject<AstroCompiler>(packageRoot(), name), own: false };
+        return await importFromProject<AstroCompiler>(packageRoot(), name);
       } catch (err) {
         if (!(err instanceof ToolMissingError)) throw err;
         throw new ToolMissingError(name, `${name} is installed neither with the project's astro nor with izzy-ds; Astro files cannot be scanned.`);
@@ -261,44 +256,35 @@ export function astroShape(text: string): { nesting: number; chain: number } {
 }
 
 /**
- * The file's tree. `refused`: the compiler reports an error, and the tree it gives then may be partial (a frontmatter
- * or a <script> with a syntax error comes back empty, and what follows a template error may be missing), so whoever
- * needs everything the file says must not read it as that.
- *
- * Review round 1, Z04: with the project's own compiler (Astro 7.4.2 depends on compiler-rs and its compile.js throws on
- * any error diagnostic) every error counts: Astro can't build the file either. With the kit's fallback, for a project
- * whose astro brings another compiler (Astro 6 and older use the Go one, which accepts `<li>one<li>two`), an error
- * counts only where it can hide an import: the frontmatter was not read, or a `<script>` starts at or after the error.
+ * Whether a parse with these diagnostics must not be read as all the file says: any error, with either compiler (review
+ * round 2, Y01, Y06, Y07; Z04's narrowing for the fallback compiler is withdrawn). The tree compiler-rs recovers after an
+ * error can lack a whole subtree (a `<script src>`, a `<style>` with an `@import`) or an unclosed frontmatter, and Astro
+ * 7.4.2 itself throws on any error diagnostic (core/compile/compile.js). Warnings, hints and information change nothing.
+ */
+export function astroRefused(diagnostics: readonly AstroDiagnostic[]): boolean {
+  return diagnostics.some((d) => d.severity === 'error');
+}
+
+/**
+ * The file's tree. `refused`: the compiler reports an error, and the tree it gives then may be partial (astroRefused),
+ * so whoever needs everything the file says must not read it as that.
  */
 export async function astroAst(text: string, p: WebProject): Promise<{ ast: Node; refused: boolean }> {
-  const { compiler, own } = await loadAstroCompiler(p);
+  const compiler = await loadAstro(p);
   const shape = astroShape(text);
   if (shape.nesting > MAX_ASTRO_NESTING) throw new NestingError('elements and brackets', '@astrojs/compiler-rs');
   if (shape.chain > MAX_CHAIN) throw new NestingError('chained operators and keywords', '@astrojs/compiler-rs', MAX_CHAIN);
   const { ast, diagnostics = [] } = compiler.parse(text);
-  const errors = diagnostics.filter((d) => d.severity === 'error');
-  if (errors.length === 0) return { ast, refused: false };
-  return { ast, refused: own || hidesImports(text, ast, errors) };
+  return { ast, refused: astroRefused(diagnostics) || unclosedFrontmatter(text, ast) };
 }
 
-// Whether a fallback compiler's errors may have left out something the file imports (astroAst).
-function hidesImports(text: string, ast: Node, errors: AstroDiagnostic[]): boolean {
-  const bytes = Buffer.from(text, 'utf8');
-  const at = (byte: number) => bytes.subarray(0, byte).toString('utf8').length; // a UTF-8 offset as a string index
-  const starts = errors.flatMap((e) => (e.labels ?? []).map((l) => at(l.start)));
-  if (starts.length < errors.length) return true; // an error that says nowhere: it may be anywhere
-  const first = Math.min(...starts);
-  const fm = ast.frontmatter as Node | undefined;
-  if (fm !== undefined && isNode(fm.program)) {
-    if (first < (fm.end as number)) return true; // an error in the frontmatter
-    const fence = text.slice(fm.start as number, fm.end as number).replace(/^\uFEFF?\s*---/, '').replace(/---\s*$/, '');
-    if (fm.program.start === fm.program.end && fence.trim() !== '') return true; // a frontmatter the tree came back without
-  }
-  // a <script> at or after the error, or one the error stands in
-  const lastAt = (re: RegExp, s: string) => Math.max(-1, ...[...s.matchAll(re)].map((m) => m.index));
-  const before = text.slice(0, first);
-  if (lastAt(/<script[\s>/]/gi, before) > lastAt(/<\/script\s*>/gi, before)) return true;
-  return /<script[\s>/]/i.test(text.slice(first));
+/**
+ * A source that opens a frontmatter fence the tree has no frontmatter for (review round 2, Y06). compiler-rs 0.5.2 gives
+ * no diagnostic for a fence that is never closed and an empty frontmatter node, yet its transform still emits the
+ * imports written after the fence (evidence: review2 probe-unclosed-fence*). Any text before the fence counts as none.
+ */
+function unclosedFrontmatter(text: string, ast: Node): boolean {
+  return /^\uFEFF?\s*---/.test(text) && !((ast.frontmatter?.end as number | undefined) ?? 0);
 }
 
 /** The style sites of a parsed Astro file. */

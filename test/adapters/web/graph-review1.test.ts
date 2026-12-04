@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { webDependencies } from '../../../src/adapters/web/graph.js';
+import { astroRefused } from '../../../src/adapters/web/source/templates/astro.js';
 import type { WebOptions } from '../../../src/adapters/web/options.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { packageRoot } from '../../../src/core/package-root.js';
@@ -31,6 +32,7 @@ beforeAll(async () => {
   symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
   for (const m of ['a', 'b', 'client', 's']) await write(`src/${m}.ts`, 'export default 1;\n');
   await write('src/lib/client.ts', 'export default 1;\n');
+  await write('src/base.css', 'p { margin: 0; }\n');
   await write('src/icons/one.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>\n');
   await write('src/icons/two.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>\n');
   await write('src/icons/three.png', 'test input\n');
@@ -134,22 +136,46 @@ describe('Z10: the return beside other syntax', () => {
   });
 });
 
-// Z04: Astro 7.4.2 compiles with @astrojs/compiler-rs and throws on any error diagnostic (core/compile/compile.js,
-// handleCompileResultErrors), so with the project's own compiler-rs an error is one Astro refuses too. The kit's own
-// compiler-rs is a fallback for a project whose astro has none: there, only an error that hides what the file imports
-// (an unread frontmatter, a <script> after the error) makes the file unknown.
-describe('Z04: which compiler errors make an .astro file unknown', () => {
+// Z04, withdrawn in review round 2 (Y01, Y06, Y07): Astro 7.4.2 compiles with @astrojs/compiler-rs and throws on any
+// error diagnostic (core/compile/compile.js, handleCompileResultErrors). With either compiler, the project's own or the
+// kit's fallback, an error-severity diagnostic makes the file unknown: a recovered tree can lose a whole subtree.
+describe('Z04 / Y01, Y06, Y07: any compiler error makes an .astro file unknown', () => {
   const LI = page("import a from './a';", '<ul><li>one<li>two</ul>');
-  it('the fallback compiler: valid markup with optional end tags keeps its edges', async () => {
-    expect(await closureOf(LI)).toEqual(['src/a.ts']);
-    expect(await closureOf(page("import a from './a';", '<p>one<p>two'))).toEqual(['src/a.ts']);
+  it('the fallback compiler: optional end tags are unknown, and the walk names the file', async () => {
+    const file = `src/case-${++count}.astro`;
+    await write(file, LI);
+    const named: string[] = [];
+    expect(await webDependencies(ctx(), [file], (f) => named.push(f))).toBeNull();
+    expect(named).toEqual([file]);
+    expect(await closureOf(page("import a from './a';", '<p>one<p>two'))).toBeNull();
   });
   it('the fallback compiler: a frontmatter syntax error is unknown, with or without non-ASCII text before it', async () => {
     expect(await closureOf(page("import a from './a';\nconst = ;"))).toBeNull();
-    expect(await closureOf(page("import a from './a';\nconst s = 'éééééé';\nconst = ;"))).toBeNull();
+    expect(await closureOf(page("import a from './a';\nconst s = '\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9';\nconst = ;"))).toBeNull();
   });
-  it('the fallback compiler: a template error with a <script> after it is unknown', async () => {
-    expect(await closureOf(page("import a from './a';", "<ul><li>one<li>two</ul>\n<script>import './s';</script>"))).toBeNull();
+  it('Y01: a markup error that drops a subtree with a <script src>, or a <style> @import after it, is unknown', async () => {
+    expect(await closureOf('<div><script src="./client.ts"></script><ul><li>one<li>two</ul></div>\n')).toBeNull();
+    expect(await closureOf("<ul><li>one<li>two</ul><style>@import './base.css';</style>\n")).toBeNull();
+  });
+  it('Y06: an opening frontmatter fence with no closing one is unknown', async () => {
+    expect(await closureOf("---\nimport './a';\n<p>test input</p>\n")).toBeNull();
+    expect(await closureOf("---\nimport './a';")).toBeNull();
+    expect(await closureOf("\uFEFF  ---\nimport './a';\n")).toBeNull();
+    expect(await closureOf('---\n---\n<p>test input</p>\n')).toEqual([]); // a closed, empty frontmatter is read
+  });
+  it('Y07: a self-closing script or a comment naming <script> before an error: unknown either way', async () => {
+    expect(await closureOf('<script src="./client.ts" />\n<ul><li>one<li>two</ul>\n')).toBeNull();
+    expect(await closureOf('<!-- <script> -->\n<ul><li>one<li>two</ul>\n')).toBeNull();
+  });
+  it('a clean file keeps its edges', async () => {
+    expect(await closureOf(page("import a from './a';", '<ul><li>one</li><li>two</li></ul>\n<script src="./client.ts"></script>'))).toEqual(['src/a.ts', 'src/client.ts']);
+  });
+  it('a warning, a hint or an information changes nothing; an error refuses', () => {
+    // test inputs: diagnostics as @astrojs/compiler-rs 0.5.2 shapes them (no file this kit parses yields a warning)
+    const at = (severity: string) => ({ severity, text: 'test input', hint: '', labels: [] });
+    expect(astroRefused([at('warning'), at('hint'), at('information')])).toBe(false);
+    expect(astroRefused([])).toBe(false);
+    expect(astroRefused([at('warning'), at('error')])).toBe(true);
   });
   it("the project's own compiler: any error is unknown, as Astro refuses the file", async () => {
     const own = tempDir('izzy-web-review1-own-');
