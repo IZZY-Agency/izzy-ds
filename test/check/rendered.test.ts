@@ -359,11 +359,28 @@ describe('runRenderedStage through runCheck: errors', () => {
     expect(renderedCalls(web)).toEqual([{ all: false, files: ['src/app/page.tsx'], components: [] }]);
     expect(r.results).toEqual([unaffected]);
     expect(r.evaluation.exitCode).toBe(0);
-    // the empty platform-wide result is cached under @platform: the same run again reads it and is still unaffected
+    // issue #36: a call that answered nothing at all is never cached under @platform, so the same run again asks again
+    expect(await cacheKeys(root)).toEqual([]);
     const again = await go(root, { scope }, { deps: { adapters: [web] } });
-    expect(renderedCalls(web)).toHaveLength(1);
+    expect(renderedCalls(web)).toHaveLength(2);
     expect(again.results).toEqual([unaffected]);
     expect(again.evaluation.exitCode).toBe(0);
+  });
+
+  // Issue #36. Invariant: '@platform' holds only a platform-wide answer some call actually gave. An adapter that answers
+  // [] to a files call, where a full call reports a platform-wide not-run, can't make the next full run skip it.
+  it('an empty answer to a files call is not cached as the platform-wide result, so a full run still asks for it', async () => {
+    const root = await repo();
+    const setup = { unit: 'web:rendered:setup', scope: 'web' as const, stage: 'rendered' as const, outcome: 'not-run' as const, findings: [], detail: 'no browser (test input)' };
+    const states = gallery('web')!;
+    const web = webStub({
+      run: (stage, scope) => (stage === 'source' ? [] : scope.all ? [setup] : scope.files.length > 0 ? [] : states(stage, scope)),
+    });
+    await go(root, { scope: { all: false, files: ['src/app/page.tsx'], components: [] } }, { deps: { adapters: [web] } });
+    const full = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web).at(-1)).toEqual({ all: true });
+    expect(full.results.find((u) => u.unit === 'web:rendered:setup')).toMatchObject({ outcome: 'not-run' });
+    expect(full.evaluation.exitCode).toBe(1);
   });
 
   it.skipIf(process.platform === 'win32')(

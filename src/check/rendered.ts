@@ -199,7 +199,8 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
 }
 
 // Component units under their component, for each component the call rendered, when it returned at least one unit
-// and every one passed or failed. The rest under '@platform', when the call started the platform-wide work. A unit
+// and every one passed or failed. The rest under '@platform', when the call started the platform-wide work and
+// returned at least one unit. A unit
 // of a gallery entry with no spec on `p` (a screen) is platform-wide work that no digest covers: it's never stored,
 // and a call that rendered one never writes '@platform', so the next run renders the routes and the screens again.
 // Any platform-wide unit (non-component or spec-less) that isn't pass or fail stores nothing at all. Each entry is
@@ -242,7 +243,9 @@ async function store(
       writes.push(write(n, () => componentDigest(graph, after, p, n, extras), digests.components.get(n)!, us));
     }
   }
-  if ((call.all || call.files.length > 0) && storable(platformWide) && !fresh.some(specless)) {
+  // A call that answered nothing at all stores no '@platform' (issue #36): an adapter's [] to a files call may be one that
+  // owed a platform-wide not-run, and a cached [] would let every later run skip asking. Not caching it only asks again.
+  if ((call.all || call.files.length > 0) && fresh.length > 0 && storable(platformWide) && !fresh.some(specless)) {
     writes.push(write(PLATFORM_SUBJECT, () => platformDigest(graph, after, p, extras), digests.platform, platformWide));
   }
   await Promise.all(writes); // a failed write is a miss next run, never an error
