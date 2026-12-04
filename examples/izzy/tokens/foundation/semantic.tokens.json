@@ -1,0 +1,272 @@
+{
+  "$description": "IZZY semantic tokens that hold in every appearance, from izzy.agency at b078e5c.",
+  "space": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "inline": {
+      "xs": {
+        "$value": "{space.1}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:1005 (.acc-left gap: 4px)"
+      },
+      "sm": {
+        "$value": "{space.3}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:19 (.btn-primary gap: var(--space-3))"
+      },
+      "md": {
+        "$value": "{space.4}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:27 (.btn-primary padding-inline 16px)"
+      },
+      "lg": {
+        "$value": "{space.6}",
+        "$description": "izzy.agency@b078e5c src/styles/nav.css:72 (.nav-links gap: var(--space-6))"
+      }
+    },
+    "stack": {
+      "xs": {
+        "$value": "{space.2}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:657 (.form-group label margin-bottom: var(--space-2))"
+      },
+      "md": {
+        "$value": "{space.6}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:647 (.form-group margin-bottom: var(--space-6))"
+      },
+      "lg": {
+        "$value": "{space.7}",
+        "$description": "izzy.agency@b078e5c src/styles/pages.css:1771 (.error-page__terminal margin-top: var(--space-7))"
+      },
+      "xl": {
+        "$value": "{space.9}",
+        "$description": "izzy.agency@b078e5c src/styles/pages.css:1788 (.error-page__terminal margin-top: 36px)"
+      }
+    },
+    "inset": {
+      "field": {
+        "$value": {
+          "value": 14,
+          "unit": "px"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/components.css:665 (.form-group input padding: 14px)"
+      }
+    },
+    "page": {
+      "gutter": {
+        "$value": "{space.5}",
+        "$description": "izzy.agency@b078e5c src/styles/layout.css:13 (--layout-page-gutter-x: var(--space-5))"
+      }
+    }
+  },
+  "size": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "control": {
+      "height": {
+        "$value": {
+          "value": 40,
+          "unit": "px"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/components.css:28 (.btn-primary height: 40px)"
+      }
+    },
+    "nav": {
+      "height": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/nav.css:30 (.nav-inner height: 48px)"
+      }
+    },
+    "target": {
+      "web": {
+        "$value": {
+          "value": 24,
+          "unit": "px"
+        },
+        "$description": "WCAG 2.2 SC 2.5.8 Target Size (Minimum), Level AA: \"at least 24 by 24 CSS pixels\", https://www.w3.org/TR/WCAG22/#target-size-minimum"
+      },
+      "ios": {
+        "$value": {
+          "value": 44,
+          "unit": "px"
+        },
+        "$description": "Apple Human Interface Guidelines, Accessibility, Mobility: iOS and iPadOS default control size 44x44 pt, https://developer.apple.com/design/human-interface-guidelines/accessibility"
+      },
+      "android": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$description": "Material 3: androidx.compose.material3 minimumInteractiveComponentSize \"Reserves at least 48.dp\"; Android Accessibility Help \"Touch target size\": at least 48x48dp, https://support.google.com/accessibility/android/answer/7101858"
+      }
+    }
+  },
+  "border": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "width": {
+      "default": {
+        "$value": {
+          "value": 1,
+          "unit": "px"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/components.css:664 (.form-group input border: 1px solid)"
+      }
+    }
+  },
+  "focus": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "ring": {
+      "width": {
+        "$value": {
+          "value": 2,
+          "unit": "px"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/base.css:46 (:focus-visible outline: 2px solid)"
+      },
+      "offset": {
+        "$value": {
+          "value": 2,
+          "unit": "px"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/base.css:47 (:focus-visible outline-offset: 2px)"
+      }
+    }
+  },
+  "radius": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "control": {
+      "$value": "{radius.none}",
+      "$description": "izzy.agency@b078e5c src/styles/nav.css:386 (border-radius: 0; /* square, per brand */)"
+    },
+    "surface": {
+      "$value": "{radius.none}",
+      "$description": "izzy.agency@b078e5c src/styles/nav.css:386 (border-radius: 0; /* square, per brand */)"
+    }
+  },
+  "letter-spacing": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "label": {
+      "$value": {
+        "value": 0.78,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/components.css:25 (.btn-primary letter-spacing: .06em) at src/styles/components.css:24 (font-size: var(--text-sm), 13px); em converted to px because DTCG dimensions are px or rem"
+    },
+    "nav": {
+      "$value": {
+        "value": 1.3,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/nav.css:97 (.nav-links a letter-spacing: .1em) at src/styles/nav.css:96 (font-size: var(--text-sm), 13px); also .form-group label src/styles/components.css:656 at src/styles/components.css:653; em converted to px"
+    },
+    "eyebrow": {
+      "$value": {
+        "value": 1.95,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/pages.css:1723 (.error-title letter-spacing: 0.15em) at src/styles/pages.css:1721 (font-size: var(--text-sm), 13px); em converted to px"
+    }
+  },
+  "typography": {
+    "$type": "typography",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "label": {
+      "$value": {
+        "fontFamily": "{font.family.mono}",
+        "fontWeight": "{font-weight.bold}",
+        "fontSize": "{font-size.sm}",
+        "letterSpacing": "{letter-spacing.label}",
+        "lineHeight": 1.5
+      },
+      "$description": "izzy.agency@b078e5c src/styles/components.css:15-29 (.btn-primary); line-height 1.5 inherited from src/styles/base.css:18"
+    },
+    "body": {
+      "$value": {
+        "fontFamily": "{font.family.sans}",
+        "fontWeight": "{font-weight.regular}",
+        "fontSize": "{font-size.base}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.5
+      },
+      "$description": "izzy.agency@b078e5c src/styles/base.css:14, 18 (body font-family, line-height: 1.5); font-size, font-weight and letter-spacing are not declared on body: the CSS initial values medium (16px), normal (400) and normal (0)"
+    },
+    "title": {
+      "$value": {
+        "fontFamily": "{font.family.sans}",
+        "fontWeight": "{font-weight.bold}",
+        "fontSize": "{font-size.2xl}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.5
+      },
+      "$description": "izzy.agency@b078e5c src/styles/components.css:1017-1019 (.acc-title); font-family and line-height 1.5 inherited from src/styles/base.css:14, 18; letter-spacing not declared: the CSS initial value normal (0)"
+    },
+    "eyebrow": {
+      "$value": {
+        "fontFamily": "{font.family.mono}",
+        "fontWeight": "{font-weight.semibold}",
+        "fontSize": "{font-size.sm}",
+        "letterSpacing": "{letter-spacing.eyebrow}",
+        "lineHeight": 1.35
+      },
+      "$description": "izzy.agency@b078e5c src/styles/pages.css:1719-1726 (.error-title)"
+    }
+  },
+  "motion": {
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "duration": {
+      "$type": "duration",
+      "color": {
+        "$value": "{duration.base}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:1020 (.acc-title transition: color .2s)"
+      }
+    },
+    "easing": {
+      "$type": "cubicBezier",
+      "standard": {
+        "$value": "{easing.standard}",
+        "$description": "izzy.agency@b078e5c src/styles/layout.css:53 (--motion-ease-standard)"
+      }
+    }
+  }
+}

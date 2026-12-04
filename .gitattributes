@@ -1,3 +1,7 @@
 # Every text file is checked out with LF line endings on every platform, Windows included (git's core.autocrlf there
 # would make them CRLF): the kit's templates are compared byte for byte, and its tests edit fixtures by their LF lines.
 * text=auto eol=lf
+# The example's pinned fonts and their licences are stored as their exact upstream bytes, which fonts.lock.json
+# hashes (upstream's Space Grotesk OFL.txt has CRLF line endings): no line-ending conversion.
+examples/izzy/fonts/*.ttf binary
+examples/izzy/fonts/OFL-*.txt -text !eol
