@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "role": "both",
+  "prefix": "izzy",
+  "sourceLocale": "en",
+  "locales": ["en", "fr"],
+  "a11yLevel": "AA",
+  "core": { "level": "strict", "gaps": [] },
+  "platforms": {
+    "web": {
+      "level": "strict",
+      "gaps": [],
+      "source": ["web/src/**/*.astro", "web/src/**/*.css", "web/src/**/*.ts"],
+      "generated": ["tokens-dist/**", "web/src/i18n/en-XA.json", "web/src/content/services/en-XA.json"],
+      "components": ["web/src/components/*.astro"],
+      "galleries": ["web/src/izzy-ds/gallery/<component>.*", "web/src/pages/**/izzy-ds/states/**"],
+      "translations": ["web/src/i18n/*.json", "web/src/content/services/*.json"],
+      "options": {}
+    }
+  },
+  "outputs": ["web"],
+  "outputOptions": {},
+  "globalStyles": ["web/src/styles/**/*.css"],
+  "levelChanges": []
+}

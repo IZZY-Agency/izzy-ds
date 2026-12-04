@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "prefix": "izzy",
+  "brands": [
+    "izzy"
+  ],
+  "appearances": [
+    "dark"
+  ],
+  "default": {
+    "brand": "izzy",
+    "appearance": "dark"
+  },
+  "projection": {
+    "brand": "izzy",
+    "appearance": "dark"
+  },
+  "tailwind": {}
+}

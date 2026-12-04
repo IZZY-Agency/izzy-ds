@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "source": { "repo": "https://github.com/google/fonts", "commit": "e7db6ca603fd4862010383ff17ffd6cc4ffac1c0" },
+  "license": "OFL-1.1",
+  "files": [
+    {
+      "path": "SpaceGrotesk-Variable.ttf",
+      "from": "ofl/spacegrotesk/SpaceGrotesk[wght].ttf",
+      "sha256": "sha256:acad6de1fc93436f5c0f1f4137751ef04f1aea3063e7036535970ffcfbd79f72"
+    },
+    {
+      "path": "OFL-SpaceGrotesk.txt",
+      "from": "ofl/spacegrotesk/OFL.txt",
+      "sha256": "sha256:564ce565c371c5e5bbf286006565a7c9aa55a9f56e7ca58d56e05d649dd61a72"
+    },
+    {
+      "path": "JetBrainsMono-Variable.ttf",
+      "from": "ofl/jetbrainsmono/JetBrainsMono[wght].ttf",
+      "sha256": "sha256:48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+    },
+    {
+      "path": "OFL-JetBrainsMono.txt",
+      "from": "ofl/jetbrainsmono/OFL.txt",
+      "sha256": "sha256:b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d"
+    }
+  ]
+}

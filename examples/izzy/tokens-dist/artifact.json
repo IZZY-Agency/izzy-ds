@@ -1,0 +1,27 @@
+{
+  "files": {
+    ".impeccable/design.json": "sha256:f267c1bb2106c72f29411dfbb31fb63e020c3922db8a9f705bdffaa48865ffde",
+    "DESIGN.md": "sha256:b03a895a6112c202227ec0abe0ee0ff8ef5cc760990236302d0f5b24b0bde026",
+    "specs/index.md": "sha256:a0e9a1746661db58f8518e8f82b6fe10fc6fed6ddc67f2c39691a95fecf5196e",
+    "tokens-dist/css/aliases.css": "sha256:5ad09673ddb7df372c887fa02ba16956bd54060ed4e1c51f56e79b0bb9427d35",
+    "tokens-dist/css/themes.json": "sha256:0cc79bfaaa1ee7959a2a8c5c95949711b6c73f7f29f0c25f7e3b64c6dc80b7a8",
+    "tokens-dist/css/tokens.css": "sha256:e98ad647264c9e0c45b99e52dcc977145c2fe646dcc5f7383f49816849b1fea1",
+    "tokens-dist/registry.json": "sha256:d224e3f05196afda621f0709ec13829b54283702266f7731b9a89f38550e8615",
+    "tokens/appearance/dark.tokens.json": "sha256:3779841c6fcbab2d00de30bf8cf7dbf573d3dce6300d2365fd7941e56e809960",
+    "tokens/brands/izzy.tokens.json": "sha256:66394e71ca440ac6739d99a37e7df2058683f6997339f890599709f7d65d66b0",
+    "tokens/foundation/scale.tokens.json": "sha256:d62e6c463f93acb5b5b48d55a79fcc636fb3a53dc36fa5a4ea3765f8804bff3f",
+    "tokens/foundation/semantic.tokens.json": "sha256:9a7571c266ca1cb1af8194b09ab4d79e03551583803fa0cffbdf599cd0f82fd4",
+    "tokens/izzy-ds.resolver.json": "sha256:443154a2b87eca3650a60a310a078bb0204a5262d3268024b8aea71791da13a2"
+  },
+  "generators": [
+    "spec-index",
+    "tokens"
+  ],
+  "inputsDigest": "sha256:f5de3f61256d5412fff33174d1f5d34e102a5dc61f6edcfd7419ea8355fa318b",
+  "kit": "0.0.0",
+  "sourceCommit": "4c99f5634efa7e83b607281095cc9b21bf1a3498",
+  "tools": {
+    "style-dictionary": "5.7.1"
+  },
+  "version": 1
+}

@@ -1,0 +1,164 @@
+{
+  "$description": "IZZY Agency brand palette and typefaces. © IZZY Agency, outside the MIT grant.",
+  "palette": {
+    "$type": "color",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "neutral": {
+      "3": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0392156862745098,
+            0.043137254901960784,
+            0.06274509803921569
+          ],
+          "hex": "#0a0b10"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:19 (--bg)"
+      },
+      "6": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.06274509803921569,
+            0.07058823529411765,
+            0.09803921568627451
+          ],
+          "hex": "#101219"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:20 (--card)"
+      },
+      "21": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1803921568627451,
+            0.19215686274509805,
+            0.2823529411764706
+          ],
+          "hex": "#2e3148"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:21 (--border)"
+      },
+      "45": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.3843137254901961,
+            0.41568627450980394,
+            0.5411764705882353
+          ],
+          "hex": "#626a8a"
+        },
+        "$description": "owner decision 2026-10-26 (dark control border: --border #2e3148 is 1.54:1 on the page, below WCAG 2.2 SC 1.4.11)"
+      },
+      "61": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.5450980392156862,
+            0.5725490196078431,
+            0.6470588235294118
+          ],
+          "hex": "#8b92a5"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:26 (--muted)"
+      },
+      "78": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.7372549019607844,
+            0.7568627450980392,
+            0.796078431372549
+          ],
+          "hex": "#bcc1cb"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:25 (--fg-body)"
+      },
+      "87": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.8666666666666667,
+            0.8549019607843137,
+            0.8117647058823529
+          ],
+          "hex": "#dddacf"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:24 (--fg)"
+      }
+    },
+    "amber": {
+      "82": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9607843137254902,
+            0.7725490196078432,
+            0.25882352941176473
+          ],
+          "hex": "#f5c542"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:29 (--amber)"
+      }
+    },
+    "green": {
+      "79": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.2901960784313726,
+            0.8705882352941177,
+            0.5019607843137255
+          ],
+          "hex": "#4ade80"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:34 (--success)"
+      }
+    },
+    "red": {
+      "64": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9725490196078431,
+            0.44313725490196076,
+            0.44313725490196076
+          ],
+          "hex": "#f87171"
+        },
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:39 (--error)"
+      }
+    }
+  },
+  "font": {
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "family": {
+      "$type": "fontFamily",
+      "sans": {
+        "$value": [
+          "Space Grotesk",
+          "system-ui",
+          "sans-serif"
+        ],
+        "$description": "izzy.agency@b078e5c src/styles/base.css:14 (font-family: 'Space Grotesk', system-ui, sans-serif)"
+      },
+      "mono": {
+        "$value": [
+          "JetBrains Mono",
+          "monospace"
+        ],
+        "$description": "izzy.agency@b078e5c src/styles/components.css:22 (font-family: 'JetBrains Mono', monospace)"
+      }
+    }
+  }
+}
