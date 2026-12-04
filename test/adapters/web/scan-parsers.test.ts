@@ -1,5 +1,5 @@
 // The adoption scan on real parsers (owner ruling, 2026-12-04): one test per review-2 finding the parsers end or the
-// scan's own logic now handles (T04, T06, T08, T09, T12-T14), each from the finding's own input, and the "does not parse" policy.
+// scan's own logic now handles (T04, T06, T08-T14), each from the finding's own input, and the "does not parse" policy.
 // Every file written here is a test input, not a real project.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -54,6 +54,20 @@ describe('T08: SCSS nested properties are composed', () => {
     const facts = await collectWebScan(project({ 'package.json': ASTRO, 'a.scss': '.a { margin: 2px { left: 4px; } }\n' }));
     expect(facts.physicalByFile).toEqual(new Map([['a.scss', 1]]));
     expect(facts.layoutByProperty).toEqual(new Map([['left', 1]]));
+  });
+});
+
+describe('T10: a Less merge and an interpolated name take their group from the property stem', () => {
+  it('padding+ and padding-#{$side} are space values', async () => {
+    const facts = await collectWebScan(project({ 'package.json': ASTRO, 'a.less': '.a { padding+: 4px; }\n', 'b.scss': '.a { padding-#{$side}: 4px; }\n' }));
+    expect(facts.rawByFile).toEqual(new Map([['a.less', new Map([['space', 1]])], ['b.scss', new Map([['space', 1]])]]));
+    expect(facts.values.map((v) => [v.file, v.value])).toEqual([['a.less', '4px'], ['b.scss', '4px']]);
+  });
+});
+
+describe('T11: an interpolation with spaces in a property name', () => {
+  it('padding-#{if($rtl, right, left)}: 8px is read', async () => {
+    expect(await values({ 'a.scss': '.a { padding-#{if($rtl, right, left)}: 8px }\n' })).toEqual([['8px', 1]]);
   });
 });
 

@@ -31,7 +31,7 @@ import { groupOf, type Group } from './source/constrained.js';
 import { asciiLower } from './source/css-tokens.js';
 import { markupStyleBlocks } from './source/preprocessor-compile.js';
 import { htmlComments } from './source/suppressions.js';
-import { rawKind, rawParts } from './source/value-check.js';
+import { propertyStem, rawKind, rawParts } from './source/value-check.js';
 
 export interface WebScanLimits {
   maxFiles?: number; // files read: package.json files, Astro configs, style and markup files
@@ -294,11 +294,13 @@ function scanDeclarations(facts: WebScanFacts, file: string, decls: readonly Sca
         }, undefined);
       }
     }
-    const group = groupOf(d.prop);
+    // the group by the property's literal stem, as the rule decides it: `padding+` and `padding-#{$side}` are padding (T10)
+    const stem = propertyStem(d.prop);
+    const group = stem === null ? null : groupOf(stem);
     if (group === null) continue;
     const parts = safely(() => rawParts(d.prop, d.value), []);
     // a font-family list the rule flags is one font stack, read by its grammar: one value whole, as the proposal reads it
-    if (group === 'typography' && asciiLower(d.prop).replace(VENDOR_PREFIX, '') === 'font-family' && parts.length > 0 && safely(() => familyList(d.value), null) !== null) {
+    if (group === 'typography' && asciiLower(stem!).replace(VENDOR_PREFIX, '') === 'font-family' && parts.length > 0 && safely(() => familyList(d.value), null) !== null) {
       bump(rawGroups(facts, file), 'typography');
       push('fontFamily', d.value, d.valueOffset);
       continue;
