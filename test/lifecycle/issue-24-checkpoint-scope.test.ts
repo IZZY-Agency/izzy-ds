@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
@@ -46,7 +47,11 @@ describe.skipIf(process.platform === 'win32')('U1-6: two checkouts apply plans w
     expect(marks()).toHaveLength(1);
     writeFileSync(path.join(b.root, 'docs', 'new.md'), NEW); // test input: B's developer makes the file, with the planned bytes
     const notes: string[] = [];
-    await rollbackPending(b.root, b.env, { note: (s) => notes.push(s) }).catch((e: Error) => notes.push(e.message));
+    // review 1 L12: the rollback runs to its end and keeps B's file as the developer's (completed, with a kept file)
+    await expect(rollbackPending(b.root, b.env, { note: (s) => notes.push(s) })).rejects.toThrow(
+      'the rollback finished, but izzy-ds kept files that changed since the apply stopped: docs/new.md: changed since the apply stopped; izzy-ds kept your version (the apply had created it).',
+    );
+    expect((await loadJournal(b.root)).pending, "B's pending").toBeFalsy();
     expect(readFileSync(path.join(b.root, 'docs', 'new.md'), 'utf8')).toBe(NEW);
     expect(marks(), "A's mark").toHaveLength(1);
   });
@@ -57,7 +62,10 @@ describe.skipIf(process.platform === 'win32')('U1-6: two checkouts apply plans w
     expect((await stopAt(scope(b), { n: 1, after: false }, () => applyPlan(b.root, applyOpts(b, pb)), markLock)).stopped).toBe(true);
     const write = (op: string, args: readonly string[]) => op === 'rename' && (args[1] ?? '') === path.join(a.root, 'docs', 'new.md');
     expect((await stopAt(scope(a), { n: 1, after: true }, () => applyPlan(a.root, applyOpts(a, pa)), write)).stopped).toBe(true);
-    await rollbackPending(b.root, b.env).catch(() => undefined);
+    // review 1 L12: B's rollback succeeds (B wrote nothing), and B has nothing pending after it
+    await expect(rollbackPending(b.root, b.env)).resolves.toBeInstanceOf(Array);
+    expect((await loadJournal(b.root)).pending, "B's pending").toBeFalsy();
+    expect(marks(), "A's mark").toHaveLength(1);
     await rollbackPending(a.root, a.env);
     expect(existsSync(path.join(a.root, 'docs', 'new.md'))).toBe(false);
   });
