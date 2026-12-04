@@ -95,3 +95,36 @@ describe.skipIf(process.platform === 'win32')('U3-4: a stale wrapper whose based
     expect(await launcherRuns(root, '.', 'win32')).toBe(false);
   });
 });
+
+// Comment of 2026-12-02 (PR #37 review G05). Invariant: a printed command names the real root after the CLI's line()
+// escapes it for the terminal: a word holding a character line() shows as a visible escape (C0 but TAB and LF, DEL, C1,
+// bidi controls) is quoted so its printed text holds none of them and a POSIX shell reads it back as the same bytes.
+describe.skipIf(process.platform === 'win32')('a root whose path holds a control character', () => {
+  it("the printed command, pasted into sh, names that root", { timeout: 60_000 }, async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { default: fs } = await import('node:fs');
+    const { default: path } = await import('node:path');
+    const { line } = await import('../../src/cli/command-io.js');
+    const { printedCli, kitVersion } = await import('../../src/lifecycle/package.js');
+    const { tempDir } = await import('../helpers/temp.js');
+    for (const odd of ['\u0001', '\u001b[31m', '\u007f', '\u0085', '\u202e', "'\u0001'"]) {
+      const base = fs.realpathSync.native(tempDir('izzy-ds-ctl-'));
+      const root = path.join(base, `a${odd}b`); // test input: a project folder whose name holds the character
+      fs.mkdirSync(root);
+      const printedLine = line(`next: ${await printedCli(root, '.', undefined, base)} apply --plan sha256:00`);
+      expect(printedLine, JSON.stringify(odd)).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
+      const command = printedLine.replace(/^next: /, '').trimEnd();
+      expect(command.startsWith(`npx --prefix=/ izzy-ds@${kitVersion()} --root `)).toBe(true);
+      // the launcher stubbed by a shell function that prints the argument after --root (test input)
+      const stub = 'npx() { while [ "$#" -gt 0 ]; do if [ "$1" = --root ]; then printf %s "$2"; return; fi; shift; done; }';
+      const named = execFileSync('/bin/sh', ['-c', `${stub}; ${command}`]);
+      expect(named.toString('utf8'), JSON.stringify(odd)).toBe(root);
+    }
+  });
+
+  it('PowerShell gets one double-quoted word naming the same characters', async () => {
+    const { psWord } = await import('../../src/lifecycle/shell.js');
+    expect(psWord('C:\\a\u0001b')).toBe('"C:\\a$([char]0x0001)b"');
+    expect(psWord('C:\\a\u0001"$`\u201cb')).toBe('"C:\\a$([char]0x0001)`"`$```\u201cb"');
+  });
+});
