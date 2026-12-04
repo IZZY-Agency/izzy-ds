@@ -38,9 +38,10 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
-import { plannedContents, planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { plannedContents, planSetup, PRODUCT_MISSING, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { localeDirection, productFactsBlock, PRODUCT_FACTS_MARKER } from '../../src/lifecycle/wire/product-facts.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 import { compareExpected, loadExpectedCases } from '../../src/tokens/expected-output.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
@@ -339,6 +340,8 @@ const base = (over: Partial<SetupOptions> = {}): SetupOptions => ({
   sourceLocale: 'en',
   a11y: 'AA',
   owners: [OWNER],
+  // the basic fixture's token source is named with prefix fx (its own config): setup never derives another for it
+  prefix: 'fx',
   ...over,
 });
 const STUB_STEP: PlanStep = { kind: 'create', path: 'src/izzy-ds/web-setup.txt', contents: 'web setup (test input)\n', owner: 'kit' };
@@ -352,7 +355,9 @@ describe('planSetup', { timeout: SLOW }, () => {
     const err = await setup(r).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
     expect((err as PlanError).code).toBe('invalid');
-    expect((err as PlanError).message).toContain('run /impeccable init first');
+    // example finding 7: true at a terminal too: /impeccable init is typed in the agent's chat, never in a shell
+    expect((err as PlanError).message).toBe(PRODUCT_MISSING);
+    expect((err as PlanError).message).toContain("in your AI agent's chat (not in a terminal)");
   });
 
   it('plans the config, templates, install steps, workflow, owners, hooks, product facts and the build on the fixture source', async () => {
@@ -363,7 +368,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(config.core.level).toBe('strict');
     expect(Object.values(config.platforms).map((p) => p.level)).toEqual(['strict']);
     expect(config.outputs).toEqual(['web']);
-    expect(config.prefix).toBe('webapp');
+    expect(config.prefix).toBe('fx');
     expect(config.packageDir).toBe('.');
     const paths = stepPaths(plan);
     expect(paths).not.toContain('tokens/tests/core.json');
@@ -466,8 +471,37 @@ describe('planSetup', { timeout: SLOW }, () => {
     const r = await fixtureRepo();
     const ios = lifecycleStub('ios', { detect: true, installSteps: () => new Error('no Xcode project found') });
     const out = io(r.root, r.env);
-    expect(await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA' }, out, { adapters: [ios] })).toBe(2);
+    expect(await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'fx' }, out, { adapters: [ios] })).toBe(2);
     expect(out.stderr.join('')).toBe('izzy-ds init: ios: no Xcode project found\n');
+  });
+
+  // Example finding 6: a next step names only agents the plan set up; the Codex hook approval only when Codex is chosen.
+  it('names the Codex hook approval only when the plan sets Codex up', async () => {
+    const claudeOnly = await setup(await fixtureRepo(), { agents: ['claude-code'] });
+    expect(claudeOnly.next.join('\n')).not.toContain('Codex');
+    const both = await setup(await fixtureRepo(), { agents: ['claude-code', 'codex'] });
+    expect(both.next).toContain('In Codex, open /hooks and approve the izzy-ds and impeccable hooks.');
+  });
+
+  // Example finding 3: setup derives a prefix from package.json's name only for a project with no tokens yet; an
+  // existing token source keeps the prefix its names were generated with, so its CSS names are never silently renamed.
+  it('refuses to derive a prefix for an existing token source that has no recorded prefix, naming --prefix', async () => {
+    const err = await setup(await fixtureRepo(), { prefix: undefined }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('invalid');
+    expect((err as Error).message).toContain(`${RESOLVER_PATH} already holds a token source`);
+    expect((err as Error).message).toContain('pass --prefix');
+  });
+
+  it("keeps the prefix the token registry records for an existing token source, not package.json's name", async () => {
+    const registry = JSON.stringify({ version: 1, prefix: 'fx', tokens: [], generated: { web: [], ios: [], android: [] } }, null, 2) + '\n';
+    const plan = await setup(await fixtureRepo({ [REGISTRY_PATH]: registry }), { prefix: undefined });
+    expect(createdConfig(plan).prefix).toBe('fx');
+  });
+
+  it("derives the prefix from package.json's name for a project with no tokens yet", async () => {
+    const r = repo({ 'PRODUCT.md': PRODUCT, 'package.json': PKG, 'package-lock.json': LOCK, [PROPOSAL_PATH]: JSON.stringify(approvedProposal(), null, 2) + '\n' });
+    expect(createdConfig(await setup(r, { prefix: undefined })).prefix).toBe('webapp');
   });
 
   it('sets every level to observe for adopt', async () => {
@@ -1055,7 +1089,7 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     const config = read(r.root, CONFIG_PATH);
 
     let given: Config | undefined;
-    const again = await setup(r, { agents: undefined }, [webStub((ctx) => ((given = ctx.config), [STUB_STEP]))]);
+    const again = await setup(r, { agents: undefined, prefix: undefined }, [webStub((ctx) => ((given = ctx.config), [STUB_STEP]))]);
     expect(given?.prefix).toBe('teamprefix'); // the adapters get the config on disk
     expect(again.steps).toEqual([]);
     expect(again.conflicts).toEqual([]);
@@ -1065,16 +1099,16 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     expect(out.stdout.join('')).toContain('izzy-ds init: the setup is already in place; nothing to apply');
     expect(out.stdout.join('')).not.toContain('Plan written');
 
-    const codex = await setup(r, { agents: ['claude-code', 'codex'] });
+    const codex = await setup(r, { agents: ['claude-code', 'codex'], prefix: undefined });
     expect(fileSteps(codex)).toEqual(['.codex/hooks.json']);
     expect(codex.conflicts).toEqual([]);
 
     for (const [over, flag, given, onDisk, wayOut] of [
       [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"', 'pass --locales en,fr,ar'],
       [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"', 'pass --a11y AA'],
-      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."', 'drop --package-dir'],
+      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."', `drop --package-dir, or set "packageDir" to "web" in ${CONFIG_PATH} yourself`],
     ] as const) {
-      const err = await setup(r, over as Partial<SetupOptions>).catch((e: unknown) => e);
+      const err = await setup(r, { prefix: undefined, ...over } as Partial<SetupOptions>).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
       expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
       // PR #21 review: update isn't built in this version, so the way out is to drop an optional flag, or to pass a
@@ -1084,6 +1118,50 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
       expect((err as Error).message).not.toContain(' update');
     }
     expect(read(r.root, CONFIG_PATH)).toBe(config);
+  });
+});
+
+// Example finding 2. A config with no packageDir key holds the default, not a decision: --package-dir on it plans the
+// config edit that sets the key, shown in the plan diff like any other edit. A config whose key holds another folder
+// is still refused, and the refusal names a way out that works in this version. The config texts are test inputs,
+// laid out by hand as the example app's was.
+describe('--package-dir on a config with no packageDir key', { timeout: SLOW }, () => {
+  const handConfig = (over: Record<string, unknown> = {}) =>
+    `{\n  "version": 1,\n  "role": "both",\n  "prefix": "fx",\n  "sourceLocale": "en",\n  "locales": ["en", "fr", "ar"],\n  "a11yLevel": "AA",\n  "core": { "level": "strict", "gaps": [] }${Object.entries(over).map(([k, v]) => `,\n  ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join('')}\n}\n`;
+  const inWeb = { 'web/package.json': PKG, 'web/package-lock.json': LOCK };
+
+  it('plans the edit that sets packageDir, and plans the rest from that folder', async () => {
+    const r = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig() });
+    const plan = await setup(r, { packageDir: 'web', prefix: undefined, locales: ['en', 'fr', 'ar'] });
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.packageDir).toBe('web');
+    const edit = plan.steps.find((s) => s.kind === 'integrate' && s.path === CONFIG_PATH) as Extract<ApplyStep, { kind: 'integrate' }> | undefined;
+    expect(edit).toBeDefined();
+    expect(edit!.before).toBe(handConfig());
+    expect(edit!.after).toBe(handConfig({ packageDir: 'web' }));
+    expect(edit!.reverse).toEqual({ kind: 'json-unset', pointer: ['packageDir'], value: 'web' });
+    expect(await renderPlanDiff(r.root, plan)).toContain('+  "packageDir": "web"');
+  });
+
+  it('the wire plans the same edit, and refuses another folder the same way', async () => {
+    const r = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig() });
+    const plan = await wire(r, { packageDir: 'web', agents: ['claude-code'] });
+    expect(plan.packageDir).toBe('web');
+    const edit = plan.steps.find((s) => s.kind === 'integrate' && s.path === CONFIG_PATH) as Extract<ApplyStep, { kind: 'integrate' }> | undefined;
+    expect(edit?.after).toBe(handConfig({ packageDir: 'web' }));
+    const other = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig({ packageDir: 'app' }) });
+    const err = await wire(other, { packageDir: 'web', agents: ['claude-code'] }).catch((e: unknown) => e);
+    expect((err as Error).message).toContain(`--package-dir "web" contradicts packageDir "app" in ${CONFIG_PATH}`);
+    expect((err as Error).message).toContain(`drop --package-dir, or set "packageDir" to "web" in ${CONFIG_PATH} yourself`);
+  });
+
+  it('still refuses a packageDir key holding another folder, naming a way out that works today', async () => {
+    const r = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig({ packageDir: 'app' }) });
+    const err = await setup(r, { packageDir: 'web', prefix: undefined }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as Error).message).toContain(`--package-dir "web" contradicts "app" in ${CONFIG_PATH}`);
+    expect((err as Error).message).toContain(`drop --package-dir, or set "packageDir" to "web" in ${CONFIG_PATH} yourself`);
+    expect((err as Error).message).not.toContain(' update');
   });
 });
 
@@ -1426,7 +1504,8 @@ describe('the scaffold line', { timeout: SLOW }, () => {
   });
 
   it('is the list init --scaffold requires: all missing are named at once, and the list alone is enough', async () => {
-    const r = await fixtureRepo();
+    // the token source's prefix is recorded in its registry (test input), so no --prefix is needed (example finding 3)
+    const r = await fixtureRepo({ [REGISTRY_PATH]: JSON.stringify({ version: 1, prefix: 'fx', tokens: [], generated: { web: [], ios: [], android: [] } }) + '\n' });
     const none = io(r.root, r.env);
     expect(await initCommand({ scaffold: true }, none, { adapters: [webStub()] })).toBe(2);
     expect(none.stderr.join('')).toBe(`izzy-ds init: --scaffold requires ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}; missing: ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}\n`);

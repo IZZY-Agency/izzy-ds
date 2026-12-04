@@ -32,6 +32,7 @@
 // and only once no folder on that path is a symlink.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { access, chmod, lchown, lstat, readFile, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { hostname, userInfo } from 'node:os';
@@ -1513,6 +1514,7 @@ const progressSchema = z.union([
     done: z.number().int().nonnegative(),
     writing: z.number().int().nonnegative().optional(),
     skipped: z.array(z.number().int().nonnegative()).optional(),
+    root: z.string().optional(), // issue #24 (U1-6): the private copy's checkout (its real path)
   }),
 ]);
 interface Checkpoint {
@@ -1520,45 +1522,56 @@ interface Checkpoint {
   writing: number | null; // the step whose write is under way, or null
   skipped: number[]; // done steps the apply checkpointed without writing
 }
-const checkpointText = (id: string, cp: Checkpoint) =>
-  `${JSON.stringify({ version: 2, id, done: cp.done, ...(cp.writing === null ? {} : { writing: cp.writing }), ...(cp.skipped.length === 0 ? {} : { skipped: cp.skipped }) })}\n`;
+const checkpointText = (id: string, cp: Checkpoint, realRoot?: string) =>
+  `${JSON.stringify({ version: 2, id, done: cp.done, ...(cp.writing === null ? {} : { writing: cp.writing }), ...(cp.skipped.length === 0 ? {} : { skipped: cp.skipped }), ...(realRoot === undefined ? {} : { root: realRoot }) })}\n`;
 // Codex re-check 4, T1-2: the checkpoint is kept where only this user can write it, in the per-user folder (0600,
 // checkUserStateFile's rules), one file per transaction, removed before its record is dropped: the rollback's evidence
 // holds whatever becomes of the staging folder (deleted, a link, writable by another uid as in a shared checkout).
 // Staging's progress.json gets the same checkpoint, for --adopt, which has no private copy (and reads staging's under
 // readSteps' rules).
-const privateCheckpoint = (id: string) => `progress-${id.slice('sha256:'.length)}.json`;
+// Issue #24 (U1-6): one per checkout and transaction. A plan's digest names no checkout, so two checkouts sharing the
+// per-user folder can apply plans with one digest: the name carries a hash of the checkout's real path besides the
+// digest, and the file names that path (`root`), which a read requires, so neither checkout reads or drops the other's.
+const privateCheckpoint = async (root: string, id: string) => {
+  const realRoot = await realpath(root);
+  return { realRoot, name: `progress-${id.slice('sha256:'.length)}-${createHash('sha256').update(realRoot).digest('hex').slice(0, 16)}.json` };
+};
 async function writeProgress(root: string, id: string, cp: Checkpoint, env: NodeJS.ProcessEnv): Promise<void> {
   // under its own lock, staged in the lock folder (as the record is): a run killed mid-write leaves its temp file there,
   // and the next taker of the lock (the next write, or dropPrivateCheckpoint) sweeps it
   // Only a write mark goes there (steps run in order, so a mark says every step before it is done; a done count after a
   // step adds nothing a rollback needs: the next mark, or the commit's, says it)
-  const name = privateCheckpoint(id);
-  if (cp.writing !== null) await withUserStateLock(await ensureUserStateDir(env), name, (lockDir) => writeUserStateFile(name, checkpointText(id, cp), env, undefined, lockDir));
+  if (cp.writing !== null) {
+    const { realRoot, name } = await privateCheckpoint(root, id);
+    await withUserStateLock(await ensureUserStateDir(env), name, (lockDir) => writeUserStateFile(name, checkpointText(id, cp, realRoot), env, undefined, lockDir));
+  }
   await writeCopy(root, id, '.izzy-ds/progress.json', bytes(checkpointText(id, cp)), 'state', tempNameFor(id, 'file', progressFile(id)));
 }
-const checkpointOf = (json: unknown, id: string, steps: number): Checkpoint | null => {
+const checkpointOf = (json: unknown, id: string, steps: number, realRoot?: string): Checkpoint | null => {
   const parsed = progressSchema.safeParse(json);
   if (!parsed.success || parsed.data.id !== id || parsed.data.done > steps) return null;
+  if (realRoot !== undefined && (parsed.data.version !== 2 || parsed.data.root !== realRoot)) return null; // U1-6: this checkout's
   const cp = parsed.data;
   return cp.version === 1 ? { done: cp.done, writing: cp.done, skipped: [] } : { done: cp.done, writing: cp.writing ?? null, skipped: cp.skipped ?? [] };
 };
 // The private copy, or null when there is none (or it isn't one izzy-ds wrote: checkUserStateFile refuses it, then).
-async function readPrivateCheckpoint(id: string, steps: number, env: NodeJS.ProcessEnv): Promise<Checkpoint | null> {
+async function readPrivateCheckpoint(root: string, id: string, steps: number, env: NodeJS.ProcessEnv): Promise<Checkpoint | null> {
   const dir = await userStateDirIfAny(env).catch(() => null);
   if (dir === null || dir === undefined) return null;
-  const file = path.join(dir, privateCheckpoint(id));
+  const own = await privateCheckpoint(root, id).catch(() => null);
+  if (own === null) return null;
+  const file = path.join(dir, own.name);
   if ((await checkUserStateFile(file, undefined, undefined, env).catch(() => 'absent')) === 'absent') return null;
   try {
-    return checkpointOf(JSON.parse(await readTextSafe(dir, privateCheckpoint(id))), id, steps);
+    return checkpointOf(JSON.parse(await readTextSafe(dir, own.name)), id, steps, own.realRoot);
   } catch {
     return null;
   }
 }
-async function dropPrivateCheckpoint(id: string, env: NodeJS.ProcessEnv): Promise<void> {
+async function dropPrivateCheckpoint(root: string, id: string, env: NodeJS.ProcessEnv): Promise<void> {
   const dir = await userStateDirIfAny(env).catch(() => null);
   if (dir === null || dir === undefined) return;
-  const name = privateCheckpoint(id);
+  const { name } = await privateCheckpoint(root, id);
   // always under its lock, even with no file left: taking it sweeps what a run killed in a write (or in this drop) left
   // (its temp file, its lock's temp folders); it runs before the record is dropped, so a stop here is finished by the
   // next run, which drops it again
@@ -1572,7 +1585,7 @@ async function dropPrivateCheckpoint(id: string, env: NodeJS.ProcessEnv): Promis
 // With a per-user copy (the last write mark), the two are merged: the done count is the larger one, the skipped steps
 // both lists', and the step being written the per-user copy's while it isn't below that count.
 async function readCheckpoint(root: string, id: string, steps: number, env: NodeJS.ProcessEnv): Promise<Checkpoint | null> {
-  const own = await readPrivateCheckpoint(id, steps, env);
+  const own = await readPrivateCheckpoint(root, id, steps, env);
   const staged = await readStagedCheckpoint(root, id, steps);
   if (own === null || staged === null) return own ?? staged;
   const done = Math.max(own.done, staged.done);
@@ -1669,6 +1682,13 @@ async function stepsResults(root: string, record: PendingRecord): Promise<Pendin
     for (const [p, staged] of Object.entries(steps.byStep)) {
       if (!Object.hasOwn(record.results, p)) continue;
       const states = merged[p] ?? [];
+      // issue #23: staging's copy is written first, so it is the record's list with what came after: taken as it is, its
+      // order (each step's latest state last) kept; otherwise only its states the record lacks are added
+      if (staged.length > states.length && states.every(([j, e], k) => staged[k]![0] === j && staged[k]![1] === e)) {
+        merged[p] = staged;
+        more = true;
+        continue;
+      }
       const ahead = staged.filter(([i, d]) => !states.some(([j, e]) => j === i && e === d));
       if (ahead.length > 0) {
         merged[p] = [...states, ...ahead];
@@ -1970,7 +1990,7 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
   };
   // the private copy (a shared checkout's) vouches whatever became of the staging folder
   if (record.adopted !== true) {
-    const own = await readPrivateCheckpoint(record.id, Number.MAX_SAFE_INTEGER, env);
+    const own = await readPrivateCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, env);
     if (own !== null) return counted(own);
   }
   if ((await stagingHeld(root, record)) !== 'held') return untrusted;
@@ -1979,7 +1999,9 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
   const progress = await lstat(path.join(await resolveInside(root, '.'), ...progressFile(record.id).split('/'))).catch(() => null);
   if (progress === null) return { wrote: (i) => done.has(i), trusted: true }; // no step began
   if (!progress.isFile() || (process.platform !== 'win32' && uid !== undefined && uid !== 0 && progress.uid !== uid)) return untrusted;
-  const cp = await readCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, env);
+  // review 1 L01: an adopted record trusts staging's checkpoint alone. The private one is named by a real path, and the
+  // checkout that wrote it may have been moved away and another moved into that path
+  const cp = record.adopted === true ? await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER) : await readCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, env);
   return cp === null ? untrusted : counted(cp);
 }
 
@@ -2204,7 +2226,7 @@ async function finishCleanUp(root: string, record: PendingRecord, journal: Journ
     throw new ApplyError(`rolling back finished, but the journal couldn't be saved (${messageOf(e)}); run ${cli()} apply --rollback`, { stepIndex: null, restored: outcome.restored, ran: [] });
   }
   await sweepState(root, null, [record], env);
-  await dropPrivateCheckpoint(record.id, env); // T1-2: before the record that claims it
+  await dropPrivateCheckpoint(root, record.id, env); // T1-2: before the record that claims it
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
   });
@@ -2345,7 +2367,7 @@ async function sweepState(root: string, keep: string | null, records: readonly P
 // `claimed`: this run's per-user record holds `digest` (an apply that has just finished, or one whose record is still here).
 async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessEnv, claimed: PendingRecord | null): Promise<void> {
   await sweepState(root, null, claimed === null ? [] : [claimed], env);
-  if (claimed !== null) await dropPrivateCheckpoint(digest, env); // T1-2: before the record that claims it
+  if (claimed !== null) await dropPrivateCheckpoint(root, digest, env); // T1-2: before the record that claims it
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === digest) all.delete(realRoot);
   });
@@ -2493,8 +2515,14 @@ export async function assertResumable(root: string, plan: Plan, expected: readon
     // Codex re-check 4, T2-6, T3-7, T4-5: a run step that recorded a state of the path is one of its writers, as a file
     // step is: once it is done, it can be the last completed writer, and the plan-time state no longer counts (a lockfile
     // put back after a checkpointed install is never skipped over as done)
+    // Issue #23 (U2-3, U4-4): a done run step is a writer by the last state it recorded (recordResults appends each attempt's
+    // in order), never an earlier attempt's: a lockfile put back to an earlier attempt's bytes is not what the step left. A
+    // run step not done yet (its command may have run in an attempt that stopped) keeps every state, for the re-launch.
     if (results.byStep !== undefined) {
-      const ran = (results.byStep[p] ?? []).filter(([i]) => plan.steps[i]?.kind === 'run').map(([i, d]) => ({ index: i, after: d }));
+      const recorded = results.byStep[p] ?? [];
+      const latest = new Map<number, number>();
+      recorded.forEach(([i], k) => latest.set(i, k));
+      const ran = recorded.filter(([i], k) => plan.steps[i]?.kind === 'run' && (!isDone.has(i) || latest.get(i) === k)).map(([i, d]) => ({ index: i, after: d }));
       const writers = ran.length === 0 ? steps : [...steps, ...ran].sort((a, b) => a.index - b.index);
       let lastWriter = -1;
       for (let k = 0; k < writers.length; k++) if (isDone.has(writers[k]!.index)) lastWriter = k;
@@ -2537,9 +2565,12 @@ async function doneSteps(root: string, plan: Plan, pending: PendingTransaction, 
 async function recordResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, states: Iterable<[string, string | null]>, step?: number): Promise<PendingRecord> {
   if (step !== undefined && record.byStep !== undefined) {
     const byStep: Record<string, [number, string | null][]> = {};
+    // issue #23: a state is appended unless it is already this step's latest, so the last entry under a step's index is
+    // always what its last attempt left (an attempt that goes back to an earlier attempt's state appends it again)
     for (const [p, now] of states) {
       const known = byStep[p] ?? record.byStep[p] ?? [];
-      if (!known.some(([i, d]) => i === step && d === now)) byStep[p] = [...known, [step, now]];
+      const latest = known.findLast(([i]) => i === step);
+      if (latest === undefined || latest[1] !== now) byStep[p] = [...known, [step, now]];
     }
     if (Object.keys(byStep).length === 0) return record;
     return saveRecord(root, env, { ...record, byStep: { ...record.byStep, ...byStep } });
@@ -2597,14 +2628,33 @@ async function resultStates(root: string, record: PendingRecord): Promise<Map<st
 // resultStates) is recorded, so an edit the team made before the command started (one izzy-ds never wrote) stays the
 // team's; a path unreadable then or now records nothing (a rollback keeps it, naming the copy). Known limit (round 9, row
 // 4): a change the team makes while the command runs can't be told from the command's, and counts as the apply's.
-async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, before: ReadonlyMap<string, string | null | undefined>, step: number): Promise<PendingRecord> {
+async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, changes: RunChanges, step: number): Promise<PendingRecord> {
+  return recordResults(root, record, env, changes.now, step);
+}
+// What a run step's command changed, against `before` (resultStates): each path whose state differs, and whether every
+// path could be read before and after (`complete`). Review 1, L02: read once, before anything is recorded, so the
+// in-process rollback knows the command's paths even when recording them fails.
+interface RunChanges {
+  now: [string, string | null][];
+  complete: boolean;
+}
+// Review 1, L03: a re-launch that leaves a path as it found it is still that step's latest result there when an earlier
+// attempt of the step recorded another state for it, and the state it found is the plan-time one or one an attempt of the
+// step left: recordResults appends it, so a resume reads what the successful attempt left. A state it found that is
+// neither (a team edit) is never recorded as the command's.
+async function runChanges(root: string, before: ReadonlyMap<string, string | null | undefined>, record: PendingRecord, step: number): Promise<RunChanges> {
   const now: [string, string | null][] = [];
+  let complete = true;
   for (const [p, was] of before) {
-    if (was === undefined) continue;
     const is = await readOrNull(root, p).then(digestOf, () => undefined);
-    if (is !== undefined && is !== was) now.push([p, is]);
+    if (was === undefined || is === undefined) complete = false;
+    else if (is !== was) now.push([p, is]);
+    else {
+      const attempts = (record.byStep?.[p] ?? []).filter(([i]) => i === step).map(([, d]) => d);
+      if (attempts.length > 0 && attempts.at(-1) !== is && (record.base[p] === is || attempts.includes(is))) now.push([p, is]);
+    }
   }
-  return recordResults(root, record, env, now, step);
+  return { now, complete };
 }
 
 /**
@@ -2867,7 +2917,7 @@ async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: 
   try {
     if ((await loadJournal(root)).pending?.id !== id) {
       if (made !== undefined && (await stillReserved(root, id, made))) await removeStagingDir(root, id);
-      await dropPrivateCheckpoint(id, env);
+      await dropPrivateCheckpoint(root, id, env);
       await updateRecords(root, env, (all, realRoot) => {
         if (all.get(realRoot)?.id === id) all.delete(realRoot);
       });
@@ -3251,7 +3301,7 @@ async function keepUntied(root: string, env: NodeJS.ProcessEnv, journal: Journal
 // dropped. Nothing is swept: the folder is kept, or isn't this run's to remove.
 async function finishListed(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv): Promise<PlanError> {
   if (journal.pending?.id === record.id) await writeJournal(root, { ...journal, pending: null }, record.id);
-  await dropPrivateCheckpoint(record.id, env); // T1-2: before the record that claims it
+  await dropPrivateCheckpoint(root, record.id, env); // T1-2: before the record that claims it
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
   });
@@ -3337,7 +3387,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
       return finishedAfterStop(root, known, await rollBack(root, known, journal, env, true));
     }
     await sweepState(root, null, record === null ? [] : [record], env);
-    if (record !== null) await dropPrivateCheckpoint(record.id, env); // T1-2: before the record that claims it
+    if (record !== null) await dropPrivateCheckpoint(root, record.id, env); // T1-2: before the record that claims it
     // always through the record lock, so a dead run's lock and its leftovers there are swept too (round 2, M-1)
     await updateRecords(root, env, (all, realRoot) => {
       if (record !== null) all.delete(realRoot);
@@ -3619,17 +3669,28 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         await launch.recheck(); // S3-3: nothing awaited between it and the start
         ran.push(step.command);
         unrecordedRun = true;
+        // review 1, L02: the paths the command changed join `wrote` once they are read, before they are recorded, so a
+        // failed record write leaves the write guard on for every other path. A path unreadable before or after keeps
+        // the guard off (any path may hold the command's change), as an unrecorded run did
+        const known = async (current: PendingRecord) => {
+          const changes = await runChanges(root, before, current, i);
+          for (const [p] of changes.now) wrote.add(p);
+          if (changes.complete) unrecordedRun = false;
+          return changes;
+        };
         try {
           await launch.start(); // re-run on resume: only idempotent installs are allowed
         } catch (e) {
           const failed = record;
-          record = await recordRunResults(root, failed, env, before, i).then(
-            (r) => ((unrecordedRun = false), r),
-            () => failed,
-          ); // the step's own failure is what is reported
+          record = await known(failed)
+            .then((changes) => recordRunResults(root, failed, env, changes, i))
+            .then(
+              (r) => ((unrecordedRun = false), r),
+              () => failed,
+            ); // the step's own failure is what is reported
           throw e;
         }
-        record = await recordRunResults(root, record, env, before, i);
+        record = await recordRunResults(root, record, env, await known(record), i);
         unrecordedRun = false;
         // Codex IMP-1: an impeccable install's bundle, as the install left it, recorded before the step's checkpoint
         const previous = record.impeccable ?? (await loadManifest(root)).impeccable;
@@ -3693,8 +3754,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
     // the record as it is on disk (round 7, row 5): a step that failed part way may have saved folders it made
+    // issue #23 (U3-2): reconciled with staging's trusted copy of the steps, as every other recovery reads it (recordOf,
+    // the rollback after a stop): a stop between an earlier run's two result writes left its state in that copy alone
     const current = await ownRecord(root, env).catch(() => null);
-    if (current !== null && current.id === record.id) record = current;
+    if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
     let outcome: Restored;
     try {
       outcome = await rollBack(root, record, journal, env, false, unrecordedRun ? undefined : wrote); // in-process: it saw every write; the staged manifest too (review M-1)

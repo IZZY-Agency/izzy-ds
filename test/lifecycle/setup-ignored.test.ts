@@ -4,7 +4,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { generators } from '../../src/build/generators.js';
+import { runBuild } from '../../src/build/run-build.js';
+import { loadConfig } from '../../src/core/config.js';
 import { OUTPUT_DIR } from '../../src/core/layout.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 import { ignoredFolder, planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { PlanError, type Conflict } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
@@ -69,5 +73,19 @@ describe('a setup plan over an output folder git ignores', { timeout: SLOW }, ()
   it('outside a git repository there is nothing to ignore: no conflict', async () => {
     const r = await home('*-dist\n', false); // test input: no repository reads it
     expect((await plan(r)).conflicts.filter((c) => c.path === OUTPUT_DIR)).toEqual([]);
+  });
+});
+
+// Issue #39, item 1: git answers check-ignore for untracked paths only, so a tracked registry and a folder rule that
+// matches only what is inside the folder leave both probes unanswered. The planned outputs are asked too.
+describe('issue #39: an ignored output beside a tracked registry', { timeout: SLOW }, () => {
+  it.each([`${OUTPUT_DIR}/css/`, `${OUTPUT_DIR}/**/*.css`])('a rule %s that ignores a planned output is a conflict naming it', async (rule) => {
+    const r = await home(null);
+    await runBuild(r.root, await loadConfig(r.root), generators);
+    git(r.root, 'add', '--', REGISTRY_PATH); // the registry is tracked; the other outputs are not
+    write(r.root, '.gitignore', `${rule}\n`);
+    const conflicts = (await plan(r)).conflicts.filter((c) => c.path.startsWith(OUTPUT_DIR));
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]!.reason).toMatch(new RegExp(`^git ignores ${OUTPUT_DIR}/css/[^ ]+ \\(\\.gitignore:1: ${rule.replace(/[*/]/g, (c) => `\\${c}`)}\\), so the outputs`));
   });
 });

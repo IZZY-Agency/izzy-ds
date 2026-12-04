@@ -10,7 +10,9 @@ import { withHint } from '../check/hints.js';
 import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
 import { expandRepoGlobs } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
-import { REGISTRY_PATH, type Registry } from '../core/registry.js';
+import { byCodePoint } from '../core/order.js';
+import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
+import { packageDirStep, packageDirWayOut } from './config-edit.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
 import type { Adapter } from '../core/adapter.js';
@@ -50,7 +52,7 @@ import { defaultAgents, packageInfo } from './wire/wire.js';
 import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { DIST_ALIAS_WHY, PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg } from './plan/run.js';
+import { DIST_ALIAS_WHY, PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg, onlyWriteProblem } from './plan/run.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -116,8 +118,24 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   return map;
 }
 
-// `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
+// The prefix of a first config with no --prefix (example finding 3): an existing token source keeps the prefix its names
+// were generated with, which only the token registry records; setup never derives another for it, since every
+// generated name (a web custom property above all) would change under the team's aliases. Only a project with no
+// tokens yet gets `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
 async function defaultPrefix(root: string, packageDir: string): Promise<string> {
+  let recorded: string | undefined;
+  try {
+    recorded = (await loadRegistry(root)).prefix;
+  } catch (e) {
+    if (!(e instanceof RegistryError) && !isMissing(e)) throw e;
+  }
+  if (recorded !== undefined && /^[a-z][a-z0-9]*$/.test(recorded)) return recorded;
+  if (await exists(root, RESOLVER_PATH)) {
+    throw new PlanError(
+      'invalid',
+      `${RESOLVER_PATH} already holds a token source, and no prefix is recorded for it (${REGISTRY_PATH} names none), so init won't derive one: a new prefix renames every generated token name; pass --prefix with the prefix its generated names use`,
+    );
+  }
   const rel = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let name: unknown;
   try {
@@ -238,7 +256,7 @@ async function buildDescription(
   writesOut: string[],
 ): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
-  await ignoredFolder(root, conflicts);
+  const ignoredAlready = await ignoredFolder(root, conflicts);
   const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
   const plain = async (rels: readonly string[], action: 'write' | 'remove'): Promise<boolean> => {
@@ -285,6 +303,8 @@ async function buildDescription(
     throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
+  // issue #39: the outputs the build is planned to write, each as git sees it (the folder's own rule is named above)
+  if (!ignoredAlready) await ignoredFolder(root, conflicts, paths);
   if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
   // S3-4/S4-2: the build replaces no file in tokens-dist/ it can't tell it made (runBuild asks the same before its first write)
   if (!(await madeByKitAll(root, replaced.map((f) => ({ rel: f.path, contents: f.contents })), registry, conflicts))) return named;
@@ -297,21 +317,29 @@ async function buildDescription(
 // the registry the build always writes in it (a rule like `*-dist`, `tokens-dist/*.json`), the outputs can't be
 // committed, and the freshness check in CI fails without them: a conflict naming the rule and the way out. Outside a git
 // work tree nothing is ignored; when git can't say (ignoredBy's GitError), that is the conflict, never a silent pass.
-export async function ignoredFolder(root: string, conflicts: Conflict[]): Promise<void> {
+// Issue #39 (item 1): git answers for untracked paths only, and a rule may ignore only part of the folder
+// (`tokens-dist/css/`), so `outputs`, the files the build is planned to write, are asked too: one that is ignored and not
+// yet tracked would never be committed. True when it added a conflict.
+export async function ignoredFolder(root: string, conflicts: Conflict[], outputs: readonly string[] = []): Promise<boolean> {
+  const probes = [`${OUTPUT_DIR}/`, REGISTRY_PATH];
+  for (const p of [...outputs].sort(byCodePoint)) if (p.startsWith(`${OUTPUT_DIR}/`) && !probes.includes(p)) probes.push(p);
   let ignored: Awaited<ReturnType<typeof ignoredBy>>;
   try {
-    ignored = await ignoredBy(root, [`${OUTPUT_DIR}/`, REGISTRY_PATH]);
+    ignored = await ignoredBy(root, probes);
   } catch (e) {
     if (!(e instanceof GitError)) throw e;
     conflicts.push({ path: OUTPUT_DIR, reason: `git can't say whether it ignores ${OUTPUT_DIR}/ (${e.message}); fix that, then plan the setup again` });
-    return;
+    return true;
   }
-  const r = ignored?.get(`${OUTPUT_DIR}/`) ?? ignored?.get(REGISTRY_PATH);
-  if (r === undefined) return;
+  const hit = probes.find((p) => ignored?.get(p) !== undefined);
+  if (hit === undefined) return false;
+  const r = ignored!.get(hit)!;
+  const what = hit === REGISTRY_PATH ? `${OUTPUT_DIR}/` : hit;
   conflicts.push({
     path: OUTPUT_DIR,
-    reason: `git ignores ${OUTPUT_DIR}/ (${r.source}:${r.line}: ${r.pattern}), so the outputs the setup plan's build writes there can't be committed and CI's freshness check fails without them; change that rule so git no longer ignores ${OUTPUT_DIR}/, then plan the setup again`,
+    reason: `git ignores ${what} (${r.source}:${r.line}: ${r.pattern}), so the outputs the setup plan's build writes there can't be committed and CI's freshness check fails without them; change that rule so git no longer ignores ${what}, then plan the setup again`,
   });
+  return true;
 }
 
 // A destination outside tokens-dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
@@ -319,13 +347,15 @@ export async function ignoredFolder(root: string, conflicts: Conflict[]): Promis
 const ONE_ARG_PATH = /^[A-Za-z0-9@._/:=+-]+$/;
 // Codex pass 5 U4-2, review 1 H01: tokens-dist spelled another way (isDistCaseAlias) is tokens-dist/ on some checkout, a conflict too.
 function nameableWrites(rels: readonly string[], conflicts: Conflict[], writesOut: string[]): boolean {
-  const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel) || isDistCaseAlias(rel));
+  // issue #26 (U3-8): the allowlist's own rule for each path (onlyWriteProblem), besides its character set, so a path it
+  // refuses (one starting with '-', read as a flag elsewhere) is a conflict here, never a step finalizePlan refuses
+  const bad = rels.filter((rel) => !ONE_ARG_PATH.test(rel) || isDistCaseAlias(rel) || onlyWriteProblem(rel) !== null);
   for (const rel of bad) {
     conflicts.push({
       path: rel,
       reason: isDistCaseAlias(rel)
         ? `${JSON.stringify(rel)} has as its first folder ${DIST_ALIAS_WHY}, which a case-insensitive or Windows checkout takes for ${OUTPUT_DIR}/, so the setup plan's build can't name it as a destination outside ${OUTPUT_DIR}/; spell that folder ${OUTPUT_DIR}, or move the destination out of it`
-        : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one); a destination the build writes outside ${OUTPUT_DIR}/ must use only these characters`,
+        : `${JSON.stringify(rel)} can't be named in the setup plan's build step (only the characters [A-Za-z0-9@._/:=+-] fit one, and never a leading '-'); a destination the build writes outside ${OUTPUT_DIR}/ must use only these characters and must not start with '-'`,
     });
   }
   if (bad.length > 0) return false;
@@ -439,7 +469,11 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   // init --scaffold requires --role, --locales, --source-locale and --a11y, so dropping one fails at once (PR #21
   // review): for those the way out is the configured value
   const wayOut =
-    flag === '--home' ? `keep the pin (to move it, run ${cli} sync --ref <tag>)` : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
+    flag === '--home'
+      ? `keep the pin (to move it, run ${cli} sync --ref <tag>)`
+      : flag === '--package-dir'
+        ? packageDirWayOut(given)
+        : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
   throw new PlanError(
     'invalid',
     `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; ${opts.mode} plans from the config it finds, so ${wayOut}, then run ${setupRetry(cli, opts.mode, withConfigured(opts, flag, current))}`, // D07: the whole retry
@@ -473,17 +507,30 @@ async function draftConfigOf(
   };
 }
 
+/**
+ * The refusal of a home or `both` scaffold without PRODUCT.md (design §9.1 step 3: impeccable's init writes it before the
+ * scaffold). Example finding 7: true for an agent and for a person at a terminal alike, as /impeccable init is a skill
+ * typed in the agent's chat, which the wire's apply installed, never a shell command.
+ */
+export const PRODUCT_MISSING =
+  `${PRODUCT_PATH} is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), ` +
+  `answer its questions about the product, its platforms, locales and accessibility level, then run init --scaffold again`;
+
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {
-    throw new PlanError('invalid', `${PRODUCT_PATH} is missing; run /impeccable init first`);
+    throw new PlanError('invalid', PRODUCT_MISSING);
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
   if (opts.home !== undefined) parseHomeSpec(opts.home); // D09: refused for itself before it is compared or quoted
-  const onDisk = await configOnDisk(root);
+  let onDisk = await configOnDisk(root);
+  // example finding 2: a config with no packageDir key holds the default, not a decision, so --package-dir plans the
+  // edit that sets the key (a surgical edit of the config, journaled and shown in the diff like any other)
+  const packageDirEdit = onDisk === null ? null : await packageDirStep(root, opts.packageDir);
+  if (onDisk !== null && packageDirEdit !== null) onDisk = { ...onDisk, packageDir: opts.packageDir! };
   if (onDisk !== null) assertPackageDir(onDisk.packageDir, CONFIG_PATH); // detect's gate, before its first use
   if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
@@ -535,7 +582,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     configStep = { kind: 'create', path: CONFIG_PATH, contents: configText(await draftConfigOf(root, opts, { chosen, level, packageDir, consumer, home })), owner: 'project' };
     config = parsedConfig(configStep.contents);
   }
-  const steps: ApplyStep[] = configStep === null ? [] : [configStep];
+  const steps: ApplyStep[] = configStep === null ? (packageDirEdit === null ? [] : [packageDirEdit]) : [configStep];
   const notes: string[] = [];
   const conflicts: Conflict[] = [];
   const hooks: DraftHook[] = [];
@@ -661,7 +708,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
           'Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.',
         ]),
     // no `trust` line: trust isn't built yet (it exits 2, guide finding 3); it returns with Plan 3 Task 17
-    'In Codex, open /hooks and approve the izzy-ds and impeccable hooks.',
+    // a next step names only agents this plan sets up (example finding 6)
+    ...(agents.includes('codex') ? ['In Codex, open /hooks and approve the izzy-ds and impeccable hooks.'] : []),
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     // only what exists (guide finding 3): the template is the kit copy step 3 writes; the new-component playbook comes with Task 18
     // a consumer's checks read specs from its mirror of the home (homeLayout), never its own specs/ (PR #29 review F12)

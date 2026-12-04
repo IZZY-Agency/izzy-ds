@@ -19,7 +19,7 @@ import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
 import { KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
 import { directoryInTheWay, isDirectoryRead, isProjectEditPath, stepPath } from './paths.js';
-import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
+import { planBodySchema, planDigest, planShapeProblem, storedPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertRunAllowed } from './run.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
@@ -107,7 +107,8 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   }
   const problem = planShapeProblem(plan, planBodySchema);
   if (problem) throw new PlanError('invalid', `the plan is not valid: ${problem}`);
-  return { ...plan, digest: planDigest(plan) };
+  // the plan as plan.json will hold it (storedPlan): an apply in this process writes what the diff shows (example finding 1)
+  return storedPlan({ ...plan, digest: planDigest(plan) });
 }
 
 /** What applying `plan` needs from the developer (Tasks 14 and 16 act on it through their ConfirmDeps seam). */
