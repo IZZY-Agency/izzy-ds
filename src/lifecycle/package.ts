@@ -100,7 +100,22 @@ async function wrapperReaches(head: string, binDir: string, target: string): Pro
   // `%~dp0` being the batch shell's own. A path through an unassigned variable reaches nothing.
   const lines = head.replaceAll('\\', '/').split(/\r?\n/).filter((l) => !/^\s*(?:#|rem(?:\s|$)|::)/i.test(l));
   const code = lines.join('\n');
-  const assigned = (name: string): boolean => new RegExp(`^\\s*(?:export\\s+|set\\s+"?)?${name}=`, 'im').test(code);
+  // Issue #27 (U3-4): and only when every assignment derives it from the wrapper's own location: `$0` (cmd-shim's
+  // `basedir=$(dirname "$(echo "$0" | …)")`), the batch shell's `%~dp0` (`SET dp0=%~dp0`), or another base-dir variable
+  // that itself is derived (cmd-shim's Cygwin `basedir=\`cygpath -w "$basedir"\``). A stale wrapper assigning an old
+  // install's folder (`basedir=/old/node_modules/.bin`) reaches that folder, not this one: refused.
+  const assigned = (name: string, seen: ReadonlySet<string> = new Set()): boolean => {
+    const values = [...code.matchAll(new RegExp(`^\\s*@?(?:export\\s+|set\\s+"?)?${name}=(.*)$`, 'gim'))].map((m) => m[1]!);
+    return (
+      values.length > 0 &&
+      values.every((v) => {
+        if (/\$\{?0\b|%~dp0/i.test(v)) return true;
+        const via = [...v.matchAll(/\$\{?(basedir(?:_abs|_win)?)\b|%(dp0)%/gi)].map((m) => (m[1] ?? m[2])!);
+        // a reassignment from its own value keeps what the other assignments derived (they are checked too)
+        return via.length > 0 && via.every((other) => other === name || (!seen.has(other) && assigned(other, new Set([...seen, name]))));
+      })
+    );
+  };
   // quotes dropped first: pnpm 12 writes `"$basedir_abs"/'../.pnpm/…/index.js'`, one word in two quoted parts
   const tokens = code.replace(/["'`]/g, '').split(/\s+/);
   const named = tokens.filter((t) => t.endsWith(suffix));
