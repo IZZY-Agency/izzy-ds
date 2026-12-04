@@ -1,0 +1,2 @@
+/* Test input: physical property names in values. */
+.t { transition: width 1s, margin-left 2s; will-change: left, top; transition-property: height }
