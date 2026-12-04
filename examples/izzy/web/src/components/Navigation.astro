@@ -72,6 +72,8 @@ const languages = [
     gap: var(--izzy-space-inline-md);
     inline-size: 100%;
     min-block-size: var(--izzy-size-nav-height);
+    /* when the links wrap onto more rows (a narrow screen, a longer translation) the last row stays off the border */
+    padding-block: var(--izzy-space-stack-xs);
     padding-inline: var(--izzy-space-page-gutter);
     border-block-end: var(--izzy-border-width-default) solid var(--border);
     background: var(--bg);
@@ -88,17 +90,18 @@ const languages = [
     display: block;
   }
 
+  /* wrapped rows sit closer together than the items in a row, so each row still reads as one line of links */
   nav {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--izzy-space-inline-lg);
+    gap: var(--izzy-space-stack-xs) var(--izzy-space-inline-lg);
   }
 
   ul {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--izzy-space-inline-lg);
+    gap: var(--izzy-space-stack-xs) var(--izzy-space-inline-lg);
     margin: 0;
     padding: 0;
     list-style: none;
