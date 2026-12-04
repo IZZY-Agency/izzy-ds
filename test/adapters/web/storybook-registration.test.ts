@@ -21,7 +21,10 @@ const config = (packageDir: string) =>
 function storybookProject(packageDir: string, preview: ((text: string) => string | null) | null): string {
   const root = tempDir('izzy-ds-sb-registration-');
   const dir = packageDir === '.' ? root : path.join(root, packageDir);
-  cpSync(fixture, dir, { recursive: true });
+  // without the fixture's installed packages: where they are installed (the `web` CI job) the copy took most of this
+  // file's time and the first test passed 5 s; the test's own `storybook` package.json below is all it reads from there
+  const installed = path.join(fixture, 'node_modules');
+  cpSync(fixture, dir, { recursive: true, filter: (src) => src !== installed });
   mkdirSync(path.join(dir, 'node_modules/storybook'), { recursive: true });
   writeFileSync(path.join(dir, 'node_modules/storybook/package.json'), JSON.stringify({ name: 'storybook', version: '10.6.4' }));
   if (preview !== null) {
