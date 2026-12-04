@@ -7,24 +7,31 @@ import type { ScriptBlock, StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
 import { MAX_CHAIN, MAX_NESTING, NestingError, scriptShape } from './nesting.js';
 
+// @astrojs/compiler-rs 0.5.2's diagnostic: label offsets are UTF-8 bytes (evidence: review1 probe-label-offsets)
+interface AstroDiagnostic { severity: string; labels?: { start: number }[] }
 interface AstroCompiler {
-  parse(input: string): { ast: Node; diagnostics?: { severity: string }[] };
+  parse(input: string): { ast: Node; diagnostics?: AstroDiagnostic[] };
 }
-const loaded = new Map<string, Promise<AstroCompiler>>();
+// own: the compiler came with the project's astro, so it is the one that builds the project
+const loaded = new Map<string, Promise<{ compiler: AstroCompiler; own: boolean }>>();
 
 // Resolved from the project's `astro` (so the versions match), else from this package.
-export function loadAstro(p: WebProject): Promise<AstroCompiler> {
+export async function loadAstro(p: WebProject): Promise<AstroCompiler> {
+  return (await loadAstroCompiler(p)).compiler;
+}
+
+function loadAstroCompiler(p: WebProject): Promise<{ compiler: AstroCompiler; own: boolean }> {
   let hit = loaded.get(p.dir);
   if (hit === undefined) {
     hit = (async () => {
       const name = '@astrojs/compiler-rs';
       try {
-        return await importFromProject<AstroCompiler>(path.dirname(resolveFromProject(p.dir, 'astro', p.root)), name, p.root);
+        return { compiler: await importFromProject<AstroCompiler>(path.dirname(resolveFromProject(p.dir, 'astro', p.root)), name, p.root), own: true };
       } catch (err) {
         if (!(err instanceof ToolMissingError)) throw err;
       }
       try {
-        return await importFromProject<AstroCompiler>(packageRoot(), name);
+        return { compiler: await importFromProject<AstroCompiler>(packageRoot(), name), own: false };
       } catch (err) {
         if (!(err instanceof ToolMissingError)) throw err;
         throw new ToolMissingError(name, `${name} is installed neither with the project's astro nor with izzy-ds; Astro files cannot be scanned.`);
@@ -254,16 +261,44 @@ export function astroShape(text: string): { nesting: number; chain: number } {
 }
 
 /**
- * The file's tree. `refused`: the compiler reports an error, and the tree it gives then is partial (a frontmatter or a
- * <script> with a syntax error comes back empty), so whoever needs everything the file says must not read it as that.
+ * The file's tree. `refused`: the compiler reports an error, and the tree it gives then may be partial (a frontmatter
+ * or a <script> with a syntax error comes back empty, and what follows a template error may be missing), so whoever
+ * needs everything the file says must not read it as that.
+ *
+ * Review round 1, Z04: with the project's own compiler (Astro 7.4.2 depends on compiler-rs and its compile.js throws on
+ * any error diagnostic) every error counts: Astro can't build the file either. With the kit's fallback, for a project
+ * whose astro brings another compiler (Astro 6 and older use the Go one, which accepts `<li>one<li>two`), an error
+ * counts only where it can hide an import: the frontmatter was not read, or a `<script>` starts at or after the error.
  */
 export async function astroAst(text: string, p: WebProject): Promise<{ ast: Node; refused: boolean }> {
-  const compiler = await loadAstro(p);
+  const { compiler, own } = await loadAstroCompiler(p);
   const shape = astroShape(text);
   if (shape.nesting > MAX_ASTRO_NESTING) throw new NestingError('elements and brackets', '@astrojs/compiler-rs');
   if (shape.chain > MAX_CHAIN) throw new NestingError('chained operators and keywords', '@astrojs/compiler-rs', MAX_CHAIN);
   const { ast, diagnostics = [] } = compiler.parse(text);
-  return { ast, refused: diagnostics.some((d) => d.severity === 'error') };
+  const errors = diagnostics.filter((d) => d.severity === 'error');
+  if (errors.length === 0) return { ast, refused: false };
+  return { ast, refused: own || hidesImports(text, ast, errors) };
+}
+
+// Whether a fallback compiler's errors may have left out something the file imports (astroAst).
+function hidesImports(text: string, ast: Node, errors: AstroDiagnostic[]): boolean {
+  const bytes = Buffer.from(text, 'utf8');
+  const at = (byte: number) => bytes.subarray(0, byte).toString('utf8').length; // a UTF-8 offset as a string index
+  const starts = errors.flatMap((e) => (e.labels ?? []).map((l) => at(l.start)));
+  if (starts.length < errors.length) return true; // an error that says nowhere: it may be anywhere
+  const first = Math.min(...starts);
+  const fm = ast.frontmatter as Node | undefined;
+  if (fm !== undefined && isNode(fm.program)) {
+    if (first < (fm.end as number)) return true; // an error in the frontmatter
+    const fence = text.slice(fm.start as number, fm.end as number).replace(/^\uFEFF?\s*---/, '').replace(/---\s*$/, '');
+    if (fm.program.start === fm.program.end && fence.trim() !== '') return true; // a frontmatter the tree came back without
+  }
+  // a <script> at or after the error, or one the error stands in
+  const lastAt = (re: RegExp, s: string) => Math.max(-1, ...[...s.matchAll(re)].map((m) => m.index));
+  const before = text.slice(0, first);
+  if (lastAt(/<script[\s>/]/gi, before) > lastAt(/<\/script\s*>/gi, before)) return true;
+  return /<script[\s>/]/i.test(text.slice(first));
 }
 
 /** The style sites of a parsed Astro file. */

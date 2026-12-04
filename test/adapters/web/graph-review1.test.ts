@@ -133,3 +133,39 @@ describe('Z10: the return beside other syntax', () => {
     expect((await webDependencies(ctx(), [withoutContext]))?.[withoutContext]).toEqual(['src/a.ts']);
   });
 });
+
+// Z04: Astro 7.4.2 compiles with @astrojs/compiler-rs and throws on any error diagnostic (core/compile/compile.js,
+// handleCompileResultErrors), so with the project's own compiler-rs an error is one Astro refuses too. The kit's own
+// compiler-rs is a fallback for a project whose astro has none: there, only an error that hides what the file imports
+// (an unread frontmatter, a <script> after the error) makes the file unknown.
+describe('Z04: which compiler errors make an .astro file unknown', () => {
+  const LI = page("import a from './a';", '<ul><li>one<li>two</ul>');
+  it('the fallback compiler: valid markup with optional end tags keeps its edges', async () => {
+    expect(await closureOf(LI)).toEqual(['src/a.ts']);
+    expect(await closureOf(page("import a from './a';", '<p>one<p>two'))).toEqual(['src/a.ts']);
+  });
+  it('the fallback compiler: a frontmatter syntax error is unknown, with or without non-ASCII text before it', async () => {
+    expect(await closureOf(page("import a from './a';\nconst = ;"))).toBeNull();
+    expect(await closureOf(page("import a from './a';\nconst s = 'éééééé';\nconst = ;"))).toBeNull();
+  });
+  it('the fallback compiler: a template error with a <script> after it is unknown', async () => {
+    expect(await closureOf(page("import a from './a';", "<ul><li>one<li>two</ul>\n<script>import './s';</script>"))).toBeNull();
+  });
+  it("the project's own compiler: any error is unknown, as Astro refuses the file", async () => {
+    const own = tempDir('izzy-web-review1-own-');
+    // test input: a stand-in `astro` package whose only use is to locate the real @astrojs/compiler-rs beside it
+    await mkdir(path.join(own, 'node_modules', 'astro'), { recursive: true });
+    await writeFile(path.join(own, 'node_modules', 'astro', 'package.json'), '{"name":"astro","version":"7.4.2","type":"module","main":"index.js"}\n');
+    await writeFile(path.join(own, 'node_modules', 'astro', 'index.js'), 'export {};\n');
+    await mkdir(path.join(own, 'node_modules', '@astrojs'), { recursive: true });
+    symlinkSync(path.join(packageRoot(), 'node_modules', '@astrojs', 'compiler-rs'), path.join(own, 'node_modules', '@astrojs', 'compiler-rs'), 'dir');
+    await writeFile(path.join(own, 'package.json'), '{"name":"test-input","private":true,"dependencies":{"astro":"7.4.2"}}\n');
+    await mkdir(path.join(own, 'src'), { recursive: true });
+    await writeFile(path.join(own, 'src', 'a.ts'), 'export default 1;\n');
+    await writeFile(path.join(own, 'src', 'li.astro'), LI);
+    await writeFile(path.join(own, 'src', 'ok.astro'), page("import a from './a';"));
+    const owned = { root: own, config: { packageDir: '.' } } as unknown as AdapterContext<WebOptions>;
+    expect(await webDependencies(owned, ['src/ok.astro'])).toEqual({ 'src/ok.astro': ['src/a.ts'] });
+    expect(await webDependencies(owned, ['src/li.astro'])).toBeNull();
+  });
+});
