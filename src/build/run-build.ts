@@ -135,15 +135,17 @@ export async function generateAll(root: string, config: Config, gens: readonly G
   return out;
 }
 
+// The one limit and wording of a registry too large to read: the read of the on-disk one, and the build's check of the
+// one it would write (PR #47 review W15), so a build never writes a registry the next build refuses.
+const REGISTRY_TOO_LARGE = `${REGISTRY_PATH} is larger than ${MAX_HOME_FILE_BYTES / (1024 * 1024)} MiB, past what izzy-ds reads`;
+
 // The on-disk registry under `root`, or null when there is none. One that exists but can't be read, is larger than
 // MAX_HOME_FILE_BYTES (read on its descriptor, never in full: issue #25) or isn't a valid registry is a BuildError:
 // without it, the build can't tell which files it generated before.
 async function onDiskRegistry(root: string): Promise<Registry | null> {
   try {
     const read = await readTextCapped(root, REGISTRY_PATH, MAX_HOME_FILE_BYTES);
-    if (read.tooLarge) {
-      throw new BuildError(`${REGISTRY_PATH} is larger than ${MAX_HOME_FILE_BYTES / (1024 * 1024)} MiB, past what izzy-ds reads; fix it or delete it`, { path: REGISTRY_PATH });
-    }
+    if (read.tooLarge) throw new BuildError(`${REGISTRY_TOO_LARGE}; fix it or delete it`, { path: REGISTRY_PATH });
     return parseRegistry(read.text);
   } catch (err) {
     if (err instanceof BuildError) throw err;
@@ -416,6 +418,11 @@ export async function runBuild(
   if (config.role !== 'consumer') await assertMirrorsWritable(root, config, generatedFiles);
   const { files, orphans: found } = await registryAsWritten(root, config, generatedFiles, registry); // kept orphans stay listed, so later runs report them
   const orphans = found.deletable;
+  // the registry as written, its orphans listed, against the cap the next build reads it with: before the first write
+  const registryOut = files.find((f) => f.path === REGISTRY_PATH);
+  if (registryOut !== undefined && (typeof registryOut.contents === 'string' ? Buffer.byteLength(registryOut.contents) : registryOut.contents.byteLength) > MAX_HOME_FILE_BYTES) {
+    throw new BuildError(`${REGISTRY_TOO_LARGE}; the build wrote nothing (it would list fewer tokens, or fewer orphans, to fit)`, { path: REGISTRY_PATH });
+  }
   for (const f of files) await assertPlainPath(root, f.path, 'write');
   for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
   // before the first write: a source edit between planning and the apply can't make the build delete what the plan
