@@ -1669,6 +1669,13 @@ async function stepsResults(root: string, record: PendingRecord): Promise<Pendin
     for (const [p, staged] of Object.entries(steps.byStep)) {
       if (!Object.hasOwn(record.results, p)) continue;
       const states = merged[p] ?? [];
+      // issue #23: staging's copy is written first, so it is the record's list with what came after: taken as it is, its
+      // order (each step's latest state last) kept; otherwise only its states the record lacks are added
+      if (staged.length > states.length && states.every(([j, e], k) => staged[k]![0] === j && staged[k]![1] === e)) {
+        merged[p] = staged;
+        more = true;
+        continue;
+      }
       const ahead = staged.filter(([i, d]) => !states.some(([j, e]) => j === i && e === d));
       if (ahead.length > 0) {
         merged[p] = [...states, ...ahead];
@@ -2493,8 +2500,14 @@ export async function assertResumable(root: string, plan: Plan, expected: readon
     // Codex re-check 4, T2-6, T3-7, T4-5: a run step that recorded a state of the path is one of its writers, as a file
     // step is: once it is done, it can be the last completed writer, and the plan-time state no longer counts (a lockfile
     // put back after a checkpointed install is never skipped over as done)
+    // Issue #23 (U2-3, U4-4): a done run step is a writer by the last state it recorded (recordResults appends each attempt's
+    // in order), never an earlier attempt's: a lockfile put back to an earlier attempt's bytes is not what the step left. A
+    // run step not done yet (its command may have run in an attempt that stopped) keeps every state, for the re-launch.
     if (results.byStep !== undefined) {
-      const ran = (results.byStep[p] ?? []).filter(([i]) => plan.steps[i]?.kind === 'run').map(([i, d]) => ({ index: i, after: d }));
+      const recorded = results.byStep[p] ?? [];
+      const latest = new Map<number, number>();
+      recorded.forEach(([i], k) => latest.set(i, k));
+      const ran = recorded.filter(([i], k) => plan.steps[i]?.kind === 'run' && (!isDone.has(i) || latest.get(i) === k)).map(([i, d]) => ({ index: i, after: d }));
       const writers = ran.length === 0 ? steps : [...steps, ...ran].sort((a, b) => a.index - b.index);
       let lastWriter = -1;
       for (let k = 0; k < writers.length; k++) if (isDone.has(writers[k]!.index)) lastWriter = k;
@@ -2537,9 +2550,12 @@ async function doneSteps(root: string, plan: Plan, pending: PendingTransaction, 
 async function recordResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, states: Iterable<[string, string | null]>, step?: number): Promise<PendingRecord> {
   if (step !== undefined && record.byStep !== undefined) {
     const byStep: Record<string, [number, string | null][]> = {};
+    // issue #23: a state is appended unless it is already this step's latest, so the last entry under a step's index is
+    // always what its last attempt left (an attempt that goes back to an earlier attempt's state appends it again)
     for (const [p, now] of states) {
       const known = byStep[p] ?? record.byStep[p] ?? [];
-      if (!known.some(([i, d]) => i === step && d === now)) byStep[p] = [...known, [step, now]];
+      const latest = known.findLast(([i]) => i === step);
+      if (latest === undefined || latest[1] !== now) byStep[p] = [...known, [step, now]];
     }
     if (Object.keys(byStep).length === 0) return record;
     return saveRecord(root, env, { ...record, byStep: { ...record.byStep, ...byStep } });
@@ -3693,8 +3709,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
     // the record as it is on disk (round 7, row 5): a step that failed part way may have saved folders it made
+    // issue #23 (U3-2): reconciled with staging's trusted copy of the steps, as every other recovery reads it (recordOf,
+    // the rollback after a stop): a stop between an earlier run's two result writes left its state in that copy alone
     const current = await ownRecord(root, env).catch(() => null);
-    if (current !== null && current.id === record.id) record = current;
+    if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
     let outcome: Restored;
     try {
       outcome = await rollBack(root, record, journal, env, false, unrecordedRun ? undefined : wrote); // in-process: it saw every write; the staged manifest too (review M-1)
