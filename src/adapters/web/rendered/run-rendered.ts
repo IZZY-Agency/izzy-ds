@@ -48,6 +48,9 @@ export const RENDERED_SETUP_UNIT = 'web:rendered:setup';
 const SETUP = RENDERED_SETUP_UNIT;
 const SPECS = 'web:rendered:specs';
 const BROWSER = 'web:rendered:browser';
+// The project's own build and server: a prerequisite the stage could not meet, each its own not-run unit (issue #33)
+const BUILD = 'web:rendered:build';
+const SERVER = 'web:rendered:server';
 const GALLERY = 'web:rendered:gallery';
 const IMPECCABLE = 'web:rendered:impeccable';
 const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
@@ -517,7 +520,9 @@ async function publishScreenshots(root: string, run: RunLayout, recorded: { shot
 
 /**
  * The rendered stage of a web project. `mode.update` writes every screenshot (izzy-ds web update-screenshots).
- * Throws nothing a project can cause: what stops the stage is the `web:rendered:setup` unit's error.
+ * Throws nothing a project can cause. A prerequisite the project did not meet is a not-run unit that names it (no rendered
+ * options, no spec, no browser, a failed build, a server that never answers); anything else that stops the stage is
+ * the `web:rendered:setup` unit's error.
  */
 export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { update: boolean } = { update: false }): Promise<CheckUnitResult[]> {
   const r = ctx.options.rendered;
@@ -572,13 +577,23 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const noBrowser = await missingChromium(p.dir);
     if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
     const env = renderedEnv(r.gallery.kind);
-    if (r.build !== null) await runBuild(r.build, p.dir, env, r.startTimeoutMs);
+    if (r.build !== null) {
+      try {
+        await runBuild(r.build, p.dir, env, r.startTimeoutMs);
+      } catch (err) {
+        return [plain(BUILD, 'not-run', `the project's build (platforms.web.options.rendered.build) did not succeed, so nothing was rendered: ${errorText(err)}`)];
+      }
+    }
     let baseUrl: string;
     if (r.gallery.kind === 'storybook') {
       running = await serveStatic(await resolveInside(p.dir, r.gallery.staticDir));
       baseUrl = running.url;
     } else {
-      running = await startServer(r.serve!, p.dir, r.baseUrl!, r.startTimeoutMs, env);
+      try {
+        running = await startServer(r.serve!, p.dir, r.baseUrl!, r.startTimeoutMs, env);
+      } catch (err) {
+        return [plain(SERVER, 'not-run', `the project's server (platforms.web.options.rendered.serve) did not start answering, so nothing was rendered: ${errorText(err)}`)];
+      }
       baseUrl = r.baseUrl!;
     }
     const wanted = new Set(components);

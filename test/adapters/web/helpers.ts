@@ -98,3 +98,22 @@ export async function answers(url: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * A test input: the headless shell folder `folder` (`chromium_headless_shell-<revision>`) in the browsers folder `at`,
+ * with an empty file where Playwright's executable for this platform sits, so a probe of the browser finds it installed.
+ */
+export function headlessShellAt(at: string, folder: string): void {
+  const exe = headlessShellExecutable(path.join(at, folder));
+  mkdirSync(path.dirname(exe), { recursive: true });
+  writeFileSync(exe, '');
+}
+
+// Playwright's headless shell executable under its revision folder (playwright-core 1.64 registry: the
+// chromium-headless-shell entry's executablePath per host platform).
+export function headlessShellExecutable(folder: string): string {
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  if (process.platform === 'win32') return path.join(folder, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe');
+  if (process.platform === 'darwin') return path.join(folder, `chrome-headless-shell-mac-${arch}`, 'chrome-headless-shell');
+  return path.join(folder, `chrome-headless-shell-linux${arch === 'arm64' ? '-arm64' : '64'}`, 'chrome-headless-shell');
+}
