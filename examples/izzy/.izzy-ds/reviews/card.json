@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "spec": "Card",
+  "date": "2026-12-04",
+  "impeccable": "4.8.0",
+  "commands": [
+    "harden",
+    "audit",
+    "unslop",
+    "polish",
+    "audit"
+  ],
+  "findings": {
+    "p0": 0,
+    "p1": 0
+  },
+  "context": {
+    "digest": "sha256:903008ebdfb70babfc8c8516a696e3c2b71746e631060ac1261d92b17456c8a8",
+    "files": {
+      "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
+      "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
+      "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
+      "specs/components/card.md": "sha256:0b28e40ba2fa48222aeb03d51abb98fc71853fe03edac0fc221400dbfe3c26d3",
+      "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
+      "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
+      "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
+      "specs/foundations/i18n.md": "sha256:6756e662e3c031e9f581f55555cc06f413c2a9c6e059827755c2860d416f4ba5",
+      "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
+      "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
+      "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
+      "web/src/components/Card.astro": "sha256:f3b97dd6e56f330e7abf895cea14c92d64531c4753bf8c37406a5c1626956696",
+      "web/src/i18n/t.ts": "sha256:f48e0d0da1dd2020cadd7b68223c00299d9842fd11db277e2e6efa3d296a4f4d",
+      "web/src/izzy-ds/GalleryFrame.astro": "sha256:1eb5e873ab205b2aa341d845978f61f2f08af701355a2b7f468bd22ee4f18b68",
+      "web/src/izzy-ds/gallery/Card.astro": "sha256:65cf346e61dcfb50f16ff5f51839b612960ed06a256dc328d8086df8fe56a50a",
+      "web/src/izzy-ds/gallery/Card.states.ts": "sha256:2e0419c2312c5534bd56a19dcd157b1433b9285a65b35c076df238d389d878dd",
+      "web/src/layouts/Stylesheets.astro": "sha256:df87070951ca1f2fbaa2695ccae581bb9ad40c72c40c02db100b5a29d8abef71",
+      "web/src/styles/global.css": "sha256:fe111d51f7a7c6ee774242d29d09cbd3319c4404f888ff24f2bbb30292a84f37"
+    },
+    "tokens": {
+      "border.width.default": "sha256:4164886017ed0a1a73d26282f7e2a697ec12c9f43bf6110dfe0a3d3817771830",
+      "color.border.divider": "sha256:3443a9928f397dc9f49f1bb41c042ff19d7b7439d10f3404c77534e5a873deab",
+      "color.surface.page": "sha256:a8d2e8f8eeeb3d3ceedb37ee69a9a5dd7111867d2d24cc9d43194c295c7907f6",
+      "color.text.body": "sha256:74b150369e12ef53169db64f1202ca4916404ea06472e5fd963f2d7bd740005e",
+      "color.text.link": "sha256:694a9680bfbb883cace16f438e4078f05e338ab60d0e8c08129d94ab7a1c4c4e",
+      "color.text.muted": "sha256:e16543a9ece1a3f25c3a40e2d3479fd2072c50ddd5fb17c058c3744b98463ecc",
+      "letter-spacing.label": "sha256:deefbe4e7cfceba21ef5c854c3911c91d3afcc0016276a908226566ce18df7f9",
+      "letter-spacing.nav": "sha256:5daef225a2a027436a3c47e601f70b44995c4b8470d8ba68167d32469b0870ee",
+      "motion.duration.color": "sha256:9f00bb1bcdf86cd75bcfad387e96e2680798b14e3bc7f7b108fe3039cc58e5e2",
+      "motion.easing.standard": "sha256:0cb7517249a00c0421018fea5c7d06d6f59a3f51185fa333fbca97be52af9edc",
+      "radius.surface": "sha256:c2b56679a6dd162d3ebfa68fc8b14925dff65816e433c7fc3f435efa0662ca55",
+      "size.target.web": "sha256:d8293a1574ca2543d0441945600283df510f0d5ec323a98b96f40a177c10d443",
+      "space.stack.xl": "sha256:6ebfee5d036784031cd47596ad9acffa272207eaac46bfa4e105ee937f5bfe0c",
+      "space.stack.xs": "sha256:d85d7fb823bd425b12f594e551d0034bf1ab39053d02a7b768d4a4cd2d27c0b9",
+      "typography.label": "sha256:7fe21aaaa6b2d2dea606334ee95705c9ec6a85248fb5e3199e679784b86380d7",
+      "typography.title": "sha256:cdf75004acbde09334a6bb2d862a48bf75b7eca6c59c02011b4eb0ecdd80b7d8"
+    },
+    "children": {}
+  }
+}

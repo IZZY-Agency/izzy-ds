@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "spec": "EmptyState",
+  "date": "2026-12-04",
+  "impeccable": "4.8.0",
+  "commands": [
+    "harden",
+    "audit",
+    "unslop",
+    "polish",
+    "audit"
+  ],
+  "findings": {
+    "p0": 0,
+    "p1": 0
+  },
+  "context": {
+    "digest": "sha256:f68ff4b486a798c9819ae49c034466db4dd35880a72a4be71c9778e5d89798c6",
+    "files": {
+      "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
+      "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
+      "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
+      "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
+      "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
+      "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
+      "specs/foundations/i18n.md": "sha256:6756e662e3c031e9f581f55555cc06f413c2a9c6e059827755c2860d416f4ba5",
+      "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
+      "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
+      "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
+      "specs/patterns/empty-state.md": "sha256:c5df01ae981d06ef85c1673673e086d8789025a09c8ca6d190284d9dce05dd38",
+      "web/src/components/Button.astro": "sha256:9dffaeee9bb0e5364191b5b3a7095fba166662f4d02d44b6b987e3839c52ae81",
+      "web/src/components/EmptyState.astro": "sha256:615d293762d051a8d7bf03354ded221357cb215c3a3fcbe3752a32cb8897dfe1",
+      "web/src/components/button.ts": "sha256:4bf8cfc389e548d76285a61f8c4f85f89a7aff77435a85a32ca0d46431e70961",
+      "web/src/i18n/t.ts": "sha256:f48e0d0da1dd2020cadd7b68223c00299d9842fd11db277e2e6efa3d296a4f4d",
+      "web/src/izzy-ds/GalleryFrame.astro": "sha256:1eb5e873ab205b2aa341d845978f61f2f08af701355a2b7f468bd22ee4f18b68",
+      "web/src/izzy-ds/gallery/EmptyState.astro": "sha256:1344026ce13554bd188fa2cd5c4b487694d2ca760152f766a45c1e6a129d745a",
+      "web/src/izzy-ds/gallery/EmptyState.states.ts": "sha256:923e51d5db6ff06a3ded2a294e9d31d2511c589c007726f06491f0f877e3ebbd",
+      "web/src/layouts/Stylesheets.astro": "sha256:df87070951ca1f2fbaa2695ccae581bb9ad40c72c40c02db100b5a29d8abef71",
+      "web/src/styles/global.css": "sha256:fe111d51f7a7c6ee774242d29d09cbd3319c4404f888ff24f2bbb30292a84f37"
+    },
+    "tokens": {
+      "color.text.body": "sha256:74b150369e12ef53169db64f1202ca4916404ea06472e5fd963f2d7bd740005e",
+      "color.text.muted": "sha256:e16543a9ece1a3f25c3a40e2d3479fd2072c50ddd5fb17c058c3744b98463ecc",
+      "letter-spacing.eyebrow": "sha256:ff4aeed8a5d88d071d5c281af7bc4095eb8ed8f25b6512b6d9101d06c35c9145",
+      "space.inline.md": "sha256:4740b5f1bc74cf321e2f7048f345afa2f27fbfac1041d34e6edb2ba996162c5f",
+      "space.page.gutter": "sha256:7f6bd467d78b15a98d6bf9ddff8e9ebaf8aed40d60c0d56782f0728d59a3f20c",
+      "space.stack.md": "sha256:d8293a1574ca2543d0441945600283df510f0d5ec323a98b96f40a177c10d443",
+      "space.stack.xl": "sha256:6ebfee5d036784031cd47596ad9acffa272207eaac46bfa4e105ee937f5bfe0c",
+      "typography.eyebrow": "sha256:289800c586e202270aac2a107c757b2ff7f5f0f778ca8830b871015a82abd7f2"
+    },
+    "children": {
+      "Button": "sha256:4731db0843e02393297f93e88186a8c438f86cc0fcfddbc20e5cbfb66cdee1f2"
+    }
+  }
+}
