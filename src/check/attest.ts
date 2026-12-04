@@ -211,7 +211,7 @@ function fieldOf(issue: z.core.$ZodIssue): string {
 // At most three paths, within a display budget (PR #56 review round 1, Z09): the message repeats for every affected
 // attestation, and a deep path can be long. The graph keeps every path whole.
 const SHOWN_UNRESOLVED = 3;
-const SHOWN_CHARS = 200; // for the paths together
+const SHOWN_CHARS = 200; // code points, for the paths and their separators together
 const PATH_MAX = 120;
 const PATH_HEAD = 40; // the head says where the path starts, the tail keeps its file name
 // A path past PATH_MAX as its head, `…` and its tail, cut by code point so no character is split.
@@ -225,7 +225,9 @@ function unresolvedIn(files: readonly string[]): string {
   const shown: string[] = [];
   for (const file of files.slice(0, SHOWN_UNRESOLVED)) {
     const s = shownPath(file);
-    if (shown.length > 0 && shown.join(', ').length + 2 + s.length > SHOWN_CHARS) break;
+    // code points throughout, the first path and each separator included (PR #56 review round 2, Y11); shownPath keeps
+    // any one path within PATH_MAX, so the first always fits
+    if (Array.from([...shown, s].join(', ')).length > SHOWN_CHARS) break;
     shown.push(s);
   }
   const more = files.length > shown.length ? `, and ${files.length - shown.length} more` : '';
