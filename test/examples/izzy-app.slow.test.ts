@@ -1,5 +1,8 @@
 // The IZZY example app's own logic (Plan 4 Task 19, review round 1): the translation lookup, the Button's props and
 // the service links. The modules are the app's; vitest resolves their import.meta.glob as Vite does.
+// Slow-tier file: the app's tsconfig extends `astro/tsconfigs/strict`, which Vite reads to transform the app's
+// modules, so this file loads only where the example is installed (`npm ci --prefix examples/izzy/web`). The `web`
+// CI job installs it and runs this directory with IZZY_DS_SLOW_TESTS=1; a plain `npm test` on a fresh clone doesn't.
 import { describe, expect, it } from 'vitest';
 import { appearanceAttributes } from '../../src/adapters/web/tokens/appearance.js';
 import { buttonElement } from '../../examples/izzy/web/src/components/button.js';
