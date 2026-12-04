@@ -80,11 +80,12 @@ const listOf = <T extends string>(flag: string, value: string, allowed: readonly
 
 /** A platform whose adapter's adoption scan isn't built in this version (the web adapter's, until Plan 4 Task 14). */
 class ScanNotBuilt extends Error {
-  constructor(
-    readonly platform: Platform,
-    readonly detail: string,
-  ) {
+  readonly platform: Platform;
+  readonly detail: string;
+  constructor(platform: Platform, detail: string) {
     super(detail);
+    this.platform = platform;
+    this.detail = detail;
   }
 }
 // Each adapter's scan, with a NotBuiltError (by name: the class is the adapter's own) carried as ScanNotBuilt naming its

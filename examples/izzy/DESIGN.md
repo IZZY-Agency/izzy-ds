@@ -1,0 +1,58 @@
+---
+version: "alpha"
+name: "IZZY"
+description: "IZZY Agency's design tokens, from izzy.agency. © IZZY Agency: the brand values are outside the MIT grant."
+colors:
+  "action-primary": "#101219"
+  "border-control": "#7d84a0"
+  "border-divider": "#cfd3e3"
+  "focus-ring": "#2e3148"
+  "status-error": "#a8261f"
+  "status-success": "#1d6b3a"
+  "surface-page": "#eceef5"
+  "surface-raised": "#ffffff"
+  "text-body": "#2e3148"
+  "text-default": "#101219"
+  "text-link": "#7d5800"
+  "text-muted": "#555c76"
+  "text-on-action": "#f5c542"
+typography:
+  "body":
+    fontFamily: "Space Grotesk, system-ui, sans-serif"
+    fontSize: "16px"
+    fontWeight: "400"
+    lineHeight: "1.5"
+    letterSpacing: "0px"
+  "eyebrow":
+    fontFamily: "JetBrains Mono, monospace"
+    fontSize: "13px"
+    fontWeight: "600"
+    lineHeight: "1.35"
+    letterSpacing: "1.95px"
+  "label":
+    fontFamily: "JetBrains Mono, monospace"
+    fontSize: "13px"
+    fontWeight: "700"
+    lineHeight: "1.5"
+    letterSpacing: "0.78px"
+  "title":
+    fontFamily: "Space Grotesk, system-ui, sans-serif"
+    fontSize: "24px"
+    fontWeight: "700"
+    lineHeight: "1.5"
+    letterSpacing: "0px"
+rounded:
+  "control": "0px"
+  "surface": "0px"
+spacing:
+  "inline-lg": "24px"
+  "inline-md": "16px"
+  "inline-sm": "12px"
+  "inline-xs": "4px"
+  "inset-field": "14px"
+  "page-gutter": "20px"
+  "stack-lg": "28px"
+  "stack-md": "24px"
+  "stack-xl": "36px"
+  "stack-xs": "8px"
+---

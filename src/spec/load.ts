@@ -1,5 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { posix } from 'node:path';
+import { reviewPath } from '../check/attest.js';
 import { UnsafePathError, readTextSafe, resolveInside } from '../core/safe-fs.js';
 import type { Spec } from '../core/seams.js';
 import { SpecError, parseSpec } from './parse.js';
@@ -107,6 +108,25 @@ export async function loadSpecs(root: string, specsDir = 'specs'): Promise<SpecL
       message: `the name ${name} is used by ${files.length} specs: ${files.join(', ')}`,
     });
   }
+  // Two names can share a review record (`URL` as a component and `Url` as a pattern are both url.json): attesting one
+  // would replace the other's. Like a repeated name, every spec of such a group is left out (review round 1, A05).
+  const byRecord = new Map<string, Spec[]>();
+  for (const spec of specs) byRecord.set(reviewPath(spec), [...(byRecord.get(reviewPath(spec)) ?? []), spec]);
+  const unshared: Spec[] = [];
+  for (const [record, group] of byRecord) {
+    if (group.length === 1) {
+      unshared.push(group[0] as Spec);
+      continue;
+    }
+    const files = group.map((s) => s.file).sort(compare);
+    const names = group.map((s) => s.name).sort(compare);
+    problems.push({
+      file: files[0] as string,
+      field: 'name',
+      message: `the names ${names.join(', ')} share the review record ${record}; rename one of ${files.join(', ')}`,
+    });
+  }
+  specs.splice(0, specs.length, ...unshared);
   specs.sort((a, b) => compare(a.name, b.name));
   problems.sort((a, b) => compare(a.file, b.file) || compare(a.field, b.field) || (a.line ?? 0) - (b.line ?? 0));
   return { specs, problems };

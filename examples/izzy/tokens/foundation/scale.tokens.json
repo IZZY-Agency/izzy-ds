@@ -1,0 +1,317 @@
+{
+  "$description": "IZZY foundation scales, from izzy.agency at b078e5c.",
+  "space": {
+    "1": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:32 (--space-1: 4px)"
+    },
+    "2": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:33 (--space-2: 8px)"
+    },
+    "3": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:34 (--space-3: 12px)"
+    },
+    "4": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:35 (--space-4: 16px)"
+    },
+    "5": {
+      "$value": {
+        "value": 20,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:36 (--space-5: 20px)"
+    },
+    "6": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:37 (--space-6: 24px)"
+    },
+    "7": {
+      "$value": {
+        "value": 28,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:38 (--space-7: 28px)"
+    },
+    "8": {
+      "$value": {
+        "value": 32,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:39 (--space-8: 32px)"
+    },
+    "9": {
+      "$value": {
+        "value": 36,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:40 (--space-9: 36px)"
+    },
+    "10": {
+      "$value": {
+        "value": 40,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:41 (--space-10: 40px)"
+    },
+    "12": {
+      "$value": {
+        "value": 48,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:42 (--space-12: 48px)"
+    },
+    "14": {
+      "$value": {
+        "value": 56,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:43 (--space-14: 56px)"
+    },
+    "16": {
+      "$value": {
+        "value": 64,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:44 (--space-16: 64px)"
+    },
+    "20": {
+      "$value": {
+        "value": 80,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:45 (--space-20: 80px)"
+    },
+    "24": {
+      "$value": {
+        "value": 96,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:46 (--space-24: 96px)"
+    },
+    "30": {
+      "$value": {
+        "value": 120,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:47 (--space-30: 120px)"
+    },
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    }
+  },
+  "font-size": {
+    "14": {
+      "$value": {
+        "value": 14,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:60 (--text-14: 14px)"
+    },
+    "15": {
+      "$value": {
+        "value": 15,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:61 (--text-15: 15px)"
+    },
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "xs": {
+      "$value": {
+        "value": 11,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:58 (--text-xs: 11px)"
+    },
+    "sm": {
+      "$value": {
+        "value": 13,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:59 (--text-sm: 13px)"
+    },
+    "base": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:62 (--text-base: 16px)"
+    },
+    "md": {
+      "$value": {
+        "value": 17,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:63 (--text-md: 17px)"
+    },
+    "lg": {
+      "$value": {
+        "value": 18,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:64 (--text-lg: 18px)"
+    },
+    "xl": {
+      "$value": {
+        "value": 20,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:65 (--text-xl: 20px)"
+    },
+    "2xl": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:66 (--text-2xl: 24px)"
+    },
+    "3xl": {
+      "$value": {
+        "value": 36,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:67 (--text-3xl: 36px)"
+    },
+    "4xl": {
+      "$value": {
+        "value": 48,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:68 (--text-4xl: 48px)"
+    }
+  },
+  "font-weight": {
+    "$type": "fontWeight",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "regular": {
+      "$value": 400,
+      "$description": "izzy.agency@b078e5c src/styles/components.css:841 (font-weight: 400)"
+    },
+    "semibold": {
+      "$value": 600,
+      "$description": "izzy.agency@b078e5c src/styles/pages.css:1722 (font-weight: 600, .error-title)"
+    },
+    "bold": {
+      "$value": 700,
+      "$description": "izzy.agency@b078e5c src/styles/components.css:23 (font-weight: 700, .btn-primary)"
+    }
+  },
+  "duration": {
+    "$type": "duration",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "xs": {
+      "$value": {
+        "value": 100,
+        "unit": "ms"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:78 (--motion-duration-xs: 100ms)"
+    },
+    "fast": {
+      "$value": {
+        "value": 150,
+        "unit": "ms"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:50 (--motion-duration-fast: 150ms)"
+    },
+    "base": {
+      "$value": {
+        "value": 200,
+        "unit": "ms"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:51 (--motion-duration-base: 200ms)"
+    },
+    "slow": {
+      "$value": {
+        "value": 300,
+        "unit": "ms"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:52 (--motion-duration-slow: 300ms)"
+    },
+    "md": {
+      "$value": {
+        "value": 400,
+        "unit": "ms"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:79 (--motion-duration-md: 400ms)"
+    },
+    "lg": {
+      "$value": {
+        "value": 500,
+        "unit": "ms"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:80 (--motion-duration-lg: 500ms)"
+    },
+    "xl": {
+      "$value": {
+        "value": 900,
+        "unit": "ms"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:81 (--motion-duration-xl: 900ms)"
+    }
+  },
+  "easing": {
+    "$type": "cubicBezier",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "standard": {
+      "$value": [
+        0.16,
+        1,
+        0.3,
+        1
+      ],
+      "$description": "izzy.agency@b078e5c src/styles/layout.css:53 (--motion-ease-standard: cubic-bezier(0.16, 1, 0.3, 1))"
+    }
+  },
+  "radius": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "none": {
+      "$value": {
+        "value": 0,
+        "unit": "px"
+      },
+      "$description": "izzy.agency@b078e5c src/styles/nav.css:386 (border-radius: 0; /* square, per brand */)"
+    }
+  }
+}
