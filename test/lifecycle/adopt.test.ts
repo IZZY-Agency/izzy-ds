@@ -15,7 +15,9 @@ import { generators } from '../../src/build/generators.js';
 import { CONFIG_PATH, loadConfig, parseConfig } from '../../src/core/config.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import { planLevelChange } from '../../src/lifecycle/adopt/levels.js';
-import { PAGE_PATH, PROPOSAL_PATH } from '../../src/lifecycle/adopt/proposal.js';
+import { PAGE_PATH, PROPOSAL_PATH, type Proposal } from '../../src/lifecycle/adopt/proposal.js';
+import { writeTokenSource } from '../../src/lifecycle/adopt/dtcg.js';
+import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
 import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
 import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { blockKey, saveManifest } from '../../src/lifecycle/plan/manifest.js';
@@ -123,11 +125,14 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
     expect(changed).toEqual([REPORT_PATH]);
     expect(Object.keys(before).filter((p) => !(p in after))).toEqual([]);
     const real = fs.realpathSync.native(r.root);
-    const next = `npx --prefix=/ izzy-ds@${VERSION} --root ${printedWord(real)} adopt --propose`;
+    // D06: the saved report travels with the repository, so it holds the stored form (no checkout path); the terminal
+    // line is the reader's form, naming this root
     const report = read(r.root, REPORT_PATH);
-    expect(report).toContain(next);
+    expect(report).toContain(`npx izzy-ds@${VERSION} adopt --propose`);
+    expect(report).not.toContain('--root');
+    expect(report).not.toContain(real);
     expect(report).not.toMatch(UNPINNED);
-    expect(o.stdout.join('')).toContain(`Read ${REPORT_PATH}, then run ${next}`);
+    expect(o.stdout.join('')).toContain(`Read ${REPORT_PATH}, then run npx --prefix=/ izzy-ds@${VERSION} --root ${printedWord(real)} adopt --propose`);
   });
 
   it("fails naming the platform when an adapter's scan isn't built, and writes nothing", async () => {
@@ -153,24 +158,47 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
 });
 
 describe('adopt --propose', { timeout: SLOW }, () => {
-  it('writes the proposal and the page, and keeps an approved name on the next run', async () => {
-    const r = repo();
-    const web = stub('web', { detect: true, scan: { values: [{ type: 'color', value: '#3366ff', name: '--brand', file: 'src/app.css', line: 1 }] } });
+  it('writes the proposal and the page, keeps the decisions on the next run, and hands an approved proposal to --import', async () => {
+    const r = repo({ 'PRODUCT.md': PRODUCT });
+    // test input: values a web project already uses (IZZY's colours, spec §10, as in init.test.ts)
+    const value = (type: 'color' | 'dimension', v: string, name: string) => ({ type, value: v, name, file: 'src/styles.css', line: 1 });
+    const web = stub('web', {
+      detect: true,
+      scan: { values: [value('color', '#101219', '--color-ink'), value('color', '#ffffff', '--color-card'), value('color', '#f5c542', '--color-amber'), value('dimension', '6px', '--radius-control')] },
+    });
     let o = io(r.root, r.env);
     expect(await adoptCommand({ propose: true }, o, { adapters: [web] })).toBe(0);
     expect(exists(r.root, PROPOSAL_PATH)).toBe(true);
     expect(exists(r.root, PAGE_PATH)).toBe(true);
     expect(exists(r.root, PLAN_PATH)).toBe(false);
-    expect(o.stdout.join('')).toContain(path.join(fs.realpathSync.native(r.root), ...PAGE_PATH.split('/')));
-    const proposal = JSON.parse(read(r.root, PROPOSAL_PATH)) as { clusters: { id: string; proposedName: string | null; approved: boolean }[] };
-    expect(proposal.clusters.length).toBeGreaterThan(0);
-    proposal.clusters[0]!.proposedName = 'color.brand.primary'; // test input: the developer's name
-    proposal.clusters[0]!.approved = true;
+    const said = o.stdout.join('');
+    expect(said).toContain(path.join(fs.realpathSync.native(r.root), ...PAGE_PATH.split('/')));
+    // D11: the printed steps name every field the import needs, the resolver name and the brand among them
+    for (const field of ['"name"', '"brand"', '"approved"', '"skip"', '"proposedName"', '"appearances"', 'palette.']) expect(said).toContain(field);
+    // the developer follows them (test input: their decisions)
+    const proposal = JSON.parse(read(r.root, PROPOSAL_PATH)) as Proposal;
+    proposal.name = 'IZZY';
+    proposal.brand = 'izzy';
+    const slot: Record<string, string> = { '--color-ink': 'palette.ink', '--color-card': 'palette.card', '--color-amber': 'palette.amber', '--radius-control': 'radius.control' };
+    for (const c of proposal.clusters) {
+      c.proposedName = slot[c.members[0]!.name!]!;
+      c.approved = true;
+    }
+    proposal.appearances = { light: { 'color.text.default': 'palette.ink', 'color.surface.default': 'palette.card', 'color.action.primary': 'palette.amber' } };
     write(r.root, PROPOSAL_PATH, JSON.stringify(proposal, null, 2) + '\n');
     o = io(r.root, r.env);
     expect(await adoptCommand({ propose: true }, o, { adapters: [web] })).toBe(0);
-    const again = JSON.parse(read(r.root, PROPOSAL_PATH)) as typeof proposal;
-    expect(again.clusters[0]).toMatchObject({ proposedName: 'color.brand.primary', approved: true });
+    const again = JSON.parse(read(r.root, PROPOSAL_PATH)) as Proposal;
+    expect(again).toEqual(proposal);
+    // D12: with no token source, --import plans the source written from the approved proposal
+    expect(exists(r.root, RESOLVER_PATH)).toBe(false);
+    o = io(r.root, r.env);
+    const code = await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy' }, o, { adapters: [web] });
+    expect(o.stderr.join('')).toBe('');
+    expect(code).toBe(0);
+    const plan = await planOf(r);
+    const expected = writeTokenSource(again, { prefix: 'izzy' });
+    for (const f of expected.files) expect(plan.steps.find((s) => s.kind === 'create' && s.path === f.path)).toMatchObject({ contents: String(f.contents) });
   });
 });
 
@@ -334,6 +362,20 @@ describe('adopt --wire and the confirmation of edited text', { timeout: SLOW }, 
       if (how === 'tty') expect(asked).toEqual(['Type adopt to apply this plan: ']);
       expect(read(r.root, 'AGENTS.md')).not.toContain('Team text inside the markers');
     }
+  });
+
+  it('accepts the typed word with surrounding whitespace, and refuses any other difference (D05 ruling)', async () => {
+    const team = upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'Team text inside the markers (test input).');
+    const r = repo({ 'AGENTS.md': team });
+    await saveManifest(r.root, { version: 1, kit: VERSION, files: {}, blocks: { [blockKey('AGENTS.md', 'izzy-ds')]: blockDigest('Team text inside the markers (test input).') } });
+    expect(await adoptCommand({ wire: true, agents: 'codex' }, io(r.root, r.env), { adapters: [] })).toBe(0);
+    // a terminal line ends in a newline, and a person's " adopt " means adopt; case or extra characters are not the word
+    for (const answer of ['Adopt', 'adopt!', 'a dopt', 'adopted', '']) {
+      expect(await applyCommand({}, io(r.root, r.env), { confirm: { isTTY: true, confirm: async () => answer }, runner: fakeRunner().runner }), answer).toBe(1);
+      expect(read(r.root, 'AGENTS.md')).toBe(team);
+    }
+    expect(await applyCommand({}, io(r.root, r.env), { confirm: { isTTY: true, confirm: async () => ' adopt \n' }, runner: fakeRunner().runner })).toBe(0);
+    expect(read(r.root, 'AGENTS.md')).not.toContain('Team text inside the markers');
   });
 
   it('applies a fresh AGENTS.md block with no prompt, and its next steps name adopt, not init', async () => {

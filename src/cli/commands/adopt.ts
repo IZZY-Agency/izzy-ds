@@ -26,7 +26,7 @@ import { REPORT_PATH, renderAdoptionReport, runScan, type ScanResult } from '../
 import { readTextOptional } from '../../lifecycle/errno.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
-import { kitVersion, printedCli, readerPath } from '../../lifecycle/package.js';
+import { cliCommand, kitVersion, printedCli, readerPath } from '../../lifecycle/package.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -124,9 +124,11 @@ async function packageDirOf(root: string): Promise<string> {
 
 async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter[], deps: AdoptDeps): Promise<0> {
   const scan = await runScan(root, naming(adapters));
-  const cli = await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd);
-  await writeFileSafe(root, REPORT_PATH, renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), cli));
-  io.out(line(`Read ${await readerPath(root, deps.cwd, REPORT_PATH)}, then run ${cli} adopt --propose`));
+  const packageDir = await packageDirOf(root);
+  // D06: the saved report travels with the repository, so it holds the stored form (cliCommand: no checkout path); the
+  // terminal line is the reader's form (printedCli), which names this root where the reader needs it
+  await writeFileSafe(root, REPORT_PATH, renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot)));
+  io.out(line(`Read ${await readerPath(root, deps.cwd, REPORT_PATH)}, then run ${await printedCli(root, packageDir, deps.pkgRoot, deps.cwd)} adopt --propose`));
   return 0;
 }
 
@@ -144,8 +146,9 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
   io.out(line(page));
   io.out(
     line(
-      `izzy-ds adopt: open ${page} in a browser and go through it with the developer. Record their decisions in ${await readerPath(root, deps.cwd, PROPOSAL_PATH)}: per cluster "approved": true or "skip": true, ` +
-        `a "proposedName" for each approved one, and "appearances" mapping semantic colours to palette slots. Run ${cli} adopt --propose again to render the page; ` +
+      `izzy-ds adopt: open ${page} in a browser and go through it with the developer. Record their decisions in ${await readerPath(root, deps.cwd, PROPOSAL_PATH)}: "name" (the resolver name) and "brand" (the brand context, lowercase, ` +
+        `such as acme); per cluster "approved": true or "skip": true, and a "proposedName" for each approved one (a colour is a palette slot, palette.*); ` +
+        `and "appearances" mapping semantic colours to palette slots. Run ${cli} adopt --propose again to render the page; ` +
         `it keeps those decisions. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
     ),
   );
