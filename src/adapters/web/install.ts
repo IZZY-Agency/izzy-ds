@@ -24,11 +24,12 @@ import { shellWord } from '../../lifecycle/shell.js';
 import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
-import { fileKinds, findWebPackageDirs, readWebProject, type WebProject } from './project.js';
+import { findWebPackageDirs, kindsOf, readWebProject, type WebProject } from './project.js';
+import { expandRepoGlobs } from '../../core/glob.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
 import { LOOPBACK } from './rendered/server.js';
-import { requiredTools } from './tools.js';
+import { binOf, requiredTools, ToolMissingError, ToolRefusedError } from './tools.js';
 import { parseScript, type Node } from './source/templates/jsx.js';
 import { packageRoot } from '../../core/package-root.js';
 
@@ -55,19 +56,36 @@ export function webGalleries(g: WebGalleryKind, packageDir: string): string[] {
   }
 }
 
-// Astro's CLI as its package.json `bin` field names it (astro 7.4.2: { astro: './bin/astro.mjs' }), run with node, so
-// no shell and no .bin shim is involved; cwd is packageDir.
-const ASTRO = ['node', 'node_modules/astro/bin/astro.mjs'];
+// The framework CLIs the rendered commands run with node (cwd = packageDir), so no shell and no .bin shim is involved:
+// each package's `bin` entry, from wherever the project resolves the package (packageDir's node_modules, or a
+// workspace root's when it is hoisted: issue #31). Before the package is installed, the path it gets in packageDir.
+// astro 7.4.2: { astro: './bin/astro.mjs' }; storybook 10.6.4: { storybook: './dist/bin/dispatcher.js' }.
+const CLIS = {
+  astro: { pkg: 'astro', bin: 'astro', local: 'node_modules/astro/bin/astro.mjs' },
+  storybook: { pkg: 'storybook', bin: 'storybook', local: 'node_modules/storybook/dist/bin/dispatcher.js' },
+} as const;
 const ASTRO_PORT = 4329;
-// Storybook's CLI as its `bin` field names it (storybook 10.6.4: ./dist/bin/dispatcher.js), as test/fixtures/web-react.
-const STORYBOOK = ['node', 'node_modules/storybook/dist/bin/dispatcher.js'];
 
-function renderedFor(g: WebGalleryKind): RenderedOptions | null {
+async function cliOf(project: WebProject, cli: (typeof CLIS)[keyof typeof CLIS]): Promise<string[]> {
+  let file: string;
+  try {
+    // binOf, the one bin rule: its package's own bin field, its real path inside the package, under the project's bound
+    // (PR #47 review W14); a refused bin is the install's error, never recorded
+    file = await binOf(project.dir, cli.pkg, cli.bin, project.root);
+  } catch (err) {
+    if (err instanceof ToolMissingError && !(err instanceof ToolRefusedError)) return ['node', cli.local]; // not installed yet
+    throw err;
+  }
+  return ['node', path.relative(project.dir, file).split(path.sep).join('/')];
+}
+
+async function renderedFor(g: WebGalleryKind, project: WebProject): Promise<RenderedOptions | null> {
   if (g.kind === 'astro') {
+    const astro = await cliOf(project, CLIS.astro);
     return {
-      build: [...ASTRO, 'build'],
+      build: [...astro, 'build'],
       // one address for both (LOOPBACK, never localhost: the server and Node's client can resolve it apart)
-      serve: [...ASTRO, 'preview', '--host', LOOPBACK, '--port', String(ASTRO_PORT)],
+      serve: [...astro, 'preview', '--host', LOOPBACK, '--port', String(ASTRO_PORT)],
       baseUrl: `http://${LOOPBACK}:${ASTRO_PORT}`,
       startTimeoutMs: 120000,
       gallery: {
@@ -80,7 +98,7 @@ function renderedFor(g: WebGalleryKind): RenderedOptions | null {
   }
   if (g.kind === 'storybook') {
     return {
-      build: [...STORYBOOK, 'build', '--test'],
+      build: [...(await cliOf(project, CLIS.storybook)), 'build', '--test'],
       serve: null,
       baseUrl: null,
       startTimeoutMs: 120000,
@@ -207,16 +225,39 @@ function astroLocalesOf(text: string, name: string): AstroLocales {
   return { kind: 'found', prop: locales, value: locales.value as Node };
 }
 
+// A literal locales entry: a string, or an object of literals ({ path, codes: [...] }), with no spread, hole, identifier
+// or call anywhere, so izzy-ds can see every locale it lists.
+function isLiteralTree(n: Node | null): boolean {
+  const x = unwrapExpr(n);
+  if (x === null) return false;
+  if (x.type === 'Literal') return typeof x.value === 'string';
+  if (x.type === 'TemplateLiteral') return (x.expressions as Node[]).length === 0;
+  if (x.type === 'ArrayExpression') return (x.elements as (Node | null)[]).every((e) => e !== null && e.type !== 'SpreadElement' && isLiteralTree(e));
+  if (x.type === 'ObjectExpression') return (x.properties as Node[]).every((p) => p.type === 'Property' && p.kind === 'init' && p.method !== true && p.shorthand !== true && keyName(p) !== null && isLiteralTree(p.value as Node));
+  return false;
+}
+// Every string a literal tree holds (a locale code, a path, a code in `codes`).
+function literalStrings(n: Node): string[] {
+  const x = unwrapExpr(n)!;
+  if (x.type === 'Literal') return [x.value as string];
+  if (x.type === 'TemplateLiteral') return [((x.quasis as Node[])[0]!.value as { cooked: string }).cooked];
+  if (x.type === 'ArrayExpression') return (x.elements as Node[]).flatMap(literalStrings);
+  return (x.properties as Node[]).flatMap((p) => literalStrings(p.value as Node));
+}
+
 /**
  * The pseudo-locale in astro.config's i18n.locales, behind IZZY_DS_PSEUDO=1 (the rendered stage sets it for its build):
- * an integrate step on the property itself (a literal array gets the entry appended, any other value is spread into a
- * new array, a shorthand property is expanded), nothing when the config has no i18n block (the states route then uses
- * the scaffold's locales) or the property already adds it (a re-run), and otherwise, when the property can't be found or
- * edited safely, the change for the developer to make by hand, with the file left as it is.
+ * an integrate step on the property only when its value is a literal array (the entry appended); nothing when the
+ * config has no i18n block (the states route then uses the scaffold's locales), when the property already adds it (a
+ * re-run) or the literal already lists it. Any other value (a shorthand property, an identifier, a call, an array with a
+ * spread or a non-literal element) may already add the pseudo-locale where it is built, so the file is left as it is
+ * and the developer gets the exact change to make, with its line (example finding: an imported `locales` that adds
+ * en-XA itself was spread and given en-XA again). So is a property izzy-ds can't find or edit safely.
  */
 async function astroLocalesStep(root: string, packageDir: string, pseudo: string): Promise<{ step: PlanStep } | { next: string } | null> {
   if (!/^[A-Za-z0-9-]+$/.test(pseudo)) return null;
   const addition = `...(process.env.IZZY_DS_PSEUDO === '1' ? ['${pseudo}'] : [])`;
+  const loads = `The rendered stage builds with IZZY_DS_PSEUDO=1 and loads its pages under /${pseudo}/.`;
   for (const name of ASTRO_CONFIGS) {
     const rel = packageDir === '.' ? name : path.posix.join(packageDir, name);
     const before = await readMaybe(root, rel);
@@ -224,7 +265,7 @@ async function astroLocalesStep(root: string, packageDir: string, pseudo: string
     const manual = {
       next:
         `Add the pseudo-locale ${pseudo} to i18n.locales in ${rel} when IZZY_DS_PSEUDO is '1' (izzy-ds could not find that property safely to edit it): ` +
-        `for a literal array, append ${addition}. The rendered stage builds with IZZY_DS_PSEUDO=1 and loads its pages under /${pseudo}/.`,
+        `for a literal array, append ${addition}. ${loads}`,
     };
     const found = astroLocalesOf(before, name);
     if (found.kind === 'no-i18n') return null;
@@ -232,17 +273,25 @@ async function astroLocalesStep(root: string, packageDir: string, pseudo: string
     const { prop, value } = found;
     const valueText = before.slice(value.start, value.end);
     if (valueText.includes('IZZY_DS_PSEUDO')) return null; // a re-run
-    let after: string;
-    if (prop.shorthand === true) {
-      after = `${before.slice(0, prop.start)}locales: [...${valueText}, ${addition}]${before.slice(prop.end)}`;
-    } else if (value.type === 'ArrayExpression') {
-      const elements = value.elements as (Node | null)[];
-      if (elements.some((e) => e === null)) return manual; // a hole: appending after it would move it
-      const at = elements.length === 0 ? value.start + 1 : elements.at(-1)!.end;
-      after = before.slice(0, at) + (elements.length === 0 ? '' : ', ') + addition + before.slice(at);
-    } else {
-      after = `${before.slice(0, value.start)}[...(${valueText}), ${addition}]${before.slice(value.end)}`;
+    const array = unwrapExpr(value);
+    if (array?.type === 'ArrayExpression' && (array.elements as (Node | null)[]).some((e) => e === null)) return manual; // a hole: appending after it would move it
+    if (prop.shorthand === true || array?.type !== 'ArrayExpression' || !isLiteralTree(array)) {
+      const line = before.slice(0, prop.start).split('\n').length;
+      const shown = valueText.includes('\n') || valueText.length > 80 ? 'its current value' : valueText;
+      const change =
+        array?.type === 'ArrayExpression' && prop.shorthand !== true
+          ? `append ${addition} to that array, or add ${pseudo} where its other values are built`
+          : `write the property as \`locales: [...${shown === valueText ? valueText : '<its current value>'}, ${addition}]\`, or add ${pseudo} where that value is built`;
+      return {
+        next:
+          `In ${rel}, line ${line}: i18n.locales is ${shown}, not a literal array, so izzy-ds left it as it is (it can't tell whether that value already lists ${pseudo}). ` +
+          `If it doesn't, ${change}, behind the same IZZY_DS_PSEUDO check; if it already does, change nothing, since adding it again lists ${pseudo} twice. ${loads}`,
+      };
     }
+    if (literalStrings(array).includes(pseudo)) return null; // the project lists it already
+    const elements = array.elements as Node[];
+    const at = elements.length === 0 ? array.start + 1 : elements.at(-1)!.end;
+    const after = before.slice(0, at) + (elements.length === 0 ? '' : ', ') + addition + before.slice(at);
     return { step: { kind: 'integrate', path: rel, before, after, description: `Add the pseudo-locale ${pseudo} to i18n.locales in ${rel} when IZZY_DS_PSEUDO=1 (the rendered stage's build)` } };
   }
   return null;
@@ -269,7 +318,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
     }
   }
   const gallery = await galleryKind(root, packageDir, project);
-  const rendered = renderedFor(gallery);
+  const rendered = await renderedFor(gallery, project);
 
   // 6 first: the patch's options, which the pseudo-locale files read. A re-run keeps what the config already says.
   const existing = (web?.options ?? {}) as Record<string, unknown>;
@@ -289,8 +338,29 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   const parsed = webOptionsSchema.parse(options);
 
   const steps: PlanStep[] = [];
-  // 1. the tools, at compat.json versions
-  const kinds = await fileKinds(root, web?.source ?? []);
+  // 2. the kit files; 3. the project's stylelint config
+  for (const f of kitWebFiles(project, packageDir)) steps.push({ kind: 'create', path: f.path, contents: f.contents, owner: 'kit' });
+  steps.push({ kind: 'create', path: at('stylelint.config.mjs'), contents: "export { default } from './izzy-ds.stylelint.config.mjs';\n", owner: 'project' });
+
+  // 4. the states route
+  if (gallery.kind === 'astro') {
+    steps.push({ kind: 'create', path: at('src/pages/[locale]/izzy-ds/states/[component]/[state].astro'), contents: statesPage(await template('astro/states-page.astro'), config.locales, pseudoLocaleOf(parsed, config)), owner: 'kit' });
+    steps.push({ kind: 'create', path: at('src/pages/izzy-ds/states/index.json.ts'), contents: await template('astro/states-index.ts'), owner: 'kit' });
+  }
+
+  // 5. the pseudo-locale
+  for (const f of await pseudoFiles(root, withPatch)) {
+    // pseudoFiles writes JSON text (JSON.stringify), so contents is always a string here
+    const contents = typeof f.contents === 'string' ? f.contents : new TextDecoder('utf-8', { fatal: true }).decode(f.contents);
+    steps.push({ kind: 'create', path: f.path, contents, owner: 'generated' });
+  }
+  // 1. the tools, at compat.json versions, first in the plan
+  // Chosen for the project as the plan leaves it (issue #31): the files on disk under the source globs, and the ones
+  // this plan creates there (steps 2-5, and the plan's other steps in ctx.plannedFiles), so a first states page is
+  // markup the tools must lint.
+  const sourceGlobs = web?.source ?? [];
+  const planned = [...steps.flatMap((s) => (s.kind === 'create' ? [s.path] : [])), ...ctx.plannedFiles.keys()];
+  const kinds = kindsOf([...new Set([...(await expandRepoGlobs(root, sourceGlobs)), ...planned.filter((f) => sourceGlobs.some((g) => path.posix.matchesGlob(f, g)))])]);
   const tools = requiredTools(project, {
     markup: kinds.markup.length > 0,
     scss: kinds.css.some((f) => f.endsWith('.scss')),
@@ -312,25 +382,8 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   if (pkgJson === null || pkgJson === undefined) throw new Error(`${manifest} is missing; the web tools install as pinned dev dependencies, so create it first`);
   const pinStep = devDependencyPinsStep(pkgJson, pins, packageDir);
   if (!('kind' in pinStep)) throw new Error(pinStep.reason);
-  steps.push(pinStep);
-  steps.push({ ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
+  steps.unshift(pinStep, { ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
 
-  // 2. the kit files; 3. the project's stylelint config
-  for (const f of kitWebFiles(project, packageDir)) steps.push({ kind: 'create', path: f.path, contents: f.contents, owner: 'kit' });
-  steps.push({ kind: 'create', path: at('stylelint.config.mjs'), contents: "export { default } from './izzy-ds.stylelint.config.mjs';\n", owner: 'project' });
-
-  // 4. the states route
-  if (gallery.kind === 'astro') {
-    steps.push({ kind: 'create', path: at('src/pages/[locale]/izzy-ds/states/[component]/[state].astro'), contents: statesPage(await template('astro/states-page.astro'), config.locales, pseudoLocaleOf(parsed, config)), owner: 'kit' });
-    steps.push({ kind: 'create', path: at('src/pages/izzy-ds/states/index.json.ts'), contents: await template('astro/states-index.ts'), owner: 'kit' });
-  }
-
-  // 5. the pseudo-locale
-  for (const f of await pseudoFiles(root, withPatch)) {
-    // pseudoFiles writes JSON text (JSON.stringify), so contents is always a string here
-    const contents = typeof f.contents === 'string' ? f.contents : new TextDecoder('utf-8', { fatal: true }).decode(f.contents);
-    steps.push({ kind: 'create', path: f.path, contents, owner: 'generated' });
-  }
   const next: string[] = [];
   if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {

@@ -211,7 +211,7 @@ Read `.izzy-ds/plan.diff` again. For this Astro project, the 33 steps are:
 - **Tokens**, from your approved proposal: `tokens/izzy-ds.resolver.json`, the brand's token file, the appearance file, `tokens/aliases.json`, and the two check inputs `tokens/tests/core.json` and `tokens/contrast.json`.
 - **Foundation specs:** `specs/foundations/` has `color.md`, `typography.md`, `spacing.md`, `motion.md`, `elevation.md`, `accessibility.md` and `i18n.md`.
 - **The web tools:** an edit of `package.json` that adds the exact versions izzy-ds pins to `devDependencies` (stylelint, `stylelint-declaration-strict-value`, impeccable, `postcss-html`, `@playwright/test` and `@axe-core/playwright`; the diff shows each line), then one `npm install`, which rewrites `package-lock.json`. Then `izzy-ds.stylelint.config.mjs` and `stylelint.config.mjs`, and the runner files `.izzy-ds/web/playwright.config.mjs` and `rendered.spec.mjs`.
-- **The states page**, which the rendered checks load: `src/pages/[locale]/izzy-ds/states/[component]/[state].astro` and `src/pages/izzy-ds/states/index.json.ts`. Also `src/i18n/en-XA.json`, the pseudo-locale catalog, and a change to `astro.config.mjs` that adds that locale when `IZZY_DS_PSEUDO` is set.
+- **The states page**, which the rendered checks load: `src/pages/[locale]/izzy-ds/states/[component]/[state].astro` and `src/pages/izzy-ds/states/index.json.ts`. Also `src/i18n/en-XA.json`, the pseudo-locale catalog, and a change to `astro.config.mjs` that adds that locale when `IZZY_DS_PSEUDO` is set. izzy-ds makes that change only when `i18n.locales` is a literal array; any other value (an imported list, a variable, a call) may already add the locale, so izzy-ds leaves the file as it is and the plan's next steps name the line and the change to make.
 - **CI and agents:** `.github/workflows/izzy-ds-web.yml` and `izzy-ds.yml`, `.claude/settings.json` and `.codex/hooks.json`, a block in `PRODUCT.md`, and a last command, `izzy-ds build`.
 
 The prefix in `.izzy-ds/config.json` comes from your `package.json` name (the run's was `izzydsfixturewebinstallastro`). Pass `--prefix <prefix>` to choose your own.
@@ -377,6 +377,8 @@ It needs three things from you, for each component:
 
    On the `en-XA` page it rendered `⟦Šķîþ ţö ɱåîñ çöñţéñţ Šķîþţöɱ⟧`.
 
+   The states page renders the gallery file in a bare document, with none of your layouts, so none of the stylesheets a layout loads (the token CSS, fonts, base styles) reach it. Only the component's own scoped `<style>` comes along. If the component needs your global stylesheets, the gallery file imports them itself; with more than one component, put the imports in one frame component and render every gallery's states inside it. Without them, axe, the screenshots and impeccable check the component unstyled.
+
 3. **A states file** beside it, `SkipLink.states.ts`, that lists each state with its props. `SkipLink` has one state and no props:
 
    ```ts
@@ -394,7 +396,7 @@ NOT-RUN  web:rendered:gallery  the gallery shows no state of SkipLink, so none i
 izzy-ds never downloads a browser. The rendered stage uses Chromium from your project's own Playwright. If it isn't installed, `check` says so and names the command:
 
 ```text
-NOT-RUN  web:rendered:browser  Playwright's headless chromium (chromium_headless_shell-1248) isn't installed in <your browsers folder>, and izzy-ds never downloads a browser; install it with the project's own Playwright, from the repo root: node node_modules/@playwright/test/cli.js install chromium, or run the check in the pinned Playwright image the generated web workflow uses
+NOT-RUN  web:rendered:browser  Playwright's headless chromium (chromium_headless_shell-1248) isn't installed in <your browsers folder>, and izzy-ds never downloads a browser; install it with the project's own Playwright, from the repo root: node ./node_modules/@playwright/test/cli.js install chromium, or run the check in the pinned Playwright image the generated web workflow uses
 ```
 
 That unit is blocking, so the check exits 1. Run the command it names, from the project's root, then check again. The run didn't run it: the machine already had Chromium for this Playwright, and the message above came from pointing `PLAYWRIGHT_BROWSERS_PATH` at an empty folder. The revision (`1248` here) belongs to the Playwright version izzy-ds pins, 1.64.1.

@@ -13,7 +13,10 @@
 // izzy-ds re-raises the signal only once it has reaped each child it killed (up to 1 s), so none is left a zombie where
 // PID 1 reaps nothing.
 // An exit of izzy-ds itself can't wait: it kills every tracked group at once.
-import type { ChildProcess } from 'node:child_process';
+// On Windows, which has no process groups or signals, ending a child's group is `taskkill /T /F` of its tree
+// (treeKillCommand): the child and what it started, at once, for every tracked child (the build, the server, the scan).
+import { spawnSync, type ChildProcess } from 'node:child_process';
+import path from 'node:path';
 
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const POLL_MS = 50;
@@ -42,6 +45,11 @@ function groupAlive(child: ChildProcess): boolean {
  */
 export function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined || released.has(child)) return;
+  // Windows has no process groups or signals: the child's tree ends at once, whatever the signal (PR #47 review W02)
+  if (process.platform === 'win32') {
+    killTree(child);
+    return;
+  }
   try {
     process.kill(-child.pid, signal);
   } catch {
@@ -50,6 +58,32 @@ export function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
     } catch {
       // gone already
     }
+  }
+}
+
+/**
+ * The command that ends process `pid` and every process it started, forced, on Windows: `taskkill /pid <pid> /T /F`,
+ * by its absolute path in the system directory (`%SystemRoot%\\System32`, else `%windir%`), never looked up through
+ * PATH. null when the system directory isn't an absolute Windows path: then nothing runs.
+ */
+export function treeKillCommand(pid: number, env: NodeJS.ProcessEnv = process.env): [string, string[]] | null {
+  const system = env.SystemRoot || env.windir;
+  if (system === undefined || !path.win32.isAbsolute(system) || !/^[A-Za-z]:\\/.test(system)) return null;
+  return [path.win32.join(system, 'System32', 'taskkill.exe'), ['/pid', String(pid), '/T', '/F']];
+}
+
+// Synchronous, so it also runs from an 'exit' listener; a tree already gone, or no taskkill, leaves at most the child to
+// end, as child.kill does.
+function killTree(child: ChildProcess): void {
+  const cmd = child.pid === undefined ? null : treeKillCommand(child.pid);
+  if (cmd !== null) {
+    const done = spawnSync(cmd[0], cmd[1], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+    if (done.error === undefined && done.status === 0) return;
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // gone already
   }
 }
 

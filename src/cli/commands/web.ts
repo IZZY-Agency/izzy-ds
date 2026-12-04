@@ -4,7 +4,7 @@
 import type { Command } from 'commander';
 import { adapters as registered } from '../../adapters/index.js';
 import { SCREENSHOTS_DIR } from '../../adapters/web/rendered/plan-file.js';
-import { runRendered } from '../../adapters/web/rendered/run-rendered.js';
+import { runRendered, updateBlockers } from '../../adapters/web/rendered/run-rendered.js';
 import type { Adapter, AdapterContext } from '../../core/adapter.js';
 import { checkPackageDir } from '../../check/files.js';
 import { prepareAdapters } from '../../check/prepare.js';
@@ -20,7 +20,6 @@ import { cliCommand, printedTexts } from '../../lifecycle/package.js';
 import { exitCodeTwo, line, plural, processIO } from '../command-io.js';
 
 const SHOTS = SCREENSHOTS_DIR;
-const STAGE_UNIT = /^web:rendered:(setup|specs|browser|gallery)$/;
 
 /** `render` is the Playwright run; only a test replaces it. */
 export async function updateScreenshotsCommand(o: {
@@ -73,12 +72,11 @@ export async function updateScreenshotsCommand(o: {
     if (gate.errors.length > 0) return 2;
     const results = await (o.render ?? runRendered)(web.ctx as AdapterContext<never>, { update: true });
 
-    const isShot = (u: CheckUnitResult) => u.unit.endsWith('#screenshot');
-    const shots = results.filter((u) => isShot(u) && u.outcome === 'pass');
-    // what stopped the stage (an error, or a stage-level unit that couldn't run) leaves no complete set of screenshots,
-    // and so does any screenshot unit that didn't record its screenshot (F04: a page that never stabilised, a
-    // screenshot that couldn't be written)
-    const broken = results.filter((u) => u.outcome === 'error' || (u.outcome === 'not-run' && STAGE_UNIT.test(u.unit)) || (isShot(u) && u.outcome !== 'pass'));
+    const shots = results.filter((u) => u.unit.endsWith('#screenshot') && u.outcome === 'pass');
+    // what refuses the update is the rule runRendered publishes by (updateBlockers): an error, a stage-level unit that
+    // couldn't run, a screenshot unit that didn't record (F04), a spec state the gallery doesn't give and no gap excuses
+    // (issue #33; PR #47 review W04, W05, W11)
+    const broken = updateBlockers(results);
     const why = (u: CheckUnitResult) => [u.detail, ...u.findings.map((f) => f.message)].filter((s) => s !== undefined && s !== '').join('; ') || u.outcome;
     for (const u of broken) o.err(line(`izzy-ds web update-screenshots: ${u.unit}: ${text(why(u))}`));
     if (broken.length > 0) return 2;

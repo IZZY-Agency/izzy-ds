@@ -32,7 +32,7 @@
 // never leaves a result keyed to inputs it may not have seen.
 import type { CheckScope, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
-import { cacheKey, readCache, writeCache, type CacheUse } from './cache.js';
+import { cacheKey, dropCache, readCache, writeCache, type CacheUse } from './cache.js';
 import { createDigester, type Digester } from './digest.js';
 import { galleryGlobs, matchesAny } from './files.js';
 import {
@@ -175,8 +175,11 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
     }
   }
 
-  if (call !== null && failed === null && digests !== null && extras !== undefined && writes) {
-    await store(input, p, call, toRun, new Set(onP), fresh, digests, extras);
+  if (call !== null && digests !== null && extras !== undefined && writes) {
+    const stored = failed === null && (await store(input, p, call, toRun, new Set(onP), fresh, digests, extras));
+    // a call that owed the platform-wide answer and didn't store one (no answer, a throw, a platform-wide gap, an input
+    // that changed) drops the '@platform' entry it could not refresh, so no later run reuses it (PR #47 review W12)
+    if (!stored && (call.all || call.files.length > 0)) await dropCache(root, cacheKey(p, PLATFORM_SUBJECT, tier));
   }
 
   // Fresh units win over cached ones with the same id (an adapter that rendered more than it was asked), so no unit id
@@ -199,7 +202,8 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
 }
 
 // Component units under their component, for each component the call rendered, when it returned at least one unit
-// and every one passed or failed. The rest under '@platform', when the call started the platform-wide work. A unit
+// and every one passed or failed. The rest under '@platform', when the call started the platform-wide work and
+// returned at least one unit. A unit
 // of a gallery entry with no spec on `p` (a screen) is platform-wide work that no digest covers: it's never stored,
 // and a call that rendered one never writes '@platform', so the next run renders the routes and the screens again.
 // Any platform-wide unit (non-component or spec-less) that isn't pass or fail stores nothing at all. Each entry is
@@ -214,14 +218,14 @@ async function store(
   fresh: CheckUnitResult[],
   digests: { components: Map<string, string>; platform: string },
   extras: DigestExtras,
-): Promise<void> {
+): Promise<boolean> {
   const { root, tier, graph } = input;
   const specless = (u: CheckUnitResult) => {
     const name = componentOf(u, p);
     return name !== null && !specced.has(name);
   };
   // a platform-wide gap: this run's results aren't complete for the platform, so none of them is stored
-  if (fresh.some((u) => (componentOf(u, p) === null || specless(u)) && !ran(u))) return;
+  if (fresh.some((u) => (componentOf(u, p) === null || specless(u)) && !ran(u))) return false;
   const after = createDigester(root);
   // false when an input changed, or can no longer be read, since the digest before the render
   const unchanged = (digest: () => Promise<string>, before: string) => digest().then((d) => d === before, () => false);
@@ -242,10 +246,15 @@ async function store(
       writes.push(write(n, () => componentDigest(graph, after, p, n, extras), digests.components.get(n)!, us));
     }
   }
-  if ((call.all || call.files.length > 0) && storable(platformWide) && !fresh.some(specless)) {
-    writes.push(write(PLATFORM_SUBJECT, () => platformDigest(graph, after, p, extras), digests.platform, platformWide));
+  // A call that answered nothing at all stores no '@platform' (issue #36): an adapter's [] to a files call may be one that
+  // owed a platform-wide not-run. An adapter confirms that nothing platform-wide is owed with a unit (the web adapter's
+  // `web:rendered:routes` pass, PR #47 review W12), which is stored like any other answer.
+  let platform: Promise<boolean> = Promise.resolve(false);
+  if ((call.all || call.files.length > 0) && fresh.length > 0 && storable(platformWide) && !fresh.some(specless)) {
+    platform = write(PLATFORM_SUBJECT, () => platformDigest(graph, after, p, extras), digests.platform, platformWide);
   }
   await Promise.all(writes); // a failed write is a miss next run, never an error
+  return platform; // whether '@platform' now holds this call's answer
 }
 
 /**

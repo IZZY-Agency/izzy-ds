@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -175,5 +175,27 @@ describe('serveStatic', () => {
     const s = await serveStatic(dir);
     await s.stop();
     await expect(fetch(s.url)).rejects.toThrow();
+  });
+});
+
+// PR #47 review W03: a URL that can't be polled is refused before anything is spawned, so no failed startup leaves a
+// server running. The serve command is a test input: it writes its pid, then stays up without listening.
+describe('startServer with a URL it cannot poll (W03)', () => {
+  it('refuses it before spawning, and nothing is left running', async () => {
+    const dir = tempDir('izzy-ds-serve-');
+    const pidFile = path.join(dir, 'pid');
+    const cmd = ['node', '-e', `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`];
+    let pid: number | null = null;
+    try {
+      await expect(startServer(cmd, dir, 'http://127.0.0.1:99999', 800, {})).rejects.toBeInstanceOf(ServerError);
+      try {
+        pid = Number(readFileSync(pidFile, 'utf8'));
+      } catch {
+        pid = null; // never started
+      }
+      expect(pid === null || !alive(pid)).toBe(true);
+    } finally {
+      if (pid !== null && alive(pid)) process.kill(pid, 'SIGKILL');
+    }
   });
 });

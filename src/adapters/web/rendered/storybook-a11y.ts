@@ -807,10 +807,10 @@ export async function runStorybookA11y(
   if (stories.length === 0 || runs.length === 0) return out;
 
   const modules = {
-    storybookTest: specifier(resolveFromProject(dir, '@storybook/addon-vitest/vitest-plugin')),
-    playwright: specifier(resolveFromProject(dir, '@vitest/browser-playwright')),
+    storybookTest: specifier(resolveFromProject(dir, '@storybook/addon-vitest/vitest-plugin', ctx.root)),
+    playwright: specifier(resolveFromProject(dir, '@vitest/browser-playwright', ctx.root)),
   };
-  const vitest = await binOf(dir, 'vitest');
+  const vitest = await binOf(dir, 'vitest', undefined, ctx.root);
   const viteConfig = await existingFile(dir, VITE_CONFIGS);
   const viteConfigPath = viteConfig === null ? undefined : await resolveInside(dir, viteConfig);
   const files = new Map<string, string>(); // importPath -> repo-relative

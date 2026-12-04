@@ -136,6 +136,8 @@ export async function runBuild(cmd: string[], cwd: string, env: Record<string, s
  * the first answer, or no answer within `timeoutMs`, is a ServerError and the child's process group is gone.
  */
 export async function startServer(cmd: string[], cwd: string, url: string, timeoutMs: number, env: Record<string, string>): Promise<Running> {
+  // a URL that can't be polled is refused before anything is spawned (PR #47 review W03)
+  if (!URL.canParse(url)) throw new ServerError(cmd, `${url} is not a URL a server can answer at`);
   if (await answers(url)) throw new ServerError(cmd, `${url} already in use`);
   const c = launch(cmd, cwd, env);
   let exitedFirst = false;
@@ -143,26 +145,31 @@ export async function startServer(cmd: string[], cwd: string, url: string, timeo
     exitedFirst = true;
   });
   const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (exitedFirst) {
-      const code = await c.exited;
-      throw new ServerError(cmd, exitMessage(cmd, code, c.stderr()));
+  try {
+    for (;;) {
+      if (exitedFirst) {
+        const code = await c.exited;
+        throw new ServerError(cmd, exitMessage(cmd, code, c.stderr()));
+      }
+      if (await answers(url)) {
+        if (exitedFirst) continue; // answered by something else while the child died: report the exit
+        break;
+      }
+      if (Date.now() >= deadline) {
+        const elsewhere = await answersElsewhere(url);
+        // the hint joins the message through withHint, the one joiner (test/check/hints.test.ts)
+        const hint = elsewhere.length === 0 ? '' : `it answers at ${elsewhere.join(' and ')}: ` +
+          `make the server listen on ${LOOPBACK} (astro preview: --host ${LOOPBACK}) and set baseUrl to http://${LOOPBACK}:<port>, ` +
+          `since localhost can resolve to ::1 for the server and to ${LOOPBACK} only for the client`;
+        const unanswered = withHint(`${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms`, hint);
+        throw new ServerError(cmd, `${unanswered}${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
+      }
+      await Promise.race([sleep(POLL_MS), c.exited]);
     }
-    if (await answers(url)) {
-      if (exitedFirst) continue; // answered by something else while the child died: report the exit
-      break;
-    }
-    if (Date.now() >= deadline) {
-      const elsewhere = await answersElsewhere(url);
-      await terminate(c);
-      // the hint joins the message through withHint, the one joiner (test/check/hints.test.ts)
-      const hint = elsewhere.length === 0 ? '' : `it answers at ${elsewhere.join(' and ')}: ` +
-        `make the server listen on ${LOOPBACK} (astro preview: --host ${LOOPBACK}) and set baseUrl to http://${LOOPBACK}:<port>, ` +
-        `since localhost can resolve to ::1 for the server and to ${LOOPBACK} only for the client`;
-      const unanswered = withHint(`${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms`, hint);
-      throw new ServerError(cmd, `${unanswered}${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
-    }
-    await Promise.race([sleep(POLL_MS), c.exited]);
+  } catch (err) {
+    // every failed startup ends the child, whatever threw (its exit, the timeout, or its diagnostics)
+    await terminate(c);
+    throw err;
   }
   return { url, pid: c.child.pid ?? null, stop: () => terminate(c) };
 }

@@ -38,9 +38,13 @@ const relPath = z.string().min(1).refine(
   { message: 'must be a relative path inside the package, without ".."' },
 );
 const argv = z.array(z.string().min(1)).min(1);
+// a port from 1 to 65535: any other can't be polled, so no server is started for it (PR #47 review W03)
 const baseUrl = z.string().regex(/^http:\/\/(localhost|127\.0\.0\.1):\d{1,5}$/, {
   message: 'must be http://localhost:<port> or http://127.0.0.1:<port>',
-});
+}).refine((u) => {
+  const port = Number(u.slice(u.lastIndexOf(':') + 1));
+  return port >= 1 && port <= 65535;
+}, { message: 'must name a port from 1 to 65535' });
 const urlPath = z.string().refine((p) => p.startsWith('/'), { message: 'must be a URL path starting with "/"' });
 
 const gallery = z.discriminatedUnion('kind', [

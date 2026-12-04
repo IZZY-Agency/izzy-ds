@@ -60,13 +60,16 @@ describe('izzy-ds web update-screenshots', () => {
   });
 
   it('runs the rendered stage in update mode with the web entry of the project, every component, at the tier', async () => {
-    const r = await run('nightly', 'linux', [unit('web:rendered:Button/default@x#screenshot', 'pass'), unit('web:rendered:Button/default@x', 'pass')]);
+    const r = await run('nightly', 'linux', [
+      unit('web:rendered:Button/default@x#screenshot', 'pass'), unit('web:rendered:Button/default@x', 'pass'),
+      unit('web:rendered:Button/disabled@x#screenshot', 'pass'), unit('web:rendered:Button/disabled@x', 'pass'),
+    ]);
     expect(r.calls).toHaveLength(1);
     expect(r.calls[0]!.mode).toEqual({ update: true });
     expect(r.calls[0]!.ctx).toMatchObject({ root, tier: 'nightly', scope: { all: true } });
     expect(r.calls[0]!.ctx.specs.length).toBeGreaterThan(0); // the project's real specs
     expect(r.code).toBe(0);
-    expect(r.out).toContain('recorded 1 screenshot ');
+    expect(r.out).toContain('recorded 2 screenshots ');
     expect(r.out).toContain('.izzy-ds/web/screenshots');
   });
 
@@ -78,6 +81,23 @@ describe('izzy-ds web update-screenshots', () => {
     expect(notRun.code).toBe(2);
     expect(notRun.err).toContain('web:rendered:browser: Playwright\'s Chromium is not installed');
     expect(notRun.out).not.toContain('recorded');
+    // issue #33: the project's build and server are prerequisites too
+    for (const id of ['web:rendered:build', 'web:rendered:server']) {
+      const r = await run('pr', 'linux', [unit(id, 'error', 'exited with code 3 (test input)')]);
+      expect(r.code).toBe(2);
+      expect(r.err).toContain(`${id}: exited with code 3 (test input)`);
+    }
+  });
+
+  // Issue #33, item 3. Invariant: the updater reports a complete recording only when every state of every web spec has
+  // a rendered unit, as check's coverage (stateCoverage) asks; a state the gallery doesn't give is named, exit 2.
+  it("exits 2 and names a spec state the gallery gave no unit, as check's coverage would", async () => {
+    // the fixture's Button spec declares default and disabled; the gallery here gave default only, so runRendered
+    // stopped with the coverage unit (uncoveredStates, PR #47 review W04) (test input)
+    const r = await run('pr', 'linux', [unit('web:coverage:Button/disabled', 'not-run', 'no rendered unit for this state')]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('web:coverage:Button/disabled: no rendered unit for this state');
+    expect(r.out).not.toContain('recorded');
   });
 
   // Codex review of PR #29, F11: the updater compares the project's tools with compat.json as check does, before

@@ -728,7 +728,7 @@ export function childCompiler(spec: CompilerSpec): (req: CompileRequest) => Prom
   if (spec.lang === 'scss') {
     let loading: Promise<SassModule> | undefined;
     const load = async () => {
-      const mod = await importFromProject<SassModule & { default?: SassModule }>(p.dir, spec.compiler);
+      const mod = await importFromProject<SassModule & { default?: SassModule }>(p.dir, spec.compiler, p.root);
       return typeof mod.compileStringAsync === 'function' ? mod : mod.default!;
     };
     return async (req) => {
@@ -764,10 +764,10 @@ export function childCompiler(spec: CompilerSpec): (req: CompileRequest) => Prom
 
   let loading: Promise<{ less: LessModule; requireResolve: (spec: string) => string | null; cwdIsRoot: boolean }> | undefined;
   const load = async () => {
-    const mod = await importFromProject<{ default?: LessModule } & Partial<LessModule>>(p.dir, spec.compiler);
+    const mod = await importFromProject<{ default?: LessModule } & Partial<LessModule>>(p.dir, spec.compiler, p.root);
     const less = (typeof mod.render === 'function' ? mod : mod.default) as LessModule;
     // Less's `require.resolve`, from its own directory, as Node's CommonJS resolution (NODE_PATH not read)
-    const lessDir = path.dirname(resolveFromProject(p.dir, spec.compiler));
+    const lessDir = path.dirname(resolveFromProject(p.dir, spec.compiler, p.root));
     const cjs = new ResolverFactory({ conditionNames: ['node', 'require'], extensions: ['.js', '.json', '.node'], nodePath: false });
     const requireResolve = (s: string) => cjs.sync(lessDir, s).path ?? null;
     let cwdIsRoot: boolean;
@@ -1093,7 +1093,7 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       try {
         const found = await toolPackage(p.dir, name);
         if (found === null) continue;
-        resolveFromProject(p.dir, name); // it has an entry to load
+        resolveFromProject(p.dir, name, p.root); // it has an entry to load
         version = found.version;
       } catch (err) {
         if (err instanceof ToolRefusedError) {
