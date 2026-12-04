@@ -1,0 +1,81 @@
+---
+// Card: one service, after izzy.agency's services list (.acc-num, .acc-title, .acc-subtitle and the "VIEW DETAILS"
+// link, src/components/Accordion.astro and src/styles/components.css at b078e5c) on the bordered card of its product
+// grid (.product-card). The link's accessible name is its text followed by the title, so twelve links never read alike.
+// `state: 'hover'` forces the hover state for the gallery; it mirrors :hover.
+import { localeOf, useTranslations } from '../i18n/t';
+
+interface Props {
+  num: string;
+  title: string;
+  subtitle: string;
+  href: string;
+  /** The heading level of the title within its page. */
+  level?: 2 | 3;
+  state?: 'hover';
+}
+
+const { num, title, subtitle, href, level = 3, state } = Astro.props;
+const t = useTranslations(localeOf(Astro.currentLocale));
+const Heading = level === 2 ? 'h2' : 'h3';
+const id = `card-${num}`;
+---
+<article class="card" data-state={state}>
+  <span class="num" translate="no">{num}</span>
+  <Heading class="title" id={`${id}-title`}>{title}</Heading>
+  <p class="subtitle">{subtitle}</p>
+  <a class="link" {href} id={`${id}-link`} aria-labelledby={`${id}-link ${id}-title`}>{t('accordion.viewDetails')}</a>
+</article>
+
+<style>
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--izzy-space-stack-xs);
+    padding: var(--izzy-space-stack-xl);
+    border: var(--izzy-border-width-default) solid var(--border);
+    border-radius: var(--izzy-radius-surface);
+    background: var(--bg);
+  }
+
+  .num {
+    color: var(--izzy-color-text-link);
+    font: var(--izzy-typography-label);
+    font-weight: normal;
+    letter-spacing: var(--izzy-letter-spacing-nav);
+  }
+
+  .title {
+    margin: 0;
+    font: var(--izzy-typography-title);
+    transition: color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  .subtitle {
+    margin: 0;
+    color: var(--fg-body);
+  }
+
+  .link {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    min-block-size: var(--izzy-size-target-web);
+    min-inline-size: var(--izzy-size-target-web);
+    margin-block-start: var(--izzy-space-stack-xs);
+    border-block-end: var(--izzy-border-width-default) solid currentcolor;
+    color: var(--muted);
+    font: var(--izzy-typography-label);
+    font-weight: normal;
+    letter-spacing: var(--izzy-letter-spacing-label);
+    text-decoration: none;
+    transition: color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  .card:hover .title,
+  .card[data-state='hover'] .title,
+  .card:hover .link,
+  .card[data-state='hover'] .link {
+    color: var(--izzy-color-text-link);
+  }
+</style>

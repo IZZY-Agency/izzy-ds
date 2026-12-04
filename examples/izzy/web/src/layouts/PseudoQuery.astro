@@ -1,0 +1,17 @@
+---
+// Rendered only when the rendered stage builds the app (IZZY_DS_PSEUDO=1): sets <html> from the page query, as the
+// kit's states page does, so a route renders in the brand, appearance and direction the matrix asks for. Playwright has
+// no right-to-left emulation, so the page itself sets dir.
+---
+<script>
+  import { appearanceAttributes } from 'izzy-ds/web/appearance';
+
+  const query = new URLSearchParams(location.search);
+  const html = document.documentElement;
+  const theme = query.get('theme');
+  if (theme !== null) for (const [name, value] of Object.entries(appearanceAttributes(theme))) html.setAttribute(name, value);
+  const brand = query.get('brand');
+  if (brand !== null) html.setAttribute('data-brand', brand);
+  const dir = query.get('dir');
+  if (dir === 'ltr' || dir === 'rtl') html.setAttribute('dir', dir);
+</script>

@@ -1,0 +1,18 @@
+---
+// EmptyState's gallery: izzy.agency's 404 message and its two next steps.
+import EmptyState from '../../components/EmptyState.astro';
+import { localeOf, useTranslations } from '../../i18n/t';
+import GalleryFrame from '../GalleryFrame.astro';
+
+const locale = localeOf(Astro.currentLocale);
+const t = useTranslations(locale);
+const fr = locale === 'fr';
+---
+<GalleryFrame>
+  <EmptyState
+    label={t('error.404.label')}
+    description={t('error.404.desc')}
+    primary={{ label: t('error.404.goHome'), href: `https://izzy.agency/${fr ? 'fr' : 'en'}/` }}
+    secondary={{ label: t('error.404.contactUs'), href: `https://izzy.agency/${fr ? 'fr/contactez-nous' : 'en/contact'}/` }}
+  />
+</GalleryFrame>

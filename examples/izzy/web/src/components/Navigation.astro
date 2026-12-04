@@ -1,0 +1,146 @@
+---
+// Navigation: the site header, after izzy.agency's Nav.astro and LangSwitcher.astro (src/styles/nav.css at b078e5c):
+// the logo, the main links, the EN/FR switch and the contact link. The example has only the services page of its own,
+// so the other links go to the same pages on izzy.agency, with the site's localized slugs (src/i18n/slugs.ts).
+// The language codes EN and FR are codes, not copy: they carry translate="no" and their own lang.
+// `state: 'focus'` forces focus on the first link for the gallery; it mirrors :focus-visible.
+import Logo from '../assets/Logo.svg';
+import { localeOf, useTranslations } from '../i18n/t';
+
+interface Props {
+  /** The locale-free path of the current page, e.g. `services/`, for the language switch. */
+  path: string;
+  active?: 'services';
+  state?: 'focus';
+}
+
+const { path, active, state } = Astro.props;
+const locale = localeOf(Astro.currentLocale);
+const t = useTranslations(locale);
+const SITE = 'https://izzy.agency';
+const fr = locale === 'fr';
+const site = (en: string, frSlug: string) => `${SITE}/${fr ? 'fr' : 'en'}/${fr ? frSlug : en}/`;
+const links = [
+  { key: 'nav.capabilities', href: `/${locale}/services/`, current: active === 'services' },
+  { key: 'nav.caseStudies', href: site('case-studies', 'etudes-de-cas'), current: false },
+  { key: 'nav.products', href: site('products', 'produits'), current: false },
+  { key: 'nav.blog', href: site('blog', 'blog'), current: false },
+  { key: 'nav.about', href: site('about', 'a-propos'), current: false },
+];
+const languages = [
+  { code: 'en', label: t('nav.switchToEnglish') },
+  { code: 'fr', label: t('nav.switchToFrench') },
+];
+---
+<header class="navigation">
+  <a class="logo" href={`${SITE}/${fr ? 'fr' : 'en'}/`} aria-label={t('nav.logoLabel')} data-state={state}>
+    <img src={Logo.src} alt="" width="129" height="14" />
+  </a>
+  <nav aria-label={t('nav.mainNavLabel')}>
+    <ul class="links">
+      {
+        links.map((l) => (
+          <li>
+            <a class="link" href={l.href} aria-current={l.current ? 'page' : undefined}>{t(l.key)}</a>
+          </li>
+        ))
+      }
+    </ul>
+    <ul class="languages">
+      {
+        languages.map((l) => (
+          <li>
+            <a class="link" href={`/${l.code}/${path}`} hreflang={l.code} lang={l.code} translate="no" aria-label={l.label} aria-current={l.code === locale ? 'true' : undefined}>
+              {l.code.toUpperCase()}
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+    <a class="contact" href={site('contact', 'contactez-nous')}>{t('nav.contact')}</a>
+  </nav>
+</header>
+
+<style>
+  .navigation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--izzy-space-inline-md);
+    min-block-size: var(--izzy-size-nav-height);
+    padding-inline: var(--izzy-space-page-gutter);
+    border-block-end: var(--izzy-border-width-default) solid var(--border);
+    background: var(--bg);
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+    min-block-size: var(--izzy-size-target-web);
+    min-inline-size: var(--izzy-size-target-web);
+  }
+
+  .logo img {
+    display: block;
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--izzy-space-inline-lg);
+  }
+
+  ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--izzy-space-inline-lg);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .languages {
+    gap: var(--izzy-space-inline-sm);
+  }
+
+  .link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: var(--izzy-size-target-web);
+    min-inline-size: var(--izzy-size-target-web);
+    border-block-end: var(--izzy-border-width-default) solid transparent;
+    color: var(--muted);
+    font: var(--izzy-typography-label);
+    font-weight: normal;
+    letter-spacing: var(--izzy-letter-spacing-nav);
+    text-decoration: none;
+    transition: color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  .link:hover,
+  .link[aria-current] {
+    border-block-end-color: currentcolor;
+    color: var(--izzy-color-text-link);
+  }
+
+  .contact {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: var(--izzy-size-target-web);
+    padding-inline: var(--izzy-space-inline-sm);
+    background: var(--izzy-color-action-primary);
+    color: var(--izzy-color-text-on-action);
+    font: var(--izzy-typography-label);
+    letter-spacing: var(--izzy-letter-spacing-nav);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .logo[data-state='focus'] {
+    outline: var(--izzy-focus-ring-width) solid var(--izzy-color-focus-ring);
+    outline-offset: var(--izzy-focus-ring-offset);
+  }
+</style>

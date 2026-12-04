@@ -1,0 +1,18 @@
+---
+// Card's gallery: the first service of the page's locale (izzy.agency's services list).
+import Card from '../../components/Card.astro';
+import { localeOf, servicesOf } from '../../i18n/t';
+import GalleryFrame from '../GalleryFrame.astro';
+
+interface Props {
+  state?: 'hover';
+}
+
+const { state } = Astro.props;
+const locale = localeOf(Astro.currentLocale);
+const [service] = servicesOf(locale);
+if (service === undefined) throw new Error(`no services for ${locale}`);
+---
+<GalleryFrame>
+  <Card num={service.num} title={service.title} subtitle={service.subtitle} href={`/${locale}/services/${service.slug}/`} {state} />
+</GalleryFrame>

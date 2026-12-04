@@ -1,0 +1,22 @@
+---
+// Button's gallery: each state of the primary action ("BOOK A SCOPING CALL", the services page's CTA) and, where the
+// state applies to a link, of the secondary action ("CONTACT US", the 404 page's).
+import Button from '../../components/Button.astro';
+import { localeOf, useTranslations } from '../../i18n/t';
+import GalleryFrame from '../GalleryFrame.astro';
+
+interface Props {
+  disabled?: boolean;
+  loading?: boolean;
+  state?: 'hover' | 'focus' | 'pressed';
+}
+
+const { disabled = false, loading = false, state } = Astro.props;
+const locale = localeOf(Astro.currentLocale);
+const t = useTranslations(locale);
+const contact = `https://izzy.agency/${locale === 'fr' ? 'fr/contactez-nous' : 'en/contact'}/`;
+---
+<GalleryFrame>
+  <Button label={t('contact.cta')} type="submit" {disabled} {loading} {state} />
+  {!disabled && !loading && <Button label={t('error.404.contactUs')} variant="secondary" href={contact} {state} />}
+</GalleryFrame>

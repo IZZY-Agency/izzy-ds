@@ -1,0 +1,101 @@
+---
+// Button, after izzy.agency's .btn-primary and .btn-secondary (src/styles/components.css:8-82 at b078e5c).
+// `primary` is the filled action, `secondary` the underlined text action. With `href` it is a link; without, a button.
+// `loading` mirrors the site's contact form (contact-form.ts): the submit is disabled and reads "SENDING…" while it sends.
+// `state` forces a gallery state (hover, focus, pressed) that mirrors the matching pseudo-class.
+import { localeOf, useTranslations } from '../i18n/t';
+
+interface Props {
+  label: string;
+  variant?: 'primary' | 'secondary';
+  href?: string;
+  type?: 'button' | 'submit';
+  disabled?: boolean;
+  loading?: boolean;
+  state?: 'hover' | 'focus' | 'pressed';
+}
+
+const { label, variant = 'primary', href, type = 'button', disabled = false, loading = false, state } = Astro.props;
+const t = useTranslations(localeOf(Astro.currentLocale));
+const text = loading ? t('contactPage.formSending') : label;
+---
+{
+  href !== undefined ? (
+    <a class:list={['button', variant]} {href} data-state={state}>{text}</a>
+  ) : (
+    <button class:list={['button', variant]} {type} disabled={disabled || loading} aria-busy={loading ? 'true' : undefined} data-state={state}>
+      {text}
+    </button>
+  )
+}
+
+<style>
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--izzy-space-inline-sm);
+    border: 0;
+    border-radius: var(--izzy-radius-control);
+    font: var(--izzy-typography-label);
+    letter-spacing: var(--izzy-letter-spacing-label);
+    text-transform: uppercase;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .primary {
+    min-block-size: var(--izzy-size-control-height);
+    padding-inline: var(--izzy-space-inline-md);
+    background: var(--izzy-color-action-primary);
+    color: var(--izzy-color-text-on-action);
+    transition:
+      opacity var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard),
+      transform var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  .primary:hover,
+  .primary[data-state='hover'] {
+    opacity: 0.88;
+  }
+
+  .primary:active,
+  .primary[data-state='pressed'] {
+    transform: scale(0.97);
+  }
+
+  .secondary {
+    position: relative;
+    min-block-size: var(--izzy-size-target-web);
+    min-inline-size: var(--izzy-size-target-web);
+    padding: 0;
+    background: transparent;
+    color: var(--muted);
+    font-weight: normal;
+    transition: color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  .secondary::after {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline: 0;
+    border-block-end: var(--izzy-border-width-default) solid currentcolor;
+    content: '';
+  }
+
+  .secondary:hover,
+  .secondary[data-state='hover'] {
+    color: var(--izzy-color-text-link);
+  }
+
+  .button[data-state='focus'] {
+    outline: var(--izzy-focus-ring-width) solid var(--izzy-color-focus-ring);
+    outline-offset: var(--izzy-focus-ring-offset);
+  }
+
+  .button:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+    transform: none;
+  }
+</style>
