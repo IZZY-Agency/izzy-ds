@@ -39,7 +39,7 @@ function privateCheckpoints(plan: Plan): { done: number; writing: number | null 
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
-      else if (e.name === `progress-${plan.digest.slice(7)}.json`) out.push(JSON.parse(readFileSync(p, 'utf8')) as { done: number; writing: number | null });
+      else if (e.name.startsWith(`progress-${plan.digest.slice(7)}-`)) out.push(JSON.parse(readFileSync(p, 'utf8')) as { done: number; writing: number | null });
     }
   };
   walk(f.home);
