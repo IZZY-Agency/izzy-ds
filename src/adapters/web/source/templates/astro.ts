@@ -3,7 +3,7 @@ import { packageRoot } from '../../../../core/package-root.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, resolveFromProject, ToolMissingError } from '../../tools.js';
 import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, walkTree, type ClassSink, type Node, type ScriptLang } from './jsx.js';
-import type { StyleBlock, StyleSite } from './index.js';
+import type { ScriptBlock, StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
 import { MAX_CHAIN, MAX_NESTING, NestingError, scriptShape } from './nesting.js';
 
@@ -280,10 +280,10 @@ function elementsNamed(root: unknown, tag: string): Node[] {
   return out;
 }
 
-export function astroScriptsOf(ast: Node, text: string): { code: string; lang: ScriptLang }[] {
-  const blocks: { code: string; lang: ScriptLang }[] = [];
+export function astroScriptsOf(ast: Node, text: string): ScriptBlock[] {
+  const blocks: ScriptBlock[] = [];
   const program = ast.frontmatter?.program as Node | undefined;
-  if (program) blocks.push({ code: text.slice(program.start, program.end), lang: 'ts' });
+  if (program) blocks.push({ code: text.slice(program.start, program.end), lang: 'ts', frontmatter: true });
   for (const el of elementsNamed(ast.body, 'script')) {
     for (const child of el.children ?? []) {
       if (child.type === 'AstroScript' && isNode(child.program)) blocks.push({ code: text.slice(child.program.start, child.program.end), lang: 'ts' });

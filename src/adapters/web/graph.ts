@@ -13,7 +13,7 @@ import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
 import { htmlStylesheetLinks } from './source/templates/html.js';
 import { scriptRefusal } from './source/templates/nesting.js';
-import { parseTemplate, scriptBlocksOf, styleBlocksOf } from './source/templates/index.js';
+import { parseTemplate, scriptBlocksOf, styleBlocksOf, type ScriptBlock } from './source/templates/index.js';
 import { byCodePoint } from '../../core/order.js';
 
 export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
@@ -242,14 +242,24 @@ const isGlobMember = (n: unknown): boolean =>
   && ((!n.computed && /^glob(Eager)?$/.test(String((n.property as Node | undefined)?.name ?? '')))
     || (n.computed === true && /^glob(Eager)?$/.test(literalOf(n.property) ?? '')));
 
-function scanScript(code: string, lang: Lang, out: Imports): void {
+/**
+ * What oxc says of a `return` outside a function, which an `.astro` frontmatter may hold (a redirect, a 404 response).
+ * oxc has no option that allows it there and gives no error code, so the diagnostic is told by its text. It is a
+ * recoverable one: the tree and the module record come whole with it. graph-astro-frontmatter.test.ts pins both, so a
+ * parser upgrade that changes either fails there.
+ */
+export const RETURN_OUTSIDE_FUNCTION = "A 'return' statement can only be used within a function body.";
+
+function scanScript({ code, lang, frontmatter }: ScriptBlock, out: Imports): void {
   // a script nested deeper than oxc survives is one whose imports can't be read (PR #16 round 8: oxc aborts the process)
   if (scriptRefusal(code, lang === 'tsx' || lang === 'jsx', lang === 'ts' || lang === 'tsx') !== null) {
     out.unknownDynamic = true;
     return;
   }
-  const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false });
-  if (result.errors.some((e) => String(e.severity) === 'Error')) {
+  // Astro compiles a frontmatter inside a module, so `await` is never a name there; left to guess, oxc reads one with
+  // no import or export as a script
+  const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false, ...(frontmatter ? { sourceType: 'module' as const } : {}) });
+  if (result.errors.some((e) => String(e.severity) === 'Error' && !(frontmatter && e.message === RETURN_OUTSIDE_FUNCTION))) {
     out.unknownDynamic = true; // cannot tell what an unparsable file imports
     return;
   }
@@ -386,14 +396,14 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
     out.specifiers.push(...specs);
     add(specs, SASS_EXT.has(ext));
   } else if (ext === '.mdx') {
-    for (const block of mdxEsm(text)) scanScript(block, 'jsx', out);
+    for (const block of mdxEsm(text)) scanScript({ code: block, lang: 'jsx' }, out);
     add(out.specifiers, false);
   } else {
     const lang = SCRIPT_LANG[ext];
     // a markup file is parsed once for its script and style blocks
     const parsed = lang === undefined ? await parseTemplate(file, text, p) : null;
-    const blocks = parsed === null ? [{ code: text, lang: lang! }] : scriptBlocksOf(parsed);
-    for (const b of blocks) scanScript(b.code, b.lang, out);
+    const blocks: ScriptBlock[] = parsed === null ? [{ code: text, lang: lang! }] : scriptBlocksOf(parsed);
+    for (const b of blocks) scanScript(b, out);
     add(out.specifiers, false);
     if (MARKUP_EXT.has(ext)) {
       for (const block of parsed === null ? [] : styleBlocksOf(parsed)) {

@@ -9,6 +9,7 @@ import { prepareAdapters } from '../../src/check/prepare.js';
 import { attestCommand, type AttestCliOptions, type AttestDeps } from '../../src/cli/commands/attest.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { buildProgram } from '../../src/cli/program.js';
+import { webAdapter } from '../../src/adapters/web/index.js';
 import { loadConfig } from '../../src/core/config.js';
 import type { ResolvedSet, Spec } from '../../src/core/seams.js';
 import type { TokenResolver } from '../../src/core/token-resolvers.js';
@@ -97,6 +98,35 @@ async function attest(root: string, spec = 'Button', opts: Partial<AttestCliOpti
   return { code, io, out: io.stdout.join(''), err: io.stderr.join('') };
 }
 const exists = (root: string, rel: string) => readFile(path.join(root, rel), 'utf8').then(() => true, () => false);
+
+// The real web adapter on an Astro project. The component is the web-install-astro fixture's; the page, the spec and
+// the config are test inputs: the page holds Astro's redirect form, a `return` outside any function.
+async function astroRepo(pageFrontmatter: string): Promise<string> {
+  const component = await readFile(new URL('../fixtures/web-install-astro/src/components/SkipLink.astro', import.meta.url), 'utf8');
+  const catalog = await readFile(new URL('../fixtures/web-install-astro/src/i18n/en.json', import.meta.url), 'utf8');
+  const spec = testSpec({ name: 'SkipLink', tokens: { web: [] }, implementations: { web: 'src/components/SkipLink.astro' }, file: 'specs/components/skip-link.md' });
+  const web = { level: 'baseline', source: ['src/**/*.astro'], generated: [], components: ['src/components/*.astro'], galleries: [], translations: ['src/i18n/*.json'] };
+  return repo({
+    '.izzy-ds/config.json': JSON.stringify({ ...JSON.parse(CONFIG), platforms: { web } }),
+    'tokens-dist/registry.json': JSON.stringify(REGISTRY),
+    [spec.file]: specText(spec),
+    'specs/foundations/color.md': 'colour foundations\n',
+    'PRODUCT.md': 'product\n',
+    'DESIGN.md': 'design\n',
+    'src/components/SkipLink.astro': component,
+    'src/i18n/en.json': catalog,
+    'src/pages/index.astro': `---\n${pageFrontmatter}\n---\n`,
+  });
+}
+
+describe('izzy-ds attest on an Astro project', () => {
+  it('writes the record when a page returns a redirect from its frontmatter', async () => {
+    const root = await astroRepo("return Astro.redirect('/en/services/'); // test input");
+    const r = await attest(root, 'SkipLink', {}, deps({ adapters: [webAdapter] }));
+    expect([r.err, r.code]).toEqual(['', 0]);
+    expect(await exists(root, '.izzy-ds/reviews/skip-link.json')).toBe(true);
+  });
+});
 
 describe('izzy-ds attest', () => {
   it('writes the review record over the reviewed context and returns 0', async () => {
