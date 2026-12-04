@@ -1,22 +1,27 @@
 ---
-// Button's gallery: each state of the primary action ("BOOK A SCOPING CALL", the services page's CTA) and, where the
-// state applies to a link, of the secondary action ("CONTACT US", the 404 page's).
+// Button's gallery: the primary action ("BOOK A SCOPING CALL", the services page's CTA) and the secondary action
+// ("CONTACT US", the 404 page's), each state on the one control that has it.
 import Button from '../../components/Button.astro';
-import { localeOf, useTranslations } from '../../i18n/t';
+import { localeOf, siteLocale, useTranslations } from '../../i18n/t';
 import GalleryFrame from '../GalleryFrame.astro';
 
 interface Props {
   disabled?: boolean;
   loading?: boolean;
+  /** The forced state, on the one control a person can put in it: the primary, or the secondary link. */
   state?: 'hover' | 'focus' | 'pressed';
+  control?: 'primary' | 'secondary';
 }
 
-const { disabled = false, loading = false, state } = Astro.props;
+const { disabled = false, loading = false, state, control = 'primary' } = Astro.props;
 const locale = localeOf(Astro.currentLocale);
 const t = useTranslations(locale);
-const contact = `https://izzy.agency/${locale === 'fr' ? 'fr/contactez-nous' : 'en/contact'}/`;
+const contact = `https://izzy.agency/${siteLocale(locale) === 'fr' ? 'fr/contactez-nous' : 'en/contact'}/`;
+// A forced state shows one control, as a person produces it: one hovered, focused or pressed control at a time. Only
+// the default state shows both variants; disabled and loading exist on the native button only.
+const both = state === undefined && !disabled && !loading;
 ---
 <GalleryFrame>
-  <Button label={t('contact.cta')} type="submit" {disabled} {loading} {state} />
-  {!disabled && !loading && <Button label={t('error.404.contactUs')} variant="secondary" href={contact} {state} />}
+  {(both || control === 'primary') && <Button label={t('contact.cta')} type="submit" {disabled} {loading} {state} />}
+  {(both || control === 'secondary') && <Button label={t('error.404.contactUs')} variant="secondary" href={contact} {state} />}
 </GalleryFrame>

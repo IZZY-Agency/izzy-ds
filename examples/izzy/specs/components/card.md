@@ -40,7 +40,7 @@ The colour change takes `motion.duration.color` with `motion.easing.standard`; w
 
 ## Accessibility
 
-Role `article`; its title is a heading, so the list reads as a sequence of headed items. The link's accessible name is its text followed by the title (`aria-labelledby` on the link and the title), so twelve "VIEW DETAILS" links each name their service. The link takes focus in document order and shows the global focus ring. It is at least 24px in each direction (`a11y.min-target`). Every text pair passes AA in both appearances (tokens/contrast.json).
+Role `article`; its title is a heading, so the list reads as a sequence of headed items. The link's accessible name is its visible text followed by the title (`aria-label`, visible text first for WCAG 2.5.3), so twelve "VIEW DETAILS" links each name their service; the card uses no `id`, so a page can show one service twice. The link opens the service's own page on izzy.agency, `https://izzy.agency/<locale>/services/<slug>/`, with the locale's slug (the English one for the pseudo-locale). The link takes focus in document order and shows the global focus ring. It is at least 24px in each direction (`a11y.min-target`). Every text pair passes AA in both appearances (tokens/contrast.json).
 
 ## Internationalisation
 

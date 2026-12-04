@@ -67,13 +67,14 @@ describe('the IZZY example copy', () => {
     expect(clients.length).toBeGreaterThan(0);
     expect(new Set(clients).size).toBe(clients.length);
     expect([...clients].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(clients);
+    for (const n of clients) expect(n.trim().length, JSON.stringify(n)).toBeGreaterThan(0);
   });
 
   for (const loc of LOCALES) {
     it(`${loc}: the catalog holds exactly the listed keys, each a non-empty string`, () => {
       const c = catalog(loc);
       expect(Object.keys(c).sort()).toEqual([...KEYS].sort());
-      for (const v of Object.values(c)) expect(typeof v === 'string' && v.length > 0).toBe(true);
+      for (const v of Object.values(c)) expect(typeof v === 'string' && v.trim().length > 0).toBe(true);
     });
 
     it(`${loc}: the services are the curated 12, in site order, with only slug, num, title and subtitle`, () => {
@@ -81,7 +82,10 @@ describe('the IZZY example copy', () => {
       // the site's own slug per locale: its French 001 is `formation-ia` (izzy.agency@b078e5c src/content/services/fr.json)
       expect(s.map((x) => x.slug)).toEqual(loc === 'fr' ? ['formation-ia', ...SLUGS.slice(1)] : SLUGS);
       expect(s.map((x) => x.num)).toEqual(NUMS);
-      for (const x of s) expect(Object.keys(x).sort()).toEqual(['num', 'slug', 'subtitle', 'title']);
+      for (const x of s) {
+        expect(Object.keys(x).sort()).toEqual(['num', 'slug', 'subtitle', 'title']);
+        for (const f of ['title', 'subtitle'] as const) expect(typeof x[f] === 'string' && x[f].trim().length > 0, `${x.num} ${f}`).toBe(true);
+      }
     });
 
     it(`${loc}: no value names a client`, () => {

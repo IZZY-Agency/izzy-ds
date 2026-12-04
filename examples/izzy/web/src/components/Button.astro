@@ -1,26 +1,39 @@
 ---
 // Button, after izzy.agency's .btn-primary and .btn-secondary (src/styles/components.css:8-82 at b078e5c).
 // `primary` is the filled action, `secondary` the underlined text action. With `href` it is a link; without, a button.
-// `loading` mirrors the site's contact form (contact-form.ts): the submit is disabled and reads "SENDING…" while it sends.
+// `disabled` and `loading` exist on the native button only (button.ts refuses them on a link). `loading` mirrors the site's contact form (contact-form.ts): the submit is disabled and reads "SENDING…" while it sends.
 // `state` forces a gallery state (hover, focus, pressed) that mirrors the matching pseudo-class.
 import { localeOf, useTranslations } from '../i18n/t';
+import { buttonElement } from './button';
 
-interface Props {
+interface Common {
   label: string;
   variant?: 'primary' | 'secondary';
-  href?: string;
+  state?: 'hover' | 'focus' | 'pressed';
+}
+/** A link: it goes somewhere, so it is never disabled or loading. */
+interface LinkProps extends Common {
+  href: string;
+  disabled?: never;
+  loading?: never;
+  type?: never;
+}
+/** A native button: the only form that can be disabled or loading. */
+interface ButtonProps extends Common {
+  href?: undefined;
   type?: 'button' | 'submit';
   disabled?: boolean;
   loading?: boolean;
-  state?: 'hover' | 'focus' | 'pressed';
 }
+type Props = LinkProps | ButtonProps;
 
 const { label, variant = 'primary', href, type = 'button', disabled = false, loading = false, state } = Astro.props;
+const element = buttonElement({ href, disabled, loading }); // refuses a disabled or loading link at build time
 const t = useTranslations(localeOf(Astro.currentLocale));
 const text = loading ? t('contactPage.formSending') : label;
 ---
 {
-  href !== undefined ? (
+  element === 'a' ? (
     <a class:list={['button', variant]} {href} data-state={state}>{text}</a>
   ) : (
     <button class:list={['button', variant]} {type} disabled={disabled || loading} aria-busy={loading ? 'true' : undefined} data-state={state}>

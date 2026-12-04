@@ -1,7 +1,8 @@
 ---
 // Card: one service, after izzy.agency's services list (.acc-num, .acc-title, .acc-subtitle and the "VIEW DETAILS"
 // link, src/components/Accordion.astro and src/styles/components.css at b078e5c) on the bordered card of its product
-// grid (.product-card). The link's accessible name is its text followed by the title, so twelve links never read alike.
+// grid (.product-card). The link's accessible name is its visible text followed by the title (WCAG 2.5.3 keeps the
+// visible text first), so twelve links never read alike; the card has no id, so a page may show one service twice.
 // `state: 'hover'` forces the hover state for the gallery; it mirrors :hover.
 import { localeOf, useTranslations } from '../i18n/t';
 
@@ -18,13 +19,13 @@ interface Props {
 const { num, title, subtitle, href, level = 3, state } = Astro.props;
 const t = useTranslations(localeOf(Astro.currentLocale));
 const Heading = level === 2 ? 'h2' : 'h3';
-const id = `card-${num}`;
+const linkText = t('accordion.viewDetails');
 ---
 <article class="card" data-state={state}>
   <span class="num" translate="no">{num}</span>
-  <Heading class="title" id={`${id}-title`}>{title}</Heading>
+  <Heading class="title">{title}</Heading>
   <p class="subtitle">{subtitle}</p>
-  <a class="link" {href} id={`${id}-link`} aria-labelledby={`${id}-link ${id}-title`}>{t('accordion.viewDetails')}</a>
+  <a class="link" {href} aria-label={`${linkText} ${title}`}>{linkText}</a>
 </article>
 
 <style>

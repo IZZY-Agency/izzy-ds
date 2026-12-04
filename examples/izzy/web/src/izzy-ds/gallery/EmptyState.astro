@@ -1,18 +1,19 @@
 ---
-// EmptyState's gallery: izzy.agency's 404 message and its two next steps.
+// EmptyState's gallery: izzy.agency's 404 message and its two next steps, linked as the 404 route links them (Plan 4
+// Task 20): home is the example's services page, contact is izzy.agency's contact page.
 import EmptyState from '../../components/EmptyState.astro';
-import { localeOf, useTranslations } from '../../i18n/t';
+import { localeOf, siteLocale, useTranslations } from '../../i18n/t';
 import GalleryFrame from '../GalleryFrame.astro';
 
 const locale = localeOf(Astro.currentLocale);
 const t = useTranslations(locale);
-const fr = locale === 'fr';
+const fr = siteLocale(locale) === 'fr';
 ---
 <GalleryFrame>
   <EmptyState
     label={t('error.404.label')}
     description={t('error.404.desc')}
-    primary={{ label: t('error.404.goHome'), href: `https://izzy.agency/${fr ? 'fr' : 'en'}/` }}
+    primary={{ label: t('error.404.goHome'), href: `/${locale}/services/` }}
     secondary={{ label: t('error.404.contactUs'), href: `https://izzy.agency/${fr ? 'fr/contactez-nous' : 'en/contact'}/` }}
   />
 </GalleryFrame>

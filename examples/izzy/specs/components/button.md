@@ -6,7 +6,7 @@ platforms: [web]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, motion.easing.standard, radius.control, size.control.height, size.target.web, space.inline.md, space.inline.sm, typography.label]
-states: [default, hover, focus, pressed, disabled, loading]
+states: [default, hover, hover-secondary, focus, focus-secondary, pressed, disabled, loading]
 a11y:
   role: button
   min-target: { web: 24px }
@@ -24,19 +24,21 @@ The action of a page: "BOOK A SCOPING CALL" on the services page, "GO HOME" and 
 
 ## Anatomy
 
-One element: a `<button>` (type `button` or `submit`), or an `<a>` when it has an `href`. Its text is the label the caller passes, from the translation catalog. Two variants:
+One element: a `<button>` (type `button` or `submit`), or an `<a>` when it has an `href`. `disabled` and `loading` belong to the native button only: a link stays followable, so the component refuses `href` together with either at build time ("Button: disabled and loading belong to the native button; a link (href) cannot be disabled or loading"). Its text is the label the caller passes, from the translation catalog. Two variants:
 
 - `primary`: a filled block, `color.action.primary` behind `color.text.on-action`, `size.control.height` (40px) tall, `space.inline.md` on each inline side, `typography.label` in upper case with `letter-spacing.label`, square corners (`radius.control`).
 - `secondary`: text in `color.text.muted` with a `border.width.default` underline in the current colour, at least `size.target.web` in each direction.
 
 ## Variants and states
 
-- `default`: as in Anatomy.
-- `hover`: primary at 0.88 opacity (the site's `.btn-primary:hover`); secondary in `color.text.link`. The gallery forces it with `data-state="hover"`, which mirrors `:hover`.
-- `focus`: the focus ring, `focus.ring.width` of `color.focus.ring`, `focus.ring.offset` outside (the site's `:focus-visible`, base.css:45-48). Forced with `data-state="focus"`.
-- `pressed`: primary scaled to 0.97 (the site's `.btn-primary:active`). Forced with `data-state="pressed"`.
-- `disabled`: the button is `disabled`, at 0.5 opacity with a not-allowed cursor.
-- `loading`: the button is disabled, has `aria-busy="true"` and reads `contactPage.formSending` ("SENDING…" / "ENVOI EN COURS…"), as the site's contact form does while it sends.
+- `default`: as in Anatomy; the gallery shows both variants.
+- `hover`: the primary at 0.88 opacity (the site's `.btn-primary:hover`). The gallery forces it on the primary alone with `data-state="hover"`, which mirrors `:hover`.
+- `hover-secondary`: the secondary in `color.text.link`, forced on the secondary alone.
+- `focus`: the focus ring on the primary, `focus.ring.width` of `color.focus.ring`, `focus.ring.offset` outside (the site's `:focus-visible`, base.css:45-48). Forced with `data-state="focus"` on one control, as the keyboard focuses one at a time.
+- `focus-secondary`: the same ring on the secondary alone.
+- `pressed`: the primary scaled to 0.97 (the site's `.btn-primary:active`). Forced with `data-state="pressed"`. The secondary has no pressed look.
+- `disabled`: the native button is `disabled`, at 0.5 opacity with a not-allowed cursor. A link has no disabled form.
+- `loading`: the native button is disabled, has `aria-busy="true"` and reads `contactPage.formSending` ("SENDING…" / "ENVOI EN COURS…"), as the site's contact form does while it sends. A link has no loading form.
 
 Colour changes take `motion.duration.color` with `motion.easing.standard`; with Reduce Motion they are instant.
 
@@ -57,4 +59,5 @@ Web: a native `<button>` for actions and a native `<a>` for navigation, styled b
 - Do use one primary per view; the 404 page pairs one primary with one secondary.
 - Do keep labels in upper case through CSS (`text-transform`), never by changing the catalog text.
 - Don't make a link look like the primary unless it is the page's main action.
+- Don't disable a link or show it loading: use a native button for an action that can be unavailable or pending.
 - Don't set a fixed width: French labels such as "RÉSERVER UN APPEL DE CADRAGE" are longer than the English.
