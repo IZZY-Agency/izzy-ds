@@ -2638,13 +2638,21 @@ interface RunChanges {
   now: [string, string | null][];
   complete: boolean;
 }
-async function runChanges(root: string, before: ReadonlyMap<string, string | null | undefined>): Promise<RunChanges> {
+// Review 1, L03: a re-launch that leaves a path as it found it is still that step's latest result there when an earlier
+// attempt of the step recorded another state for it, and the state it found is the plan-time one or one an attempt of the
+// step left: recordResults appends it, so a resume reads what the successful attempt left. A state it found that is
+// neither (a team edit) is never recorded as the command's.
+async function runChanges(root: string, before: ReadonlyMap<string, string | null | undefined>, record: PendingRecord, step: number): Promise<RunChanges> {
   const now: [string, string | null][] = [];
   let complete = true;
   for (const [p, was] of before) {
     const is = await readOrNull(root, p).then(digestOf, () => undefined);
     if (was === undefined || is === undefined) complete = false;
     else if (is !== was) now.push([p, is]);
+    else {
+      const attempts = (record.byStep?.[p] ?? []).filter(([i]) => i === step).map(([, d]) => d);
+      if (attempts.length > 0 && attempts.at(-1) !== is && (record.base[p] === is || attempts.includes(is))) now.push([p, is]);
+    }
   }
   return { now, complete };
 }
@@ -3665,7 +3673,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         // failed record write leaves the write guard on for every other path. A path unreadable before or after keeps
         // the guard off (any path may hold the command's change), as an unrecorded run did
         const known = async () => {
-          const changes = await runChanges(root, before);
+          const changes = await runChanges(root, before, record, i);
           for (const [p] of changes.now) wrote.add(p);
           if (changes.complete) unrecordedRun = false;
           return changes;

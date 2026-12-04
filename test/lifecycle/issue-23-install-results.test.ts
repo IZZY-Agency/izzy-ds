@@ -158,3 +158,35 @@ describe.skipIf(!posix)('U2-3, U4-4: two attempts of one install leave different
   });
 });
 
+// Review 1, L03: a retried install that leaves the lockfile as the developer restored it (the plan's base) is that step's
+// latest result: the next resume accepts that lockfile, and refuses the first attempt's bytes put back.
+describe.skipIf(!posix)('L03: a retry that leaves the restored lockfile unchanged, killed after its done checkpoint', { timeout: 60_000 }, () => {
+  const retried = async () => {
+    const p = await plan();
+    // attempt 1 leaves A, records it in both copies, and stops before its checkpoint
+    expect((await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p, { runner: writes(A).runner })), (op, a) => recordRename(op, a) && read('package-lock.json') === A)).stopped).toBe(true);
+    writeFileSync(at('package-lock.json'), FIXTURE_LOCKFILE); // test input: the developer restores the approved base
+    // attempt 2 succeeds without changing the lockfile, is checkpointed done, and stops
+    let launched = false;
+    const retry = fakeRunner(() => ((launched = true), 0));
+    expect((await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p, { runner: retry.runner })), (op, a) => launched && progressRename(op, a))).stopped).toBe(true);
+    expect(retry.calls).toEqual([['npm', 'install']]);
+    return p;
+  };
+  it('the next resume accepts the lockfile the successful attempt left, and finishes', async () => {
+    const p = await retried();
+    const resumed = fakeRunner();
+    expect(await failure(applyPlan(f.root, applyOpts(f, p, { runner: resumed.runner })))).toBeNull();
+    expect(resumed.calls).toEqual([]);
+    expect([read('package-lock.json'), read('docs/x.md')]).toEqual([FIXTURE_LOCKFILE, 'x2\n']);
+  });
+  it("the next resume refuses the first attempt's lockfile put back", async () => {
+    const p = await retried();
+    writeFileSync(at('package-lock.json'), A); // test input: the developer puts the first attempt's lockfile back
+    const resumed = fakeRunner();
+    expect(await failure(applyPlan(f.root, applyOpts(f, p, { runner: resumed.runner })))).toBe(
+      `package-lock.json no longer holds what the apply wrote to it before it was interrupted; run ${cliAt(f.root)} apply --rollback, then plan again`,
+    );
+    expect(resumed.calls).toEqual([]);
+  });
+});
