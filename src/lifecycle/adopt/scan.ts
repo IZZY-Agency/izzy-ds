@@ -11,7 +11,7 @@
 import { stat } from 'node:fs/promises';
 import { isMap, isScalar, LineCounter, parseDocument, type Node as YamlNode } from 'yaml';
 import type { Adapter } from '../../core/adapter.js';
-import { markdownInline } from '../../core/escape.js';
+import { markdownText } from '../../core/escape.js';
 import type { DtcgType } from '../../core/names.js';
 import { readTextCapped, resolveInside, UnsafePathError } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
@@ -38,6 +38,19 @@ export interface ScanResult {
 const PRODUCT_MD = 'PRODUCT.md';
 const DESIGN_MD = 'DESIGN.md';
 const MAX_FILE_BYTES = 1024 * 1024;
+
+/** True for the error an adapter throws from a part it hasn't built yet (a NotBuiltError): matched by name. */
+export const isNotBuilt = (e: unknown): e is Error => e instanceof Error && e.name === 'NotBuiltError';
+
+/**
+ * The detected platforms whose adapter declares that its adoption scan isn't built (review D07). No scan() is run: a
+ * planning command learns this from the declaration. What a recovery text tells the reader is derived from it.
+ */
+export async function unscannablePlatforms(root: string, adapters: readonly Adapter[]): Promise<Platform[]> {
+  const out: Platform[] = [];
+  for (const adapter of adapters) if (adapter.scanNotBuilt && (await adapter.detect(root))) out.push(adapter.platform);
+  return out;
+}
 
 /** Read-only: asks each adapter in order whether its platform is here, and scans only those that say yes. */
 export async function runScan(root: string, adapters: readonly Adapter[]): Promise<ScanResult> {
@@ -215,12 +228,6 @@ function designValues(text: string): { values: ImportedValue[] } | { problem: Fi
   return { values: out };
 }
 
-// markdownInline refuses C0 controls (but tab and line breaks), DEL and a lone surrogate. Text from the repo can hold them
-// (a file name, a DESIGN.md value), so each becomes a visible `\u{XXXX}` first and the report is never lost to one.
-const UNSAFE_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-function safeInline(s: string): string {
-  return markdownInline(s.replace(UNSAFE_TEXT, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`));
-}
 
 
 // An inline code span holding `s` verbatim: fenced by one more backtick than its longest run.
@@ -239,7 +246,7 @@ function codeSpan(s: string): string {
  * `cli` is the pinned izzy-ds prefix (Task 2's cliCommand).
  */
 export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string): string {
-  const md = safeInline;
+  const md = markdownText;
   const out: string[] = [];
   // A version or date is mid-sentence, so markdownInline's line-start escapes (`0\.1.0`) would only show; one with
   // nothing markdown could read is printed as it is.

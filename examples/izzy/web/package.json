@@ -1,0 +1,22 @@
+{
+  "name": "izzy-example-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "astro": "7.4.2"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@playwright/test": "1.64.1",
+    "impeccable": "4.7.0",
+    "izzy-ds": "file:../../..",
+    "postcss-html": "2.0.0",
+    "stylelint": "17.16.0",
+    "stylelint-declaration-strict-value": "1.12.1"
+  }
+}

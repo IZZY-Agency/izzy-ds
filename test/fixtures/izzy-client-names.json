@@ -1,0 +1,21 @@
+{
+  "source": "izzy.agency@b078e5c src/content/case-studies/* client field; read only by test/examples/izzy-copy.test.ts",
+  "names": [
+    "B&B Hotels",
+    "Clinique de l'Étoile",
+    "EnviroEarth",
+    "FastMag",
+    "Fondation L'Oréal",
+    "Havana Club",
+    "Lagardère Travel Retail",
+    "Lillet",
+    "Moët Hennessy",
+    "NTT DOCOMO",
+    "OpenCampus",
+    "Pernod Ricard",
+    "Q42",
+    "Seva Media",
+    "TotalEnergies",
+    "Veolia"
+  ]
+}

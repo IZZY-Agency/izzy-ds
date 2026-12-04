@@ -1,0 +1,12 @@
+{
+  "name": "web-adopt-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "astro": "7.4.2",
+    "styled-components": "6.1.19"
+  },
+  "devDependencies": {
+    "jest-axe": "10.0.0"
+  }
+}

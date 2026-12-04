@@ -1,0 +1,10 @@
+---
+// Test input: a component with its own <style> block.
+---
+<p class="note">{Astro.props.text}</p>
+<style>
+  .note {
+    --note-accent: #ffaa00;
+    gap: 12px;
+  }
+</style>

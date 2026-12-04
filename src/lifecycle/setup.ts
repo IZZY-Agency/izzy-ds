@@ -37,6 +37,8 @@ import { assertPackageDir, detectPlatforms } from './detect.js';
 import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
+import { proposalRoute, setupRetry, withConfigured } from './adopt/phases.js';
+import { unscannablePlatforms } from './adopt/scan.js';
 import { syncSteps } from './home/sync.js';
 import { assertPlanBudget } from './home/plan-budget.js';
 import { cliCommand } from './package.js';
@@ -213,13 +215,15 @@ async function existingSourceSteps(root: string, notes: string[]): Promise<Apply
   return steps;
 }
 
-async function tokenSourceSteps(root: string, config: Config, cli: string, notes: string[]): Promise<ApplyStep[]> {
+async function tokenSourceSteps(root: string, config: Config, cli: string, notes: string[], opts: SetupOptions, adapters: readonly Adapter[]): Promise<ApplyStep[]> {
   if (await exists(root, RESOLVER_PATH)) return existingSourceSteps(root, notes);
   const text = await readTextOptional(root, PROPOSAL_PATH);
   if (text === null) {
     throw new PlanError(
       'invalid',
-      `no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or write ${PROPOSAL_PATH}, run ${cli} init --page for the developer to approve it, then run init --scaffold again`,
+      opts.mode === 'adopt' // review D07: a route that works today, then the run again with every flag it was given
+        ? `no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or ${proposalRoute(cli, await unscannablePlatforms(root, adapters))}; then run ${setupRetry(cli, 'adopt', opts)}`
+        : `no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or write ${PROPOSAL_PATH}, run ${cli} init --page for the developer to approve it, then run ${setupRetry(cli, 'init', opts)}`,
     );
   }
   const written = writeTokenSource(parseProposal(text), { prefix: config.prefix });
@@ -466,13 +470,13 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   // review): for those the way out is the configured value
   const wayOut =
     flag === '--home'
-      ? `to move the pin, run ${cli} sync --ref <tag>; or drop --home`
+      ? `keep the pin (to move it, run ${cli} sync --ref <tag>)`
       : flag === '--package-dir'
         ? packageDirWayOut(given)
         : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
   throw new PlanError(
     'invalid',
-    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; init plans from the config it finds, so ${wayOut}, then run init --scaffold again`,
+    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; ${opts.mode} plans from the config it finds, so ${wayOut}, then run ${setupRetry(cli, opts.mode, withConfigured(opts, flag, current))}`, // D07: the whole retry
   );
 }
 
@@ -521,6 +525,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     throw new PlanError('invalid', PRODUCT_MISSING);
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
+  if (opts.home !== undefined) parseHomeSpec(opts.home); // D09: refused for itself before it is compared or quoted
   let onDisk = await configOnDisk(root);
   // example finding 2: a config with no packageDir key holds the default, not a decision, so --package-dir plans the
   // edit that sets the key (a surgical edit of the config, journaled and shown in the diff like any other)
@@ -597,7 +602,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     notes.push(...(fetched.warnings ?? [])); // a scratch folder the fetch couldn't remove: named, as sync names it
     Object.assign(kitBlocks, sync.kitBlocks);
   } else {
-    steps.push(...(await tokenSourceSteps(root, config, cli, notes)));
+    steps.push(...(await tokenSourceSteps(root, config, cli, notes, opts, deps.adapters)));
   }
 
   // 3. the spec templates, and a home's foundations scaffold
@@ -735,7 +740,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       next,
       kitBlocks,
       runsNeedFileSteps: true,
-      reads: [lockfile],
+      reads: onDisk === null ? [lockfile] : [lockfile, CONFIG_PATH], // D10: the config a re-run planned from (its pin, its platforms)
     },
     pkgRoot,
     deps.env,

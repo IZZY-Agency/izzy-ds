@@ -48,7 +48,7 @@ describe('U3-3: init from another folder, refused over a --home value holding " 
     const err = io.stderr.join('');
     expect(code).toBe(2);
     expect(err).toContain(`--home ${JSON.stringify(given)} contradicts`);
-    expect(err).toContain(`to move the pin, run npx --prefix=/ izzy-ds@${kitVersion()} --root ${root} sync --ref <tag>`);
+    expect(err).toContain(`to move it, run npx --prefix=/ izzy-ds@${kitVersion()} --root ${root} sync --ref <tag>`);
   });
 });
 

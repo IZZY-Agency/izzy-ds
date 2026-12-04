@@ -1,0 +1,2 @@
+/* Test input: declarations of one property on one line. */
+.a { margin-left: 1px; margin-left: 2px; padding-right: 3px }

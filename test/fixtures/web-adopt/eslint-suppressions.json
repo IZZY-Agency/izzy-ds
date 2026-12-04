@@ -1,0 +1,7 @@
+{
+  "src/components/Note.astro": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  }
+}

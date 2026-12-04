@@ -55,6 +55,12 @@ function suffixesOf(glob: string): string[] {
   return [(isLiteral(last) ? last : literalTail(last)).toLowerCase()];
 }
 
+export interface GlobOptions {
+  // Folder names pruned at every depth during the walk, never listed: what is under one (dot entries included) is never
+  // returned (PR #44 review 2, T18).
+  skipNames?: readonly string[];
+}
+
 /**
  * The repo's regular files that match one of `globs` and none of `exclude` (`path.posix.matchesGlob`), as sorted
  * repo-relative POSIX paths. Excludes win over includes. An exclude of the form `<literal>/**` removes that whole
@@ -63,12 +69,13 @@ function suffixesOf(glob: string): string[] {
  * that can't be read throws, however the walk reaches it (a start nested in another start too); any other directory
  * that can't be read (EACCES, EPERM), or is gone, is skipped.
  */
-export async function expandRepoGlobs(root: string, globs: string[], exclude: string[] = []): Promise<string[]> {
+export async function expandRepoGlobs(root: string, globs: string[], exclude: string[] = [], options: GlobOptions = {}): Promise<string[]> {
+  const skipNames = new Set(options.skipNames ?? []);
   // `<literal>/**` excludes prune their directory; the others are matched per file
   const prunedDirs = exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3)))
     .map((g) => g.slice(0, -3));
   const matchedExcludes = exclude.filter((g) => !(g.endsWith('/**') && prunedDirs.includes(g.slice(0, -3))));
-  const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunedDirs.includes(rel);
+  const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunedDirs.includes(rel) || skipNames.has(name);
 
   // One listing per directory per call. A failure throws for a start directory and the ones on the way to it, and is
   // skipped below a start when the directory is unreadable or gone.

@@ -1,0 +1,7 @@
+/* Test input: a Tailwind v4 @theme block. */
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #3366ff;
+  --spacing-gutter: 24px;
+}

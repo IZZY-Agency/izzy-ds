@@ -147,6 +147,7 @@ const planAgain = async (root: string, plan: Plan, from: PrintedFrom) =>
 export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv, from: PrintedFrom = {}): Promise<void> {
   const publish = async () => {
     await assertStateFolderReal(root, plan, from);
+    await assertPairDestinations(root, plan, from); // review D03: both checked before either is replaced
     // example finding 1: rendered from the plan as plan.json holds it, the form apply re-renders (assertDiffOfPlan)
     const stored = storedPlan(plan);
     const diff = await renderPlanDiff(root, stored);
@@ -162,6 +163,11 @@ export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEn
     await assertStateFolderReal(root, plan, from); // first: a linked .izzy-ds holds no claim, and nothing is read through it
     await assertMayPlan(root, env);
     await assertStillPlannable(root, plan, from);
+    await assertPairDestinations(root, plan, from);
+    // review D03: the digest is recorded once both destinations are known good, and before plan.json is written (a stop
+    // part way leaves a temp name the sweep derives from it; Task 3, round 8b)
+    const { recordPlan } = await import('./consent.js');
+    await recordPlan(root, plan, env);
     await publish();
   }, undefined, reservedClaim(root, env));
 }
@@ -175,6 +181,20 @@ async function assertStateFolderReal(root: string, plan: Plan, from: PrintedFrom
   if (st === null || (st.isDirectory() && !st.isSymbolicLink())) return;
   const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a folder';
   throw new PlanError('ownership', `${STATE_DIR} is ${what}; izzy-ds writes ${PLAN_PATH} and ${PLAN_DIFF_PATH} only into a real ${STATE_DIR} folder: restore the folder, then ${await planAgain(root, plan, from)}`);
+}
+
+// Review D03: plan.json and plan.diff are published as a pair, so each destination is checked before either is written:
+// absent or a regular file (writeFileSafe refuses a link or a folder there only when it reaches it, after the first of
+// the two was replaced). A crash between the two writes still leaves a mismatched pair; assertDiffOfPlan refuses it at
+// apply (the diff's header names another digest) and planning again replaces both.
+async function assertPairDestinations(root: string, plan: Plan, from: PrintedFrom): Promise<void> {
+  const real = await realpath(root);
+  for (const rel of [PLAN_PATH, PLAN_DIFF_PATH]) {
+    const st = await lstat(path.join(real, ...rel.split('/'))).catch(() => null);
+    if (st === null || st.isFile()) continue;
+    const what = st.isSymbolicLink() ? 'a link' : 'not a regular file';
+    throw new PlanError('ownership', `${rel} is ${what}; izzy-ds replaces only a regular file there, and wrote neither ${PLAN_PATH} nor ${PLAN_DIFF_PATH}: remove it, then ${await planAgain(root, plan, from)}`);
+  }
 }
 
 // Under the apply lock, right before a plan is published: nothing began an apply since finalizePlan checked, and every

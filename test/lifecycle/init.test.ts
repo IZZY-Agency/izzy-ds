@@ -729,16 +729,18 @@ describe("a consumer setup's CODEOWNERS block", { timeout: SLOW }, () => {
     expect(text).not.toContain("replaces text izzy-ds didn't write");
   });
 
-  it('takes the kit block on disk as the kit\'s on a re-run after an owners change: no confirm mark, and the kit text it compared', async () => {
+  // review D04 ("derive, don't trust"): the block on disk is the kit's only when the kit regenerates exactly it from the
+  // mounted home and the owners; after an owners change the old block can't be regenerated, so apply asks
+  it('asks before replacing the block after an owners change, and takes it as the kit\'s when it regenerates it', async () => {
     const r = consumerRepo();
     await applyWithFakeRunner(r, await setup(r, consumerOpts({ owners: [OWNER] }), [])); // no platform: only the fixed patterns
     const onDisk = read(r.root, '.github/CODEOWNERS');
+    const same = await setup(r, consumerOpts({ owners: [OWNER] }), []);
+    expect(same.steps.some((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'))).toBe(false); // unchanged: dropped
     const again = await setup(r, consumerOpts({ owners: ['@octo-org/other-team'] }), []); // test input: the owners changed
     const block = again.steps.find((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'));
-    expect(block).toBeDefined();
-    expect(block).not.toHaveProperty('confirm');
-    expect(block).toHaveProperty('expect');
-    expect(onDisk).toContain((block as { expect: string }).expect);
+    expect(block).toMatchObject({ confirm: 'needs-confirmation' });
+    expect(onDisk).not.toContain((block as { expect: string }).expect);
   });
 });
 
@@ -1111,7 +1113,8 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
       expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
       // PR #21 review: update isn't built in this version, so the way out is to drop an optional flag, or to pass a
       // required one (init --scaffold requires it) with the configured value
-      expect((err as Error).message).toContain(`so ${wayOut}, then run init --scaffold again`);
+      // review D07: the retry is the whole command, with the corrected value
+      expect((err as Error).message).toMatch(new RegExp(`so ${wayOut}, then run .+ init --scaffold `));
       expect((err as Error).message).not.toContain(' update');
     }
     expect(read(r.root, CONFIG_PATH)).toBe(config);
@@ -1363,7 +1366,7 @@ describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
     const home2 = await setup(r, consumerOpts()).catch((e: unknown) => e);
     expect(home2).toBeInstanceOf(PlanError);
     expect((home2 as Error).message).toContain(`--home "${HOME_URL}#${HOME_TAG}" contradicts "${HOME_URL}#izzy-ds-home@0.2.0"`);
-    expect((home2 as Error).message).toMatch(/to move the pin, run .+ sync --ref <tag>; or drop --home, then run init --scaffold again/);
+    expect((home2 as Error).message).toMatch(/keep the pin \(to move it, run .+ sync --ref <tag>\), then run .+ init --scaffold .*--home vendor\/home#izzy-ds-home@0\.2\.0/);
     expect((home2 as Error).message).not.toContain(' update');
   });
 

@@ -181,7 +181,8 @@ export async function syncSteps(
   const byFold = new Map([...wanted].map((p) => [fold(p), p]));
   const dropped: string[] = [];
   const listings = newListings(); // each folder listed once for the whole walk (S4-8)
-  for (const p of await mirroredFiles(root)) {
+  const mirrored = await mirroredFiles(root); // walked once: the drops below and D04's previous block both use it
+  for (const p of mirrored) {
     if (wanted.has(p)) continue;
     if (await listedTwin(root, p, byFold, listings).catch((err: unknown) => Promise.reject(readFailure(p, err)))) continue;
     dropped.push(p);
@@ -198,7 +199,16 @@ export async function syncSteps(
 
   const specsDir = homeLayout({ role: 'home' }).specs;
   const specFiles = listed.filter((p) => p.startsWith(`${specsDir}/`) && p.endsWith('.md')).map((p) => ({ path: `${HOME_DIR}/${p}`, text: contents(p) }));
-  const block = await codeownersSteps(root, config, specFiles, owners);
+  // review D04: the block the previous sync wrote is regenerated from the home mounted now (its specs), never read as
+  // the kit's from the block itself; with no mounted home there is no previous block of the kit's
+  const mountedSpecs = mirrored.filter((p) => p.startsWith(`${HOME_DIR}/${specsDir}/`) && p.endsWith('.md'));
+  const previous: { path: string; text: string }[] = [];
+  for (const p of mountedSpecs) {
+    const bytes = await plainFile(root, p);
+    const text = bytes === null ? null : utf8OrNull(bytes);
+    if (text !== null) previous.push({ path: p, text });
+  }
+  const block = await codeownersSteps(root, config, specFiles, owners, mountedSpecs.length === 0 ? undefined : previous);
   // R4-10 (A4-12): the whole plan's text and its diff, the files it deletes included, counted before any of them is read
   // whole (a delete's digest is read after the budget passes)
   const max = limits.maxPlanChars ?? MAX_PLAN_TEXT_CHARS;

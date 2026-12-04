@@ -14,7 +14,6 @@ import path from 'node:path';
 import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
 import { printedWord } from '../../lifecycle/shell.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
-import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
@@ -78,7 +77,7 @@ async function syncBody(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps): Pr
     }
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
-    await recordPlan(root, plan, io.env);
+    // writePlan records the digest once both destinations are checked (review D03)
     await writePlan(root, plan, io.env, { cwd: io.root, ...(deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }) }); // R4-4: its refusals as the shell runs them; under the apply lock, the journal and every base digest checked again (A1-1, A1-5)
     const cli = {
       printed: await printedCli(root, plan.packageDir, deps.pkgRoot, io.root),
