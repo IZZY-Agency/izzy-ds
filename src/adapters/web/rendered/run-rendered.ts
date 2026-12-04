@@ -54,6 +54,8 @@ const BROWSER = 'web:rendered:browser';
 const BUILD = 'web:rendered:build';
 const SERVER = 'web:rendered:server';
 const GALLERY = 'web:rendered:gallery';
+// a call that owes the platform-wide answer, for a project with no route: nothing platform-wide to render
+const ROUTES = 'web:rendered:routes';
 const IMPECCABLE = 'web:rendered:impeccable';
 const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
 const STORYBOOK_A11Y_LEVEL = 'web:rendered:storybook-a11y:wcag-level';
@@ -591,10 +593,13 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     // A project with nothing to render says so in every call that owes the platform-wide answer, a file-scoped one
     // included: an empty answer there would be cached as the platform's pass (Codex review of PR #29, F03). A project
     // that has web specs answers a call naming none of them with nothing.
-    return platformWide && webSpecs.length === 0 && r.routes.length === 0
+    // A call that owes it, for a project with specs but no route, confirms the empty platform-wide answer with a pass
+    // unit, which check caches as one (PR #47 review W12); a call for components only is answered with nothing.
+    if (!platformWide) return [];
+    return webSpecs.length === 0 && r.routes.length === 0
       ? [plain(SPECS, 'not-run', 'no component spec lists web, so there is nothing to render; ' +
         "write a spec for each web component (its platforms list web) and give it states in the gallery")]
-      : [];
+      : [plain(ROUTES, 'pass', 'platforms.web.options.rendered.routes lists no route and this check names no web component, so nothing platform-wide is rendered')];
   }
   for (const kit of [KIT_CONFIG, KIT_SPEC]) {
     try {

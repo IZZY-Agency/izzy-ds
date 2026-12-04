@@ -78,3 +78,16 @@ describe('the rendered stage when the build or the server fails (#33)', () => {
     }
   });
 });
+
+// PR #47 review W12: a call that owes the platform-wide answer (it names files) for a project with no route, and names
+// no component, confirms that there is nothing platform-wide to render with a pass unit, so check can cache that
+// answer instead of asking again; the build and the server are never started for it (the build here would fail).
+describe('a files call with no route and no component (W12)', () => {
+  it("answers with the pass unit web:rendered:routes, starting nothing", async () => {
+    const ctx = await ctxWith({ routes: [], build: ['node', '-e', 'process.exit(3)'] });
+    const results = await runRendered({ ...ctx, scope: { all: false, files: ['src/page.html'], components: [] } });
+    expect(results.map((r) => [r.unit, r.outcome])).toEqual([['web:rendered:routes', 'pass']]);
+    // a call for components only owes no platform-wide answer, so it still gets nothing
+    expect(await runRendered({ ...ctx, scope: { all: false, files: [], components: [] } })).toEqual([]);
+  });
+});

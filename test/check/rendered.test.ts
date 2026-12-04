@@ -383,6 +383,48 @@ describe('runRenderedStage through runCheck: errors', () => {
     expect(full.evaluation.exitCode).toBe(1);
   });
 
+  // PR #47 review W06. A '@platform' entry an earlier format wrote may hold a files call's unanswered []; the format
+  // was raised, so such an entry is never read, and a full run still asks for the platform-wide answer.
+  it("an empty '@platform' entry in the previous format is never read after the upgrade", async () => {
+    const root = await repo();
+    const setup = { unit: 'web:rendered:setup', scope: 'web' as const, stage: 'rendered' as const, outcome: 'not-run' as const, findings: [], detail: 'no browser (test input)' };
+    const states = gallery('web')!;
+    let broken = false;
+    const web = webStub({ run: (stage, scope) => (stage === 'source' ? [] : broken && (scope.all || scope.files.length > 0) ? [setup] : states(stage, scope)) });
+    await go(root, { scope: { all: false, files: ['src/app/page.tsx'], components: [] } }, { deps: { adapters: [web] } });
+    // the entry as format 2 code wrote it for an unanswered files call: the same key and digest, no results (test input)
+    const file = (await cacheEntryFile(root, '@platform'))!;
+    const old = JSON.parse(await readTextSafe(root, file)) as Record<string, unknown>;
+    await writeFile(path.join(root, file), JSON.stringify({ ...old, version: 2, results: [] }));
+    broken = true;
+    const full = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web).at(-1)).toEqual({ all: true });
+    expect(full.results.find((u) => u.unit === 'web:rendered:setup')).toMatchObject({ outcome: 'not-run' });
+    expect(full.evaluation.exitCode).toBe(1);
+  });
+
+  // PR #47 review W12. A call that owed the platform-wide answer and gave none drops the same-digest '@platform' entry
+  // it could not refresh, so a later run that reads the cache asks again instead of reusing it.
+  it("a call that owed the platform-wide answer and gave none drops the '@platform' entry, also when the cache isn't read", async () => {
+    const root = await repo();
+    const setup = { unit: 'web:rendered:setup', scope: 'web' as const, stage: 'rendered' as const, outcome: 'not-run' as const, findings: [], detail: 'no browser (test input)' };
+    const states = gallery('web')!;
+    let mode: 'ok' | 'silent' | 'broken' = 'ok';
+    const web = webStub({
+      run: (stage, scope) => (stage === 'source' ? [] : mode === 'silent' && scope.files.length > 0 ? [] : mode === 'broken' && (scope.all || scope.files.length > 0) ? [setup] : states(stage, scope)),
+    });
+    const files: CheckScope = { all: false, files: ['src/app/page.tsx'], components: [] };
+    await go(root, { scope: files }, { deps: { adapters: [web] } });
+    expect((await cacheKeys(root)).map((k) => k[2])).toContain('@platform');
+    mode = 'silent';
+    await go(root, { scope: files }, { env: { CI: 'true' }, deps: { adapters: [web] } }); // CI: written, not read
+    expect((await cacheKeys(root)).map((k) => k[2])).not.toContain('@platform');
+    mode = 'broken';
+    const full = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web).at(-1)).toEqual({ all: true });
+    expect(full.evaluation.exitCode).toBe(1);
+  });
+
   it.skipIf(process.platform === 'win32')(
     "a graph input that is a symlink leading outside the repo → error 'web:rendered'; the adapter is not called",
     async () => {
