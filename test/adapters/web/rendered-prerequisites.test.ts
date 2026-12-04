@@ -14,7 +14,11 @@ import { loadSpecs } from '../../../src/spec/load.js';
 import { evaluate } from '../../../src/core/outcomes.js';
 import type { CheckUnitResult, ScopePolicy } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
-import { headlessShellAt, materializeKitFiles } from './helpers.js';
+import { headlessShellAt, materializeKitFiles, PORT_WAIT_MS, withPortLock } from './helpers.js';
+
+// the fixture's server address (its config's baseUrl): the tests that start a server on it hold the machine-wide port
+// lock, as server.test.ts and the rendered runs do, so a run beside them never sees 'already in use'
+const PORT = 4391;
 
 const root = path.join(import.meta.dirname, '../../fixtures', 'web-static');
 
@@ -50,18 +54,20 @@ describe('the rendered stage when the build or the server fails (#33)', () => {
   });
 
   it('a server that never answers is the web:rendered:server error unit, with the address and the time it waited', async () => {
-    const results = await runRendered(await ctxWith({ build: null, serve: ['node', '-e', 'setInterval(() => {}, 1000)'], startTimeoutMs: 1500 }));
+    const results = await withPortLock(PORT, async () =>
+      runRendered(await ctxWith({ build: null, serve: ['node', '-e', 'setInterval(() => {}, 1000)'], startTimeoutMs: 1500 })));
     expect(results.map((r) => [r.unit, r.outcome])).toEqual([['web:rendered:server', 'error']]);
-    expect(results[0]!.detail).toContain('http://127.0.0.1:4391');
+    expect(results[0]!.detail).toContain(`http://127.0.0.1:${PORT}`);
     expect(results[0]!.detail).toContain('1500 ms');
-  });
+  }, PORT_WAIT_MS + 20_000);
 
   // W01: the exit code an otherwise clean check gives for each failure, at observe, at baseline with a gap that names
   // the unit exactly, and at strict
   it('a failed build or a silent server exits 2 at observe, at baseline with a matching gap, and at strict', async () => {
     const failed: CheckUnitResult[][] = [
       await runRendered(await ctxWith({ build: ['node', '-e', 'process.exit(3)'] })),
-      await runRendered(await ctxWith({ build: null, serve: ['node', '-e', 'setInterval(() => {}, 1000)'], startTimeoutMs: 1500 })),
+      await withPortLock(PORT, async () =>
+        runRendered(await ctxWith({ build: null, serve: ['node', '-e', 'setInterval(() => {}, 1000)'], startTimeoutMs: 1500 }))),
     ];
     for (const results of failed) {
       const id = results[0]!.unit;
@@ -76,7 +82,7 @@ describe('the rendered stage when the build or the server fails (#33)', () => {
         expect(ev.excused).toEqual([]);
       }
     }
-  }, 20_000); // two stage runs, one waiting 1.5 s for a server: past 5 s under a full suite's load
+  }, PORT_WAIT_MS + 20_000); // two stage runs, one waiting 1.5 s for a server (and for the port lock first)
 });
 
 // PR #47 review W12: a call that owes the platform-wide answer (it names files) for a project with no route, and names
