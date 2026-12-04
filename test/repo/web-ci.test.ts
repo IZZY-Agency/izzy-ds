@@ -1,4 +1,4 @@
-// Plan 4 Task 21, its W1 part: the `web` job runs the web adapter's tests (the slow ones included) in the pinned
+// Plan 4 Task 21 (W1, then W2): the `web` job runs the web adapter's tests (the slow ones included) in the pinned
 // Playwright image, and every job builds before it tests (the stylelint tests load dist/web/stylelint-plugin.js).
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
@@ -61,7 +61,7 @@ describe('ci.yml', () => {
         // eslint-editor.slow.test.ts (W1 Next.js run, M2); --omit=optional drops next's SWC binaries, which ESLint never loads
         'npm ci --omit=optional --prefix test/fixtures/web-next-eslint',
         'npm ci --prefix test/fixtures/web-tailwind-plugin',
-        'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web',
+        'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples',
         'IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts',
       ]);
     });
@@ -94,9 +94,52 @@ describe('ci.yml', () => {
     });
   });
 
-  it('holds no W2 job or trigger yet, and never pull_request_target', () => {
-    expect(ci.jobs['example-web']).toBeUndefined();
-    expect(triggers(ci.on)).not.toContain('schedule');
+  // Plan 4 Task 21, its W2 part: the Astro example passes the strict check in the same image; pull requests run the PR
+  // tier, pushes to main and the schedule the nightly tier (spec §7.1).
+  describe('the example-web job', () => {
+    const job = ci.jobs['example-web']!;
+    const TIER = "--tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
+
+    it('exists, after the web job, in the pinned Playwright image, with a limit from the measured nightly run', () => {
+      expect(job).toBeDefined();
+      expect((job as Job & { needs?: unknown }).needs).toBe('web');
+      expect(job['runs-on']).toBe('ubuntu-24.04');
+      const image = typeof job.container === 'string' ? job.container : job.container?.image;
+      expect(image).toMatch(/@sha256:[0-9a-f]{64}$/);
+      expect(image).toBe(compat.tools['playwright-image']);
+      expect(typeof job['timeout-minutes']).toBe('number');
+      expect(job['timeout-minutes']).toBeGreaterThanOrEqual(20);
+    });
+
+    it('checks out and sets up Node as the node job does, and marks the workspace safe right after checkout', () => {
+      const node = ci.jobs.node!;
+      expect(usesOf(job, 'actions/checkout')).toEqual(usesOf(node, 'actions/checkout'));
+      expect(usesOf(job, 'actions/checkout')?.with?.['persist-credentials']).toBe(false);
+      expect(usesOf(job, 'actions/setup-node')?.uses).toBe(usesOf(node, 'actions/setup-node')?.uses);
+      expect(usesOf(job, 'actions/setup-node')?.with).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
+      const steps = job.steps ?? [];
+      const at = steps.findIndex((s) => s.uses?.startsWith('actions/checkout@'));
+      expect(steps[at + 1]?.run?.trim()).toBe('git config --global --add safe.directory "$GITHUB_WORKSPACE"');
+    });
+
+    it('installs, builds, installs the example, then checks it at the event tier, on the web platform only', () => {
+      const steps = runs(job);
+      expect(steps.slice(0, 4)).toEqual(['git config --global --add safe.directory "$GITHUB_WORKSPACE"', 'npm ci', 'npm run build', 'npm ci --prefix examples/izzy/web']);
+      const checks = steps.filter((s) => s.includes('izzy-ds check'));
+      expect(checks.length).toBeGreaterThan(0);
+      for (const c of checks) {
+        expect(c).toContain('--platform web');
+        expect(c).toContain(TIER);
+        expect(c.split('--tier').length - 1, c).toBe(1);
+      }
+      const check = (job.steps ?? []).find((s) => s.run?.includes('izzy-ds check')) as Step & { 'working-directory'?: string };
+      expect(check['working-directory']).toBe('examples/izzy');
+    });
+  });
+
+  it('runs the nightly tier on a schedule, and never on pull_request_target', () => {
+    expect(triggers(ci.on)).toEqual(['pull_request', 'push', 'schedule']);
+    expect((ci.on as { schedule: unknown }).schedule).toEqual([{ cron: '17 3 * * *' }]);
     expect(triggers(ci.on)).not.toContain('pull_request_target');
   });
 });
