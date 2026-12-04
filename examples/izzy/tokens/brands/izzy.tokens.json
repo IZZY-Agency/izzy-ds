@@ -44,6 +44,18 @@
         },
         "$description": "izzy.agency@b078e5c src/styles/tokens.css:21 (--border)"
       },
+      "39": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.3333333333333333,
+            0.3607843137254902,
+            0.4627450980392157
+          ],
+          "hex": "#555c76"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light muted text)"
+      },
       "45": {
         "$value": {
           "colorSpace": "srgb",
@@ -55,6 +67,18 @@
           "hex": "#626a8a"
         },
         "$description": "owner decision 2026-10-26 (dark control border: --border #2e3148 is 1.54:1 on the page, below WCAG 2.2 SC 1.4.11)"
+      },
+      "55": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.49019607843137253,
+            0.5176470588235295,
+            0.6274509803921569
+          ],
+          "hex": "#7d84a0"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light control border)"
       },
       "61": {
         "$value": {
@@ -80,6 +104,18 @@
         },
         "$description": "izzy.agency@b078e5c src/styles/tokens.css:25 (--fg-body)"
       },
+      "85": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.8117647058823529,
+            0.8274509803921568,
+            0.8901960784313725
+          ],
+          "hex": "#cfd3e3"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light divider)"
+      },
       "87": {
         "$value": {
           "colorSpace": "srgb",
@@ -91,9 +127,45 @@
           "hex": "#dddacf"
         },
         "$description": "izzy.agency@b078e5c src/styles/tokens.css:24 (--fg)"
+      },
+      "94": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9254901960784314,
+            0.9333333333333333,
+            0.9607843137254902
+          ],
+          "hex": "#eceef5"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light page)"
+      },
+      "100": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1,
+            1,
+            1
+          ],
+          "hex": "#ffffff"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light card)"
       }
     },
     "amber": {
+      "40": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.49019607843137253,
+            0.34509803921568627,
+            0
+          ],
+          "hex": "#7d5800"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light link)"
+      },
       "82": {
         "$value": {
           "colorSpace": "srgb",
@@ -108,6 +180,18 @@
       }
     },
     "green": {
+      "40": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.11372549019607843,
+            0.4196078431372549,
+            0.22745098039215686
+          ],
+          "hex": "#1d6b3a"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light success)"
+      },
       "79": {
         "$value": {
           "colorSpace": "srgb",
@@ -122,6 +206,18 @@
       }
     },
     "red": {
+      "37": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.6588235294117647,
+            0.14901960784313725,
+            0.12156862745098039
+          ],
+          "hex": "#a8261f"
+        },
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": light error)"
+      },
       "64": {
         "$value": {
           "colorSpace": "srgb",

@@ -31,6 +31,11 @@
           {
             "$ref": "appearance/dark.tokens.json"
           }
+        ],
+        "light": [
+          {
+            "$ref": "appearance/light.tokens.json"
+          }
         ]
       },
       "default": "dark"

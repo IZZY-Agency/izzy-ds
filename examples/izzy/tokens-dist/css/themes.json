@@ -5,6 +5,7 @@
     "izzy"
   ],
   "appearances": [
+    "light",
     "dark"
   ],
   "default": {
@@ -13,7 +14,7 @@
   },
   "projection": {
     "brand": "izzy",
-    "appearance": "dark"
+    "appearance": "light"
   },
   "tailwind": {}
 }

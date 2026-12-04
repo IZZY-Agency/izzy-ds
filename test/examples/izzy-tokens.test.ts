@@ -82,6 +82,62 @@ const DARK: Record<string, string> = {
   'color.status.success': 'palette.green.79',
   'color.status.error': 'palette.red.64',
 };
+// Task 18: option "B · Daylight terminal", owner decision 2026-10-26.
+const LIGHT_SLOTS: Record<string, string> = {
+  'palette.neutral.39': '#555c76',
+  'palette.neutral.55': '#7d84a0',
+  'palette.neutral.85': '#cfd3e3',
+  'palette.neutral.94': '#eceef5',
+  'palette.neutral.100': '#ffffff',
+  'palette.amber.40': '#7d5800',
+  'palette.green.40': '#1d6b3a',
+  'palette.red.37': '#a8261f',
+};
+const SLOTS = { ...DARK_SLOTS, ...LIGHT_SLOTS };
+const LIGHT: Record<string, string> = {
+  'color.surface.page': 'palette.neutral.94',
+  'color.surface.raised': 'palette.neutral.100',
+  'color.border.divider': 'palette.neutral.85',
+  'color.border.control': 'palette.neutral.55',
+  'color.text.default': 'palette.neutral.6',
+  'color.text.body': 'palette.neutral.21',
+  'color.text.muted': 'palette.neutral.39',
+  'color.text.link': 'palette.amber.40',
+  'color.action.primary': 'palette.neutral.6',
+  'color.text.on-action': 'palette.amber.82',
+  'color.focus.ring': 'palette.neutral.21',
+  'color.status.success': 'palette.green.40',
+  'color.status.error': 'palette.red.37',
+};
+// [foreground, background, use, light, dark]: the plan's expected ratios, rounded to the nearest hundredth.
+const PAIRS: [string, string, 'body' | 'ui', number, number][] = [
+  ['text.default', 'surface.page', 'body', 16.14, 14.05],
+  ['text.default', 'surface.raised', 'body', 18.71, 13.37],
+  ['text.body', 'surface.page', 'body', 10.98, 10.89],
+  ['text.muted', 'surface.page', 'body', 5.7, 6.32],
+  ['text.muted', 'surface.raised', 'body', 6.61, 6.02],
+  ['text.link', 'surface.page', 'body', 5.54, 12.12],
+  ['text.on-action', 'action.primary', 'body', 11.53, 12.12],
+  ['action.primary', 'surface.page', 'ui', 16.14, 12.12],
+  ['border.control', 'surface.raised', 'ui', 3.7, 3.52],
+  ['border.control', 'surface.page', 'ui', 3.19, 3.7],
+  ['focus.ring', 'surface.page', 'ui', 10.98, 12.12],
+  ['status.success', 'surface.page', 'body', 5.63, 11.28],
+  ['status.error', 'surface.page', 'body', 6.12, 7.11],
+];
+const THRESHOLD = { body: 4.5, ui: 3 };
+
+/** The WCAG 2.x contrast ratio of two opaque #rrggbb colours, unrounded. */
+function wcagRatio(fg: string, bg: string): number {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255)) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [a, b] = [lum(fg), lum(bg)];
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
 const TARGETS: Record<string, { px: number; description: string }> = {
   'size.target.web': {
     px: 24,
@@ -130,7 +186,12 @@ describe('examples/izzy token source', () => {
     }
   });
 
-  it.each(Object.entries(DARK_SLOTS))('palette slot %s is %s, and its tone is round(L*)', (slot, hex) => {
+  it('has the permutations izzy/dark (the default) and izzy/light', () => {
+    expect(set.permutations.map((p) => `${p.input.brand}/${p.input.appearance}`).sort()).toStrictEqual(['izzy/dark', 'izzy/light']);
+    expect({ ...set.defaultPermutation }).toStrictEqual({ brand: 'izzy', appearance: 'dark' });
+  });
+
+  it.each(Object.entries(SLOTS))('palette slot %s is %s, and its tone is round(L*)', (slot, hex) => {
     const t = permutation('dark').tokens.get(slot);
     expect(t?.tier).toBe('primitive');
     expect(hexOf(t)).toBe(hex);
@@ -141,6 +202,40 @@ describe('examples/izzy token source', () => {
     const t = permutation('dark').tokens.get(name);
     expect(t?.tier).toBe('semantic');
     expect(hexOf(t)).toBe(DARK_SLOTS[slot]);
+  });
+
+  it.each(Object.entries(LIGHT))('light %s resolves to %s', (name, slot) => {
+    const t = permutation('light').tokens.get(name);
+    expect(t?.tier).toBe('semantic');
+    expect(hexOf(t)).toBe(SLOTS[slot]);
+  });
+
+  it('tokens/tests/izzy.json pins all thirteen semantic colours of izzy/dark and izzy/light', () => {
+    const pinned = (table: Record<string, string>) => Object.fromEntries(Object.entries(table).map(([n, s]) => [n, SLOTS[s]]));
+    expect(readJson('tokens/tests/izzy.json')).toStrictEqual({
+      version: 1,
+      cases: [
+        { brand: 'izzy', appearance: 'dark', tokens: pinned(DARK) },
+        { brand: 'izzy', appearance: 'light', tokens: pinned(LIGHT) },
+      ],
+    });
+  });
+
+  it('tokens/contrast.json declares exactly the table pairs, and never the decorative divider', () => {
+    const doc = readJson('tokens/contrast.json') as { version: number; pairs: { foreground: string; background: string; use: string }[] };
+    expect(doc.version).toBe(1);
+    expect(doc.pairs).toStrictEqual(PAIRS.map(([f, b, use]) => ({ foreground: `color.${f}`, background: `color.${b}`, use })));
+    expect(doc.pairs.some((p) => p.foreground === 'color.border.divider' || p.background === 'color.border.divider')).toBe(false);
+  });
+
+  describe.each(['light', 'dark'] as const)('contrast, %s', (appearance) => {
+    it.each(PAIRS)('%s on %s (%s)', (fg, bg, use, light, dark) => {
+      const p = permutation(appearance);
+      const r = wcagRatio(hexOf(p.tokens.get(`color.${fg}`)), hexOf(p.tokens.get(`color.${bg}`)));
+      // Display: rounded to the nearest hundredth. Pass/fail: the unrounded ratio, never the rounded one.
+      expect(Math.round(r * 100) / 100).toBe(appearance === 'light' ? light : dark);
+      expect(r).toBeGreaterThanOrEqual(THRESHOLD[use]);
+    });
   });
 
   it.each(Object.entries(TARGETS))('%s resolves to its published minimum, tier semantic', (name, { px }) => {
