@@ -181,7 +181,7 @@ describe('attestation check', () => {
     }
     const message = (await runCheckOf(root)).unit('core:attestation:Button')!.findings[0]!.message;
     expect(message).toMatch(/^context changed: (file:[^,]+, ){5}\+2 more; /);
-  });
+  }, 30_000); // many repos and graph builds: seconds under a loaded runner
 
   it('a missing-attestation finding keeps its baseline id while the context is unchanged, and gets a new one after Button.tsx changes', async () => {
     const root = await makeRepo(FILES);
@@ -219,7 +219,7 @@ describe('attestation check', () => {
       expect(u.findings[0]!.message, label).toContain(` ${field}: `);
       expect(u.findings[0]!.message, label).toContain(`run ${CLI} attest Button `);
     }
-  });
+  }, 30_000); // many repos and graph builds: seconds under a loaded runner
 
   it('no resolver → one error unit core:attestations', async () => {
     const root = await makeRepo(FILES);

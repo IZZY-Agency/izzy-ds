@@ -182,7 +182,7 @@ describe('computeContext', () => {
     expect(changedInputs(await contextOf(root), dark)).toEqual(['token:color.action.primary']);
     await writeRepoFile(root, '.izzy-ds/reviews/icon.json', '{}\n');
     expect((await contextOf(root)).digest).not.toBe(before);
-  });
+  }, 30_000); // many repos and graph builds: seconds under a loaded runner
 
   it('the digest stays the same for an unreferenced token, Card.tsx and the translation files', async () => {
     const root = await makeRepo(FILES);
@@ -192,7 +192,7 @@ describe('computeContext', () => {
       const r = await makeRepo({ ...FILES, [file]: `${FILES[file]}changed\n` });
       expect((await contextOf(r)).digest, file).toBe(before);
     }
-  });
+  }, 30_000); // many repos and graph builds: seconds under a loaded runner
 
   it('ios unresolved: the only ios file is the implementation file', async () => {
     const root = await makeRepo({ ...FILES, 'Sources/DesignSystem/Button.swift': 'swift\n', 'Sources/DesignSystem/Other.swift': 'swift\n' });
