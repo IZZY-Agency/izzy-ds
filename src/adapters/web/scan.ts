@@ -39,6 +39,10 @@ export interface WebScanLimits {
 }
 export const MAX_SCAN_FILES = 20_000;
 export const MAX_SCAN_FILE_BYTES = 1024 * 1024;
+// postcss-less 6.0.0 is quadratic in its input (lib/index.js runs a whole-input lastIndexOf per node): measured
+// (review 3, evidence/review3/measure.txt) 1.1 s for an ordinary 256 KiB Less file and 16.8 s for 1 MiB. Less
+// stylesheets and `lang="less"` blocks have this lower cap.
+export const MAX_LESS_BYTES = 256 * 1024;
 
 const GROUPS: readonly Group[] = ['color', 'space', 'size', 'radius', 'typography', 'shadow', 'motion', 'border-width'];
 
@@ -117,19 +121,21 @@ export interface WebScanFacts {
   unsupportedFiles: string[];
   tooLarge: string[];
   unreadable: { file: string; reason: string }[];
-  notParsed: { file: string; line: number; message: string }[]; // a parser refused it: nothing of the file counts
+  notParsed: { file: string; line: number | null; message: string }[]; // a parser refused it, or its reading threw: nothing of the file counts
   stopped: { read: number; total: number } | null;
 }
+
+const emptyFacts = (): WebScanFacts => ({
+  packages: [], values: [], rawByFile: new Map(), tokenFiles: new Map(), physicalByFile: new Map(),
+  layoutByProperty: new Map(), catalogs: [], astroI18n: [], suppressionFiles: [], markers: new Map(),
+  unsupportedFiles: [], tooLarge: [], unreadable: [], notParsed: [], stopped: null,
+});
 
 /** What a web project holds, read-only and bounded (see the module comment). */
 export async function collectWebScan(root: string, limits: WebScanLimits = {}): Promise<WebScanFacts> {
   const maxFiles = limits.maxFiles ?? MAX_SCAN_FILES;
   const maxFileBytes = limits.maxFileBytes ?? MAX_SCAN_FILE_BYTES;
-  const facts: WebScanFacts = {
-    packages: [], values: [], rawByFile: new Map(), tokenFiles: new Map(), physicalByFile: new Map(),
-    layoutByProperty: new Map(), catalogs: [], astroI18n: [], suppressionFiles: [], markers: new Map(),
-    unsupportedFiles: [], tooLarge: [], unreadable: [], notParsed: [], stopped: null,
-  };
+  const facts = emptyFacts();
 
   const styleExts = [...CSS_EXT, ...MARKUP_EXT].map((e) => e.slice(1));
   const files = await expandRepoGlobs(
@@ -169,7 +175,7 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
   // A config the scan does not read leaves its routing undetermined (T20), never "not configured".
   for (const file of configs) if (toRead.indexOf(file) >= maxFiles) facts.astroI18n.push({ file, routing: { state: 'undetermined', reason: "not read: past the scan's file budget" } });
   for (const file of toRead.slice(0, maxFiles)) {
-    const text = await readCapped(root, file, maxFileBytes, facts);
+    const text = await readCapped(root, file, extOf(file) === '.less' ? Math.min(maxFileBytes, MAX_LESS_BYTES) : maxFileBytes, facts);
     const ext = extOf(file);
     if (text === null) {
       if (configs.includes(file)) {
@@ -191,35 +197,55 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
     } else if (!CSS_EXT.has(ext) && !MARKUP_EXT.has(ext)) {
       facts.astroI18n.push({ file, routing: astroI18nRouting(file, text) });
     } else {
-      // Every stylesheet of the file is parsed before anything of it counts: a file a parser refuses is never half-read.
-      const lines = lineIndex(text);
-      const astro = ext === '.astro';
-      const sheets = CSS_EXT.has(ext)
-        ? [{ content: text, syntax: syntaxOf(ext.slice(1)), base: 0 }]
-        : markupStyleBlocks(text, astro)
-            .filter((b) => !b.external && STYLE_LANGS.has(b.lang))
-            .map((b) => ({ content: b.content, syntax: syntaxOf(b.lang), base: b.contentStart }));
-      const reads = [];
-      let refused = false;
-      for (const sheet of sheets) {
-        const read = readStyles(sheet.content, sheet.syntax, sheet.base);
-        if (!read.ok) {
-          // the parser's line is in the sheet; the report's is the file's
-          facts.notParsed.push({ file, line: lineAt(lines, sheet.base) + read.line - 1, message: read.message });
-          refused = true;
-          break;
-        }
-        reads.push(read);
-      }
-      if (refused) continue;
-      if (!CSS_EXT.has(ext)) countMarkers(facts, htmlComments(text, undefined, astro).map((c) => c.body));
-      for (const read of reads) {
-        countMarkers(facts, read.comments);
-        scanDeclarations(facts, file, read.declarations, lines);
-      }
+      // Everything read from a style or markup file is read into its own facts first, behind one boundary: a file a
+      // parser refuses, or whose reading throws for any reason, is never half-counted (review 3, R01).
+      const own = emptyFacts();
+      const refused = readStyleFile(own, file, ext, text, maxFileBytes);
+      if (refused === 'too large') facts.tooLarge.push(file);
+      else if (refused !== null) facts.notParsed.push({ file, ...refused });
+      else merge(facts, own);
     }
   }
   return facts;
+}
+
+// A style or markup file's figures, into `own`: null when read, else why not (nothing of it may count then).
+function readStyleFile(own: WebScanFacts, file: string, ext: string, text: string, maxFileBytes: number): 'too large' | { line: number | null; message: string } | null {
+  try {
+    const lines = lineIndex(text);
+    const astro = ext === '.astro';
+    const sheets = CSS_EXT.has(ext)
+      ? [{ content: text, syntax: syntaxOf(ext.slice(1)), base: 0 }]
+      : markupStyleBlocks(text, astro)
+          .filter((b) => !b.external && STYLE_LANGS.has(b.lang))
+          .map((b) => ({ content: b.content, syntax: syntaxOf(b.lang), base: b.contentStart }));
+    const lessCap = Math.min(maxFileBytes, MAX_LESS_BYTES);
+    if (sheets.some((sheet) => sheet.syntax === 'less' && Buffer.byteLength(sheet.content) > lessCap)) return 'too large';
+    const reads = [];
+    for (const sheet of sheets) {
+      const read = readStyles(sheet.content, sheet.syntax, sheet.base);
+      if (!read.ok) return { line: read.offset === null ? null : lineAt(lines, read.offset), message: read.message };
+      reads.push(read);
+    }
+    if (!CSS_EXT.has(ext)) countMarkers(own, htmlComments(text, undefined, astro).map((c) => c.body));
+    for (const read of reads) {
+      countMarkers(own, read.comments);
+      scanDeclarations(own, file, read.declarations, lines);
+    }
+    return null;
+  } catch (err) {
+    return { line: null, message: (err instanceof Error ? err.message : String(err)).split('\n')[0]! };
+  }
+}
+
+// One file's facts into the scan's.
+function merge(facts: WebScanFacts, own: WebScanFacts): void {
+  for (const v of own.values) facts.values.push(v);
+  for (const [file, groups] of own.rawByFile) facts.rawByFile.set(file, groups);
+  for (const [file, row] of own.tokenFiles) facts.tokenFiles.set(file, row);
+  for (const [file, n] of own.physicalByFile) bump(facts.physicalByFile, file, n);
+  for (const [prop, n] of own.layoutByProperty) bump(facts.layoutByProperty, prop, n);
+  for (const [label, n] of own.markers) bump(facts.markers, label, n);
 }
 
 // Directives count only inside a real comment: a stylesheet's or `<style>` block's comments, a markup file's HTML comments.
@@ -262,6 +288,7 @@ function scanDeclarations(facts: WebScanFacts, file: string, decls: readonly Sca
   const push = (type: DtcgType, value: string, offset: number, name?: string) =>
     facts.values.push({ type, value, ...(name === undefined ? {} : { name }), file, line: lineAt(lines, offset) });
   for (const d of decls) {
+    if (d.descriptor) continue; // `@font-face { font-family: … }` names a face; it uses nothing (review 3, R09)
     if (d.prop.startsWith('--') || d.prop.startsWith('$') || (d.prop.startsWith('@') && !d.prop.startsWith('@{'))) {
       let row = facts.tokenFiles.get(file);
       if (row === undefined) facts.tokenFiles.set(file, (row = { root: 0, theme: 0, other: 0, preprocessor: 0, unvalued: 0 }));
@@ -340,7 +367,7 @@ export function renderWebScan(f: WebScanFacts, cssInJs: readonly string[]): stri
     );
   }
   if (f.tooLarge.length > 0) {
-    out.push(`Not read, larger than the scan's per-file cap: ${f.tooLarge.map(md).join(', ')}.`, '');
+    out.push(`Not read, larger than the scan's per-file cap (${MAX_SCAN_FILE_BYTES / 1024} KiB; ${MAX_LESS_BYTES / 1024} KiB for Less, whose parser is quadratic): ${f.tooLarge.map(md).join(', ')}.`, '');
   }
   if (f.unreadable.length > 0) {
     out.push(`Not read: ${f.unreadable.map((u) => `${md(u.file)} (${md(u.reason)})`).join(', ')}.`, '');
@@ -482,7 +509,7 @@ export function renderWebScan(f: WebScanFacts, cssInJs: readonly string[]): stri
     out.push(
       ...capped(
         f.notParsed,
-        (n) => `- ${md(n.file)}, line ${n.line}: ${md(n.message)}`,
+        (n) => `- ${md(n.file)}${n.line === null ? '' : `, line ${n.line}`}: ${md(n.message)}`,
         (rest) => `- and ${plural(rest.length, 'more file')}`,
       ),
     );
