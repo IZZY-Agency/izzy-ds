@@ -668,11 +668,6 @@ function ownerRecordTail(s: string): boolean {
     i += n;
     return n < l.length ? 'end' : 'ok';
   };
-  const chars = (ok: RegExp, max: number, close: string): Part => () => {
-    const from = i;
-    while (i < s.length && i - from < max && ok.test(s[i]!)) i++;
-    return i === s.length ? 'end' : lit(close)();
-  };
   const jsonString: Part = () => {
     while (i < s.length) {
       const c = s[i]!;
@@ -698,10 +693,33 @@ function ownerRecordTail(s: string): boolean {
     }
     return 'ok';
   };
-  const start = run([chars(/[0-9T:.Z+-]/, 40, '"'), lit(',"host":"'), jsonString]);
+  // Review 1 L05. Invariant: only the writer's canonical form counts: startedAt as Date.toISOString writes it
+  // (YYYY-MM-DDTHH:MM:SS.sssZ), this host's name as JSON.stringify writes it, all 64 digits of a reservation digest, and
+  // an absolute reservingIn (as the takeover's reader requires); a beginning of that form is still a cut-short write.
+  const shaped = (template: string): Part => () => {
+    for (const t of template) {
+      if (i === s.length) return 'end';
+      if (!(t === 'd' ? /[0-9]/.test(s[i]!) : t === 'x' ? /[0-9a-f]/.test(s[i]!) : s[i] === t)) return 'no';
+      i++;
+    }
+    return 'ok';
+  };
+  const absolute: Part = () => {
+    const from = i;
+    const r = jsonString();
+    if (r !== 'ok') return r;
+    let value: unknown;
+    try {
+      value = JSON.parse(`"${s.slice(from, i)}`);
+    } catch {
+      return 'no';
+    }
+    return typeof value === 'string' && path.isAbsolute(value) ? 'ok' : 'no';
+  };
+  const start = run([shaped('dddd-dd-ddTdd:dd:dd.dddZ"'), lit(`,"host":${JSON.stringify(hostname())}`)]);
   if (start !== 'ok') return start === 'end';
   const after = i;
-  for (const rest of [[lit('}\n')], [lit(',"reserving":"sha256:'), chars(/[0-9a-f]/, 64, '"'), lit(',"reservingIn":"'), jsonString, lit('}\n')]]) {
+  for (const rest of [[lit('}\n')], [lit(',"reserving":"sha256:'), shaped(`${'x'.repeat(64)}"`), lit(',"reservingIn":"'), absolute, lit('}\n')]]) {
     i = after;
     const r = run(rest);
     if ((r === 'ok' && i === s.length) || r === 'end') return true;

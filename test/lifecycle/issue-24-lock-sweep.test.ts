@@ -60,3 +60,25 @@ describe('U2-4: an ownerless claim leftover whose file starts like an owner reco
     }
   });
 });
+
+// Review 1 L05. Invariant: a leftover is the writer's own only in the writer's canonical form: startedAt as
+// Date.toISOString writes it, this host's name as JSON.stringify writes it, a reservation digest of all 64 hex digits,
+// and an absolute reservingIn path. A complete record with any other value is someone's file, kept.
+describe('L05: a complete record the writer could never emit', () => {
+  it('is kept', async () => {
+    const pid = goneProcess();
+    const at = '2026-11-27T09:00:00.000Z';
+    const texts = [
+      `{"pid":${pid},"startedAt":"Z","host":${JSON.stringify(hostname())}}\n`,
+      `{"pid":${pid},"startedAt":"2026-11-27","host":${JSON.stringify(hostname())}}\n`,
+      `{"pid":${pid},"startedAt":"${at}","host":"another-host-${'x'.repeat(8)}"}\n`,
+      `{"pid":${pid},"startedAt":"${at}","host":${JSON.stringify(hostname())},"reserving":"sha256:d","reservingIn":"/home/a"}\n`,
+      `{"pid":${pid},"startedAt":"${at}","host":${JSON.stringify(hostname())},"reserving":"sha256:${'d'.repeat(64)}","reservingIn":"home/a"}\n`,
+    ];
+    for (const [i, text] of texts.entries()) {
+      const dir = leftover(pid, i, text);
+      await sweep();
+      expect(readFileSync(path.join(dir, TEMP), 'utf8'), JSON.stringify(text)).toBe(text);
+    }
+  });
+});
