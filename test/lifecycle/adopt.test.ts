@@ -415,6 +415,18 @@ describe('adopt --import and --home', { timeout: SLOW }, () => {
     }
   }, 120_000);
   beforeEach(() => isolateGit());
+  // test input: a consumer config pinned to the fixture home, with no platform set up and no mirror yet
+  const consumerConfig = (r: Repo): string => {
+    const text =
+      JSON.stringify(
+        { version: 1, role: 'consumer', prefix: 'acme', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' }, outputs: [], platforms: {}, home: { url: HOME_URL, ref: HOME_TAG, commit: homeCommit, digest: homeDigest } },
+        null,
+        2,
+      ) + '\n';
+    parseConfig(text);
+    write(r.root, CONFIG_PATH, text);
+    return text;
+  };
   const createdConfig = (plan: Plan) => {
     const s = plan.steps.find((x) => x.kind === 'create' && x.path === CONFIG_PATH);
     if (s === undefined || s.kind !== 'create') throw new Error('no config create');
@@ -450,6 +462,46 @@ describe('adopt --import and --home', { timeout: SLOW }, () => {
     expect(plan.steps.some((s) => s.kind === 'create' && s.path === '.izzy-ds/home/tokens-dist/registry.json')).toBe(true);
   });
 
+  it('D09: never prints the credentials of a --home URL, and validates it before comparing it with a pin', async () => {
+    const secret = 's3cr3t-test-input';
+    const specs = [`https://alice:${secret}@example.com/org/home.git#${HOME_TAG}`, `alice:${secret}@example.com:org/home.git#${HOME_TAG}`];
+    for (const spec of specs) {
+      const fresh = repo();
+      let o = io(fresh.root, fresh.env);
+      expect(await adoptCommand({ home: spec, locales: 'en', sourceLocale: 'en', a11y: 'AA' }, o, { adapters: [] })).toBe(2);
+      expect(o.stderr.join('')).toContain('no credentials');
+      expect(o.stderr.join('')).not.toContain(secret);
+      // a consumer already pinned: the argument is refused for itself, never quoted as contradicting the pin
+      const pinned = consumerConfig(fresh);
+      o = io(fresh.root, fresh.env);
+      expect(await adoptCommand({ home: spec, locales: 'en', sourceLocale: 'en', a11y: 'AA' }, o, { adapters: [] })).toBe(2);
+      expect(o.stderr.join('')).not.toContain(secret);
+      expect(o.stderr.join('')).not.toContain('contradicts');
+      expect(read(fresh.root, CONFIG_PATH)).toBe(pinned);
+    }
+  });
+
+  it('D07: a --home that contradicts the pin names sync --ref and the whole retry with the pinned home', async () => {
+    const r = repo();
+    consumerConfig(r);
+    const o = io(r.root, r.env);
+    expect(await adoptCommand({ home: `${HOME_URL}#izzy-ds-home@0.2.0`, locales: 'en', sourceLocale: 'en', a11y: 'AA' }, o, { adapters: [] })).toBe(2);
+    const err = o.stderr.join('');
+    expect(err).toContain('sync --ref <tag>');
+    expect(err).toContain(`adopt --home ${HOME_URL}#${HOME_TAG} --locales en --source-locale en --a11y AA`);
+  });
+
+  it('D10: a re-run that resolves the mirror from the pinned config binds the config to the plan', async () => {
+    const r = repo();
+    fs.cpSync(homeSrc, path.join(r.root, HOME_URL), { recursive: true });
+    const config = consumerConfig(r);
+    const o = io(r.root, r.env);
+    expect(await adoptCommand({ home: `${HOME_URL}#${HOME_TAG}`, locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'acme' }, o, { adapters: [] })).toBe(0);
+    const plan = await planOf(r);
+    expect(plan.steps.some((s) => s.kind === 'create' && s.path === '.izzy-ds/home/tokens-dist/registry.json')).toBe(true);
+    expect(plan.base[CONFIG_PATH]).toBe(sha256(config));
+  });
+
   it('--import requires the setup flags, and --home refuses another role', async () => {
     const r = repo();
     const before = digestTree(r.root);
@@ -460,6 +512,74 @@ describe('adopt --import and --home', { timeout: SLOW }, () => {
     expect(await adoptCommand({ home: 'x#y', role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA' }, o, { adapters: [] })).toBe(2);
     expect(o.stderr.join('')).toContain('--role');
     expect(digestTree(r.root)).toEqual(before);
+  });
+});
+
+describe('review round 1: one flag table per phase (D08) and recoveries that work today (D07)', { timeout: SLOW }, () => {
+  const notBuiltWeb = () => {
+    const web = stub('web', { detect: true });
+    web.scan = async () => {
+      const e = new Error("the web adoption scan isn't built yet (test input)");
+      e.name = 'NotBuiltError';
+      throw e;
+    };
+    return web;
+  };
+
+  it('D08: refuses a flag or role its phase does not take, and writes nothing', async () => {
+    const r = repo();
+    const before = digestTree(r.root);
+    let o = io(r.root, r.env);
+    expect(await adoptCommand({ home: 'vendor/home#izzy-ds-home@0.1.0', locales: 'en', sourceLocale: 'en', a11y: 'AA', outputs: 'web' }, o, { adapters: [] })).toBe(2);
+    expect(o.stderr.join('')).toContain('--outputs goes with --import, not --home');
+    o = io(r.root, r.env);
+    expect(await adoptCommand({ import: true, role: 'consumer', locales: 'en', sourceLocale: 'en', a11y: 'AA' }, o, { adapters: [] })).toBe(2);
+    expect(o.stderr.join('')).toContain('--role must be one of home, both');
+    expect(digestTree(r.root)).toEqual(before);
+  });
+
+  it('D08: the help says which phases take each flag', () => {
+    const adopt = buildProgram().commands.find((c) => c.name() === 'adopt')!;
+    const help = (long: string) => adopt.options.find((o) => o.long === long)!.description;
+    expect(help('--outputs')).toMatch(/^with --import: /);
+    expect(help('--role')).toBe('with --import: home or both');
+    expect(help('--locales')).toMatch(/^with --import or --home: /);
+    expect(help('--agents')).toMatch(/^with --wire, --import or --home: /);
+  });
+
+  it("D07/D08: the wire planned by adopt names each setup phase with its own flags, and the manual route where the scan isn't built", async () => {
+    for (const [adapters, route] of [[[], 'adopt --propose'], [[notBuiltWeb()], 'init --page']] as const) {
+      const r = repo();
+      expect(await adoptCommand({ wire: true, agents: 'codex' }, io(r.root, r.env), { adapters })).toBe(0);
+      const next = (await planOf(r)).next.join('\n');
+      expect(next).toContain('adopt --import --agents codex --role <home|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>');
+      expect(next).toContain('adopt --home <url>#<ref> --agents codex --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>');
+      expect(next).not.toContain('<home|consumer|both>');
+      expect(next).toContain(route);
+    }
+  });
+
+  it('D07: no token source names a route that works today and the whole retry', async () => {
+    for (const [adapters, route] of [[[stub('web', { detect: true })], 'adopt --propose'], [[notBuiltWeb()], 'by hand or with your agent']] as const) {
+      const r = repo({ 'PRODUCT.md': PRODUCT });
+      const o = io(r.root, r.env);
+      expect(await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy' }, o, { adapters })).toBe(2);
+      const err = o.stderr.join('');
+      expect(err).toContain(route);
+      expect(err).toContain(`then run npx --prefix=/ izzy-ds@${VERSION} --root ${printedWord(fs.realpathSync.native(r.root))} adopt --import --role home --locales en --source-locale en --a11y AA --prefix izzy`);
+    }
+  });
+
+  it("D07: the scan-not-built and missing-config messages name the setup with its required flags", async () => {
+    const r = repo();
+    let o = io(r.root, r.env);
+    expect(await adoptCommand({}, o, { adapters: [notBuiltWeb()] })).toBe(2);
+    expect(o.stderr.join('')).toContain('adopt --import --role <home|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>');
+    expect(o.stderr.join('')).toContain('init --page');
+    o = io(r.root, r.env);
+    expect(await adoptCommand({ level: 'web=observe', reason: REASON }, o, { adapters: [] })).toBe(2);
+    expect(o.stderr.join('')).toContain('adopt --wire');
+    expect(o.stderr.join('')).toContain('adopt --import --role <home|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>');
   });
 });
 

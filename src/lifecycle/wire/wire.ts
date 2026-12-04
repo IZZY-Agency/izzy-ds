@@ -23,6 +23,8 @@ import { SKILL_DIRS, skillSteps } from './skill.js';
 import { isMissing } from '../errno.js';
 import { shellWord } from '../shell.js';
 import { scaffoldFlagPlaceholders } from '../scaffold-flags.js';
+import { adoptNextSteps } from '../adopt/phases.js';
+import { unscannablePlatforms } from '../adopt/scan.js';
 
 export interface WireOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -116,16 +118,14 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   // `--platforms ''` (PR #21 review), never a bare flag that takes the next word for its value
   const chosen = opts.platforms === undefined ? null : [...new Set(opts.platforms)].join(',');
   const platforms = chosen === null ? '' : ` --platforms ${chosen === '' ? "''" : /^[a-z]+(?:,[a-z]+)*$/.test(chosen) ? chosen : shellWord(chosen)}`;
-  // adopt's setup phase is `adopt --import` (every level at observe), init's `init --scaffold` (Task 13)
-  const setup = command === 'adopt' ? 'adopt --import' : 'init --scaffold';
-  const scaffold = `${cli} ${setup}${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}${platforms}`;
-  const next = [
+  const carried = `${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}${platforms}`;
+  const scaffold = `${cli} init --scaffold${carried}`;
+  // adopt's next steps come from its phase table (Task 13, review D07/D08)
+  const next = command === 'adopt' ? adoptNextSteps(cli, carried, await unscannablePlatforms(root, deps.adapters)) : [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
-    command === 'adopt'
-      ? `Set up the brand: keep an existing tokens/ source, or run ${cli} adopt --propose and go through the page it writes with the developer.`
-      : `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,
+    `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,
     // every flag init --scaffold requires, from its one list (guide finding 2): the line never hides one behind dots
-    `Then run ${scaffold} ${scaffoldFlagPlaceholders()}, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's ${command === 'adopt' ? `(run ${cli} adopt --home <url>#<ref> with the same flags, without --role, instead)` : '(it adds --home <url>#<ref>)'}, both for one that is both (see the izzy-ds skill's init playbook).`,
+    `Then run ${scaffold} ${scaffoldFlagPlaceholders()}, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).`,
   ];
   const block = await agentsBlock(deps.pkgRoot);
   const kitBlocks: Record<string, string> = {

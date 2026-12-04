@@ -112,12 +112,22 @@ const CHECK_LINE = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (?:missing|([a-z]+) (\d+))$
 const defaultRunner: GitRunner = (args, opts) => remoteGit(args, opts);
 const invalid = (message: string) => new PlanError('invalid', message);
 
+/**
+ * `text` with the user information of every URL in it replaced by `***` (review D09): `https://user:pass@host/…` and
+ * the scp form `user:pass@host:path`. A home argument is quoted only through this until it has passed assertHomeUrl,
+ * which refuses credentials, so no diagnostic prints a password typed into --home.
+ */
+export function redactCredentials(text: string): string {
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"]*@/gi, '$1***@').replace(/(^|[\s"])[^\s"/@:]+(?::[^\s"/@]*)?@(?=[^\s"@/]+:)/g, '$1***@');
+}
+const quoted = (s: string) => JSON.stringify(redactCredentials(s));
+
 /** PlanError('invalid') unless `url` is HomePin.url's rule (Plan 0) and, as a path, relative with no '..' segment. */
 export function assertHomeUrl(url: string): void {
-  if (url.startsWith('-')) throw invalid(`the home URL ${JSON.stringify(url)} starts with '-', which git would read as an option`);
-  if (!isHomeUrl(url)) throw invalid(`the home URL ${JSON.stringify(url)} must be an https:// URL with a host and no credentials, or a relative path inside this repository`);
+  if (url.startsWith('-')) throw invalid(`the home URL ${quoted(url)} starts with '-', which git would read as an option`);
+  if (!isHomeUrl(url)) throw invalid(`the home URL ${quoted(url)} must be an https:// URL with a host and no credentials, or a relative path inside this repository`);
   if (!url.startsWith('https://') && (url.startsWith('/') || url.split('/').includes('..')))
-    throw invalid(`the home path ${JSON.stringify(url)} must be relative and stay inside this repository (no leading '/', no '..')`);
+    throw invalid(`the home path ${quoted(url)} must be relative and stay inside this repository (no leading '/', no '..')`);
 }
 
 /**
@@ -126,17 +136,17 @@ export function assertHomeUrl(url: string): void {
  * component starting with '.'), since the ref is pinned there.
  */
 export function assertHomeRef(ref: string): void {
-  if (ref.startsWith('-')) throw invalid(`the home ref ${JSON.stringify(ref)} starts with '-', which git would read as an option`);
+  if (ref.startsWith('-')) throw invalid(`the home ref ${quoted(ref)} starts with '-', which git would read as an option`);
   if (!REF_RULE.test(ref) || ref.includes('..') || ref.includes('//') || ref.endsWith('.lock'))
-    throw invalid(`the home ref ${JSON.stringify(ref)} must be a tag name of letters, digits and . _ @ / + -, starting with a letter or digit, with no '..' or '//' and no '.lock' at the end`);
-  if (!isGitRef(ref)) throw invalid(`the home ref ${JSON.stringify(ref)} can't be pinned: config.home.ref takes letters, digits and . _ / @ - only, and no part starting with '.'`);
+    throw invalid(`the home ref ${quoted(ref)} must be a tag name of letters, digits and . _ @ / + -, starting with a letter or digit, with no '..' or '//' and no '.lock' at the end`);
+  if (!isGitRef(ref)) throw invalid(`the home ref ${quoted(ref)} can't be pinned: config.home.ref takes letters, digits and . _ / @ - only, and no part starting with '.'`);
 }
 
 /** `<url>#<ref>`, split at the last '#'. PlanError('invalid') for anything assertHomeUrl or assertHomeRef refuses. */
 export function parseHomeSpec(spec: string): HomeSource {
-  if (spec.startsWith('-')) throw invalid(`the home ${JSON.stringify(spec)} starts with '-', which git would read as an option`);
+  if (spec.startsWith('-')) throw invalid(`the home ${quoted(spec)} starts with '-', which git would read as an option`);
   const at = spec.lastIndexOf('#');
-  if (at <= 0 || at === spec.length - 1) throw invalid(`the home ${JSON.stringify(spec)} must be <url>#<tag>, for example https://example.com/org/home.git#izzy-ds-home@0.1.0`);
+  if (at <= 0 || at === spec.length - 1) throw invalid(`the home ${quoted(spec)} must be <url>#<tag>, for example https://example.com/org/home.git#izzy-ds-home@0.1.0`);
   const src = { url: spec.slice(0, at), ref: spec.slice(at + 1) };
   assertHomeUrl(src.url);
   assertHomeRef(src.ref);

@@ -18,6 +18,7 @@ import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { packageInfo } from '../wire/wire.js';
 import { plannedContents } from '../setup.js';
+import { setupLine } from './phases.js';
 
 export const SWIFTLINT_CONFIG_PATH = '.izzy-ds/ios/swiftlint.yml';
 export const LEVELS: readonly Level[] = ['observe', 'baseline', 'strict'];
@@ -93,7 +94,7 @@ export async function planLevelChange(
   } catch (e) {
     if (!isMissing(e)) throw e;
     const cli = await cliCommand(root, '.', deps.pkgRoot);
-    throw new PlanError('invalid', `${CONFIG_PATH} is missing: a level is changed in a project izzy-ds is set up in; plan the setup first with ${cli} adopt --import`);
+    throw new PlanError('invalid', `${CONFIG_PATH} is missing: a level is changed in a project izzy-ds is set up in; plan the setup first: run ${cli} adopt --wire and apply its plan, then ${setupLine(cli, 'import')} (in a consumer, ${setupLine(cli, 'home')})`);
   }
   let config: Config;
   try {

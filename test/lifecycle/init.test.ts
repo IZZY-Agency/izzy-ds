@@ -1076,7 +1076,8 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
       expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
       // PR #21 review: update isn't built in this version, so the way out is to drop an optional flag, or to pass a
       // required one (init --scaffold requires it) with the configured value
-      expect((err as Error).message).toContain(`so ${wayOut}, then run init --scaffold again`);
+      // review D07: the retry is the whole command, with the corrected value
+      expect((err as Error).message).toMatch(new RegExp(`so ${wayOut}, then run .+ init --scaffold `));
       expect((err as Error).message).not.toContain(' update');
     }
     expect(read(r.root, CONFIG_PATH)).toBe(config);
@@ -1284,7 +1285,7 @@ describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
     const home2 = await setup(r, consumerOpts()).catch((e: unknown) => e);
     expect(home2).toBeInstanceOf(PlanError);
     expect((home2 as Error).message).toContain(`--home "${HOME_URL}#${HOME_TAG}" contradicts "${HOME_URL}#izzy-ds-home@0.2.0"`);
-    expect((home2 as Error).message).toMatch(/to move the pin, run .+ sync --ref <tag>; or drop --home, then run init --scaffold again/);
+    expect((home2 as Error).message).toMatch(/keep the pin \(to move it, run .+ sync --ref <tag>\), then run .+ init --scaffold .*--home vendor\/home#izzy-ds-home@0\.2\.0/);
     expect((home2 as Error).message).not.toContain(' update');
   });
 

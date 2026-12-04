@@ -39,6 +39,28 @@ const PRODUCT_MD = 'PRODUCT.md';
 const DESIGN_MD = 'DESIGN.md';
 const MAX_FILE_BYTES = 1024 * 1024;
 
+/** True for the error an adapter throws from a part it hasn't built yet (the web adapter's NotBuiltError): matched by name. */
+export const isNotBuilt = (e: unknown): e is Error => e instanceof Error && e.name === 'NotBuiltError';
+
+/**
+ * The detected platforms whose adapter's adoption scan isn't built in this version (review D07): each is asked to scan,
+ * read-only, and those that throw a not-built error are listed. What a recovery text tells the reader is derived from
+ * this, so it stays true before and after an adapter's scan is built.
+ */
+export async function unscannablePlatforms(root: string, adapters: readonly Adapter[]): Promise<Platform[]> {
+  const out: Platform[] = [];
+  for (const adapter of adapters) {
+    if (!(await adapter.detect(root))) continue;
+    try {
+      await adapter.scan(root);
+    } catch (e) {
+      if (isNotBuilt(e)) out.push(adapter.platform);
+      // any other failure is the scan's own to report when adopt runs it
+    }
+  }
+  return out;
+}
+
 /** Read-only: asks each adapter in order whether its platform is here, and scans only those that say yes. */
 export async function runScan(root: string, adapters: readonly Adapter[]): Promise<ScanResult> {
   const platforms: Platform[] = [];

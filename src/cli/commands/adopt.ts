@@ -22,7 +22,7 @@ import type { Level, Platform, Scope } from '../../core/types.js';
 import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js';
 import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
 import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, mergeProposal, parseProposal, scanMembers } from '../../lifecycle/adopt/proposal.js';
-import { REPORT_PATH, renderAdoptionReport, runScan, type ScanResult } from '../../lifecycle/adopt/scan.js';
+import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type ScanResult } from '../../lifecycle/adopt/scan.js';
 import { readTextOptional } from '../../lifecycle/errno.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
@@ -33,7 +33,8 @@ import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
 import { assertRepoTop } from '../../lifecycle/repo-top.js';
-import { A11Y_LEVELS, ROLES } from '../../lifecycle/scaffold-flags.js';
+import { A11Y_LEVELS } from '../../lifecycle/scaffold-flags.js';
+import { ADOPT_PHASES, flagOf, phasesTaking, proposalRoute, setupLine } from '../../lifecycle/adopt/phases.js';
 import { planSetup } from '../../lifecycle/setup.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
@@ -68,17 +69,6 @@ export interface AdoptDeps {
 const PHASES = ['wire', 'propose', 'import', 'home', 'level'] as const;
 const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
 const AGENTS: readonly AgentId[] = ['claude-code', 'codex', 'cursor'];
-// the flags each phase takes besides its own; the scan takes none
-const SETUP_FLAGS = ['role', 'locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'outputs', 'agents', 'platforms', 'packageDir'] as const;
-const TAKES: Record<(typeof PHASES)[number] | 'scan', readonly (keyof AdoptCliOptions)[]> = {
-  scan: [],
-  propose: [],
-  wire: ['agents', 'platforms', 'packageDir'],
-  import: SETUP_FLAGS,
-  home: SETUP_FLAGS,
-  level: ['reason'],
-};
-const flagOf = (k: string) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 
 class UsageError extends Error {}
 
@@ -107,7 +97,7 @@ const naming = (adapters: readonly Adapter[]): Adapter[] =>
       try {
         return await a.scan(root);
       } catch (e) {
-        if (e instanceof Error && e.name === 'NotBuiltError') throw new ScanNotBuilt(a.platform, e.message);
+        if (isNotBuilt(e)) throw new ScanNotBuilt(a.platform, e.message);
         throw e;
       }
     },
@@ -167,13 +157,13 @@ function levelChange(opts: AdoptCliOptions): { scope: Scope; to: Level; reason: 
 
 async function setupPlan(root: string, io: CommandIO, opts: AdoptCliOptions, adapters: readonly Adapter[], deps: AdoptDeps): Promise<Plan> {
   const consumer = opts.home !== undefined;
-  if (consumer && opts.role !== undefined && opts.role !== 'consumer') throw new UsageError(`--home sets up a consumer; drop --role ${opts.role}, or use --import for a ${opts.role}`);
-  const required: ('role' | 'locales' | 'sourceLocale' | 'a11y')[] = [...(consumer ? [] : (['role'] as const)), 'locales', 'sourceLocale', 'a11y'];
+  const phase = ADOPT_PHASES[consumer ? 'home' : 'import'];
+  const required = phase.required!;
   const missing = required.filter((k) => (opts[k] ?? '').trim() === '');
   if (missing.length > 0) {
     throw new UsageError(`${consumer ? '--home' : '--import'} requires ${required.map(flagOf).join(', ')}; missing: ${missing.map(flagOf).join(', ')}`);
   }
-  const role = consumer ? 'consumer' : oneOf('--role', opts.role!, ROLES);
+  const role = consumer ? 'consumer' : oneOf('--role', opts.role!, phase.roles!);
   return planSetup(
     root,
     {
@@ -206,8 +196,11 @@ async function adoptBody(opts: AdoptCliOptions, io: CommandIO, deps: AdoptDeps):
     const given = PHASES.filter((p) => (p === 'home' || p === 'level' ? opts[p] !== undefined : opts[p] === true));
     if (given.length > 1) throw new UsageError(`${given.map(flagOf).join(' and ')} are separate phases; run one at a time`);
     const phase = (given[0] as (typeof PHASES)[number] | undefined) ?? 'scan';
-    const stray = (Object.keys(opts) as (keyof AdoptCliOptions)[]).filter((k) => opts[k] !== undefined && !(PHASES as readonly string[]).includes(k) && !TAKES[phase].includes(k));
-    if (stray.length > 0) throw new UsageError(`${stray.map(flagOf).join(', ')} ${phase === 'scan' ? 'goes with a phase flag' : `doesn't go with ${flagOf(phase)}`}`);
+    const stray = (Object.keys(opts) as (keyof AdoptCliOptions)[]).filter((k) => opts[k] !== undefined && !(PHASES as readonly string[]).includes(k) && !ADOPT_PHASES[phase].takes.includes(k));
+    if (stray.length > 0) {
+      const where = (k: string) => Object.values(ADOPT_PHASES).filter((p) => p.takes.includes(k)).map((p) => p.flag!);
+      throw new UsageError(stray.map((k) => `${flagOf(k)} goes with ${where(k).join(' or ')}, not ${ADOPT_PHASES[phase].flag ?? 'the scan'}`).join('; '));
+    }
     await assertRepoTop(root); // with or without --root (ruling 1)
     if (phase === 'scan') return await scanPhase(root, io, adapters, deps);
     if (phase === 'propose') return await proposePhase(root, io, adapters, deps);
@@ -247,7 +240,7 @@ async function adoptBody(opts: AdoptCliOptions, io: CommandIO, deps: AdoptDeps):
       io.err(
         line(
           `izzy-ds adopt: the ${e.platform} adoption scan isn't built in izzy-ds ${kitVersion(deps.pkgRoot)} (${e.detail}); nothing was written. ` +
-            `What works today without the scan: ${cli} adopt --wire, then write ${PROPOSAL_PATH} by hand or with your agent (or keep an existing tokens/ source) and run ${cli} adopt --import with the setup flags`,
+            `What works today without the scan: run ${cli} adopt --wire and apply its plan; keep an existing tokens/ source, or ${proposalRoute(cli, [e.platform])}; then run ${setupLine(cli, 'import')} (in a consumer, ${setupLine(cli, 'home')})`,
         ),
       );
       return 2;
@@ -278,17 +271,17 @@ export function register(program: Command): void {
     .option('--import', 'plan the project setup, every level at observe (after the wire plan is applied)')
     .option('--home <url#ref>', "plan the setup of a consumer of that home's release")
     .option('--level <scope=level>', 'plan lowering one level: scope core, web, ios or android')
-    .option('--reason <text>', 'with --level: "<who decided>: <why>"')
-    .option('--agents <list>', 'with --wire, --import or --home: agents to wire: claude-code, codex, cursor')
-    .option('--platforms <list>', 'with --wire, --import or --home: platforms: web, ios, android (default: the detected ones)')
-    .option('--package-dir <dir>', 'with --wire, --import or --home: the folder holding package.json and the lockfile (default: .)')
-    .option('--role <role>', 'with --import: home or both')
-    .option('--locales <list>', 'with --import or --home: the BCP 47 locales, comma-separated')
-    .option('--source-locale <tag>', 'with --import or --home: the locale the source strings are written in')
-    .option('--a11y <level>', 'with --import or --home: AA or AAA')
-    .option('--prefix <prefix>', "with --import or --home: the token prefix (default: from package.json's name)")
-    .option('--owners <list>', 'with --import or --home: CODEOWNERS owners (@user, @org/team or an email), comma-separated')
-    .option('--outputs <list>', 'with --import: extra platforms to build token outputs for')
+    .option('--reason <text>', `${phasesTaking('reason')}: "<who decided>: <why>"`)
+    .option('--agents <list>', `${phasesTaking('agents')}: agents to wire: claude-code, codex, cursor`)
+    .option('--platforms <list>', `${phasesTaking('platforms')}: platforms: web, ios, android (default: the detected ones)`)
+    .option('--package-dir <dir>', `${phasesTaking('packageDir')}: the folder holding package.json and the lockfile (default: .)`)
+    .option('--role <role>', `${phasesTaking('role')}: ${ADOPT_PHASES.import.roles!.join(' or ')}`)
+    .option('--locales <list>', `${phasesTaking('locales')}: the BCP 47 locales, comma-separated`)
+    .option('--source-locale <tag>', `${phasesTaking('sourceLocale')}: the locale the source strings are written in`)
+    .option('--a11y <level>', `${phasesTaking('a11y')}: ${A11Y_LEVELS.join(' or ')}`)
+    .option('--prefix <prefix>', `${phasesTaking('prefix')}: the token prefix (default: from package.json's name)`)
+    .option('--owners <list>', `${phasesTaking('owners')}: CODEOWNERS owners (@user, @org/team or an email), comma-separated`)
+    .option('--outputs <list>', `${phasesTaking('outputs')}: extra platforms to build token outputs for`)
     .exitOverride(exitCodeTwo)
     .action(async (opts: AdoptCliOptions, command: Command) => {
       const rootOption = (command.optsWithGlobals() as { root?: string }).root;
