@@ -6,7 +6,7 @@
 // second reader.
 //
 // What the parsers don't do is the scan's own logic, here: the tree is walked once, iteratively, with the context
-// (inside `@theme`, inside `@page`, under a `:root` / `html` rule) carried down, so the
+// (inside `@theme`, inside `@page`, under a `:root` / `html` rule, an SCSS nested-property prefix) carried down, so the
 // work is linear in the nodes and never walks back up the ancestors.
 import postcss, { type AnyNode, type AtRule, type Declaration, type Root, type Rule } from 'postcss';
 import postcssLess from 'postcss-less';
@@ -18,8 +18,8 @@ import { asciiLower, soleName } from '../source/css-tokens.js';
 export type StyleSyntax = 'css' | 'scss' | 'less';
 
 export interface ScannedDeclaration {
-  prop: string; // the name as CSS reads it: an identifier decoded (`--br\61 nd` is `--brand`), `$gap`, `@gap`, a hack kept (`_margin-left`), or as written when interpolated
-  written: string; // the name as written, with the hack character in front
+  prop: string; // the name as CSS reads it: an identifier decoded (`--br\61 nd` is `--brand`), `$gap`, `@gap`, a hack kept (`_margin-left`), an SCSS nested property composed (`font-family`), or as written when interpolated
+  written: string; // the name as written, as stylelint's rules see it with the hack character in front (`family` in `font: { family: … }`)
   standard: boolean; // a CSS property name: not `$x`, `@x`, interpolated or a Less merge (`x+`), as stylelint's isStandardSyntaxProperty reads it
   value: string; // the source text of the value, comments inside kept, `//` comments blanked, trailing comments and `!important` / `!default` / `!global` cut
   offset: number; // of the name's first character (the hack character when there is one), in the text plus `base`
@@ -37,12 +37,15 @@ interface Context {
   theme: boolean;
   page: boolean;
   root: boolean;
+  prefix: string | null; // an SCSS nested property's name (`font` in `font: { family: Arial }`)
 }
 
 type Token = [string, string, number?, number?, string?];
 type Tokenizer = (input: { css: string }, options: { ignoreErrors: boolean }) => { nextToken(): Token | undefined; endOfFile(): boolean };
 
 const ROOT_SELECTOR = /^(?::root|html)(?:\s*,\s*(?::root|html))*$/i;
+// postcss-scss reads `font: { family: Arial }` as a rule whose selector is `font:` (and `font: 12px { … }` as a nested declaration)
+const NESTED_PROPERTY = /^(-?[A-Za-z][\w-]*)\s*:$/;
 const FLAGS = ['important', 'default', 'global'];
 const parsers = { css: postcss.parse, scss: scssParse, less: postcssLess.parse } as const;
 
@@ -135,7 +138,8 @@ export function readStyles(text: string, syntax: StyleSyntax, base = 0, steps: {
     const hack = before.endsWith('_') || before.endsWith('*') ? before.slice(-1) : '';
     const written = hack + d.prop;
     const standard = !/^[$@]/.test(d.prop) && !/[#@]\{/.test(d.prop) && !/\+_?$/.test(d.prop);
-    const name = d.prop.includes('\\') && standard ? (soleName(d.prop) ?? d.prop) : d.prop;
+    let name = d.prop.includes('\\') && standard ? (soleName(d.prop) ?? d.prop) : d.prop;
+    if (ctx.prefix !== null) name = `${ctx.prefix}-${name}`;
     const between = d.raws.between ?? ':';
     inRaw(between);
     const rawValue = (d.raws.value as { raw?: string; scss?: string } | undefined) ?? undefined;
@@ -161,7 +165,7 @@ export function readStyles(text: string, syntax: StyleSyntax, base = 0, steps: {
     if (nodes === undefined) return;
     for (let i = nodes.length - 1; i >= 0; i--) stack.push({ node: nodes[i]!, ctx });
   };
-  pushChildren(root.nodes, { theme: false, page: false, root: false });
+  pushChildren(root.nodes, { theme: false, page: false, root: false, prefix: null });
   while (stack.length > 0) {
     const { node, ctx } = stack.pop()!;
     steps.n++;
@@ -171,7 +175,8 @@ export function readStyles(text: string, syntax: StyleSyntax, base = 0, steps: {
         break;
       case 'decl': {
         onDecl(node, ctx);
-        pushChildren((node as Declaration & { nodes?: AnyNode[] }).nodes, ctx);
+        const nested = node as Declaration & { isNested?: boolean; nodes?: AnyNode[] };
+        if (nested.isNested === true) pushChildren(nested.nodes, { ...ctx, prefix: ctx.prefix === null ? node.prop : `${ctx.prefix}-${node.prop}` });
         break;
       }
       case 'rule': {
@@ -179,7 +184,10 @@ export function readStyles(text: string, syntax: StyleSyntax, base = 0, steps: {
         const selectorRaw = (rule.raws.selector as { raw?: string; scss?: string } | undefined) ?? undefined;
         if (selectorRaw !== undefined) inRaw(selectorRaw.scss ?? selectorRaw.raw ?? '');
         const selector = rule.selector.trim();
-        pushChildren(rule.nodes, { theme: ctx.theme, page: ctx.page, root: ROOT_SELECTOR.test(selector) });
+        const nestedProperty = syntax === 'scss' ? NESTED_PROPERTY.exec(selector) : null;
+        if (nestedProperty !== null) {
+          pushChildren(rule.nodes, { ...ctx, prefix: ctx.prefix === null ? nestedProperty[1]! : `${ctx.prefix}-${nestedProperty[1]!}` });
+        } else pushChildren(rule.nodes, { theme: ctx.theme, page: ctx.page, root: ROOT_SELECTOR.test(selector), prefix: null });
         break;
       }
       case 'atrule': {
@@ -188,7 +196,7 @@ export function readStyles(text: string, syntax: StyleSyntax, base = 0, steps: {
         if (paramsRaw?.raw !== undefined) inRaw(paramsRaw.raw);
         if (syntax === 'less' && at.variable === true) onLessVariable(at, ctx);
         const name = asciiLower(at.name);
-        pushChildren(at.nodes, { theme: ctx.theme || name === 'theme', page: ctx.page || name === 'page', root: ctx.root });
+        pushChildren(at.nodes, { theme: ctx.theme || name === 'theme', page: ctx.page || name === 'page', root: ctx.root, prefix: null });
         break;
       }
       default:

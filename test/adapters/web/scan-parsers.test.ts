@@ -1,5 +1,5 @@
 // The adoption scan on real parsers (owner ruling, 2026-12-04): one test per review-2 finding the parsers end or the
-// scan's own logic now handles (T04, T06, T09, T12-T14), each from the finding's own input, and the "does not parse" policy.
+// scan's own logic now handles (T04, T06, T08, T09, T12-T14), each from the finding's own input, and the "does not parse" policy.
 // Every file written here is a test input, not a real project.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -42,6 +42,18 @@ describe('T06: an SCSS `//` comment inside a value', () => {
   it('a stylelint-disable in such a comment is a directive', async () => {
     const facts = await collectWebScan(project({ 'package.json': ASTRO, 'a.scss': '.a { margin: 4px // stylelint-disable-line\n; }\n' }));
     expect(facts.markers).toEqual(new Map([['stylelint-disable', 1]]));
+  });
+});
+
+describe('T08: SCSS nested properties are composed', () => {
+  it('font: { family; size } is font-family and font-size', async () => {
+    const facts = await collectWebScan(project({ 'package.json': ASTRO, 'a.scss': '.a { font: { family: Arial; size: 15px; } }\n' }));
+    expect(facts.values.map((v) => [v.type, v.value])).toEqual([['fontFamily', 'Arial'], ['dimension', '15px']]);
+  });
+  it('margin: { left } is a physical margin-left by name; stylelint sees `left`', async () => {
+    const facts = await collectWebScan(project({ 'package.json': ASTRO, 'a.scss': '.a { margin: 2px { left: 4px; } }\n' }));
+    expect(facts.physicalByFile).toEqual(new Map([['a.scss', 1]]));
+    expect(facts.layoutByProperty).toEqual(new Map([['left', 1]]));
   });
 });
 
