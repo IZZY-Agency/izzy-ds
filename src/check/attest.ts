@@ -129,16 +129,15 @@ export async function computeContext(input: ContextInput): Promise<AttestationCo
   }
   const kept = [...paths].filter((f) => !matchesAny(f, exclude)).sort(compare);
   const digests = await Promise.all(kept.map((f) => digester(f)));
-  const files: Record<string, string> = {};
-  kept.forEach((f, i) => (files[f] = digests[i]!));
+  // own entries (Object.fromEntries), never `obj[key] =`: a path named `__proto__` would hit the inherited setter
+  const files: Record<string, string> = Object.fromEntries(kept.map((f, i) => [f, digests[i]!]));
 
   const tokens = tokenValueDigests(resolved, platforms.flatMap((p) => spec.tokens[p] ?? []));
 
   // direct children only, so a built-from cycle can't loop; a dangling name reads a file that isn't there: 'missing'
   const names = [...new Set(spec.builtFrom)].sort(compare);
   const childDigests = await Promise.all(names.map((n) => digester(reviewPath(n))));
-  const children: Record<string, string> = {};
-  names.forEach((n, i) => (children[n] = childDigests[i]!));
+  const children: Record<string, string> = Object.fromEntries(names.map((n, i) => [n, childDigests[i]!]));
 
   return { digest: sha256(canonicalJson({ files, tokens, children })), files, tokens, children };
 }
@@ -146,6 +145,27 @@ export async function computeContext(input: ContextInput): Promise<AttestationCo
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const digest = z.string().regex(DIGEST, 'must be sha256:<64 lower-case hex>');
 const fileDigest = z.string().refine((s) => s === 'missing' || DIGEST.test(s), "must be sha256:<64 lower-case hex> or 'missing'");
+// A string-to-string dictionary whose every own key survives: z.record drops a `__proto__` key, and building the result
+// with `obj[key] =` would hit the inherited setter. Keys are checked by `keyOk`, values by `value`.
+function dict(keyOk: (k: string) => boolean, keyMessage: string, value: z.ZodType<string>) {
+  return z.unknown().transform((raw, ctx): Record<string, string> => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      ctx.addIssue({ code: 'custom', message: 'must be an object' });
+      return z.NEVER;
+    }
+    const out: [string, string][] = [];
+    for (const [k, v] of Object.entries(raw)) {
+      if (!keyOk(k)) {
+        ctx.addIssue({ code: 'custom', path: [k], message: keyMessage });
+        continue;
+      }
+      const parsed = value.safeParse(v);
+      if (!parsed.success) ctx.addIssue({ code: 'custom', path: [k], message: parsed.error.issues[0]!.message });
+      else out.push([k, parsed.data]);
+    }
+    return Object.fromEntries(out);
+  });
+}
 const count = z.number().int('must be a whole number').min(0, 'must be 0 or more');
 
 const attestationSchema = z.strictObject({
@@ -157,11 +177,14 @@ const attestationSchema = z.strictObject({
   findings: z.strictObject({ p0: count, p1: count }),
   context: z.strictObject({
     digest,
-    files: z.record(z.string(), fileDigest).superRefine((files, ctx) => {
-      for (const k of Object.keys(files)) if (!isRepoPath(k)) ctx.addIssue({ code: 'custom', path: [k], message: 'must be a repo-relative POSIX path' });
-    }),
-    tokens: z.record(z.string().regex(TOKEN_NAME, 'must be a token name'), digest),
-    children: z.record(z.string().regex(SPEC_NAME, 'must be a spec name'), fileDigest),
+    files: dict((k) => isRepoPath(k), 'must be a repo-relative POSIX path', fileDigest),
+    tokens: dict((k) => TOKEN_NAME.test(k), 'must be a token name', digest),
+    children: dict((k) => SPEC_NAME.test(k), 'must be a spec name', fileDigest),
+  }).superRefine((c, ctx) => {
+    // the digest a reader trusts must be the one of the maps it reads beside it
+    if (c.digest !== sha256(canonicalJson({ files: c.files, tokens: c.tokens, children: c.children }))) {
+      ctx.addIssue({ code: 'custom', path: ['digest'], message: 'is not the digest of the files, tokens and children recorded with it (edited by hand?)' });
+    }
   }),
 });
 

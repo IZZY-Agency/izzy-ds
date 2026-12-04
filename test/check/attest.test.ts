@@ -4,7 +4,7 @@ import {
   AttestationError, auditsFor, changedInputs, computeContext, parseAttestation, reviewPath, serializeAttestation, validateCommands,
   type Attestation, type AttestationContext,
 } from '../../src/check/attest.js';
-import { createDigester } from '../../src/check/digest.js';
+import { canonicalJson, createDigester } from '../../src/check/digest.js';
 import { getGraph } from '../../src/check/graph.js';
 import { prepareAdapters } from '../../src/check/prepare.js';
 import { tokenValueDigests } from '../../src/check/token-values.js';
@@ -217,6 +217,14 @@ describe('computeContext', () => {
     expect((await contextOf(root, { specs, spec: BUTTON })).children).toEqual({ Icon: sha256('icon review\n') });
     expect((await contextOf(root, { specs, spec: icon })).children).toEqual({ Button: sha256('button review\n') });
   });
+  it('an implementation file named __proto__ is an own key, and editing it changes the digest (A07)', async () => {
+    const proto = { ...BUTTON, builtFrom: [], implementations: { web: '__proto__' } };
+    const root = await makeRepo({ ...FILES, ['__proto__']: 'one\n' });
+    const before = await contextOf(root, { specs: [proto], web: { dependencies: {} } });
+    expect(Object.hasOwn(before.files, '__proto__')).toBe(true);
+    await writeRepoFile(root, '__proto__', 'two\n');
+    expect((await contextOf(root, { specs: [proto], web: { dependencies: {} } })).digest).not.toBe(before.digest);
+  });
 });
 
 describe('changedInputs', () => {
@@ -231,6 +239,11 @@ describe('changedInputs', () => {
   });
 });
 
+// a context whose digest is the canonical hash of its maps (test input)
+function withDigest(maps: Omit<AttestationContext, 'digest'>): AttestationContext {
+  return { digest: sha256(canonicalJson(maps)), ...maps };
+}
+
 describe('parseAttestation and serializeAttestation', () => {
   const record: Attestation = {
     version: 1,
@@ -239,7 +252,7 @@ describe('parseAttestation and serializeAttestation', () => {
     impeccable: '4.7.0',
     commands: ['harden', 'audit', 'unslop', 'polish', 'audit'],
     findings: { p0: 0, p1: 0 },
-    context: { digest: `sha256:${'a'.repeat(64)}`, files: { 'src/components/Button.tsx': `sha256:${'b'.repeat(64)}` }, tokens: { 'color.action.primary': `sha256:${'c'.repeat(64)}` }, children: { Icon: 'missing' } },
+    context: withDigest({ files: { 'src/components/Button.tsx': `sha256:${'b'.repeat(64)}` }, tokens: { 'color.action.primary': `sha256:${'c'.repeat(64)}` }, children: { Icon: 'missing' } }),
   };
   const json = (over: Record<string, unknown>): string => JSON.stringify({ ...record, ...over });
 
@@ -260,5 +273,24 @@ describe('parseAttestation and serializeAttestation', () => {
     expect(fieldOf(() => parseAttestation(json({ findings: { p0: 0, p1: -1 } })))).toBe('findings.p1');
     expect(fieldOf(() => parseAttestation(json({ context: { ...record.context, files: { '/etc/x': 'missing' } } })))).toBe('context.files./etc/x');
     expect(fieldOf(() => parseAttestation('{not json'))).toBe('(root)');
+  });
+  it('a stored digest that is not the hash of the stored maps is invalid (A09)', () => {
+    for (const ctx of [
+      { ...record.context, files: {} },
+      { ...record.context, tokens: {} },
+      { ...record.context, children: {} },
+      { ...record.context, digest: `sha256:${'a'.repeat(64)}` },
+    ]) {
+      expect(fieldOf(() => parseAttestation(json({ context: ctx })))).toBe('context.digest');
+    }
+  });
+
+  it('keeps a __proto__ key as an own entry through parse and serialise (A07)', () => {
+    const files = JSON.parse(`{"__proto__":"sha256:${'d'.repeat(64)}","src/a.tsx":"missing"}`) as Record<string, string>;
+    const a: Attestation = { ...record, context: withDigest({ files, tokens: {}, children: {} }) };
+    const back = parseAttestation(serializeAttestation(a));
+    expect(Object.hasOwn(back.context.files, '__proto__')).toBe(true);
+    expect(Object.keys(back.context.files)).toEqual(['__proto__', 'src/a.tsx']);
+    expect(back.context.files['__proto__']).toBe(`sha256:${'d'.repeat(64)}`);
   });
 });

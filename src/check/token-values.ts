@@ -13,9 +13,8 @@ const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function tokenValueDigests(set: ResolvedSet, names: string[]): Record<string, string> {
   const perms = [...set.permutations].sort((a, b) => compare(a.input.brand, b.input.brand) || compare(a.input.appearance, b.input.appearance));
-  const out: Record<string, string> = {};
-  for (const name of [...new Set(names)].sort(compare)) {
-    out[name] = sha256(canonicalJson(perms.map((p) => [p.input.brand, p.input.appearance, p.tokens.get(name)?.value ?? null])));
-  }
-  return out;
+  // own entries, whatever the name (Object.fromEntries never calls the inherited `__proto__` setter)
+  return Object.fromEntries(
+    [...new Set(names)].sort(compare).map((name) => [name, sha256(canonicalJson(perms.map((p) => [p.input.brand, p.input.appearance, p.tokens.get(name)?.value ?? null])))]),
+  );
 }
