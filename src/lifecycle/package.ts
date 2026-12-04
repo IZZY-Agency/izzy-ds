@@ -100,19 +100,22 @@ async function wrapperReaches(head: string, binDir: string, target: string): Pro
   // `%~dp0` being the batch shell's own. A path through an unassigned variable reaches nothing.
   const lines = head.replaceAll('\\', '/').split(/\r?\n/).filter((l) => !/^\s*(?:#|rem(?:\s|$)|::)/i.test(l));
   const code = lines.join('\n');
-  // Issue #27 (U3-4): and only when every assignment derives it from the wrapper's own location: `$0` (cmd-shim's
-  // `basedir=$(dirname "$(echo "$0" | …)")`), the batch shell's `%~dp0` (`SET dp0=%~dp0`), or another base-dir variable
-  // that itself is derived (cmd-shim's Cygwin `basedir=\`cygpath -w "$basedir"\``). A stale wrapper assigning an old
-  // install's folder (`basedir=/old/node_modules/.bin`) reaches that folder, not this one: refused.
+  // Issue #27 (U3-4): and only when no assignment on its way from the wrapper's own location names a folder outright. Every
+  // assignment of it, wherever it stands (pnpm 12 assigns in `case` branches), and of each variable it reads in turn, must
+  // read `$0`, the batch shell's `%~dp0`, or another variable (npm's `basedir=$(dirname "$(echo "$0" | …)")`, its Cygwin
+  // `basedir=\`cygpath -w "$basedir"\``, pnpm's `link="$0"` … `basedir=$link`, `SET dp0=%~dp0`). A stale wrapper assigning
+  // an old install's folder (`basedir=/old/node_modules/.bin`) is refused. Limit: variables that only read each other, with
+  // no `$0` anywhere, are not refused here; the path check below still requires the bin they lead to.
+  const assignedValues = (name: string): string[] =>
+    [...code.matchAll(new RegExp(`(?:^|[\\s;()|&@])(?:export\\s+|set\\s+"?)?${name}=([^\\n]*)`, 'gim'))].map((m) => m[1]!);
   const assigned = (name: string, seen: ReadonlySet<string> = new Set()): boolean => {
-    const values = [...code.matchAll(new RegExp(`^\\s*@?(?:export\\s+|set\\s+"?)?${name}=(.*)$`, 'gim'))].map((m) => m[1]!);
+    const values = assignedValues(name);
     return (
       values.length > 0 &&
       values.every((v) => {
         if (/\$\{?0\b|%~dp0/i.test(v)) return true;
-        const via = [...v.matchAll(/\$\{?(basedir(?:_abs|_win)?)\b|%(dp0)%/gi)].map((m) => (m[1] ?? m[2])!);
-        // a reassignment from its own value keeps what the other assignments derived (they are checked too)
-        return via.length > 0 && via.every((other) => other === name || (!seen.has(other) && assigned(other, new Set([...seen, name]))));
+        const reads = [...v.matchAll(/\$\{?([A-Za-z_]\w*)|%([A-Za-z_]\w*)%/g)].map((m) => (m[1] ?? m[2])!);
+        return reads.length > 0 && reads.every((other) => other === name || seen.has(other) || assigned(other, new Set([...seen, name])));
       })
     );
   };

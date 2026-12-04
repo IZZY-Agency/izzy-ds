@@ -26,6 +26,12 @@ describe.skipIf(process.platform === 'win32' || pnpm.status !== 0)('a pnpm wrapp
     const launcher = path.join(root, 'node_modules', '.bin', 'izzy-ds');
     expect(fs.lstatSync(launcher).isSymbolicLink()).toBe(false); // pnpm writes a wrapper script
     expect(await launcherRuns(root, '.')).toBe(true);
+    // issue #27 (U3-4): the same wrapper whose folder comes from an old install's path, not from $0, is refused
+    const own = fs.readFileSync(launcher, 'utf8');
+    expect(own).toContain('link="$0"');
+    fs.writeFileSync(launcher, own.replace('link="$0"', `link=${path.join(base, 'old', 'node_modules', '.bin', 'izzy-ds')}`)); // test input
+    expect(await launcherRuns(root, '.')).toBe(false);
+    fs.writeFileSync(launcher, own);
 
     // an old copy in the virtual store, whose bin path ends in the same izzy-ds/dist/cli/index.js
     const old = path.join(root, 'node_modules', '.pnpm', 'izzy-ds@0.0.1', 'node_modules', 'izzy-ds', 'dist', 'cli');
