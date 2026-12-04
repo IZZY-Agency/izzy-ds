@@ -49,6 +49,19 @@ describe.skipIf(process.platform === 'win32')('init --page through a linked fold
     });
   }
 
+  // review D01: the same rule for the spelling, on every file system
+  it('refuses another spelling of the page, and keeps it', async () => {
+    const root = repo();
+    fs.mkdirSync(path.join(root, '.izzy-ds', 'adoption'), { recursive: true });
+    fs.writeFileSync(path.join(root, PROPOSAL_PATH), JSON.stringify(approvedProposal(), null, 2) + '\n');
+    fs.writeFileSync(path.join(root, '.izzy-ds/adoption/Proposal.html'), TEAM_PAGE);
+    const io = fakeIO(root, userEnv());
+    expect(await initCommand({ page: true }, io, { adapters: [lifecycleStub('web', { detect: true })] })).toBe(2);
+    expect(io.stderr.join('')).toContain('.izzy-ds/adoption/Proposal.html is spelled otherwise than .izzy-ds/adoption/proposal.html');
+    expect(fs.readdirSync(path.join(root, '.izzy-ds/adoption'))).toEqual(['Proposal.html', 'proposal.json']);
+    expect(fs.readFileSync(path.join(root, '.izzy-ds/adoption/Proposal.html'), 'utf8')).toBe(TEAM_PAGE);
+  });
+
   it('still writes the page in plain folders', async () => {
     const root = repo();
     fs.mkdirSync(path.join(root, '.izzy-ds', 'adoption'), { recursive: true });

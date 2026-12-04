@@ -1,0 +1,91 @@
+// `izzy-ds adopt` through the real, registered adapters: the web scan (Plan 4 Task 14) on a copy of the
+// test/fixtures/web-adopt test input, and what a project of a platform with no adapter gets. The section names and the
+// figures are the ones test/adapters/web/scan.test.ts asserts on that fixture.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { adoptCommand } from '../../src/cli/commands/adopt.js';
+import { PAGE_PATH, PROPOSAL_PATH } from '../../src/lifecycle/adopt/proposal.js';
+import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
+import { tempDir } from '../helpers/temp.js';
+import { fakeIO } from '../support/repo.js';
+
+const FIXTURE = path.join(import.meta.dirname, '../fixtures/web-adopt');
+const SLOW = 60_000;
+
+const copy = (): string => {
+  const root = fs.realpathSync.native(tempDir('izzy-ds-adopt-web-'));
+  fs.cpSync(FIXTURE, root, { recursive: true });
+  return root;
+};
+const io = (root: string) => fakeIO(root, { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
+// every folder, link and file under `root`, with each file's bytes' digest and modification time
+function tree(root: string, rel = ''): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of fs.readdirSync(path.join(root, rel)).sort()) {
+    const r = rel === '' ? name : `${rel}/${name}`;
+    const st = fs.lstatSync(path.join(root, r));
+    if (st.isDirectory()) Object.assign(out, { [`${r}/`]: 'folder' }, tree(root, r));
+    else out[r] = st.isFile() ? `${createHash('sha256').update(fs.readFileSync(path.join(root, r))).digest('hex')} ${st.mtimeMs}` : 'link';
+  }
+  return out;
+}
+const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+const headings = (text: string, mark: string) => [...text.matchAll(new RegExp(`^${mark} (.+)$`, 'gm'))].map((m) => m[1]);
+
+describe('adopt on a web project, through the registered web adapter', { timeout: SLOW }, () => {
+  it('saves the report with the scan in order and its figures, changes nothing else, and gives it again', async () => {
+    const root = copy();
+    const before = tree(root);
+    const first = io(root);
+    expect([await adoptCommand({}, first), first.stderr.join('')]).toEqual([0, '']);
+    const after = tree(root);
+    expect(Object.keys(after).filter((p) => !(p in before))).toEqual(['.izzy-ds/', REPORT_PATH]);
+    expect(Object.fromEntries(Object.keys(before).map((p) => [p, after[p]]))).toEqual(before);
+
+    const report = read(root, REPORT_PATH);
+    expect(headings(report, '##')).toEqual(['Platforms', 'Product and design files', 'Raw values per file', 'web', 'Not checked (unsupported styling)', 'Next steps']);
+    expect(headings(report, '###')).toEqual(['Frameworks', 'Where tokens live', 'Raw values per file', 'Physical properties', 'i18n', 'Accessibility tests', 'Existing tool suppressions and baselines', 'Not checked in v1']);
+    expect(report).toMatch(/^Physical margin\/padding: 2$/m);
+    expect(report).toMatch(/^All layout-mapping findings: 3$/m);
+    expect(report).toContain('| width | 1 |');
+    for (const named of ['astro', 'jest-axe', '.stylelintignore', 'eslint-suppressions.json', 'src/i18n/en.json']) expect(report).toContain(named);
+    expect(report).toContain('- web: styled-components');
+
+    const second = io(root);
+    expect(await adoptCommand({}, second)).toBe(0);
+    expect(read(root, REPORT_PATH)).toBe(report);
+    expect(tree(root)[REPORT_PATH]!.split(' ')[0]).toBe(after[REPORT_PATH]!.split(' ')[0]);
+  });
+
+  it('proposes from the scanned values, writing only the proposal and its page', async () => {
+    const root = copy();
+    const before = tree(root);
+    const o = io(root);
+    expect([await adoptCommand({ propose: true }, o), o.stderr.join('')]).toEqual([0, '']);
+    expect(Object.keys(tree(root)).filter((p) => !(p in before))).toEqual(['.izzy-ds/', '.izzy-ds/adoption/', PAGE_PATH, PROPOSAL_PATH].sort());
+    expect(read(root, PROPOSAL_PATH)).toContain('#b00020');
+  });
+});
+
+// No iOS or Android adapter is registered in this version: such a project is detected as no platform.
+describe('adopt where only a platform with no adapter is present', { timeout: SLOW }, () => {
+  for (const [platform, files] of [
+    ['iOS', { 'Package.swift': '// swift-tools-version: 6.0\n// test input\n', 'Sources/App/App.swift': 'import SwiftUI // test input\n' }],
+    ['Android', { 'settings.gradle.kts': '// test input\n', 'app/build.gradle.kts': '// test input\n' }],
+  ] as const) {
+    it(`says no supported platform was detected for ${platform}, and exits 0`, async () => {
+      const root = fs.realpathSync.native(tempDir('izzy-ds-adopt-native-'));
+      for (const [rel, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        fs.writeFileSync(path.join(root, rel), text);
+      }
+      const o = io(root);
+      expect([await adoptCommand({}, o), o.stderr.join('')]).toEqual([0, '']);
+      const report = read(root, REPORT_PATH);
+      expect(report).toContain('## Platforms\n\nNo supported platform was detected.\n');
+      expect(report).toContain('No raw values were found.');
+    });
+  }
+});

@@ -33,6 +33,7 @@ export interface Adapter<O = unknown> {
   // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
   dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void): Promise<Record<string, string[]> | null>;
   scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  readonly scanNotBuilt?: true; // set only while scan() isn't built (it then throws a NotBuiltError)
   installSteps(ctx: InstallContext): Promise<PlanStep[]>;
 }
 

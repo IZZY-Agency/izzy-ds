@@ -3,7 +3,6 @@
 // lists the adapter.
 import { defineAdapter } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
-import { SET_UP_BY_HAND } from '../../core/setup-guide.js';
 import { webDependencies } from './graph.js';
 import { webInstallSteps } from './install.js';
 import { webOptionsSchema, webOutputOptionsSchema, type WebOptions } from './options.js';
@@ -15,10 +14,6 @@ import { guardedSource } from './tool-guard.js';
 import { webTokenOutput } from './tokens/output.js';
 import { webToolVersions } from './tools.js';
 import { webTokenUsage } from './usage.js';
-
-// The message `izzy-ds scan` still prints (src/cli/commands/not-built.ts) until the `adopt` command replaces that stub;
-// the adapter itself no longer throws it.
-export const SCAN_NOT_BUILT = `the web adoption scan isn't built yet (Plan 4 Task 14); ${SET_UP_BY_HAND}`;
 
 /** A web project: `.izzy-ds/config.json` configures `platforms.web`, or a package.json at depth ≤ 2 lists a web framework. */
 async function detect(root: string): Promise<boolean> {

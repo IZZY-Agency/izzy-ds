@@ -91,7 +91,8 @@ describe('A4-17: a contradicted required flag is corrected with the configured v
     const io = fakeIO(r.root, r.env);
     expect(await initCommand({ ...base, a11y: 'AAA' }, io, { adapters: [web()] })).toBe(2);
     const said = io.stderr.join('');
-    expect(said).toContain(`--a11y "AAA" contradicts "AA" in ${CONFIG_PATH}; init plans from the config it finds, so pass --a11y AA, then run init --scaffold again`);
+    expect(said).toContain(`--a11y "AAA" contradicts "AA" in ${CONFIG_PATH}; init plans from the config it finds, so pass --a11y AA, then run `);
+    expect(said).toMatch(/then run .+ init --scaffold --role both --locales en --source-locale en --a11y AA /); // review D07: the whole retry
     const again = fakeIO(r.root, r.env);
     await initCommand({ ...base, a11y: 'AA' }, again, { adapters: [web()] });
     expect(again.stderr.join('')).not.toContain('contradicts');
