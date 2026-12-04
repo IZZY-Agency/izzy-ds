@@ -31,6 +31,7 @@ import { annotate, suppressionsOf, type MarkerComment, type Suppression } from '
 import { parseTemplate } from './templates/index.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
 import { withHint } from '../../../check/hints.js';
+import { signalGroup, track } from '../process-guard.js';
 
 export interface ImpeccableFinding {
   antipattern: string; name: string; description: string; severity: string; category: string;
@@ -323,12 +324,16 @@ interface Spawned {
 }
 
 // spawn with an argv array and no shell, in its own process group (execFile drops `detached`), so a timeout kills
-// whatever the engine started too. The process is gone when this resolves.
-function spawnDetect(
+// whatever the engine started too. The group joins the stop-signal guard (issue #33): stopping izzy-ds during a scan
+// (the rendered stage's URL scan launches a browser) ends it too, SIGTERM first so the engine can close its browser.
+// The process is gone when this resolves. Exported for the guard's test.
+const SCAN_GRACE_MS = 3000;
+export function spawnDetect(
   bin: string, args: string[], cwd: string, timeoutMs: number, env: Record<string, string> | undefined,
 ): Promise<Spawned & { timedOut: boolean }> {
   return new Promise((resolve) => {
     const child = spawn(bin, args, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], ...(env === undefined ? {} : { env: { ...process.env, ...env } }) });
+    track(child, SCAN_GRACE_MS);
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -336,11 +341,7 @@ function spawnDetect(
     child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        process.kill(-child.pid!, 'SIGKILL');
-      } catch {
-        child.kill('SIGKILL');
-      }
+      signalGroup(child, 'SIGKILL');
     }, timeoutMs);
     child.on('error', (err) => {
       clearTimeout(timer);
