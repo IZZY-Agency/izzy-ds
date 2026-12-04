@@ -181,7 +181,8 @@ export async function syncSteps(
   const byFold = new Map([...wanted].map((p) => [fold(p), p]));
   const dropped: string[] = [];
   const listings = newListings(); // each folder listed once for the whole walk (S4-8)
-  for (const p of await mirroredFiles(root)) {
+  const mirrored = await mirroredFiles(root); // walked once: the drops below and D04's previous block both use it
+  for (const p of mirrored) {
     if (wanted.has(p)) continue;
     if (await listedTwin(root, p, byFold, listings).catch((err: unknown) => Promise.reject(readFailure(p, err)))) continue;
     dropped.push(p);
@@ -200,7 +201,7 @@ export async function syncSteps(
   const specFiles = listed.filter((p) => p.startsWith(`${specsDir}/`) && p.endsWith('.md')).map((p) => ({ path: `${HOME_DIR}/${p}`, text: contents(p) }));
   // review D04: the block the previous sync wrote is regenerated from the home mounted now (its specs), never read as
   // the kit's from the block itself; with no mounted home there is no previous block of the kit's
-  const mountedSpecs = (await mirroredFiles(root)).filter((p) => p.startsWith(`${HOME_DIR}/${specsDir}/`) && p.endsWith('.md'));
+  const mountedSpecs = mirrored.filter((p) => p.startsWith(`${HOME_DIR}/${specsDir}/`) && p.endsWith('.md'));
   const previous: { path: string; text: string }[] = [];
   for (const p of mountedSpecs) {
     const bytes = await plainFile(root, p);
