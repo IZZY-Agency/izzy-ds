@@ -1,0 +1,295 @@
+// `izzy-ds adopt` (spec §9.2, Plan 3 Task 13): izzy-ds in an existing project, one phase per run, each its own flag:
+// - `adopt` alone: the read-only scan; writes only .izzy-ds/adoption-report.md;
+// - `adopt --wire [--agents] [--platforms] [--package-dir]`: the wire plan (planWire), as init's;
+// - `adopt --propose`: the scan again, its values clustered into proposed tokens and merged with the developer's choices
+//   in an existing proposal; writes only .izzy-ds/adoption/proposal.json and proposal.html;
+// - `adopt --import <the setup flags>`: the setup plan (planSetup, mode adopt: every level at observe);
+// - `adopt --home <url>#<ref> <the setup flags but --role>`: the same for a consumer of that home;
+// - `adopt --level <scope>=<level> --reason "<who>: <why>"`: the level change plan (planLevelChange).
+// A planning run writes only .izzy-ds/plan.json and plan.diff, after recording the plan's digest in this user's
+// per-user record (recordPlan), as init does. Two phase flags, a refusal or an error exit 2 and write nothing; a plan
+// with conflicts exits 1; anything else 0. A platform whose adoption scan isn't built yet makes the scan phases exit 2.
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import type { Command } from 'commander';
+import { adapters as registeredAdapters } from '../../adapters/index.js';
+import { REASON } from '../../check/baseline.js';
+import { GitError } from '../../check/git.js';
+import type { Adapter } from '../../core/adapter.js';
+import { ConfigError, loadConfig } from '../../core/config.js';
+import { UnsafePathError, writeFileSafe } from '../../core/safe-fs.js';
+import type { Level, Platform, Scope } from '../../core/types.js';
+import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js';
+import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
+import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, mergeProposal, parseProposal, scanMembers } from '../../lifecycle/adopt/proposal.js';
+import { REPORT_PATH, renderAdoptionReport, runScan, type ScanResult } from '../../lifecycle/adopt/scan.js';
+import { readTextOptional } from '../../lifecycle/errno.js';
+import { ArtifactError } from '../../lifecycle/home/artifact.js';
+import type { GitRunner } from '../../lifecycle/home/git.js';
+import { kitVersion, printedCli, readerPath } from '../../lifecycle/package.js';
+import { printingFrom } from '../../lifecycle/plan/apply.js';
+import { recordPlan } from '../../lifecycle/plan/consent.js';
+import { OwnershipError } from '../../lifecycle/plan/ownership.js';
+import { writePlan } from '../../lifecycle/plan/plan-file.js';
+import { PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
+import { assertRepoTop } from '../../lifecycle/repo-top.js';
+import { A11Y_LEVELS, ROLES } from '../../lifecycle/scaffold-flags.js';
+import { planSetup } from '../../lifecycle/setup.js';
+import { planWire } from '../../lifecycle/wire/wire.js';
+import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
+import { nextLines, noteLine, printedTexts, report } from './init.js';
+
+export interface AdoptCliOptions {
+  wire?: boolean;
+  propose?: boolean;
+  import?: boolean;
+  home?: string;
+  level?: string;
+  reason?: string;
+  agents?: string;
+  platforms?: string;
+  packageDir?: string;
+  role?: string;
+  locales?: string;
+  sourceLocale?: string;
+  a11y?: string;
+  prefix?: string;
+  owners?: string;
+  outputs?: string;
+}
+export interface AdoptDeps {
+  adapters?: readonly Adapter[];
+  git?: GitRunner;
+  pkgRoot?: string;
+  // the folder the command was started from (the CLI passes process.cwd()); absent: the project root itself
+  cwd?: string;
+}
+
+const PHASES = ['wire', 'propose', 'import', 'home', 'level'] as const;
+const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
+const AGENTS: readonly AgentId[] = ['claude-code', 'codex', 'cursor'];
+// the flags each phase takes besides its own; the scan takes none
+const SETUP_FLAGS = ['role', 'locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'outputs', 'agents', 'platforms', 'packageDir'] as const;
+const TAKES: Record<(typeof PHASES)[number] | 'scan', readonly (keyof AdoptCliOptions)[]> = {
+  scan: [],
+  propose: [],
+  wire: ['agents', 'platforms', 'packageDir'],
+  import: SETUP_FLAGS,
+  home: SETUP_FLAGS,
+  level: ['reason'],
+};
+const flagOf = (k: string) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
+
+class UsageError extends Error {}
+
+const list = (s: string): string[] => s.split(',').map((x) => x.trim()).filter((x) => x !== '');
+function oneOf<T extends string>(flag: string, value: string, allowed: readonly T[]): T {
+  if (!(allowed as readonly string[]).includes(value)) throw new UsageError(`${flag} must be one of ${allowed.join(', ')} (got ${JSON.stringify(value)})`);
+  return value as T;
+}
+const listOf = <T extends string>(flag: string, value: string, allowed: readonly T[]): T[] => [...new Set(list(value).map((v) => oneOf(flag, v, allowed)))];
+
+/** A platform whose adapter's adoption scan isn't built in this version (the web adapter's, until Plan 4 Task 14). */
+class ScanNotBuilt extends Error {
+  constructor(
+    readonly platform: Platform,
+    readonly detail: string,
+  ) {
+    super(detail);
+  }
+}
+// Each adapter's scan, with a NotBuiltError (by name: the class is the adapter's own) carried as ScanNotBuilt naming its
+// platform. Every other error passes as it is.
+const naming = (adapters: readonly Adapter[]): Adapter[] =>
+  adapters.map((a) => ({
+    ...a,
+    scan: async (root: string) => {
+      try {
+        return await a.scan(root);
+      } catch (e) {
+        if (e instanceof Error && e.name === 'NotBuiltError') throw new ScanNotBuilt(a.platform, e.message);
+        throw e;
+      }
+    },
+  }));
+
+// the package folder a printed command names: the config's, else '.' (before a config exists)
+async function packageDirOf(root: string): Promise<string> {
+  try {
+    return (await loadConfig(root)).packageDir;
+  } catch {
+    return '.';
+  }
+}
+
+async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter[], deps: AdoptDeps): Promise<0> {
+  const scan = await runScan(root, naming(adapters));
+  const cli = await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd);
+  await writeFileSafe(root, REPORT_PATH, renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), cli));
+  io.out(line(`Read ${await readerPath(root, deps.cwd, REPORT_PATH)}, then run ${cli} adopt --propose`));
+  return 0;
+}
+
+async function proposePhase(root: string, io: CommandIO, adapters: readonly Adapter[], deps: AdoptDeps): Promise<0> {
+  const scan: ScanResult = await runScan(root, naming(adapters));
+  await assertPlainAdoptionFolders(root); // never through a link to a team folder
+  const existing = await readTextOptional(root, PROPOSAL_PATH);
+  const proposal = mergeProposal(clusterValues(scanMembers(scan)), existing === null ? null : parseProposal(existing));
+  const html = renderApprovalPage(proposal, scan.platforms);
+  await assertPlainAdoptionFolders(root); // again, just before the writes
+  await writeFileSafe(root, PROPOSAL_PATH, JSON.stringify(proposal, null, 2) + '\n');
+  await writeFileSafe(root, PAGE_PATH, html);
+  const cli = await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd);
+  const page = path.join(await realpath(root), ...PAGE_PATH.split('/'));
+  io.out(line(page));
+  io.out(
+    line(
+      `izzy-ds adopt: open ${page} in a browser and go through it with the developer. Record their decisions in ${await readerPath(root, deps.cwd, PROPOSAL_PATH)}: per cluster "approved": true or "skip": true, ` +
+        `a "proposedName" for each approved one, and "appearances" mapping semantic colours to palette slots. Run ${cli} adopt --propose again to render the page; ` +
+        `it keeps those decisions. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
+    ),
+  );
+  return 0;
+}
+
+function levelChange(opts: AdoptCliOptions): { scope: Scope; to: Level; reason: string } {
+  const m = /^([a-z]+)=([a-z]+)$/.exec(opts.level ?? '');
+  if (m === null) throw new UsageError(`--level takes <scope>=<level>, scope one of ${SCOPES.join(', ')}, level one of ${LEVELS.join(', ')} (got ${JSON.stringify(opts.level)})`);
+  const scope = oneOf('--level scope', m[1]!, SCOPES);
+  const to = oneOf('--level level', m[2]!, LEVELS);
+  if (opts.reason === undefined) throw new UsageError('--level needs --reason "<who decided>: <why>"');
+  if (!REASON.test(opts.reason)) throw new UsageError(`--reason must say who decided and why, as "<who>: <why>" on one line (got ${JSON.stringify(opts.reason)})`);
+  return { scope, to, reason: opts.reason };
+}
+
+async function setupPlan(root: string, io: CommandIO, opts: AdoptCliOptions, adapters: readonly Adapter[], deps: AdoptDeps): Promise<Plan> {
+  const consumer = opts.home !== undefined;
+  if (consumer && opts.role !== undefined && opts.role !== 'consumer') throw new UsageError(`--home sets up a consumer; drop --role ${opts.role}, or use --import for a ${opts.role}`);
+  const required: ('role' | 'locales' | 'sourceLocale' | 'a11y')[] = [...(consumer ? [] : (['role'] as const)), 'locales', 'sourceLocale', 'a11y'];
+  const missing = required.filter((k) => (opts[k] ?? '').trim() === '');
+  if (missing.length > 0) {
+    throw new UsageError(`${consumer ? '--home' : '--import'} requires ${required.map(flagOf).join(', ')}; missing: ${missing.map(flagOf).join(', ')}`);
+  }
+  const role = consumer ? 'consumer' : oneOf('--role', opts.role!, ROLES);
+  return planSetup(
+    root,
+    {
+      createdAt: planningTime(io),
+      mode: 'adopt',
+      role,
+      locales: list(opts.locales!),
+      sourceLocale: opts.sourceLocale!,
+      a11y: oneOf('--a11y', opts.a11y!, A11Y_LEVELS),
+      ...(opts.prefix !== undefined ? { prefix: opts.prefix } : {}),
+      ...(opts.owners !== undefined ? { owners: list(opts.owners) } : {}),
+      ...(opts.home !== undefined ? { home: opts.home } : {}),
+      ...(opts.outputs !== undefined ? { outputs: listOf('--outputs', opts.outputs, PLATFORMS) } : {}),
+      ...(opts.agents !== undefined ? { agents: listOf('--agents', opts.agents, AGENTS) } : {}),
+      ...(opts.platforms !== undefined ? { platforms: listOf('--platforms', opts.platforms, PLATFORMS) } : {}),
+      ...(opts.packageDir !== undefined ? { packageDir: opts.packageDir } : {}),
+    },
+    { adapters, ...(deps.git ? { git: deps.git } : {}), ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}), env: io.env },
+  );
+}
+
+export async function adoptCommand(opts: AdoptCliOptions, io: CommandIO, deps: AdoptDeps = {}): Promise<0 | 1 | 2> {
+  // every way out the lifecycle engine prints names this root as the shell at deps.cwd needs it (A2-11)
+  return printingFrom(deps.cwd ?? io.root, () => adoptBody(opts, io, deps));
+}
+async function adoptBody(opts: AdoptCliOptions, io: CommandIO, deps: AdoptDeps): Promise<0 | 1 | 2> {
+  const adapters = deps.adapters ?? registeredAdapters;
+  const root = io.root;
+  try {
+    const given = PHASES.filter((p) => (p === 'home' || p === 'level' ? opts[p] !== undefined : opts[p] === true));
+    if (given.length > 1) throw new UsageError(`${given.map(flagOf).join(' and ')} are separate phases; run one at a time`);
+    const phase = (given[0] as (typeof PHASES)[number] | undefined) ?? 'scan';
+    const stray = (Object.keys(opts) as (keyof AdoptCliOptions)[]).filter((k) => opts[k] !== undefined && !(PHASES as readonly string[]).includes(k) && !TAKES[phase].includes(k));
+    if (stray.length > 0) throw new UsageError(`${stray.map(flagOf).join(', ')} ${phase === 'scan' ? 'goes with a phase flag' : `doesn't go with ${flagOf(phase)}`}`);
+    await assertRepoTop(root); // with or without --root (ruling 1)
+    if (phase === 'scan') return await scanPhase(root, io, adapters, deps);
+    if (phase === 'propose') return await proposePhase(root, io, adapters, deps);
+    let plan: Plan;
+    if (phase === 'level') {
+      plan = await planLevelChange(root, { ...levelChange(opts), date: io.today() }, { adapters, env: io.env, createdAt: planningTime(io), ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}) });
+    } else if (phase === 'wire') {
+      plan = await planWire(
+        root,
+        'adopt',
+        {
+          createdAt: planningTime(io),
+          ...(opts.agents !== undefined ? { agents: listOf('--agents', opts.agents, AGENTS) } : {}),
+          ...(opts.platforms !== undefined ? { platforms: listOf('--platforms', opts.platforms, PLATFORMS) } : {}),
+          ...(opts.packageDir !== undefined ? { packageDir: opts.packageDir } : {}),
+        },
+        { adapters, ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}), env: io.env },
+      );
+    } else {
+      plan = await setupPlan(root, io, opts, adapters, deps);
+    }
+    if (plan.steps.length === 0 && plan.conflicts.length === 0) {
+      const what = plan.phase === 'wire' ? 'this repository is already wired' : plan.phase === 'level' ? 'the level is already that' : 'the setup is already in place';
+      io.out(line(`izzy-ds adopt: ${what}; nothing to apply.`));
+      for (const n of await printedTexts(plan.notes, root, plan.packageDir, deps.pkgRoot, deps.cwd)) io.out(line(noteLine(n)));
+      for (const l of await nextLines(root, plan, deps.pkgRoot, deps.cwd, 'izzy-ds adopt')) io.out(line(l));
+      return 0;
+    }
+    // the digest is recorded before plan.json is written (Task 3, round 8b), as init does
+    await recordPlan(root, plan, io.env);
+    await writePlan(root, plan, io.env, { cwd: deps.cwd ?? io.root, ...(deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }) });
+    await report(root, io, plan, deps.pkgRoot, deps.cwd, 'izzy-ds adopt');
+    return plan.conflicts.length > 0 ? 1 : 0;
+  } catch (e) {
+    if (e instanceof ScanNotBuilt) {
+      const cli = await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd);
+      io.err(
+        line(
+          `izzy-ds adopt: the ${e.platform} adoption scan isn't built in izzy-ds ${kitVersion(deps.pkgRoot)} (${e.detail}); nothing was written. ` +
+            `What works today without the scan: ${cli} adopt --wire, then write ${PROPOSAL_PATH} by hand or with your agent (or keep an existing tokens/ source) and run ${cli} adopt --import with the setup flags`,
+        ),
+      );
+      return 2;
+    }
+    if (
+      e instanceof UsageError ||
+      e instanceof PlanError ||
+      e instanceof OwnershipError ||
+      e instanceof UnsafePathError ||
+      e instanceof ConfigError ||
+      e instanceof GitError ||
+      e instanceof ArtifactError
+    ) {
+      const [message] = e instanceof PlanError ? await printedTexts([e.message], root, opts.packageDir, deps.pkgRoot, deps.cwd) : [e.message];
+      io.err(line(`izzy-ds adopt: ${message}`));
+      return 2;
+    }
+    throw e;
+  }
+}
+
+export function register(program: Command): void {
+  program
+    .command('adopt')
+    .description('adopt izzy-ds in an existing project: alone, a read-only scan that writes .izzy-ds/adoption-report.md; each flag below is one later phase')
+    .option('--wire', 'plan wiring izzy-ds into this repository')
+    .option('--propose', `propose tokens from the scanned values: writes ${PROPOSAL_PATH} and ${PAGE_PATH}`)
+    .option('--import', 'plan the project setup, every level at observe (after the wire plan is applied)')
+    .option('--home <url#ref>', "plan the setup of a consumer of that home's release")
+    .option('--level <scope=level>', 'plan lowering one level: scope core, web, ios or android')
+    .option('--reason <text>', 'with --level: "<who decided>: <why>"')
+    .option('--agents <list>', 'with --wire, --import or --home: agents to wire: claude-code, codex, cursor')
+    .option('--platforms <list>', 'with --wire, --import or --home: platforms: web, ios, android (default: the detected ones)')
+    .option('--package-dir <dir>', 'with --wire, --import or --home: the folder holding package.json and the lockfile (default: .)')
+    .option('--role <role>', 'with --import: home or both')
+    .option('--locales <list>', 'with --import or --home: the BCP 47 locales, comma-separated')
+    .option('--source-locale <tag>', 'with --import or --home: the locale the source strings are written in')
+    .option('--a11y <level>', 'with --import or --home: AA or AAA')
+    .option('--prefix <prefix>', "with --import or --home: the token prefix (default: from package.json's name)")
+    .option('--owners <list>', 'with --import or --home: CODEOWNERS owners (@user, @org/team or an email), comma-separated')
+    .option('--outputs <list>', 'with --import: extra platforms to build token outputs for')
+    .exitOverride(exitCodeTwo)
+    .action(async (opts: AdoptCliOptions, command: Command) => {
+      const rootOption = (command.optsWithGlobals() as { root?: string }).root;
+      const io = processIO(rootOption);
+      process.exitCode = await adoptCommand(opts, rootOption === undefined ? io : { ...io, root: path.resolve(rootOption) }, { cwd: process.cwd() });
+    });
+}

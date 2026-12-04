@@ -89,7 +89,7 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
     text = await readTextSafe(root, PROPOSAL_PATH);
   } catch (e) {
     if (!isAbsent(e)) throw e;
-    // `adopt` isn't built yet (guide finding 3): the proposal is written by hand or by the agent
+    // a new project has no values to scan (adopt --propose is for an existing one): the proposal is written by hand or by the agent
     throw new UsageError(`no ${PROPOSAL_PATH}; write it (by hand or with your agent), then run ${await printedCli(root, '.', pkgRoot, cwd)} init --page`);
   }
   const proposal = parseProposal(text);
@@ -116,9 +116,9 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
 // printed works on that project, never on the pending plan of the folder it was typed in.
 /** A project file's path as the reader at `cwd` can open it: repo-relative from the root, else absolute. */
 // A plan note, as one output line: impeccable's drift is a note starting `error: ` (wire.ts), printed as an error line (c/6)
-const noteLine = (n: string) => (n.startsWith('error: ') ? n : `note: ${n}`);
+export const noteLine = (n: string) => (n.startsWith('error: ') ? n : `note: ${n}`);
 // plan.next, as the reader at `cwd` runs it: an izzy-ds step names the root as `cli` does; a header says where the rest run
-async function nextLines(root: string, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined, who: string): Promise<string[]> {
+export async function nextLines(root: string, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined, who: string): Promise<string[]> {
   // wire writes its steps with localCli's prefix (they run after its own install), setup with cliCommand's: both rewritten
   const lines = await printedSteps(plan.next, root, plan.packageDir, pkgRoot, cwd);
   const elsewhere = (await shellElsewhere(root, cwd)) && lines.some((n, i) => n === plan.next[i]);
@@ -128,7 +128,7 @@ async function nextLines(root: string, plan: Plan, pkgRoot: string | undefined, 
 // T1-9, T3-9. Invariant: every command a planner writes into an error, note or conflict reaches the reader as printedCli
 // renders it (the reader's folder, the root): the planners keep writing cliCommand's form, and this is the one place it is
 // rewritten, for the folder the config names as the package dir and for the one --package-dir gave.
-async function printedTexts(texts: readonly string[], root: string, given: string | undefined, pkgRoot: string | undefined, cwd: string | undefined): Promise<string[]> {
+export async function printedTexts(texts: readonly string[], root: string, given: string | undefined, pkgRoot: string | undefined, cwd: string | undefined): Promise<string[]> {
   const dirs = new Set<string>([given ?? '.']);
   try {
     dirs.add((await loadConfig(root)).packageDir);
@@ -145,12 +145,12 @@ async function printedTexts(texts: readonly string[], root: string, given: strin
   return result;
 }
 
-async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined): Promise<void> {
+export async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined, who = 'izzy-ds init'): Promise<void> {
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
     // each step with its own reason (PR #21 review): a CODEOWNERS block that changes who approves implementation paths
     // has its note; any other marked block holds text the kit didn't write
-    io.out(line('izzy-ds init: apply asks before these steps:'));
+    io.out(line(`${who}: apply asks before these steps:`));
     for (const s of marked) {
       if (s.kind === 'run' || s.kind === 'set-platform-config') continue;
       const why = plan.notes.find((n) => n.startsWith(`${s.path}: `));

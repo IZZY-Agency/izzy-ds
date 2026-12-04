@@ -41,12 +41,13 @@ Every row is built. Run a command as the hard rules say.
 | `apply` | Applies the plan in `.izzy-ds/plan.json`. Use it with `--plan <digest>`, after the developer has approved the diff. |
 | `build` | Writes the generated files from the token source. |
 | `check` | Checks tokens, specs, source and rendered components. Exits 0 when nothing blocks. |
+| `adopt` | Adopts izzy-ds in an existing project, one phase per run: alone, a read-only scan that writes only `.izzy-ds/adoption-report.md`; then `--wire`, `--propose`, `--import` (or `--home` for a consumer), and `--level` with `--reason` to lower a level. Not used by the init playbook. |
 | `sync` | In a consumer repository, plans mirroring the pinned home. Not used by the init playbook. |
 | `web update-screenshots` | Records the screenshots the rendered stage compares. Not used by the init playbook. |
 
-Not built in this version: `scan`, `trust`, `update`, `adopt`, `migrate`, `remove`, `doctor`, `attest`.
+Not built in this version: `trust`, `update`, `migrate`, `remove`, `doctor`, `attest`.
 
-Each of them exits 2 and prints that it is not built. The `scan` message names the web setup guide. If a message tells you to run one of them, do not. The hook command the agent hooks run is not built either: it exits 0 and prints nothing, so an edit is never blocked.
+Each of them exits 2 and prints that it is not built. If a message tells you to run one of them, do not. The hook command the agent hooks run is not built either: it exits 0 and prints nothing, so an edit is never blocked.
 
 Exit codes of `init`: 0 planned or written, 1 planned with conflicts (`apply` refuses it until they are resolved), 2 an error.
 

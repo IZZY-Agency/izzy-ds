@@ -195,13 +195,15 @@ async function existingSourceSteps(root: string, notes: string[]): Promise<Apply
   return steps;
 }
 
-async function tokenSourceSteps(root: string, config: Config, cli: string, notes: string[]): Promise<ApplyStep[]> {
+async function tokenSourceSteps(root: string, config: Config, cli: string, notes: string[], mode: SetupOptions['mode']): Promise<ApplyStep[]> {
   if (await exists(root, RESOLVER_PATH)) return existingSourceSteps(root, notes);
   const text = await readTextOptional(root, PROPOSAL_PATH);
   if (text === null) {
     throw new PlanError(
       'invalid',
-      `no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or write ${PROPOSAL_PATH}, run ${cli} init --page for the developer to approve it, then run init --scaffold again`,
+      mode === 'adopt'
+        ? `no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or run ${cli} adopt --propose, go through the page with the developer, then run adopt --import again`
+        : `no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or write ${PROPOSAL_PATH}, run ${cli} init --page for the developer to approve it, then run init --scaffold again`,
     );
   }
   const written = writeTokenSource(parseProposal(text), { prefix: config.prefix });
@@ -550,7 +552,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     notes.push(...(fetched.warnings ?? [])); // a scratch folder the fetch couldn't remove: named, as sync names it
     Object.assign(kitBlocks, sync.kitBlocks);
   } else {
-    steps.push(...(await tokenSourceSteps(root, config, cli, notes)));
+    steps.push(...(await tokenSourceSteps(root, config, cli, notes, opts.mode)));
   }
 
   // 3. the spec templates, and a home's foundations scaffold
