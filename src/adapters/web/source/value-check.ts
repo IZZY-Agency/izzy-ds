@@ -166,17 +166,21 @@ const LOOKUPS = new Set(['nth', 'list.nth', 'extract', 'map-get', 'map.get', 'ma
 // The children of a call or a parenthesised group that hold values. A word or string followed by `:` is a map key or a
 // keyword name, never a value; past the first argument of a lookup, an index or key (a unitless integer, a bare or
 // quoted string) isn't one either.
-function valueNodes(fn: valueParser.FunctionNode, name: string): valueParser.Node[] {
+// Exported for its step-count test. Linear: one backward pass finds each node's next non-space node (PR #44 review 1, S03).
+export function valueNodes(fn: valueParser.FunctionNode, name: string): valueParser.Node[] {
   const nodes = fn.nodes;
-  const keyAt = (i: number) => {
-    const next = nodes.slice(i + 1).find((n) => n.type !== 'space');
-    return next?.type === 'div' && next.value === ':';
-  };
+  const keys: boolean[] = new Array<boolean>(nodes.length).fill(false);
+  let next: valueParser.Node | undefined;
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    keys[i] = next?.type === 'div' && next.value === ':';
+    const n = nodes[i]!;
+    if (n.type !== 'space') next = n;
+  }
   const lookup = LOOKUPS.has(name);
   let argument = 0;
   return nodes.filter((n, i) => {
     if (n.type === 'div' && n.value === ',') argument++;
-    if ((n.type === 'word' || n.type === 'string') && keyAt(i)) return false;
+    if ((n.type === 'word' || n.type === 'string') && keys[i]) return false;
     return !(lookup && argument > 0 && (n.type === 'string' || (n.type === 'word' && /^(?:-?\d+|[A-Za-z_][\w-]*)$/.test(n.value))));
   });
 }
