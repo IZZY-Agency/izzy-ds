@@ -1,6 +1,7 @@
 {
   "version": 1,
   "role": "both",
+  "packageDir": "web",
   "prefix": "izzy",
   "sourceLocale": "en",
   "locales": ["en", "fr"],
@@ -15,7 +16,26 @@
       "components": ["web/src/components/*.astro"],
       "galleries": ["web/src/izzy-ds/gallery/<component>.*", "web/src/pages/**/izzy-ds/states/**"],
       "translations": ["web/src/i18n/*.json", "web/src/content/services/*.json"],
-      "options": {}
+      "options": {
+        "i18n": {
+          "catalogs": [
+            { "path": "src/i18n/{locale}.json", "keep": [] },
+            { "path": "src/content/services/{locale}.json", "keep": ["slug", "num"] }
+          ]
+        },
+        "rendered": {
+          "build": ["node", "node_modules/astro/bin/astro.mjs", "build"],
+          "serve": ["node", "node_modules/astro/bin/astro.mjs", "preview", "--host", "127.0.0.1", "--port", "4329"],
+          "baseUrl": "http://127.0.0.1:4329",
+          "startTimeoutMs": 120000,
+          "gallery": {
+            "kind": "states-route",
+            "index": "/izzy-ds/states/index.json",
+            "page": "/{locale}/izzy-ds/states/{component}/{state}/?brand={brand}&theme={appearance}&dir={direction}"
+          },
+          "routes": ["/{locale}/services/", "/{locale}/404/"]
+        }
+      }
     }
   },
   "outputs": ["web"],

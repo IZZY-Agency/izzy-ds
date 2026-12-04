@@ -2,7 +2,19 @@
   "files": {
     ".impeccable/design.json": "sha256:809ca34eff08be8cbeed1f994cd699014e9aea9d1dc5b16e215b6d6ef5ed0c98",
     "DESIGN.md": "sha256:17accf8822849fe16174a7775b062f65d2da33828d2545215f9b7e99a7e4ebd1",
-    "specs/index.md": "sha256:a0e9a1746661db58f8518e8f82b6fe10fc6fed6ddc67f2c39691a95fecf5196e",
+    "specs/components/button.md": "sha256:cf75a887b32e6ec3b912c2c81f3017e18771f91a7e7d3fde1c845954bd792fcb",
+    "specs/components/card.md": "sha256:fb31d6aa1783ebf262be38a7d75e86bca9e0332e0bfd0fe5533e0c68ebca4e23",
+    "specs/components/navigation.md": "sha256:e93ac10e219f605f1099fc8f7aa91eb937d78d09c65829d34df39c5acdb4ec09",
+    "specs/components/text-field.md": "sha256:db922e072d8ffa596cf0b57eee0a3aba2953e91478e620624b20a91bbe014cdb",
+    "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
+    "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
+    "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
+    "specs/foundations/i18n.md": "sha256:6756e662e3c031e9f581f55555cc06f413c2a9c6e059827755c2860d416f4ba5",
+    "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
+    "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
+    "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
+    "specs/index.md": "sha256:58e51da9fc04a2c7d4149566a1c1867eb598e519192c59801910691f08ac2448",
+    "specs/patterns/empty-state.md": "sha256:c5df01ae981d06ef85c1673673e086d8789025a09c8ca6d190284d9dce05dd38",
     "tokens-dist/css/aliases.css": "sha256:5ad09673ddb7df372c887fa02ba16956bd54060ed4e1c51f56e79b0bb9427d35",
     "tokens-dist/css/themes.json": "sha256:1056d378d47126e0c42128eca3231a0b9b7ca2e1c91a8f7fdf588510efd510dc",
     "tokens-dist/css/tokens.css": "sha256:623b3633df6407ff8ab028e54cdef7d4e41c6c276ecec60a8e0fd2c8ba26ec5d",
@@ -18,9 +30,9 @@
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:9176aa32c02ed22ecc3f26bf7c1f2183bfe0314b724c890aa394d2db11e2ff60",
+  "inputsDigest": "sha256:9661c47f1a55129a84cd10bb076af9042d2962fd3ece10f9376428ef98d0ddce",
   "kit": "0.0.0",
-  "sourceCommit": "59cd7466abd2859e12bb635f3de02b3652e0c13f",
+  "sourceCommit": "e77edf8cd10dbccdbeafc2306ede59366dcba5b6",
   "tools": {
     "style-dictionary": "5.7.1"
   },

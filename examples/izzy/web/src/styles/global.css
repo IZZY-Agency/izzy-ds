@@ -1,0 +1,47 @@
+/* The example's page base, after izzy.agency's base.css (b078e5c): the page colours, the body type, the focus ring
+   (base.css:45-48, ":focus-visible { outline: 2px solid var(--amber); outline-offset: 2px }") and the skip link
+   (base.css:52-66). Only registry variables and the project aliases; logical properties throughout. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark light;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: var(--izzy-typography-body);
+}
+
+:focus-visible {
+  outline: var(--izzy-focus-ring-width) solid var(--izzy-color-focus-ring);
+  outline-offset: var(--izzy-focus-ring-offset);
+}
+
+.skip-link {
+  position: absolute;
+  inset-block-start: -100%;
+  inset-inline-start: var(--izzy-space-inline-md);
+  padding-block: var(--izzy-space-inline-sm);
+  padding-inline: var(--izzy-space-inline-lg);
+  background: var(--izzy-color-action-primary);
+  color: var(--izzy-color-text-on-action);
+  font: var(--izzy-typography-label);
+}
+
+.skip-link:focus {
+  inset-block-start: var(--izzy-space-stack-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}
