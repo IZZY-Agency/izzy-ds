@@ -35,7 +35,7 @@ export type ParsedTemplate = Common & (
   | { kind: 'vue'; descriptor: Descriptor; scripts: () => ScriptProgram[] }
   // decode: one character reference as Svelte decodes it in an attribute value (its table differs from HTML's)
   | { kind: 'svelte'; ast: Node; decode: (reference: string) => string }
-  | { kind: 'astro'; ast: Node }
+  | { kind: 'astro'; ast: Node; refused: boolean } // refused: the tree is partial (astroAst)
   | { kind: 'html'; html: ParsedHtml }
   | { kind: 'other' }
 );
@@ -55,7 +55,7 @@ export async function parseTemplate(file: string, text: string, p: WebProject): 
   if (HTML_EXT.has(ext)) return { ...common, kind: 'html', html: parseHtml(text, common.starts) };
   switch (ext) {
     case '.astro':
-      return { ...common, kind: 'astro', ast: await astroAst(text, p) };
+      return { ...common, kind: 'astro', ...(await astroAst(text, p)) };
     case '.svelte':
       return { ...common, kind: 'svelte', ...(await svelteParse(file, text, p)) };
     case '.vue': {

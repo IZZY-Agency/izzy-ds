@@ -114,7 +114,7 @@ describe('importsOf', () => {
     ].join('\n');
     const r = await importsOf('src/f.ts', text, p);
     expect([...r.specifiers].sort()).toEqual(['./a', './ex', './lazy', './re', './tpl']);
-    expect(r.globs).toEqual(['./p/*.ts', '!./p/no.ts']);
+    expect(r.globs).toEqual([['./p/*.ts', '!./p/no.ts']]);
     expect(r.unknownDynamic).toBe(false);
   });
   it('flags a template with substitutions, a variable glob and a computed require', async () => {

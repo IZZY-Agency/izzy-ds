@@ -2,7 +2,7 @@
 // Conservative by design: a missing edge is a stale cached pass, so anything that cannot be resolved to repo files
 // (an unresolvable relative or aliased specifier, a non-literal dynamic import, an unmappable glob alias) makes the
 // whole call return null.
-import { readdir } from 'node:fs/promises';
+import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseSync } from 'oxc-parser';
 import { ResolverFactory } from 'oxc-resolver';
@@ -12,11 +12,14 @@ import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
 import { htmlStylesheetLinks } from './source/templates/html.js';
+import { astroScriptSources } from './source/templates/astro.js';
 import { scriptRefusal } from './source/templates/nesting.js';
-import { parseTemplate, scriptBlocksOf, styleBlocksOf } from './source/templates/index.js';
+import { parseTemplate, scriptBlocksOf, styleBlocksOf, type ScriptBlock } from './source/templates/index.js';
 import { byCodePoint } from '../../core/order.js';
 
-export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
+// globs: the patterns of each glob call, one group per call; a `!` pattern excludes within its own call only (review
+// round 2, Y02)
+export interface Imports { specifiers: string[]; globs: string[][]; unknownDynamic: boolean }
 
 type Lang = 'ts' | 'tsx' | 'js' | 'jsx';
 const SCRIPT_LANG: Record<string, Lang> = {
@@ -242,14 +245,75 @@ const isGlobMember = (n: unknown): boolean =>
   && ((!n.computed && /^glob(Eager)?$/.test(String((n.property as Node | undefined)?.name ?? '')))
     || (n.computed === true && /^glob(Eager)?$/.test(literalOf(n.property) ?? '')));
 
-function scanScript(code: string, lang: Lang, out: Imports): void {
+/**
+ * What oxc says of a `return` outside a function, which an `.astro` frontmatter may hold (a redirect, a 404 response).
+ * oxc has no option that allows it there and gives no error code, so the diagnostic is told by its text. It is a
+ * recoverable one: the tree and the module record come whole with it. graph-astro-frontmatter.test.ts pins both, so a
+ * parser upgrade that changes either fails there.
+ */
+export const RETURN_OUTSIDE_FUNCTION = "A 'return' statement can only be used within a function body.";
+
+/**
+ * The glob Vite makes of `new URL(`./icons/${name}.svg`, import.meta.url)` (review round 1, Z02): vite 8.4.1's
+ * assetImportMetaUrlPlugin cuts the raw template at its first `?` outside `${}`, writes each run of expressions as one `*`
+ * (buildGlobPattern) and hands the pattern to import.meta.glob; a pattern that would start with `*` it leaves to the
+ * runtime. null: not such a template, or one Vite leaves alone.
+ */
+function urlTemplateGlob(n: unknown): string | null {
+  if (!isNode(n) || n.type !== 'TemplateLiteral') return null;
+  const quasis = n.quasis as { value: { raw: string } }[];
+  const expressions = n.expressions as unknown[];
+  if (expressions.length === 0) return null;
+  let pattern = '';
+  let lastIsGlob = false;
+  for (let i = 0; i < quasis.length; i++) {
+    const raw = quasis[i]!.value.raw;
+    const query = raw.indexOf('?');
+    if (query !== -1) {
+      pattern += raw.slice(0, query);
+      break; // the query is no part of the pattern, and nor is what follows it
+    }
+    if (raw !== '') { pattern += raw; lastIsGlob = false; }
+    if (i < expressions.length && !lastIsGlob) { pattern += '*'; lastIsGlob = true; }
+  }
+  return pattern === '' || pattern.startsWith('*') ? null : pattern;
+}
+
+// Statements a return can stand in and still return from the component body: blocks and control flow, nothing that opens
+// a scope of its own (a function, a class, a namespace, a declared module).
+const BODY_STATEMENTS = new Set([
+  'BlockStatement', 'IfStatement', 'TryStatement', 'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement',
+  'WhileStatement', 'DoWhileStatement', 'SwitchStatement', 'SwitchCase', 'LabeledStatement',
+]);
+// Where each return of the component body starts (UTF-16 offsets, as oxc gives both node spans and diagnostic labels).
+function componentBodyReturns(program: { body: unknown[] }): Set<number> {
+  const starts = new Set<number>();
+  const visit = (n: unknown): void => {
+    if (Array.isArray(n)) { for (const c of n) visit(c); return; }
+    if (!isNode(n)) return;
+    if (n.type === 'ReturnStatement') { starts.add(n.start as number); return; }
+    if (!BODY_STATEMENTS.has(n.type)) return;
+    for (const key of ['body', 'consequent', 'alternate', 'block', 'handler', 'finalizer', 'cases']) visit(n[key]);
+  };
+  visit(program.body);
+  return starts;
+}
+
+function scanScript({ code, lang, frontmatter }: ScriptBlock, out: Imports): void {
   // a script nested deeper than oxc survives is one whose imports can't be read (PR #16 round 8: oxc aborts the process)
   if (scriptRefusal(code, lang === 'tsx' || lang === 'jsx', lang === 'ts' || lang === 'tsx') !== null) {
     out.unknownDynamic = true;
     return;
   }
-  const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false });
-  if (result.errors.some((e) => String(e.severity) === 'Error')) {
+  // Astro compiles a frontmatter inside a module, so `await` is never a name there; left to guess, oxc reads one with
+  // no import or export as a script
+  const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false, ...(frontmatter ? { sourceType: 'module' as const } : {}) });
+  const bodyReturns = frontmatter ? componentBodyReturns(result.program) : new Set<number>();
+  // each tolerated diagnostic must point at a return of the component body (review round 1, Z03): oxc words a return in a
+  // namespace or a declared module the same way, and Astro can't compile those
+  const tolerated = (e: (typeof result.errors)[number]) =>
+    e.message === RETURN_OUTSIDE_FUNCTION && e.labels.length > 0 && e.labels.every((l) => bodyReturns.has(l.start));
+  if (result.errors.some((e) => String(e.severity) === 'Error' && !tolerated(e))) {
     out.unknownDynamic = true; // cannot tell what an unparsable file imports
     return;
   }
@@ -273,13 +337,15 @@ function scanScript(code: string, lang: Lang, out: Imports): void {
           const args = n.arguments as unknown[];
           const first = args[0];
           const one = literalOf(first);
-          if (one !== undefined) out.globs.push(one);
+          if (one !== undefined) out.globs.push([one]);
           else if (isNode(first) && first.type === 'ArrayExpression') {
+            const group: string[] = [];
             for (const el of first.elements as unknown[]) {
               const lit = literalOf(el);
               if (lit === undefined) out.unknownDynamic = true;
-              else out.globs.push(lit);
+              else group.push(lit);
             }
+            out.globs.push(group);
           } else out.unknownDynamic = true;
           walk(args.slice(1));
           return;
@@ -300,6 +366,8 @@ function scanScript(code: string, lang: Lang, out: Imports): void {
         if (isNode(n.callee) && n.callee.type === 'Identifier' && n.callee.name === 'URL' && isImportMetaUrl(args[1])) {
           const lit = literalOf(args[0]);
           if (lit !== undefined && /^\.{1,2}\//.test(lit)) out.specifiers.push(lit);
+          const glob = urlTemplateGlob(args[0]);
+          if (glob !== null) out.globs.push([glob]);
         }
         break;
       }
@@ -373,12 +441,18 @@ function mdxEsm(text: string): string[] {
 }
 
 /** What `importsOf` found, plus the specifiers that came from Sass-style stylesheets (looked up as partials and folders). */
-interface Scan { imports: Imports; entries: { spec: string; sass: boolean }[]; links: string[] }
+interface Scan {
+  imports: Imports;
+  entries: { spec: string; sass: boolean }[];
+  links: string[];
+  scriptSrcs: string[]; // the `src` of each <script> an .astro file has bundled (astroScriptSources)
+}
 
 async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   const out: Imports = { specifiers: [], globs: [], unknownDynamic: false };
   const entries: Scan['entries'] = [];
   const links = HTML_EXT.has(extOf(file)) ? htmlStylesheetLinks(text) : [];
+  const scriptSrcs: string[] = [];
   const add = (specs: string[], sass: boolean) => { for (const spec of specs) entries.push({ spec, sass }); };
   const ext = extOf(file);
   if (CSS_EXT.has(ext)) {
@@ -386,14 +460,22 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
     out.specifiers.push(...specs);
     add(specs, SASS_EXT.has(ext));
   } else if (ext === '.mdx') {
-    for (const block of mdxEsm(text)) scanScript(block, 'jsx', out);
+    for (const block of mdxEsm(text)) scanScript({ code: block, lang: 'jsx' }, out);
     add(out.specifiers, false);
   } else {
     const lang = SCRIPT_LANG[ext];
     // a markup file is parsed once for its script and style blocks
     const parsed = lang === undefined ? await parseTemplate(file, text, p) : null;
-    const blocks = parsed === null ? [{ code: text, lang: lang! }] : scriptBlocksOf(parsed);
-    for (const b of blocks) scanScript(b.code, b.lang, out);
+    const blocks: ScriptBlock[] = parsed === null ? [{ code: text, lang: lang! }] : scriptBlocksOf(parsed);
+    for (const b of blocks) scanScript(b, out);
+    // a block the Astro compiler can't parse is missing from its tree: its imports are unknown, not none
+    if (parsed?.kind === 'astro' && parsed.refused) out.unknownDynamic = true;
+    if (parsed?.kind === 'astro') {
+      for (const src of astroScriptSources(parsed.ast)) {
+        if (src === null) out.unknownDynamic = true;
+        else scriptSrcs.push(src);
+      }
+    }
     add(out.specifiers, false);
     if (MARKUP_EXT.has(ext)) {
       for (const block of parsed === null ? [] : styleBlocksOf(parsed)) {
@@ -405,8 +487,8 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
     }
   }
   out.specifiers = [...new Set(out.specifiers)];
-  out.globs = [...new Set(out.globs)];
-  return { imports: out, entries, links };
+  out.globs = [...new Map(out.globs.map((group) => [JSON.stringify(group), group])).values()];
+  return { imports: out, entries, links, scriptSrcs: [...new Set(scriptSrcs)] };
 }
 
 export async function importsOf(file: string, text: string, p: WebProject): Promise<Imports> {
@@ -489,7 +571,10 @@ async function resolveSpecifier(g: Graph, fileAbs: string, specIn: string, sass:
   if (alias.baseUrl !== null) {
     const first = bare.split('/')[0]!;
     try {
-      const names = await readdir(alias.baseUrl);
+      // review round 1, Z07: listed only where its real path is inside the repository; elsewhere (a sibling folder, a
+      // symlink out) the lookup is unresolved, as a baseUrl we cannot read
+      const rel = path.relative(g.root, alias.baseUrl).split(path.sep).join('/');
+      const names = await readdir(rel === '' ? await realpath(g.root) : await resolveInside(g.root, rel));
       if (names.some((n) => n === first || n.replace(/\.[^.]+$/, '') === first)) return UNKNOWN;
     } catch {
       return UNKNOWN; // a baseUrl we cannot read might hold it
@@ -538,50 +623,70 @@ async function repoGlob(g: Graph, fileRel: string, fileAbs: string, pattern: str
   return out;
 }
 
-async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> {
+// What a parser or a tool threw while scanning a file, told apart from a failed read, whose message names the file.
+class ParserFailure {
+  readonly error: unknown;
+  constructor(error: unknown) {
+    this.error = error;
+  }
+}
+
+/**
+ * A file's direct edges. `unresolved`: it has an edge that can't be followed (a computed import, an alias, a file it
+ * can't parse); `edges` then holds the ones it could follow, for the walk that names files only (review round 1, Z08).
+ */
+interface Direct { edges: string[]; unresolved: boolean }
+
+async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
   const ext = extOf(fileRel);
-  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext) && ext !== '.mdx') return [];
+  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext) && ext !== '.mdx') return { edges: [], unresolved: false };
   let text: string;
   try {
     text = await readTextSafe(g.root, fileRel);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // gone: it imports nothing
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { edges: [], unresolved: false }; // gone: it imports nothing
     throw err;
   }
-  const { imports, entries, links } = await scan(fileRel, text, g.p);
-  if (imports.unknownDynamic) return null;
+  let scanned: Scan;
+  try {
+    scanned = await scan(fileRel, text, g.p);
+  } catch (err) {
+    throw new ParserFailure(err); // its message names no file: the walk adds it (webDependencies)
+  }
+  const { imports, entries, links, scriptSrcs } = scanned;
+  let unresolved = imports.unknownDynamic;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
-  for (const { spec, sass } of entries) {
-    const e = await resolveSpecifier(g, fileAbs, spec, sass);
-    if (e === UNKNOWN) return null;
-    if (e !== null) edges.add(e);
+  const add = (e: Edge) => {
+    if (e === UNKNOWN) unresolved = true;
+    else if (e !== null) edges.add(e);
+  };
+  for (const { spec, sass } of entries) add(await resolveSpecifier(g, fileAbs, spec, sass));
+  for (const src of scriptSrcs) {
+    const e = await resolveSpecifier(g, fileAbs, src, false);
+    // a root URL that is no file under the package root is one in its public folder, which Vite serves as it is
+    add(e === UNKNOWN && src.startsWith('/') && !src.startsWith('//') ? null : e);
   }
-  for (const href of links) {
-    const e = await resolveLink(g, fileAbs, href);
-    if (e === UNKNOWN) return null;
-    if (e !== null) edges.add(e);
-  }
-  if (imports.globs.length > 0) {
+  for (const href of links) add(await resolveLink(g, fileAbs, href));
+  for (const group of imports.globs) {
+    // each call alone, and the edges are the union (Y02)
     const positives: string[] = [];
     const negatives: string[] = [];
-    for (const raw of imports.globs) {
+    for (const raw of group) {
       const negative = raw.startsWith('!');
       const mapped = await repoGlob(g, fileRel, fileAbs, negative ? raw.slice(1) : raw);
-      if (mapped === UNKNOWN) return null;
-      (negative ? negatives : positives).push(mapped);
+      if (mapped === UNKNOWN) unresolved = true;
+      else (negative ? negatives : positives).push(mapped);
     }
     if (positives.length > 0) {
-      let matched: string[];
       try {
-        matched = await expandRepoGlobs(g.root, positives, negatives);
+        for (const m of await expandRepoGlobs(g.root, positives, negatives)) edges.add(m);
       } catch {
-        return null; // a pattern the contained walk refuses is an unknown edge
+        unresolved = true; // a pattern the contained walk refuses is an unknown edge
       }
-      for (const m of matched) edges.add(m);
     }
   }
-  return [...edges];
+  return { edges: [...edges], unresolved };
 }
 
 async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
@@ -594,29 +699,80 @@ async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
   }
 }
 
-export async function webDependencies(ctx: AdapterContext<WebOptions>, files: string[]): Promise<Record<string, string[]> | null> {
-  const g = new Graph(ctx.root, await projectOf(ctx), ctx.config.packageDir);
-  const direct = new Map<string, string[] | null>();
-  const edgesOf = async (file: string): Promise<string[] | null> => {
-    if (!direct.has(file)) direct.set(file, await directEdges(g, file));
-    return direct.get(file)!;
+/**
+ * What the walk throws when readers threw (review round 2, Y10; Z06: the same whichever file came first). One failure is
+ * the original error object: a parser's or a tool's message (Svelte's, a missing tool's) names no file, so it is led
+ * by `<file>: `; a failed read (an UnsafePathError) is thrown as it is. Several are an AggregateError holding each
+ * original, its message naming each file in file order.
+ */
+function readerFailure(thrown: ReadonlyMap<string, unknown>): unknown {
+  const files = [...thrown.keys()].sort(byCodePoint);
+  const original = (f: string) => { const t = thrown.get(f); return t instanceof ParserFailure ? t.error : t; };
+  const text = (f: string) => {
+    const err = original(f);
+    const message = err instanceof Error ? err.message : String(err);
+    return thrown.get(f) instanceof ParserFailure && !message.startsWith(`${f}: `) ? `${f}: ${message}` : message;
   };
+  if (files.length > 1) return new AggregateError(files.map(original), `${files.length} files could not be read: ${files.map(text).join('; ')}`);
+  const [file] = files as [string];
+  const err = original(file);
+  if (!(err instanceof Error)) return new Error(text(file), { cause: err });
+  err.message = text(file);
+  return err;
+}
+
+export async function webDependencies(
+  ctx: AdapterContext<WebOptions>, files: string[], onUnresolved?: (file: string) => void,
+): Promise<Record<string, string[]> | null> {
+  const g = new Graph(ctx.root, await projectOf(ctx), ctx.config.packageDir);
+  // Review round 1, Z05 and Z06: every direct read is memoized, a reader that throws included, so a file is read once.
+  const direct = new Map<string, Promise<Direct | { thrown: unknown }>>();
+  const edgesOf = (file: string) => {
+    let hit = direct.get(file);
+    if (hit === undefined) {
+      hit = directEdges(g, file).catch((thrown: unknown) => ({ thrown }));
+      direct.set(file, hit);
+    }
+    return hit;
+  };
+  const unknown = new Set<string>(); // files with an edge that can't be followed
+  const thrown = new Map<string, unknown>(); // files whose reader threw, with what it threw
   const result: Record<string, string[]> = {};
-  for (const file of files) {
+  let i = 0;
+  // The closures, until the first file that can't be followed or read.
+  for (; i < files.length && unknown.size === 0 && thrown.size === 0; i++) {
+    const file = files[i]!;
     const seen = new Set<string>();
     const queue = [file];
     while (queue.length > 0) {
       const cur = queue.pop()!;
-      const next = await edgesOf(cur);
-      if (next === null) return null;
-      for (const n of next) {
+      const d = await edgesOf(cur);
+      if ('thrown' in d) { thrown.set(cur, d.thrown); break; }
+      if (d.unresolved) { unknown.add(cur); break; }
+      for (const n of d.edges) {
         if (n !== file && !seen.has(n)) {
           seen.add(n);
           queue.push(n);
         }
       }
     }
-    result[file] = [...seen].sort(byCodePoint);
+    if (unknown.size === 0 && thrown.size === 0) result[file] = [...seen].sort(byCodePoint);
   }
-  return result;
+  if (unknown.size === 0 && thrown.size === 0) return result;
+  // The answer is null now; the rest of the walk only names files. It visits every file reachable from any root once,
+  // builds no closure, and follows the edges an unresolved file could resolve (Z08).
+  const visited = new Set<string>();
+  const queue = [...files];
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const d = await edgesOf(cur);
+    if ('thrown' in d) { thrown.set(cur, d.thrown); continue; }
+    if (d.unresolved) unknown.add(cur);
+    for (const n of d.edges) if (!visited.has(n)) queue.push(n);
+  }
+  if (onUnresolved !== undefined) for (const file of [...unknown].sort(byCodePoint)) onUnresolved(file);
+  if (thrown.size > 0) throw readerFailure(thrown);
+  return null;
 }
