@@ -17,7 +17,9 @@ import { scriptRefusal } from './source/templates/nesting.js';
 import { parseTemplate, scriptBlocksOf, styleBlocksOf, type ScriptBlock } from './source/templates/index.js';
 import { byCodePoint } from '../../core/order.js';
 
-export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
+// globs: the patterns of each glob call, one group per call; a `!` pattern excludes within its own call only (review
+// round 2, Y02)
+export interface Imports { specifiers: string[]; globs: string[][]; unknownDynamic: boolean }
 
 type Lang = 'ts' | 'tsx' | 'js' | 'jsx';
 const SCRIPT_LANG: Record<string, Lang> = {
@@ -335,13 +337,15 @@ function scanScript({ code, lang, frontmatter }: ScriptBlock, out: Imports): voi
           const args = n.arguments as unknown[];
           const first = args[0];
           const one = literalOf(first);
-          if (one !== undefined) out.globs.push(one);
+          if (one !== undefined) out.globs.push([one]);
           else if (isNode(first) && first.type === 'ArrayExpression') {
+            const group: string[] = [];
             for (const el of first.elements as unknown[]) {
               const lit = literalOf(el);
               if (lit === undefined) out.unknownDynamic = true;
-              else out.globs.push(lit);
+              else group.push(lit);
             }
+            out.globs.push(group);
           } else out.unknownDynamic = true;
           walk(args.slice(1));
           return;
@@ -363,7 +367,7 @@ function scanScript({ code, lang, frontmatter }: ScriptBlock, out: Imports): voi
           const lit = literalOf(args[0]);
           if (lit !== undefined && /^\.{1,2}\//.test(lit)) out.specifiers.push(lit);
           const glob = urlTemplateGlob(args[0]);
-          if (glob !== null) out.globs.push(glob);
+          if (glob !== null) out.globs.push([glob]);
         }
         break;
       }
@@ -483,7 +487,7 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
     }
   }
   out.specifiers = [...new Set(out.specifiers)];
-  out.globs = [...new Set(out.globs)];
+  out.globs = [...new Map(out.globs.map((group) => [JSON.stringify(group), group])).values()];
   return { imports: out, entries, links, scriptSrcs: [...new Set(scriptSrcs)] };
 }
 
@@ -650,10 +654,11 @@ async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
     add(e === UNKNOWN && src.startsWith('/') && !src.startsWith('//') ? null : e);
   }
   for (const href of links) add(await resolveLink(g, fileAbs, href));
-  if (imports.globs.length > 0) {
+  for (const group of imports.globs) {
+    // each call alone, and the edges are the union (Y02)
     const positives: string[] = [];
     const negatives: string[] = [];
-    for (const raw of imports.globs) {
+    for (const raw of group) {
       const negative = raw.startsWith('!');
       const mapped = await repoGlob(g, fileRel, fileAbs, negative ? raw.slice(1) : raw);
       if (mapped === UNKNOWN) unresolved = true;
