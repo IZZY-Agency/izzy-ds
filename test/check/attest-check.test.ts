@@ -306,6 +306,42 @@ describe('attestation check, review round 1', () => {
     expect(u.detail).toMatch(/^web: .*could not resolve/);
   });
 
+  it('names the files the adapter could not resolve, sorted, and only repo paths', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root, { web: { dependencies: {} } });
+    const u = await findingOf(root, { web: { dependencies: null, unresolved: ['src/z.ts', 'src/a.ts', 'src/z.ts', '/etc/passwd', '../out.ts'] } });
+    expect(u.detail).toContain('could not resolve every import closure: unresolved in src/a.ts, src/z.ts (');
+    expect(u.detail).not.toContain('passwd');
+    expect(u.detail).not.toContain('out.ts');
+  });
+
+  it('keeps the named files within a display budget, a long path shortened in its middle (PR #56 review 1, Z09)', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root, { web: { dependencies: {} } });
+    const deep = (leaf: string) => `src/${Array.from({ length: 60 }, (_, i) => `level-${i}`).join('/')}/${leaf}.astro`; // test input
+    const u = await findingOf(root, { web: { dependencies: null, unresolved: [deep('a'), deep('b'), deep('c'), deep('d')] } });
+    const named = /unresolved in (.*) \(a computed import/.exec(u.detail ?? '')?.[1] ?? '';
+    expect(named.length).toBeLessThanOrEqual(240);
+    expect(named).toMatch(/^src\/level-0\/[^,]*…[^,]*\/level-59\/a\.astro, /); // the head and the file name stay
+    expect(named).toMatch(/, and 3 more$/);
+  });
+
+  it('counts the display budget in code points, the first path and the separators included (PR #56 review 2, Y11)', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root, { web: { dependencies: {} } });
+    // test inputs: paths of supplementary characters, each one code point and two UTF-16 units
+    const wide = (leaf: string, n: number) => `src/${'\u{1F600}'.repeat(n)}/${leaf}.astro`;
+    const three = [wide('a', 48), wide('b', 48), wide('c', 48)]; // 60 code points, 108 units each
+    const u = await findingOf(root, { web: { dependencies: null, unresolved: three } });
+    const named = /unresolved in (.*) \(a computed import/u.exec(u.detail ?? '')?.[1] ?? '';
+    expect(named).toBe(three.join(', ')); // 184 code points: all three fit
+    const first = `src/${Array.from({ length: 21 }, () => '\u{1F600}'.repeat(4)).join('/')}/a.astro`; // 116 code points, 200 UTF-16 units
+    const v = await findingOf(root, { web: { dependencies: null, unresolved: [first, wide('b', 48)] } });
+    const shown = /unresolved in (.*) \(a computed import/u.exec(v.detail ?? '')?.[1] ?? '';
+    expect(shown).toBe(`${first}, ${wide('b', 48)}`); // 178 code points, though 310 UTF-16 units
+    expect(Array.from(shown).length).toBeLessThanOrEqual(200);
+  });
+
   it('web options the adapter refuses are a blocking error under --core-only, never the own-file fallback (A03)', async () => {
     const root = await makeRepo(FILES);
     await recordFresh(root, { web: { dependencies: {} } });

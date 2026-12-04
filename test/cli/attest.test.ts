@@ -9,13 +9,14 @@ import { prepareAdapters } from '../../src/check/prepare.js';
 import { attestCommand, type AttestCliOptions, type AttestDeps } from '../../src/cli/commands/attest.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { buildProgram } from '../../src/cli/program.js';
+import { webAdapter } from '../../src/adapters/web/index.js';
 import { loadConfig } from '../../src/core/config.js';
 import type { ResolvedSet, Spec } from '../../src/core/seams.js';
 import type { TokenResolver } from '../../src/core/token-resolvers.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { loadSpecs } from '../../src/spec/load.js';
 import { testRegistry, testSpec } from '../support/fixtures.js';
-import { fakeIO, makeRepo, removeRepo } from '../support/repo.js';
+import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
 
 // test inputs
@@ -97,6 +98,52 @@ async function attest(root: string, spec = 'Button', opts: Partial<AttestCliOpti
   return { code, io, out: io.stdout.join(''), err: io.stderr.join('') };
 }
 const exists = (root: string, rel: string) => readFile(path.join(root, rel), 'utf8').then(() => true, () => false);
+
+// The real web adapter on an Astro project. The component is the web-install-astro fixture's; the page, the spec and
+// the config are test inputs: the page holds Astro's redirect form, a `return` outside any function.
+async function astroRepo(pageFrontmatter: string): Promise<string> {
+  const component = await readFile(new URL('../fixtures/web-install-astro/src/components/SkipLink.astro', import.meta.url), 'utf8');
+  const catalog = await readFile(new URL('../fixtures/web-install-astro/src/i18n/en.json', import.meta.url), 'utf8');
+  const spec = testSpec({ name: 'SkipLink', tokens: { web: [] }, implementations: { web: 'src/components/SkipLink.astro' }, file: 'specs/components/skip-link.md' });
+  const web = { level: 'baseline', source: ['src/**/*.astro'], generated: [], components: ['src/components/*.astro'], galleries: [], translations: ['src/i18n/*.json'] };
+  return repo({
+    '.izzy-ds/config.json': JSON.stringify({ ...JSON.parse(CONFIG), platforms: { web } }),
+    'tokens-dist/registry.json': JSON.stringify(REGISTRY),
+    [spec.file]: specText(spec),
+    'specs/foundations/color.md': 'colour foundations\n',
+    'PRODUCT.md': 'product\n',
+    'DESIGN.md': 'design\n',
+    'src/components/SkipLink.astro': component,
+    'src/i18n/en.json': catalog,
+    'src/pages/index.astro': `---\n${pageFrontmatter}\n---\n`,
+  });
+}
+
+describe('izzy-ds attest on an Astro project', () => {
+  it('writes the record when a page returns a redirect from its frontmatter', async () => {
+    const root = await astroRepo("return Astro.redirect('/en/services/'); // test input");
+    const r = await attest(root, 'SkipLink', {}, deps({ adapters: [webAdapter] }));
+    expect([r.err, r.code]).toEqual(['', 0]);
+    expect(await exists(root, '.izzy-ds/reviews/skip-link.json')).toBe(true);
+  });
+
+  it('refuses a page whose frontmatter has a syntax error: what it imports is unknown', async () => {
+    const root = await astroRepo("import SkipLink from '../components/SkipLink.astro';\nconst = ; // test input");
+    const r = await attest(root, 'SkipLink', {}, deps({ adapters: [webAdapter] }));
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/web: .*could not resolve/);
+    expect(r.err).toContain('unresolved in src/pages/index.astro (');
+    expect(await exists(root, '.izzy-ds/reviews/skip-link.json')).toBe(false);
+  });
+
+  it('names the first three unresolved files and counts the rest', async () => {
+    const root = await astroRepo("return Astro.redirect('/en/services/'); // test input");
+    for (const n of ['a', 'b', 'c', 'd', 'e']) await writeRepoFile(root, `src/pages/${n}.astro`, '---\nconst = ; // test input\n---\n');
+    const r = await attest(root, 'SkipLink', {}, deps({ adapters: [webAdapter] }));
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('unresolved in src/pages/a.astro, src/pages/b.astro, src/pages/c.astro, and 2 more (');
+  });
+});
 
 describe('izzy-ds attest', () => {
   it('writes the review record over the reviewed context and returns 0', async () => {
