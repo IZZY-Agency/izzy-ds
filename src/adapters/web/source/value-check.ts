@@ -132,6 +132,7 @@ interface Ctx {
 interface Found {
   atom: Atom;
   text: string;
+  start: number; // where `text` starts in the value as read (after unwrapInterpolation), for rawParts
   inFallback: boolean;
   inMath: boolean;
   calls: readonly string[];
@@ -213,7 +214,10 @@ function wordParts(word: valueParser.WordNode): { word: string; start: number }[
 // text: every name is compared decoded, and every text a finding shows is as written.
 function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[], pvars: PreprocessorRef[]): void {
   const dynamic = (text: string) => ctx.hole !== undefined && text.includes(ctx.hole);
-  const found = (atom: Atom, text: string): Found => ({ atom, text, inFallback: ctx.inFallback, inMath: ctx.inMath, calls: ctx.calls });
+  // a parsed offset back in the value: written() maps a span of the parsed text to the value's own text
+  const found = (atom: Atom, text: string, at: number): Found => ({
+    atom, text, start: ctx.written(0, at).length, inFallback: ctx.inFallback, inMath: ctx.inMath, calls: ctx.calls,
+  });
   const written = (n: valueParser.Node) => ctx.written(startOf(n), n.sourceEndIndex);
   for (const node of nodes) {
     if (node.type === 'word') {
@@ -222,11 +226,11 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
         if (dynamic(text)) continue;
         const refs = preprocessorRefs(part.word);
         if (refs !== null) for (const r of refs) pvars.push({ ...r, inFallback: ctx.inFallback, inMath: ctx.inMath });
-        else atoms.push(found(classifyWord(part.word, text), text));
+        else atoms.push(found(classifyWord(part.word, text), text, part.start));
       }
     } else if (node.type === 'string') {
       const text = written(node);
-      if (!dynamic(text)) atoms.push(found({ type: 'string', text }, text));
+      if (!dynamic(text)) atoms.push(found({ type: 'string', text }, text, startOf(node)));
     } else if (node.type === 'function') {
       const fn = cssIdentName(node.value);
       const name = asciiLower(fn);
@@ -238,9 +242,9 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
         if (name !== null && !dynamic(written(node.nodes[at]!))) vars.push({ name, inFallback: ctx.inFallback, inMath: ctx.inMath });
         if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars, pvars);
       } else if (COLOR_FUNCTIONS.has(name)) {
-        if (!dynamic(text)) atoms.push(found({ type: 'color', text }, text));
+        if (!dynamic(text)) atoms.push(found({ type: 'color', text }, text, startOf(node)));
       } else if (EASING_FUNCTIONS.has(name)) {
-        if (!dynamic(text)) atoms.push(found({ type: 'easing', text, name: `${name}(` }, text));
+        if (!dynamic(text)) atoms.push(found({ type: 'easing', text, name: `${name}(` }, text, startOf(node)));
       } else if (name === 'env' || name === 'attr') {
         // the platform reference (an environment variable, an attribute and its type) is the platform's; a fallback
         // after it is a value like any var() fallback
@@ -392,9 +396,7 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
   }
 
   const shadowRaw: string[] = [];
-  for (const group of groups) for (const f of atoms) {
-    const text = flag(group, f, ALLOWED[group].units);
-    if (text === null) continue;
+  for (const { group, f, text } of flagged(groups, atoms)) {
     if (group === 'shadow') {
       shadowRaw.push(text);
       continue;
@@ -415,6 +417,47 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
   const pos = (v: Violation) => Math.max(0, value.indexOf(v.text.replace(/^var\(|\)$/g, '')));
   // Source order across groups, for display only: a repeated substring can misplace a finding, never drop one.
   return out.sort((a, b) => pos(a) - pos(b));
+}
+
+// Each atom the closed-token-set rules flag as raw, per group of the property, in collect()'s order: the one loop both
+// collect() and rawParts() read, so the rules and the adoption scan can never disagree.
+function flagged(groups: readonly Group[], atoms: readonly Found[]): { group: Group; f: Found; text: string }[] {
+  const out: { group: Group; f: Found; text: string }[] = [];
+  for (const group of groups) for (const f of atoms) {
+    const text = flag(group, f, ALLOWED[group].units);
+    if (text !== null) out.push({ group, f, text });
+  }
+  return out;
+}
+
+/** A raw part of a declaration's value: its group, its text as written, and where it is in the value ([start, end)). */
+export interface RawPart {
+  group: Group;
+  text: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * The raw parts of `value` in `property` exactly as the closed-token-set rules flag them (collect()), without a
+ * registry: each flagged atom in the group its property gives it (`border: 1px solid red` is `1px` border-width and
+ * `red` colour), a var() fallback's raw atoms included; a shadow's raw atoms make one part, the whole value. In source
+ * order. Offsets are in `value`; in a value holding SCSS `#{…}` or a Less escape they are those of its unwrapped text.
+ */
+export function rawParts(property: string, value: string): RawPart[] {
+  const groups = groupsOf(propertyStem(property) ?? '');
+  if (groups.length === 0) return [];
+  const out: RawPart[] = [];
+  let shadow = false;
+  for (const { group, f, text } of flagged(groups, parse(value).atoms)) {
+    if (group === 'shadow') shadow = true;
+    else out.push({ group, text, start: f.start, end: f.start + text.length });
+  }
+  if (shadow) {
+    const start = value.length - value.trimStart().length;
+    out.push({ group: 'shadow', text: value.trim(), start, end: start + value.trim().length });
+  }
+  return out.sort((a, b) => a.start - b.start);
 }
 
 // A call of an SCSS function the run defines, or of a user module's member (`fns.twice`); never a CSS function, and
