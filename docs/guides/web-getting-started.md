@@ -377,6 +377,8 @@ It needs three things from you, for each component:
 
    On the `en-XA` page it rendered `⟦Šķîþ ţö ɱåîñ çöñţéñţ Šķîþţöɱ⟧`.
 
+   The states page renders the gallery file in a bare document, with none of your layouts, so none of the stylesheets a layout loads (the token CSS, fonts, base styles) reach it. Only the component's own scoped `<style>` comes along. If the component needs your global stylesheets, the gallery file imports them itself; with more than one component, put the imports in one frame component and render every gallery's states inside it. Without them, axe, the screenshots and impeccable check the component unstyled.
+
 3. **A states file** beside it, `SkipLink.states.ts`, that lists each state with its props. `SkipLink` has one state and no props:
 
    ```ts
