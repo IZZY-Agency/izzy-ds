@@ -1,151 +1,236 @@
-// The adoption scan's own declaration reader (Plan 4 Task 14). The scan never loads a project's parser (postcss-scss,
-// postcss-less, the Astro, Vue or Svelte compiler): those live in the project's node_modules, and loading one runs the
-// project's code. So it reads CSS, SCSS, Less and markup `<style>` blocks itself, tolerantly, in one linear pass:
-// comments, strings and parentheses are skipped, a block opens at `{` and closes at `}`, and a declaration is the text
-// before `;` or `}` that reads as `name: value`. It never throws on text it can't read; that text holds no declaration.
-import { lineOf, lineStarts } from '../source/lines.js';
+// The adoption scan's style reader (Plan 4 Task 14; rebuilt in PR #44 review 1, design in the ledger's
+// evidence/review1/design.md). The scan never loads a project's parser (postcss-scss, postcss-less, the Astro, Vue or
+// Svelte compiler): those live in the project's node_modules, and loading one runs the project's code. So it reads CSS,
+// SCSS and Less at the token level, with the CSS tokenizer the kit ships (@csstools/css-tokenizer): comments, strings,
+// url() tokens and escapes are the tokenizer's. SCSS and Less `//` comments, which CSS doesn't have, end at the line's
+// end, where a new streaming tokenizer starts. One forward pass, linear in the tokens; it never throws on text it can't
+// read, and that text holds no declaration.
+import { tokenizer, TokenType, type CSSToken } from '@csstools/css-tokenizer';
+import { asciiLower } from '../source/css-tokens.js';
 
 export interface ScannedDeclaration {
-  prop: string; // as written: `margin-left`, `--bg`, `$gap`, `@gap`, `#{$p}`
-  value: string; // trimmed, without `!important` / `!default` / `!global`
-  line: number; // 1-based, of the property's first character
-  inTheme: boolean; // inside a Tailwind `@theme` block
-  inPage: boolean; // inside `@page` (property-layout-mappings skips those)
+  prop: string; // the name as CSS reads it: an identifier decoded (`--br\61 nd` is `--brand`), `$gap`, `@gap`, or as written when interpolated (`#{$p}`)
+  written: string; // the name as written
+  standard: boolean; // a CSS property name: not `$x`, `@x`, interpolated or a Less merge (`x+`), as stylelint's isStandardSyntaxProperty reads it
+  value: string; // the source text from the value's first to its last significant token, without `!important` / `!default` / `!global`
+  offset: number; // of the name's first character, in the reader's text plus `base`
+  valueOffset: number; // of the value's first character (the end of the declaration when the value is empty)
+  inTheme: boolean; // inside a Tailwind `@theme` block, at any depth
+  inPage: boolean; // inside `@page`, at any depth
   inRoot: boolean; // directly in a rule whose selector is `:root` or `html` (where a project keeps global tokens)
 }
 
-interface Block {
+export interface ScannedComment {
+  text: string; // the whole comment, its delimiters included
+  offset: number;
+}
+
+export interface ReaderOptions {
+  lineComments: boolean; // SCSS and Less: `//` to the end of the line is a comment
+  base?: number; // added to every offset (a <style> block's start in its file)
+  steps?: { n: number }; // counts the reader's steps (tokens read, tokens revisited): linear-work tests
+}
+
+interface Token {
+  type: TokenType;
+  start: number; // in the reader's text
+  end: number; // exclusive
+  value: string | number | undefined; // an identifier's or at-keyword's name decoded, a delim's character
+}
+
+interface RuleFrame {
+  rule: true;
   theme: boolean;
   page: boolean;
   root: boolean;
 }
+type Frame = RuleFrame | { rule: false }; // a brace that belongs to its statement: `#{}`, `@{}`, a custom property's `{}` value
+
 const ROOT_SELECTOR = /^(?::root|html)(?:\s*,\s*(?::root|html))*$/i;
+const FLAG_NAMES = new Set(['important', 'default', 'global']);
+const LINE_END = /[\n\r\f]/g;
 
-const DECLARATION = /^(--[^\s:]+|[$@]?-?[A-Za-z_][\w-]*|[\w-]*#\{[^}]*\}[\w-]*)\s*:([\s\S]*)$/;
-const FLAGS = /(?:\s*!\s*(?:important|default|global))+\s*$/i;
+const insignificant = (t: Token | undefined) => t !== undefined && (t.type === TokenType.Whitespace || t.type === TokenType.Comment);
+const isDelim = (t: Token | undefined, c: string) => t !== undefined && t.type === TokenType.Delim && t.value === c;
 
-/**
- * The declarations of a stylesheet, in source order. `lineComments` treats `//` to the end of the line as a comment
- * (SCSS and Less); `firstLine` is the line `text` starts on in its file (a `<style>` block's).
- */
-export function declarationsOf(text: string, lineComments: boolean, firstLine = 1): ScannedDeclaration[] {
-  const starts = lineStarts(text);
-  const out: ScannedDeclaration[] = [];
-  const stack: Block[] = [];
-  let parts: string[] = []; // the current segment without its comments
-  let chunk = 0; // where the uncopied part of the current segment starts
-  let first = -1; // offset of the segment's first character that isn't space or a comment
-  let paren = 0;
+/** A stylesheet's declarations, in source order, and its comments. */
+export function readStylesheet(text: string, options: ReaderOptions): { declarations: ScannedDeclaration[]; comments: ScannedComment[] } {
+  const base = options.base ?? 0;
+  const steps = options.steps ?? { n: 0 };
+  const declarations: ScannedDeclaration[] = [];
+  const comments: ScannedComment[] = [];
+  const frames: Frame[] = [];
+  let statement: Token[] = [];
+  let depth = 0; // parentheses, functions and square brackets in the current statement
 
-  const flushChunk = (end: number) => {
-    if (end > chunk) parts.push(text.slice(chunk, end));
+  let from = 0; // where the current streaming tokenizer starts in `text`
+  let stream = tokenizer({ css: text });
+  const next = (): Token | null => {
+    for (;;) {
+      if (stream.endOfFile()) return null;
+      const t: CSSToken = stream.nextToken();
+      steps.n++;
+      if (t[0] === TokenType.EOF) return null;
+      const start = t[2] + from;
+      const token: Token = { type: t[0], start, end: t[3] + from + 1, value: (t[4] as { value?: string | number } | undefined)?.value };
+      if (options.lineComments && token.type === TokenType.Delim && token.value === '/' && text[token.end] === '/') {
+        LINE_END.lastIndex = token.end;
+        const end = LINE_END.exec(text)?.index ?? text.length;
+        comments.push({ text: text.slice(start, end), offset: start + base });
+        from = end;
+        stream = tokenizer({ css: text.slice(end) });
+        return { type: TokenType.Whitespace, start, end, value: undefined };
+      }
+      if (token.type === TokenType.Comment) comments.push({ text: text.slice(start, token.end), offset: start + base });
+      return token;
+    }
   };
-  const segment = (end: number): string => {
-    flushChunk(end);
-    const s = parts.join('');
-    parts = [];
-    return s;
+
+  const top = (): Frame | undefined => frames[frames.length - 1];
+  const ruleTop = (): RuleFrame | undefined => {
+    const f = top();
+    return f?.rule === true ? f : undefined;
   };
-  const reset = (next: number) => {
-    chunk = next;
-    first = -1;
-    paren = 0;
+  const end = () => {
+    emit(statement);
+    statement = [];
+    depth = 0;
   };
-  const emit = (raw: string, at: number) => {
-    const m = DECLARATION.exec(raw.trim());
-    if (m === null || at < 0) return;
-    const value = m[2]!.replace(FLAGS, '').trim();
-    if (value === '') return;
-    out.push({
-      prop: m[1]!,
+
+  // The statement's significant tokens from `i` on, skipping whitespace and comments.
+  const skip = (ts: readonly Token[], i: number) => {
+    while (i < ts.length && insignificant(ts[i])) {
+      steps.n++;
+      i++;
+    }
+    return i;
+  };
+
+  // Whether the statement so far is a custom property declaration: `--name`, whitespace, `:`.
+  const customProperty = (ts: readonly Token[]) => {
+    const i = skip(ts, 0);
+    const name = ts[i];
+    if (name?.type !== TokenType.Ident || !String(name.value).startsWith('--')) return false;
+    return ts[skip(ts, i + 1)]?.type === TokenType.Colon;
+  };
+
+  const emit = (ts: readonly Token[]) => {
+    const first = skip(ts, 0);
+    if (first >= ts.length) return;
+    // the name: the tokens up to the first colon, with no whitespace between them
+    let colon = first;
+    while (colon < ts.length && ts[colon]!.type !== TokenType.Colon) {
+      steps.n++;
+      colon++;
+    }
+    if (colon >= ts.length) return;
+    let nameEnd = colon;
+    while (nameEnd > first && insignificant(ts[nameEnd - 1])) nameEnd--;
+    const nameTokens = ts.slice(first, nameEnd);
+    if (nameTokens.length === 0 || nameTokens.some(insignificant)) return;
+    const written = text.slice(nameTokens[0]!.start, nameTokens[nameTokens.length - 1]!.end);
+    const one = nameTokens.length === 1 ? nameTokens[0]! : null;
+    let prop: string;
+    let standard = false;
+    if (one?.type === TokenType.Ident) {
+      prop = String(one.value);
+      standard = true;
+    } else if (one?.type === TokenType.AtKeyword) prop = `@${String(one.value)}`;
+    else if (nameTokens.length === 2 && isDelim(nameTokens[0], '$') && nameTokens[1]!.type === TokenType.Ident) prop = `$${String(nameTokens[1]!.value)}`;
+    else if (/[#@]\{/.test(written)) prop = written;
+    else if (/^-?[A-Za-z_][\w-]*\+_?$/.test(written)) prop = written; // Less merge
+    else return;
+
+    // the value: its first to its last significant token, flags cut from the end
+    let last = ts.length - 1;
+    for (;;) {
+      while (last > colon && insignificant(ts[last])) {
+        steps.n++;
+        last--;
+      }
+      const flag = ts[last];
+      if (last <= colon || flag?.type !== TokenType.Ident || !FLAG_NAMES.has(asciiLower(String(flag.value)))) break;
+      let bang = last - 1;
+      while (bang > colon && insignificant(ts[bang])) {
+        steps.n++;
+        bang--;
+      }
+      if (!isDelim(ts[bang], '!')) break;
+      last = bang - 1;
+    }
+    const valueFirst = skip(ts, colon + 1);
+    const empty = valueFirst > last;
+    const value = empty ? '' : text.slice(ts[valueFirst]!.start, ts[last]!.end);
+    const rule = ruleTop();
+    declarations.push({
+      prop,
+      written,
+      standard,
       value,
-      line: lineOf(starts, at) + firstLine - 1,
-      inTheme: stack.some((b) => b.theme),
-      inPage: stack.some((b) => b.page),
-      inRoot: stack.at(-1)?.root ?? false,
+      offset: nameTokens[0]!.start + base,
+      valueOffset: (empty ? ts[ts.length - 1]!.end : ts[valueFirst]!.start) + base,
+      inTheme: rule?.theme ?? false,
+      inPage: rule?.page ?? false,
+      inRoot: rule?.root ?? false,
     });
   };
 
-  const n = text.length;
-  for (let i = 0; i < n; i++) {
-    const c = text[i]!;
-    if (c === '/' && text[i + 1] === '*') {
-      flushChunk(i);
-      const end = text.indexOf('*/', i + 2);
-      i = end === -1 ? n : end + 1;
-      chunk = i + 1;
-      continue;
-    }
-    if (lineComments && paren === 0 && c === '/' && text[i + 1] === '/') {
-      flushChunk(i);
-      const end = text.indexOf('\n', i + 2);
-      i = end === -1 ? n : end - 1;
-      chunk = i + 1;
-      continue;
-    }
-    if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f') continue;
-    if (first === -1 && c !== ';' && c !== '{' && c !== '}') first = i;
-    if (c === '"' || c === "'") {
-      let j = i + 1;
-      while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
-      i = Math.min(j, n - 1);
-      continue;
-    }
-    if (c === '(') paren++;
-    else if (c === ')') paren = Math.max(0, paren - 1);
-    if (paren > 0) continue;
-    if (c === '{') {
-      const prev = text[i - 1];
-      if (prev === '#' || prev === '@') {
-        // SCSS `#{…}` and Less `@{…}` interpolation: part of the segment, not a block
-        const end = text.indexOf('}', i + 1);
-        i = end === -1 ? n : end;
+  const openRule = (prelude: readonly Token[]) => {
+    const parent = ruleTop();
+    const i = skip(prelude, 0);
+    const at = prelude[i]?.type === TokenType.AtKeyword ? asciiLower(String(prelude[i]!.value)) : null;
+    const selector = prelude
+      .filter((t) => t.type !== TokenType.Comment)
+      .map((t) => (t.type === TokenType.Whitespace ? ' ' : text.slice(t.start, t.end)))
+      .join('')
+      .trim();
+    frames.push({ rule: true, theme: (parent?.theme ?? false) || at === 'theme', page: (parent?.page ?? false) || at === 'page', root: ROOT_SELECTOR.test(selector) });
+  };
+
+  for (let t = next(); t !== null; t = next()) {
+    switch (t.type) {
+      case TokenType.OpenParen:
+      case TokenType.Function:
+      case TokenType.OpenSquare:
+        depth++;
+        statement.push(t);
         continue;
-      }
-      const header = segment(i).trim();
-      stack.push({ theme: /^@theme\b/i.test(header), page: /^@page\b/i.test(header), root: ROOT_SELECTOR.test(header) });
-      reset(i + 1);
-    } else if (c === ';') {
-      emit(segment(i), first);
-      reset(i + 1);
-    } else if (c === '}') {
-      emit(segment(i), first);
-      stack.pop();
-      reset(i + 1);
+      case TokenType.CloseParen:
+      case TokenType.CloseSquare:
+        depth = Math.max(0, depth - 1);
+        statement.push(t);
+        continue;
+      default:
+        break;
     }
+    if (depth > 0) {
+      statement.push(t);
+      continue;
+    }
+    if (t.type === TokenType.OpenCurly) {
+      const prev = statement[statement.length - 1];
+      const interpolation = (isDelim(prev, '#') || isDelim(prev, '@')) && prev!.end === t.start;
+      if (interpolation || top()?.rule === false || customProperty(statement)) {
+        frames.push({ rule: false });
+        statement.push(t);
+      } else {
+        openRule(statement);
+        statement = [];
+      }
+    } else if (t.type === TokenType.CloseCurly) {
+      if (top()?.rule === false) {
+        frames.pop();
+        statement.push(t);
+      } else {
+        end();
+        frames.pop();
+      }
+    } else if (t.type === TokenType.Semicolon && top()?.rule !== false) end();
+    else statement.push(t);
   }
-  if (first !== -1) emit(segment(n), first);
-  return out;
+  end();
+  return { declarations, comments };
 }
 
-export interface StyleBlockAt {
-  css: string;
-  lang: string | null; // the `lang` attribute, lowercased
-  offset: number; // where `css` starts in the file
-}
-
-const STYLE_OPEN = /<style(?=[\s>/])/gi;
-const STYLE_CLOSE = /<\/style\s*>/gi;
-const LANG = /\blang\s*=\s*["']?([\w-]+)/i;
-
-/**
- * The `<style>` blocks of a markup file (HTML, Astro, Vue, Svelte), in one forward pass: each search starts where the
- * last ended, and an open tag without its `>` or a block without its `</style>` ends the search.
- */
-export function styleBlocksIn(text: string): StyleBlockAt[] {
-  const out: StyleBlockAt[] = [];
-  STYLE_OPEN.lastIndex = 0;
-  for (;;) {
-    const open = STYLE_OPEN.exec(text);
-    if (open === null) break;
-    const gt = text.indexOf('>', open.index);
-    if (gt === -1) break;
-    STYLE_CLOSE.lastIndex = gt + 1;
-    const close = STYLE_CLOSE.exec(text);
-    if (close === null) break;
-    const lang = LANG.exec(text.slice(open.index, gt))?.[1]?.toLowerCase() ?? null;
-    out.push({ css: text.slice(gt + 1, close.index), lang, offset: gt + 1 });
-    STYLE_OPEN.lastIndex = STYLE_CLOSE.lastIndex;
-  }
-  return out;
-}
+/** A stylesheet's declarations, in source order (readStylesheet). */
+export const declarationsOf = (text: string, options: ReaderOptions): ScannedDeclaration[] => readStylesheet(text, options).declarations;

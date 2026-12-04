@@ -3,7 +3,8 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkS
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { webAdapter } from '../../../src/adapters/web/index.js';
-import { declarationsOf, styleBlocksIn } from '../../../src/adapters/web/scan/declarations.js';
+import { declarationsOf } from '../../../src/adapters/web/scan/declarations.js';
+import { lineAt, lineIndex } from '../../../src/adapters/web/scan/lines.js';
 import { collectWebScan, webScan } from '../../../src/adapters/web/scan.js';
 import { tempDir } from '../../helpers/temp.js';
 
@@ -112,14 +113,18 @@ describe('webScan on the web-adopt fixture (test inputs)', () => {
 
 describe('the declaration reader', () => {
   it('skips comments, strings, url() and SCSS line comments, and gives each declaration its line', () => {
+    const lines = (text: string, lineComments: boolean) => {
+      const starts = lineIndex(text);
+      return declarationsOf(text, { lineComments }).map((d) => [d.prop, d.value, lineAt(starts, d.offset)]);
+    };
     const css = 'a {\n  /* margin-left: 1px; */\n  content: "x; y";\n  background: url(data:a;b);\n  margin-left: 2px\n}\n';
-    expect(declarationsOf(css, false).map((d) => [d.prop, d.value, d.line])).toEqual([
+    expect(lines(css, false)).toEqual([
       ['content', '"x; y"', 3],
       ['background', 'url(data:a;b)', 4],
       ['margin-left', '2px', 5],
     ]);
     const scss = '$gap: 4px; // padding-left: 9px;\n.a { #{$p}: 1px; &:hover { color: red } }';
-    expect(declarationsOf(scss, true).map((d) => [d.prop, d.value, d.line])).toEqual([
+    expect(lines(scss, true)).toEqual([
       ['$gap', '4px', 1],
       ['#{$p}', '1px', 2],
       ['color', 'red', 2],
@@ -127,15 +132,8 @@ describe('the declaration reader', () => {
   });
 
   it('marks @theme and @page context', () => {
-    const d = declarationsOf('@theme { --c: #fff; }\n@page { margin-left: 1cm }\n', false);
+    const d = declarationsOf('@theme { --c: #fff; }\n@page { margin-left: 1cm }\n', { lineComments: false });
     expect(d.map((x) => [x.prop, x.inTheme, x.inPage])).toEqual([['--c', true, false], ['margin-left', false, true]]);
-  });
-
-  it('finds <style> blocks in one pass, with their lang and starting offset, and stops at an unclosed one', () => {
-    const text = '<p>x</p>\n<style lang="scss">\n.a { color: red }\n</style>\n<STYLE>b{}</STYLE><style>never closed';
-    const blocks = styleBlocksIn(text);
-    expect(blocks.map((b) => [b.lang, b.css])).toEqual([['scss', '\n.a { color: red }\n'], [null, 'b{}']]);
-    expect(text.slice(blocks[0]!.offset).startsWith('\n.a')).toBe(true);
   });
 });
 
@@ -144,9 +142,9 @@ describe('bounds and containment', () => {
 
   it('stops after the file budget and says the figures are lower bounds', async () => {
     const facts = await collectWebScan(ADOPT, { maxFiles: 2 });
-    expect(facts.stopped).toEqual({ read: 2, total: 4 });
+    expect(facts.stopped).toEqual({ read: 2, total: 5 }); // package.json and the four style and markup files
     const { markdown } = await webScan(ADOPT, { maxFiles: 2 });
-    expect(markdown).toContain('stopped after reading 2 of 4 style and markup files');
+    expect(markdown).toContain('stopped after reading 2 of 5 files (package.json files, Astro configs, style and markup files)');
   });
 
   it('skips a file over the size cap and names it', async () => {
