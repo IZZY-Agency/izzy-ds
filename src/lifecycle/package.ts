@@ -88,6 +88,73 @@ export async function launcherRuns(root: string, packageDir: string, platform: N
   return wrapperReaches(head, path.join(modules, '.bin'), target);
 }
 
+// The shell words of `code` (a wrapper's text, its backslashes already turned to `/`), each kept as written, quotes
+// included; `;`, `&`, `|`, `(`, `)`, `<`, `>` and white space end a word. Null when a quote, a backtick or a `$(` never
+// closes: such a text isn't read in full.
+export function shellWords(code: string): string[] | null {
+  const words: string[] = [];
+  let i = 0;
+  // the end of the quoted, backticked or `$(`-opened part starting at `at`, or -1
+  const close = (at: number): number => {
+    const c = code[at]!;
+    if (c === "'") {
+      const end = code.indexOf("'", at + 1);
+      return end === -1 ? -1 : end + 1;
+    }
+    if (c === '`') {
+      const end = code.indexOf('`', at + 1);
+      return end === -1 ? -1 : end + 1;
+    }
+    if (c === '"') {
+      let k = at + 1;
+      while (k < code.length && code[k] !== '"') {
+        if (code[k] === '$' && code[k + 1] === '(') {
+          k = close(k);
+          if (k === -1) return -1;
+        } else if (code[k] === '`') {
+          k = close(k);
+          if (k === -1) return -1;
+        } else k++;
+      }
+      return k >= code.length ? -1 : k + 1;
+    }
+    // `$(`: to its matching `)`, quotes and nested `$(` inside kept whole
+    let k = at + 2;
+    let depth = 1;
+    while (k < code.length) {
+      const d = code[k]!;
+      if (d === "'" || d === '"' || d === '`') {
+        k = close(k);
+        if (k === -1) return -1;
+      } else if (d === '$' && code[k + 1] === '(') {
+        k = close(k);
+        if (k === -1) return -1;
+      } else {
+        if (d === '(') depth++;
+        if (d === ')' && --depth === 0) return k + 1;
+        k++;
+      }
+    }
+    return -1;
+  };
+  while (i < code.length) {
+    if (/[\s;&|()<>]/.test(code[i]!)) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < code.length && !/[\s;&|()<>]/.test(code[i]!)) {
+      const c = code[i]!;
+      if (c === "'" || c === '"' || c === '`' || (c === '$' && code[i + 1] === '(')) {
+        i = close(i);
+        if (i === -1) return null;
+      } else i++;
+    }
+    words.push(code.slice(start, i));
+  }
+  return words;
+}
+
 // Codex re-check 3 S3-7. Invariant: a wrapper launcher counts only when every path in it that ends in the package's bin
 // (`…izzy-ds/<bin>`, either slash) resolves, from the `.bin` folder its `$basedir` / `%~dp0` / `%dp0%` stands for, to the
 // real path of the installed bin script itself; at least one must. A stale wrapper into an old virtual-store copy
@@ -100,7 +167,33 @@ async function wrapperReaches(head: string, binDir: string, target: string): Pro
   // `%~dp0` being the batch shell's own. A path through an unassigned variable reaches nothing.
   const lines = head.replaceAll('\\', '/').split(/\r?\n/).filter((l) => !/^\s*(?:#|rem(?:\s|$)|::)/i.test(l));
   const code = lines.join('\n');
-  const assigned = (name: string): boolean => new RegExp(`^\\s*(?:export\\s+|set\\s+"?)?${name}=`, 'im').test(code);
+  // Issue #27 (U3-4): and only when no assignment on its way from the wrapper's own location names a folder outright. Every
+  // assignment of it, wherever it stands (pnpm 12 assigns in `case` branches), and of each variable it reads in turn, must
+  // read `$0`, the batch shell's `%~dp0`, or another variable (npm's `basedir=$(dirname "$(echo "$0" | …)")`, its Cygwin
+  // `basedir=\`cygpath -w "$basedir"\``, pnpm's `link="$0"` … `basedir=$link`, `SET dp0=%~dp0`). A stale wrapper assigning
+  // an old install's folder (`basedir=/old/node_modules/.bin`) is refused. Limit: variables that only read each other, with
+  // no `$0` anywhere, are not refused here; the path check below still requires the bin they lead to.
+  // Review 1 L06. Invariant: every assignment is found, whatever shares its line: the code is split into shell words
+  // (quotes, `$(…)` and backticks kept whole), and each word that starts `<name>=` (a batch `SET` word too, quoted or
+  // not) is one assignment, its value the rest of the word. A wrapper that doesn't split (an unclosed quote or `$(`)
+  // is no launcher the kit reads in full, so it isn't one (the coordinator's ruling: anything else falls back).
+  const words = shellWords(code);
+  if (words === null) return false;
+  const assignedValues = (name: string): string[] => {
+    const at = new RegExp(`^"?${name}=`, 'i');
+    return words.filter((w) => at.test(w)).map((w) => w.replace(at, ''));
+  };
+  const assigned = (name: string, seen: ReadonlySet<string> = new Set()): boolean => {
+    const values = assignedValues(name);
+    return (
+      values.length > 0 &&
+      values.every((v) => {
+        if (/\$\{?0\b|%~dp0/i.test(v)) return true;
+        const reads = [...v.matchAll(/\$\{?([A-Za-z_]\w*)|%([A-Za-z_]\w*)%/g)].map((m) => (m[1] ?? m[2])!);
+        return reads.length > 0 && reads.every((other) => other === name || seen.has(other) || assigned(other, new Set([...seen, name])));
+      })
+    );
+  };
   // quotes dropped first: pnpm 12 writes `"$basedir_abs"/'../.pnpm/…/index.js'`, one word in two quoted parts
   const tokens = code.replace(/["'`]/g, '').split(/\s+/);
   const named = tokens.filter((t) => t.endsWith(suffix));
@@ -225,7 +318,64 @@ export function asPrinted(step: string, plain: string | readonly string[], print
   const plains = (typeof plain === 'string' ? [plain] : [...plain]).filter((p) => p !== '' && p !== printed);
   if (plains.length === 0) return step;
   const alternatives = [...new Set(plains)].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
-  return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )`, 'g'), () => printed);
+  // issue #27 (U3-3): a command that already names its root (` --root ` right after it) is one the engine rendered: that
+  // fragment is left as it is, and every other command in the same text is still rewritten
+  const kept = renderedRoots(step);
+  return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )(?! --root )`, 'g'), (m: string, at: number) => (inSpans(kept, at) ? m : printed));
+}
+
+// Review 1 L07. Invariant: a root a rendered command names (the word after ` --root `) is never rewritten, even when
+// its text holds a stored prefix (`npx izzy-ds@<version>` inside a quoted folder name): rewriting there would split the
+// root into several arguments. The spans of those words, read as printedWord writes them: single-quoted parts (a POSIX
+// `'\''` or a PowerShell doubled quote between them), double-quoted parts (a backtick or a backslash escapes the next
+// character; `$(…)` kept whole) and plain characters, up to unquoted white space. Limit (issue #40 is the structural
+// fix): a text naming a root another way than ` --root <word>` isn't recognised.
+function renderedRoots(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  for (let at = text.indexOf(' --root '); at !== -1; at = text.indexOf(' --root ', at + 1)) {
+    // only right after an izzy-ds command word (`izzy-ds@<version>`, a launcher `…izzy-ds` or `…izzy-ds.cmd`, quoted or
+    // not): a ` --root ` inside some other quoted value (issue #27 U3-3) starts no root
+    if (!/izzy-ds(?:@\S+|\.cmd)?['"]?$/.test(text.slice(Math.max(0, at - 4096), at))) continue;
+    const start = at + ' --root '.length;
+    spans.push([start, printedWordEnd(text, start)]);
+  }
+  return spans;
+}
+const inSpans = (spans: readonly [number, number][], at: number) => spans.some(([a, b]) => at >= a && at < b);
+function printedWordEnd(t: string, at: number): number {
+  let k = at;
+  const paren = (from: number): number => {
+    let depth = 0;
+    let j = from;
+    while (j < t.length) {
+      if (t[j] === "'") {
+        const e = t.indexOf("'", j + 1);
+        j = e === -1 ? t.length : e + 1;
+        continue;
+      }
+      if (t[j] === '(') depth++;
+      if (t[j] === ')' && --depth === 0) return j + 1;
+      j++;
+    }
+    return t.length;
+  };
+  while (k < t.length && !/\s/.test(t[k]!)) {
+    const c = t[k]!;
+    if (c === "'") {
+      const e = t.indexOf("'", k + 1);
+      k = e === -1 ? t.length : e + 1;
+    } else if (c === '"') {
+      k++;
+      while (k < t.length && t[k] !== '"') {
+        if (t[k] === '`' || t[k] === '\\') k += 2;
+        else if (t[k] === '$' && t[k + 1] === '(') k = paren(k + 1);
+        else k++;
+      }
+      k++;
+    } else if (c === '\\') k += 2;
+    else k++;
+  }
+  return Math.min(k, t.length);
 }
 
 /**
@@ -276,13 +426,13 @@ export async function printedCli(
  * --root <root>` for this platform's shell, so a reader following it from another folder or checkout acts on this one. It
  * reads nothing an apply or the reader's folder changes (no launcher check, no cwd): `version` is the plan's own and the
  * diff renders the same for the same checkout before and after the plan's install, so assertDiffOfPlan's re-render stays
- * reproducible; the plan (and its digest) keeps the planners' form. A text already naming a root is left as it is.
+ * reproducible; the plan (and its digest) keeps the planners' form. A command already naming a root is left as it is.
  */
 export async function diffTexts(texts: readonly string[], root: string, packageDir: string, version: string): Promise<string[]> {
   if (texts.length === 0) return [];
   const printed = neutralNpx(version, await realOr(root), printShell());
   const plains = [localCli(packageDir), `npx izzy-ds@${version}`];
-  return texts.map((t) => (t.includes(' --root ') ? t : asPrinted(t, plains, printed)));
+  return texts.map((t) => asPrinted(t, plains, printed)); // a command already naming a root is left as it is (asPrinted)
 }
 
 /**
@@ -315,5 +465,8 @@ export async function printedTexts(root: string, packageDir: string, pkgRoot: st
   const stored = [...new Set([localCli(packageDir), `npx izzy-ds@${kitVersion(pkgRoot)}`])].filter((p) => p !== printed);
   if (stored.length === 0) return (text) => text;
   const at = new RegExp(`(?<=(?:^|[^\\w-])run )(?:${stored.sort((x, y) => y.length - x.length).map(escapeRegExp).join('|')})(?= )`, 'g');
-  return (text) => text.replace(at, () => printed);
+  return (text) => {
+    const kept = renderedRoots(text); // review 1 L07
+    return text.replace(at, (m: string, offset: number) => (inSpans(kept, offset) ? m : printed));
+  };
 }

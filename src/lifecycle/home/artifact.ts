@@ -12,7 +12,7 @@ import type { Config } from '../../core/config.js';
 import { loadCompat } from '../../core/compat.js';
 import { HOME_DIR, OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { expandRepoGlobs } from '../../core/glob.js';
-import { isRepoPath, readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
+import { isRepoPath, readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
 import { GitError, headCommit, ignoredBy, remoteGit, type IgnoreRule } from '../../check/git.js';
@@ -81,29 +81,49 @@ const WINDOWS_RESERVED = /[<>:"|?*\\]/;
  * own path among them. `path` is the later path in code-point order; `reason` reads after it. The one rule the producer
  * (the generator) and every reader of an artifact (parseArtifact, so the fetch and the consumer's check) apply.
  */
-export function artifactTreeProblem(paths: Iterable<string>): { path: string; reason: string } | null {
+/** The work artifactTreeProblem did: one step per path segment it looks at (issue #25, U3-7). */
+export interface TreeWork {
+  steps: number;
+}
+// One folded segment of the tree: the first path that names it as a file, or as a folder above one.
+interface TreeNode {
+  file?: string;
+  dir?: string;
+  children: Map<string, TreeNode>;
+}
+export function artifactTreeProblem(paths: Iterable<string>, work: TreeWork = { steps: 0 }): { path: string; reason: string } | null {
   const sorted = [...paths].sort(byCodePoint);
   for (const p of sorted) {
     const bad = WINDOWS_RESERVED.exec(p);
     if (bad !== null) return { path: p, reason: `holds ${JSON.stringify(bad[0])}, which Windows can't put in a file name, so a consumer there can't mirror it` };
   }
-  // every folded file, and every folded folder above one, each with the first path that names it
-  const files = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
-  const dirs = new Map<string, string>([[fold(OUTPUT_DIR), ARTIFACT_PATH]]);
-  for (const p of sorted) {
-    const f = fold(p);
-    const clash = files.get(f);
-    if (clash !== undefined) return { path: p, reason: `and ${clash} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both` };
-    const asDir = dirs.get(f);
-    if (asDir !== undefined) return { path: p, reason: `is a file where ${asDir} needs a folder of that name on a case-insensitive disk` };
-    files.set(f, p);
-    const segments = f.split('/');
-    for (let i = 1; i < segments.length; i++) {
-      const d = segments.slice(0, i).join('/');
-      const asFile = files.get(d);
-      if (asFile !== undefined) return { path: p, reason: `needs a folder where ${asFile} is a file on a case-insensitive disk` };
-      if (!dirs.has(d)) dirs.set(d, p);
+  // every folded file, and every folded folder above one, each with the first path that names it, in a tree of folded
+  // segments: issue #25 (U3-7), each path costs its segments, never every prefix spelt out (quadratic in its depth)
+  const top: TreeNode = { children: new Map() };
+  // checked in the order the rule reads: the file itself first, then each folder above it
+  const add = (p: string): { path: string; reason: string } | null => {
+    const nodes: TreeNode[] = [];
+    let node = top;
+    for (const segment of fold(p).split('/')) {
+      work.steps += 1;
+      let next = node.children.get(segment);
+      if (next === undefined) node.children.set(segment, (next = { children: new Map() }));
+      nodes.push((node = next));
     }
+    if (node.file !== undefined) return { path: p, reason: `and ${node.file} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both` };
+    if (node.dir !== undefined) return { path: p, reason: `is a file where ${node.dir} needs a folder of that name on a case-insensitive disk` };
+    node.file = p;
+    for (const above of nodes.slice(0, -1)) {
+      work.steps += 1;
+      if (above.file !== undefined) return { path: p, reason: `needs a folder where ${above.file} is a file on a case-insensitive disk` };
+      above.dir ??= p;
+    }
+    return null;
+  };
+  add(ARTIFACT_PATH);
+  for (const p of sorted) {
+    const problem = add(p);
+    if (problem !== null) return problem;
   }
   return null;
 }
@@ -188,7 +208,10 @@ async function readInput(root: string, rel: string): Promise<Uint8Array> {
   if (process.platform !== 'win32' && (seen.mode & 0o111) !== 0) {
     throw new ArtifactError(rel, `${rel} is executable (mode ${(seen.mode & 0o777).toString(8)}); a home artifact only carries non-executable files`);
   }
-  return readBytesSafe(root, rel);
+  // issue #25 (U3-6): on its descriptor, never past the fetch's per-file cap, so an oversized input costs at most that
+  const read = await readBytesCapped(root, rel, MAX_HOME_FILE_BYTES);
+  if (read.tooLarge) throw new ArtifactError(rel, `${rel} is ${read.size} bytes; a consumer fetches a home file of at most 16 MiB`);
+  return read.bytes;
 }
 
 // `expandRepoGlobs` leaves a symlink out without a word: refuse every link and every non-regular entry below `specs/`.
@@ -203,10 +226,18 @@ async function assertPlainSpecs(root: string, rel = 'specs'): Promise<void> {
   }
 }
 
-// The `files` of a committed `tokens-dist/artifact.json`, or null when there is none to read.
+// The `files` of a committed `tokens-dist/artifact.json`, or null when there is none to read. Issue #25 (U3-6): read on its
+// descriptor, at most MAX_HOME_FILE_BYTES; a larger one is refused by name (as the build's registry is), never read in full.
 async function committedArtifact(root: string): Promise<HomeArtifact | null> {
+  let read: { text: string; tooLarge: boolean };
   try {
-    return parseArtifact(await readTextSafe(root, ARTIFACT_PATH));
+    read = await readTextCapped(root, ARTIFACT_PATH, MAX_HOME_FILE_BYTES);
+  } catch {
+    return null;
+  }
+  if (read.tooLarge) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} is larger than ${MAX_HOME_FILE_BYTES / (1024 * 1024)} MiB, past what izzy-ds reads; fix it or delete it`);
+  try {
+    return parseArtifact(read.text);
   } catch {
     return null;
   }

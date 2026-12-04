@@ -148,8 +148,10 @@ export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEn
   const publish = async () => {
     await assertStateFolderReal(root, plan, from);
     await assertPairDestinations(root, plan, from); // review D03: both checked before either is replaced
-    const diff = await renderPlanDiff(root, plan);
-    await writeFileSafe(root, PLAN_PATH, prettyJson(plan), { temp: tempNameFor(plan.digest, 'file', PLAN_PATH) });
+    // example finding 1: rendered from the plan as plan.json holds it, the form apply re-renders (assertDiffOfPlan)
+    const stored = storedPlan(plan);
+    const diff = await renderPlanDiff(root, stored);
+    await writeFileSafe(root, PLAN_PATH, prettyJson(stored), { temp: tempNameFor(plan.digest, 'file', PLAN_PATH) });
     await writeFileSafe(root, PLAN_DIFF_PATH, diff, { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
   };
   if (env === undefined) return publish();
@@ -255,6 +257,16 @@ export async function assertDiffOfPlan(root: string, plan: Plan, pkgRoot?: strin
   if (!bytes.equals(Buffer.from(await renderPlanDiff(root, plan), 'utf8'))) {
     throw new PlanError('stale', `${PLAN_DIFF_PATH} doesn't show what ${PLAN_PATH} (plan ${plan.digest}) changes: it was edited or cut short, or a file it shows changed since; ${await again()}`);
   }
+}
+
+/**
+ * `plan` in the one form every reader of plan.json gets: written as plan.json holds it (keys sorted, undefined dropped)
+ * and parsed as readPlan parses it. Example finding 1: the diff a planning run writes, the diff apply re-renders and the
+ * bytes apply writes all come from this form, so key order (a set-platform-config patch's above all) never differs
+ * between them. The digest is unchanged: planDigest hashes the same sorted text.
+ */
+export function storedPlan(plan: Plan): Plan {
+  return planSchema.parse(JSON.parse(prettyJson(plan))) as Plan;
 }
 
 export async function readPlan(root: string): Promise<Plan> {

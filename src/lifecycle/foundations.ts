@@ -48,10 +48,29 @@ export function standardGroupsFor(f: Foundation): StandardGroup[] {
   return STANDARD_GROUPS.filter((g) => foundationOf(g.prefix) === f);
 }
 
+/**
+ * A standard token's purpose as one line of Markdown (example finding 4). The purposes are the kit's own text and name
+ * other tokens in code spans, so a paired code span stays a code span; everything else is escaped as markdownInline
+ * escapes it (an unpaired backtick too). The spans are set aside under private-use placeholders, which markdownInline
+ * leaves as they are, and put back after it.
+ */
+export function purposeMarkdown(purpose: string): string {
+  const parts = purpose.split('`');
+  if (parts.length < 3 || purpose.includes('\uE000') || purpose.includes('\uE001')) return markdownInline(purpose);
+  const spans: string[] = [];
+  let text = '';
+  parts.forEach((part, i) => {
+    const paired = i % 2 === 1 && i < parts.length - (parts.length % 2 === 0 ? 1 : 0);
+    if (!paired) text += i % 2 === 1 ? `\`${part}` : part;
+    else text += `\uE000${spans.push(`\`${part.replace(/\s+/g, ' ')}\``) - 1}\uE001`;
+  });
+  return markdownInline(text).replace(/\uE000(\d+)\uE001/g, (_, n: string) => spans[Number(n)]!);
+}
+
 /** The text of specs/foundations/<f>.md: the template with its marker line replaced by the standard-token lines. */
 export function renderFoundation(template: string, f: Foundation, outputs: readonly Platform[]): string {
   const tokens = standardTokensFor(f, outputs);
-  const lines = tokens.map((t) => `- \`${t.name}\` (${t.type}, ${t.required ? 'required' : 'optional'}): ${markdownInline(t.purpose)}`);
+  const lines = tokens.map((t) => `- \`${t.name}\` (${t.type}, ${t.required ? 'required' : 'optional'}): ${purposeMarkdown(t.purpose)}`);
   if (lines.length === 0) lines.push(NONE);
   const groups = standardGroupsFor(f);
   if (groups.length > 0) {

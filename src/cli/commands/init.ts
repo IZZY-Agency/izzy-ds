@@ -136,14 +136,12 @@ export async function printedTexts(texts: readonly string[], root: string, given
   } catch {
     // no config yet (a first init), or one that doesn't load: the given or default folder is the one
   }
-  // a text that already names a root holds a command printedCli rendered (a refusal from the engine's own printing): it is
-  // never rewritten again, which would double its --root
-  const todo = texts.map((t, i) => [t, i] as const).filter(([t]) => !t.includes(' --root '));
-  let out = todo.map(([t]) => t);
+  // issue #27 (U3-3): a command printedCli already rendered (one naming its root, a refusal from the engine's own
+  // printing) is left as it is by asPrinted, fragment by fragment, never by skipping the whole text: an error quoting a
+  // value that holds ` --root ` still gets every other command in it rendered
+  let out = [...texts];
   for (const dir of dirs) out = await printedSteps(out, root, dir, pkgRoot, cwd);
-  const result = [...texts];
-  todo.forEach(([, i], k) => (result[i] = out[k]!));
-  return result;
+  return out;
 }
 
 export async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined, who = 'izzy-ds init'): Promise<void> {

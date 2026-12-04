@@ -33,14 +33,16 @@ describe("the matcher's state never outgrows the path (T1-10, T2-7, T3-12, T4-9)
     const huge = Array.from({ length: 400_000 }, () => 'x');
     const work = { steps: 0, cells: 0 };
     expect(segmentsMatch(huge, deep, work)).toBe(false);
-    expect(work).toEqual({ steps: 0, cells: 0 });
+    // review 1 L09: the segments looked at before the refusal are charged as steps; no state cell exists
+    expect(work).toEqual({ steps: deep.length + 1, cells: 0 });
   });
 
   it('globstars between fixed segments do not let the pattern outgrow 2 x path + 1 rows of state', () => {
     for (const depth of [10, 100, 400]) {
       const rel = deep.slice(0, depth);
-      // as many fixed segments as the path has, each between globstars, the last one never matching
-      const pattern = [...Array.from({ length: depth - 1 }, () => ['**', '*']).flat(), '**', 'never'];
+      // as many fixed segments as the path has, each between globstars, the last one never matching; a globstar after it
+      // keeps it inside the table (issue #22: a fixed last segment is matched aligned, before any state)
+      const pattern = [...Array.from({ length: depth - 1 }, () => ['**', '*']).flat(), '**', 'never', '**'];
       const work = { steps: 0, cells: 0 };
       expect(segmentsMatch(pattern, rel, work)).toBe(false);
       expect(work.cells).toBe(2 * (depth + 1)); // two rows, never a table
@@ -52,7 +54,7 @@ describe("the matcher's state never outgrows the path (T1-10, T2-7, T3-12, T4-9)
   it('a pattern of only globstars, however long, holds two rows', () => {
     const work = { steps: 0, cells: 0 };
     expect(segmentsMatch(Array.from({ length: 300_000 }, () => '**'), deep, work)).toBe(true);
-    expect(work.cells).toBe(2 * (deep.length + 1));
+    expect(work.cells).toBeLessThanOrEqual(2 * (deep.length + 1)); // issue #22: one globstar left takes the path, no table
   });
 
   it('still matches what it matched', () => {
