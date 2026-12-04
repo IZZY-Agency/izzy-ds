@@ -50,7 +50,7 @@ describe('ci.yml', () => {
       expect(steps[at + 1]?.run?.trim()).toBe('git config --global --add safe.directory "$GITHUB_WORKSPACE"');
     });
 
-    it('installs, builds, installs the ESLint fixtures, then runs the web tests with the slow ones', () => {
+    it('installs, builds, installs the ESLint fixtures and the example, then runs the web and example tests with the slow ones', () => {
       expect(runs(web)).toEqual([
         'git config --global --add safe.directory "$GITHUB_WORKSPACE"',
         'npm ci',
@@ -61,6 +61,8 @@ describe('ci.yml', () => {
         // eslint-editor.slow.test.ts (W1 Next.js run, M2); --omit=optional drops next's SWC binaries, which ESLint never loads
         'npm ci --omit=optional --prefix test/fixtures/web-next-eslint',
         'npm ci --prefix test/fixtures/web-tailwind-plugin',
+        // test/examples/izzy-app.slow.test.ts loads the example app, whose tsconfig extends astro's from its node_modules
+        'npm ci --prefix examples/izzy/web',
         'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples',
         'IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts',
       ]);
