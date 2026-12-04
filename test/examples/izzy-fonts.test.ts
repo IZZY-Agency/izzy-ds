@@ -1,6 +1,7 @@
 // The IZZY example's pinned fonts (Plan 4 Task 17): real upstream files from google/fonts at e7db6ca, SIL OFL 1.1.
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 
@@ -63,14 +64,37 @@ describe('examples/izzy/fonts', () => {
     expect(readdirSync(FONTS).sort()).toStrictEqual([...LOCK.files.map((f) => f.path), 'fonts.css', 'fonts.lock.json'].sort());
   });
 
-  it('fonts.css declares one @font-face per family, naming the locked .ttf files', () => {
-    const css = read('fonts.css').toString('utf8');
-    const rules = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]!);
-    expect(rules).toHaveLength(2);
-    expect(css.match(/@font-face/g)).toHaveLength(2);
-    const family = (r: string) => /font-family:\s*"([^"]+)"/.exec(r)?.[1];
-    const urls = (r: string) => [...r.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]);
-    expect(rules.map(family)).toStrictEqual([firstFamily('sans'), firstFamily('mono')]);
-    expect(rules.map(urls)).toStrictEqual([['./SpaceGrotesk-Variable.ttf'], ['./JetBrainsMono-Variable.ttf']]);
+  it('fonts.css has exactly two active @font-face rules, one per family, naming the locked .ttf files', () => {
+    // Parsed with PostCSS (a kit dependency), so a commented-out rule is not counted.
+    const root = postcss.parse(read('fonts.css').toString('utf8'), { from: 'examples/izzy/fonts/fonts.css' });
+    const rules: Record<string, string>[] = [];
+    root.walkAtRules((at) => {
+      const decls: Record<string, string> = {};
+      at.walkDecls((d) => void (decls[d.prop] = d.value));
+      rules.push({ name: at.name, ...decls });
+    });
+    const urls = (src: string) => [...src.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]);
+    // The weight ranges are each family's wght axis in METADATA.pb at google/fonts e7db6ca (plan Task 17).
+    expect(rules).toStrictEqual([
+      {
+        name: 'font-face',
+        'font-family': `"${firstFamily('sans')}"`,
+        'font-style': 'normal',
+        'font-weight': '300 700',
+        'font-display': 'swap',
+        src: 'url("./SpaceGrotesk-Variable.ttf") format("truetype")',
+      },
+      {
+        name: 'font-face',
+        'font-family': `"${firstFamily('mono')}"`,
+        'font-style': 'normal',
+        'font-weight': '100 800',
+        'font-display': 'swap',
+        src: 'url("./JetBrainsMono-Variable.ttf") format("truetype")',
+      },
+    ]);
+    expect(rules.map((r) => urls(r.src!))).toStrictEqual([['./SpaceGrotesk-Variable.ttf'], ['./JetBrainsMono-Variable.ttf']]);
+    // Nothing but the two rules and comments: no stray declaration or rule outside them.
+    expect(root.nodes.filter((n) => n.type !== 'comment').map((n) => n.type)).toStrictEqual(['atrule', 'atrule']);
   });
 });
