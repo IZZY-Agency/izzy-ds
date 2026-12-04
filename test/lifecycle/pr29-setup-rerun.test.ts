@@ -38,6 +38,7 @@ const opts = (over: Partial<SetupOptions> = {}): SetupOptions => ({
   agents: ['claude-code'],
   owners: ['@octo-org/design-system'],
   platforms: ['web'],
+  prefix: 'fx', // the basic fixture's token source is named with prefix fx
   ...over,
 });
 

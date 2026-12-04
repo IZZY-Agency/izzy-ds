@@ -10,7 +10,7 @@ import { withHint } from '../check/hints.js';
 import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
 import { expandRepoGlobs } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
-import { REGISTRY_PATH, type Registry } from '../core/registry.js';
+import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
 import type { Adapter } from '../core/adapter.js';
@@ -114,8 +114,24 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   return map;
 }
 
-// `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
+// The prefix of a first config with no --prefix (example finding 3): an existing token source keeps the prefix its names
+// were generated with, which only the token registry records; setup never derives another for it, since every
+// generated name (a web custom property above all) would change under the team's aliases. Only a project with no
+// tokens yet gets `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
 async function defaultPrefix(root: string, packageDir: string): Promise<string> {
+  let recorded: string | undefined;
+  try {
+    recorded = (await loadRegistry(root)).prefix;
+  } catch (e) {
+    if (!(e instanceof RegistryError) && !isMissing(e)) throw e;
+  }
+  if (recorded !== undefined && /^[a-z][a-z0-9]*$/.test(recorded)) return recorded;
+  if (await exists(root, RESOLVER_PATH)) {
+    throw new PlanError(
+      'invalid',
+      `${RESOLVER_PATH} already holds a token source, and no prefix is recorded for it (${REGISTRY_PATH} names none), so init won't derive one: a new prefix renames every generated token name; pass --prefix with the prefix its generated names use`,
+    );
+  }
   const rel = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let name: unknown;
   try {

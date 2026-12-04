@@ -40,6 +40,7 @@ import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/t
 import { plannedContents, planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { localeDirection, productFactsBlock, PRODUCT_FACTS_MARKER } from '../../src/lifecycle/wire/product-facts.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 import { compareExpected, loadExpectedCases } from '../../src/tokens/expected-output.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
@@ -338,6 +339,8 @@ const base = (over: Partial<SetupOptions> = {}): SetupOptions => ({
   sourceLocale: 'en',
   a11y: 'AA',
   owners: [OWNER],
+  // the basic fixture's token source is named with prefix fx (its own config): setup never derives another for it
+  prefix: 'fx',
   ...over,
 });
 const STUB_STEP: PlanStep = { kind: 'create', path: 'src/izzy-ds/web-setup.txt', contents: 'web setup (test input)\n', owner: 'kit' };
@@ -362,7 +365,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(config.core.level).toBe('strict');
     expect(Object.values(config.platforms).map((p) => p.level)).toEqual(['strict']);
     expect(config.outputs).toEqual(['web']);
-    expect(config.prefix).toBe('webapp');
+    expect(config.prefix).toBe('fx');
     expect(config.packageDir).toBe('.');
     const paths = stepPaths(plan);
     expect(paths).not.toContain('tokens/tests/core.json');
@@ -465,8 +468,29 @@ describe('planSetup', { timeout: SLOW }, () => {
     const r = await fixtureRepo();
     const ios = lifecycleStub('ios', { detect: true, installSteps: () => new Error('no Xcode project found') });
     const out = io(r.root, r.env);
-    expect(await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA' }, out, { adapters: [ios] })).toBe(2);
+    expect(await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'fx' }, out, { adapters: [ios] })).toBe(2);
     expect(out.stderr.join('')).toBe('izzy-ds init: ios: no Xcode project found\n');
+  });
+
+  // Example finding 3: setup derives a prefix from package.json's name only for a project with no tokens yet; an
+  // existing token source keeps the prefix its names were generated with, so its CSS names are never silently renamed.
+  it('refuses to derive a prefix for an existing token source that has no recorded prefix, naming --prefix', async () => {
+    const err = await setup(await fixtureRepo(), { prefix: undefined }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('invalid');
+    expect((err as Error).message).toContain(`${RESOLVER_PATH} already holds a token source`);
+    expect((err as Error).message).toContain('pass --prefix');
+  });
+
+  it("keeps the prefix the token registry records for an existing token source, not package.json's name", async () => {
+    const registry = JSON.stringify({ version: 1, prefix: 'fx', tokens: [], generated: { web: [], ios: [], android: [] } }, null, 2) + '\n';
+    const plan = await setup(await fixtureRepo({ [REGISTRY_PATH]: registry }), { prefix: undefined });
+    expect(createdConfig(plan).prefix).toBe('fx');
+  });
+
+  it("derives the prefix from package.json's name for a project with no tokens yet", async () => {
+    const r = repo({ 'PRODUCT.md': PRODUCT, 'package.json': PKG, 'package-lock.json': LOCK, [PROPOSAL_PATH]: JSON.stringify(approvedProposal(), null, 2) + '\n' });
+    expect(createdConfig(await setup(r, { prefix: undefined })).prefix).toBe('webapp');
   });
 
   it('sets every level to observe for adopt', async () => {
@@ -1052,7 +1076,7 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     const config = read(r.root, CONFIG_PATH);
 
     let given: Config | undefined;
-    const again = await setup(r, { agents: undefined }, [webStub((ctx) => ((given = ctx.config), [STUB_STEP]))]);
+    const again = await setup(r, { agents: undefined, prefix: undefined }, [webStub((ctx) => ((given = ctx.config), [STUB_STEP]))]);
     expect(given?.prefix).toBe('teamprefix'); // the adapters get the config on disk
     expect(again.steps).toEqual([]);
     expect(again.conflicts).toEqual([]);
@@ -1062,7 +1086,7 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     expect(out.stdout.join('')).toContain('izzy-ds init: the setup is already in place; nothing to apply');
     expect(out.stdout.join('')).not.toContain('Plan written');
 
-    const codex = await setup(r, { agents: ['claude-code', 'codex'] });
+    const codex = await setup(r, { agents: ['claude-code', 'codex'], prefix: undefined });
     expect(fileSteps(codex)).toEqual(['.codex/hooks.json']);
     expect(codex.conflicts).toEqual([]);
 
@@ -1071,7 +1095,7 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
       [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"', 'pass --a11y AA'],
       [{ packageDir: 'web' }, '--package-dir', '"web"', '"."', 'drop --package-dir'],
     ] as const) {
-      const err = await setup(r, over as Partial<SetupOptions>).catch((e: unknown) => e);
+      const err = await setup(r, { prefix: undefined, ...over } as Partial<SetupOptions>).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
       expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
       // PR #21 review: update isn't built in this version, so the way out is to drop an optional flag, or to pass a
@@ -1386,7 +1410,8 @@ describe('the scaffold line', { timeout: SLOW }, () => {
   });
 
   it('is the list init --scaffold requires: all missing are named at once, and the list alone is enough', async () => {
-    const r = await fixtureRepo();
+    // the token source's prefix is recorded in its registry (test input), so no --prefix is needed (example finding 3)
+    const r = await fixtureRepo({ [REGISTRY_PATH]: JSON.stringify({ version: 1, prefix: 'fx', tokens: [], generated: { web: [], ios: [], android: [] } }) + '\n' });
     const none = io(r.root, r.env);
     expect(await initCommand({ scaffold: true }, none, { adapters: [webStub()] })).toBe(2);
     expect(none.stderr.join('')).toBe(`izzy-ds init: --scaffold requires ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}; missing: ${SCAFFOLD_REQUIRED.map((f) => f.flag).join(', ')}\n`);

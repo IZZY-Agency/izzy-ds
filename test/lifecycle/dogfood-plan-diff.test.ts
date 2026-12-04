@@ -65,7 +65,9 @@ describe('example finding 1: a set-platform-config patch in planner key order', 
 
 const opts = (over: Partial<SetupOptions> = {}): SetupOptions => ({
   createdAt: '2026-12-04T00:00:00.000Z', mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA',
-  agents: ['claude-code'], owners: ['@octo-org/design-system'], platforms: ['web'], ...over,
+  agents: ['claude-code'], owners: ['@octo-org/design-system'], platforms: ['web'],
+  prefix: 'fx', // the basic fixture's token source is named with prefix fx
+  ...over,
 });
 
 // izzy-ds steps run through the registered CLI program; the package manager's steps are no-ops that succeed.
