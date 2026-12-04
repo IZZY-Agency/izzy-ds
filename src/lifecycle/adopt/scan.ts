@@ -39,7 +39,7 @@ const PRODUCT_MD = 'PRODUCT.md';
 const DESIGN_MD = 'DESIGN.md';
 const MAX_FILE_BYTES = 1024 * 1024;
 
-/** True for the error an adapter throws from a part it hasn't built yet (the web adapter's NotBuiltError): matched by name. */
+/** True for the error an adapter throws from a part it hasn't built yet (a NotBuiltError): matched by name. */
 export const isNotBuilt = (e: unknown): e is Error => e instanceof Error && e.name === 'NotBuiltError';
 
 /**

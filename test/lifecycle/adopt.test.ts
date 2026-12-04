@@ -1,7 +1,7 @@
 // `izzy-ds adopt` (Plan 3 Task 13, spec §9.2): the read-only scan, --wire, --propose, --import, --home and --level.
 // Every repository, config, reason, value and adapter below is a test input; the adapters are the lifecycle stubs, never
-// the real web adapter (whose scan isn't built while Plan 4 Task 14 is open: the "scan not built" case is a stub that
-// throws as it does).
+// the real web adapter (adopt-web.test.ts runs it). The "scan not built" cases are an iOS stub whose scan throws a
+// NotBuiltError.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -140,18 +140,18 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
   it("fails naming the platform when an adapter's scan isn't built, and writes nothing", async () => {
     const r = repo();
     const before = digestTree(r.root);
-    const web = stub('web', { detect: true });
-    // test input: the real web adapter's scan throws this until Plan 4 Task 14 lands
-    web.scan = async () => {
-      const e = new Error("the web adoption scan isn't built yet (Plan 4 Task 14)");
+    const ios = stub('ios', { detect: true });
+    // test input: an adapter that is registered before its scan is built
+    ios.scan = async () => {
+      const e = new Error("the ios adoption scan isn't built yet (test input)");
       e.name = 'NotBuiltError';
       throw e;
     };
     for (const opts of [{}, { propose: true }]) {
       const o = io(r.root, r.env);
-      expect(await adoptCommand(opts, o, { adapters: [web] })).toBe(2);
+      expect(await adoptCommand(opts, o, { adapters: [ios] })).toBe(2);
       const err = o.stderr.join('');
-      expect(err).toContain("izzy-ds adopt: the web adoption scan isn't built");
+      expect(err).toContain("izzy-ds adopt: the ios adoption scan isn't built");
       expect(err).toContain('adopt --import'); // what works today
       expect(err).toContain('nothing was written');
       expect(digestTree(r.root)).toEqual(before);
@@ -518,14 +518,14 @@ describe('adopt --import and --home', { timeout: SLOW }, () => {
 });
 
 describe('review round 1: one flag table per phase (D08) and recoveries that work today (D07)', { timeout: SLOW }, () => {
-  const notBuiltWeb = () => {
-    const web = stub('web', { detect: true });
-    web.scan = async () => {
-      const e = new Error("the web adoption scan isn't built yet (test input)");
+  const notBuiltIos = () => {
+    const ios = stub('ios', { detect: true });
+    ios.scan = async () => {
+      const e = new Error("the ios adoption scan isn't built yet (test input)");
       e.name = 'NotBuiltError';
       throw e;
     };
-    return web;
+    return ios;
   };
 
   it('D08: refuses a flag or role its phase does not take, and writes nothing', async () => {
@@ -550,7 +550,7 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
   });
 
   it("D07/D08: the wire planned by adopt names each setup phase with its own flags, and the manual route where the scan isn't built", async () => {
-    for (const [adapters, route] of [[[], 'adopt --propose'], [[notBuiltWeb()], 'init --page']] as const) {
+    for (const [adapters, route] of [[[], 'adopt --propose'], [[notBuiltIos()], 'init --page']] as const) {
       const r = repo();
       expect(await adoptCommand({ wire: true, agents: 'codex' }, io(r.root, r.env), { adapters })).toBe(0);
       const next = (await planOf(r)).next.join('\n');
@@ -562,7 +562,7 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
   });
 
   it('D07: no token source names a route that works today and the whole retry', async () => {
-    for (const [adapters, route] of [[[stub('web', { detect: true })], 'adopt --propose'], [[notBuiltWeb()], 'by hand or with your agent']] as const) {
+    for (const [adapters, route] of [[[stub('web', { detect: true })], 'adopt --propose'], [[notBuiltIos()], 'by hand or with your agent']] as const) {
       const r = repo({ 'PRODUCT.md': PRODUCT });
       const o = io(r.root, r.env);
       expect(await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy' }, o, { adapters })).toBe(2);
@@ -575,7 +575,7 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
   it("D07: the scan-not-built and missing-config messages name the setup with its required flags", async () => {
     const r = repo();
     let o = io(r.root, r.env);
-    expect(await adoptCommand({}, o, { adapters: [notBuiltWeb()] })).toBe(2);
+    expect(await adoptCommand({}, o, { adapters: [notBuiltIos()] })).toBe(2);
     expect(o.stderr.join('')).toContain('adopt --import --role <home|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>');
     expect(o.stderr.join('')).toContain('init --page');
     o = io(r.root, r.env);

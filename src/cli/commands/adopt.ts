@@ -79,7 +79,7 @@ function oneOf<T extends string>(flag: string, value: string, allowed: readonly 
 }
 const listOf = <T extends string>(flag: string, value: string, allowed: readonly T[]): T[] => [...new Set(list(value).map((v) => oneOf(flag, v, allowed)))];
 
-/** A platform whose adapter's adoption scan isn't built in this version (the web adapter's, until Plan 4 Task 14). */
+/** A platform whose adapter is registered but whose adoption scan isn't built in this version (none of today's adapters). */
 class ScanNotBuilt extends Error {
   readonly platform: Platform;
   readonly detail: string;

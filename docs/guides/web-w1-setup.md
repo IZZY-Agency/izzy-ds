@@ -1110,7 +1110,7 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 ## Known limits
 
 - **The rendered checks need a gallery and a browser.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, looping animations and screenshots run only when `platforms.web.options.rendered` is set, a spec lists web, the gallery shows its states and Playwright's Chromium is installed; otherwise `izzy-ds check --stage rendered` reports a `NOT-RUN` unit that says which. Screenshots compare on linux only (the pinned Playwright image); record them there with `izzy-ds web update-screenshots`.
-- **No adoption scan for web, and no `doctor`.** `izzy-ds adopt` with no flags scans a project for adoption, but the web adapter's scan isn't built yet: on a web project it exits 2, names the web platform and writes nothing. `izzy-ds doctor` prints that it isn't built yet and exits 2. A missing config tells you to set the project up with `init`.
+- **No `doctor`.** `izzy-ds doctor` prints that it isn't built yet and exits 2. A missing config tells you to set the project up with `init`.
 - **CSS-in-JS isn't checked** (spec §7.1a): styled-components, Emotion, Stitches, Linaria, goober, styled-jsx, vanilla-extract and Panda CSS. The example app uses none, and this guide doesn't cover one. If you add one, its styles are not checked, and W1 doesn't warn you.
 - **Unsupported files are errors**, not skips: `.mdx` markup, and `.sass`, `.styl` and `.sss` stylesheets. Keep them out of `source`.
 - **Tailwind.** Tailwind's default-scale classes (`p-4`, `font-semibold`) fail as `web/tailwind-off-scale`, with the token classes to use. `izzy-ds check` compiles each class with your own Tailwind and fails raw values, so utilities that carry their own value (`rounded-full`, `border`, `p-px`, `duration-150`, `transition`, `max-w-3xl`, `container`) fail too. A class string outside a class attribute, class directive or class helper (`clsx`, `cn`, `cva`, `tv`, …, or one you list in `platforms.web.options.classHelpers`), such as a constant passed to `className` later, isn't checked.
@@ -1139,9 +1139,8 @@ npm ci
 
 ## What W2 adds
 
-W2 builds the rest of Plan 4 and the setup command from Plan 3. Two parts are built:
+W2 builds the rest of Plan 4 and the setup command from Plan 3. Three parts are built:
 
 - the rendered stage: axe accessibility checks on each component state, through Playwright on a states page or through Storybook's accessibility addon; the pseudo-locale pass that finds hard-coded strings in the rendered output; and screenshots, with `izzy-ds web update-screenshots`;
 - `izzy-ds init`, which plans and writes the files this guide makes by hand: the config, the tool installs, the editor configs, a states page or Storybook decorator, and the CI workflow. Its install steps also set `platforms.web.options.rendered`, so the rendered stage has its gallery and tools. [Get started on a web project with izzy-ds init](web-getting-started.md) follows it.
-
-The web adoption scan (`izzy-ds adopt` with no flags, and `adopt --propose`) isn't built yet.
+- the web adoption scan: `izzy-ds adopt` with no flags writes only `.izzy-ds/adoption-report.md`, and `izzy-ds adopt --propose` proposes tokens from the values it finds.
