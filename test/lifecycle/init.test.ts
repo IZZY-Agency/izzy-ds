@@ -694,16 +694,18 @@ describe("a consumer setup's CODEOWNERS block", { timeout: SLOW }, () => {
     expect(text).not.toContain("replaces text izzy-ds didn't write");
   });
 
-  it('takes the kit block on disk as the kit\'s on a re-run after an owners change: no confirm mark, and the kit text it compared', async () => {
+  // review D04 ("derive, don't trust"): the block on disk is the kit's only when the kit regenerates exactly it from the
+  // mounted home and the owners; after an owners change the old block can't be regenerated, so apply asks
+  it('asks before replacing the block after an owners change, and takes it as the kit\'s when it regenerates it', async () => {
     const r = consumerRepo();
     await applyWithFakeRunner(r, await setup(r, consumerOpts({ owners: [OWNER] }), [])); // no platform: only the fixed patterns
     const onDisk = read(r.root, '.github/CODEOWNERS');
+    const same = await setup(r, consumerOpts({ owners: [OWNER] }), []);
+    expect(same.steps.some((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'))).toBe(false); // unchanged: dropped
     const again = await setup(r, consumerOpts({ owners: ['@octo-org/other-team'] }), []); // test input: the owners changed
     const block = again.steps.find((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'));
-    expect(block).toBeDefined();
-    expect(block).not.toHaveProperty('confirm');
-    expect(block).toHaveProperty('expect');
-    expect(onDisk).toContain((block as { expect: string }).expect);
+    expect(block).toMatchObject({ confirm: 'needs-confirmation' });
+    expect(onDisk).not.toContain((block as { expect: string }).expect);
   });
 });
 

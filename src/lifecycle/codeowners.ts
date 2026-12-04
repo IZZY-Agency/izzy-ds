@@ -18,7 +18,7 @@ import type { GeneratedFile, Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
 import { parseSpec } from '../spec/parse.js';
-import { BlockError, findBlock, upsertBlock } from './plan/blocks.js';
+import { BlockError, asFound, findBlock, upsertBlock } from './plan/blocks.js';
 import { blockKey } from './plan/manifest.js';
 import { PlanError, type ApplyStep, type Conflict } from './plan/types.js';
 import { isMissing } from './errno.js';
@@ -444,14 +444,27 @@ export function isKitCodeownersBlock(content: string, config: Config, specFiles:
  * The managed-block step that writes the kit's CODEOWNERS block on codeownersPath(root), for sync (Task 9) and a
  * consumer's init / adopt --home (Task 12). The caller passes the owners (parseOwners of OWNERS_PATH, or of the planned
  * --owners); with none it plans no block and notes NO_OWNERS_NOTE. kitBlocks, for the caller to merge into the draft's:
- * the existing block's text when it is the kit's, otherwise the regenerated block, so finalizePlan marks a block that
- * holds anything else needs-confirmation.
+ * the kit's own text, derived and never read from the block (round 7, "derive, don't trust"; review D04): the block the
+ * previous sync wrote, regenerated from `previous` (the mounted home's spec files, which sync passes) when the block on
+ * disk is exactly that, otherwise the block this run writes; so finalizePlan marks a block that holds anything else,
+ * a self-signed one included, needs-confirmation.
  */
+// The block renderFor writes for these inputs, or '' when it can't render (too large): never the text on disk.
+function regenerated(config: Config, specs: readonly Spec[], owners: readonly string[]): string {
+  try {
+    return renderFor(config, specs, [...owners]);
+  } catch (err) {
+    if (err instanceof CodeownersTooLargeError) return '';
+    throw err;
+  }
+}
+
 export async function codeownersSteps(
   root: string,
   config: Config,
   specFiles: { path: string; text: string }[],
   owners: string[],
+  previous?: { path: string; text: string }[],
 ): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string>; conflicts: Conflict[] }> {
   if (owners.length === 0) return { steps: [], notes: [NO_OWNERS_NOTE], kitBlocks: {}, conflicts: [] };
   const specs = parsed(specFiles);
@@ -485,7 +498,7 @@ export async function codeownersSteps(
   if (text !== null && text !== NOT_UTF8) {
     try {
       const found = findBlock(text, at, CODEOWNERS_MARKER);
-      if (found && isKitBlock(found.content, config, specs, owners)) expected = found.content;
+      if (found && previous !== undefined && found.content === asFound(regenerated(config, parsed(previous), owners))) expected = found.content;
       if (found) onDisk = implementationLines(found.content);
     } catch (err) {
       if (!(err instanceof BlockError)) throw err; // broken markers: finalizePlan reports the conflict
