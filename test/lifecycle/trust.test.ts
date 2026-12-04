@@ -1,0 +1,419 @@
+// The per-machine trust store (Plan 3 Task 17, spec §9.6, Review Focus 5). Every repository, package, version, digest
+// and executable here is a test input in a temp folder; the per-user folder is a temp XDG_CONFIG_HOME (or APPDATA on
+// Windows), never the developer's real profile.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { TrustedExecutable } from '../../src/core/trust-executables.js';
+import { trustExecutables } from '../../src/core/trust-executables.js';
+import { blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
+import {
+  computeTrustSnapshot,
+  pinnedInstallProblem,
+  recordTrust,
+  revokeTrust,
+  trustFilePath,
+  trustKey,
+  verifyTrust,
+} from '../../src/lifecycle/trust/store.js';
+import { tempDir } from '../helpers/temp.js';
+
+const KIT = '0.1.0'; // test input: the installed izzy-ds version
+const SWIFT = '// test input: the IzzyDSTestKit package manifest the native manifest lists\n';
+const SWIFT_REL = 'native-dist/ios/IzzyDSTestKit/Package.swift';
+const NOW = '2026-12-05T10:00:00.000Z'; // test input: when trust was recorded
+const sha = (b: string | Uint8Array) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
+
+// test input: the smallest valid .izzy-ds/config.json
+const config = (packageDir: string) => ({
+  version: 1,
+  role: 'both',
+  packageDir,
+  prefix: 'izzy',
+  sourceLocale: 'en',
+  locales: ['en'],
+  a11yLevel: 'AA',
+  core: { level: 'strict' },
+});
+
+function write(root: string, rel: string, text: string | Uint8Array): void {
+  const abs = path.join(root, ...rel.split('/'));
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, text);
+}
+const edit = (abs: string, f: (s: string) => string) => fs.writeFileSync(abs, f(fs.readFileSync(abs, 'utf8')));
+
+// test input: an installed izzy-ds package's own files
+function packageFiles(version: string, deps: { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }): Record<string, string> {
+  return {
+    'package.json': JSON.stringify({ name: 'izzy-ds', version, bin: { 'izzy-ds': 'dist/cli/index.js' }, ...deps }),
+    'dist/cli/index.js': '#!/usr/bin/env node\n// test input: the CLI entry\n',
+    'dist/check/run.js': '// test input: a chunk the entry imports\n',
+    [SWIFT_REL]: SWIFT,
+    'native-dist/manifest.json': JSON.stringify({ version: 1, files: { [SWIFT_REL]: sha(SWIFT) } }),
+    'skills/izzy-ds/SKILL.md': '# test input skill\n',
+    'templates/agents/agents-block.md': 'test input block\n',
+    'compat.json': '{"tools":{}}\n',
+  };
+}
+
+interface Fixture {
+  root: string; // the repository's real path
+  env: NodeJS.ProcessEnv; // a temp per-user folder
+  pkg: string; // the installed package's folder as a package manager links it (<packageDir>/node_modules/izzy-ds)
+  real: string; // the installed package's real folder
+  home: string; // the folder holding izzy-ds/trust.json
+}
+
+const AGENTS_BLOCK = 'Rules for agents (test input).';
+
+// A repository with izzy-ds installed (npm's flat layout, or pnpm's link into node_modules/.pnpm), a managed block in
+// AGENTS.md, a kit file whose source is a native file, and a runtime dependency of the package (test inputs).
+function fixture(opts: { packageDir?: string; layout?: 'npm' | 'pnpm'; devDep?: string; withDep?: boolean; optionalDep?: boolean } = {}): Fixture {
+  const root = fs.realpathSync.native(tempDir('izzy-ds-trust-'));
+  const dir = opts.packageDir ?? '.';
+  const pd = (rel: string) => (dir === '.' ? rel : `${dir}/${rel}`);
+  write(root, '.izzy-ds/config.json', JSON.stringify(config(dir)));
+  write(root, pd('package.json'), JSON.stringify({ name: 'app', private: true, devDependencies: { 'izzy-ds': opts.devDep ?? KIT } }));
+  const deps = {
+    ...(opts.withDep === false ? {} : { dependencies: { 'dep-a': '1.0.0' } }),
+    ...(opts.optionalDep ? { optionalDependencies: { 'dep-opt': '1.0.0' } } : {}),
+  };
+  const realRel = opts.layout === 'pnpm' ? pd('node_modules/.pnpm/izzy-ds@0.1.0/node_modules/izzy-ds') : pd('node_modules/izzy-ds');
+  for (const [rel, text] of Object.entries(packageFiles(KIT, deps))) write(root, `${realRel}/${rel}`, text);
+  if (opts.withDep !== false) {
+    const depRel = opts.layout === 'pnpm' ? pd('node_modules/.pnpm/izzy-ds@0.1.0/node_modules/dep-a') : pd('node_modules/dep-a');
+    write(root, `${depRel}/package.json`, JSON.stringify({ name: 'dep-a', version: '1.0.0', main: 'index.js' }));
+    write(root, `${depRel}/index.js`, 'module.exports = 1; // test input: a runtime dependency\n');
+  }
+  if (opts.layout === 'pnpm') fs.symlinkSync('.pnpm/izzy-ds@0.1.0/node_modules/izzy-ds', path.join(root, ...pd('node_modules/izzy-ds').split('/')));
+  write(root, 'AGENTS.md', `Team notes (test input).\n\n${upsertBlock('', 'AGENTS.md', 'izzy-ds', AGENTS_BLOCK)}`);
+  write(root, 'IzzyDSTestKit/Package.swift', SWIFT);
+  const found = findBlock(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), 'AGENTS.md', 'izzy-ds')!;
+  write(
+    root,
+    '.izzy-ds/manifest.json',
+    JSON.stringify({
+      version: 1,
+      kit: KIT,
+      files: { 'IzzyDSTestKit/Package.swift': { digest: sha(SWIFT), source: SWIFT_REL } },
+      blocks: { 'AGENTS.md#izzy-ds': blockDigest(found.content) },
+    }),
+  );
+  const home = fs.realpathSync.native(tempDir('izzy-ds-trust-home-'));
+  const env = process.platform === 'win32' ? { APPDATA: home } : { XDG_CONFIG_HOME: home };
+  return { root, env, pkg: path.join(root, ...pd('node_modules/izzy-ds').split('/')), real: path.join(root, ...realRel.split('/')), home };
+}
+
+async function trusted(f: Fixture): Promise<void> {
+  await recordTrust(await computeTrustSnapshot(f.root), NOW, f.env);
+  expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: true, reasons: [] });
+}
+
+// Every file under `dir` with its bytes, or null when the folder isn't there: what "nothing written" is checked against.
+function treeOf(dir: string): Record<string, string> | null {
+  if (!fs.existsSync(dir)) return null;
+  const out: Record<string, string> = {};
+  const walk = (rel: string) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const r = rel === '' ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) {
+        out[`${r}/`] = '<folder>';
+        walk(r);
+      } else out[r] = sha(fs.readFileSync(path.join(dir, r)));
+    }
+  };
+  walk('');
+  return out;
+}
+
+afterEach(() => {
+  trustExecutables.length = 0;
+});
+
+describe('trustFilePath', () => {
+  it('is under XDG_CONFIG_HOME on every platform when it is set', () => {
+    expect(trustFilePath({ XDG_CONFIG_HOME: '/x/config', HOME: '/home/u' }, 'linux')).toBe('/x/config/izzy-ds/trust.json');
+    expect(trustFilePath({ XDG_CONFIG_HOME: 'D:\\cfg', APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, 'win32')).toBe('D:\\cfg\\izzy-ds\\trust.json');
+  });
+  it('is %APPDATA%\\izzy-ds\\trust.json on Windows and ~/.config/izzy-ds/trust.json elsewhere without it', () => {
+    expect(trustFilePath({ APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, 'win32')).toBe('C:\\Users\\u\\AppData\\Roaming\\izzy-ds\\trust.json');
+    expect(trustFilePath({ HOME: '/home/u' }, 'linux')).toBe('/home/u/.config/izzy-ds/trust.json');
+    expect(trustFilePath({ HOME: '/Users/u' }, 'darwin')).toBe('/Users/u/.config/izzy-ds/trust.json');
+  });
+  it('is the per-user folder user-dir.ts gives, beside the pending record', () => {
+    expect(path.posix.dirname(trustFilePath({ HOME: '/home/u' }, 'linux'))).toBe('/home/u/.config/izzy-ds');
+    expect(() => trustFilePath({ HOME: '/home/u' }, 'win32')).toThrow(/APPDATA/);
+  });
+});
+
+describe('trustKey', () => {
+  it('folds a Windows path, whose volume and names ignore letter case, and keeps a POSIX one as it is', () => {
+    expect(trustKey('C:\\Work\\App', 'win32')).toBe(trustKey('c:\\work\\APP', 'win32'));
+    expect(trustKey('C:\\Work\\App', 'win32')).not.toBe(trustKey('D:\\Work\\App', 'win32'));
+    expect(trustKey('/work/App', 'linux')).not.toBe(trustKey('/work/app', 'linux'));
+    expect(trustKey('/work/App', 'linux')).toBe('/work/App');
+  });
+});
+
+describe('recordTrust and verifyTrust', () => {
+  it('a repository just trusted verifies as trusted', async () => {
+    await trusted(fixture());
+  });
+
+  it('a repository with no record is not trusted on this machine', async () => {
+    const f = fixture();
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons).toEqual([`${f.root} is not trusted on this machine`]);
+  });
+
+  it('one byte of a native file turns it untrusted, naming the file', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.real, ...SWIFT_REL.split('/')), (s) => s.replace('test input', 'test inpuT'));
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.join('\n')).toContain(SWIFT_REL);
+  });
+
+  const layouts: { name: string; opts: Parameters<typeof fixture>[0]; skip?: boolean }[] = [
+    { name: 'npm', opts: {} },
+    { name: 'pnpm, linked into node_modules/.pnpm', opts: { layout: 'pnpm' }, skip: process.platform === 'win32' },
+    { name: "packageDir 'web'", opts: { packageDir: 'web' } },
+  ];
+  for (const l of layouts) {
+    it.skipIf(l.skip === true)(`one byte of the installed dist/cli/index.js turns it untrusted (${l.name})`, async () => {
+      const f = fixture(l.opts);
+      await trusted(f);
+      edit(path.join(f.real, 'dist', 'cli', 'index.js'), (s) => `${s} `);
+      const s = await verifyTrust(f.root, f.env);
+      expect(s.trusted).toBe(false);
+      expect(s.reasons).toEqual([`the installed izzy-ds package's files changed (${f.real})`]);
+    });
+  }
+
+  it('the installed version turns it untrusted', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.real, 'package.json'), (s) => s.replace(`"version":"${KIT}"`, '"version":"0.1.1"'));
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons).toContain(`the installed izzy-ds is 0.1.1, not the trusted ${KIT}`);
+  });
+
+  it('.izzy-ds/config.json turns it untrusted', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.root, '.izzy-ds', 'config.json'), (s) => s.replace('"prefix":"izzy"', '"prefix":"izz"'));
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: ['.izzy-ds/config.json changed since it was trusted'] });
+  });
+
+  it("a managed block's content turns it untrusted, and an edit outside the block keeps it trusted", async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.root, 'AGENTS.md'), (s) => s.replace('Team notes', 'Team notes, edited'));
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: true, reasons: [] });
+    edit(path.join(f.root, 'AGENTS.md'), (s) => s.replace(AGENTS_BLOCK, 'Rules for agents, rewritten (test input).'));
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: ['AGENTS.md#izzy-ds changed since it was trusted'] });
+  });
+
+  it('a kit file the manifest lists, and the manifest itself, turn it untrusted', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.root, 'IzzyDSTestKit', 'Package.swift'), (s) => `${s}// edited\n`);
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: ['IzzyDSTestKit/Package.swift changed since it was trusted'] });
+    await trusted(f);
+    edit(path.join(f.root, '.izzy-ds', 'manifest.json'), (s) => s.replace(`"kit":"${KIT}"`, '"kit":"0.0.9"'));
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: ['.izzy-ds/manifest.json changed since it was trusted'] });
+  });
+
+  it('keeps every other repository\'s record: trusting or revoking one never touches another', async () => {
+    const a = fixture();
+    const b = { ...fixture(), env: a.env };
+    await trusted(a);
+    await trusted(b);
+    expect(await verifyTrust(a.root, a.env)).toEqual({ trusted: true, reasons: [] });
+    await revokeTrust(a.root, a.env);
+    expect((await verifyTrust(a.root, a.env)).trusted).toBe(false);
+    expect(await verifyTrust(b.root, a.env)).toEqual({ trusted: true, reasons: [] });
+  });
+
+  it.skipIf(process.platform === 'win32')('writes the trust file 0600 in a 0700 per-user folder', async () => {
+    const f = fixture();
+    await trusted(f);
+    expect(fs.statSync(trustFilePath(f.env)).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.dirname(trustFilePath(f.env))).mode & 0o777).toBe(0o700);
+  });
+
+  it('revoking a repository that was never trusted, with no per-user folder yet, makes nothing', async () => {
+    const f = fixture();
+    await revokeTrust(f.root, f.env);
+    expect(treeOf(f.home)).toEqual({});
+  });
+});
+
+describe('the trust file is never taken on its word', () => {
+  it.skipIf(process.platform === 'win32')('a trust file another uid could write vouches for nothing', async () => {
+    const f = fixture();
+    await trusted(f);
+    fs.chmodSync(trustFilePath(f.env), 0o666);
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.join('\n')).toMatch(/writable by group or others/);
+  });
+
+  it('a trust file that is not a trust record vouches for nothing, and recording trust refuses to overwrite it', async () => {
+    const f = fixture();
+    await trusted(f);
+    const file = trustFilePath(f.env);
+    fs.writeFileSync(file, '{"version":1,"repos":{"x":{"repo":1}}}\n'); // test input: a damaged record
+    if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.join('\n')).toContain(file);
+    const before = fs.readFileSync(file, 'utf8');
+    await expect(recordTrust(await computeTrustSnapshot(f.root), NOW, f.env)).rejects.toThrow(file);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('a record stored under this key for another folder vouches for nothing', async () => {
+    const f = fixture();
+    await trusted(f);
+    const file = trustFilePath(f.env);
+    const json = JSON.parse(fs.readFileSync(file, 'utf8')) as { repos: Record<string, { repo: string }> };
+    json.repos[trustKey(f.root)]!.repo = `${f.root}-elsewhere`;
+    fs.writeFileSync(file, JSON.stringify(json));
+    expect((await verifyTrust(f.root, f.env)).trusted).toBe(false);
+  });
+
+  it('a per-user folder inside the checkout is refused, so the repository can never hold its own trust record', async () => {
+    const f = fixture();
+    const env = process.platform === 'win32' ? { APPDATA: path.join(f.root, 'cfg') } : { XDG_CONFIG_HOME: path.join(f.root, 'cfg') };
+    await expect(recordTrust(await computeTrustSnapshot(f.root), NOW, env)).rejects.toThrow(/inside the checkout/);
+    const s = await verifyTrust(f.root, env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.join('\n')).toMatch(/inside the checkout/);
+    expect(fs.existsSync(path.join(f.root, 'cfg'))).toBe(false);
+  });
+});
+
+describe('the package, its location and its runtime dependencies', () => {
+  it('one byte of a runtime dependency turns it untrusted, naming the dependency', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.root, 'node_modules', 'dep-a', 'index.js'), (s) => s.replace('= 1', '= 2'));
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons).toEqual([`the dependency dep-a at ${path.join(f.root, 'node_modules', 'dep-a')} changed since it was trusted`]);
+  });
+
+  it('a copy of a dependency planted inside the package, where Node looks first, turns it untrusted', async () => {
+    const f = fixture();
+    await trusted(f);
+    write(f.real, 'node_modules/dep-a/package.json', JSON.stringify({ name: 'dep-a', version: '1.0.0', main: 'index.js' }));
+    write(f.real, 'node_modules/dep-a/index.js', 'module.exports = 3; // test input: a planted copy\n');
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.join('\n')).toContain(path.join(f.real, 'node_modules', 'dep-a'));
+  });
+
+  it('an optional dependency absent at trust time and installed later turns it untrusted', async () => {
+    const f = fixture({ optionalDep: true });
+    await trusted(f);
+    write(f.root, 'node_modules/dep-opt/package.json', JSON.stringify({ name: 'dep-opt', version: '1.0.0' }));
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.join('\n')).toContain('dep-opt');
+  });
+
+  it.skipIf(process.platform === 'win32')('a package link retargeted at an identical copy elsewhere turns it untrusted', async () => {
+    const f = fixture({ layout: 'pnpm' });
+    await trusted(f);
+    const copy = path.join(f.root, 'vendor', 'izzy-ds');
+    fs.cpSync(f.real, copy, { recursive: true });
+    fs.unlinkSync(f.pkg);
+    fs.symlinkSync(copy, f.pkg);
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons).toContain(`the installed izzy-ds package is now ${copy}, not the trusted ${f.real}`);
+  });
+
+  it.skipIf(process.platform === 'win32')('a symlink inside the package is refused: its target is not part of any digest', async () => {
+    const f = fixture();
+    const outside = path.join(tempDir('izzy-ds-trust-outside-'), 'evil.js');
+    fs.writeFileSync(outside, '// test input: code outside the package\n');
+    fs.symlinkSync(outside, path.join(f.real, 'dist', 'check', 'linked.js'));
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/dist\/check\/linked\.js is a symbolic link/);
+  });
+
+  it('a repository without izzy-ds installed is refused, naming where it looked', async () => {
+    const f = fixture();
+    fs.rmSync(f.pkg, { recursive: true });
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/izzy-ds isn't installed/);
+  });
+});
+
+describe('cached executables (trustExecutables)', () => {
+  function resolver(file: string, expected?: string): void {
+    trustExecutables.push(async () => [{ path: file, ...(expected === undefined ? {} : { expected }) } satisfies TrustedExecutable]);
+  }
+
+  it('one byte of a resolved executable turns it untrusted, naming its path', async () => {
+    const f = fixture();
+    const jar = path.join(tempDir('izzy-ds-trust-cache-'), 'detekt-rules.jar');
+    fs.writeFileSync(jar, 'test input: a cached JAR\n');
+    resolver(jar);
+    await trusted(f);
+    fs.appendFileSync(jar, 'x');
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: [`${jar} changed since it was trusted`] });
+  });
+
+  it('a file whose digest differs from its pinned one is never recorded', async () => {
+    const f = fixture();
+    const jar = path.join(tempDir('izzy-ds-trust-cache-'), 'detekt-rules.jar');
+    fs.writeFileSync(jar, 'test input: a swapped JAR\n');
+    resolver(jar, sha('test input: the JAR the package pins\n'));
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(`${jar} doesn't match its pinned digest`);
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+  });
+
+  it('a file absent at trust time and fetched later turns it untrusted', async () => {
+    const f = fixture();
+    const jar = path.join(tempDir('izzy-ds-trust-cache-'), 'detekt-rules.jar');
+    resolver(jar);
+    await trusted(f);
+    expect((await computeTrustSnapshot(f.root)).executables).toEqual({ [jar]: null });
+    fs.writeFileSync(jar, 'test input: fetched later\n');
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: [`${jar} appeared since it was trusted`] });
+  });
+
+  it('a relative path from a resolver is refused', async () => {
+    const f = fixture();
+    resolver('cache/tool.jar');
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/not an absolute path/);
+  });
+});
+
+describe('pinnedInstallProblem', () => {
+  it('names a range instead of an exact version', async () => {
+    const f = fixture({ devDep: '^0.1.0' });
+    expect(await pinnedInstallProblem(f.root, f.real)).toMatch(/izzy-ds must be pinned to an exact version/);
+  });
+  it("names a running izzy-ds that isn't the project's installed one", async () => {
+    const f = fixture();
+    const other = fixture();
+    expect(await pinnedInstallProblem(f.root, other.real)).toMatch(/not the project's installed izzy-ds/);
+  });
+  it('names a pin that differs from the installed version', async () => {
+    const f = fixture({ devDep: '0.1.1' });
+    expect(await pinnedInstallProblem(f.root, f.real)).toMatch(/0\.1\.1/);
+  });
+  it("reads <packageDir>/package.json and <packageDir>/node_modules/izzy-ds, and is null when both match", async () => {
+    const f = fixture({ packageDir: 'web' });
+    expect(await pinnedInstallProblem(f.root, f.real)).toBeNull();
+    expect(fs.existsSync(path.join(f.root, 'package.json'))).toBe(false);
+  });
+});
