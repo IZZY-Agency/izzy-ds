@@ -315,6 +315,17 @@ describe('attestation check, review round 1', () => {
     expect(u.detail).not.toContain('out.ts');
   });
 
+  it('keeps the named files within a display budget, a long path shortened in its middle (PR #56 review 1, Z09)', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root, { web: { dependencies: {} } });
+    const deep = (leaf: string) => `src/${Array.from({ length: 60 }, (_, i) => `level-${i}`).join('/')}/${leaf}.astro`; // test input
+    const u = await findingOf(root, { web: { dependencies: null, unresolved: [deep('a'), deep('b'), deep('c'), deep('d')] } });
+    const named = /unresolved in (.*) \(a computed import/.exec(u.detail ?? '')?.[1] ?? '';
+    expect(named.length).toBeLessThanOrEqual(240);
+    expect(named).toMatch(/^src\/level-0\/[^,]*…[^,]*\/level-59\/a\.astro, /); // the head and the file name stay
+    expect(named).toMatch(/, and 3 more$/);
+  });
+
   it('web options the adapter refuses are a blocking error under --core-only, never the own-file fallback (A03)', async () => {
     const root = await makeRepo(FILES);
     await recordFresh(root, { web: { dependencies: {} } });

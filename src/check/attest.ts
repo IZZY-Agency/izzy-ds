@@ -208,11 +208,28 @@ function fieldOf(issue: z.core.$ZodIssue): string {
   return field === '' ? '(root)' : field;
 }
 
+// At most three paths, within a display budget (PR #56 review round 1, Z09): the message repeats for every affected
+// attestation, and a deep path can be long. The graph keeps every path whole.
 const SHOWN_UNRESOLVED = 3;
+const SHOWN_CHARS = 200; // for the paths together
+const PATH_MAX = 120;
+const PATH_HEAD = 40; // the head says where the path starts, the tail keeps its file name
+// A path past PATH_MAX as its head, `…` and its tail, cut by code point so no character is split.
+function shownPath(file: string): string {
+  const points = Array.from(file);
+  if (points.length <= PATH_MAX) return file;
+  return `${points.slice(0, PATH_HEAD).join('')}…${points.slice(points.length - (PATH_MAX - PATH_HEAD - 1)).join('')}`;
+}
 function unresolvedIn(files: readonly string[]): string {
   if (files.length === 0) return '';
-  const more = files.length > SHOWN_UNRESOLVED ? `, and ${files.length - SHOWN_UNRESOLVED} more` : '';
-  return `: unresolved in ${files.slice(0, SHOWN_UNRESOLVED).join(', ')}${more}`;
+  const shown: string[] = [];
+  for (const file of files.slice(0, SHOWN_UNRESOLVED)) {
+    const s = shownPath(file);
+    if (shown.length > 0 && shown.join(', ').length + 2 + s.length > SHOWN_CHARS) break;
+    shown.push(s);
+  }
+  const more = files.length > shown.length ? `, and ${files.length - shown.length} more` : '';
+  return `: unresolved in ${shown.join(', ')}${more}`;
 }
 
 /**
