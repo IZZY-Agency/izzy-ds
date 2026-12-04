@@ -8,17 +8,18 @@
 // proves and what it does not).
 import { adapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
-import { readTextSafe } from '../core/safe-fs.js';
 import type { CoreCheck, Spec } from '../core/seams.js';
 import { tokenResolvers, type TokenResolver } from '../core/token-resolvers.js';
 import type { CheckUnitResult, Finding } from '../core/types.js';
 import { cliCommand } from '../lifecycle/package.js';
 import {
-  AttestationError, auditsFor, changedInputs, computeContext, parseAttestation, reviewPath, validateCommands, type Attestation,
+  AttestationError, auditsFor, changedInputs, computeContext, parseAttestation, reviewPath, unverifiedClosures, validateCommands, type Attestation,
+  type AttestationContext,
 } from './attest.js';
 import { createDigester } from './digest.js';
 import { getGraph } from './graph.js';
 import { withHint } from './hints.js';
+import { readReviewFile, ReviewFileError, reviewReadProblem } from './review-file.js';
 import { builtPlatforms, PLATFORM_ORDER, prepareAdapters, selectionOf } from './prepare.js';
 
 export interface AttestationCheckDeps {
@@ -27,7 +28,6 @@ export interface AttestationCheckDeps {
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const SHOWN_CHANGES = 5;
 
 function errorUnit(detail: string): CheckUnitResult {
@@ -52,13 +52,14 @@ export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck {
       if (resolvers.length !== 1) return [errorUnit('no token resolver registered')];
 
       // Every built platform, whatever the run selected (only the host is the run's): the context attest records.
-      // prepareAdapters' errors are runCheck's to report for the platforms it selected; here they leave a platform
-      // unresolved, which the context then shows.
+      // A preparation error leaves its platform unresolved; on a platform that resolves closures that makes the
+      // context unknown, which unverifiedClosures reports per spec (review round 1, A03), even under --core-only, where
+      // runCheck prepared nothing.
       const cli = await cliCommand(root, config.packageDir);
-      const { ready } = prepareAdapters({
+      const prepared = prepareAdapters({
         root, cli, config, registry, specs: ctx.specs, tier: ctx.tier, scope: ctx.scope, adapters: deps.adapters(), host: selectionOf(ctx).host,
       });
-      const graph = await getGraph({ root, config, specs: ctx.specs, prepared: ready });
+      const graph = await getGraph({ root, config, specs: ctx.specs, prepared: prepared.ready });
       // attest exits 2 on these: a context computed without a closure would differ from the one it records
       if (graph.errors.length > 0) {
         return [errorUnit(`dependency graph errors: ${graph.errors.map((e) => `${e.unit}: ${e.detail ?? e.outcome}`).join('; ')}`)];
@@ -68,8 +69,22 @@ export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck {
 
       const units: CheckUnitResult[] = [];
       for (const spec of needing) {
-        const context = await computeContext({ root, config, spec, specs: ctx.specs, graph, resolved, digester });
+        const unit = `core:attestation:${spec.name}`;
         const platforms = PLATFORM_ORDER.filter((p) => built.includes(p) && spec.platforms.includes(p));
+        const cannot = (why: string): CheckUnitResult => ({ unit, scope: 'core', stage: 'spec', outcome: 'error', findings: [], detail: `${why}; the reviewed context can't be computed` });
+        const unverified = unverifiedClosures(graph, platforms, prepared);
+        if (unverified.length > 0) {
+          units.push(cannot(unverified.join('; ')));
+          continue;
+        }
+        let context: AttestationContext;
+        try {
+          context = await computeContext({ root, config, spec, specs: ctx.specs, graph, resolved, digester });
+        } catch (err) {
+          if (!(err instanceof ReviewFileError)) throw err;
+          units.push(cannot(err.message));
+          continue;
+        }
         const file = reviewPath(spec);
         // the command that records a review, in cliCommand's form (stored; the terminal prints it through printedTexts)
         const audits = auditsFor(platforms);
@@ -79,12 +94,15 @@ export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck {
 
         let found: Finding | null = null;
         let text: string | null = null;
-        try {
-          text = await readTextSafe(root, file);
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException | null)?.code;
-          if (code === 'ENOENT' || code === 'ENOTDIR') found = finding('core/attestation-missing', `no review attestation; run the review sequence, then ${attest}`);
-          else found = finding('core/attestation-invalid', hint(`${file} is invalid at (file): ${messageOf(err)}`));
+        const read = await readReviewFile(root, file);
+        if (read.kind === 'missing') found = finding('core/attestation-missing', `no review attestation; run the review sequence, then ${attest}`);
+        else if (read.kind !== 'ok') found = finding('core/attestation-invalid', hint(`${file} is invalid at (file): ${reviewReadProblem(file, read)}`));
+        else {
+          try {
+            text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+          } catch {
+            found = finding('core/attestation-invalid', hint(`${file} is invalid at (file): not UTF-8 text`));
+          }
         }
         if (text !== null) {
           let record: Attestation | null = null;
@@ -107,7 +125,6 @@ export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck {
             found = finding('core/attestation-stale', hint(`context changed: ${listed}`));
           }
         }
-        const unit = `core:attestation:${spec.name}`;
         units.push(found === null
           ? { unit, scope: 'core', stage: 'spec', outcome: 'pass', findings: [] }
           : { unit, scope: 'core', stage: 'spec', outcome: 'fail', findings: [found] });

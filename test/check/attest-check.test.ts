@@ -1,12 +1,13 @@
 // The attestation freshness check (Plan 2 Task 14; spec §7.6). Every repo, spec, record, token value and stub here is a
 // labelled test input.
-import { rm } from 'node:fs/promises';
+import { rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { attestationCheck, createAttestationCheck } from '../../src/check/attest-check.js';
 import { computeContext, reviewPath, serializeAttestation, type Attestation } from '../../src/check/attest.js';
 import { fingerprintAll } from '../../src/check/baseline.js';
 import { coreChecks } from '../../src/check/core-checks.js';
+import { REVIEW_MAX_BYTES } from '../../src/check/review-file.js';
 import { createDigester } from '../../src/check/digest.js';
 import { getGraph } from '../../src/check/graph.js';
 import { prepareAdapters, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
@@ -240,5 +241,84 @@ describe('attestation check', () => {
     expect(coreChecks).toContain(attestationCheck);
     expect(attestationCheck.name).toBe('attestations');
     expect(attestationCheck.stage).toBe('spec');
+  });
+});
+
+// Review round 1. Test inputs as above.
+describe('attestation check, review round 1', () => {
+  const findingOf = async (root: string, s: Setup = {}) => (await runCheckOf(root, s)).unit('core:attestation:Button')!;
+
+  it('a record reached through a symlinked reviews folder is refused, not read (A01)', async () => {
+    const root = await makeRepo({ ...FILES, '.izzy-ds/config.json': '{}' });
+    const record = await recordFresh(root);
+    await rm(path.join(root, '.izzy-ds/reviews'), { recursive: true });
+    await writeRepoFile(root, 'docs/reviews/button.json', serializeAttestation(record));
+    await symlink(path.join(root, 'docs/reviews'), path.join(root, '.izzy-ds/reviews'));
+    const u = await findingOf(root);
+    expect(u.findings[0]?.rule).toBe('core/attestation-invalid');
+    expect(u.findings[0]!.message).toContain('.izzy-ds/reviews is a symlink');
+  });
+
+  it('a record spelled Button.json is refused on every file system, and so is a child record spelled otherwise (A06)', async () => {
+    const root = await makeRepo(FILES);
+    const record = await recordFresh(root);
+    await rm(path.join(root, '.izzy-ds/reviews/button.json'));
+    await writeRepoFile(root, '.izzy-ds/reviews/Button.json', serializeAttestation(record));
+    const u = await findingOf(root);
+    expect(u.findings[0]?.rule).toBe('core/attestation-invalid');
+    expect(u.findings[0]!.message).toContain('.izzy-ds/reviews/Button.json');
+
+    const kids = await makeRepo({ ...FILES, '.izzy-ds/reviews/Icon.json': '{}\n' });
+    const parent = { ...BUTTON, builtFrom: ['Icon'] };
+    const icon = testSpec({ name: 'Icon', implementations: { web: 'src/components/Icon.tsx' }, file: 'specs/components/icon.md' });
+    const b = (await runCheckOf(kids, { specs: [parent, icon] })).unit('core:attestation:Button')!;
+    expect(b.outcome).toBe('error');
+    expect(b.detail).toContain('.izzy-ds/reviews/Icon.json');
+  });
+
+  it('an oversized record is an explicit too-large finding, and an oversized child record an error (A10)', async () => {
+    const root = await makeRepo({ ...FILES, '.izzy-ds/reviews/button.json': 'x'.repeat(REVIEW_MAX_BYTES + 1) });
+    const u = await findingOf(root);
+    expect(u.findings[0]?.rule).toBe('core/attestation-invalid');
+    expect(u.findings[0]!.message).toContain('too large');
+    const kids = await makeRepo({ ...FILES, '.izzy-ds/reviews/icon.json': 'x'.repeat(REVIEW_MAX_BYTES + 1) });
+    const icon = testSpec({ name: 'Icon', implementations: { web: 'src/components/Icon.tsx' }, file: 'specs/components/icon.md' });
+    const b = (await runCheckOf(kids, { specs: [{ ...BUTTON, builtFrom: ['Icon'] }, icon] })).unit('core:attestation:Button')!;
+    expect(b.outcome).toBe('error');
+    expect(b.detail).toContain('too large');
+  });
+
+  it('a record repeating a key is invalid (A08)', async () => {
+    const root = await makeRepo(FILES);
+    const record = await recordFresh(root, {}, { findings: { p0: 0, p1: 0 } });
+    const text = serializeAttestation(record).replace('"p1": 0', '"p1": 1, "p1": 0');
+    await writeRepoFile(root, '.izzy-ds/reviews/button.json', text);
+    const u = await findingOf(root);
+    expect(u.findings[0]?.rule).toBe('core/attestation-invalid');
+    expect(u.findings[0]!.message).toContain('repeats a key');
+  });
+
+  it('web dependencies() returning null is a blocking error naming web, never the own-file fallback (A02)', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root, { web: { dependencies: {} } });
+    const u = await findingOf(root, { web: { dependencies: null } });
+    expect(u.outcome).toBe('error');
+    expect(u.detail).toMatch(/^web: .*could not resolve/);
+  });
+
+  it('web options the adapter refuses are a blocking error under --core-only, never the own-file fallback (A03)', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root, { web: { dependencies: {} } });
+    const bad = (): Config => testConfig({ platforms: { web: { ...WEB, options: { surprise: true } } }, outputs: ['web'] });
+    const u = await findingOf(root, { config: bad, web: { dependencies: {} }, platforms: [] });
+    expect(u.outcome).toBe('error');
+    expect(u.detail).toContain('web: platforms.web.options is invalid');
+  });
+
+  it('a platform with no dependency resolution (iOS) still falls back to its own file', async () => {
+    const root = await makeRepo(FILES);
+    const s: Setup = { config: webIosConfig, specs: [WEB_IOS_BUTTON], ios: { dependencies: null } };
+    await recordFresh(root, s);
+    expect((await findingOf(root, s)).outcome).toBe('pass');
   });
 });

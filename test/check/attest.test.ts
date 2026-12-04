@@ -293,4 +293,10 @@ describe('parseAttestation and serializeAttestation', () => {
     expect(Object.keys(back.context.files)).toEqual(['__proto__', 'src/a.tsx']);
     expect(back.context.files['__proto__']).toBe(`sha256:${'d'.repeat(64)}`);
   });
+  it('a key repeated at any depth makes the record invalid (A08)', () => {
+    const text = serializeAttestation(record).replace('"p1": 0', '"p1": 1, "p1": 0');
+    expect(text).toContain('"p1": 1, "p1": 0');
+    expect(fieldOf(() => parseAttestation(text))).toBe('(root)');
+    expect(() => parseAttestation(text)).toThrow(/repeats a key/);
+  });
 });

@@ -1,5 +1,5 @@
 // `izzy-ds attest` (Plan 2 Task 13). Every repo, spec, token value and stub here is a labelled test input.
-import { readFile } from 'node:fs/promises';
+import { readFile, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { computeContext } from '../../src/check/attest.js';
@@ -35,7 +35,7 @@ const REGISTRY = testRegistry(['color.action.primary']);
 function specText(s: Spec): string {
   return [
     '---',
-    'spec: izzy-ds/component@1',
+    `spec: izzy-ds/${s.kind}@1`,
     `name: ${s.name}`,
     `status: ${s.status}`,
     `platforms: [${s.platforms.join(', ')}]`,
@@ -43,9 +43,7 @@ function specText(s: Spec): string {
     'tokens:',
     ...Object.entries(s.tokens).map(([p, names]) => `  ${p}: [${(names ?? []).join(', ')}]`),
     `states: [${s.states.join(', ')}]`,
-    'a11y:',
-    '  role: button',
-    '  min-target: { web: 24px }',
+    ...(s.kind === 'component' ? ['a11y:', '  role: button', '  min-target: { web: 24px }'] : []),
     'i18n:',
     '  expansion: 40%',
     '  rtl: mirror-icon-only',
@@ -56,7 +54,7 @@ function specText(s: Spec): string {
     '',
     `# ${s.name}`,
     '',
-    ...['Purpose', 'Anatomy', 'Variants and states', 'Accessibility', 'Internationalisation', 'Platform mapping', "Do's and don'ts"].flatMap((h) => [`## ${h}`, '', `${s.states.join(' ')} text`, '']),
+    ...['Purpose', 'Anatomy', 'Variants and states', 'Accessibility', 'Internationalisation', 'Platform mapping', "Do's and don'ts"].flatMap((h) => [`## ${h}`, '', `${s.builtFrom.join(' ')} ${s.states.join(' ')} text`, '']),
   ].join('\n');
 }
 const BUTTON = testSpec({ name: 'Button', tokens: { web: ['color.action.primary'] }, implementations: { web: 'src/components/Button.tsx' }, file: 'specs/components/button.md' });
@@ -173,6 +171,37 @@ describe('izzy-ds attest', () => {
     expect(err).toContain('tokens-dist/registry.json is missing');
     expect(err).not.toContain(`run npx izzy-ds@${kitVersion()} build`);
     expect(err).toMatch(/run npx --prefix=\/ izzy-ds@[^ ]+ --root .+ build/);
+  });
+
+  it('refuses to write through a symlinked reviews folder (A01)', async () => {
+    const root = await repo({ ...FILES, 'docs/reviews/keep.md': 'x\n' });
+    await symlink(path.join(root, 'docs/reviews'), path.join(root, '.izzy-ds/reviews'));
+    const r = await attest(root);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('.izzy-ds/reviews is a symlink');
+    expect(await exists(root, 'docs/reviews/button.json')).toBe(false);
+  });
+
+  it('refuses when web could not resolve its import closures (A02)', async () => {
+    const root = await repo();
+    const r = await attest(root, 'Button', {}, deps({ adapters: [stubAdapter('web', { dependencies: null })] }));
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/web: .*could not resolve/);
+    expect(await exists(root, '.izzy-ds/reviews/button.json')).toBe(false);
+  });
+
+  it('two specs whose names share a record are both refused before any write (A05)', async () => {
+    const url = testSpec({ name: 'URL', tokens: { web: [] }, implementations: { web: 'src/components/Url.tsx' }, file: 'specs/components/url.md' });
+    const pattern = testSpec({ name: 'Url', kind: 'pattern', builtFrom: ['Button'], tokens: { web: [] }, implementations: { web: 'src/components/UrlPattern.tsx' }, file: 'specs/patterns/url.md' });
+    const root = await repo({ ...FILES, [url.file]: specText(url), [pattern.file]: specText(pattern) });
+    const { problems, specs } = await loadSpecs(root);
+    expect(specs.map((s) => s.name)).toEqual(['Button']);
+    expect(problems).toContainEqual(expect.objectContaining({ field: 'name', message: expect.stringContaining('.izzy-ds/reviews/url.json') }));
+    for (const name of ['URL', 'Url', 'url']) {
+      const r = await attest(root, name);
+      expect(r.code, name).toBe(2);
+    }
+    expect(await exists(root, '.izzy-ds/reviews/url.json')).toBe(false);
   });
 
   it('is a built command', () => {

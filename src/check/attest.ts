@@ -19,9 +19,12 @@ import type { Platform } from '../core/types.js';
 import { kebabName, SPEC_NAME } from '../spec/parse.js';
 import { canonicalJson, type Digester } from './digest.js';
 import { expandGlobs, matchesAny } from './files.js';
-import type { DependencyGraph } from './graph.js';
-import { builtPlatforms, PLATFORM_ORDER } from './prepare.js';
+import { CLOSURE_PLATFORMS, type DependencyGraph } from './graph.js';
+import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
+import type { CheckUnitResult } from '../core/types.js';
+import { readReviewFile, ReviewFileError, reviewReadProblem } from './review-file.js';
 import { tokenValueDigests } from './token-values.js';
+import { readJsonSource } from '../lifecycle/json.js';
 
 export const REVIEWS_DIR = '.izzy-ds/reviews';
 
@@ -136,7 +139,17 @@ export async function computeContext(input: ContextInput): Promise<AttestationCo
 
   // direct children only, so a built-from cycle can't loop; a dangling name reads a file that isn't there: 'missing'
   const names = [...new Set(spec.builtFrom)].sort(compare);
-  const childDigests = await Promise.all(names.map((n) => digester(reviewPath(n))));
+  // through the one review-file accessor (real folders, exact spelling, capped): a record that can't be read safely
+  // leaves the context unknown, so it throws rather than digest as 'missing'
+  const childDigests = await Promise.all(
+    names.map(async (n) => {
+      const rel = reviewPath(n);
+      const read = await readReviewFile(root, rel);
+      if (read.kind === 'ok') return sha256(read.bytes);
+      if (read.kind === 'missing') return 'missing';
+      throw new ReviewFileError(`the record of built-from child ${n} can't be read: ${reviewReadProblem(rel, read)}`);
+    }),
+  );
   const children: Record<string, string> = Object.fromEntries(names.map((n, i) => [n, childDigests[i]!]));
 
   return { digest: sha256(canonicalJson({ files, tokens, children })), files, tokens, children };
@@ -195,6 +208,34 @@ function fieldOf(issue: z.core.$ZodIssue): string {
   return field === '' ? '(root)' : field;
 }
 
+/**
+ * Why the reviewed context of a spec listing `platforms` can't be computed (review round 1, A02, A03): each platform
+ * whose adapter resolves import closures (CLOSURE_PLATFORMS) but left it unresolved in `graph`, as `<platform>: <why>`.
+ * Its own-file fallback would leave out what the implementation imports, so a review would silently cover less than it
+ * claims. A platform with no dependency resolution at all (iOS and Android in v1) keeps the own-file context.
+ */
+export function unverifiedClosures(
+  graph: DependencyGraph,
+  platforms: readonly Platform[],
+  prepared: { ready: readonly PreparedAdapter[]; errors: readonly CheckUnitResult[] },
+): string[] {
+  const out: string[] = [];
+  for (const p of PLATFORM_ORDER) {
+    if (!platforms.includes(p) || !CLOSURE_PLATFORMS.includes(p) || !graph.unresolved.includes(p)) continue;
+    const failed = prepared.errors.find((e) => e.scope === p);
+    const pa = prepared.ready.find((r) => r.platform === p);
+    const why = failed
+      ? (failed.detail ?? `${failed.unit} failed`)
+      : pa === undefined
+        ? 'no adapter was prepared for it'
+        : !pa.onHost
+          ? `its adapter runs on ${pa.adapter.hosts?.join(', ') ?? 'other hosts'}, not on this one`
+          : 'its adapter could not resolve every import closure (a computed import, an alias it cannot follow or a file it cannot parse), so the reviewed files are unknown';
+    out.push(`${p}: ${why}`);
+  }
+  return out;
+}
+
 /** A record as stored. Throws AttestationError naming the field. */
 export function parseAttestation(json: string): Attestation {
   let raw: unknown;
@@ -202,6 +243,12 @@ export function parseAttestation(json: string): Attestation {
     raw = JSON.parse(json);
   } catch (err) {
     throw new AttestationError('(root)', `not valid JSON: ${(err as Error).message}`);
+  }
+  // JSON.parse keeps the last copy of a repeated key and other readers the first, so `"p1": 1, "p1": 0` would read as
+  // two different records: refused at any depth (review round 1, A08), with the repository's duplicate-aware reader
+  const source = readJsonSource(json);
+  if (!source.ok) {
+    throw new AttestationError('(root)', source.reason === 'duplicate-key' ? 'repeats a key, which different JSON readers read differently' : `is not readable JSON (${source.reason})`);
   }
   const parsed = attestationSchema.safeParse(raw);
   if (!parsed.success) {
