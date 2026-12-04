@@ -9,6 +9,7 @@ import type { Adapter, AdapterContext } from '../../core/adapter.js';
 import { checkPackageDir } from '../../check/files.js';
 import { prepareAdapters } from '../../check/prepare.js';
 import { compareCompat } from '../../check/run.js';
+import { stateCoverage } from '../../check/rendered.js';
 import { loadCompat } from '../../core/compat.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { homeLayout } from '../../core/layout.js';
@@ -78,7 +79,11 @@ export async function updateScreenshotsCommand(o: {
     // what stopped the stage (an error, or a stage-level unit that couldn't run) leaves no complete set of screenshots,
     // and so does any screenshot unit that didn't record its screenshot (F04: a page that never stabilised, a
     // screenshot that couldn't be written)
-    const broken = results.filter((u) => u.outcome === 'error' || (u.outcome === 'not-run' && STAGE_UNIT.test(u.unit)) || (isShot(u) && u.outcome !== 'pass'));
+    const stopped = results.filter((u) => u.outcome === 'error' || (u.outcome === 'not-run' && STAGE_UNIT.test(u.unit)) || (isShot(u) && u.outcome !== 'pass'));
+    // and so does a spec state the gallery gave no unit (issue #33): check's own coverage, for every web spec, as check
+    // reconciles it after the rendered stage (a stage-level unit above already explains a gallery with nothing)
+    const webSpecs = web.ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name);
+    const broken = [...stopped, ...stateCoverage(web.ctx.specs, 'web', webSpecs, results)];
     const why = (u: CheckUnitResult) => [u.detail, ...u.findings.map((f) => f.message)].filter((s) => s !== undefined && s !== '').join('; ') || u.outcome;
     for (const u of broken) o.err(line(`izzy-ds web update-screenshots: ${u.unit}: ${text(why(u))}`));
     if (broken.length > 0) return 2;
