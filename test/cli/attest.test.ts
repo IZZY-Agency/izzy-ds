@@ -126,6 +126,14 @@ describe('izzy-ds attest on an Astro project', () => {
     expect([r.err, r.code]).toEqual(['', 0]);
     expect(await exists(root, '.izzy-ds/reviews/skip-link.json')).toBe(true);
   });
+
+  it('refuses a page whose frontmatter has a syntax error: what it imports is unknown', async () => {
+    const root = await astroRepo("import SkipLink from '../components/SkipLink.astro';\nconst = ; // test input");
+    const r = await attest(root, 'SkipLink', {}, deps({ adapters: [webAdapter] }));
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/web: .*could not resolve/);
+    expect(await exists(root, '.izzy-ds/reviews/skip-link.json')).toBe(false);
+  });
 });
 
 describe('izzy-ds attest', () => {

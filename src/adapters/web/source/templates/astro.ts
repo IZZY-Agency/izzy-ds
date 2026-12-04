@@ -8,7 +8,7 @@ import path from 'node:path';
 import { MAX_CHAIN, MAX_NESTING, NestingError, scriptShape } from './nesting.js';
 
 interface AstroCompiler {
-  parse(input: string): { ast: Node };
+  parse(input: string): { ast: Node; diagnostics?: { severity: string }[] };
 }
 const loaded = new Map<string, Promise<AstroCompiler>>();
 
@@ -253,12 +253,17 @@ export function astroShape(text: string): { nesting: number; chain: number } {
   return { nesting: deepest, chain };
 }
 
-export async function astroAst(text: string, p: WebProject): Promise<Node> {
+/**
+ * The file's tree. `refused`: the compiler reports an error, and the tree it gives then is partial (a frontmatter or a
+ * <script> with a syntax error comes back empty), so whoever needs everything the file says must not read it as that.
+ */
+export async function astroAst(text: string, p: WebProject): Promise<{ ast: Node; refused: boolean }> {
   const compiler = await loadAstro(p);
   const shape = astroShape(text);
   if (shape.nesting > MAX_ASTRO_NESTING) throw new NestingError('elements and brackets', '@astrojs/compiler-rs');
   if (shape.chain > MAX_CHAIN) throw new NestingError('chained operators and keywords', '@astrojs/compiler-rs', MAX_CHAIN);
-  return compiler.parse(text).ast;
+  const { ast, diagnostics = [] } = compiler.parse(text);
+  return { ast, refused: diagnostics.some((d) => d.severity === 'error') };
 }
 
 /** The style sites of a parsed Astro file. */

@@ -122,3 +122,17 @@ describe('the parser the allowance relies on', () => {
     expect(r.module.dynamicImports).toHaveLength(1);
   });
 });
+
+// A file @astrojs/compiler-rs refuses comes back without the broken block (the frontmatter's program is empty, a
+// <script> may be missing), so what it imports is unknown, never "nothing".
+describe('an .astro file the compiler refuses', () => {
+  it.each([
+    ['a syntax error in the frontmatter', page("import a from './a';\nconst = ;")],
+    ['an unterminated string in the frontmatter', page("import a from './a';\nconst x = '")],
+    ['a syntax error beside a top-level return', page("import a from './a';\nreturn 1;\nconst = ;")],
+    ['a syntax error in a <script> block', page("import a from './a';", "<script>\n  import './s';\n  const = ;\n</script>")],
+    ['a broken template expression', page("import a from './a';", "<p>{ </p>\n<script>import './s';</script>")],
+  ])('%s: unknown', async (_, source) => {
+    expect(await closureOf(source)).toBeNull();
+  });
+});

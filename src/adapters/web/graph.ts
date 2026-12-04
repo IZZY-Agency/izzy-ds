@@ -404,6 +404,8 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
     const parsed = lang === undefined ? await parseTemplate(file, text, p) : null;
     const blocks: ScriptBlock[] = parsed === null ? [{ code: text, lang: lang! }] : scriptBlocksOf(parsed);
     for (const b of blocks) scanScript(b, out);
+    // a block the Astro compiler can't parse is missing from its tree: its imports are unknown, not none
+    if (parsed?.kind === 'astro' && parsed.refused) out.unknownDynamic = true;
     add(out.specifiers, false);
     if (MARKUP_EXT.has(ext)) {
       for (const block of parsed === null ? [] : styleBlocksOf(parsed)) {
