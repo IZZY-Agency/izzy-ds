@@ -27,7 +27,7 @@ A labelled single-line input, as on izzy.agency's contact form (`.form-group`, s
 A `<label>` above an `<input>`, joined by `for`/`id`, `space.stack.xs` apart.
 
 - Label: `typography.label` at normal weight, upper case, `letter-spacing.nav`, in `color.text.link` (the site's amber label).
-- Input: the full width, `size.control.height` (40px) tall, `space.inset.field` on each inline side, a `border.width.default` border of `color.border.control`, square corners (`radius.control`), `typography.body` in `color.text.default`. The placeholder is `color.text.muted`.
+- Input: the full width, at least `size.control.height` (40px) tall (a floor, so larger text grows it), `space.inset.field` on each inline side, a `border.width.default` border of `color.border.control`, square corners (`radius.control`), `typography.body` in `color.text.default`. The placeholder is `color.text.muted`.
 
 ## Variants and states
 
@@ -38,7 +38,7 @@ The border colour change takes `motion.duration.color` with `motion.easing.stand
 
 ## Accessibility
 
-Role `textbox`. The accessible name is the label text; the placeholder is a hint, never the name. The field takes focus in document order and shows the focus ring. The control border is `color.border.control`, at least 3:1 against the page in both appearances (WCAG 1.4.11; the site's own field border `#2e3148` was 1.54:1, owner decision 2026-10-26). The input is 40px tall (`a11y.min-target` 24px). The email field sets `type="email"` and `autocomplete="email"`; the name field `autocomplete="name"`.
+Role `textbox`. The accessible name is the label text; the placeholder is a hint, never the name. The field takes focus in document order and shows the focus ring. The control border is `color.border.control`, at least 3:1 against the page in both appearances (WCAG 1.4.11; the site's own field border `#2e3148` was 1.54:1, owner decision 2026-10-26). The input is at least 40px tall (`a11y.min-target` 24px). The email field sets `type="email"` and `autocomplete="email"`; the name field `autocomplete="name"`. The email field is `dir="ltr"`: an address reads left to right in every locale.
 
 ## Internationalisation
 

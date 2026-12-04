@@ -5,7 +5,7 @@ status: stable
 platforms: [web]
 built-from: []
 tokens:
-  web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, typography.label]
+  web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, space.stack.xs, typography.label]
 states: [default, focus]
 a11y:
   role: navigation
@@ -29,7 +29,7 @@ A `<header>` at least `size.nav.height` tall, `space.page.gutter` on each inline
 - the logo link: the site's Logo.svg as an `<img alt="">`, its link named by `nav.logoLabel`;
 - a `<nav>` named by `nav.mainNavLabel`, holding a list of the five main links (`nav.capabilities`, `nav.caseStudies`, `nav.products`, `nav.blog`, `nav.about`), a list of the two language links (EN, FR) and the contact link (`nav.contact`).
 
-Links are `typography.label` at normal weight with `letter-spacing.nav` in `color.text.muted`, `space.inline.lg` apart (the language links `space.inline.sm`). The contact link is `color.text.on-action` on `color.action.primary` with `space.inline.sm` padding.
+Links are `typography.label` at normal weight with `letter-spacing.nav` in `color.text.muted`, `space.inline.lg` apart (the language links `space.inline.sm`); when they wrap onto more rows, the rows are `space.stack.xs` apart and the header keeps `space.stack.xs` above and below. The contact link is `color.text.on-action` on `color.action.primary` with `space.inline.sm` padding.
 
 ## Variants and states
 

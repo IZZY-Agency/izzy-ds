@@ -5,7 +5,7 @@ status: stable
 platforms: [web]
 built-from: []
 tokens:
-  web: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, motion.easing.standard, radius.control, size.control.height, size.target.web, space.inline.md, space.inline.sm, typography.label]
+  web: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, motion.easing.standard, radius.control, size.control.height, size.target.web, space.inline.md, space.inline.sm, space.inline.xs, typography.label]
 states: [default, hover, hover-secondary, focus, focus-secondary, pressed, disabled, loading]
 a11y:
   role: button
@@ -26,7 +26,7 @@ The action of a page: "BOOK A SCOPING CALL" on the services page, "GO HOME" and 
 
 One element: a `<button>` (type `button` or `submit`), or an `<a>` when it has an `href`. `disabled` and `loading` belong to the native button only: a link stays followable, so the component refuses `href` together with either at build time ("Button: disabled and loading belong to the native button; a link (href) cannot be disabled or loading"). Its text is the label the caller passes, from the translation catalog. Two variants:
 
-- `primary`: a filled block, `color.action.primary` behind `color.text.on-action`, `size.control.height` (40px) tall, `space.inline.md` on each inline side, `typography.label` in upper case with `letter-spacing.label`, square corners (`radius.control`).
+- `primary`: a filled block, `color.action.primary` behind `color.text.on-action`, `size.control.height` (40px) tall, `space.inline.md` on each inline side and `space.inline.xs` above and below, so a label that wraps stays centred and off the edges, `typography.label` in upper case with `letter-spacing.label`, square corners (`radius.control`), and a transparent `border.width.default` border that forced-colours mode draws as the control's edge.
 - `secondary`: text in `color.text.muted` with a `border.width.default` underline in the current colour, at least `size.target.web` in each direction.
 
 ## Variants and states

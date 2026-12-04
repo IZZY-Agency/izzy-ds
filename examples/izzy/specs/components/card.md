@@ -29,7 +29,7 @@ An `<article>` with a `border.width.default` border of `color.border.divider` on
 - the number (`num`, e.g. 001) in `color.text.link`, `typography.label` at normal weight with `letter-spacing.nav`, marked `translate="no"`;
 - the title, a heading (`h3` by default, `h2` when the page asks), in `typography.title`;
 - the subtitle in `color.text.body`;
-- the link `accordion.viewDetails` in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction.
+- the link `accordion.viewDetails` in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction. The link's click area covers the whole card (a `::after` over the card), so the card's hover and its click target are the same area; the focus ring stays on the link.
 
 ## Variants and states
 
