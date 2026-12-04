@@ -43,7 +43,9 @@ describe('U3-3: init from another folder, refused over a --home value holding " 
     fs.writeFileSync(path.join(root, 'PRODUCT.md'), '# Product (test input)\n');
     const elsewhere = fs.realpathSync.native(tempDir('izzy-ds-elsewhere-'));
     const io = fakeIO(root, { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
-    const given = 'https://example.invalid/home.git#v1 --root /elsewhere'; // test input
+    // test input: a home given as a path, the one part of a home that may hold a space (a ref holding one is refused
+    // for itself before it is compared, PR #46 review D09)
+    const given = 'vendor/home --root /elsewhere#v1';
     const code = await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', home: given }, io, { adapters: [], cwd: elsewhere });
     const err = io.stderr.join('');
     expect(code).toBe(2);
