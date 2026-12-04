@@ -3,7 +3,8 @@
 // link, src/components/Accordion.astro and src/styles/components.css at b078e5c) on the bordered card of its product
 // grid (.product-card). The link's accessible name is its visible text followed by the title (WCAG 2.5.3 keeps the
 // visible text first), so twelve links never read alike; the card has no id, so a page may show one service twice.
-// `state: 'hover'` forces the hover state for the gallery; it mirrors :hover.
+// The link covers the card (::after), so the card's hover and its click target are the same area; the focus ring stays
+// on the link. `state: 'hover'` forces the hover state for the gallery; it mirrors :hover.
 import { localeOf, useTranslations } from '../i18n/t';
 
 interface Props {
@@ -30,6 +31,7 @@ const linkText = t('accordion.viewDetails');
 
 <style>
   .card {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--izzy-space-stack-xs);
@@ -71,6 +73,13 @@ const linkText = t('accordion.viewDetails');
     letter-spacing: var(--izzy-letter-spacing-label);
     text-decoration: none;
     transition: color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  /* the whole card follows the link: the hover that lights the card up is also where a click lands */
+  .link::after {
+    position: absolute;
+    inset: 0;
+    content: '';
   }
 
   .card:hover .title,
