@@ -12,7 +12,7 @@ import type { Config } from '../../core/config.js';
 import { loadCompat } from '../../core/compat.js';
 import { HOME_DIR, OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { expandRepoGlobs } from '../../core/glob.js';
-import { isRepoPath, readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
+import { isRepoPath, readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
 import { GitError, headCommit, ignoredBy, remoteGit, type IgnoreRule } from '../../check/git.js';
@@ -188,7 +188,10 @@ async function readInput(root: string, rel: string): Promise<Uint8Array> {
   if (process.platform !== 'win32' && (seen.mode & 0o111) !== 0) {
     throw new ArtifactError(rel, `${rel} is executable (mode ${(seen.mode & 0o777).toString(8)}); a home artifact only carries non-executable files`);
   }
-  return readBytesSafe(root, rel);
+  // issue #25 (U3-6): on its descriptor, never past the fetch's per-file cap, so an oversized input costs at most that
+  const read = await readBytesCapped(root, rel, MAX_HOME_FILE_BYTES);
+  if (read.tooLarge) throw new ArtifactError(rel, `${rel} is ${read.size} bytes; a consumer fetches a home file of at most 16 MiB`);
+  return read.bytes;
 }
 
 // `expandRepoGlobs` leaves a symlink out without a word: refuse every link and every non-regular entry below `specs/`.
@@ -203,10 +206,18 @@ async function assertPlainSpecs(root: string, rel = 'specs'): Promise<void> {
   }
 }
 
-// The `files` of a committed `tokens-dist/artifact.json`, or null when there is none to read.
+// The `files` of a committed `tokens-dist/artifact.json`, or null when there is none to read. Issue #25 (U3-6): read on its
+// descriptor, at most MAX_HOME_FILE_BYTES; a larger one is refused by name (as the build's registry is), never read in full.
 async function committedArtifact(root: string): Promise<HomeArtifact | null> {
+  let read: { text: string; tooLarge: boolean };
   try {
-    return parseArtifact(await readTextSafe(root, ARTIFACT_PATH));
+    read = await readTextCapped(root, ARTIFACT_PATH, MAX_HOME_FILE_BYTES);
+  } catch {
+    return null;
+  }
+  if (read.tooLarge) throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} is larger than ${MAX_HOME_FILE_BYTES / (1024 * 1024)} MiB, past what izzy-ds reads; fix it or delete it`);
+  try {
+    return parseArtifact(read.text);
   } catch {
     return null;
   }
