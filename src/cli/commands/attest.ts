@@ -15,7 +15,8 @@ import { homeLayout } from '../../core/layout.js';
 import { loadRegistry, RegistryError, type Registry } from '../../core/registry.js';
 import { resolveInside, writeFileSafe } from '../../core/safe-fs.js';
 import { tokenResolvers, type TokenResolver } from '../../core/token-resolvers.js';
-import { cliCommand } from '../../lifecycle/package.js';
+import { escapeControls } from '../../check/format.js';
+import { cliCommand, printedTexts } from '../../lifecycle/package.js';
 import { loadSpecs } from '../../spec/load.js';
 import { kebabName } from '../../spec/parse.js';
 import { exitCodeTwo, line, processIO, type CommandIO } from '../command-io.js';
@@ -34,7 +35,7 @@ export interface AttestCliOptions {
 class AttestUsageError extends Error {}
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-const oneLine = (s: string): string => line(s.replace(/[\r\n\u2028\u2029]+/g, ' '));
+const flat = (s: string): string => s.replace(/[\r\n\u2028\u2029]+/g, ' ');
 
 function countOf(flag: string, v: string): number {
   if (!/^\d+$/.test(v)) throw new AttestUsageError(`${flag} takes a whole number 0 or more, not ${JSON.stringify(v)}`);
@@ -52,8 +53,11 @@ async function readRegistry(root: string, registryRoot: string): Promise<Registr
 }
 
 export async function attestCommand(specName: string, opts: AttestCliOptions, io: CommandIO, deps: Partial<AttestDeps> = {}): Promise<0 | 1 | 2> {
+  // Until the config is read no message names an izzy-ds command; after, each stored one (cliCommand's form: a
+  // registry detail, an adapter's error) is printed through the reader seam for a shell in io.root, as check does.
+  let text = (s: string): string => s;
   const fail = (message: string): 2 => {
-    io.err(oneLine(`izzy-ds attest: ${message}`));
+    io.err(`${text(escapeControls(flat(`izzy-ds attest: ${message}`)))}\n`);
     return 2;
   };
   try {
@@ -64,6 +68,7 @@ export async function attestCommand(specName: string, opts: AttestCliOptions, io
 
     const root = io.findRoot === undefined ? io.root : await io.findRoot();
     const config = await loadConfig(root);
+    text = await printedTexts(root, config.packageDir, undefined, io.root);
     const layout = homeLayout(config);
     const registry = await readRegistry(root, layout.registryRoot);
     const loaded = await loadSpecs(root, layout.specs);

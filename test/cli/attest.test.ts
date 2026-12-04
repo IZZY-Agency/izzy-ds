@@ -12,6 +12,7 @@ import { buildProgram } from '../../src/cli/program.js';
 import { loadConfig } from '../../src/core/config.js';
 import type { ResolvedSet, Spec } from '../../src/core/seams.js';
 import type { TokenResolver } from '../../src/core/token-resolvers.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
 import { loadSpecs } from '../../src/spec/load.js';
 import { testRegistry, testSpec } from '../support/fixtures.js';
 import { fakeIO, makeRepo, removeRepo } from '../support/repo.js';
@@ -159,6 +160,19 @@ describe('izzy-ds attest', () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain('web:dependencies');
     expect(await exists(root, '.izzy-ds/reviews/button.json')).toBe(false);
+  });
+
+  it('prints a stored command through the reader seam, from a subfolder (A11)', async () => {
+    const files = { ...FILES, 'web/app/page.tsx': 'x\n' };
+    delete (files as Record<string, string>)['tokens-dist/registry.json'];
+    const root = await repo(files);
+    const io = { ...fakeIO(path.join(root, 'web/app')), findRoot: async () => root };
+    const code = await attestCommand('Button', OK, io, deps());
+    const err = io.stderr.join('');
+    expect(code).toBe(2);
+    expect(err).toContain('tokens-dist/registry.json is missing');
+    expect(err).not.toContain(`run npx izzy-ds@${kitVersion()} build`);
+    expect(err).toMatch(/run npx --prefix=\/ izzy-ds@[^ ]+ --root .+ build/);
   });
 
   it('is a built command', () => {
