@@ -21,7 +21,7 @@ const loaded = new Map<string, Promise<Sfc>>();
 export function loadVue(p: WebProject): Promise<Sfc> {
   let hit = loaded.get(p.dir);
   if (hit === undefined) {
-    hit = importFromProject<Sfc & { default?: Sfc }>(p.dir, 'vue/compiler-sfc')
+    hit = importFromProject<Sfc & { default?: Sfc }>(p.dir, 'vue/compiler-sfc', p.root)
       .then((m) => (typeof m.parse === 'function' ? m : (m.default as Sfc)))
       .catch((err: unknown) => {
         if (err instanceof ToolMissingError) throw new ToolMissingError('vue', `vue is not installed in the project; .vue files cannot be scanned (${err.message})`);

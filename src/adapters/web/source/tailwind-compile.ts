@@ -135,7 +135,7 @@ const STYLE = { conditionNames: ['style'], mainFields: ['style'], extensions: ['
  * node_modules isn't run.
  */
 function loaders(p: WebProject, entry: string, keepInline: string | null, onInline: (site: InlineSource) => void, onUtility: () => void, dropResets = false) {
-  const bound = projectBound(p.dir);
+  const bound = projectBound(p.dir, p.root);
   const readRoots = (bound.readRoots ?? [p.root]).map(realOr).filter((r): r is string => r !== null);
   const repo = realOr(p.root) ?? p.root;
   const packages: string[] = []; // the real directories of the packages a bare import resolved into
@@ -208,7 +208,7 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
     if (id.startsWith('.') || path.isAbsolute(id) || id.startsWith('#')) {
       throw new Error(`Tailwind @${hint} ${id} runs JavaScript from the repo; izzy-ds doesn't run it`);
     }
-    const mod = await importFromProject<Record<string, unknown>>(base, id); // from the importer, as a stylesheet (row 8)
+    const mod = await importFromProject<Record<string, unknown>>(base, id, p.root); // from the importer, as a stylesheet (row 8)
     return { path: id, base, module: (mod.default ?? mod) as unknown };
   };
 
@@ -882,7 +882,7 @@ async function loadTailwind(p: WebProject, entry: string): Promise<{ compile: Co
   if (range === undefined) throw new ToolMissingError('tailwindcss', 'compat.json gives no range for tailwindcss');
   const issue = versionRangeIssue('tailwindcss', pkg.version, range);
   if (issue !== null) throw new ToolMissingError('tailwindcss', issue);
-  const mod = await importFromProject<{ compile?: unknown }>(p.dir, 'tailwindcss');
+  const mod = await importFromProject<{ compile?: unknown }>(p.dir, 'tailwindcss', p.root);
   if (typeof mod.compile !== 'function') throw new ToolMissingError('tailwindcss', `tailwindcss ${pkg.version} has no compile() izzy-ds can use`);
   return { compile: mod.compile as Compile, version: pkg.version };
 }

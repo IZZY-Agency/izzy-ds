@@ -1,0 +1,56 @@
+---
+// izzy-ds (kit file): renders one state of one component for the rendered stage, at
+// /<locale>/izzy-ds/states/<Component>/<state>/?brand=<brand>&theme=<appearance>&dir=<ltr|rtl>.
+// The project owns the galleries it reads: src/izzy-ds/gallery/<Component>.astro renders the component, and
+// src/izzy-ds/gallery/<Component>.states.ts default-exports { <state>: <the props Component.astro gets> }.
+// The locales are astro.config's i18n.locales (izzy-ds adds its pseudo-locale there when IZZY_DS_PSEUDO=1). An app with
+// no i18n block gets the locales izzy-ds's config named when init planned this file, and the pseudo-locale only in the
+// rendered stage's build (IZZY_DS_PSEUDO=1): the app's own build is never broken by this route.
+import { i18n } from 'astro:config/client';
+
+export function getStaticPaths() {
+  // inside getStaticPaths: Astro runs it in a scope of its own, which sees the imports and nothing else of this frontmatter
+  const SCAFFOLD_LOCALES = /* izzy-ds:locales */ ["en","fr"];
+  const SCAFFOLD_PSEUDO = /* izzy-ds:pseudo */ "en-XA";
+  const galleries = import.meta.glob('/src/izzy-ds/gallery/*.astro', { eager: true });
+  const states = import.meta.glob('/src/izzy-ds/gallery/*.states.ts', { eager: true });
+  const locales = i18n?.locales
+    ? i18n.locales.map((l) => (typeof l === 'string' ? l : l.path))
+    : [...SCAFFOLD_LOCALES, ...(process.env.IZZY_DS_PSEUDO === '1' && SCAFFOLD_PSEUDO !== '' ? [SCAFFOLD_PSEUDO] : [])];
+  const paths = [];
+  for (const [file, mod] of Object.entries(states)) {
+    const component = file.slice('/src/izzy-ds/gallery/'.length, -'.states.ts'.length);
+    const Gallery = galleries[`/src/izzy-ds/gallery/${component}.astro`]?.default;
+    if (Gallery === undefined) throw new Error(`izzy-ds states route: ${file} has no ${component}.astro beside it`);
+    for (const [state, props] of Object.entries(mod.default ?? {})) {
+      for (const locale of locales) paths.push({ params: { locale, component, state }, props: { Gallery, props } });
+    }
+  }
+  return paths;
+}
+
+const { Gallery, props } = Astro.props;
+const { locale, component, state } = Astro.params;
+---
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title translate="no">{component} · {state}</title>
+    <script>
+      import { appearanceAttributes } from 'izzy-ds/web/appearance';
+
+      const query = new URLSearchParams(location.search);
+      const html = document.documentElement;
+      const theme = query.get('theme');
+      if (theme !== null) for (const [name, value] of Object.entries(appearanceAttributes(theme))) html.setAttribute(name, value);
+      const brand = query.get('brand');
+      if (brand !== null) html.setAttribute('data-brand', brand);
+      const dir = query.get('dir');
+      if (dir === 'ltr' || dir === 'rtl') html.setAttribute('dir', dir);
+    </script>
+  </head>
+  <body>
+    <Gallery {...props} />
+  </body>
+</html>

@@ -8,7 +8,7 @@ import { webOptionsSchema } from './options.js';
 import { GitError } from '../../check/git.js';
 import { ToolRefusals } from '../../check/tool-refusals.js';
 import {
-  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, PackageUncheckable, repoOf,
+  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, PackageUncheckable, projectBound, repoOf,
   resetPackageChecks,
   trustBoundary, type TrustBoundary,
 } from './packages.js';
@@ -57,10 +57,10 @@ const nameOf = (specifier: string) => specifier.split('/').slice(0, specifier.st
 
 // The package directory `specifier` loads from (packages.ts `locatePackage`: node_modules only, never the project's
 // own package.json, read only in the repo or izzy-ds's install); `installedVersion` reads the same package.
-function toolDir(dir: string, specifier: string): string {
+function toolDir(dir: string, specifier: string, root: string): string {
   let found;
   try {
-    found = locatePackage(dir, nameOf(specifier));
+    found = locatePackage(dir, nameOf(specifier), projectBound(dir, root));
   } catch (err) {
     if (err instanceof PackageReadRefused) throw refusedRead(specifier, err);
     throw err;
@@ -79,8 +79,8 @@ const resolvers = new Map<string, ResolverFactory>();
  * whose package.json is its nearest, with its node_modules directory as the only one searched. The file must lie in
  * the package by real path (not in its own node_modules), so what loads is what `installedVersion` read.
  */
-export function resolveFromProject(dir: string, specifier: string): string {
-  const pkgDir = toolDir(dir, specifier);
+export function resolveFromProject(dir: string, specifier: string, root: string = repoOf(dir)): string {
+  const pkgDir = toolDir(dir, specifier, root);
   const modules = path.dirname(nameOf(specifier).includes('/') ? path.dirname(pkgDir) : pkgDir);
   let resolver = resolvers.get(modules);
   if (resolver === undefined) {
@@ -101,7 +101,7 @@ export function resolveFromProject(dir: string, specifier: string): string {
   // `tools/stylelint`) is refused here already
   let boundary: TrustBoundary;
   try {
-    boundary = trustBoundary(repoOf(dir));
+    boundary = trustBoundary(root);
   } catch (err) {
     if (err instanceof GitError) throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: the repo can't be checked against git: ${err.message}`);
     throw err;
@@ -118,10 +118,10 @@ export function resolveFromProject(dir: string, specifier: string): string {
  * in is checked: a repo file outside node_modules, or one git tracks under it, rejects the import with a
  * ToolRefusedError naming the file and its importer. git failing to answer in a work tree refuses the load too.
  */
-export async function importFromProject<T = unknown>(dir: string, specifier: string): Promise<T> {
-  const entry = resolveFromProject(dir, specifier);
+export async function importFromProject<T = unknown>(dir: string, specifier: string, root: string = repoOf(dir)): Promise<T> {
+  const entry = resolveFromProject(dir, specifier, root);
   try {
-    return await guarded(repoOf(dir), async () => (await import(pathToFileURL(entry).href)) as T);
+    return await guarded(root, async () => (await import(pathToFileURL(entry).href)) as T);
   } catch (err) {
     if (err instanceof GitError) throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: the repo can't be checked against git: ${err.message}`);
     throw err;
@@ -132,10 +132,10 @@ export async function importFromProject<T = unknown>(dir: string, specifier: str
  * A tool's package as izzy-ds loads it: its directory and version (null when its package.json names none); null when
  * it isn't installed. ToolRefusedError when its package.json may not be read.
  */
-export async function toolPackage(dir: string, name: string): Promise<{ dir: string; version: string | null } | null> {
+export async function toolPackage(dir: string, name: string, root: string = repoOf(dir)): Promise<{ dir: string; version: string | null } | null> {
   let found;
   try {
-    found = await findPackage(dir, name);
+    found = await findPackage(dir, name, projectBound(dir, root));
   } catch (err) {
     if (err instanceof PackageReadRefused) throw refusedRead(name, err);
     throw err;
@@ -145,10 +145,10 @@ export async function toolPackage(dir: string, name: string): Promise<{ dir: str
 
 // The absolute path of a package's bin, from its `bin` field. `bin` defaults to the unscoped package name. It must lie
 // in the package by real path.
-export async function binOf(dir: string, pkg: string, bin?: string): Promise<string> {
+export async function binOf(dir: string, pkg: string, bin?: string, root: string = repoOf(dir)): Promise<string> {
   let found;
   try {
-    found = await findPackage(dir, pkg);
+    found = await findPackage(dir, pkg, projectBound(dir, root));
   } catch (err) {
     if (err instanceof PackageReadRefused) throw refusedRead(pkg, err);
     throw err;
@@ -177,7 +177,7 @@ export async function binOf(dir: string, pkg: string, bin?: string): Promise<str
   }
   // a bin is spawned, outside the module hook: the same trust boundary, for the executable (packages.ts)
   try {
-    assertTrustedExecutable(file, found.dir, repoOf(dir));
+    assertTrustedExecutable(file, found.dir, root);
   } catch (err) {
     if (err instanceof PackageCommitted) throw new ToolRefusedError(pkg, `izzy-ds won't run ${pkg}: ${err.refusal}`);
     if (err instanceof PackageReadRefused) throw new ToolRefusedError(pkg, `izzy-ds doesn't run ${pkg}: its bin ${err.reason ?? 'leads outside the repo'}`);
@@ -311,7 +311,8 @@ export async function webToolVersions(
   const refusals = new Map<string, string>();
   for (const name of requiredTools(project, needs)) {
     try {
-      versions[name] = await lookup(project.dir, name);
+      // the bound classification read the project with: the command's root, not the nearest config (PR #47 review W13)
+      versions[name] = await lookup(project.dir, name, projectBound(project.dir, root));
     } catch (err) {
       if (err instanceof PackageUncheckable) throw new Error(`izzy-ds can't check the web tools against git: ${err.gitMessage}`, { cause: err });
       if (!(err instanceof PackageReadRefused)) throw err;

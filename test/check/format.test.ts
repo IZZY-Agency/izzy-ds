@@ -289,4 +289,21 @@ describe('formatHuman', () => {
     expect(out).toContain('NOT-RUN  ios:none  no results');
     expect(out.at(-2)).toContain('· 1 not-run (1 blocking) ·');
   });
+
+  // Issue #34. Invariant: the not-run count is every distinct not-run unit the output names (NOT-RUN, GAP, CI-ONLY),
+  // whether a result list holds it or evaluate made it up. A gap that excuses the synthetic 'web:none' is one of them.
+  it("an excused synthetic '<scope>:none' unit counts in not-run, once, as not blocking", () => {
+    const excused = [{ unit: 'web:none', reason: 'no web sources yet (test input)' }];
+    const report: CheckReport = { ...CLEAN, evaluation: { ...CLEAN.evaluation, excused } };
+    const out = lines(formatHuman(report));
+    expect(out).toContain('GAP      web:none  no web sources yet (test input)');
+    expect(out.at(-2)).toContain('· 1 not-run (0 blocking) ·');
+  });
+
+  it('an excused unit a result list also holds counts once', () => {
+    const excused = [{ unit: 'web:rendered:setup', reason: 'nothing to render with (test input)' }];
+    const result: CheckUnitResult = { unit: 'web:rendered:setup', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'd' };
+    const report: CheckReport = { ...CLEAN, results: [...CLEAN.results, result], evaluation: { ...CLEAN.evaluation, excused } };
+    expect(lines(formatHuman(report)).at(-2)).toContain('· 1 not-run (0 blocking) ·');
+  });
 });

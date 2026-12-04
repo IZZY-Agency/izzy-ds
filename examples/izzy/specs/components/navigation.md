@@ -1,0 +1,58 @@
+---
+spec: izzy-ds/component@1
+name: Navigation
+status: stable
+platforms: [web]
+built-from: []
+tokens:
+  web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, typography.label]
+states: [default, focus]
+a11y:
+  role: navigation
+  min-target: { web: 24px }
+i18n:
+  expansion: 40%
+  rtl: none
+implementations:
+  web: web/src/components/Navigation.astro
+fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
+---
+
+## Purpose
+
+The site header: the logo, the main links, the language switch and the contact link. It is built from izzy.agency's Nav.astro and LangSwitcher.astro (src/styles/nav.css at b078e5c). The example has only its services page, so the other links go to the same pages on izzy.agency, with the site's localized slugs (src/i18n/slugs.ts).
+
+## Anatomy
+
+A `<header>` at least `size.nav.height` tall, `space.page.gutter` on each inline side, a `border.width.default` bottom border of `color.border.divider` on `color.surface.page`:
+
+- the logo link: the site's Logo.svg as an `<img alt="">`, its link named by `nav.logoLabel`;
+- a `<nav>` named by `nav.mainNavLabel`, holding a list of the five main links (`nav.capabilities`, `nav.caseStudies`, `nav.products`, `nav.blog`, `nav.about`), a list of the two language links (EN, FR) and the contact link (`nav.contact`).
+
+Links are `typography.label` at normal weight with `letter-spacing.nav` in `color.text.muted`, `space.inline.lg` apart (the language links `space.inline.sm`). The contact link is `color.text.on-action` on `color.action.primary` with `space.inline.sm` padding.
+
+## Variants and states
+
+- `default`: as in Anatomy. The current page's link and the current language are `color.text.link` and underlined, and carry `aria-current`.
+- `focus`: the focus ring, `focus.ring.width` of `color.focus.ring` at `focus.ring.offset`, on the focused link; the gallery forces it on the logo link with `data-state="focus"`, which mirrors `:focus-visible`.
+
+A hovered link turns `color.text.link` and underlined, over `motion.duration.color` with `motion.easing.standard`; with Reduce Motion it is instant.
+
+## Accessibility
+
+Role `navigation`, named "Main navigation" / "Navigation principale". The logo image is decorative (`alt=""`); its link is named by `nav.logoLabel`. Each language link is named by its visible code, EN or FR (WCAG 2.5.3, label in name; izzy.agency's `aria-label="Switch to English"` hides the code, which axe reports as `label-content-name-mismatch`), and described by the site's text, "Switch to English" / "Passer en anglais", through `aria-describedby`; the current one has `aria-current="true"`; the current page's link has `aria-current="page"`. Every link takes focus in document order and is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The logo keeps the site's colours, #dddacf and #f5c542, in both appearances: a logotype is exempt from WCAG 1.4.3 and 1.4.11.
+
+## Internationalisation
+
+Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, not copy: each carries `translate="no"`, its own `lang` and `hreflang`. The header wraps onto more lines when the labels grow (French and the pseudo-locale), rather than clipping or scrolling. In right-to-left the logo moves to the right edge and the links follow; nothing flips, since there is no icon.
+
+## Platform mapping
+
+Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
+
+## Do's and don'ts
+
+- Do keep the language codes untranslated, with `lang` set.
+- Do mark the current page with `aria-current="page"`.
+- Don't hide links behind a menu for long labels: the header wraps instead.
+- Don't recolour the logo: it is IZZY's brand asset (© IZZY Agency).

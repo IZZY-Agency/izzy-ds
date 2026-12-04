@@ -11,7 +11,7 @@
 import { stat } from 'node:fs/promises';
 import { isMap, isScalar, LineCounter, parseDocument, type Node as YamlNode } from 'yaml';
 import type { Adapter } from '../../core/adapter.js';
-import { markdownInline } from '../../core/escape.js';
+import { markdownText } from '../../core/escape.js';
 import type { DtcgType } from '../../core/names.js';
 import { readTextCapped, resolveInside, UnsafePathError } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
@@ -237,12 +237,6 @@ function designValues(text: string): { values: ImportedValue[] } | { problem: Fi
   return { values: out };
 }
 
-// markdownInline refuses C0 controls (but tab and line breaks), DEL and a lone surrogate. Text from the repo can hold them
-// (a file name, a DESIGN.md value), so each becomes a visible `\u{XXXX}` first and the report is never lost to one.
-const UNSAFE_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-function safeInline(s: string): string {
-  return markdownInline(s.replace(UNSAFE_TEXT, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`));
-}
 
 
 // An inline code span holding `s` verbatim: fenced by one more backtick than its longest run.
@@ -261,7 +255,7 @@ function codeSpan(s: string): string {
  * `cli` is the pinned izzy-ds prefix (Task 2's cliCommand).
  */
 export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string): string {
-  const md = safeInline;
+  const md = markdownText;
   const out: string[] = [];
   // A version or date is mid-sentence, so markdownInline's line-start escapes (`0\.1.0`) would only show; one with
   // nothing markdown could read is printed as it is.

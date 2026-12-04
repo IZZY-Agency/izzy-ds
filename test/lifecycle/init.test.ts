@@ -28,6 +28,7 @@ import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { kitVersion, printedSteps } from '../../src/lifecycle/package.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { SCAFFOLD_REQUIRED, scaffoldFlagPlaceholders, type ScaffoldFlag } from '../../src/lifecycle/scaffold-flags.js';
+import { buildProgram } from '../../src/cli/program.js';
 import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
@@ -1388,6 +1389,42 @@ describe('the scaffold line', { timeout: SLOW }, () => {
     expect(line).not.toContain('…');
   });
 
+  // Issue #35, PR #47 review W17. Invariant: the printed scaffold line is a command the registered CLI accepts: every
+  // word of it up to the sentence's comma, with real values in place of the placeholders, goes through Commander's own
+  // parse of the registered `init` (its argument checks included), with a stub action, into the options initCommand reads.
+  it('parses, with values for its placeholders, through the registered init command into each required option', async () => {
+    const plan = await wire(repo(), { agents: ['claude-code', 'codex'] });
+    const line = plan.next[2]!;
+    const at = line.indexOf('izzy-ds init ');
+    expect(at).toBeGreaterThan(-1);
+    const tail = line.slice(at + 'izzy-ds '.length);
+    const end = tail.indexOf(', ');
+    expect(end).toBeGreaterThan(-1); // the sentence goes on after the command, from its first ', ' (a value may hold a comma)
+    const words = tail.slice(0, end).split(' ');
+    const argv = words.map((w, i) => SCAFFOLD_REQUIRED.find((f) => f.placeholder === w && words[i - 1] === f.flag)?.option ?? w)
+      .map((w) => (Object.hasOwn(VALID, w) ? VALID[w as ScaffoldFlag['option']] : w));
+    expect(argv.slice(0, 2)).toEqual(['init', '--scaffold']);
+    const program = buildProgram().exitOverride();
+    const init = program.commands.find((c) => c.name() === 'init')!;
+    init.exitOverride();
+    let opts: Record<string, unknown> | null = null;
+    init.action((o: Record<string, unknown>) => {
+      opts = o; // the stub: the real action would run init
+    });
+    await program.parseAsync(argv, { from: 'user' });
+    for (const f of SCAFFOLD_REQUIRED) expect(opts![f.option], f.flag).toBe(VALID[f.option]);
+  });
+
+  it('a bare word left in the scaffold line is refused by the registered init command (W17)', async () => {
+    const program = buildProgram().exitOverride();
+    const init = program.commands.find((c) => c.name() === 'init')!;
+    init.exitOverride();
+    init.action(() => undefined);
+    init.configureOutput({ writeErr: () => undefined });
+    const argv = ['init', '--scaffold', '--role', 'both', '--locales', 'en', '--source-locale', 'en', '--a11y', 'AA', 'stray'];
+    await expect(program.parseAsync(argv, { from: 'user' })).rejects.toThrow(/too many arguments|excess|unknown/i);
+  });
+
   it('is the list init --scaffold requires: all missing are named at once, and the list alone is enough', async () => {
     const r = await fixtureRepo();
     const none = io(r.root, r.env);
@@ -1441,7 +1478,12 @@ describe('the scaffold line', { timeout: SLOW }, () => {
 // playbook that isn't written (init's comes with the skill's init playbook, Task 18's cut A slice).
 const UNBUILT = [...Object.keys(NOT_BUILT), 'hook'];
 const PLAYBOOK_DIR = path.resolve('skills/izzy-ds/playbooks');
-const PLAYBOOKS = new Set(['init', ...(fs.existsSync(PLAYBOOK_DIR) ? fs.readdirSync(PLAYBOOK_DIR).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)) : [])]);
+// issue #35: only the regular Markdown files the folder holds, nothing seeded, so a deleted playbook is a dead pointer
+const PLAYBOOKS = new Set(
+  (fs.existsSync(PLAYBOOK_DIR) ? fs.readdirSync(PLAYBOOK_DIR, { withFileTypes: true }) : [])
+    .filter((e) => e.isFile() && e.name.endsWith('.md'))
+    .map((e) => e.name.slice(0, -3)),
+);
 const noManifest = (): Repo => {
   const r = { root: tempDir('izzy-ds-init-'), env: userEnv() };
   write(r.root, 'package-lock.json', LOCK);

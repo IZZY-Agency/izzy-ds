@@ -1,0 +1,7 @@
+{
+  "name": "web-adopt-counts-fixture",
+  "private": true,
+  "dependencies": {
+    "astro": "7.4.2"
+  }
+}

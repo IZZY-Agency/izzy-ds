@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
-import { installedVersion } from './packages.js';
+import { installedVersion, projectBound } from './packages.js';
 import { byCodePoint } from '../../core/order.js';
 
 export type WebFramework = 'astro' | 'react' | 'preact' | 'solid' | 'vue' | 'svelte';
@@ -75,11 +75,17 @@ async function readPackageJson(root: string, rel: string): Promise<PackageJson> 
   return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as PackageJson) : {};
 }
 
+/**
+ * The project in `packageDir` of the izzy-ds root `root`. Its packages are looked up bounded by `root` itself, not by
+ * the nearest .izzy-ds/config.json: on a first scaffold that file is only planned, and a package hoisted to the root
+ * is still the project's own (issue #31).
+ */
 export async function readWebProject(root: string, packageDir: string): Promise<WebProject> {
   const dir = await resolveInside(root, packageDir);
   const pkg = await readPackageJson(root, path.posix.join(packageDir, 'package.json'));
+  const bound = projectBound(dir, root);
   const installed: Record<string, string | null> = {};
-  for (const name of INSTALLED_PROBES) installed[name] = await installedVersion(dir, name);
+  for (const name of INSTALLED_PROBES) installed[name] = await installedVersion(dir, name, bound);
   return { ...classifyProject(pkg, installed), root, dir };
 }
 

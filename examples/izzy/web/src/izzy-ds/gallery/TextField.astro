@@ -1,0 +1,17 @@
+---
+// TextField's gallery: the contact form's name and email fields (izzy.agency's contact page).
+import TextField from '../../components/TextField.astro';
+import { localeOf, useTranslations } from '../../i18n/t';
+import GalleryFrame from '../GalleryFrame.astro';
+
+interface Props {
+  state?: 'focus';
+}
+
+const { state } = Astro.props;
+const t = useTranslations(localeOf(Astro.currentLocale));
+---
+<GalleryFrame>
+  <TextField id="name" name="name" autocomplete="name" label={t('contactPage.formName')} placeholder={t('contactPage.formNamePlaceholder')} {state} />
+  <TextField id="email" name="email" type="email" autocomplete="email" label={t('contactPage.formEmail')} placeholder={t('contactPage.formEmailPlaceholder')} />
+</GalleryFrame>

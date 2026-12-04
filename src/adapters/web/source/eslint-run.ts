@@ -199,7 +199,7 @@ export async function runEslint(p: WebProject, files: string[]): Promise<ToolRun
   }
 
   if (texts.size > 0) {
-    const eslint = await importFromProject<ESLintModule>(p.dir, 'eslint');
+    const eslint = await importFromProject<ESLintModule>(p.dir, 'eslint', p.root);
     if (typeof eslint.loadESLint !== 'function') {
       for (const file of texts.keys()) fail(file, "the project's ESLint has no flat-config API (loadESLint); the packs need ESLint 8.57 or later");
     } else {

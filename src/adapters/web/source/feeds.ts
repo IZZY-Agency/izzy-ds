@@ -22,7 +22,7 @@ export interface StyleSyntax {
  */
 export async function loadSyntax(p: WebProject, kind: 'css' | SyntaxKind): Promise<StyleSyntax> {
   if (kind === 'css') return cssSyntax;
-  return loadSyntaxOf(p.dir, kind);
+  return loadSyntaxOf(p.dir, kind, p.root);
 }
 
 export type StyleScope = StyleFacts;
