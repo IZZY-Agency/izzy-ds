@@ -84,13 +84,13 @@ const ARCH: Readonly<Record<string, string>> = { arm64: 'arm64', x64: 'x64' };
  * (packages.ts, with the project's bound: their package.json read only in the repo or izzy-ds's install), and the
  * binary must lie in its package by real path, as a tool's entry must (tools.ts): otherwise a ToolRefusedError.
  */
-export async function engineBinary(dir: string): Promise<string> {
+export async function engineBinary(dir: string, root: string = repoOf(dir)): Promise<string> {
   const os = OS[process.platform] ?? process.platform;
   const target = `${os}-${ARCH[process.arch] ?? process.arch}`;
   const name = `@impeccable/cli-${target}`;
   const missing = () => new ToolMissingError(name, `impeccable's native engine for ${target} isn't installed; run npm install`);
   // the project's bound for both lookups: the engine is the project's dependency, found from inside its node_modules
-  const bound = projectBound(dir);
+  const bound = projectBound(dir, root);
   const find = async (from: string, pkg: string) => {
     try {
       return await findPackage(from, pkg, bound);
@@ -520,7 +520,7 @@ export async function runImpeccable(
 ): Promise<{ raw: ImpeccableFinding[]; error?: string; failed: { file: string; error: string }[] }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const limit = opts.batch ?? IMPECCABLE_BATCH;
-  const bin = await engineBinary(p.dir);
+  const bin = await engineBinary(p.dir, p.root);
   let config: EffectiveConfig;
   try {
     config = await readEffectiveConfig(p.root);

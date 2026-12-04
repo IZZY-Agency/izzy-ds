@@ -73,9 +73,9 @@ const real = (dir: string): string => realpathSync.native(dir);
  * folder of the one before, under the project's own read bound. null when it can't be identified: the answer is then
  * "unknown", never another copy's (PR #47 review W09).
  */
-async function runnerCore(dir: string): Promise<string | null> {
+async function runnerCore(dir: string, root: string): Promise<string | null> {
   try {
-    const bound = projectBound(dir);
+    const bound = projectBound(dir, root);
     const test = await findPackage(dir, '@playwright/test', bound);
     const runner = test === null ? null : await findPackage(real(test.dir), 'playwright', bound);
     const core = runner === null ? null : await findPackage(real(runner.dir), 'playwright-core', bound);
@@ -110,8 +110,8 @@ function executableIn(folder: string, env: NodeJS.ProcessEnv): string | null {
  * The headless chromium folder the project's Playwright wants, when it isn't there; null when it is, or when this can't
  * tell. `dir` is the package directory (the runner's cwd).
  */
-export async function missingChromium(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<MissingChromium | null> {
-  const coreDir = await runnerCore(dir);
+export async function missingChromium(dir: string, env: NodeJS.ProcessEnv = process.env, repo: string = repoOf(dir)): Promise<MissingChromium | null> {
+  const coreDir = await runnerCore(dir, repo);
   if (coreDir === null) return null;
   let revision: unknown;
   try {
@@ -146,17 +146,18 @@ export async function missingChromium(dir: string, env: NodeJS.ProcessEnv = proc
  * Node never reads a package folder named `-x` as an option. Words are quoted for the reader's shell (PR #47 review
  * W10). Null when the bin can't be found.
  */
-export async function playwrightInstallCommand(dir: string, env: NodeJS.ProcessEnv = process.env, shell: PrintShell = printShell()): Promise<{ from: string; command: string } | null> {
+export async function playwrightInstallCommand(
+  dir: string, env: NodeJS.ProcessEnv = process.env, shell: PrintShell = printShell(), repo: string = repoOf(dir),
+): Promise<{ from: string; command: string } | null> {
   let bin: string;
   try {
-    bin = await binOf(dir, '@playwright/test', 'playwright');
+    bin = await binOf(dir, '@playwright/test', 'playwright', repo);
   } catch {
     return null;
   }
-  const repo = repoOf(dir);
   const rel = path.relative(repo, bin).split(path.sep).join('/');
   const script = rel.startsWith('../') ? rel : `./${rel}`;
-  const coreDir = await runnerCore(dir);
+  const coreDir = await runnerCore(dir, repo);
   const runs = coreDir === null ? null : registryDirectory(env, dir, coreDir);
   const pasted = coreDir === null ? null : registryDirectory(shellEnv(env), repo, coreDir);
   const word = (w: string) => printedWord(w, shell);
@@ -169,8 +170,8 @@ export async function playwrightInstallCommand(dir: string, env: NodeJS.ProcessE
 }
 
 /** The not-run detail of a project whose Playwright has no headless chromium. */
-export async function missingChromiumDetail(dir: string, missing: MissingChromium, env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const install = await playwrightInstallCommand(dir, env);
+export async function missingChromiumDetail(dir: string, missing: MissingChromium, env: NodeJS.ProcessEnv = process.env, root: string = repoOf(dir)): Promise<string> {
+  const install = await playwrightInstallCommand(dir, env, undefined, root);
   return `Playwright's headless chromium (${missing.folder}) isn't installed in ${missing.root}, and izzy-ds never downloads a browser; ` +
     `${install === null ? "install it with the project's own Playwright (playwright install chromium)" : `install it with the project's own Playwright, from ${install.from}: ${install.command}`}, ` +
     `or run the check in the pinned Playwright image the generated web workflow uses`;

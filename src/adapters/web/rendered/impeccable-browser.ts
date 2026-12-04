@@ -91,13 +91,13 @@ function ask(entry: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: numb
  * the install command of the project's own Playwright and the folder to run it from), @playwright/test can't be loaded, or the browser doesn't start.
  */
 export async function impeccableBrowserEnv(
-  dir: string, env: NodeJS.ProcessEnv = process.env, opts: { timeoutMs?: number } = {},
+  dir: string, env: NodeJS.ProcessEnv = process.env, opts: { timeoutMs?: number; root?: string } = {},
 ): Promise<{ env: Record<string, string> } | { error: string }> {
   const own = env.IMPECCABLE_BROWSER;
   if (own !== undefined && own !== '') return { env: { IMPECCABLE_BROWSER: own } };
   let entry: string;
   try {
-    entry = resolveFromProject(dir, '@playwright/test');
+    entry = resolveFromProject(dir, '@playwright/test', opts.root);
   } catch (err) {
     return { error: `impeccable's URL scan uses Playwright's headless chromium, and ${errorText(err)}` };
   }
@@ -105,7 +105,7 @@ export async function impeccableBrowserEnv(
   if ('path' in got) return { env: { IMPECCABLE_BROWSER: got.path, PUPPETEER_DANGEROUS_NO_SANDBOX: 'true' } };
   if (/Executable doesn't exist/i.test(got.error)) {
     // the project's own, pinned Playwright, never a bare npx, run from the folder its browsers path is resolved from (browser.ts)
-    const install = await playwrightInstallCommand(dir, env);
+    const install = await playwrightInstallCommand(dir, env, undefined, opts.root);
     return {
       error: `impeccable's URL scan uses Playwright's headless chromium, and Playwright's headless chromium isn't installed ` +
         `(${firstLine(got.error)}); run ${install === null ? "playwright install chromium with the project's own Playwright" : `${install.command} from ${install.from}`}, ` +

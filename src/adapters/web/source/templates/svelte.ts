@@ -21,7 +21,7 @@ const loaded = new Map<string, Promise<SvelteCompiler>>();
 export function loadSvelte(p: WebProject): Promise<SvelteCompiler> {
   let hit = loaded.get(p.dir);
   if (hit === undefined) {
-    hit = importFromProject<SvelteCompiler>(p.dir, 'svelte/compiler').catch((err: unknown) => {
+    hit = importFromProject<SvelteCompiler>(p.dir, 'svelte/compiler', p.root).catch((err: unknown) => {
       if (err instanceof ToolMissingError) throw new ToolMissingError('svelte', `svelte is not installed in the project; .svelte files cannot be scanned (${err.message})`);
       throw err;
     });

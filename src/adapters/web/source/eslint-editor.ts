@@ -53,7 +53,7 @@ function sharing(kit: readonly unknown[], configs: readonly unknown[]): unknown[
 // are the module the project's own config imports; none when the project doesn't have it.
 async function nextConfigs(p: WebProject): Promise<unknown[]> {
   try {
-    const mod = await importFromProject<{ default?: unknown }>(p.dir, 'eslint-config-next');
+    const mod = await importFromProject<{ default?: unknown }>(p.dir, 'eslint-config-next', p.root);
     const configs = mod.default ?? mod;
     return Array.isArray(configs) ? configs : [];
   } catch (err) {

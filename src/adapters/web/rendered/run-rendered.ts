@@ -326,7 +326,7 @@ export function impeccableByUnit(units: RenderUnit[], out: ImpeccableOut, root: 
 async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
   if (units.length === 0) return { byId: new Map(), unit: null };
   // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
-  const browser = await impeccableBrowserEnv(p.dir);
+  const browser = await impeccableBrowserEnv(p.dir, process.env, { root: p.root });
   if ('error' in browser) return impeccableByUnit(units, { error: browser.error }, p.root);
   let out: ImpeccableOut;
   try {
@@ -618,8 +618,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const cli = await cliCommand(ctx.root, ctx.config.packageDir); // cliCommand's form, stored in the report
     const update = screenshotUpdateCommand(cli, ctx.tier);
     // before the build and the server: with no browser to render in, nothing else is worth starting
-    const noBrowser = await missingChromium(p.dir);
-    if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
+    const noBrowser = await missingChromium(p.dir, process.env, p.root);
+    if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser, process.env, p.root))];
     const env = renderedEnv(r.gallery.kind);
     if (r.build !== null) {
       try {
@@ -661,7 +661,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     // the run's own folder, new: no outcome, report or screenshot in it is another run's, or stale
     await writeFileSafe(ctx.root, run.plan, `${JSON.stringify(plan, null, 2)}\n`);
     await writeFileSafe(ctx.root, run.config, await runConfig(ctx.root, run, mode.update));
-    const runner = await binOf(p.dir, '@playwright/test', 'playwright');
+    const runner = await binOf(p.dir, '@playwright/test', 'playwright', ctx.root);
     const ran = await spawnRunner([process.execPath, runner, 'test', '-c', await resolveInside(ctx.root, run.config)], p.dir, {
       [PLAN_ENV]: await resolveInside(ctx.root, run.plan),
       [UPDATE_ENV]: mode.update ? 'all' : '',
