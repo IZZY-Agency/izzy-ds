@@ -21,13 +21,15 @@ import { readTextCapped } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { CSS_EXT, MARKUP_EXT, UNSUPPORTED_EXT, classifyProject, type PackageJson } from './project.js';
 import { astroI18nRouting, type I18nRouting } from './scan/astro-config.js';
-import { readStylesheet, type ScannedComment, type ScannedDeclaration } from './scan/declarations.js';
+import { readStylesheet, type ScannedDeclaration } from './scan/declarations.js';
+import { literalFallbacks } from './scan/fallbacks.js';
+import { familyList, namedKind, TYPE_OF } from './scan/grammar.js';
 import { lineAt, lineIndex } from './scan/lines.js';
 import { groupOf, type Group } from './source/constrained.js';
-import { asciiLower, varReferences } from './source/css-tokens.js';
+import { asciiLower } from './source/css-tokens.js';
 import { markupStyleBlocks } from './source/preprocessor-compile.js';
 import { htmlComments } from './source/suppressions.js';
-import { rawKind, rawParts, variableRefs } from './source/value-check.js';
+import { rawKind, rawParts } from './source/value-check.js';
 
 export interface WebScanLimits {
   maxFiles?: number; // files read: package.json files, Astro configs, style and markup files
@@ -64,9 +66,6 @@ const PHYSICAL_MARGIN_PADDING: ReadonlySet<string> = new Set(['margin-left', 'ma
 const NAMES_IN_VALUE = /^(?:transition|transition-property|will-change)$/i;
 const VENDOR_PREFIX = /^-(?:webkit|moz|ms|o)-/;
 
-const TYPE_OF: Readonly<Record<NonNullable<ReturnType<typeof rawKind>>, DtcgType>> = {
-  color: 'color', length: 'dimension', duration: 'duration', font: 'fontFamily', shadow: 'shadow', easing: 'cubicBezier',
-};
 
 // Accessibility test packages (spec §9.2 "existing accessibility tests"): the plan's three, and the other axe runners.
 const A11Y_PACKAGES = ['jest-axe', 'vitest-axe', 'axe-core', 'cypress-axe', 'axe-playwright', 'pa11y', 'pa11y-ci', '@storybook/addon-a11y'];
@@ -88,13 +87,13 @@ const INLINE_MARKERS: readonly [string, RegExp][] = [
 
 // Build output, caches and generated folders: not the project's own source. APP_BUILD is an app's own build folder;
 // OUTPUT_DIR is izzy-ds's generated token output. One rule for every file the scan finds: a path with one of these as
-// any segment is skipped (node_modules is skipped by expandRepoGlobs itself).
+// any segment is pruned during the walk, at every depth, dot entries under it included (node_modules is skipped by
+// expandRepoGlobs itself).
 const APP_BUILD = 'dist';
 const GENERATED_DIRS = [
   '.git', APP_BUILD, 'build', '.astro', '.next', '.svelte-kit', '.output', '.vercel', '.netlify', 'coverage', '.izzy-ds', OUTPUT_DIR,
   'storybook-static',
 ];
-const EXCLUDE = GENERATED_DIRS.flatMap((d) => [`${d}/**`, `**/${d}/**`]);
 // `<style lang>` values the reader reads; any other (sass, stylus) is a language izzy-ds doesn't check.
 const STYLE_LANGS = new Set(['css', 'pcss', 'postcss', 'scss', 'less']);
 
@@ -142,7 +141,8 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
       ...SUPPRESSION_FILES,
       ...SUPPRESSION_FILES.map((f) => `**/${f}`),
     ],
-    EXCLUDE,
+    [],
+    { skipNames: GENERATED_DIRS },
   );
   const manifests: string[] = [];
   const configs: string[] = [];
@@ -161,10 +161,18 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
   // One budget for every file read: the manifests first (the report's first sections), then the configs, then styles.
   const toRead = [...manifests, ...configs, ...styled];
   if (toRead.length > maxFiles) facts.stopped = { read: maxFiles, total: toRead.length };
+  // A config the scan does not read leaves its routing undetermined (T20), never "not configured".
+  for (const file of configs) if (toRead.indexOf(file) >= maxFiles) facts.astroI18n.push({ file, routing: { state: 'undetermined', reason: "not read: past the scan's file budget" } });
   for (const file of toRead.slice(0, maxFiles)) {
     const text = await readCapped(root, file, maxFileBytes, facts);
-    if (text === null) continue;
     const ext = extOf(file);
+    if (text === null) {
+      if (configs.includes(file)) {
+        const why = facts.tooLarge.at(-1) === file ? "larger than the scan's per-file cap" : 'unreadable';
+        facts.astroI18n.push({ file, routing: { state: 'undetermined', reason: `not read: ${why}` } });
+      }
+      continue;
+    }
     if (path.posix.basename(file) === 'package.json') {
       try {
         const parsed: unknown = JSON.parse(text);
@@ -186,14 +194,12 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
       const lines = lineIndex(text);
       const astro = ext === '.astro';
       countMarkers(facts, htmlComments(text, undefined, astro).map((c) => c.body));
-      const comments: ScannedComment[] = [];
       for (const block of markupStyleBlocks(text, astro)) {
         if (block.external || !STYLE_LANGS.has(block.lang)) continue;
         const read = readStylesheet(block.content, { lineComments: block.lang === 'scss' || block.lang === 'less', base: block.contentStart });
-        comments.push(...read.comments);
+        countMarkers(facts, read.comments.map((c) => c.text));
         scanDeclarations(facts, file, read.declarations, lines);
       }
-      countMarkers(facts, comments.map((c) => c.text));
     }
   }
   return facts;
@@ -235,15 +241,6 @@ function safely<T>(read: () => T, fallback: T): T {
   }
 }
 
-// A named value's kind when the whole declaration is one concrete value: no var() and no preprocessor variable in it.
-function concreteKind(value: string): ReturnType<typeof rawKind> {
-  if (value === '') return null;
-  return safely(() => {
-    const refs = variableRefs(value);
-    return refs.custom.length > 0 || refs.preprocessor.length > 0 ? null : rawKind(value);
-  }, null);
-}
-
 function scanDeclarations(facts: WebScanFacts, file: string, decls: readonly ScannedDeclaration[], lines: readonly number[]): void {
   const push = (type: DtcgType, value: string, offset: number, name?: string) =>
     facts.values.push({ type, value, ...(name === undefined ? {} : { name }), file, line: lineAt(lines, offset) });
@@ -251,10 +248,10 @@ function scanDeclarations(facts: WebScanFacts, file: string, decls: readonly Sca
     if (d.prop.startsWith('--') || d.prop.startsWith('$') || (d.prop.startsWith('@') && !d.prop.startsWith('@{'))) {
       let row = facts.tokenFiles.get(file);
       if (row === undefined) facts.tokenFiles.set(file, (row = { root: 0, theme: 0, other: 0, preprocessor: 0, unvalued: 0 }));
-      const kind = concreteKind(d.value);
+      const kind = namedKind(d.value);
       if (kind === null) {
         row.unvalued++;
-        literalFallbacks(d.value, d.valueOffset, push);
+        safely(() => literalFallbacks(d.value, (type, value, offset) => push(type, value, d.valueOffset + offset)), undefined);
         continue;
       }
       if (!d.prop.startsWith('--')) row.preprocessor++;
@@ -265,10 +262,13 @@ function scanDeclarations(facts: WebScanFacts, file: string, decls: readonly Sca
       continue;
     }
     if (d.standard && PHYSICAL_MARGIN_PADDING.has(asciiLower(d.prop))) bump(facts.physicalByFile, file);
-    if (d.standard) {
-      const written = d.written.toLowerCase();
+    // PostCSS (8.5.31, lib/parser.js `decl`, and postcss-scss) moves a leading `_` or `*` hack into raws.before, so
+    // stylelint's rule sees the name without it (T17)
+    const stylelintProp = d.written[0] === '_' || d.written[0] === '*' ? d.written.slice(1) : d.written;
+    if (d.standard && !stylelintProp.startsWith('--')) {
+      const written = stylelintProp.toLowerCase();
       if (!d.inPage && LAYOUT_MAPPED.has(written)) bump(facts.layoutByProperty, written);
-      if (NAMES_IN_VALUE.test(d.written)) {
+      if (NAMES_IN_VALUE.test(stylelintProp)) {
         safely(() => {
           valueParser(d.value).walk((node) => {
             const word = node.type === 'word' ? node.value.toLowerCase() : '';
@@ -280,8 +280,8 @@ function scanDeclarations(facts: WebScanFacts, file: string, decls: readonly Sca
     const group = groupOf(d.prop);
     if (group === null) continue;
     const parts = safely(() => rawParts(d.prop, d.value), []);
-    // a font-family list is one font stack: one value whole, as the proposal reads it
-    if (group === 'typography' && asciiLower(d.prop).replace(VENDOR_PREFIX, '') === 'font-family' && parts.length > 0 && safely(() => rawKind(d.value), null) === 'font') {
+    // a font-family list the rule flags is one font stack, read by its grammar: one value whole, as the proposal reads it
+    if (group === 'typography' && asciiLower(d.prop).replace(VENDOR_PREFIX, '') === 'font-family' && parts.length > 0 && safely(() => familyList(d.value), null) !== null) {
       bump(rawGroups(facts, file), 'typography');
       push('fontFamily', d.value, d.valueOffset);
       continue;
@@ -298,21 +298,6 @@ function rawGroups(facts: WebScanFacts, file: string): Map<Group, number> {
   let groups = facts.rawByFile.get(file);
   if (groups === undefined) facts.rawByFile.set(file, (groups = new Map()));
   return groups;
-}
-
-// The literal fallbacks of a named value that refers to another (`--accent: var(--brand, #369)`): each concrete one is
-// a raw value without a name, at its own place; a fallback that refers further is read the same way.
-function literalFallbacks(value: string, offset: number, push: (type: DtcgType, value: string, offset: number) => void): void {
-  const { references } = safely(() => varReferences(value), { references: [], errors: 0, malformed: 0 });
-  for (const ref of references) {
-    if (ref.fallback === null) continue;
-    const start = ref.end - 1 - ref.fallback.length;
-    const text = ref.fallback.trim();
-    const at = start + (ref.fallback.length - ref.fallback.trimStart().length);
-    const kind = concreteKind(text);
-    if (kind !== null) push(TYPE_OF[kind], text, offset + at);
-    else literalFallbacks(ref.fallback, offset + start, push);
-  }
 }
 
 const MAX_ROWS = 50;

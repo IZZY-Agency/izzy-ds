@@ -135,6 +135,10 @@ export function readStylesheet(text: string, options: ReaderOptions): { declarat
     if (one?.type === TokenType.Ident) {
       prop = String(one.value);
       standard = true;
+    } else if (nameTokens.length === 2 && isDelim(nameTokens[0], '*') && nameTokens[1]!.type === TokenType.Ident) {
+      // the legacy `*` hack: PostCSS reads it as the property after the `*` (an `_` hack is part of the identifier)
+      prop = `*${String(nameTokens[1]!.value)}`;
+      standard = true;
     } else if (one?.type === TokenType.AtKeyword) prop = `@${String(one.value)}`;
     else if (nameTokens.length === 2 && isDelim(nameTokens[0], '$') && nameTokens[1]!.type === TokenType.Ident) prop = `$${String(nameTokens[1]!.value)}`;
     else if (/[#@]\{/.test(written)) prop = written;

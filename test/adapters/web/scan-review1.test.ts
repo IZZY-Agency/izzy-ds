@@ -37,7 +37,8 @@ describe('S01: every read goes through one capped reader and one budget, regular
     const dir = project({ 'package.json': ASTRO, 'astro.config.mjs': 'export default { i18n: { locales: ["en"] } };\n', 'a.css': 'a{}' });
     const facts = await collectWebScan(dir, { maxFiles: 1 });
     expect(facts.stopped).toEqual({ read: 1, total: 3 });
-    expect(facts.astroI18n).toEqual([]);
+    // T20 (review 2): the skipped config's routing is undetermined, never read
+    expect(facts.astroI18n).toEqual([{ file: 'astro.config.mjs', routing: { state: 'undetermined', reason: "not read: past the scan's file budget" } }]);
   });
 });
 
