@@ -1,0 +1,64 @@
+{
+  "version": "2025.10",
+  "name": "IZZY",
+  "description": "IZZY Agency's design tokens, from izzy.agency. © IZZY Agency: the brand values are outside the MIT grant.",
+  "sets": {
+    "foundation": {
+      "sources": [
+        {
+          "$ref": "foundation/scale.tokens.json"
+        },
+        {
+          "$ref": "foundation/semantic.tokens.json"
+        }
+      ]
+    }
+  },
+  "modifiers": {
+    "brand": {
+      "contexts": {
+        "izzy": [
+          {
+            "$ref": "brands/izzy.tokens.json"
+          }
+        ]
+      },
+      "default": "izzy"
+    },
+    "appearance": {
+      "contexts": {
+        "dark": [
+          {
+            "$ref": "appearance/dark.tokens.json"
+          }
+        ],
+        "light": [
+          {
+            "$ref": "appearance/light.tokens.json"
+          }
+        ]
+      },
+      "default": "dark"
+    },
+    "brand-appearance": {
+      "contexts": {
+        "none": []
+      },
+      "default": "none"
+    }
+  },
+  "resolutionOrder": [
+    {
+      "$ref": "#/sets/foundation"
+    },
+    {
+      "$ref": "#/modifiers/brand"
+    },
+    {
+      "$ref": "#/modifiers/appearance"
+    },
+    {
+      "$ref": "#/modifiers/brand-appearance"
+    }
+  ]
+}

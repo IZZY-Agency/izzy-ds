@@ -1,0 +1,75 @@
+{
+  "$description": "IZZY dark appearance: izzy.agency's own palette, plus the owner-approved control border.",
+  "color": {
+    "$type": "color",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "surface": {
+      "page": {
+        "$value": "{palette.neutral.3}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:19 (--bg)"
+      },
+      "raised": {
+        "$value": "{palette.neutral.6}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:20 (--card)"
+      }
+    },
+    "border": {
+      "divider": {
+        "$value": "{palette.neutral.21}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:21 (--border)"
+      },
+      "control": {
+        "$value": "{palette.neutral.45}",
+        "$description": "owner decision 2026-10-26 (dark control border, 3.70:1 on the page and 3.52:1 on raised surfaces)"
+      }
+    },
+    "text": {
+      "default": {
+        "$value": "{palette.neutral.87}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:24 (--fg)"
+      },
+      "body": {
+        "$value": "{palette.neutral.78}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:25 (--fg-body)"
+      },
+      "muted": {
+        "$value": "{palette.neutral.61}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:26 (--muted)"
+      },
+      "link": {
+        "$value": "{palette.amber.82}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:29 (--amber)"
+      },
+      "on-action": {
+        "$value": "{palette.neutral.3}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:21 (.btn-primary color: var(--bg))"
+      }
+    },
+    "action": {
+      "primary": {
+        "$value": "{palette.amber.82}",
+        "$description": "izzy.agency@b078e5c src/styles/components.css:20 (.btn-primary background: var(--amber))"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "{palette.amber.82}",
+        "$description": "izzy.agency@b078e5c src/styles/base.css:46 (:focus-visible outline: 2px solid var(--amber))"
+      }
+    },
+    "status": {
+      "success": {
+        "$value": "{palette.green.79}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:34 (--success)"
+      },
+      "error": {
+        "$value": "{palette.red.64}",
+        "$description": "izzy.agency@b078e5c src/styles/tokens.css:39 (--error)"
+      }
+    }
+  }
+}
