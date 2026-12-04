@@ -1386,28 +1386,40 @@ describe('the scaffold line', { timeout: SLOW }, () => {
     expect(line).not.toContain('…');
   });
 
-  // Issue #35. Invariant: the printed scaffold line is a command the registered CLI accepts: its flags, with real values
-  // in place of the placeholders, parse through Commander's own `init` into the options initCommand reads.
+  // Issue #35, PR #47 review W17. Invariant: the printed scaffold line is a command the registered CLI accepts: every
+  // word of it up to the sentence's comma, with real values in place of the placeholders, goes through Commander's own
+  // parse of the registered `init` (its argument checks included), with a stub action, into the options initCommand reads.
   it('parses, with values for its placeholders, through the registered init command into each required option', async () => {
     const plan = await wire(repo(), { agents: ['claude-code', 'codex'] });
     const line = plan.next[2]!;
     const at = line.indexOf('izzy-ds init ');
     expect(at).toBeGreaterThan(-1);
-    const words = line.slice(at + 'izzy-ds '.length).split(' ');
-    const argv: string[] = [];
-    for (const raw of words) {
-      const w = raw.replace(/[,;.]$/, ''); // the sentence goes on after the command's last word
-      if (!(w === 'init' || w.startsWith('--') || (argv.at(-1)?.startsWith('--') === true && !w.startsWith('(')))) break;
-      const flag = SCAFFOLD_REQUIRED.find((f) => f.placeholder === w && argv.at(-1) === f.flag);
-      argv.push(flag === undefined ? w : VALID[flag.option]);
-      if (w !== raw) break;
-    }
+    const tail = line.slice(at + 'izzy-ds '.length);
+    const end = tail.indexOf(', ');
+    expect(end).toBeGreaterThan(-1); // the sentence goes on after the command, from its first ', ' (a value may hold a comma)
+    const words = tail.slice(0, end).split(' ');
+    const argv = words.map((w, i) => SCAFFOLD_REQUIRED.find((f) => f.placeholder === w && words[i - 1] === f.flag)?.option ?? w)
+      .map((w) => (Object.hasOwn(VALID, w) ? VALID[w as ScaffoldFlag['option']] : w));
     expect(argv.slice(0, 2)).toEqual(['init', '--scaffold']);
-    const init = buildProgram().commands.find((c) => c.name() === 'init')!;
-    const parsed = init.parseOptions(argv.slice(1));
-    expect(parsed.unknown).toEqual([]);
-    const opts = init.opts() as Record<string, unknown>;
-    for (const f of SCAFFOLD_REQUIRED) expect(opts[f.option], f.flag).toBe(VALID[f.option]);
+    const program = buildProgram().exitOverride();
+    const init = program.commands.find((c) => c.name() === 'init')!;
+    init.exitOverride();
+    let opts: Record<string, unknown> | null = null;
+    init.action((o: Record<string, unknown>) => {
+      opts = o; // the stub: the real action would run init
+    });
+    await program.parseAsync(argv, { from: 'user' });
+    for (const f of SCAFFOLD_REQUIRED) expect(opts![f.option], f.flag).toBe(VALID[f.option]);
+  });
+
+  it('a bare word left in the scaffold line is refused by the registered init command (W17)', async () => {
+    const program = buildProgram().exitOverride();
+    const init = program.commands.find((c) => c.name() === 'init')!;
+    init.exitOverride();
+    init.action(() => undefined);
+    init.configureOutput({ writeErr: () => undefined });
+    const argv = ['init', '--scaffold', '--role', 'both', '--locales', 'en', '--source-locale', 'en', '--a11y', 'AA', 'stray'];
+    await expect(program.parseAsync(argv, { from: 'user' })).rejects.toThrow(/too many arguments|excess|unknown/i);
   });
 
   it('is the list init --scaffold requires: all missing are named at once, and the list alone is enough', async () => {
