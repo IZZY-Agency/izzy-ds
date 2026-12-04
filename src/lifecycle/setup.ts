@@ -492,13 +492,22 @@ async function draftConfigOf(
   };
 }
 
+/**
+ * The refusal of a home or `both` scaffold without PRODUCT.md (design §9.1 step 3: impeccable's init writes it before the
+ * scaffold). Example finding 7: true for an agent and for a person at a terminal alike, as /impeccable init is a skill
+ * typed in the agent's chat, which the wire's apply installed, never a shell command.
+ */
+export const PRODUCT_MISSING =
+  `${PRODUCT_PATH} is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), ` +
+  `answer its questions about the product, its platforms, locales and accessibility level, then run init --scaffold again`;
+
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {
-    throw new PlanError('invalid', `${PRODUCT_PATH} is missing; run /impeccable init first`);
+    throw new PlanError('invalid', PRODUCT_MISSING);
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
   let onDisk = await configOnDisk(root);
