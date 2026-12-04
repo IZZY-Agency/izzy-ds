@@ -33,7 +33,8 @@ describe("the matcher's state never outgrows the path (T1-10, T2-7, T3-12, T4-9)
     const huge = Array.from({ length: 400_000 }, () => 'x');
     const work = { steps: 0, cells: 0 };
     expect(segmentsMatch(huge, deep, work)).toBe(false);
-    expect(work).toEqual({ steps: 0, cells: 0 });
+    // review 1 L09: the segments looked at before the refusal are charged as steps; no state cell exists
+    expect(work).toEqual({ steps: deep.length + 1, cells: 0 });
   });
 
   it('globstars between fixed segments do not let the pattern outgrow 2 x path + 1 rows of state', () => {

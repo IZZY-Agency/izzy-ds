@@ -354,8 +354,13 @@ export interface MatchWork {
 }
 /** Whether the `/`-split `rel` matches the workspace pattern's segments (literal, `*` within a segment, `**` across). */
 export function segmentsMatch(pattern: readonly string[], rel: readonly string[], work: MatchWork = { steps: 0 }): boolean {
+  // review 1 L09: the passes over the pattern's segments are charged too, each segment it looks at
   let required = 0;
-  for (const s of pattern) if (s !== '**' && ++required > rel.length) return false; // more fixed segments than the path has
+  for (const s of pattern) {
+    work.steps++;
+    if (s !== '**' && ++required > rel.length) return false; // more fixed segments than the path has
+  }
+  work.steps += pattern.length; // the filter below
   const pat = pattern.filter((s, i) => s !== '**' || pattern[i - 1] !== '**'); // adjacent globstars are one
   const over = () => work.budget !== undefined && work.steps + (work.visits ?? 0) > work.budget && (work.exhausted = true);
   const visit = (seg: string, name: string) => {
@@ -366,8 +371,10 @@ export function segmentsMatch(pattern: readonly string[], rel: readonly string[]
   // the fixed prefix, aligned with the path's start; with no globstar, the whole pattern
   let lo = 0;
   let a = 0;
+  // review 1 L09: the budget is asked after every comparison, a mismatch included (a mismatch once skipped the charge)
   while (lo < pat.length && pat[lo] !== '**') {
-    if (!visit(pat[lo]!, rel[a]!) || over()) return false;
+    const same = visit(pat[lo]!, rel[a]!);
+    if (over() || !same) return false;
     lo++;
     a++;
   }
@@ -376,7 +383,8 @@ export function segmentsMatch(pattern: readonly string[], rel: readonly string[]
   let hi = pat.length;
   let b = rel.length;
   while (pat[hi - 1] !== '**') {
-    if (!visit(pat[hi - 1]!, rel[b - 1]!) || over()) return false;
+    const same = visit(pat[hi - 1]!, rel[b - 1]!);
+    if (over() || !same) return false;
     hi--;
     b--;
   }
@@ -393,7 +401,11 @@ export function segmentsMatch(pattern: readonly string[], rel: readonly string[]
       if (seg === '**') {
         work.visits = (work.visits ?? 0) + 1;
         row[j] = next[j] === 1 || (j < width - 1 && row[j + 1] === 1) ? 1 : 0;
-      } else row[j] = j < width - 1 && next[j + 1] === 1 && visit(seg, rel[a + j]!) ? 1 : 0;
+      } else if (j < width - 1 && next[j + 1] === 1) row[j] = visit(seg, rel[a + j]!) ? 1 : 0;
+      else {
+        work.visits = (work.visits ?? 0) + 1; // review 1 L10: a cell short-circuited to false is inspected too, and charged
+        row[j] = 0;
+      }
     }
     if (over()) return false;
     [next, row] = [row, next];
@@ -429,7 +441,8 @@ async function listingWorkspace(root: string, packageDir: string, kind: Lookup):
       const bad = marker.patterns.find((p) => UNMATCHABLE.test(p) || p.trim() === '' || p.startsWith('/'));
       if (bad !== undefined) return { file: marker.file, undecided: `has a package pattern izzy-ds can't match (${escapeControls(bad)})` };
       const work: MatchWork = { steps: 0, budget: MATCH_BUDGET };
-      const listed = marker.patterns.some((p) => segmentsMatch(p.replace(/^\.\//, '').replace(/\/+$/, '').split('/'), rel, work));
+      // review 1 L09: an exhausted budget stops the scan at once; the lookup then decides nothing
+      const listed = marker.patterns.some((p) => work.exhausted === true || segmentsMatch(p.replace(/^\.\//, '').replace(/\/+$/, '').split('/'), rel, work));
       if (work.exhausted === true) return { file: marker.file, undecided: 'has more package patterns than izzy-ds matches against one package' };
       if (listed) return { dir, file: marker.file };
       if (kind !== 'package') return null;
