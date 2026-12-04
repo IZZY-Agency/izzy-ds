@@ -1093,7 +1093,7 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     for (const [over, flag, given, onDisk, wayOut] of [
       [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"', 'pass --locales en,fr,ar'],
       [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"', 'pass --a11y AA'],
-      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."', 'drop --package-dir'],
+      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."', `drop --package-dir, or set "packageDir" to "web" in ${CONFIG_PATH} yourself`],
     ] as const) {
       const err = await setup(r, { prefix: undefined, ...over } as Partial<SetupOptions>).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
@@ -1104,6 +1104,50 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
       expect((err as Error).message).not.toContain(' update');
     }
     expect(read(r.root, CONFIG_PATH)).toBe(config);
+  });
+});
+
+// Example finding 2. A config with no packageDir key holds the default, not a decision: --package-dir on it plans the
+// config edit that sets the key, shown in the plan diff like any other edit. A config whose key holds another folder
+// is still refused, and the refusal names a way out that works in this version. The config texts are test inputs,
+// laid out by hand as the example app's was.
+describe('--package-dir on a config with no packageDir key', { timeout: SLOW }, () => {
+  const handConfig = (over: Record<string, unknown> = {}) =>
+    `{\n  "version": 1,\n  "role": "both",\n  "prefix": "fx",\n  "sourceLocale": "en",\n  "locales": ["en", "fr", "ar"],\n  "a11yLevel": "AA",\n  "core": { "level": "strict", "gaps": [] }${Object.entries(over).map(([k, v]) => `,\n  ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join('')}\n}\n`;
+  const inWeb = { 'web/package.json': PKG, 'web/package-lock.json': LOCK };
+
+  it('plans the edit that sets packageDir, and plans the rest from that folder', async () => {
+    const r = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig() });
+    const plan = await setup(r, { packageDir: 'web', prefix: undefined, locales: ['en', 'fr', 'ar'] });
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.packageDir).toBe('web');
+    const edit = plan.steps.find((s) => s.kind === 'integrate' && s.path === CONFIG_PATH) as Extract<ApplyStep, { kind: 'integrate' }> | undefined;
+    expect(edit).toBeDefined();
+    expect(edit!.before).toBe(handConfig());
+    expect(edit!.after).toBe(handConfig({ packageDir: 'web' }));
+    expect(edit!.reverse).toEqual({ kind: 'json-unset', pointer: ['packageDir'], value: 'web' });
+    expect(await renderPlanDiff(r.root, plan)).toContain('+  "packageDir": "web"');
+  });
+
+  it('the wire plans the same edit, and refuses another folder the same way', async () => {
+    const r = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig() });
+    const plan = await wire(r, { packageDir: 'web', agents: ['claude-code'] });
+    expect(plan.packageDir).toBe('web');
+    const edit = plan.steps.find((s) => s.kind === 'integrate' && s.path === CONFIG_PATH) as Extract<ApplyStep, { kind: 'integrate' }> | undefined;
+    expect(edit?.after).toBe(handConfig({ packageDir: 'web' }));
+    const other = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig({ packageDir: 'app' }) });
+    const err = await wire(other, { packageDir: 'web', agents: ['claude-code'] }).catch((e: unknown) => e);
+    expect((err as Error).message).toContain(`--package-dir "web" contradicts packageDir "app" in ${CONFIG_PATH}`);
+    expect((err as Error).message).toContain(`drop --package-dir, or set "packageDir" to "web" in ${CONFIG_PATH} yourself`);
+  });
+
+  it('still refuses a packageDir key holding another folder, naming a way out that works today', async () => {
+    const r = await fixtureRepo({ ...inWeb, [CONFIG_PATH]: handConfig({ packageDir: 'app' }) });
+    const err = await setup(r, { packageDir: 'web', prefix: undefined }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as Error).message).toContain(`--package-dir "web" contradicts "app" in ${CONFIG_PATH}`);
+    expect((err as Error).message).toContain(`drop --package-dir, or set "packageDir" to "web" in ${CONFIG_PATH} yourself`);
+    expect((err as Error).message).not.toContain(' update');
   });
 });
 

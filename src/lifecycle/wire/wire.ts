@@ -1,6 +1,7 @@
 // `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It copies the izzy-ds
 // skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins izzy-ds as a dev dependency,
 // then installs impeccable and runs the package manager's install. Nothing is written here.
+import { packageDirStep, packageDirWayOut } from '../config-edit.js';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Adapter } from '../../core/adapter.js';
@@ -77,12 +78,15 @@ async function configPackageDir(root: string): Promise<string | null> {
 /** The wire plan (see the header). `command` is 'init' or Task 13's 'adopt'. */
 export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: WireDeps): Promise<Plan> {
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
-  const configured = await configPackageDir(root);
+  let configured = await configPackageDir(root);
+  // example finding 2: a config with no packageDir key holds the default, so --package-dir plans the edit that sets it
+  const packageDirEdit = configured === null ? null : await packageDirStep(root, opts.packageDir);
+  if (packageDirEdit !== null) configured = opts.packageDir!;
   if (configured !== null) assertPackageDir(configured, CONFIG_PATH); // detect's gate, before its first use
   if (configured !== null && opts.packageDir !== undefined && opts.packageDir !== configured) {
     throw new PlanError(
       'invalid',
-      `--package-dir ${JSON.stringify(opts.packageDir)} contradicts packageDir ${JSON.stringify(configured)} in ${CONFIG_PATH}; drop --package-dir (init plans from the config it finds)`,
+      `--package-dir ${JSON.stringify(opts.packageDir)} contradicts packageDir ${JSON.stringify(configured)} in ${CONFIG_PATH}; init plans from the config it finds, so ${packageDirWayOut(opts.packageDir)}`,
     );
   }
   const packageDir = configured ?? opts.packageDir ?? '.';
@@ -94,7 +98,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   // The run steps come after every file step (the cut A acceptance run): impeccable's install makes the agent folders
   // (.claude/, .claude/skills/) the skill copies write into, and the apply never writes into a folder that appeared
   // mid-apply without its record, so with impeccable first a new repo's apply refused the skill copy.
-  const steps: ApplyStep[] = [...(await skillSteps(agents, deps.pkgRoot)), ...(await agentsSteps(agents, deps.pkgRoot)), gitignoreStep()];
+  const steps: ApplyStep[] = [...(packageDirEdit === null ? [] : [packageDirEdit]), ...(await skillSteps(agents, deps.pkgRoot)), ...(await agentsSteps(agents, deps.pkgRoot)), gitignoreStep()];
   const conflicts: Conflict[] = lockConflict === undefined ? [] : [{ path: lockfile, reason: lockConflict }];
   const manifest = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let pkgJson: string | null = null;

@@ -11,6 +11,7 @@ import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskReg
 import { expandRepoGlobs } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
 import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
+import { packageDirStep, packageDirWayOut } from './config-edit.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
 import type { Adapter } from '../core/adapter.js';
@@ -453,7 +454,11 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   // init --scaffold requires --role, --locales, --source-locale and --a11y, so dropping one fails at once (PR #21
   // review): for those the way out is the configured value
   const wayOut =
-    flag === '--home' ? `to move the pin, run ${cli} sync --ref <tag>; or drop --home` : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
+    flag === '--home'
+      ? `to move the pin, run ${cli} sync --ref <tag>; or drop --home`
+      : flag === '--package-dir'
+        ? packageDirWayOut(given)
+        : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
   throw new PlanError(
     'invalid',
     `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; init plans from the config it finds, so ${wayOut}, then run init --scaffold again`,
@@ -496,7 +501,11 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     throw new PlanError('invalid', `${PRODUCT_PATH} is missing; run /impeccable init first`);
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
-  const onDisk = await configOnDisk(root);
+  let onDisk = await configOnDisk(root);
+  // example finding 2: a config with no packageDir key holds the default, not a decision, so --package-dir plans the
+  // edit that sets the key (a surgical edit of the config, journaled and shown in the diff like any other)
+  const packageDirEdit = onDisk === null ? null : await packageDirStep(root, opts.packageDir);
+  if (onDisk !== null && packageDirEdit !== null) onDisk = { ...onDisk, packageDir: opts.packageDir! };
   if (onDisk !== null) assertPackageDir(onDisk.packageDir, CONFIG_PATH); // detect's gate, before its first use
   if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
@@ -548,7 +557,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     configStep = { kind: 'create', path: CONFIG_PATH, contents: configText(await draftConfigOf(root, opts, { chosen, level, packageDir, consumer, home })), owner: 'project' };
     config = parsedConfig(configStep.contents);
   }
-  const steps: ApplyStep[] = configStep === null ? [] : [configStep];
+  const steps: ApplyStep[] = configStep === null ? (packageDirEdit === null ? [] : [packageDirEdit]) : [configStep];
   const notes: string[] = [];
   const conflicts: Conflict[] = [];
   const hooks: DraftHook[] = [];
