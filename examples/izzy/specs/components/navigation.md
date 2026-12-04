@@ -40,7 +40,7 @@ A hovered link turns `color.text.link` and underlined, over `motion.duration.col
 
 ## Accessibility
 
-Role `navigation`, named "Main navigation" / "Navigation principale". The logo image is decorative (`alt=""`); its link is named by `nav.logoLabel`. The language links are named "Switch to English" / "Passer en anglais" and so on, and the current one has `aria-current="true"`; the current page's link has `aria-current="page"`. Every link takes focus in document order and is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The logo keeps the site's colours, #dddacf and #f5c542, in both appearances: a logotype is exempt from WCAG 1.4.3 and 1.4.11.
+Role `navigation`, named "Main navigation" / "Navigation principale". The logo image is decorative (`alt=""`); its link is named by `nav.logoLabel`. Each language link is named by its visible code, EN or FR (WCAG 2.5.3, label in name; izzy.agency's `aria-label="Switch to English"` hides the code, which axe reports as `label-content-name-mismatch`), and described by the site's text, "Switch to English" / "Passer en anglais", through `aria-describedby`; the current one has `aria-current="true"`; the current page's link has `aria-current="page"`. Every link takes focus in document order and is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The logo keeps the site's colours, #dddacf and #f5c542, in both appearances: a logotype is exempt from WCAG 1.4.3 and 1.4.11.
 
 ## Internationalisation
 

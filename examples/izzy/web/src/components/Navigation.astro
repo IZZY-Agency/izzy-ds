@@ -2,7 +2,8 @@
 // Navigation: the site header, after izzy.agency's Nav.astro and LangSwitcher.astro (src/styles/nav.css at b078e5c):
 // the logo, the main links, the EN/FR switch and the contact link. The example has only the services page of its own,
 // so the other links go to the same pages on izzy.agency, with the site's localized slugs (src/i18n/slugs.ts).
-// The language codes EN and FR are codes, not copy: they carry translate="no" and their own lang.
+// The language codes EN and FR are codes, not copy: they carry translate="no" and their own lang. Each link's name is
+// its visible code (WCAG 2.5.3, label in name); the site's "Switch to English" text is its description.
 // `state: 'focus'` forces focus on the first link for the gallery; it mirrors :focus-visible.
 import Logo from '../assets/Logo.svg';
 import { localeOf, useTranslations } from '../i18n/t';
@@ -50,9 +51,10 @@ const languages = [
       {
         languages.map((l) => (
           <li>
-            <a class="link" href={`/${l.code}/${path}`} hreflang={l.code} lang={l.code} translate="no" aria-label={l.label} aria-current={l.code === locale ? 'true' : undefined}>
+            <a class="link" href={`/${l.code}/${path}`} hreflang={l.code} lang={l.code} translate="no" aria-describedby={`switch-${l.code}`} aria-current={l.code === locale ? 'true' : undefined}>
               {l.code.toUpperCase()}
             </a>
+            <span id={`switch-${l.code}`} hidden>{l.label}</span>
           </li>
         ))
       }
