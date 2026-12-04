@@ -53,5 +53,6 @@ export const printedWord = (s: string, shell: PrintShell = printShell()): string
  */
 export const printedExe = (exe: string, shell: PrintShell = printShell()): string => {
   const word = printedWord(exe, shell);
-  return shell === 'powershell' && word.startsWith("'") ? `& ${word}` : word;
+  // review 1 L08: a double-quoted word (one holding a character line() escapes) is quoted too
+  return shell === 'powershell' && (word.startsWith("'") || word.startsWith('"')) ? `& ${word}` : word;
 };

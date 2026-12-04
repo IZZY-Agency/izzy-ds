@@ -320,7 +320,62 @@ export function asPrinted(step: string, plain: string | readonly string[], print
   const alternatives = [...new Set(plains)].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
   // issue #27 (U3-3): a command that already names its root (` --root ` right after it) is one the engine rendered: that
   // fragment is left as it is, and every other command in the same text is still rewritten
-  return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )(?! --root )`, 'g'), () => printed);
+  const kept = renderedRoots(step);
+  return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )(?! --root )`, 'g'), (m: string, at: number) => (inSpans(kept, at) ? m : printed));
+}
+
+// Review 1 L07. Invariant: a root a rendered command names (the word after ` --root `) is never rewritten, even when
+// its text holds a stored prefix (`npx izzy-ds@<version>` inside a quoted folder name): rewriting there would split the
+// root into several arguments. The spans of those words, read as printedWord writes them: single-quoted parts (a POSIX
+// `'\''` or a PowerShell doubled quote between them), double-quoted parts (a backtick or a backslash escapes the next
+// character; `$(…)` kept whole) and plain characters, up to unquoted white space. Limit (issue #40 is the structural
+// fix): a text naming a root another way than ` --root <word>` isn't recognised.
+function renderedRoots(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  for (let at = text.indexOf(' --root '); at !== -1; at = text.indexOf(' --root ', at + 1)) {
+    // only right after an izzy-ds command word (`izzy-ds@<version>`, a launcher `…izzy-ds` or `…izzy-ds.cmd`, quoted or
+    // not): a ` --root ` inside some other quoted value (issue #27 U3-3) starts no root
+    if (!/izzy-ds(?:@\S+|\.cmd)?['"]?$/.test(text.slice(Math.max(0, at - 4096), at))) continue;
+    const start = at + ' --root '.length;
+    spans.push([start, printedWordEnd(text, start)]);
+  }
+  return spans;
+}
+const inSpans = (spans: readonly [number, number][], at: number) => spans.some(([a, b]) => at >= a && at < b);
+function printedWordEnd(t: string, at: number): number {
+  let k = at;
+  const paren = (from: number): number => {
+    let depth = 0;
+    let j = from;
+    while (j < t.length) {
+      if (t[j] === "'") {
+        const e = t.indexOf("'", j + 1);
+        j = e === -1 ? t.length : e + 1;
+        continue;
+      }
+      if (t[j] === '(') depth++;
+      if (t[j] === ')' && --depth === 0) return j + 1;
+      j++;
+    }
+    return t.length;
+  };
+  while (k < t.length && !/\s/.test(t[k]!)) {
+    const c = t[k]!;
+    if (c === "'") {
+      const e = t.indexOf("'", k + 1);
+      k = e === -1 ? t.length : e + 1;
+    } else if (c === '"') {
+      k++;
+      while (k < t.length && t[k] !== '"') {
+        if (t[k] === '`' || t[k] === '\\') k += 2;
+        else if (t[k] === '$' && t[k + 1] === '(') k = paren(k + 1);
+        else k++;
+      }
+      k++;
+    } else if (c === '\\') k += 2;
+    else k++;
+  }
+  return Math.min(k, t.length);
 }
 
 /**
@@ -410,5 +465,8 @@ export async function printedTexts(root: string, packageDir: string, pkgRoot: st
   const stored = [...new Set([localCli(packageDir), `npx izzy-ds@${kitVersion(pkgRoot)}`])].filter((p) => p !== printed);
   if (stored.length === 0) return (text) => text;
   const at = new RegExp(`(?<=(?:^|[^\\w-])run )(?:${stored.sort((x, y) => y.length - x.length).map(escapeRegExp).join('|')})(?= )`, 'g');
-  return (text) => text.replace(at, () => printed);
+  return (text) => {
+    const kept = renderedRoots(text); // review 1 L07
+    return text.replace(at, (m: string, offset: number) => (inSpans(kept, offset) ? m : printed));
+  };
 }
