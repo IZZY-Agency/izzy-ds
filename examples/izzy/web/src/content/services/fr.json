@@ -1,0 +1,74 @@
+[
+  {
+    "slug": "formation-ia",
+    "num": "001",
+    "title": "Formation IA en entreprise",
+    "subtitle": "Tout le monde a une licence. Personne ne travaille autrement."
+  },
+  {
+    "slug": "agent-readiness-audit",
+    "num": "002",
+    "title": "Audit Agent Readiness",
+    "subtitle": "Les IA peuvent vous citer. Peuvent-elles acheter chez vous ?"
+  },
+  {
+    "slug": "ai-security",
+    "num": "003",
+    "title": "Sécurité IA & durcissement du code",
+    "subtitle": "Sécurité des agents IA et durcissement du code généré par IA."
+  },
+  {
+    "slug": "automatisation-ia-n8n",
+    "num": "004",
+    "title": "Automatisation IA n8n",
+    "subtitle": "Le POC a marché. La production, c'est un autre métier."
+  },
+  {
+    "slug": "ai-visibility-audit",
+    "num": "005",
+    "title": "Audit Visibilité IA",
+    "subtitle": "Premier sur Google. Invisible dans ChatGPT."
+  },
+  {
+    "slug": "ai-integration",
+    "num": "006",
+    "title": "Agents IA & Produits LLM",
+    "subtitle": "On livre de l'intelligence, pas des démos. Des agents qui justifient leur place."
+  },
+  {
+    "slug": "product-engineering",
+    "num": "007",
+    "title": "Ingénierie Full-Stack",
+    "subtitle": "Votre roadmap a déjà glissé. On construit le code qui la débloque."
+  },
+  {
+    "slug": "rescue-scale",
+    "num": "008",
+    "title": "Missions de sauvetage & Durcissement de code IA",
+    "subtitle": "On la fait survivre en production. On la fait survivre à la passation."
+  },
+  {
+    "slug": "product-design",
+    "num": "009",
+    "title": "Design produit",
+    "subtitle": "Des interfaces comprises du premier coup. Et revisitées au centième."
+  },
+  {
+    "slug": "fractional-cto",
+    "num": "012",
+    "title": "CTO fractionné",
+    "subtitle": "Un leadership CTO expérimenté. Zéro approximation."
+  },
+  {
+    "slug": "branding",
+    "num": "014",
+    "title": "Marque & Identité",
+    "subtitle": "La réponse en une phrase. Celle qu'ils retiennent."
+  },
+  {
+    "slug": "long-term-support",
+    "num": "016",
+    "title": "Support & Maintenance longue durée",
+    "subtitle": "Les navigateurs changent. Les hackers essaient. Votre produit continue de tourner."
+  }
+]
