@@ -1,0 +1,58 @@
+---
+// Empty state: a label, a sentence and the next steps, after izzy.agency's 404 page (.error-title, .error-sub and
+// .error-btns, src/pages/404.astro and src/styles/pages.css at b078e5c). Its actions are Buttons.
+import Button from './Button.astro';
+
+interface Props {
+  label: string;
+  description: string;
+  primary: { label: string; href: string };
+  secondary?: { label: string; href: string };
+  /** The heading level of the label within its page: 1 when the empty state is the page (the 404). */
+  level?: 1 | 2;
+}
+
+const { label, description, primary, secondary, level = 2 } = Astro.props;
+const Heading = level === 1 ? 'h1' : 'h2';
+---
+<section class="empty-state">
+  <Heading class="label">{label}</Heading>
+  <p class="description">{description}</p>
+  <div class="actions">
+    <Button label={primary.label} href={primary.href} />
+    {secondary && <Button label={secondary.label} href={secondary.href} variant="secondary" />}
+  </div>
+</section>
+
+<style>
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--izzy-space-stack-md);
+    padding-block: var(--izzy-space-stack-xl);
+    padding-inline: var(--izzy-space-page-gutter);
+    text-align: center;
+  }
+
+  .label {
+    margin: 0;
+    color: var(--muted);
+    font: var(--izzy-typography-eyebrow);
+    letter-spacing: var(--izzy-letter-spacing-eyebrow);
+    text-transform: uppercase;
+  }
+
+  .description {
+    max-inline-size: 60ch;
+    margin: 0;
+    color: var(--fg-body);
+  }
+
+  .actions {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--izzy-space-inline-md);
+  }
+</style>
