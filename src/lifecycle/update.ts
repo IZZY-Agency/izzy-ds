@@ -1,0 +1,209 @@
+// `izzy-ds update` (spec §9.3, §9.5, §12; Plan 3 Task 14): re-plans every kit artifact of a repo izzy-ds set up from the
+// installed izzy-ds (the running package, `pkgRoot`), and its own pin: the skill copies, the spec templates, the AGENTS,
+// CLAUDE, .gitignore and product-facts blocks, the core workflow, the izzy-ds hook entries, the adapters' kit files and
+// dependency pins, impeccable where its skill drifted, and the izzy-ds devDependency, followed by the package manager's
+// install. A kit file the installed version no longer produces is deleted. Every other integration edit is the team's
+// after setup and is never re-applied. Nothing is written here: finalizePlan decides each step against the manifest
+// (an unmodified kit file is replaced, a locally edited one is the conflict `modified locally`).
+import path from 'node:path';
+import semver from 'semver';
+import type { Adapter } from '../core/adapter.js';
+import { loadCompat } from '../core/compat.js';
+import { CONFIG_PATH, ConfigError, loadConfig, type Config } from '../core/config.js';
+import { packageRoot } from '../core/package-root.js';
+import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
+import type { PlanStep } from '../core/seams.js';
+import { ciWorkflowStep } from './ci/workflow.js';
+import { assertPackageDir } from './detect.js';
+import { isMissing, pathExists, readTextOptional } from './errno.js';
+import { checkImpeccableRecord, impeccableInstall } from './impeccable.js';
+import { cliCommand, kitVersion } from './package.js';
+import { finalizePlan } from './plan/finalize.js';
+import { blockKey, loadManifest } from './plan/manifest.js';
+import { MANIFEST_PATH } from './plan/paths.js';
+import { DEPENDENCY_MANIFESTS, OwnershipError } from './plan/ownership.js';
+import { assertRunAllowed } from './plan/run.js';
+import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan, type PlanDraft } from './plan/types.js';
+import { assertRepoTop } from './repo-top.js';
+import { plannedContents } from './setup.js';
+import { AGENTS_MARKER, CLAUDE_IMPORT, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './wire/agents.js';
+import { devDependencyStep, installStep } from './wire/deps.js';
+import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './wire/gitignore.js';
+import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
+import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
+import { SKILL_DIRS, skillSteps } from './wire/skill.js';
+import { packageInfo } from './wire/wire.js';
+
+export interface UpdateOptions {
+  createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
+}
+export interface UpdateDeps {
+  adapters: readonly Adapter[];
+  pkgRoot?: string;
+  env?: NodeJS.ProcessEnv; // locates the per-user folder for finalizePlan's gates; default process.env
+}
+
+export const DROPPED_NOTE = 'already applied at setup; update never re-applies integration edits';
+export const UP_TO_DATE = 'up to date';
+
+// setup's lists (setup.ts): the spec templates it copies and the agents with an izzy-ds hook
+const SPEC_TEMPLATES = ['component.md', 'pattern.md'] as const;
+const TEMPLATES_AT = '.izzy-ds/templates/specs';
+const HOOK_HOSTS_BY_AGENT = { 'claude-code': '.claude/settings.json', codex: '.codex/hooks.json' } as const;
+
+// A hook host's text, read never past HOOK_HOST_MAX: TOO_LARGE past it, null when absent (setup's rule).
+async function hookHostText(root: string, rel: string): Promise<string | null | typeof TOO_LARGE> {
+  try {
+    const read = await readTextCapped(root, rel, HOOK_HOST_MAX);
+    return read.tooLarge ? TOO_LARGE : read.text;
+  } catch (e) {
+    if (isMissing(e)) return null;
+    throw e;
+  }
+}
+
+/** The update plan (see the header). Throws PlanError('invalid') for a repo izzy-ds didn't set up or an older izzy-ds. */
+export async function planUpdate(root: string, opts: UpdateOptions, deps: UpdateDeps): Promise<Plan> {
+  await assertRepoTop(root);
+  const pkgRoot = deps.pkgRoot ?? packageRoot();
+  const version = kitVersion(pkgRoot);
+  const manifest = await loadManifest(root);
+  if (manifest.kit === '') {
+    throw new PlanError('invalid', `no izzy-ds manifest in this repository (${MANIFEST_PATH}): update changes only what izzy-ds set up; set it up first with init or adopt`);
+  }
+  if (semver.lt(version, manifest.kit)) {
+    throw new PlanError('invalid', `installed izzy-ds ${version} is older than the one that set up this repo (${manifest.kit})`);
+  }
+  let config: Config;
+  try {
+    config = await loadConfig(root);
+  } catch (e) {
+    if (e instanceof ConfigError) throw new PlanError('invalid', `${CONFIG_PATH}: ${e.message}`);
+    if (isMissing(e)) throw new PlanError('invalid', `${CONFIG_PATH} is missing; update plans from the config setup wrote`);
+    throw e;
+  }
+  const packageDir = config.packageDir;
+  assertPackageDir(packageDir, CONFIG_PATH); // detect's gate, before its first use
+  const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
+  const compat = await loadCompat();
+  const cli = await cliCommand(root, packageDir, pkgRoot);
+
+  // the agents the kit set up: those whose izzy-ds skill copies the manifest records
+  const agents = (Object.keys(SKILL_DIRS) as AgentId[]).filter((a) => Object.keys(manifest.files).some((p) => p.startsWith(`${SKILL_DIRS[a]}/`)));
+
+  const steps: ApplyStep[] = [];
+  const conflicts: Conflict[] = [];
+  const hooks: DraftHook[] = [];
+  const notes: string[] = [];
+
+  // 1. the skill copies, the AGENTS.md and CLAUDE.md blocks, the .gitignore block (the wire's)
+  steps.push(...(await skillSteps(agents, pkgRoot)), ...(await agentsSteps(agents, pkgRoot)), gitignoreStep());
+  const kitBlocks: Record<string, string> = {
+    [blockKey('AGENTS.md', AGENTS_MARKER)]: await agentsBlock(pkgRoot),
+    [blockKey('CLAUDE.md', CLAUDE_IMPORT_MARKER)]: CLAUDE_IMPORT,
+    [blockKey('.gitignore', STATE_IGNORE_MARKER)]: gitignoreBlock(),
+  };
+  // 2. the spec templates (setup's)
+  for (const file of SPEC_TEMPLATES) {
+    const source = `templates/specs/${file}`;
+    steps.push({ kind: 'create', path: `${TEMPLATES_AT}/${file}`, contents: await readTextSafe(pkgRoot, source), owner: 'kit', source });
+  }
+  // 3. a home's product-facts block
+  if (config.role !== 'consumer') {
+    steps.push(productFactsStep(config));
+    kitBlocks[blockKey(PRODUCT_PATH, PRODUCT_FACTS_MARKER)] = productFactsBlock(config);
+  }
+  // 4. the core workflow
+  steps.push(ciWorkflowStep(pm, packageDir));
+  // 5. the izzy-ds hook entries, in the hosts that exist
+  for (const agent of Object.keys(HOOK_HOSTS_BY_AGENT) as (keyof typeof HOOK_HOSTS_BY_AGENT)[]) {
+    const host = HOOK_HOSTS_BY_AGENT[agent];
+    if (!(await pathExists(path.join(root, ...host.split('/'))))) continue;
+    const made = hookConfigStep(agent, await hookHostText(root, host), packageDir);
+    if ('kind' in made) steps.push(made);
+    else conflicts.push(made);
+    hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host });
+  }
+  // 6. the izzy-ds pin: the exact running version (spec §9.5), before the adapters so their pins edit the text it leaves
+  const pkgJsonPath = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
+  const pkgJson = await readTextOptional(root, pkgJsonPath);
+  if (pkgJson === null) conflicts.push({ path: pkgJsonPath, reason: `${pkgJsonPath} is missing; izzy-ds installs as a pinned dev dependency, so create it first` });
+  else {
+    const dep = devDependencyStep(pkgJson, version, packageDir);
+    if ('kind' in dep) steps.push(dep);
+    else conflicts.push(dep);
+  }
+  // 7. each configured adapter's install steps, as an adoption sees them; only the kit's own kinds are kept
+  const dependencyManifests = new Set([pkgJsonPath, ...DEPENDENCY_MANIFESTS.slice(1)]);
+  let dropped = false;
+  for (const p of Object.keys(config.platforms)) {
+    const adapter = deps.adapters.find((a) => a.platform === p);
+    if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
+    let planned: PlanStep[];
+    try {
+      planned = await adapter.installSteps({ root, config, mode: 'adopt', packageManager: pm, plannedFiles: await plannedContents(root, steps) });
+    } catch (e) {
+      if (e instanceof Error) throw new PlanError('invalid', `${p}: ${e.message}`);
+      throw e;
+    }
+    for (const s of planned) {
+      const keep =
+        (s.kind === 'create' && s.owner === 'kit') ||
+        s.kind === 'managed-block' ||
+        (s.kind === 'integrate' && dependencyManifests.has(s.path)) ||
+        (s.kind === 'run' && runAllowed(s.command, compat, pm, packageDir));
+      if (keep) steps.push(s);
+      else dropped = true;
+    }
+  }
+  if (dropped) notes.push(DROPPED_NOTE);
+  // 8. a kit file the installed version no longer produces
+  const produced = new Set(steps.flatMap((s) => (s.kind === 'create' && s.owner === 'kit' ? [s.path] : [])));
+  for (const [p, rec] of Object.entries(manifest.files)) {
+    if (!produced.has(p)) steps.push({ kind: 'delete', path: p, digest: rec.digest, description: `Delete ${p}: izzy-ds ${version} no longer produces it` });
+  }
+  // 9. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin)
+  const findings = await checkImpeccableRecord(root, manifest, cli, packageDir);
+  const repair = agents.filter((a) => findings.some((f) => f.agent === a && f.state !== 'ok'));
+  const impeccable = repair.length === 0 ? null : impeccableInstall(compat, repair);
+  if (impeccable !== null) {
+    steps.push(impeccable.step);
+    hooks.push(...impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })));
+    for (const f of findings) if (repair.includes(f.agent) && f.message !== null) notes.push(f.state === 'drift' ? `error: ${f.message}` : f.message);
+  }
+  // 10. the package manager's install, while the plan keeps an edit of package.json: the lockfile changes only through it
+  const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
+  steps.push(install);
+  const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[] }) => s === install && !decided.steps.some((k) => k.kind === 'integrate' && k.path === pkgJsonPath);
+
+  const draft = (draftNotes: string[]): PlanDraft => ({
+    command: 'update',
+    phase: 'update',
+    createdAt: opts.createdAt,
+    packageManager: pm,
+    packageDir,
+    steps,
+    conflicts: lockConflict === undefined ? conflicts : [...conflicts, { path: lockfile, reason: lockConflict }],
+    hooks,
+    notes: draftNotes,
+    next: [],
+    kitBlocks,
+    skip,
+    // the adapters' runs go with the file steps they finish; impeccable's repair stands alone
+    runsNeedFileSteps: (s) => impeccable === null || s !== impeccable.step,
+    reads: [lockfile],
+  });
+  const plan = await finalizePlan(root, draft(notes), pkgRoot, deps.env);
+  if (plan.steps.length > 0 || plan.conflicts.length > 0) return plan;
+  return finalizePlan(root, draft([UP_TO_DATE, ...notes]), pkgRoot, deps.env);
+}
+
+function runAllowed(argv: string[], compat: Awaited<ReturnType<typeof loadCompat>>, pm: Parameters<typeof assertRunAllowed>[2], packageDir: string): boolean {
+  try {
+    assertRunAllowed(argv, compat, pm, packageDir, 'update');
+    return true;
+  } catch (e) {
+    if (e instanceof OwnershipError) return false;
+    throw e;
+  }
+}

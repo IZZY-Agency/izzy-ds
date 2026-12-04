@@ -4,7 +4,7 @@
 // built yet in this version. Each accepts any options and arguments, so the line a plan or the AGENTS.md block names
 // reaches this message rather than an option error. `init` is built (Plan 3 Task 12, src/cli/commands/init.ts), and so is
 // `adopt` (Task 13, src/cli/commands/adopt.ts), whose run with no flags is the adoption scan: there is no `scan` command,
-// and `attest` (Plan 2 Task 13, src/cli/commands/attest.ts).
+// `attest` (Plan 2 Task 13, src/cli/commands/attest.ts), and `update` (Plan 3 Task 14, src/cli/commands/update.ts).
 import type { Command } from 'commander';
 import pkg from '../../../package.json' with { type: 'json' };
 import { exitCodeTwo, processIO } from '../command-io.js';
@@ -12,7 +12,6 @@ import { exitCodeTwo, processIO } from '../command-io.js';
 const notYet = `this command isn't built yet in izzy-ds ${pkg.version}`;
 export const NOT_BUILT = {
   trust: { description: 'trust this repository for the izzy-ds hook (not built yet)', message: notYet },
-  update: { description: 'plan an update of the config or the kit (not built yet)', message: notYet },
   migrate: { description: 'plan a migration wave (not built yet)', message: notYet },
   remove: { description: 'plan removing izzy-ds (not built yet)', message: notYet },
   doctor: { description: 'diagnose the setup (not built yet)', message: notYet },

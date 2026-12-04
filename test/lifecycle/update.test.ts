@@ -1,0 +1,327 @@
+// Plan 3 Task 14: `izzy-ds update` re-plans the kit's own files and the izzy-ds pin from the installed izzy-ds. Every repo,
+// package.json, lockfile, PRODUCT.md, owner, adapter stub and version here is a labelled test input; the token source
+// comes from Plan 1's basic fixture (test/fixtures/tokens/basic). A "package root" is a temp copy of this package's own
+// templates/ and skills/ with a test-input package.json, so a test can change a template or the version. Each repo is
+// set up by Task 12's real wire and setup plans, applied by the real apply engine with a fake runner (no command runs).
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { applyCommand, type ConfirmDeps } from '../../src/cli/commands/apply.js';
+import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
+import { updateCommand } from '../../src/cli/commands/update.js';
+import { buildProgram } from '../../src/cli/program.js';
+import { CONFIG_PATH } from '../../src/core/config.js';
+import { loadCompat } from '../../src/core/compat.js';
+import { packageRoot } from '../../src/core/package-root.js';
+import { blockDigest } from '../../src/lifecycle/plan/blocks.js';
+import type { InstallContext, PlanStep } from '../../src/core/seams.js';
+import { devDependencyPinsStep } from '../../src/lifecycle/wire/deps.js';
+import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
+import { neutralNpx } from '../../src/lifecycle/package.js';
+import { applyPlan } from '../../src/lifecycle/plan/apply.js';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
+import { PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
+import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { printShell, printedWord } from '../../src/lifecycle/shell.js';
+import { planUpdate } from '../../src/lifecycle/update.js';
+import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { tempDir } from '../helpers/temp.js';
+import { copyFixture } from '../helpers/tokens-fixture.js';
+import { fakeIO } from '../support/repo.js';
+import { lifecycleStub } from './helpers/adapter-stub.js';
+import { fakeRunner } from './helpers/apply-fixture.js';
+import { readTreeAndFolders } from './helpers/tree.js';
+
+const DATE = '2026-12-05'; // test input
+const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
+const LATER = `${DATE}T10:00:00.000Z`; // test input: the update's planning time
+const OWNER = '@octo-org/design-system'; // test input
+const PRODUCT = '# Product (test input)\n\nA fixture product for the update tests.\n';
+const SLOW = 120_000; // each test plans and applies whole wire and setup plans; other workers load this machine
+const PNPM = 'pnpm@9.15.0'; // test input: an exact packageManager field
+// test inputs: the lockfiles detection reads
+const LOCKS = { npm: ['package-lock.json', '{ "lockfileVersion": 3 }\n'], pnpm: ['pnpm-lock.yaml', "lockfileVersion: '9.0'\n"] } as const;
+type Pm = keyof typeof LOCKS;
+
+const write = (root: string, rel: string, data: string) => {
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), data);
+};
+const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+const userEnv = (): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
+
+/** A package root at `version` (test input): this package's templates/ and skills/, copied. */
+function pkgRootAt(version: string): string {
+  const dir = tempDir('izzy-ds-pkg-');
+  for (const sub of ['templates', 'skills']) fs.cpSync(path.join(packageRoot(), sub), path.join(dir, sub), { recursive: true });
+  write(dir, 'package.json', JSON.stringify({ name: 'izzy-ds', version }, null, 2) + '\n');
+  return dir;
+}
+const VERSION = JSON.parse(read(packageRoot(), 'package.json')).version as string;
+
+interface Repo {
+  root: string;
+  env: NodeJS.ProcessEnv;
+  pkg: string; // the package root the repo was set up with
+}
+
+// the web stub's kit file and a tool pin it adds to package.json (test inputs); `tool` is the version it pins
+const STUB_FILE = 'src/izzy-ds/web-setup.txt';
+const TOOL = '@acme/lint-tool'; // test input
+interface StubOpts {
+  tool?: string;
+  pbxproj?: boolean; // in an update (mode adopt) it also plans an integrate on an Xcode project
+}
+function webStub(o: StubOpts = {}) {
+  return lifecycleStub('web', {
+    detect: true,
+    installSteps: (ctx: InstallContext): PlanStep[] => {
+      const steps: PlanStep[] = [{ kind: 'create', path: STUB_FILE, contents: 'web setup (test input)\n', owner: 'kit' }];
+      if (o.tool !== undefined) {
+        const text = ctx.plannedFiles.get('package.json') ?? read(ctx.root, 'package.json');
+        const pin = devDependencyPinsStep(text, [[TOOL, o.tool]]);
+        if ('kind' in pin) steps.push(pin);
+      }
+      if (o.pbxproj === true && ctx.mode === 'adopt') {
+        steps.push({ kind: 'integrate', path: 'App.xcodeproj/project.pbxproj', before: '', after: 'pbxproj (test input)\n', description: 'an Xcode edit (test input)' });
+      }
+      return steps;
+    },
+  });
+}
+
+async function applied(r: Repo, plan: Plan, pkgRoot = r.pkg): Promise<void> {
+  expect(plan.conflicts).toEqual([]);
+  await recordPlan(r.root, plan, r.env);
+  await writePlan(r.root, plan, r.env, { pkgRoot });
+  const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner, pkgRoot });
+  expect(result.status).toBe('applied');
+}
+
+/** A repo set up by izzy-ds `version` (wire, then setup), every plan applied (test inputs throughout). */
+async function setUp(o: { version?: string; pm?: Pm; stub?: StubOpts; pkgJson?: Record<string, unknown> } = {}): Promise<Repo> {
+  const root = await copyFixture('basic');
+  fs.rmSync(path.join(root, CONFIG_PATH));
+  const pm = o.pm ?? 'npm';
+  const pkgJson = { name: '@acme/web-app', version: '1.0.0', private: true, ...(pm === 'pnpm' ? { packageManager: PNPM } : {}), ...o.pkgJson };
+  write(root, 'PRODUCT.md', PRODUCT);
+  write(root, 'package.json', JSON.stringify(pkgJson, null, 2) + '\n');
+  write(root, LOCKS[pm][0], LOCKS[pm][1]);
+  const r: Repo = { root, env: userEnv(), pkg: pkgRootAt(o.version ?? VERSION) };
+  await applied(r, await planWire(root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], pkgRoot: r.pkg, env: r.env }));
+  const setup: SetupOptions = { createdAt: PLANNED, mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', owners: [OWNER], prefix: 'fx', agents: ['claude-code'] };
+  await applied(r, await planSetup(root, setup, { adapters: [webStub(o.stub)], pkgRoot: r.pkg, env: r.env }));
+  return r;
+}
+
+const update = (r: Repo, pkgRoot: string, stub: StubOpts = {}) => planUpdate(r.root, { createdAt: LATER }, { adapters: [webStub(stub)], pkgRoot, env: r.env });
+const fileStep = (plan: Plan, p: string) => plan.steps.find((s) => s.kind !== 'run' && s.kind !== 'set-platform-config' && s.path === p);
+const runs = (plan: Plan) => plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : []));
+const treeDigest = async (root: string) => createHash('sha256').update(JSON.stringify(await readTreeAndFolders(root))).digest('hex');
+
+describe('planUpdate', { timeout: SLOW }, () => {
+  it('replaces an unmodified kit file with the installed template, and keeps a locally edited one as a conflict', async () => {
+    const r = await setUp();
+    const next = pkgRootAt(VERSION);
+    write(next, 'templates/specs/component.md', read(next, 'templates/specs/component.md') + '\nA new template line (test input).\n');
+    write(next, 'templates/specs/pattern.md', read(next, 'templates/specs/pattern.md') + '\nAnother new line (test input).\n');
+    const edited = read(r.root, '.izzy-ds/templates/specs/pattern.md') + '\nThe team edited this (test input).\n';
+    write(r.root, '.izzy-ds/templates/specs/pattern.md', edited);
+    const plan = await update(r, next);
+    const step = fileStep(plan, '.izzy-ds/templates/specs/component.md');
+    expect(step?.kind === 'create' ? step.contents : null).toBe(read(next, 'templates/specs/component.md'));
+    expect(plan.conflicts).toEqual([{ path: '.izzy-ds/templates/specs/pattern.md', reason: 'modified locally' }]);
+    expect(read(r.root, '.izzy-ds/templates/specs/pattern.md')).toBe(edited);
+  });
+
+  it('deletes a kit file the installed izzy-ds no longer produces', async () => {
+    const r = await setUp();
+    const next = pkgRootAt(VERSION);
+    fs.rmSync(path.join(next, 'skills/izzy-ds/unslop.md'));
+    const plan = await update(r, next);
+    const step = fileStep(plan, '.claude/skills/izzy-ds/unslop.md');
+    expect(step?.kind).toBe('delete');
+    expect(step?.kind === 'delete' ? step.digest : null).toBe((await loadManifest(r.root)).files['.claude/skills/izzy-ds/unslop.md']!.digest);
+  });
+
+  it("drops an adapter's other integration edits with the note", async () => {
+    const r = await setUp();
+    const plan = await update(r, pkgRootAt(VERSION), { pbxproj: true });
+    expect(fileStep(plan, 'App.xcodeproj/project.pbxproj')).toBeUndefined();
+    expect(plan.notes).toContain('already applied at setup; update never re-applies integration edits');
+  });
+
+  for (const pm of ['npm', 'pnpm'] as const) {
+    it(`plans a compat bump of a tool in package.json as its integrate and the ${pm} install`, async () => {
+      const r = await setUp({ pm, stub: { tool: '1.0.0' } });
+      expect(JSON.parse(read(r.root, 'package.json')).devDependencies[TOOL]).toBe('1.0.0');
+      const plan = await update(r, pkgRootAt(VERSION), { tool: '1.1.0' });
+      const step = fileStep(plan, 'package.json');
+      expect(step?.kind).toBe('integrate');
+      expect(JSON.parse(step?.kind === 'integrate' ? step.after : '{}').devDependencies[TOOL]).toBe('1.1.0');
+      expect(runs(plan).at(-1)).toEqual(PM_COMMANDS[pm].install);
+      expect(plan.conflicts).toEqual([]);
+    });
+
+    it(`re-pins izzy-ds 9.9.8 to the running 9.9.9, then the ${pm} install`, async () => {
+      const r = await setUp({ pm, version: '9.9.8' });
+      expect(JSON.parse(read(r.root, 'package.json')).devDependencies['izzy-ds']).toBe('9.9.8');
+      expect((await loadManifest(r.root)).kit).toBe('9.9.8');
+      const plan = await update(r, pkgRootAt('9.9.9'));
+      expect(plan.kitVersion).toBe('9.9.9');
+      const step = fileStep(plan, 'package.json');
+      expect(JSON.parse(step?.kind === 'integrate' ? step.after : '{}').devDependencies['izzy-ds']).toBe('9.9.9');
+      expect(runs(plan).at(-1)).toEqual(PM_COMMANDS[pm].install);
+      expect(plan.steps.indexOf(step!)).toBeLessThan(plan.steps.length - 1);
+    });
+  }
+
+  it('installs impeccable again when its skill on disk is not the bundle the manifest recorded', async () => {
+    const r = await setUp();
+    await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
+    write(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.10.0\n---\n# impeccable (test input)\n');
+    const plan = await update(r, pkgRootAt(VERSION));
+    const expected = impeccableInstall(await loadCompat(), ['claude-code']);
+    expect(runs(plan)).toContainEqual(expected.step.command);
+    for (const h of expected.hooks) expect(plan.hooks).toContainEqual(h);
+  });
+
+  it('is up to date the second time, once the impeccable skill is the recorded bundle', async () => {
+    const r = await setUp();
+    await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
+    write(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.11.1\n---\n# impeccable (test input)\n');
+    const next = pkgRootAt(VERSION);
+    write(next, 'templates/specs/component.md', read(next, 'templates/specs/component.md') + '\nA new template line (test input).\n');
+    const first = await update(r, next);
+    expect(first.steps.length).toBeGreaterThan(0);
+    await applied(r, first, next);
+    const second = await update(r, next);
+    expect(second.steps).toEqual([]);
+    expect(second.conflicts).toEqual([]);
+    expect(second.notes).toEqual(['up to date']);
+  });
+
+  it('refuses an installed izzy-ds older than the one that set up the repo', async () => {
+    const r = await setUp({ version: '9.9.8' });
+    const before = await treeDigest(r.root);
+    const refused = await update(r, pkgRootAt('9.9.7')).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(PlanError);
+    expect((refused as PlanError).code).toBe('invalid');
+    expect((refused as PlanError).message).toBe('installed izzy-ds 9.9.7 is older than the one that set up this repo (9.9.8)');
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+});
+
+// a ConfirmDeps for tests: `isTTY`, and the answers it types in order (test inputs)
+function confirmer(isTTY: boolean, answers: string[] = []): ConfirmDeps & { asked: string[] } {
+  const asked: string[] = [];
+  return { isTTY, asked, confirm: async (text) => (asked.push(text), answers.shift() ?? '') };
+}
+
+describe('izzy-ds update and apply', { timeout: SLOW }, () => {
+  // team text between planted izzy-ds markers in AGENTS.md, with the manifest's digest planted to match it (test inputs)
+  async function planted(): Promise<{ r: Repo; team: string; next: string }> {
+    const r = await setUp();
+    const content = 'Team text the kit never wrote (test input).';
+    const team = `<!-- izzy-ds:begin izzy-ds -->\n${content}\n<!-- izzy-ds:end izzy-ds -->\n`;
+    write(r.root, 'AGENTS.md', `# Agents (test input)\n\n${team}`);
+    const m = await loadManifest(r.root);
+    await saveManifest(r.root, { ...m, blocks: { ...m.blocks, [blockKey('AGENTS.md', 'izzy-ds')]: blockDigest(content) } });
+    return { r, team, next: pkgRootAt(VERSION) };
+  }
+
+  it('marks a block holding team text needs-confirmation, prints its diff, and apply refuses it without a terminal', async () => {
+    const { r, next } = await planted();
+    const io = fakeIO(r.root, r.env);
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    const plan = await readPlan(r.root);
+    const step = fileStep(plan, 'AGENTS.md');
+    expect(step?.kind === 'managed-block' ? step.confirm : null).toBe('needs-confirmation');
+    expect(io.stdout.join('')).toContain('+++ b/AGENTS.md');
+    const before = read(r.root, 'AGENTS.md');
+    const tree = await treeDigest(r.root);
+    const apply = fakeIO(r.root, r.env);
+    expect(await applyCommand({}, apply, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
+    expect(apply.stderr.join('')).toContain('izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes');
+    expect(read(r.root, 'AGENTS.md')).toBe(before);
+    expect(await treeDigest(r.root)).toBe(tree);
+  });
+
+  it('refuses a wrong typed answer and writes nothing; the answer update applies it', async () => {
+    const { r, next } = await planted();
+    expect(await updateCommand({}, fakeIO(r.root, r.env), { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    const tree = await treeDigest(r.root);
+    const wrong = confirmer(true, ['yes']);
+    expect(await applyCommand({}, fakeIO(r.root, r.env), { confirm: wrong, runner: fakeRunner().runner, pkgRoot: next })).toBe(1);
+    expect(wrong.asked).toEqual(['Type update to apply this plan: ']);
+    expect(await treeDigest(r.root)).toBe(tree);
+    expect(await applyCommand({}, fakeIO(r.root, r.env), { confirm: confirmer(true, ['update']), runner: fakeRunner().runner, pkgRoot: next })).toBe(0);
+    expect(read(r.root, 'AGENTS.md')).not.toContain('Team text the kit never wrote');
+  });
+
+  it('applies the marked plan with --yes and no terminal', async () => {
+    const { r, next } = await planted();
+    expect(await updateCommand({}, fakeIO(r.root, r.env), { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    expect(await applyCommand({ yes: true }, fakeIO(r.root, r.env), { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(0);
+    expect(read(r.root, 'AGENTS.md')).not.toContain('Team text the kit never wrote');
+  });
+
+  it('asks nothing about a kit block that holds the installed text, and tells the reader the pinned apply to run', async () => {
+    const r = await setUp();
+    const next = pkgRootAt(VERSION);
+    write(next, 'templates/specs/component.md', read(next, 'templates/specs/component.md') + '\nA new template line (test input).\n');
+    const io = fakeIO(r.root, r.env);
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    const plan = await readPlan(r.root);
+    // AGENTS.md's block already holds the installed izzy-ds's text (kitBlocks): no step, nothing to confirm
+    expect(fileStep(plan, 'AGENTS.md')).toBeUndefined();
+    expect(plan.steps.some((s) => 'confirm' in s && s.confirm === 'needs-confirmation')).toBe(false);
+    // no local install at this version: the neutral pinned form, naming the real root and the reviewed plan
+    const cli = neutralNpx(VERSION, fs.realpathSync.native(r.root), printShell());
+    expect(io.stdout.join('').trimEnd().split('\n').at(-1)).toBe(`next: ${cli} apply --plan ${printedWord(plan.digest)}`);
+    const apply = fakeIO(r.root, r.env);
+    expect(await applyCommand({}, apply, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(0);
+    expect(read(r.root, '.izzy-ds/templates/specs/component.md')).toContain('A new template line (test input).');
+  });
+
+  it("asks about a kit block from an older template too (the kit can regenerate only its current text), and --yes applies it", async () => {
+    const r = await setUp();
+    const next = pkgRootAt(VERSION);
+    write(next, 'templates/agents/agents-block.md', read(next, 'templates/agents/agents-block.md') + '\nA new kit line (test input).\n');
+    expect(await updateCommand({}, fakeIO(r.root, r.env), { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    const step = fileStep(await readPlan(r.root), 'AGENTS.md');
+    expect(step?.kind === 'managed-block' ? step.confirm : null).toBe('needs-confirmation');
+    expect(await applyCommand({ yes: true }, fakeIO(r.root, r.env), { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(0);
+    expect(read(r.root, 'AGENTS.md')).toContain('A new kit line (test input).');
+  });
+
+  it('refuses a repository izzy-ds never set up, writing nothing', async () => {
+    const root = await copyFixture('basic');
+    write(root, 'package.json', '{ "name": "plain", "version": "1.0.0" }\n');
+    write(root, 'package-lock.json', LOCKS.npm[1]);
+    const before = await treeDigest(root);
+    const io = fakeIO(root, userEnv());
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: pkgRootAt(VERSION) })).toBe(2);
+    expect(io.stderr.join('')).toMatch(/^izzy-ds update: no izzy-ds manifest/);
+    expect(await treeDigest(root)).toBe(before);
+  });
+
+  it('refuses an older izzy-ds from the command, writing nothing', async () => {
+    const r = await setUp({ version: '9.9.8' });
+    const before = await treeDigest(r.root);
+    const io = fakeIO(r.root, r.env);
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: pkgRootAt('9.9.7') })).toBe(2);
+    expect(io.stderr.join('')).toBe('izzy-ds update: installed izzy-ds 9.9.7 is older than the one that set up this repo (9.9.8)\n');
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  it('is a built command', () => {
+    expect(Object.keys(NOT_BUILT)).not.toContain('update');
+    const cmd = buildProgram().commands.find((c) => c.name() === 'update');
+    expect(cmd?.description()).not.toMatch(/not built/);
+  });
+});
