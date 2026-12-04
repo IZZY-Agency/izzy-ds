@@ -22,6 +22,7 @@ import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
 import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { blockKey, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
+import { plansMadeHere } from '../../src/lifecycle/plan/consent.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, type Plan } from '../../src/lifecycle/plan/types.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
@@ -580,6 +581,38 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
     expect(await adoptCommand({ level: 'web=observe', reason: REASON }, o, { adapters: [] })).toBe(2);
     expect(o.stderr.join('')).toContain('adopt --wire');
     expect(o.stderr.join('')).toContain('adopt --import --role <home|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>');
+  });
+});
+
+describe('review round 1: a pair of files is published whole or not at all (D02, D03)', { timeout: SLOW }, () => {
+  it.skipIf(process.platform === 'win32')('D03: a link at plan.diff refuses the plan before plan.json is replaced or its digest recorded', async () => {
+    const r = repo({ 'docs/notes.md': '# Team notes (test input)\n' });
+    expect(await adoptCommand({ wire: true, agents: 'codex' }, io(r.root, r.env), { adapters: [] })).toBe(0);
+    const previous = read(r.root, PLAN_PATH);
+    const recorded = await plansMadeHere(r.root, r.env);
+    fs.rmSync(path.join(r.root, PLAN_DIFF_PATH));
+    fs.symlinkSync(path.join(r.root, 'docs/notes.md'), path.join(r.root, PLAN_DIFF_PATH)); // test input: a same-user link
+    const later = Object.assign(io(r.root, r.env), { now: () => `${DATE}T10:00:00.000Z` }); // another planning run
+    expect(await adoptCommand({ wire: true, agents: 'claude-code' }, later, { adapters: [] })).toBe(2);
+    expect(later.stderr.join('')).toContain(PLAN_DIFF_PATH);
+    expect(read(r.root, PLAN_PATH)).toBe(previous);
+    expect(read(r.root, 'docs/notes.md')).toBe('# Team notes (test input)\n');
+    expect(await plansMadeHere(r.root, r.env)).toEqual(recorded);
+  });
+
+  it.skipIf(process.platform === 'win32')('D02: a link at the page refuses --propose before the proposal is replaced', async () => {
+    const r = repo({ 'docs/page.html': '<p>team page (test input)</p>\n' });
+    const web = stub('web', { detect: true, scan: { values: [{ type: 'color', value: '#3366ff', name: '--brand', file: 'src/app.css', line: 1 }] } });
+    expect(await adoptCommand({ propose: true }, io(r.root, r.env), { adapters: [web] })).toBe(0);
+    const previous = read(r.root, PROPOSAL_PATH);
+    fs.rmSync(path.join(r.root, PAGE_PATH));
+    fs.symlinkSync(path.join(r.root, 'docs/page.html'), path.join(r.root, PAGE_PATH)); // test input: a same-user link
+    const more = stub('web', { detect: true, scan: { values: [{ type: 'color', value: '#ff0000', name: '--alert', file: 'src/app.css', line: 2 }] } });
+    const o = io(r.root, r.env);
+    expect(await adoptCommand({ propose: true }, o, { adapters: [more] })).toBe(2);
+    expect(o.stderr.join('')).toContain(PAGE_PATH);
+    expect(read(r.root, PROPOSAL_PATH)).toBe(previous);
+    expect(read(r.root, 'docs/page.html')).toBe('<p>team page (test input)</p>\n');
   });
 });
 

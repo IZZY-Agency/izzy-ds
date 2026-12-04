@@ -9,7 +9,7 @@
 // A planning run writes only .izzy-ds/plan.json and plan.diff, after recording the plan's digest in this user's
 // per-user record (recordPlan), as init does. Two phase flags, a refusal or an error exit 2 and write nothing; a plan
 // with conflicts exits 1; anything else 0. A platform whose adoption scan isn't built yet makes the scan phases exit 2.
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
@@ -28,7 +28,6 @@ import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { cliCommand, kitVersion, printedCli, readerPath } from '../../lifecycle/package.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
-import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
@@ -112,6 +111,20 @@ async function packageDirOf(root: string): Promise<string> {
   }
 }
 
+// Review D02: the proposal and its page are written as a pair, so each destination is checked first: absent or a
+// regular file (writeFileSafe refuses a link only when it reaches it, after the first was replaced). A crash between the
+// two writes leaves a new proposal beside the old page; running --propose again renders the page from it (the
+// developer's decisions are kept by mergeProposal).
+async function assertPairDestinations(root: string, rels: readonly string[], again: string): Promise<void> {
+  const real = await realpath(root);
+  for (const rel of rels) {
+    const st = await lstat(path.join(real, ...rel.split('/'))).catch(() => null);
+    if (st !== null && !st.isFile()) {
+      throw new UnsafePathError(rel, `${rel} is ${st.isSymbolicLink() ? 'a link' : 'not a regular file'}; izzy-ds replaces only a regular file there, and wrote neither ${rels.join(' nor ')}: remove it, then run ${again}`);
+    }
+  }
+}
+
 async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter[], deps: AdoptDeps): Promise<0> {
   const scan = await runScan(root, naming(adapters));
   const packageDir = await packageDirOf(root);
@@ -129,6 +142,7 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
   const proposal = mergeProposal(clusterValues(scanMembers(scan)), existing === null ? null : parseProposal(existing));
   const html = renderApprovalPage(proposal, scan.platforms);
   await assertPlainAdoptionFolders(root); // again, just before the writes
+  await assertPairDestinations(root, [PROPOSAL_PATH, PAGE_PATH], `${await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd)} adopt --propose`); // review D02: both checked before either is replaced
   await writeFileSafe(root, PROPOSAL_PATH, JSON.stringify(proposal, null, 2) + '\n');
   await writeFileSafe(root, PAGE_PATH, html);
   const cli = await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd);
@@ -230,7 +244,7 @@ async function adoptBody(opts: AdoptCliOptions, io: CommandIO, deps: AdoptDeps):
       return 0;
     }
     // the digest is recorded before plan.json is written (Task 3, round 8b), as init does
-    await recordPlan(root, plan, io.env);
+    // writePlan records the digest once both destinations are checked (review D03)
     await writePlan(root, plan, io.env, { cwd: deps.cwd ?? io.root, ...(deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }) });
     await report(root, io, plan, deps.pkgRoot, deps.cwd, 'izzy-ds adopt');
     return plan.conflicts.length > 0 ? 1 : 0;
