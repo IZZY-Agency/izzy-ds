@@ -1,0 +1,58 @@
+---
+spec: izzy-ds/component@1
+name: Card
+status: stable
+platforms: [web]
+built-from: []
+tokens:
+  web: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.link, color.text.muted, letter-spacing.label, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.surface, size.target.web, space.stack.xl, space.stack.xs, typography.label, typography.title]
+states: [default, hover]
+a11y:
+  role: article
+  min-target: { web: 24px }
+i18n:
+  expansion: 40%
+  rtl: none
+implementations:
+  web: web/src/components/Card.astro
+fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
+---
+
+## Purpose
+
+One service in the services list: its number, title, subtitle and a link to its page. It is built from izzy.agency's services list (`.acc-num`, `.acc-title`, `.acc-subtitle` and the "VIEW DETAILS" link of src/components/Accordion.astro at b078e5c) on the bordered card of the site's product grid (`.product-card`). Use it for an item that leads to its own page; it is not an accordion and doesn't expand.
+
+## Anatomy
+
+An `<article>` with a `border.width.default` border of `color.border.divider` on `color.surface.page`, square corners (`radius.surface`), `space.stack.xl` padding and `space.stack.xs` between its parts:
+
+- the number (`num`, e.g. 001) in `color.text.link`, `typography.label` at normal weight with `letter-spacing.nav`, marked `translate="no"`;
+- the title, a heading (`h3` by default, `h2` when the page asks), in `typography.title`;
+- the subtitle in `color.text.body`;
+- the link `accordion.viewDetails` in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction.
+
+## Variants and states
+
+- `default`: as in Anatomy.
+- `hover`: the title and the link turn `color.text.link` (the site's `.product-card:hover .product-card-title` and `.btn-secondary`). The gallery forces it with `data-state="hover"`, which mirrors `:hover`.
+
+The colour change takes `motion.duration.color` with `motion.easing.standard`; with Reduce Motion it is instant.
+
+## Accessibility
+
+Role `article`; its title is a heading, so the list reads as a sequence of headed items. The link's accessible name is its text followed by the title (`aria-labelledby` on the link and the title), so twelve "VIEW DETAILS" links each name their service. The link takes focus in document order and shows the global focus ring. It is at least 24px in each direction (`a11y.min-target`). Every text pair passes AA in both appearances (tokens/contrast.json).
+
+## Internationalisation
+
+The title and subtitle come from `src/content/services/{locale}.json` and the link text from `src/i18n/{locale}.json`; the number and the slug stay as the site has them in every locale. Text wraps; nothing truncates. In right-to-left the card's content starts on the right; nothing flips, since it has no icon, and its padding and borders are logical.
+
+## Platform mapping
+
+Web: an `<article>` with a heading and a native `<a>`.
+
+## Do's and don'ts
+
+- Do keep the site's own number and slug: the curated list has gaps (010, 011, 013, 015 are left out), and the numbers stay traceable to the site.
+- Do give each card's heading the level its page needs.
+- Don't make the whole card one link: the subtitle stays selectable text, and the link stays one clear target.
+- Don't show a service's tags or description: they name vendors and products.
