@@ -88,6 +88,73 @@ export async function launcherRuns(root: string, packageDir: string, platform: N
   return wrapperReaches(head, path.join(modules, '.bin'), target);
 }
 
+// The shell words of `code` (a wrapper's text, its backslashes already turned to `/`), each kept as written, quotes
+// included; `;`, `&`, `|`, `(`, `)`, `<`, `>` and white space end a word. Null when a quote, a backtick or a `$(` never
+// closes: such a text isn't read in full.
+export function shellWords(code: string): string[] | null {
+  const words: string[] = [];
+  let i = 0;
+  // the end of the quoted, backticked or `$(`-opened part starting at `at`, or -1
+  const close = (at: number): number => {
+    const c = code[at]!;
+    if (c === "'") {
+      const end = code.indexOf("'", at + 1);
+      return end === -1 ? -1 : end + 1;
+    }
+    if (c === '`') {
+      const end = code.indexOf('`', at + 1);
+      return end === -1 ? -1 : end + 1;
+    }
+    if (c === '"') {
+      let k = at + 1;
+      while (k < code.length && code[k] !== '"') {
+        if (code[k] === '$' && code[k + 1] === '(') {
+          k = close(k);
+          if (k === -1) return -1;
+        } else if (code[k] === '`') {
+          k = close(k);
+          if (k === -1) return -1;
+        } else k++;
+      }
+      return k >= code.length ? -1 : k + 1;
+    }
+    // `$(`: to its matching `)`, quotes and nested `$(` inside kept whole
+    let k = at + 2;
+    let depth = 1;
+    while (k < code.length) {
+      const d = code[k]!;
+      if (d === "'" || d === '"' || d === '`') {
+        k = close(k);
+        if (k === -1) return -1;
+      } else if (d === '$' && code[k + 1] === '(') {
+        k = close(k);
+        if (k === -1) return -1;
+      } else {
+        if (d === '(') depth++;
+        if (d === ')' && --depth === 0) return k + 1;
+        k++;
+      }
+    }
+    return -1;
+  };
+  while (i < code.length) {
+    if (/[\s;&|()<>]/.test(code[i]!)) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < code.length && !/[\s;&|()<>]/.test(code[i]!)) {
+      const c = code[i]!;
+      if (c === "'" || c === '"' || c === '`' || (c === '$' && code[i + 1] === '(')) {
+        i = close(i);
+        if (i === -1) return null;
+      } else i++;
+    }
+    words.push(code.slice(start, i));
+  }
+  return words;
+}
+
 // Codex re-check 3 S3-7. Invariant: a wrapper launcher counts only when every path in it that ends in the package's bin
 // (`…izzy-ds/<bin>`, either slash) resolves, from the `.bin` folder its `$basedir` / `%~dp0` / `%dp0%` stands for, to the
 // real path of the installed bin script itself; at least one must. A stale wrapper into an old virtual-store copy
@@ -106,8 +173,16 @@ async function wrapperReaches(head: string, binDir: string, target: string): Pro
   // `basedir=\`cygpath -w "$basedir"\``, pnpm's `link="$0"` … `basedir=$link`, `SET dp0=%~dp0`). A stale wrapper assigning
   // an old install's folder (`basedir=/old/node_modules/.bin`) is refused. Limit: variables that only read each other, with
   // no `$0` anywhere, are not refused here; the path check below still requires the bin they lead to.
-  const assignedValues = (name: string): string[] =>
-    [...code.matchAll(new RegExp(`(?:^|[\\s;()|&@])(?:export\\s+|set\\s+"?)?${name}=([^\\n]*)`, 'gim'))].map((m) => m[1]!);
+  // Review 1 L06. Invariant: every assignment is found, whatever shares its line: the code is split into shell words
+  // (quotes, `$(…)` and backticks kept whole), and each word that starts `<name>=` (a batch `SET` word too, quoted or
+  // not) is one assignment, its value the rest of the word. A wrapper that doesn't split (an unclosed quote or `$(`)
+  // is no launcher the kit reads in full, so it isn't one (the coordinator's ruling: anything else falls back).
+  const words = shellWords(code);
+  if (words === null) return false;
+  const assignedValues = (name: string): string[] => {
+    const at = new RegExp(`^"?${name}=`, 'i');
+    return words.filter((w) => at.test(w)).map((w) => w.replace(at, ''));
+  };
   const assigned = (name: string, seen: ReadonlySet<string> = new Set()): boolean => {
     const values = assignedValues(name);
     return (
