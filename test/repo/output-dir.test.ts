@@ -33,6 +33,7 @@ const ALLOWED: readonly Allowed[] = [
   { file: 'src/lifecycle/plan/run.ts', value: 'dist', count: 1, reason: "(b) the kit's own CLI, <pkgRoot>/dist/cli/index.js, that an allowed izzy-ds command runs" },
   { file: 'src/adapters/web/install.ts', value: 'node_modules/storybook/dist/bin/dispatcher.js', count: 1, reason: "(c) Storybook's CLI as its package's bin field names it" },
   { file: 'src/adapters/web/project.ts', value: 'dist', count: 1, reason: "(c) an app's own build folder, which findWebPackageDirs skips" },
+  { file: 'src/adapters/web/scan.ts', value: 'dist', count: 1, reason: "(c) an app's own build folder, which the adoption scan skips" },
 ];
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

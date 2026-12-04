@@ -3,7 +3,8 @@ import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { adapters } from '../../../src/adapters/index.js';
-import { NotBuiltError, webAdapter } from '../../../src/adapters/web/index.js';
+import { webAdapter } from '../../../src/adapters/web/index.js';
+import { webScan } from '../../../src/adapters/web/scan.js';
 import { webInstallSteps } from '../../../src/adapters/web/install.js';
 import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
@@ -57,13 +58,8 @@ describe('webAdapter', () => {
     expect(await webAdapter.dependencies(ctx, ['src/main.scss'])).toEqual({ 'src/main.scss': ['src/_spacing.scss'] });
   });
 
-  it('refuses the adoption scan, which is not built yet, rather than return empty data; the install steps are Task 15\'s', async () => {
-    const scan = await webAdapter.scan(fixture('web-source')).catch((e: unknown) => e);
-    expect(scan).toBeInstanceOf(NotBuiltError);
-    expect(scan).toMatchObject({
-      name: 'NotBuiltError',
-      message: "the web adoption scan isn't built yet (Plan 4 Task 14); set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
-    });
+  it('scans for adoption with webScan (Task 14) and installs with Task 15\'s steps', async () => {
+    expect(await webAdapter.scan(fixture('web-source'))).toEqual(await webScan(fixture('web-source')));
     expect(webAdapter.installSteps).toBe(webInstallSteps);
   });
 });
