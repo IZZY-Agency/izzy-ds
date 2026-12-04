@@ -31,6 +31,7 @@ export interface Adapter<O = unknown> {
   tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
   dependencies(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]> | null>; // file -> import closure; null = can't resolve (spec §7.1)
   scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  readonly scanNotBuilt?: true; // set only while scan() isn't built (it then throws a NotBuiltError)
   installSteps(ctx: InstallContext): Promise<PlanStep[]>;
 }
 

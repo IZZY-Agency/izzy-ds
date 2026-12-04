@@ -1,8 +1,6 @@
 // The adoption proposal (Task 11): a project's raw values clustered into candidate tokens, which the developer names,
 // tiers and approves on the approval page before izzy-ds writes a DTCG token source from them (dtcg.ts).
 // Nothing here invents a value: every cluster holds values the project wrote, and a name is only ever proposed.
-import { lstat } from 'node:fs/promises';
-import path from 'node:path';
 import { differenceEuclidean } from 'culori';
 import { z } from 'zod';
 import { isValidTokenName, platformNames, type DtcgType } from '../../core/names.js';
@@ -13,6 +11,7 @@ import type { Platform } from '../../core/types.js';
 import { RESERVED_SEGMENTS } from '../../tokens/dtcg.js';
 import { APPEARANCES, type Appearance } from '../../tokens/resolver.js';
 import { jsonValueProblem } from '../json.js';
+import { assertOwnPath } from './own-path.js';
 import { PlanError } from '../plan/types.js';
 import type { ScanResult } from './scan.js';
 import { dimensionPx, dtcgValue, fontFamilies, oklabOf, parseColor, srgbHex } from './values.js';
@@ -23,17 +22,11 @@ export const PAGE_PATH = '.izzy-ds/adoption/proposal.html';
 
 /**
  * `.izzy-ds/adoption/` is izzy-ds's own: the proposal is read from it and the approval page written into it only while
- * `.izzy-ds` and `adoption` are plain folders (or absent), never through a link to another folder of the repository,
- * where a write would replace a team file with no plan or rollback copy (PR #21 review, A4-2). Asked before the read and
+ * `.izzy-ds` and `adoption` are plain folders (or absent), spelled exactly (own-path.ts). Asked before the read and
  * again just before the write.
  */
 export async function assertPlainAdoptionFolders(root: string): Promise<void> {
-  for (const rel of ['.izzy-ds', '.izzy-ds/adoption']) {
-    const st = await lstat(path.join(root, ...rel.split('/'))).catch(() => null);
-    if (st === null) return; // absent: nothing below it to reach
-    if (st.isSymbolicLink()) throw new PlanError('invalid', `${rel} is a symbolic link; izzy-ds reads and writes ${PAGE_PATH} only in a plain folder of its own. Replace the link with a folder, then run the command again`);
-    if (!st.isDirectory()) throw new PlanError('invalid', `${rel} is a file, not a folder; fix or delete ${rel}, then run the command again`);
-  }
+  await assertOwnPath(root, '.izzy-ds/adoption', 'folder', `reads and writes ${PAGE_PATH}`);
 }
 export type ProposalSection = 'palette' | 'type' | 'spacing' | 'radius' | 'unclassified';
 export const PROPOSAL_SECTIONS = ['palette', 'type', 'spacing', 'radius', 'unclassified'] as const satisfies readonly ProposalSection[];
