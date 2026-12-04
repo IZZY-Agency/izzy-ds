@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "web": {
+    "--bg": "color.surface.page",
+    "--card": "color.surface.raised",
+    "--border": "color.border.divider",
+    "--fg": "color.text.default",
+    "--fg-body": "color.text.body",
+    "--muted": "color.text.muted"
+  }
+}

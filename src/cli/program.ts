@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import pkg from '../../package.json' with { type: 'json' };
 import { register as registerApply } from './commands/apply.js';
+import { register as registerAttest } from './commands/attest.js';
 import { register as registerBuild } from './commands/build.js';
 import { register as registerCheck } from './commands/check.js';
 import { register as registerInit } from './commands/init.js';
@@ -15,6 +16,7 @@ export function buildProgram(): Command {
     .option('--root <dir>', 'the project root (default: the nearest folder at or above this one with .izzy-ds/config.json, within the git work tree)')
     .exitOverride();
   registerApply(program);
+  registerAttest(program);
   registerBuild(program);
   registerCheck(program);
   registerInit(program);

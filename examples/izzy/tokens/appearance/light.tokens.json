@@ -1,0 +1,75 @@
+{
+  "$description": "IZZY light appearance, option \"B · Daylight terminal\", chosen by IZZY on 2026-10-26.",
+  "color": {
+    "$type": "color",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "surface": {
+      "page": {
+        "$value": "{palette.neutral.94}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": page background)"
+      },
+      "raised": {
+        "$value": "{palette.neutral.100}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": card/surface)"
+      }
+    },
+    "border": {
+      "divider": {
+        "$value": "{palette.neutral.85}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": divider)"
+      },
+      "control": {
+        "$value": "{palette.neutral.55}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": form-field border)"
+      }
+    },
+    "text": {
+      "default": {
+        "$value": "{palette.neutral.6}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": heading/text)"
+      },
+      "body": {
+        "$value": "{palette.neutral.21}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": body)"
+      },
+      "muted": {
+        "$value": "{palette.neutral.39}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": muted)"
+      },
+      "link": {
+        "$value": "{palette.amber.40}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": link)"
+      },
+      "on-action": {
+        "$value": "{palette.amber.82}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": amber label)"
+      }
+    },
+    "action": {
+      "primary": {
+        "$value": "{palette.neutral.6}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": ink button)"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "{palette.neutral.21}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": focus ring)"
+      }
+    },
+    "status": {
+      "success": {
+        "$value": "{palette.green.40}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": success text)"
+      },
+      "error": {
+        "$value": "{palette.red.37}",
+        "$description": "owner decision 2026-10-26 (option \"B · Daylight terminal\": error text)"
+      }
+    }
+  }
+}
