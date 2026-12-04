@@ -411,7 +411,7 @@ describe('runRenderedStage through runCheck: errors', () => {
     const states = gallery('web')!;
     let mode: 'ok' | 'silent' | 'broken' = 'ok';
     const web = webStub({
-      run: (stage, scope) => (stage === 'source' ? [] : mode === 'silent' && scope.files.length > 0 ? [] : mode === 'broken' && (scope.all || scope.files.length > 0) ? [setup] : states(stage, scope)),
+      run: (stage, scope) => (stage === 'source' ? [] : mode === 'silent' && !scope.all && scope.files.length > 0 ? [] : mode === 'broken' && (scope.all || scope.files.length > 0) ? [setup] : states(stage, scope)),
     });
     const files: CheckScope = { all: false, files: ['src/app/page.tsx'], components: [] };
     await go(root, { scope: files }, { deps: { adapters: [web] } });
