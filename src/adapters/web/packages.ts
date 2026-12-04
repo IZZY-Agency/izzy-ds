@@ -141,12 +141,12 @@ export function repoOf(dir: string): string {
 
 /**
  * The default bound of a lookup from `dir`, the one every tool lookup uses: Node's walk to the filesystem root, but a
- * package.json is read only when its real path lies in the repo (`repoOf(dir)`) or in izzy-ds's own install (its own
- * dependencies, which already run). So a package above the repo, or one linked out of it, is refused, never read; and
- * so is one with files committed to git in the repo (`trackedIn`).
+ * package.json is read only when its real path lies in the repo or in izzy-ds's own install (its own dependencies,
+ * which already run). So a package above the repo, or one linked out of it, is refused, never read; and so is one with
+ * files committed to git in the repo (`trackedIn`). The repo is `repo` when the caller knows it (the izzy-ds root a
+ * command runs in: on a first scaffold its .izzy-ds/config.json is still only planned, issue #31), else `repoOf(dir)`.
  */
-export function projectBound(dir: string): PackageBound {
-  const repo = repoOf(dir);
+export function projectBound(dir: string, repo: string = repoOf(dir)): PackageBound {
   const readRoots = [repo, (kitRoot ??= packageRoot())];
   const real = readRoots.map(realOrNull).filter((r): r is string => r !== null);
   return {
@@ -418,7 +418,7 @@ export async function findPackage(dir: string, name: string, bound?: PackageBoun
  * that hides its manifest still counts); null when it isn't installed or names no version. PackageReadRefused when its
  * package.json may not be read.
  */
-export async function installedVersion(dir: string, name: string): Promise<string | null> {
-  const found = await findPackage(dir, name);
+export async function installedVersion(dir: string, name: string, bound?: PackageBound): Promise<string | null> {
+  const found = await findPackage(dir, name, bound);
   return typeof found?.json.version === 'string' ? found.json.version : null;
 }

@@ -778,7 +778,7 @@ coverage web  23 source units · 0 components, 0 states, 0 configurations (0 cac
 0 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 0 not-run (0 blocking) · 0 ci-only → exit 0
 ```
 
-In a hand setup without a gallery, pass `--stage spec freshness source`. Without `--stage`, the check also runs the `rendered` stage. A project with no `platforms.web.options.rendered` gets one `NOT-RUN web:rendered:setup` unit that names the option to set; a project whose Playwright has no Chromium gets `NOT-RUN web:rendered:browser`, with the install command of the project's own Playwright; a project with no spec for web, or a gallery with no states, gets `web:rendered:specs` or `web:rendered:gallery`. A `strict` check exits 1 for any of them.
+In a hand setup without a gallery, pass `--stage spec freshness source`. Without `--stage`, the check also runs the `rendered` stage. A project with no `platforms.web.options.rendered` gets one `NOT-RUN web:rendered:setup` unit that names the option to set; a project whose Playwright has no Chromium gets `NOT-RUN web:rendered:browser`, with the install command of the project's own Playwright; a project with no spec for web, or a gallery with no states, gets `web:rendered:specs` or `web:rendered:gallery`. A `strict` check exits 1 for any of them. A project whose build fails, or whose server never answers, gets `ERROR web:rendered:build` or `ERROR web:rendered:server` with the exit code or the time it waited, and the check exits 2 at every enforcement level.
 
 What each stage checks:
 

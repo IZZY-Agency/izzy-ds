@@ -8,7 +8,7 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { isCI } from '../core/env.js';
-import { readTextSafe, sha256, writeFileSafe } from '../core/safe-fs.js';
+import { readTextSafe, removeFileSafe, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { GitError, trackedCacheFiles } from './git.js';
 
@@ -121,7 +121,9 @@ const unitResult = z
 
 // Format 2 (PR #37 review G01): entries hold the stored screenshot repair command (cliCommand's form, no --root). A
 // format 1 entry may name the checkout it was written in, so it is never read.
-const CACHE_FORMAT = 2;
+// Format 3 (PR #47 review W06): a format 2 '@platform' entry may hold a files call's unanswered [], which reads as a
+// completed platform-wide answer, so no format 2 entry is read either.
+const CACHE_FORMAT = 3;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {
@@ -232,4 +234,9 @@ export async function writeCache(root: string, key: string, digest: string, resu
   } catch {
     return false;
   }
+}
+
+/** Removes the entry for `key`, so no later run reads it. Absent, or not removable: nothing to do (a miss is not an error). */
+export async function dropCache(root: string, key: string): Promise<void> {
+  await removeFileSafe(root, entryPath(key)).catch(() => undefined);
 }

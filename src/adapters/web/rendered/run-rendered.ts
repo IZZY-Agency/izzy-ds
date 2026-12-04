@@ -13,7 +13,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
-import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../../core/types.js';
+import type { Spec } from '../../../core/seams.js';
+import type { CheckUnitResult, Finding, Gap, RenderConfig, Tier } from '../../../core/types.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
@@ -48,7 +49,13 @@ export const RENDERED_SETUP_UNIT = 'web:rendered:setup';
 const SETUP = RENDERED_SETUP_UNIT;
 const SPECS = 'web:rendered:specs';
 const BROWSER = 'web:rendered:browser';
+// The project's own build and server: an operational failure, each its own error unit with its detail (issue #33;
+// PR #47 review W01): exit 2 at every enforcement level, never excused by a gap
+const BUILD = 'web:rendered:build';
+const SERVER = 'web:rendered:server';
 const GALLERY = 'web:rendered:gallery';
+// a call that owes the platform-wide answer, for a project with no route: nothing platform-wide to render
+const ROUTES = 'web:rendered:routes';
 const IMPECCABLE = 'web:rendered:impeccable';
 const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
 const STORYBOOK_A11Y_LEVEL = 'web:rendered:storybook-a11y:wcag-level';
@@ -319,7 +326,7 @@ export function impeccableByUnit(units: RenderUnit[], out: ImpeccableOut, root: 
 async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
   if (units.length === 0) return { byId: new Map(), unit: null };
   // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
-  const browser = await impeccableBrowserEnv(p.dir);
+  const browser = await impeccableBrowserEnv(p.dir, process.env, { root: p.root });
   if ('error' in browser) return impeccableByUnit(units, { error: browser.error }, p.root);
   let out: ImpeccableOut;
   try {
@@ -497,6 +504,43 @@ export async function runConfig(root: string, run: RunLayout, update: boolean): 
   ].join('\n');
 }
 
+// The rendered stage's own prerequisites: a not-run one stops the stage, so an update records nothing
+const STAGE_UNIT = /^web:rendered:(setup|specs|browser|gallery)$/;
+/** A missing spec state's unit, as check's stateCoverage names it. */
+export const COVERAGE_PREFIX = 'web:coverage:';
+
+/**
+ * The results that refuse an update (`izzy-ds web update-screenshots`): an error; a not-run stage prerequisite; a
+ * screenshot unit that didn't record its screenshot (F04); a spec state with no gallery entry (uncoveredStates).
+ * runRendered publishes nothing when one exists, and the updater names each and exits 2.
+ */
+export function updateBlockers(results: readonly CheckUnitResult[]): CheckUnitResult[] {
+  return results.filter((u) => u.outcome === 'error' ||
+    (u.outcome === 'not-run' && (STAGE_UNIT.test(u.unit) || u.unit.startsWith(COVERAGE_PREFIX))) ||
+    (u.unit.endsWith('#screenshot') && u.outcome !== 'pass'));
+}
+
+/**
+ * Each declared state of each web spec in `components` that the discovered gallery gives no entry, as the not-run
+ * unit check's stateCoverage names (`web:coverage:<component>/<state>`), except one a configured gap names exactly, as
+ * check's evaluation excuses it. Read from the gallery itself, so no other not-run unit can hide it (PR #47 review W05).
+ */
+export function uncoveredStates(specs: readonly Spec[], components: readonly string[], entries: readonly { component: string; state: string }[], gaps: readonly Gap[]): CheckUnitResult[] {
+  const given = new Set(entries.map((e) => JSON.stringify([e.component, e.state])));
+  const excused = new Set(gaps.map((g) => g.unit));
+  const out: CheckUnitResult[] = [];
+  for (const name of [...new Set(components)].sort()) {
+    const spec = specs.find((s) => s.name === name); // the first, as the graph takes it
+    for (const state of spec?.states ?? []) {
+      const unit = `${COVERAGE_PREFIX}${name}/${state}`;
+      if (given.has(JSON.stringify([name, state])) || excused.has(unit)) continue;
+      out.push({ unit, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [],
+        detail: 'the gallery gives no entry for this state, so no screenshot was recorded or published' });
+    }
+  }
+  return out;
+}
+
 /**
  * An update run's screenshots go to the run folder; each one its unit recorded is written to SCREENSHOTS_DIR through
  * writeFileSafe, so a linked folder or a linked screenshot there is refused, never written through (F02). Returns the
@@ -517,7 +561,9 @@ async function publishScreenshots(root: string, run: RunLayout, recorded: { shot
 
 /**
  * The rendered stage of a web project. `mode.update` writes every screenshot (izzy-ds web update-screenshots).
- * Throws nothing a project can cause: what stops the stage is the `web:rendered:setup` unit's error.
+ * Throws nothing a project can cause. A prerequisite the project did not meet is a not-run unit that names it (no rendered
+ * options, no spec, no browser, a failed build, a server that never answers); anything else that stops the stage is
+ * the `web:rendered:setup` unit's error.
  */
 export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { update: boolean } = { update: false }): Promise<CheckUnitResult[]> {
   const r = ctx.options.rendered;
@@ -547,10 +593,13 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     // A project with nothing to render says so in every call that owes the platform-wide answer, a file-scoped one
     // included: an empty answer there would be cached as the platform's pass (Codex review of PR #29, F03). A project
     // that has web specs answers a call naming none of them with nothing.
-    return platformWide && webSpecs.length === 0 && r.routes.length === 0
+    // A call that owes it, for a project with specs but no route, confirms the empty platform-wide answer with a pass
+    // unit, which check caches as one (PR #47 review W12); a call for components only is answered with nothing.
+    if (!platformWide) return [];
+    return webSpecs.length === 0 && r.routes.length === 0
       ? [plain(SPECS, 'not-run', 'no component spec lists web, so there is nothing to render; ' +
         "write a spec for each web component (its platforms list web) and give it states in the gallery")]
-      : [];
+      : [plain(ROUTES, 'pass', 'platforms.web.options.rendered.routes lists no route and this check names no web component, so nothing platform-wide is rendered')];
   }
   for (const kit of [KIT_CONFIG, KIT_SPEC]) {
     try {
@@ -569,16 +618,26 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const cli = await cliCommand(ctx.root, ctx.config.packageDir); // cliCommand's form, stored in the report
     const update = screenshotUpdateCommand(cli, ctx.tier);
     // before the build and the server: with no browser to render in, nothing else is worth starting
-    const noBrowser = await missingChromium(p.dir);
-    if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser))];
+    const noBrowser = await missingChromium(p.dir, process.env, p.root);
+    if (noBrowser !== null) return [plain(BROWSER, 'not-run', await missingChromiumDetail(p.dir, noBrowser, process.env, p.root))];
     const env = renderedEnv(r.gallery.kind);
-    if (r.build !== null) await runBuild(r.build, p.dir, env, r.startTimeoutMs);
+    if (r.build !== null) {
+      try {
+        await runBuild(r.build, p.dir, env, r.startTimeoutMs);
+      } catch (err) {
+        return [plain(BUILD, 'error', `the project's build (platforms.web.options.rendered.build) did not succeed, so nothing was rendered: ${errorText(err)}`)];
+      }
+    }
     let baseUrl: string;
     if (r.gallery.kind === 'storybook') {
       running = await serveStatic(await resolveInside(p.dir, r.gallery.staticDir));
       baseUrl = running.url;
     } else {
-      running = await startServer(r.serve!, p.dir, r.baseUrl!, r.startTimeoutMs, env);
+      try {
+        running = await startServer(r.serve!, p.dir, r.baseUrl!, r.startTimeoutMs, env);
+      } catch (err) {
+        return [plain(SERVER, 'error', `the project's server (platforms.web.options.rendered.serve) did not start answering, so nothing was rendered: ${errorText(err)}`)];
+      }
       baseUrl = r.baseUrl!;
     }
     const wanted = new Set(components);
@@ -590,13 +649,19 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       const gap = galleryGap(components, entries, routes, r.gallery.kind);
       return gap === null ? collisions : [gap, ...collisions];
     }
+    // an update records a whole set or nothing: a spec state the discovered gallery doesn't give, and that no exact gap
+    // excuses, stops it before anything renders (PR #47 review W04, W05, W11)
+    if (mode.update) {
+      const uncovered = uncoveredStates(ctx.specs, components, [...entries, ...collided], ctx.config.platforms.web?.gaps ?? []);
+      if (uncovered.length > 0) return [...uncovered, ...collisions];
+    }
     const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
     const plan: RenderPlan = { v: 1, root: ctx.root, results: run.results, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
 
     // the run's own folder, new: no outcome, report or screenshot in it is another run's, or stale
     await writeFileSafe(ctx.root, run.plan, `${JSON.stringify(plan, null, 2)}\n`);
     await writeFileSafe(ctx.root, run.config, await runConfig(ctx.root, run, mode.update));
-    const runner = await binOf(p.dir, '@playwright/test', 'playwright');
+    const runner = await binOf(p.dir, '@playwright/test', 'playwright', ctx.root);
     const ran = await spawnRunner([process.execPath, runner, 'test', '-c', await resolveInside(ctx.root, run.config)], p.dir, {
       [PLAN_ENV]: await resolveInside(ctx.root, run.plan),
       [UPDATE_ENV]: mode.update ? 'all' : '',
@@ -614,24 +679,25 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
 
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
-    const unpublished = mode.update
-      ? await publishScreenshots(ctx.root, run, units.filter((u) => u.screenshot !== '' && outcomes.get(u.id)?.visual?.status === 'updated')
-        .map((u) => ({ shotUnit: shotUnitOf(u), screenshot: u.screenshot })))
-      : new Map<string, string>();
 
-    const results: CheckUnitResult[] = [];
+    const rendered: CheckUnitResult[] = [];
     for (const u of units) {
       const outcome = outcomes.get(u.id) ?? {
         id: u.id,
         error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
           `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
       };
-      const unit = unitResults(u, outcome, imp.byId.get(u.id), comparable, update);
-      results.push(...unit.map((r) => (unpublished.has(r.unit) ? plain(r.unit, 'error', unpublished.get(r.unit)!) : r)));
+      rendered.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, update));
     }
-    if (imp.unit !== null) results.push(imp.unit);
-    results.push(...a11y.units, ...collisions);
-    return mergeStorybookA11y(results, a11y.byUnit);
+    if (imp.unit !== null) rendered.push(imp.unit);
+    rendered.push(...a11y.units, ...collisions);
+    const results = mergeStorybookA11y(rendered, a11y.byUnit);
+    // an update publishes only a whole set: any result that refuses it (updateBlockers, the updater's own rule) leaves
+    // every screenshot already in SCREENSHOTS_DIR byte for byte as it was (PR #47 review W04)
+    if (!mode.update || updateBlockers(results).length > 0) return results;
+    const unpublished = await publishScreenshots(ctx.root, run, units.filter((u) => u.screenshot !== '' && outcomes.get(u.id)?.visual?.status === 'updated')
+      .map((u) => ({ shotUnit: shotUnitOf(u), screenshot: u.screenshot })));
+    return results.map((r) => (unpublished.has(r.unit) ? plain(r.unit, 'error', unpublished.get(r.unit)!) : r));
   } catch (err) {
     return [plain(SETUP, 'error', errorText(err))];
   } finally {

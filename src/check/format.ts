@@ -88,15 +88,17 @@ export function formatHuman(report: CheckReport, run: FormatOptions = {}): strin
     );
   }
 
-  // Every not-run unit, the ci-only ones included; evaluate's synthetic '<scope>:none' units are in no result list.
-  const notRunResults = report.results.filter((r) => r.outcome === 'not-run');
-  const listed = new Set(notRunResults.map((r) => r.unit));
-  const synthetic = [...ev.blockingNotRun, ...ev.skippedLocally].filter((r) => !listed.has(r.unit)).length;
+  // Every distinct not-run unit the lines above name, the ci-only and excused ones included: evaluate's synthetic
+  // '<scope>:none' units are in no result list, whether they block or a gap excuses them (issue #34).
+  const notRun = new Set([
+    ...report.results.filter((r) => r.outcome === 'not-run').map((r) => r.unit),
+    ...[...ev.blockingNotRun, ...ev.skippedLocally, ...ev.excused].map((r) => r.unit),
+  ]);
   const baselined = report.findings.filter((f) => f.baselined).length;
   lines.push(
     `${ev.newFindings.length} new · ${baselined} baselined · ${ev.observed.length} observed · ` +
       `${report.suppressions.length} suppressed · ${ev.errors.length} errors · ` +
-      `${notRunResults.length + synthetic} not-run (${ev.blockingNotRun.length} blocking) · ` +
+      `${notRun.size} not-run (${ev.blockingNotRun.length} blocking) · ` +
       `${ev.skippedLocally.length} ci-only → exit ${ev.exitCode}`,
   );
   return `${lines.join('\n')}\n`;
