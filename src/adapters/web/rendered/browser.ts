@@ -4,21 +4,18 @@
 //
 // Playwright 1.64.1 keeps a browser in `<browsers root>/<name with '-' as '_'>-<revision>`: the headless shell is
 // `chromium_headless_shell-<revision>`, the revision in playwright-core's browsers.json. The browsers root is
-// PLAYWRIGHT_BROWSERS_PATH or npm's config of it ('0' means `<playwright-core>/.local-browsers`; a relative one is resolved
-// from INIT_CWD or the runner's cwd, packageDir), else `ms-playwright` in the user's cache
-// folder (`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows)
-// (playwright-core/lib/coreBundle.js, `computeDefaultCacheDirectory` and the registry). playwright-core exports no API
+// computed exactly as the pinned playwright-core computes it (registryDirectory below, which cites the lines). playwright-core exports no API
 // for the headless shell's path (`chromium.executablePath()` names the full chromium build), so its executable is looked
 // up as Playwright's registry places it: the browser is installed only when that file is there (issue #32).
 // When it can't be told (playwright-core isn't found from the project's @playwright/test, or its
 // browsers.json isn't what this reads), the answer is "unknown" and the stage goes on: Playwright's own error stands.
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { findPackage, projectBound, repoOf } from '../packages.js';
 import { binOf } from '../tools.js';
-import { printedWord } from '../../../lifecycle/shell.js';
+import { printedWord, printShell, type PrintShell } from '../../../lifecycle/shell.js';
 
 export interface MissingChromium {
   /** `chromium_headless_shell-<revision>`: the folder Playwright looks for. */
@@ -29,28 +26,63 @@ export interface MissingChromium {
 
 const HEADLESS = 'chromium-headless-shell';
 
-// Playwright's own setting lookup (coreBundle.js getFromENV): the variable, then npm's config of it, then the package's.
+// Playwright's own setting lookup (coreBundle.js getFromENV, lines 8835-8840): the variable, then npm's config of it,
+// then the package's; only an absent one (undefined) falls through, so an empty one is the answer.
 function fromEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  return env[name] ?? env[`npm_config_${name.toLowerCase()}`] ?? env[`npm_package_config_${name.toLowerCase()}`];
+  let v = env[name];
+  v = v === undefined ? env[`npm_config_${name.toLowerCase()}`] : v;
+  return v === undefined ? env[`npm_package_config_${name.toLowerCase()}`] : v;
 }
 
-// The folder a relative PLAYWRIGHT_BROWSERS_PATH is resolved from: INIT_CWD (looked up the same way), else the runner's
-// cwd, `dir`. null when the setting is absent, '0' or absolute: then no folder matters.
-function relativeBase(env: NodeJS.ProcessEnv, dir: string): string | null {
+/**
+ * The browsers folder the pinned Playwright (1.64.1) computes in a process whose environment is `env` and whose working
+ * directory is `cwd`, as playwright-core/lib/coreBundle.js does it: `computeDefaultCacheDirectory` (lines 34009-34016,
+ * each default taken only when the variable is truthy, so an empty one falls back) and `registryDirectory` (lines
+ * 34465-34477: PLAYWRIGHT_BROWSERS_PATH '0' is `<playwright-core>/.local-browsers`, another non-empty value is itself,
+ * else `<cache>/ms-playwright`; any relative result is resolved from INIT_CWD, when non-empty, else the cwd, and a
+ * relative INIT_CWD from the cwd). `coreDir` is playwright-core's real folder (Node's `packageRoot`). null on a platform
+ * Playwright has no cache folder for (it throws there). Shared by the probe and the printed repair command.
+ */
+export function registryDirectory(env: NodeJS.ProcessEnv, cwd: string, coreDir: string, platform: NodeJS.Platform = process.platform): string | null {
   const own = fromEnv(env, 'PLAYWRIGHT_BROWSERS_PATH');
-  if (!own || own === '0' || path.isAbsolute(own)) return null;
-  return fromEnv(env, 'INIT_CWD') || dir;
+  let dir: string;
+  if (own === '0') dir = path.join(coreDir, '.local-browsers');
+  else if (own) dir = own;
+  else {
+    const home = os.homedir();
+    const cache = platform === 'linux' ? env.XDG_CACHE_HOME || path.join(home, '.cache')
+      : platform === 'darwin' ? path.join(home, 'Library', 'Caches')
+      : platform === 'win32' ? env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
+      : null;
+    if (cache === null) return null;
+    dir = path.join(cache, 'ms-playwright');
+  }
+  return path.isAbsolute(dir) ? dir : path.resolve(cwd, fromEnv(env, 'INIT_CWD') || cwd, dir);
 }
 
-function browsersRoot(env: NodeJS.ProcessEnv, dir: string, coreDir: string): string {
-  const own = fromEnv(env, 'PLAYWRIGHT_BROWSERS_PATH');
-  if (own === '0') return path.join(coreDir, '.local-browsers');
-  if (own) return path.resolve(relativeBase(env, dir) ?? dir, own);
-  const home = os.homedir();
-  const cache = process.platform === 'darwin' ? path.join(home, 'Library', 'Caches')
-    : process.platform === 'win32' ? (env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'))
-    : (env.XDG_CACHE_HOME ?? path.join(home, '.cache'));
-  return path.join(cache, 'ms-playwright');
+// The variables npm (or another package manager's script runner) gives a script and a shell the reader pastes into
+// doesn't have: every npm_* setting and INIT_CWD.
+const shellEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(env).filter(([k]) => !/^npm_/i.test(k) && k !== 'INIT_CWD'));
+
+const real = (dir: string): string => realpathSync.native(dir);
+
+/**
+ * playwright-core's real folder as the runner (`@playwright/test` in `dir`) loads it: Node follows each package's link to
+ * its real folder and resolves its dependencies from there (a pnpm store folder), so each lookup starts from the real
+ * folder of the one before, under the project's own read bound. null when it can't be identified: the answer is then
+ * "unknown", never another copy's (PR #47 review W09).
+ */
+async function runnerCore(dir: string): Promise<string | null> {
+  try {
+    const bound = projectBound(dir);
+    const test = await findPackage(dir, '@playwright/test', bound);
+    const runner = test === null ? null : await findPackage(real(test.dir), 'playwright', bound);
+    const core = runner === null ? null : await findPackage(real(runner.dir), 'playwright-core', bound);
+    return core === null ? null : real(core.dir);
+  } catch {
+    return null;
+  }
 }
 
 // The headless shell's executable under its folder, per Playwright's short platform (coreBundle.js EXECUTABLE_PATHS
@@ -79,22 +111,11 @@ function executableIn(folder: string, env: NodeJS.ProcessEnv): string | null {
  * tell. `dir` is the package directory (the runner's cwd).
  */
 export async function missingChromium(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<MissingChromium | null> {
-  let core;
-  try {
-    // the one the runner loads: @playwright/test -> playwright -> playwright-core, each looked up from the one before (npm
-    // may keep a different, newer playwright-core at the top of node_modules, for a peer such as @axe-core/playwright's)
-    // (every lookup keeps the project's own read bound, so a package outside the repo is still never read)
-    const bound = projectBound(dir);
-    const test = await findPackage(dir, '@playwright/test', bound);
-    const runner = test === null ? null : await findPackage(test.dir, 'playwright', bound);
-    core = (runner === null ? null : await findPackage(runner.dir, 'playwright-core', bound)) ?? (await findPackage(dir, 'playwright-core', bound));
-  } catch {
-    return null;
-  }
-  if (core === null) return null;
+  const coreDir = await runnerCore(dir);
+  if (coreDir === null) return null;
   let revision: unknown;
   try {
-    const browsers = JSON.parse(await readTextSafe(core.dir, 'browsers.json')) as { browsers?: { name?: unknown; revision?: unknown }[] };
+    const browsers = JSON.parse(await readTextSafe(coreDir, 'browsers.json')) as { browsers?: { name?: unknown; revision?: unknown }[] };
     const entry = browsers.browsers?.find((b) => b.name === HEADLESS) as { revision?: unknown; revisionOverrides?: unknown } | undefined;
     revision = entry?.revisionOverrides === undefined ? entry?.revision : undefined; // a per-platform folder this doesn't compute: unknown
   } catch {
@@ -102,7 +123,8 @@ export async function missingChromium(dir: string, env: NodeJS.ProcessEnv = proc
   }
   if (typeof revision !== 'string' || revision === '') return null;
   const folder = `${HEADLESS.replaceAll('-', '_')}-${revision}`;
-  const root = browsersRoot(env, dir, core.dir);
+  const root = registryDirectory(env, dir, coreDir); // the runner's cwd is the package directory
+  if (root === null) return null;
   // installed when its executable is there, as Playwright decides (a revision folder an interrupted install left is not)
   const exe = executableIn(path.join(root, folder), env);
   if (exe === null) return null;
@@ -117,11 +139,14 @@ export async function missingChromium(dir: string, env: NodeJS.ProcessEnv = proc
 
 /**
  * The command that installs Playwright's chromium with the project's own, pinned @playwright/test (its bin), never a bare
- * `npx playwright`, which would fetch whatever version is newest; and the folder to run it from, which matters only for
- * a relative PLAYWRIGHT_BROWSERS_PATH: the folder the runner resolves it from (`relativeBase`), else the repo root.
- * Paths are quoted for the reader's shell. Null when the bin can't be found.
+ * `npx playwright`, which would fetch whatever version is newest, run from the repo root (`from`). When the browsers
+ * folder the runner uses (registryDirectory, with the run's environment, from packageDir) isn't the one the same
+ * command would use pasted in the reader's shell (no npm_* settings, no INIT_CWD, from the repo root), the command sets
+ * PLAYWRIGHT_BROWSERS_PATH to it, in the reader's shell's syntax. The script path always starts with `./` or `../`, so
+ * Node never reads a package folder named `-x` as an option. Words are quoted for the reader's shell (PR #47 review
+ * W10). Null when the bin can't be found.
  */
-export async function playwrightInstallCommand(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<{ from: string; command: string } | null> {
+export async function playwrightInstallCommand(dir: string, env: NodeJS.ProcessEnv = process.env, shell: PrintShell = printShell()): Promise<{ from: string; command: string } | null> {
   let bin: string;
   try {
     bin = await binOf(dir, '@playwright/test', 'playwright');
@@ -129,11 +154,18 @@ export async function playwrightInstallCommand(dir: string, env: NodeJS.ProcessE
     return null;
   }
   const repo = repoOf(dir);
-  const base = relativeBase(env, dir) ?? repo;
-  const posix = (p: string) => p.split(path.sep).join('/');
-  const inRepo = path.relative(repo, base);
-  const from = inRepo === '' ? 'the repo root' : !inRepo.startsWith('..') && !path.isAbsolute(inRepo) ? printedWord(posix(inRepo)) : printedWord(base);
-  return { from, command: `node ${printedWord(posix(path.relative(base, bin)))} install chromium` };
+  const rel = path.relative(repo, bin).split(path.sep).join('/');
+  const script = rel.startsWith('../') ? rel : `./${rel}`;
+  const coreDir = await runnerCore(dir);
+  const runs = coreDir === null ? null : registryDirectory(env, dir, coreDir);
+  const pasted = coreDir === null ? null : registryDirectory(shellEnv(env), repo, coreDir);
+  const word = (w: string) => printedWord(w, shell);
+  const install = `node ${word(script)} install chromium`;
+  if (runs === null || runs === pasted) return { from: 'the repo root', command: install };
+  const command = shell === 'powershell'
+    ? `$env:PLAYWRIGHT_BROWSERS_PATH=${word(runs)}; ${install}`
+    : `PLAYWRIGHT_BROWSERS_PATH=${word(runs)} ${install}`;
+  return { from: 'the repo root', command };
 }
 
 /** The not-run detail of a project whose Playwright has no headless chromium. */

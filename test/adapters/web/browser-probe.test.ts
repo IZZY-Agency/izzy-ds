@@ -56,25 +56,27 @@ describe('missingChromium (#32)', () => {
 });
 
 describe('missingChromiumDetail (#32)', () => {
-  it('with a relative browsers path, prints the install to run from the folder the runner resolves it from (packageDir)', async () => {
+  // PR #47 review W10: the command is always run from the repo root; a browsers folder the pasted command would compute
+  // differently (here: a relative one, which the runner resolves from packageDir) is set on it, resolved
+  it('with a relative browsers path, sets the folder the runner resolves it to (from packageDir) on the command', async () => {
     const { root, pkg } = project('web');
     const missing = await missingChromium(pkg, { PLAYWRIGHT_BROWSERS_PATH: '.browsers' });
     expect(missing).toEqual({ folder: FOLDER, root: path.join(root, 'web', '.browsers') });
     const detail = await missingChromiumDetail(pkg, missing!, { PLAYWRIGHT_BROWSERS_PATH: '.browsers' });
-    expect(detail).toContain('from web: node node_modules/@playwright/test/cli.js install chromium');
+    expect(detail).toContain(`from the repo root: PLAYWRIGHT_BROWSERS_PATH=${missing!.root} node ./web/node_modules/@playwright/test/cli.js install chromium`);
   });
 
   it('quotes a path that a shell would split', async () => {
     const { pkg } = project('my web');
     const missing = await missingChromium(pkg, { PLAYWRIGHT_BROWSERS_PATH: '.browsers' });
     const detail = await missingChromiumDetail(pkg, missing!, { PLAYWRIGHT_BROWSERS_PATH: '.browsers' });
-    expect(detail).toContain("from 'my web': node node_modules/@playwright/test/cli.js install chromium");
+    expect(detail).toContain(`from the repo root: PLAYWRIGHT_BROWSERS_PATH=${missing!.root.includes(' ') ? `'${missing!.root}'` : missing!.root} node './my web/node_modules/@playwright/test/cli.js' install chromium`);
   });
 
   it('with the default cache, keeps the command from the repo root', async () => {
     const { pkg } = project('web');
     const cache = tempDir('izzy-ds-browsers-');
     const missing = (await missingChromium(pkg, { PLAYWRIGHT_BROWSERS_PATH: cache }))!;
-    expect(await missingChromiumDetail(pkg, missing, { PLAYWRIGHT_BROWSERS_PATH: cache })).toContain('from the repo root: node web/node_modules/@playwright/test/cli.js install chromium');
+    expect(await missingChromiumDetail(pkg, missing, { PLAYWRIGHT_BROWSERS_PATH: cache })).toContain('from the repo root: node ./web/node_modules/@playwright/test/cli.js install chromium');
   });
 });

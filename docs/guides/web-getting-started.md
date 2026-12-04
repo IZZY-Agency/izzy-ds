@@ -394,7 +394,7 @@ NOT-RUN  web:rendered:gallery  the gallery shows no state of SkipLink, so none i
 izzy-ds never downloads a browser. The rendered stage uses Chromium from your project's own Playwright. If it isn't installed, `check` says so and names the command:
 
 ```text
-NOT-RUN  web:rendered:browser  Playwright's headless chromium (chromium_headless_shell-1248) isn't installed in <your browsers folder>, and izzy-ds never downloads a browser; install it with the project's own Playwright, from the repo root: node node_modules/@playwright/test/cli.js install chromium, or run the check in the pinned Playwright image the generated web workflow uses
+NOT-RUN  web:rendered:browser  Playwright's headless chromium (chromium_headless_shell-1248) isn't installed in <your browsers folder>, and izzy-ds never downloads a browser; install it with the project's own Playwright, from the repo root: node ./node_modules/@playwright/test/cli.js install chromium, or run the check in the pinned Playwright image the generated web workflow uses
 ```
 
 That unit is blocking, so the check exits 1. Run the command it names, from the project's root, then check again. The run didn't run it: the machine already had Chromium for this Playwright, and the message above came from pointing `PLAYWRIGHT_BROWSERS_PATH` at an empty folder. The revision (`1248` here) belongs to the Playwright version izzy-ds pins, 1.64.1.
