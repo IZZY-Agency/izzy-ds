@@ -24,7 +24,9 @@ import { shellWord } from '../../lifecycle/shell.js';
 import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
-import { fileKinds, findWebPackageDirs, readWebProject, type WebProject } from './project.js';
+import { findWebPackageDirs, kindsOf, readWebProject, type WebProject } from './project.js';
+import { expandRepoGlobs } from '../../core/glob.js';
+import { findPackage, projectBound } from './packages.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
 import { LOOPBACK } from './rendered/server.js';
@@ -55,19 +57,34 @@ export function webGalleries(g: WebGalleryKind, packageDir: string): string[] {
   }
 }
 
-// Astro's CLI as its package.json `bin` field names it (astro 7.4.2: { astro: './bin/astro.mjs' }), run with node, so
-// no shell and no .bin shim is involved; cwd is packageDir.
-const ASTRO = ['node', 'node_modules/astro/bin/astro.mjs'];
+// The framework CLIs the rendered commands run with node (cwd = packageDir), so no shell and no .bin shim is involved:
+// each package's `bin` entry, from wherever the project resolves the package (packageDir's node_modules, or a
+// workspace root's when it is hoisted: issue #31). Before the package is installed, the path it gets in packageDir.
+// astro 7.4.2: { astro: './bin/astro.mjs' }; storybook 10.6.4: { storybook: './dist/bin/dispatcher.js' }.
+const CLIS = {
+  astro: { pkg: 'astro', bin: 'astro', local: 'node_modules/astro/bin/astro.mjs' },
+  storybook: { pkg: 'storybook', bin: 'storybook', local: 'node_modules/storybook/dist/bin/dispatcher.js' },
+} as const;
 const ASTRO_PORT = 4329;
-// Storybook's CLI as its `bin` field names it (storybook 10.6.4: ./dist/bin/dispatcher.js), as test/fixtures/web-react.
-const STORYBOOK = ['node', 'node_modules/storybook/dist/bin/dispatcher.js'];
 
-function renderedFor(g: WebGalleryKind): RenderedOptions | null {
+async function cliOf(project: WebProject, cli: (typeof CLIS)[keyof typeof CLIS]): Promise<string[]> {
+  const found = await findPackage(project.dir, cli.pkg, projectBound(project.dir, project.root));
+  const bin = found?.json.bin;
+  const entry = typeof bin === 'string' ? bin : bin !== null && typeof bin === 'object' ? (bin as Record<string, unknown>)[cli.bin] : undefined;
+  if (found === null || typeof entry !== 'string') return ['node', cli.local];
+  const file = path.resolve(found.dir, entry);
+  const inPackage = path.relative(found.dir, file);
+  if (inPackage === '' || inPackage.startsWith('..') || path.isAbsolute(inPackage)) return ['node', cli.local]; // a bin outside its package: not used
+  return ['node', path.relative(project.dir, file).split(path.sep).join('/')];
+}
+
+async function renderedFor(g: WebGalleryKind, project: WebProject): Promise<RenderedOptions | null> {
   if (g.kind === 'astro') {
+    const astro = await cliOf(project, CLIS.astro);
     return {
-      build: [...ASTRO, 'build'],
+      build: [...astro, 'build'],
       // one address for both (LOOPBACK, never localhost: the server and Node's client can resolve it apart)
-      serve: [...ASTRO, 'preview', '--host', LOOPBACK, '--port', String(ASTRO_PORT)],
+      serve: [...astro, 'preview', '--host', LOOPBACK, '--port', String(ASTRO_PORT)],
       baseUrl: `http://${LOOPBACK}:${ASTRO_PORT}`,
       startTimeoutMs: 120000,
       gallery: {
@@ -80,7 +97,7 @@ function renderedFor(g: WebGalleryKind): RenderedOptions | null {
   }
   if (g.kind === 'storybook') {
     return {
-      build: [...STORYBOOK, 'build', '--test'],
+      build: [...(await cliOf(project, CLIS.storybook)), 'build', '--test'],
       serve: null,
       baseUrl: null,
       startTimeoutMs: 120000,
@@ -269,7 +286,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
     }
   }
   const gallery = await galleryKind(root, packageDir, project);
-  const rendered = renderedFor(gallery);
+  const rendered = await renderedFor(gallery, project);
 
   // 6 first: the patch's options, which the pseudo-locale files read. A re-run keeps what the config already says.
   const existing = (web?.options ?? {}) as Record<string, unknown>;
@@ -289,8 +306,29 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   const parsed = webOptionsSchema.parse(options);
 
   const steps: PlanStep[] = [];
-  // 1. the tools, at compat.json versions
-  const kinds = await fileKinds(root, web?.source ?? []);
+  // 2. the kit files; 3. the project's stylelint config
+  for (const f of kitWebFiles(project, packageDir)) steps.push({ kind: 'create', path: f.path, contents: f.contents, owner: 'kit' });
+  steps.push({ kind: 'create', path: at('stylelint.config.mjs'), contents: "export { default } from './izzy-ds.stylelint.config.mjs';\n", owner: 'project' });
+
+  // 4. the states route
+  if (gallery.kind === 'astro') {
+    steps.push({ kind: 'create', path: at('src/pages/[locale]/izzy-ds/states/[component]/[state].astro'), contents: statesPage(await template('astro/states-page.astro'), config.locales, pseudoLocaleOf(parsed, config)), owner: 'kit' });
+    steps.push({ kind: 'create', path: at('src/pages/izzy-ds/states/index.json.ts'), contents: await template('astro/states-index.ts'), owner: 'kit' });
+  }
+
+  // 5. the pseudo-locale
+  for (const f of await pseudoFiles(root, withPatch)) {
+    // pseudoFiles writes JSON text (JSON.stringify), so contents is always a string here
+    const contents = typeof f.contents === 'string' ? f.contents : new TextDecoder('utf-8', { fatal: true }).decode(f.contents);
+    steps.push({ kind: 'create', path: f.path, contents, owner: 'generated' });
+  }
+  // 1. the tools, at compat.json versions, first in the plan
+  // Chosen for the project as the plan leaves it (issue #31): the files on disk under the source globs, and the ones
+  // this plan creates there (steps 2-5, and the plan's other steps in ctx.plannedFiles), so a first states page is
+  // markup the tools must lint.
+  const sourceGlobs = web?.source ?? [];
+  const planned = [...steps.flatMap((s) => (s.kind === 'create' ? [s.path] : [])), ...ctx.plannedFiles.keys()];
+  const kinds = kindsOf([...new Set([...(await expandRepoGlobs(root, sourceGlobs)), ...planned.filter((f) => sourceGlobs.some((g) => path.posix.matchesGlob(f, g)))])]);
   const tools = requiredTools(project, {
     markup: kinds.markup.length > 0,
     scss: kinds.css.some((f) => f.endsWith('.scss')),
@@ -312,25 +350,8 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   if (pkgJson === null || pkgJson === undefined) throw new Error(`${manifest} is missing; the web tools install as pinned dev dependencies, so create it first`);
   const pinStep = devDependencyPinsStep(pkgJson, pins, packageDir);
   if (!('kind' in pinStep)) throw new Error(pinStep.reason);
-  steps.push(pinStep);
-  steps.push({ ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
+  steps.unshift(pinStep, { ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
 
-  // 2. the kit files; 3. the project's stylelint config
-  for (const f of kitWebFiles(project, packageDir)) steps.push({ kind: 'create', path: f.path, contents: f.contents, owner: 'kit' });
-  steps.push({ kind: 'create', path: at('stylelint.config.mjs'), contents: "export { default } from './izzy-ds.stylelint.config.mjs';\n", owner: 'project' });
-
-  // 4. the states route
-  if (gallery.kind === 'astro') {
-    steps.push({ kind: 'create', path: at('src/pages/[locale]/izzy-ds/states/[component]/[state].astro'), contents: statesPage(await template('astro/states-page.astro'), config.locales, pseudoLocaleOf(parsed, config)), owner: 'kit' });
-    steps.push({ kind: 'create', path: at('src/pages/izzy-ds/states/index.json.ts'), contents: await template('astro/states-index.ts'), owner: 'kit' });
-  }
-
-  // 5. the pseudo-locale
-  for (const f of await pseudoFiles(root, withPatch)) {
-    // pseudoFiles writes JSON text (JSON.stringify), so contents is always a string here
-    const contents = typeof f.contents === 'string' ? f.contents : new TextDecoder('utf-8', { fatal: true }).decode(f.contents);
-    steps.push({ kind: 'create', path: f.path, contents, owner: 'generated' });
-  }
   const next: string[] = [];
   if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {
