@@ -3672,8 +3672,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         // review 1, L02: the paths the command changed join `wrote` once they are read, before they are recorded, so a
         // failed record write leaves the write guard on for every other path. A path unreadable before or after keeps
         // the guard off (any path may hold the command's change), as an unrecorded run did
-        const known = async () => {
-          const changes = await runChanges(root, before, record, i);
+        const known = async (current: PendingRecord) => {
+          const changes = await runChanges(root, before, current, i);
           for (const [p] of changes.now) wrote.add(p);
           if (changes.complete) unrecordedRun = false;
           return changes;
@@ -3682,7 +3682,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
           await launch.start(); // re-run on resume: only idempotent installs are allowed
         } catch (e) {
           const failed = record;
-          record = await known()
+          record = await known(failed)
             .then((changes) => recordRunResults(root, failed, env, changes, i))
             .then(
               (r) => ((unrecordedRun = false), r),
@@ -3690,7 +3690,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
             ); // the step's own failure is what is reported
           throw e;
         }
-        record = await recordRunResults(root, record, env, await known(), i);
+        record = await recordRunResults(root, record, env, await known(record), i);
         unrecordedRun = false;
         // Codex IMP-1: an impeccable install's bundle, as the install left it, recorded before the step's checkpoint
         const previous = record.impeccable ?? (await loadManifest(root)).impeccable;
