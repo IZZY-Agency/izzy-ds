@@ -10,6 +10,7 @@ import { withHint } from '../check/hints.js';
 import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
 import { expandRepoGlobs } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
+import { byCodePoint } from '../core/order.js';
 import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
 import { packageDirStep, packageDirWayOut } from './config-edit.js';
 import type { GeneratedFile } from '../core/seams.js';
@@ -251,7 +252,7 @@ async function buildDescription(
   writesOut: string[],
 ): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
-  await ignoredFolder(root, conflicts);
+  const ignoredAlready = await ignoredFolder(root, conflicts);
   const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
   const plain = async (rels: readonly string[], action: 'write' | 'remove'): Promise<boolean> => {
@@ -298,6 +299,8 @@ async function buildDescription(
     throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
+  // issue #39: the outputs the build is planned to write, each as git sees it (the folder's own rule is named above)
+  if (!ignoredAlready) await ignoredFolder(root, conflicts, paths);
   if (!(await plain(paths, 'write')) || !(await plain(deletes, 'remove'))) return named;
   // S3-4/S4-2: the build replaces no file in tokens-dist/ it can't tell it made (runBuild asks the same before its first write)
   if (!(await madeByKitAll(root, replaced.map((f) => ({ rel: f.path, contents: f.contents })), registry, conflicts))) return named;
@@ -310,21 +313,29 @@ async function buildDescription(
 // the registry the build always writes in it (a rule like `*-dist`, `tokens-dist/*.json`), the outputs can't be
 // committed, and the freshness check in CI fails without them: a conflict naming the rule and the way out. Outside a git
 // work tree nothing is ignored; when git can't say (ignoredBy's GitError), that is the conflict, never a silent pass.
-export async function ignoredFolder(root: string, conflicts: Conflict[]): Promise<void> {
+// Issue #39 (item 1): git answers for untracked paths only, and a rule may ignore only part of the folder
+// (`tokens-dist/css/`), so `outputs`, the files the build is planned to write, are asked too: one that is ignored and not
+// yet tracked would never be committed. True when it added a conflict.
+export async function ignoredFolder(root: string, conflicts: Conflict[], outputs: readonly string[] = []): Promise<boolean> {
+  const probes = [`${OUTPUT_DIR}/`, REGISTRY_PATH];
+  for (const p of [...outputs].sort(byCodePoint)) if (p.startsWith(`${OUTPUT_DIR}/`) && !probes.includes(p)) probes.push(p);
   let ignored: Awaited<ReturnType<typeof ignoredBy>>;
   try {
-    ignored = await ignoredBy(root, [`${OUTPUT_DIR}/`, REGISTRY_PATH]);
+    ignored = await ignoredBy(root, probes);
   } catch (e) {
     if (!(e instanceof GitError)) throw e;
     conflicts.push({ path: OUTPUT_DIR, reason: `git can't say whether it ignores ${OUTPUT_DIR}/ (${e.message}); fix that, then plan the setup again` });
-    return;
+    return true;
   }
-  const r = ignored?.get(`${OUTPUT_DIR}/`) ?? ignored?.get(REGISTRY_PATH);
-  if (r === undefined) return;
+  const hit = probes.find((p) => ignored?.get(p) !== undefined);
+  if (hit === undefined) return false;
+  const r = ignored!.get(hit)!;
+  const what = hit === REGISTRY_PATH ? `${OUTPUT_DIR}/` : hit;
   conflicts.push({
     path: OUTPUT_DIR,
-    reason: `git ignores ${OUTPUT_DIR}/ (${r.source}:${r.line}: ${r.pattern}), so the outputs the setup plan's build writes there can't be committed and CI's freshness check fails without them; change that rule so git no longer ignores ${OUTPUT_DIR}/, then plan the setup again`,
+    reason: `git ignores ${what} (${r.source}:${r.line}: ${r.pattern}), so the outputs the setup plan's build writes there can't be committed and CI's freshness check fails without them; change that rule so git no longer ignores ${what}, then plan the setup again`,
   });
+  return true;
 }
 
 // A destination outside tokens-dist/ the build step's `--only-write=` can't carry (the run allowlist's characters, no ',') is a
