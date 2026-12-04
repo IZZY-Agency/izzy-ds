@@ -560,7 +560,14 @@ async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // gone: it imports nothing
     throw err;
   }
-  const { imports, entries, links } = await scan(fileRel, text, g.p);
+  let scanned: Scan;
+  try {
+    scanned = await scan(fileRel, text, g.p);
+  } catch (err) {
+    // a parser's own message (Svelte's, a missing tool's) names no file
+    throw new Error(`${fileRel}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
+  const { imports, entries, links } = scanned;
   if (imports.unknownDynamic) return null;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
@@ -606,7 +613,9 @@ async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
   }
 }
 
-export async function webDependencies(ctx: AdapterContext<WebOptions>, files: string[]): Promise<Record<string, string[]> | null> {
+export async function webDependencies(
+  ctx: AdapterContext<WebOptions>, files: string[], onUnresolved?: (file: string) => void,
+): Promise<Record<string, string[]> | null> {
   const g = new Graph(ctx.root, await projectOf(ctx), ctx.config.packageDir);
   const direct = new Map<string, string[] | null>();
   const edgesOf = async (file: string): Promise<string[] | null> => {
@@ -614,13 +623,25 @@ export async function webDependencies(ctx: AdapterContext<WebOptions>, files: st
     return direct.get(file)!;
   };
   const result: Record<string, string[]> = {};
+  // The answer is null at the first file that can't be followed; the walk goes on only to name the others.
+  const unknown = new Set<string>();
   for (const file of files) {
     const seen = new Set<string>();
     const queue = [file];
     while (queue.length > 0) {
       const cur = queue.pop()!;
-      const next = await edgesOf(cur);
-      if (next === null) return null;
+      let next: string[] | null;
+      try {
+        next = await edgesOf(cur);
+      } catch (err) {
+        if (unknown.size === 0) throw err;
+        next = null; // the answer is null already: a later file that can't be read is one more to name
+      }
+      if (next === null) {
+        if (onUnresolved === undefined) return null;
+        unknown.add(cur);
+        continue;
+      }
       for (const n of next) {
         if (n !== file && !seen.has(n)) {
           seen.add(n);
@@ -630,5 +651,7 @@ export async function webDependencies(ctx: AdapterContext<WebOptions>, files: st
     }
     result[file] = [...seen].sort(byCodePoint);
   }
-  return result;
+  if (unknown.size === 0) return result;
+  for (const file of [...unknown].sort(byCodePoint)) onUnresolved!(file);
+  return null;
 }

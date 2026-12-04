@@ -208,6 +208,13 @@ function fieldOf(issue: z.core.$ZodIssue): string {
   return field === '' ? '(root)' : field;
 }
 
+const SHOWN_UNRESOLVED = 3;
+function unresolvedIn(files: readonly string[]): string {
+  if (files.length === 0) return '';
+  const more = files.length > SHOWN_UNRESOLVED ? `, and ${files.length - SHOWN_UNRESOLVED} more` : '';
+  return `: unresolved in ${files.slice(0, SHOWN_UNRESOLVED).join(', ')}${more}`;
+}
+
 /**
  * Why the reviewed context of a spec listing `platforms` can't be computed (review round 1, A02, A03): each platform
  * whose adapter resolves import closures (CLOSURE_PLATFORMS) but left it unresolved in `graph`, as `<platform>: <why>`.
@@ -230,7 +237,7 @@ export function unverifiedClosures(
         ? 'no adapter was prepared for it'
         : !pa.onHost
           ? `its adapter runs on ${pa.adapter.hosts?.join(', ') ?? 'other hosts'}, not on this one`
-          : 'its adapter could not resolve every import closure (a computed import, an alias it cannot follow or a file it cannot parse), so the reviewed files are unknown';
+          : `its adapter could not resolve every import closure${unresolvedIn(graph.unresolvedFiles[p] ?? [])} (a computed import, an alias it cannot follow or a file it cannot parse), so the reviewed files are unknown`;
     out.push(`${p}: ${why}`);
   }
   return out;

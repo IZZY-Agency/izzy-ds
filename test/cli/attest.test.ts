@@ -16,7 +16,7 @@ import type { TokenResolver } from '../../src/core/token-resolvers.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { loadSpecs } from '../../src/spec/load.js';
 import { testRegistry, testSpec } from '../support/fixtures.js';
-import { fakeIO, makeRepo, removeRepo } from '../support/repo.js';
+import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
 
 // test inputs
@@ -132,7 +132,16 @@ describe('izzy-ds attest on an Astro project', () => {
     const r = await attest(root, 'SkipLink', {}, deps({ adapters: [webAdapter] }));
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/web: .*could not resolve/);
+    expect(r.err).toContain('unresolved in src/pages/index.astro (');
     expect(await exists(root, '.izzy-ds/reviews/skip-link.json')).toBe(false);
+  });
+
+  it('names the first three unresolved files and counts the rest', async () => {
+    const root = await astroRepo("return Astro.redirect('/en/services/'); // test input");
+    for (const n of ['a', 'b', 'c', 'd', 'e']) await writeRepoFile(root, `src/pages/${n}.astro`, '---\nconst = ; // test input\n---\n');
+    const r = await attest(root, 'SkipLink', {}, deps({ adapters: [webAdapter] }));
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('unresolved in src/pages/a.astro, src/pages/b.astro, src/pages/c.astro, and 2 more (');
   });
 });
 

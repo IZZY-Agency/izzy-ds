@@ -306,6 +306,15 @@ describe('attestation check, review round 1', () => {
     expect(u.detail).toMatch(/^web: .*could not resolve/);
   });
 
+  it('names the files the adapter could not resolve, sorted, and only repo paths', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root, { web: { dependencies: {} } });
+    const u = await findingOf(root, { web: { dependencies: null, unresolved: ['src/z.ts', 'src/a.ts', 'src/z.ts', '/etc/passwd', '../out.ts'] } });
+    expect(u.detail).toContain('could not resolve every import closure: unresolved in src/a.ts, src/z.ts (');
+    expect(u.detail).not.toContain('passwd');
+    expect(u.detail).not.toContain('out.ts');
+  });
+
   it('web options the adapter refuses are a blocking error under --core-only, never the own-file fallback (A03)', async () => {
     const root = await makeRepo(FILES);
     await recordFresh(root, { web: { dependencies: {} } });

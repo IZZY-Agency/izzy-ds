@@ -136,3 +136,29 @@ describe('an .astro file the compiler refuses', () => {
     expect(await closureOf(source)).toBeNull();
   });
 });
+
+describe('which files made the closures unknown', () => {
+  const report = async (...files: string[]) => {
+    const named: string[] = [];
+    const deps = await webDependencies(ctx(), files, (file) => named.push(file));
+    return { deps, named };
+  };
+
+  it('names every one, an imported one included, once and sorted, and none that was read', async () => {
+    await write('src/named/ok.ts', "import b from '../b';\n");
+    await write('src/named/z.ts', "import x from './missing';\n");
+    await write('src/named/page.astro', page("import ok from './ok';\nimport bad from './broken';"));
+    await write('src/named/broken.ts', 'const = ;\n');
+    await write('src/named/other.astro', page("import bad from './broken';"));
+    expect(await report('src/named/z.ts', 'src/named/page.astro', 'src/named/other.astro')).toEqual({ deps: null, named: ['src/named/broken.ts', 'src/named/z.ts'] });
+  });
+  it('names none when everything resolves', async () => {
+    await write('src/named/fine.ts', "import b from '../b';\n");
+    expect(await report('src/named/fine.ts')).toEqual({ deps: { 'src/named/fine.ts': ['src/b.ts'] }, named: [] });
+  });
+  it('a file a parser throws on is named in the error', async () => {
+    await write('src/named/s.svelte', "<script>\nreturn;\n</script>\n");
+    // this temp project has no svelte, so reading the file throws
+    await expect(webDependencies(ctx(), ['src/named/s.svelte'])).rejects.toThrow(/^src\/named\/s\.svelte: svelte is not installed/);
+  });
+});
