@@ -1999,7 +1999,9 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
   const progress = await lstat(path.join(await resolveInside(root, '.'), ...progressFile(record.id).split('/'))).catch(() => null);
   if (progress === null) return { wrote: (i) => done.has(i), trusted: true }; // no step began
   if (!progress.isFile() || (process.platform !== 'win32' && uid !== undefined && uid !== 0 && progress.uid !== uid)) return untrusted;
-  const cp = await readCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, env);
+  // review 1 L01: an adopted record trusts staging's checkpoint alone. The private one is named by a real path, and the
+  // checkout that wrote it may have been moved away and another moved into that path
+  const cp = record.adopted === true ? await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER) : await readCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, env);
   return cp === null ? untrusted : counted(cp);
 }
 
