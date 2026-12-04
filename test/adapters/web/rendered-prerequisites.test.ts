@@ -76,7 +76,7 @@ describe('the rendered stage when the build or the server fails (#33)', () => {
         expect(ev.excused).toEqual([]);
       }
     }
-  });
+  }, 20_000); // two stage runs, one waiting 1.5 s for a server: past 5 s under a full suite's load
 });
 
 // PR #47 review W12: a call that owes the platform-wide answer (it names files) for a project with no route, and names
