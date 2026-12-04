@@ -154,3 +154,24 @@ describe('F01: the web tools are a planned edit of package.json', { timeout: SLO
     expect(fs.existsSync(path.join(root, '.izzy-ds/config.json'))).toBe(false);
   });
 });
+
+// Issue #31, item 4 (refuted, pinned). The claim: a scaffolded CSS project that adds its first SCSS file and runs setup
+// again gets no install, because every file step is unchanged. It is not so: the adapter's pin step adds postcss-scss
+// to package.json, a changed file step, so the plan keeps the install with it.
+describe('issue #31 item 4: the first SCSS file in a scaffolded web home', { timeout: SLOW }, () => {
+  it('the re-run pins postcss-scss in package.json and keeps the install', async () => {
+    const root = fs.realpathSync.native(await copyFixture('basic'));
+    fs.rmSync(path.join(root, '.izzy-ds'), { recursive: true, force: true });
+    for (const f of ['package.json', 'package-lock.json', 'astro.config.mjs', 'src/components/SkipLink.astro']) write(root, f, read(ASTRO, f));
+    write(root, 'PRODUCT.md', '# Product (test input)\n\nA fixture home for the setup tests.\n');
+    const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+    await planAndApply(root, env);
+    expect(Object.keys(JSON.parse(read(root, 'package.json')).devDependencies)).not.toContain('postcss-scss');
+    write(root, 'src/styles/site.scss', '.a {\n  color: red;\n}\n'); // test input: the developer's first SCSS file
+    const plan = await planSetup(root, opts(), { adapters: [webAdapter], env });
+    expect(plan.conflicts).toEqual([]);
+    const pins = plan.steps.find((s) => s.kind === 'integrate' && s.path === 'package.json');
+    expect(pins !== undefined && 'after' in pins ? pins.after : '').toMatch(/"postcss-scss": "/);
+    expect(plan.steps.some((s) => s.kind === 'run' && s.command.join(' ') === 'npm install')).toBe(true);
+  });
+});
