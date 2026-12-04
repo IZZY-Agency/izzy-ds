@@ -8,7 +8,7 @@ import { webOptionsSchema } from './options.js';
 import { GitError } from '../../check/git.js';
 import { ToolRefusals } from '../../check/tool-refusals.js';
 import {
-  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, PackageUncheckable, repoOf,
+  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, PackageUncheckable, projectBound, repoOf,
   resetPackageChecks,
   trustBoundary, type TrustBoundary,
 } from './packages.js';
@@ -145,10 +145,10 @@ export async function toolPackage(dir: string, name: string): Promise<{ dir: str
 
 // The absolute path of a package's bin, from its `bin` field. `bin` defaults to the unscoped package name. It must lie
 // in the package by real path.
-export async function binOf(dir: string, pkg: string, bin?: string): Promise<string> {
+export async function binOf(dir: string, pkg: string, bin?: string, root: string = repoOf(dir)): Promise<string> {
   let found;
   try {
-    found = await findPackage(dir, pkg);
+    found = await findPackage(dir, pkg, projectBound(dir, root));
   } catch (err) {
     if (err instanceof PackageReadRefused) throw refusedRead(pkg, err);
     throw err;
@@ -177,7 +177,7 @@ export async function binOf(dir: string, pkg: string, bin?: string): Promise<str
   }
   // a bin is spawned, outside the module hook: the same trust boundary, for the executable (packages.ts)
   try {
-    assertTrustedExecutable(file, found.dir, repoOf(dir));
+    assertTrustedExecutable(file, found.dir, root);
   } catch (err) {
     if (err instanceof PackageCommitted) throw new ToolRefusedError(pkg, `izzy-ds won't run ${pkg}: ${err.refusal}`);
     if (err instanceof PackageReadRefused) throw new ToolRefusedError(pkg, `izzy-ds doesn't run ${pkg}: its bin ${err.reason ?? 'leads outside the repo'}`);

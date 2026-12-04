@@ -26,11 +26,10 @@ import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
 import { findWebPackageDirs, kindsOf, readWebProject, type WebProject } from './project.js';
 import { expandRepoGlobs } from '../../core/glob.js';
-import { findPackage, projectBound } from './packages.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
 import { LOOPBACK } from './rendered/server.js';
-import { requiredTools } from './tools.js';
+import { binOf, requiredTools, ToolMissingError, ToolRefusedError } from './tools.js';
 import { parseScript, type Node } from './source/templates/jsx.js';
 import { packageRoot } from '../../core/package-root.js';
 
@@ -68,13 +67,15 @@ const CLIS = {
 const ASTRO_PORT = 4329;
 
 async function cliOf(project: WebProject, cli: (typeof CLIS)[keyof typeof CLIS]): Promise<string[]> {
-  const found = await findPackage(project.dir, cli.pkg, projectBound(project.dir, project.root));
-  const bin = found?.json.bin;
-  const entry = typeof bin === 'string' ? bin : bin !== null && typeof bin === 'object' ? (bin as Record<string, unknown>)[cli.bin] : undefined;
-  if (found === null || typeof entry !== 'string') return ['node', cli.local];
-  const file = path.resolve(found.dir, entry);
-  const inPackage = path.relative(found.dir, file);
-  if (inPackage === '' || inPackage.startsWith('..') || path.isAbsolute(inPackage)) return ['node', cli.local]; // a bin outside its package: not used
+  let file: string;
+  try {
+    // binOf, the one bin rule: its package's own bin field, its real path inside the package, under the project's bound
+    // (PR #47 review W14); a refused bin is the install's error, never recorded
+    file = await binOf(project.dir, cli.pkg, cli.bin, project.root);
+  } catch (err) {
+    if (err instanceof ToolMissingError && !(err instanceof ToolRefusedError)) return ['node', cli.local]; // not installed yet
+    throw err;
+  }
   return ['node', path.relative(project.dir, file).split(path.sep).join('/')];
 }
 

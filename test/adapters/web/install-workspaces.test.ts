@@ -2,7 +2,7 @@
 // picks for the files the plan itself creates. Every package.json written here is a test input: a hoisted install as
 // npm, pnpm (hoisted) and Yarn workspaces lay it out, with the package's own manifest and nothing else.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { webInstallSteps } from '../../../src/adapters/web/install.js';
@@ -94,6 +94,23 @@ describe('webInstallSteps in a workspace with hoisted dependencies (#31)', () =>
 
   // Invariant: the tools are chosen for the project as the plan leaves it, so a file the plan creates under the source
   // globs counts as the project's.
+  // PR #47 review W14: the CLI path is binOf's, so a bin that is lexically in its package but links out of it is refused
+  // (named), never recorded; a package that isn't installed yet still gets packageDir's path
+  it.skipIf(process.platform === 'win32')("refuses Astro's bin when it links outside its package", async () => {
+    const root = workspace('web-install-astro');
+    installAt(root, '.', 'astro', { version: '7.4.2', bin: { astro: './bin/astro.mjs' } });
+    writeFileSync(path.join(root, 'outside.mjs'), ''); // test input: the file the link leads to
+    mkdirSync(path.join(root, 'node_modules/astro/bin'), { recursive: true });
+    symlinkSync(path.join(root, 'outside.mjs'), path.join(root, 'node_modules/astro/bin/astro.mjs'));
+    await expect(webInstallSteps(ctxOf(root, configFor('apps/web', 'src/**/*.{css,astro}')))).rejects.toThrow(/astro.*outside its package/);
+  });
+
+  it("gives packageDir's path to Astro's CLI before Astro is installed", async () => {
+    const root = workspace('web-install-astro');
+    const r = renderedOf(await webInstallSteps(ctxOf(root, configFor('apps/web', 'src/**/*.{css,astro}'))));
+    expect(r.build).toEqual(['node', 'node_modules/astro/bin/astro.mjs', 'build']);
+  });
+
   it('pins postcss-html when the only markup under the source globs is the states page the plan creates', async () => {
     const root = workspace('web-install-astro');
     rmSync(path.join(root, 'apps/web/src/components'), { recursive: true }); // the fixture's one .astro component
