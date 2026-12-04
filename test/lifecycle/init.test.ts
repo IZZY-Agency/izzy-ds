@@ -472,6 +472,14 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(out.stderr.join('')).toBe('izzy-ds init: ios: no Xcode project found\n');
   });
 
+  // Example finding 6: a next step names only agents the plan set up; the Codex hook approval only when Codex is chosen.
+  it('names the Codex hook approval only when the plan sets Codex up', async () => {
+    const claudeOnly = await setup(await fixtureRepo(), { agents: ['claude-code'] });
+    expect(claudeOnly.next.join('\n')).not.toContain('Codex');
+    const both = await setup(await fixtureRepo(), { agents: ['claude-code', 'codex'] });
+    expect(both.next).toContain('In Codex, open /hooks and approve the izzy-ds and impeccable hooks.');
+  });
+
   // Example finding 3: setup derives a prefix from package.json's name only for a project with no tokens yet; an
   // existing token source keeps the prefix its names were generated with, so its CSS names are never silently renamed.
   it('refuses to derive a prefix for an existing token source that has no recorded prefix, naming --prefix', async () => {

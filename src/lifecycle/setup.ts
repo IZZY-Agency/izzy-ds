@@ -683,7 +683,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
           'Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.',
         ]),
     // no `trust` line: trust isn't built yet (it exits 2, guide finding 3); it returns with Plan 3 Task 17
-    'In Codex, open /hooks and approve the izzy-ds and impeccable hooks.',
+    // a next step names only agents this plan sets up (example finding 6)
+    ...(agents.includes('codex') ? ['In Codex, open /hooks and approve the izzy-ds and impeccable hooks.'] : []),
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     // only what exists (guide finding 3): the template is the kit copy step 3 writes; the new-component playbook comes with Task 18
     // a consumer's checks read specs from its mirror of the home (homeLayout), never its own specs/ (PR #29 review F12)
