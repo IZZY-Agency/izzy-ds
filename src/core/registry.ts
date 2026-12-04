@@ -65,7 +65,11 @@ const registrySchema = z.object({
  * rejects with a RegistryError naming the entry.
  */
 export async function loadRegistry(root: string): Promise<Registry> {
-  const text = await readTextSafe(root, REGISTRY_PATH);
+  return parseRegistry(await readTextSafe(root, REGISTRY_PATH));
+}
+
+/** The registry in `text` (the contents of REGISTRY_PATH), validated as loadRegistry does: a RegistryError otherwise. */
+export function parseRegistry(text: string): Registry {
   let json: unknown;
   try {
     json = JSON.parse(text);

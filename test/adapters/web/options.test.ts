@@ -46,6 +46,15 @@ describe('webOptionsSchema', () => {
     expect(issuesOf(webOptionsSchema, { rendered: rendered({ baseUrl: 'http://127.0.0.1:8080' }) })).toEqual([]);
   });
 
+  // PR #47 review W03: a port outside 1-65535 is refused by the schema, so no server is ever started for it
+  it('rejects a baseUrl whose port is outside 1-65535', () => {
+    for (const bad of ['http://127.0.0.1:99999', 'http://localhost:0', 'http://127.0.0.1:65536']) {
+      const issues = issuesOf(webOptionsSchema, { rendered: rendered({ baseUrl: bad }) });
+      expect([bad, issues.some((i) => i.startsWith('rendered.baseUrl'))]).toEqual([bad, true]);
+    }
+    expect(issuesOf(webOptionsSchema, { rendered: rendered({ baseUrl: 'http://127.0.0.1:65535' }) })).toEqual([]);
+  });
+
   it('rejects an external baseUrl, naming the field', () => {
     const issues = issuesOf(webOptionsSchema, { rendered: rendered({ baseUrl: 'https://example.com' }) });
     expect(issues.some((i) => i.startsWith('rendered.baseUrl'))).toBe(true);

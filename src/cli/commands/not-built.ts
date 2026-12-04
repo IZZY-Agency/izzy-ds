@@ -3,7 +3,8 @@
 // setup guide. `hook` is what the Claude Code and Codex hook entries setup installs run on every agent edit: until it is
 // built (Task 17) it exits 0 and prints nothing, so an edit is never blocked. Every other one exits 2 saying it isn't
 // built yet in this version. Each accepts any options and arguments, so the line a plan or the AGENTS.md block names
-// reaches this message rather than an option error. `init` is built (Plan 3 Task 12, src/cli/commands/init.ts).
+// reaches this message rather than an option error. `init` is built (Plan 3 Task 12, src/cli/commands/init.ts), and so is
+// `attest` (Plan 2 Task 13, src/cli/commands/attest.ts).
 import type { Command } from 'commander';
 import pkg from '../../../package.json' with { type: 'json' };
 import { SCAN_NOT_BUILT } from '../../adapters/web/index.js';
@@ -18,7 +19,6 @@ export const NOT_BUILT = {
   migrate: { description: 'plan a migration wave (not built yet)', message: notYet },
   remove: { description: 'plan removing izzy-ds (not built yet)', message: notYet },
   doctor: { description: 'diagnose the setup (not built yet)', message: notYet },
-  attest: { description: 'record a component review (not built yet)', message: notYet },
 } as const;
 
 /** 2, with one `izzy-ds <name>: <not-built message>` line on `err`. */

@@ -108,8 +108,8 @@ function shared(pack: Pack, config: FlatConfig | undefined, where: string): Flat
   return config;
 }
 
-async function packConfig(dir: string, pack: Pack): Promise<FlatConfig> {
-  const mod = await importFromProject<{ default?: Plugin }>(dir, PACK_PACKAGES[pack]);
+async function packConfig(dir: string, pack: Pack, root: string): Promise<FlatConfig> {
+  const mod = await importFromProject<{ default?: Plugin }>(dir, PACK_PACKAGES[pack], root);
   const plugin = mod.default ?? (mod as Plugin);
   switch (pack) {
     case 'jsx-a11y':
@@ -131,7 +131,7 @@ async function packConfig(dir: string, pack: Pack): Promise<FlatConfig> {
 // The project's TSX parser: typescript-eslint exports it as `parser`; @typescript-eslint/parser is one itself.
 async function tsxParserOf(p: WebProject): Promise<unknown> {
   if (p.tsxParser === null) return null;
-  const mod = await importFromProject<{ parser?: unknown; default?: { parser?: unknown } }>(p.dir, p.tsxParser);
+  const mod = await importFromProject<{ parser?: unknown; default?: { parser?: unknown } }>(p.dir, p.tsxParser, p.root);
   return p.tsxParser === 'typescript-eslint' ? (mod.parser ?? mod.default?.parser ?? null) : (mod.default ?? mod);
 }
 
@@ -164,7 +164,7 @@ export async function kitEslintConfig(p: WebProject, packs: Pack[]): Promise<unk
   ];
   const parser = await tsxParserOf(p);
   if (parser !== null) config.push({ name: 'izzy-ds/tsx', files: [TSX_FILES], languageOptions: { parser, parserOptions: jsxOn() } });
-  for (const pack of packs) config.push({ ...(await packConfig(p.dir, pack)), files: [...ESLINT_FILES] });
+  for (const pack of packs) config.push({ ...(await packConfig(p.dir, pack, p.root)), files: [...ESLINT_FILES] });
   // After the Lingui pack, so it wins for these files.
   if (packs.includes('lingui')) {
     config.push({ name: 'izzy-ds/lingui-plain-js', files: [PLAIN_JS_FILES], rules: { 'lingui/no-unlocalized-strings': 'off' } });

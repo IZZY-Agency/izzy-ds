@@ -11,8 +11,8 @@ export default {
   // motion pass calls test.slow(), which triples it.
   timeout: 30_000,
   snapshotPathTemplate: '{testDir}/screenshots/{arg}{ext}',
-  outputDir: '../cache/web/test-results',
-  reporter: [['json', { outputFile: '../cache/web/report.json' }]],
+  // No outputDir and no reporter: izzy-ds runs this config only through a per-run config that gives both, absolute, in
+  // the run's own folder under .izzy-ds/cache/web/runs/ (runConfig in src/adapters/web/rendered/run-rendered.ts).
   updateSnapshots: process.env.IZZY_DS_UPDATE === 'all' ? 'all' : 'none',
   use: { browserName: 'chromium' },
   // Playwright captures git commit info and the repo's diff into its report metadata when it runs in CI (its default

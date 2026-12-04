@@ -93,7 +93,7 @@ export type JsonSpan = { start: number; end: number } & (
 // MAX_JSON_DEPTH (above) is deeper than any settings or package file; a deeper text is refused rather than walked.
 // Every value counts as a level, the top one included, so 256 is the most a text may nest.
 
-// no parameter property: the lock test's child runs this file through Node's type stripping, which can't erase one
+// A field, not a parameter property: node runs src through type stripping, which refuses non-erasable syntax.
 class UnreadableJson extends Error {
   readonly reason: 'duplicate-key' | 'too-deep';
   constructor(reason: 'duplicate-key' | 'too-deep') {

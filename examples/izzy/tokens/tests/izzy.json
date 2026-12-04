@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "brand": "izzy",
+      "appearance": "dark",
+      "tokens": {
+        "color.surface.page": "#0a0b10",
+        "color.surface.raised": "#101219",
+        "color.border.divider": "#2e3148",
+        "color.border.control": "#626a8a",
+        "color.text.default": "#dddacf",
+        "color.text.body": "#bcc1cb",
+        "color.text.muted": "#8b92a5",
+        "color.text.link": "#f5c542",
+        "color.text.on-action": "#0a0b10",
+        "color.action.primary": "#f5c542",
+        "color.focus.ring": "#f5c542",
+        "color.status.success": "#4ade80",
+        "color.status.error": "#f87171"
+      }
+    },
+    {
+      "brand": "izzy",
+      "appearance": "light",
+      "tokens": {
+        "color.surface.page": "#eceef5",
+        "color.surface.raised": "#ffffff",
+        "color.border.divider": "#cfd3e3",
+        "color.border.control": "#7d84a0",
+        "color.text.default": "#101219",
+        "color.text.body": "#2e3148",
+        "color.text.muted": "#555c76",
+        "color.text.link": "#7d5800",
+        "color.text.on-action": "#f5c542",
+        "color.action.primary": "#101219",
+        "color.focus.ring": "#2e3148",
+        "color.status.success": "#1d6b3a",
+        "color.status.error": "#a8261f"
+      }
+    }
+  ]
+}
