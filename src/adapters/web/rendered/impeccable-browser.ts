@@ -88,7 +88,7 @@ function ask(entry: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: numb
  * else is added then), else `{ IMPECCABLE_BROWSER, PUPPETEER_DANGEROUS_NO_SANDBOX: 'true' }` with the executable
  * Playwright launches for headless chromium from the project's @playwright/test under `dir` (the package directory),
  * which Playwright launches without the sandbox. `{ error }` when there is none: Playwright's headless chromium isn't installed (the error names
- * `npx playwright install chromium`), @playwright/test can't be loaded, or the browser doesn't start.
+ * the install command of the project's own Playwright and the folder to run it from), @playwright/test can't be loaded, or the browser doesn't start.
  */
 export async function impeccableBrowserEnv(
   dir: string, env: NodeJS.ProcessEnv = process.env, opts: { timeoutMs?: number } = {},
@@ -104,10 +104,11 @@ export async function impeccableBrowserEnv(
   const got = await ask(entry, dir, env, opts.timeoutMs ?? ASK_TIMEOUT_MS);
   if ('path' in got) return { env: { IMPECCABLE_BROWSER: got.path, PUPPETEER_DANGEROUS_NO_SANDBOX: 'true' } };
   if (/Executable doesn't exist/i.test(got.error)) {
-    const command = await playwrightInstallCommand(dir); // the project's own, pinned Playwright, never a bare npx (browser.ts)
+    // the project's own, pinned Playwright, never a bare npx, run from the folder its browsers path is resolved from (browser.ts)
+    const install = await playwrightInstallCommand(dir, env);
     return {
       error: `impeccable's URL scan uses Playwright's headless chromium, and Playwright's headless chromium isn't installed ` +
-        `(${firstLine(got.error)}); run ${command ?? 'playwright install chromium'}${command === null ? ' with the project\'s own Playwright' : ' from the repo root'}, ` +
+        `(${firstLine(got.error)}); run ${install === null ? "playwright install chromium with the project's own Playwright" : `${install.command} from ${install.from}`}, ` +
         `or set IMPECCABLE_BROWSER to a Chromium-based browser`,
     };
   }
