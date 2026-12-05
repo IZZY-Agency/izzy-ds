@@ -232,6 +232,8 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - `examples/izzy/.izzy-ds/config.json` and `examples/izzy/specs/**` (Plan 4's files; this plan adds `android` keys only).
 - `.github/workflows/ci.yml` (Plan 0) and `.github/workflows/release.yml` (Plan 3; this plan adds one job and one `publish.needs` entry).
 
+> **2026-12-05, review 1 of PR #80:** Plan 3's release workflow now consumes the native jobs in `pack`, not `publish`: read every `publish.needs` and "publish job" in this task as `pack.needs` and the `pack` job, and pack with `tar --format=ustar -cf native-android.tar native-dist/android`, `COPYFILE_DISABLE=1` before it on macOS (Plan 3 Task 20's note).
+
 **Consumed from other plans:**
 - **Plan 0:**
   - `isCI()` (`src/core/env.ts`).
