@@ -324,11 +324,14 @@ async function homeArea(root: string, config: Config, opts: DoctorOptions, cli: 
     return [item('home', 'problem', `the home's releases can't be listed: ${messageOf(e)}`)];
   }
   const versions = tags.map((t) => HOME_TAG.exec(t)?.[1]).filter((v): v is string => v !== undefined && semver.valid(v) !== null);
+  // current only when the pin is one of the home's tags and no release is newer (review 1 D09); otherwise say which
   const newest = versions.sort(semver.rcompare)[0];
-  if (newest !== undefined && semver.gt(newest, pinned)) {
-    const tag = `izzy-ds-home@${newest}`;
+  if (newest === undefined) return [item('home', 'problem', `pinned to ${config.home.ref}, and the home has no release tags (izzy-ds-home@<version>)`)];
+  const tag = `izzy-ds-home@${newest}`;
+  if (semver.gt(newest, pinned)) {
     return [item('home', 'problem', `behind its home: pinned to ${config.home.ref}, and the home has ${tag}; run ${cli} sync --ref ${tag}`)];
   }
+  if (!tags.includes(config.home.ref)) return [item('home', 'problem', `pinned to ${config.home.ref}, which isn't among the home's tags; its newest release is ${tag}`)];
   return [item('home', 'ok', `pinned to ${config.home.ref}, the home's newest release`)];
 }
 

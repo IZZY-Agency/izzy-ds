@@ -794,3 +794,25 @@ describe('review 1: readiness through the shared evaluator, on evidence that exi
     expect(readiness(r.config, rep, true, rep, {}).find((x) => x.scope === 'web')).toMatchObject({ ready: true, blockers: [] });
   });
 });
+
+describe('review 1: the home is current only when its pin is one of the home\'s release tags and none is newer (D09)', () => {
+  const consumerAt = (v: string) => setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', v), outputs: [] }) });
+  it('a pin the home does not have, when its newest release is older', async () => {
+    const r = await consumerAt('0.2.0');
+    await homeRepo(r.root, ['0.1.0']);
+    expect(problems(await doctor(r, clean(r.config), { offline: false }), 'home').map((i) => i.message)).toEqual([
+      "pinned to izzy-ds-home@0.2.0, which isn't among the home's tags; its newest release is izzy-ds-home@0.1.0",
+    ]);
+  });
+  it('a home with no release tags (only other tags)', async () => {
+    const r = await consumerAt('0.2.0');
+    await homeRepo(r.root, []);
+    fs.writeFileSync(path.join(r.root, 'vendor/home/x.txt'), 'x (test input)\n');
+    git(path.join(r.root, 'vendor/home'), 'add', '-A');
+    git(path.join(r.root, 'vendor/home'), 'commit', '-q', '-m', 'x (test input)');
+    git(path.join(r.root, 'vendor/home'), 'tag', 'v0.2.0');
+    expect(problems(await doctor(r, clean(r.config), { offline: false }), 'home').map((i) => i.message)).toEqual([
+      'pinned to izzy-ds-home@0.2.0, and the home has no release tags (izzy-ds-home@<version>)',
+    ]);
+  });
+});

@@ -60,7 +60,7 @@ export function register(program: Command): void {
       '--rendered',
       "also run the rendered stage as izzy-ds check does: it runs the project's rendered build, which writes that build's output and izzy-ds's ignored .izzy-ds/cache/ folder; doctor itself changes no project file, and without this flag writes nothing",
     )
-    .option("--offline", "don't ask a consumer's home for its releases")
+    .option('--offline', "don't ask a consumer's home for its releases (the online check runs git as it is configured, as sync does)")
     .option('--json', 'print the items as JSON')
     .exitOverride(exitCodeTwo)
     .action(async (opts: DoctorCliOptions, command: Command) => {
