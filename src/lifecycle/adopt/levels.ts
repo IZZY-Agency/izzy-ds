@@ -1,21 +1,34 @@
-// `izzy-ds adopt --level <scope>=<level> --reason "<who>: <why>"` (Plan 3 Task 13, spec §7.1, §9.2): the plan that changes
-// one level in .izzy-ds/config.json and records why in its `levelChanges`. One `integrate` on the config, cut into the
-// text as it is (sync's pin step does the same), so every other byte of the team's config stays. When the scope is ios,
-// the kit's SwiftLint config follows the level (Plan 5 Task 10 step 3): the ios adapter's install steps are asked with
-// the new level, and only their kit `create` of .izzy-ds/ios/swiftlint.yml is kept; finalizePlan keeps it as a
-// replacement while the file is the kit's own (its manifest digest), drops it when unchanged and reports a hand-edited
-// one as a conflict. Raising a level needs the readiness check (Task 23), which isn't built: it is refused.
+// `izzy-ds adopt --level <scope>=<level> --reason "<who>: <why>"` (Plan 3 Tasks 13 and 23, spec §7.1, §9.2): the plan
+// that changes one level in .izzy-ds/config.json and records why in its `levelChanges`. One `integrate` on the config,
+// cut into the text as it is (sync's pin step does the same), so every other byte of the team's config stays. When the
+// scope is ios, the kit's SwiftLint config follows the level (Plan 5 Task 10 step 3): the ios adapter's install steps
+// are asked with the new level, and only their kit `create` of .izzy-ds/ios/swiftlint.yml is kept; finalizePlan keeps
+// it as a replacement while the file is the kit's own (its manifest digest), drops it when unchanged and reports a
+// hand-edited one as a conflict.
+//
+// A raise takes one step, and only when doctor's `readiness` calls the scope ready: judged on a read-only check without
+// the rendered stage and, for a platform's move to strict, on the last full report (LAST_REPORT_PATH) for its rendered
+// units. Nothing ties that report to the present tree; one that is committed to git or reached through a link is no
+// evidence (spec §7.1). A raise to strict empties the scope's gaps, which a config at strict can't hold.
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
 import type { Adapter } from '../../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type LevelChange } from '../../core/config.js';
-import { readTextCapped } from '../../core/safe-fs.js';
-import type { Level, Scope } from '../../core/types.js';
-import { REASON } from '../../check/baseline.js';
-import { isMissing } from '../errno.js';
+import { readTextCapped, readTextSafe } from '../../core/safe-fs.js';
+import type { Level, Platform, Scope } from '../../core/types.js';
+import { BASELINE_PATH, BaselineError, REASON, loadBaseline } from '../../check/baseline.js';
+import { trackedCacheFiles } from '../../check/git.js';
+import type { CheckReport } from '../../check/report.js';
+import { LAST_REPORT_PATH, runCheck } from '../../check/run.js';
+import { RENDERED_NOT_RUN, readiness } from '../doctor.js';
+import { isMissing, pathExists } from '../errno.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { cliCommand } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
+import { shellWord } from '../shell.js';
 import { packageInfo } from '../wire/wire.js';
 import { plannedContents } from '../setup.js';
 import { setupLine } from './phases.js';
@@ -27,16 +40,14 @@ export const SCOPES: readonly Scope[] = ['core', 'web', 'ios', 'android'];
 export const MAX_CONFIG_BYTES = 1024 * 1024;
 
 export interface LevelChangeDeps {
+  runCheck?: typeof runCheck; // the readiness gate's check run, always read-only
   pkgRoot?: string;
   adapters?: readonly Adapter[]; // default: the registered ones
   env?: NodeJS.ProcessEnv; // locates the per-user folder for finalizePlan's gates; default process.env
   createdAt?: string; // the planning run's time (the CLI's planningTime); default now
 }
 
-/** The message a raise gets until the readiness check (Task 23) is built. It names no command. */
-export const RAISE_REFUSED = "raising a level needs the readiness check (Task 23), which isn't built in this version; only lowering a level can be planned";
-
-const where = (scope: Scope) => (scope === 'core' ? 'core' : `platforms.${scope}`);
+export const where = (scope: Scope) => (scope === 'core' ? 'core' : `platforms.${scope}`);
 
 // the object member `key` of `span`, or undefined
 const memberOf = (span: JsonSpan | undefined, key: string) => (span?.kind === 'object' ? span.members.find((m) => m.key === key) : undefined);
@@ -48,8 +59,11 @@ function rendered(text: string, at: number, value: unknown, extra = ''): string 
   return JSON.stringify(value, null, 2).split('\n').join(`\n${indent}`);
 }
 
-/** The config text with `scope`'s level set to `to` and `entry` appended to levelChanges, every other byte kept. */
-function changedText(text: string, scope: Scope, to: Level, entry: LevelChange): string {
+/**
+ * The config text with `scope`'s level set to `to` and `entry` appended to levelChanges (with `emptyGaps`, its gaps set
+ * to [] too), every other byte kept.
+ */
+export function changedText(text: string, scope: Scope, to: Level, entry: LevelChange, emptyGaps = false): string {
   const read = readJsonSpans(text);
   if (!read.ok || read.tree.kind !== 'object') throw new PlanError('invalid', `${CONFIG_PATH} isn't a JSON object izzy-ds can edit${read.ok ? '' : ` (${read.reason})`}`);
   const tree = read.tree;
@@ -57,6 +71,8 @@ function changedText(text: string, scope: Scope, to: Level, entry: LevelChange):
   const level = memberOf(holder?.value, 'level');
   if (level === undefined) throw new PlanError('invalid', `${CONFIG_PATH} has no ${where(scope)}.level to change`);
   const edits: { start: number; end: number; text: string }[] = [{ start: level.value.start, end: level.value.end, text: JSON.stringify(to) }];
+  const gaps = emptyGaps ? memberOf(holder?.value, 'gaps') : undefined;
+  if (gaps !== undefined) edits.push({ start: gaps.value.start, end: gaps.value.end, text: '[]' });
   const changes = memberOf(tree, 'levelChanges');
   if (changes !== undefined) {
     const list = changes.value;
@@ -75,17 +91,18 @@ function changedText(text: string, scope: Scope, to: Level, entry: LevelChange):
   return after;
 }
 
-/**
- * The plan for one level change (see the header). A same-level change gives an empty plan; a raise throws
- * PlanError('invalid') with RAISE_REFUSED; a reason that isn't `<who decided>: <why>` (Plan 2's REASON) throws
- * PlanError('invalid') naming --reason.
- */
-export async function planLevelChange(
-  root: string,
-  change: { scope: Scope; to: Level; reason: string; date: string },
-  deps: LevelChangeDeps = {},
-): Promise<Plan> {
-  if (!REASON.test(change.reason)) throw new PlanError('invalid', `--reason must say who decided and why, as "<who>: <why>" (got ${JSON.stringify(change.reason)})`);
+/** `text` after an edit, loaded: a change that would leave a config izzy-ds can't load is refused. */
+export function loadedAfter(text: string): Config {
+  try {
+    return parseConfig(text);
+  } catch (e) {
+    if (e instanceof ConfigError) throw new PlanError('invalid', `the level change would leave a config izzy-ds can't load: ${e.message}`);
+    throw e;
+  }
+}
+
+/** The config a level is changed in: its text as it is, and what it loads as. PlanError when it can't be edited. */
+export async function readLevelConfig(root: string, pkgRoot: string | undefined): Promise<{ text: string; config: Config }> {
   let text: string;
   try {
     const read = await readTextCapped(root, CONFIG_PATH, MAX_CONFIG_BYTES);
@@ -93,34 +110,160 @@ export async function planLevelChange(
     text = read.text;
   } catch (e) {
     if (!isMissing(e)) throw e;
-    const cli = await cliCommand(root, '.', deps.pkgRoot);
+    const cli = await cliCommand(root, '.', pkgRoot);
     throw new PlanError('invalid', `${CONFIG_PATH} is missing: a level is changed in a project izzy-ds is set up in; plan the setup first: run ${cli} adopt --wire and apply its plan, then ${setupLine(cli, 'import')} (in a consumer, ${setupLine(cli, 'home')})`);
   }
-  let config: Config;
   try {
-    config = parseConfig(text);
+    return { text, config: parseConfig(text) };
   } catch (e) {
     if (e instanceof ConfigError) throw new PlanError('invalid', `${CONFIG_PATH}: ${e.message}`);
     throw e;
   }
-  const from = change.scope === 'core' ? config.core.level : config.platforms[change.scope]?.level;
-  if (from === undefined) throw new PlanError('invalid', `${CONFIG_PATH} doesn't set up ${change.scope}, so it has no level to change`);
-  const draft = { command: 'adopt' as const, phase: 'level', createdAt: deps.createdAt ?? new Date().toISOString(), packageDir: config.packageDir };
-  if (from === change.to) return finalizePlan(root, { ...draft, steps: [] }, deps.pkgRoot, deps.env);
-  if (LEVELS.indexOf(change.to) > LEVELS.indexOf(from)) throw new PlanError('invalid', RAISE_REFUSED);
+}
 
-  const entry: LevelChange = { scope: change.scope, from, to: change.to, reason: change.reason, date: change.date };
-  const after = changedText(text, change.scope, change.to, entry);
-  let next: Config;
+/** A reason as every level change records it: `<who decided>: <why>` (Plan 2's REASON). */
+export function assertReason(reason: string): void {
+  if (!REASON.test(reason)) throw new PlanError('invalid', `--reason must say who decided and why, as "<who>: <why>" (got ${JSON.stringify(reason)})`);
+}
+
+// What the raise reads of a last report; anything else under that path is no evidence, never a TypeError.
+const stage = z.enum(['freshness', 'spec', 'source', 'rendered']);
+const identified = z.looseObject({ id: z.string() });
+const lastReportShape = z.looseObject({
+  version: z.literal(1),
+  tier: z.string(),
+  scope: z.looseObject({}),
+  stages: z.array(stage),
+  results: z.array(
+    z.looseObject({
+      unit: z.string(),
+      scope: z.enum(['core', 'web', 'ios', 'android']),
+      stage,
+      outcome: z.enum(['pass', 'fail', 'not-run', 'error']),
+      findings: z.array(identified),
+      requires: z.string().optional(),
+    }),
+  ),
+  evaluation: z.looseObject({ newFindings: z.array(identified), observed: z.array(identified), skippedLocally: z.array(z.looseObject({ unit: z.string() })) }),
+});
+
+const REPORT_PARTS = LAST_REPORT_PATH.split('/');
+
+// the first of .izzy-ds, .izzy-ds/cache and the report that is a symlink (an lstat: seen, not followed)
+async function linkedOnTheWay(root: string): Promise<{ linked: string | null; there: boolean }> {
+  for (let i = 1; i <= REPORT_PARTS.length; i++) {
+    try {
+      if ((await lstat(path.join(root, ...REPORT_PARTS.slice(0, i)))).isSymbolicLink()) return { linked: REPORT_PARTS.slice(0, i).join('/'), there: true };
+    } catch (e) {
+      if (isMissing(e)) return { linked: null, there: false };
+      throw e;
+    }
+  }
+  return { linked: null, there: true };
+}
+
+/**
+ * The last full report as the rendered evidence of a raise to strict: `report` is null when it is absent, unreadable or
+ * not a report, and also when it could have come from the repository (committed to git, or reached through a link); then
+ * `refused` says why and what to do.
+ */
+async function lastReport(root: string): Promise<{ report: CheckReport | null; refused: string | null }> {
+  const none = { report: null, refused: null };
+  const refuse = (why: string) => ({ report: null, refused: `${LAST_REPORT_PATH} isn't taken as evidence: ${why}` });
+  const { linked, there } = await linkedOnTheWay(root);
+  if (linked !== null) return refuse(`${linked} is a link, and izzy-ds reads its cache only from real files and folders. Delete the link`);
+  if (!there) return none;
+  const tracked = (await trackedCacheFiles(root))?.[0];
+  if (tracked !== undefined) {
+    const folder = /^(.*?\.izzy-ds\/cache)\//i.exec(tracked)?.[1] ?? '.izzy-ds/cache';
+    const word = /^[A-Za-z0-9._/-]+$/.test(folder) ? folder : shellWord(folder);
+    return refuse(`files under .izzy-ds/cache are committed to git (${tracked}), so the report could be anyone's. Remove them from the index with git rm -r --cached ${word}, keep that folder ignored and commit`);
+  }
   try {
-    next = parseConfig(after);
+    const raw: unknown = JSON.parse(await readTextSafe(root, LAST_REPORT_PATH));
+    return lastReportShape.safeParse(raw).success ? { report: raw as CheckReport, refused: null } : none;
+  } catch {
+    return none;
+  }
+}
+
+// "A baseline exists" as doctor judges it (review 1 D11): a file at its path that loads.
+const baselineLoads = async (root: string): Promise<boolean> =>
+  (await pathExists(path.join(root, ...BASELINE_PATH.split('/')))) && (await loadBaseline(root).then(() => true, () => false));
+
+// the commands that take a scope from its blockers to a raise, in order
+function nextSteps(cli: string, scope: Scope, to: Level, blockers: readonly string[]): string {
+  if (blockers.some((b) => b.startsWith('no baseline ('))) {
+    return `run ${cli} adopt --baseline --reason "<who>: <why>" and apply its plan (it records the findings and moves every scope at observe to baseline)`;
+  }
+  const steps: string[] = [];
+  if (blockers.some((b) => b.startsWith('error: ') || / failing units?$/.test(b))) {
+    // no way to strict goes through accepting more: the design's baseline is to empty there (spec §9.2 step 5)
+    const accept = to === 'strict' ? '' : ` (a finding can instead be accepted with ${cli} check --accept <id> --reason "<who>: <why>")`;
+    steps.push(`run ${cli} check to list what fails and fix it${accept}`);
+  }
+  if (blockers.some((b) => b.startsWith('not-run: '))) {
+    steps.push(`make each unit that did not run able to run${to === 'strict' ? ' (strict takes no gaps)' : `, or list it with its reason in ${where(scope)}.gaps`}`);
+  }
+  if (to === 'strict' && scope !== 'core') {
+    steps.push(`run ${cli} check over the whole repository (without --files or --changed), which runs the rendered checks and keeps the report adopt reads`);
+  }
+  steps.push(`run ${cli} adopt --level ${scope}=${to} --reason "<who>: <why>" again`);
+  return steps.join('; then ');
+}
+
+// The readiness gate of a raise (spec §9.2 step 5): throws PlanError listing the blockers unless doctor's readiness
+// calls the scope ready. Read-only: the check writes nothing.
+async function assertReady(root: string, config: Config, scope: Scope, to: Level, deps: LevelChangeDeps): Promise<void> {
+  const env = deps.env ?? process.env;
+  const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
+  let report: CheckReport;
+  try {
+    report = await (deps.runCheck ?? runCheck)({ root, tier: 'pr', scope: { all: true }, stages: ['freshness', 'spec', 'source'] }, { readOnly: true, env });
   } catch (e) {
-    if (e instanceof ConfigError) throw new PlanError('invalid', `the level change would leave a config izzy-ds can't load: ${e.message}`);
+    if (e instanceof BaselineError) throw new PlanError('invalid', `${BASELINE_PATH} doesn't load (${e.field}: ${e.message}). Fix it first, then run ${cli} check`);
     throw e;
   }
+  const evidence = to === 'strict' && scope !== 'core' ? await lastReport(root) : { report: null, refused: null };
+  const found = readiness(config, report, await baselineLoads(root), evidence.report, env).find((r) => r.scope === scope)!;
+  if (found.ready) return;
+  const refused = evidence.refused !== null && found.blockers.includes(RENDERED_NOT_RUN) ? ` ${evidence.refused}.` : '';
+  throw new PlanError('invalid', `${scope} isn't ready for ${to}: ${found.blockers.join('; ')}.${refused} Next: ${nextSteps(cli, scope, to, found.blockers)}`);
+}
+
+/**
+ * The plan for one level change (see the header). A same-level change gives an empty plan; a raise of two steps, and a
+ * raise of a scope that isn't ready, throw PlanError('invalid'); so does a reason that isn't `<who decided>: <why>`,
+ * naming --reason, before any check runs.
+ */
+export async function planLevelChange(
+  root: string,
+  change: { scope: Scope; to: Level; reason: string; date: string },
+  deps: LevelChangeDeps = {},
+): Promise<Plan> {
+  assertReason(change.reason);
+  const { text, config } = await readLevelConfig(root, deps.pkgRoot);
+  const holder = change.scope === 'core' ? config.core : config.platforms[change.scope as Platform];
+  if (holder === undefined) throw new PlanError('invalid', `${CONFIG_PATH} doesn't set up ${change.scope}, so it has no level to change`);
+  const from = holder.level;
+  const draft = { command: 'adopt' as const, phase: 'level', createdAt: deps.createdAt ?? new Date().toISOString(), packageDir: config.packageDir };
+  if (from === change.to) return finalizePlan(root, { ...draft, steps: [] }, deps.pkgRoot, deps.env);
+  const raising = LEVELS.indexOf(change.to) > LEVELS.indexOf(from);
+  if (raising) {
+    const next = LEVELS[LEVELS.indexOf(from) + 1]!;
+    if (change.to !== next) throw new PlanError('invalid', `raise one level at a time: ${change.scope} is ${from}, next is ${next}`);
+    await assertReady(root, config, change.scope, change.to, deps);
+  }
+
+  const entry: LevelChange = { scope: change.scope, from, to: change.to, reason: change.reason, date: change.date };
+  const dropped = change.to === 'strict' ? holder.gaps : [];
+  const after = changedText(text, change.scope, change.to, entry, dropped.length > 0);
+  const next = loadedAfter(after);
+  const gaps = dropped.length > 0 ? `, and empty ${where(change.scope)}.gaps (strict takes none)` : '';
   const steps: ApplyStep[] = [
-    { kind: 'integrate', path: CONFIG_PATH, before: text, after, description: `lower ${where(change.scope)}.level from ${from} to ${change.to} (${change.reason})` },
+    { kind: 'integrate', path: CONFIG_PATH, before: text, after, description: `${raising ? 'raise' : 'lower'} ${where(change.scope)}.level from ${from} to ${change.to}${gaps} (${change.reason})` },
   ];
+  const notes = dropped.length > 0 ? [`${where(change.scope)}.gaps is emptied, because strict takes no gaps. Removed: ${dropped.map((g) => `${g.unit} (${g.reason})`).join(', ')}`] : [];
   if (change.scope === 'ios') {
     const ios = (deps.adapters ?? registeredAdapters).find((a) => a.platform === 'ios');
     // no ios adapter registered (before Plan 5): the config step alone; the kit file, if any, follows on the next update
@@ -130,5 +273,5 @@ export async function planLevelChange(
       for (const s of planned) if (s.kind === 'create' && s.path === SWIFTLINT_CONFIG_PATH) steps.push(s);
     }
   }
-  return finalizePlan(root, { ...draft, steps }, deps.pkgRoot, deps.env);
+  return finalizePlan(root, { ...draft, steps, notes }, deps.pkgRoot, deps.env);
 }

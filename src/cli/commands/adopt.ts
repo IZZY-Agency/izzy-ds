@@ -5,7 +5,10 @@
 //   in an existing proposal; writes only .izzy-ds/adoption/proposal.json and proposal.html;
 // - `adopt --import <the setup flags>`: the setup plan (planSetup, mode adopt: every level at observe);
 // - `adopt --home <url>#<ref> <the setup flags but --role>`: the same for a consumer of that home;
-// - `adopt --level <scope>=<level> --reason "<who>: <why>"`: the level change plan (planLevelChange).
+// - `adopt --baseline --reason "<who>: <why>"`: the plan that records the baseline and moves every scope at observe to
+//   baseline (planAdoptBaseline);
+// - `adopt --level <scope>=<level> --reason "<who>: <why>"`: the level change plan (planLevelChange); a raise takes one
+//   step, and only when the scope is ready.
 // A planning run writes only .izzy-ds/plan.json and plan.diff, after recording the plan's digest in this user's
 // per-user record (recordPlan), as init does. Two phase flags, a refusal or an error exit 2 and write nothing; a plan
 // with conflicts exits 1; anything else 0. A platform whose adoption scan isn't built yet makes the scan phases exit 2.
@@ -15,10 +18,12 @@ import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
 import { REASON } from '../../check/baseline.js';
 import { GitError } from '../../check/git.js';
+import type { runCheck } from '../../check/run.js';
 import type { Adapter } from '../../core/adapter.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { UnsafePathError, writeFileSafe } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
+import { planAdoptBaseline } from '../../lifecycle/adopt/baseline.js';
 import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js';
 import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
 import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
@@ -45,6 +50,7 @@ export interface AdoptCliOptions {
   propose?: boolean;
   import?: boolean;
   home?: string;
+  baseline?: boolean;
   level?: string;
   reason?: string;
   agents?: string;
@@ -64,9 +70,10 @@ export interface AdoptDeps {
   pkgRoot?: string;
   // the folder the command was started from (the CLI passes process.cwd()); absent: the project root itself
   cwd?: string;
+  runCheck?: typeof runCheck; // the check --baseline and a raise run, read-only
 }
 
-const PHASES = ['wire', 'propose', 'import', 'home', 'level'] as const;
+const PHASES = ['wire', 'propose', 'import', 'home', 'baseline', 'level'] as const;
 const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
 const AGENTS: readonly AgentId[] = ['claude-code', 'codex', 'cursor'];
 
@@ -162,9 +169,14 @@ function levelChange(opts: AdoptCliOptions): { scope: Scope; to: Level; reason: 
   if (m === null) throw new UsageError(`--level takes <scope>=<level>, scope one of ${SCOPES.join(', ')}, level one of ${LEVELS.join(', ')} (got ${JSON.stringify(opts.level)})`);
   const scope = oneOf('--level scope', m[1]!, SCOPES);
   const to = oneOf('--level level', m[2]!, LEVELS);
-  if (opts.reason === undefined) throw new UsageError('--level needs --reason "<who decided>: <why>"');
+  return { scope, to, reason: reasonOf('--level', opts) };
+}
+
+// the --reason a level change records, refused before anything is read or run
+function reasonOf(flag: string, opts: AdoptCliOptions): string {
+  if (opts.reason === undefined) throw new UsageError(`${flag} needs --reason "<who decided>: <why>"`);
   if (!REASON.test(opts.reason)) throw new UsageError(`--reason must say who decided and why, as "<who>: <why>" on one line (got ${JSON.stringify(opts.reason)})`);
-  return { scope, to, reason: opts.reason };
+  return opts.reason;
 }
 
 async function setupPlan(root: string, io: CommandIO, opts: AdoptCliOptions, adapters: readonly Adapter[], deps: AdoptDeps): Promise<Plan> {
@@ -217,8 +229,12 @@ async function adoptBody(opts: AdoptCliOptions, io: CommandIO, deps: AdoptDeps):
     if (phase === 'scan') return await scanPhase(root, io, adapters, deps);
     if (phase === 'propose') return await proposePhase(root, io, adapters, deps);
     let plan: Plan;
+    // what both level plans take; the time is asked only by the phase that runs
+    const levelDeps = () => ({ env: io.env, createdAt: planningTime(io), ...(deps.runCheck ? { runCheck: deps.runCheck } : {}), ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}) });
     if (phase === 'level') {
-      plan = await planLevelChange(root, { ...levelChange(opts), date: io.today() }, { adapters, env: io.env, createdAt: planningTime(io), ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}) });
+      plan = await planLevelChange(root, { ...levelChange(opts), date: io.today() }, { adapters, ...levelDeps() });
+    } else if (phase === 'baseline') {
+      plan = await planAdoptBaseline(root, { reason: reasonOf('--baseline', opts), date: io.today() }, levelDeps());
     } else if (phase === 'wire') {
       plan = await planWire(
         root,
@@ -282,7 +298,8 @@ export function register(program: Command): void {
     .option('--propose', `propose tokens from the scanned values: writes ${PROPOSAL_PATH} and ${PAGE_PATH}`)
     .option('--import', 'plan the project setup, every level at observe (after the wire plan is applied)')
     .option('--home <url#ref>', "plan the setup of a consumer of that home's release")
-    .option('--level <scope=level>', 'plan lowering one level: scope core, web, ios or android')
+    .option('--baseline', `plan recording today's findings in .izzy-ds/baseline.json and moving every scope at observe to baseline`)
+    .option('--level <scope=level>', 'plan changing one level (scope core, web, ios or android); a raise takes one step, and only when the scope is ready')
     .option('--reason <text>', `${phasesTaking('reason')}: "<who decided>: <why>"`)
     .option('--agents <list>', `${phasesTaking('agents')}: agents to wire: claude-code, codex, cursor`)
     .option('--platforms <list>', `${phasesTaking('platforms')}: platforms: web, ios, android (default: the detected ones)`)

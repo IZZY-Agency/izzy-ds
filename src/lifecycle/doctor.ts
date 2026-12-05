@@ -19,7 +19,7 @@ import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, REGISTRY_PATH } from '../core/registry.js';
 import { readBytesStable, readTextCapped, resolveInside, sha256 } from '../core/safe-fs.js';
 import { requiredStandardTokens } from '../core/standard-tokens.js';
-import type { CheckUnitResult, Evaluation, Finding, Gap, Level, Platform, Scope, Stage } from '../core/types.js';
+import type { CheckUnitResult, Evaluation, Finding, Gap, Level, Platform, Scope, ScopePolicy, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTagCommits, type GitRunner } from './home/git.js';
 import { checkImpeccableRecord, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
@@ -86,18 +86,63 @@ function append<T>(to: T[], from: Iterable<T>): void {
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+// The units one judgement blocks on, each in one list: a unit that errored, one that did not run, any other that fails.
+interface Blocking {
+  failing: Set<string>;
+  errors: string[];
+  notRun: string[];
+}
+
+// The kit's own evaluator over `units` of `scope` at `policy` (review 1 D11): a finding counts as baselined when
+// `report`, which holds the units, didn't count it new or observed; a scope with no units is `<scope>:none`.
+function judge(units: readonly CheckUnitResult[], scope: Scope, policy: ScopePolicy, report: CheckReport, ci: boolean): Blocking {
+  const unbaselined = new Set([...report.evaluation.newFindings, ...report.evaluation.observed].map(idOf).filter((id) => id !== undefined));
+  const isBaselined = (f: Finding) => {
+    const id = idOf(f);
+    return id !== undefined && !unbaselined.has(id);
+  };
+  const ev = evaluate([...units], { [scope]: policy }, isBaselined, { ci });
+  const failing = failingUnits(ev, units);
+  const errors = ev.errors.map((r) => r.unit);
+  const notRun = ev.blockingNotRun.map((r) => r.unit);
+  for (const u of [...errors, ...notRun]) failing.delete(u);
+  return { failing, errors, notRun };
+}
+
+// `scope`'s rendered units in `evidence` as a check at strict judges them, or null when `evidence` says nothing about
+// them. A unit the run skipped only because it runs in CI doesn't block.
+function judgeRendered(evidence: CheckReport | null, scope: Platform): Blocking | null {
+  if (evidence === null || evidence.tier === 'edit' || !evidence.scope.all || !evidence.stages.includes('rendered')) return null;
+  const units = evidence.results.filter((r) => r.scope === scope && r.stage === 'rendered');
+  // a stage listed with no unit for this platform is no evidence for it (review 1 D12)
+  if (units.length === 0) return null;
+  const skipped = new Set(evidence.evaluation.skippedLocally.map((u) => u.unit));
+  const found = judge(units, scope, { level: 'strict', gaps: [] }, evidence, true);
+  return { ...found, notRun: found.notRun.filter((u) => !skipped.has(u)) };
+}
+
+// Blockers as printed: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two judgements see counts once.
+function blockerTexts(found: readonly Blocking[]): string[] {
+  const failing = new Set(found.flatMap((b) => [...b.failing]));
+  const errors = new Set(found.flatMap((b) => b.errors));
+  const notRun = new Set(found.flatMap((b) => b.notRun));
+  for (const u of [...errors, ...notRun]) failing.delete(u);
+  const out = failing.size > 0 ? [plural(failing.size, 'failing unit')] : [];
+  append(out, [...errors].map((u) => `error: ${u}`));
+  append(out, [...notRun].map((u) => `not-run: ${u}`));
+  return out;
+}
+
 /**
  * The blockers the rendered stage puts on a platform's move to strict (spec §9.2 step 5: galleries that exist and
- * render): [] only when `evidence` is a whole-repo run past the edit tier that ran the rendered stage, and every one of
- * `scope`'s rendered units ran there or is skipped only because it runs in CI. At strict every such unit blocks, whatever
- * the scope's gaps say.
+ * render): `rendered checks not run` unless `evidence` is a whole-repo run past the edit tier that ran the rendered
+ * stage and holds a rendered unit of `scope`; else what a check at strict would fail on among those units: an error, a
+ * unit that did not run (unless it is skipped only because it runs in CI), a fail or a finding the report didn't count
+ * as baselined. At strict this holds whatever the scope's gaps say.
  */
 export function renderedBlockers(evidence: CheckReport | null, scope: Platform): string[] {
-  if (evidence === null || evidence.tier === 'edit' || !evidence.scope.all || !evidence.stages.includes('rendered')) return [RENDERED_NOT_RUN];
-  // a stage listed with no unit for this platform is no evidence for it (review 1 D12)
-  if (!evidence.results.some((r) => r.scope === scope && r.stage === 'rendered')) return [RENDERED_NOT_RUN];
-  const skipped = new Set(evidence.evaluation.skippedLocally.map((u) => u.unit));
-  return evidence.results.filter((r) => r.scope === scope && r.stage === 'rendered' && r.outcome === 'not-run' && !skipped.has(r.unit)).map((r) => `not-run: ${r.unit}`);
+  const found = judgeRendered(evidence, scope);
+  return found === null ? [RENDERED_NOT_RUN] : blockerTexts([found]);
 }
 
 // A finding's identity in the report: its fingerprint id (every finding in a report's results is fingerprinted).
@@ -116,16 +161,12 @@ function failingUnits(ev: Evaluation, units: readonly CheckUnitResult[]): Set<st
  * Both moves are Plan 0's evaluate of the scope's units at the next level, as check would judge them there (a finding
  * counts as baselined when the report didn't count it new or observed; a scope with no units is `<scope>:none`):
  * - observe → baseline: a baseline was loaded (`baselineExists`), at `{ level: 'baseline', gaps: <the scope's gaps> }`;
- * - baseline → strict: at `{ level: 'strict', gaps: [] }`, and, for a platform, renderedBlockers is empty.
+ * - baseline → strict: at `{ level: 'strict', gaps: [] }`, and, for a platform, its rendered units in
+ *   `renderedEvidence` judged the same way (renderedBlockers); a unit both see counts once.
  * `env` is the one runCheck got (review 1 D13): CI is read from it, never from process.env.
  * Blockers: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two rules see is listed once.
  */
 export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: CheckReport | null, env: NodeJS.ProcessEnv): Readiness[] {
-  const unbaselined = new Set([...report.evaluation.newFindings, ...report.evaluation.observed].map(idOf).filter((id) => id !== undefined));
-  const isBaselined = (f: Finding) => {
-    const id = idOf(f);
-    return id !== undefined && !unbaselined.has(id);
-  };
   const scopes: { scope: Scope; level: Level; gaps: readonly Gap[] }[] = [{ scope: 'core', level: config.core.level, gaps: config.core.gaps }];
   for (const p of ['web', 'ios', 'android'] as const) {
     const pc = config.platforms[p];
@@ -135,22 +176,16 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
     const next = NEXT[level];
     if (next === null) return { scope, level, next, ready: false, blockers: [] };
     const units = report.results.filter((r) => r.scope === scope);
-    const lead: string[] = [];
-    if (next === 'baseline' && !baselineExists) lead.push(`no baseline (${BASELINE_PATH})`);
-    // the kit's own evaluator at the next level (review 1 D11): a scope with no units is `<scope>:none`, as check judges it
+    const blockers: string[] = [];
+    if (next === 'baseline' && !baselineExists) blockers.push(`no baseline (${BASELINE_PATH})`);
     const policy = next === 'baseline' ? { level: next, gaps: [...gaps] } : { level: next, gaps: [] };
-    const ev = evaluate(units, { [scope]: policy }, isBaselined, { ci: isCI(env) });
-    const failing = failingUnits(ev, units);
-    const errors = ev.errors.map((r) => r.unit);
-    const notRun = ev.blockingNotRun.map((r) => r.unit);
-    for (const u of [...errors, ...notRun]) failing.delete(u);
-    const blockers = [...lead];
-    if (failing.size > 0) blockers.push(plural(failing.size, 'failing unit'));
-    append(blockers, errors.map((u) => `error: ${u}`));
-    append(blockers, notRun.map((u) => `not-run: ${u}`));
-    if (next === 'strict' && scope !== 'core') append(blockers, renderedBlockers(renderedEvidence, scope));
-    const unique = [...new Set(blockers)];
-    return { scope, level, next, ready: unique.length === 0, blockers: unique };
+    const found = [judge(units, scope, policy, report, isCI(env))];
+    const needsRendered = next === 'strict' && scope !== 'core';
+    const rendered = needsRendered ? judgeRendered(renderedEvidence, scope) : null;
+    if (rendered !== null) found.push(rendered);
+    append(blockers, blockerTexts(found));
+    if (needsRendered && rendered === null) blockers.push(RENDERED_NOT_RUN);
+    return { scope, level, next, ready: blockers.length === 0, blockers };
   });
 }
 
