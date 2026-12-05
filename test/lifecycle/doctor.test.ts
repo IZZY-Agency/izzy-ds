@@ -14,6 +14,7 @@ import type { runCheck } from '../../src/check/run.js';
 import { ConfigError, parseConfig, policiesOf, type Config } from '../../src/core/config.js';
 import { evaluate } from '../../src/core/outcomes.js';
 import { requiredStandardTokens, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
+import { adapters as registeredAdapters } from '../../src/adapters/index.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../src/lifecycle/doctor.js';
@@ -403,6 +404,29 @@ describe('hooks', () => {
 
 const HOISTED = (at: string, wanted: string) =>
   `izzy-ds is installed at ${at}, above the package folder, but trust looks for it at ${wanted}: this layout (a hoisted install) isn't supported yet (issue #31)`;
+describe("readiness reads CI from the environment it is given, never the process's (review 2 Y13)", () => {
+  // a unit that runs in CI only and did not run: in CI it blocks the move to strict, elsewhere it doesn't
+  const blockers = async (env: NodeJS.ProcessEnv) => {
+    const r = await setUp({ config: configJson({ platforms: { web: { level: 'baseline', source: ['src/**/*.css'] } } }) });
+    const rep = report(
+      [unit('web:source', 'web', 'source', 'pass'), unit('web:rendered:a11y-ci', 'web', 'rendered', 'not-run', { requires: 'ci-environment' })],
+      r.config,
+      { stages: ['freshness', 'spec', 'source', 'rendered'] },
+    );
+    return readiness(r.config, rep, true, rep, env).find((x) => x.scope === 'web')!.blockers;
+  };
+
+  it('the given environment says CI and the process does not', async () => {
+    vi.stubEnv('CI', '');
+    expect(await blockers({ CI: 'true' })).toEqual(['not-run: web:rendered:a11y-ci']);
+  });
+
+  it('the process says CI and the given environment does not', async () => {
+    vi.stubEnv('CI', 'true');
+    expect(await blockers({})).toEqual([]);
+  });
+});
+
 describe('a very large report (review 2 Y10)', () => {
   it('is reported in full: valid JSON, one item per unit, exit 1', async () => {
     const r = await setUp();
@@ -1080,6 +1104,18 @@ describe('review 1: hooks as update recognises them, and advice that works (D05,
     const items = await doctor(r, clean(r.config));
     expect(problems(items, 'kit').map((i) => i.message)).toContainEqual(expect.stringMatching(/^packageDir my app;x must be '\.' or a relative path/));
     for (const i of items) if (i.area !== 'kit') expect(i.message).not.toContain('my app');
+  });
+
+  it('D07 through the real check: no advised command is built from the refused packageDir (review 2 Y13)', async () => {
+    const r = await setUp({ config: configJson({ packageDir: 'my app;x' }), manifest: { version: 1, kit: '0.0.0-0', files: {}, blocks: {} } });
+    await withKitHook(r); // so that the trust and hooks areas, which build paths from packageDir, are judged
+    const items = await runDoctor(r.root, { rendered: false, offline: true }, { adapters: registeredAdapters, env: r.env });
+    // the real check ran: its freshness units are in the outputs area
+    expect(area(items, 'outputs').length).toBeGreaterThan(0);
+    expect(area(items, 'outputs').map((i) => i.message)).not.toContainEqual(expect.stringMatching(/^the check could not run/));
+    expect(problems(items, 'kit').map((i) => i.message)).toContainEqual(expect.stringMatching(/^packageDir my app;x must be '\.' or a relative path/));
+    // the check's own compat detail names the folder in words, before its command; the command doesn't hold it
+    for (const i of items) if (i.area !== 'kit') expect(i.message.replaceAll('install it in my app;x: ', '')).not.toContain('my app');
   });
 });
 
