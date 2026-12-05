@@ -20,9 +20,10 @@ import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { IMPECCABLE_SKILL_FILES, checkImpeccableRecord, impeccableInstall } from './impeccable.js';
 import { cliCommand, isStrictSemver, kitVersion } from './package.js';
 import { finalizePlan } from './plan/finalize.js';
+import { loadJournal } from './plan/journal.js';
 import { blockKey, loadManifest } from './plan/manifest.js';
 import { MANIFEST_PATH } from './plan/paths.js';
-import { DEPENDENCY_MANIFESTS, OwnershipError } from './plan/ownership.js';
+import { DEPENDENCY_MANIFESTS, KIT_CREATE_GLOBS, OwnershipError } from './plan/ownership.js';
 import { assertRunAllowed } from './plan/run.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan, type PlanDraft } from './plan/types.js';
 import { assertRepoTop } from './repo-top.js';
@@ -169,7 +170,11 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     }
   }
   if (dropped) notes.push(DROPPED_NOTE);
-  // 8. a kit file the installed version no longer produces
+  // 8. a kit file the installed version no longer produces. review 1 U04: the manifest is repo content, so under a whole
+  // folder of KIT_CREATE_GLOBS (a skill copy, the native kits) its entry alone doesn't make a file the kit's: only an
+  // applied plan's `created` does. A path the kit names exactly proves itself.
+  const created = new Set((await loadJournal(root)).entries.flatMap((e) => e.created.map((c) => c.path)));
+  const named = new Set(KIT_CREATE_GLOBS.filter((g) => !g.includes('*')).map((g) => g.replace('{packageDir}/', packageDir === '.' ? '' : `${packageDir}/`)));
   const produced = new Set(steps.flatMap((s) => (s.kind === 'create' && s.owner === 'kit' ? [s.path] : [])));
   for (const [p, rec] of Object.entries(manifest.files)) {
     if (produced.has(p)) continue;
@@ -178,6 +183,10 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     const same = await sameFileAs(root, p, [...produced]);
     if (same !== null) {
       notes.push(`${p}: izzy-ds ${version} spells it ${same}, the same file on this disk; it is kept as it is (rename it by hand to match)`);
+      continue;
+    }
+    if (!created.has(p) && !named.has(p) && (await pathExists(path.join(root, ...p.split('/'))))) {
+      notes.push(`${p}: izzy-ds ${version} doesn't produce it and no applied plan in the journal created it, so it is left as it is; if it is the kit's, delete it by hand`);
       continue;
     }
     steps.push({ kind: 'delete', path: p, digest: rec.digest, description: `Delete ${p}: izzy-ds ${version} no longer produces it` });

@@ -502,4 +502,45 @@ describe('update, review 1', { timeout: SLOW }, () => {
       note: `.codex/hooks.json: the izzy-ds hook group is kept as the team set it (matcher), so update doesn't change its command; set it by hand to "command": ${JSON.stringify(planned.command)}, "commandWindows": ${JSON.stringify(planned.commandWindows)}`,
     });
   });
+
+  const SKILL_FILE = '.claude/skills/izzy-ds/unslop.md';
+
+  it('U04: a skill file setup created and an update replaced since is retired with no note', async () => {
+    const r = await setUp();
+    const changed = pkgRootAt(VERSION);
+    write(changed, 'skills/izzy-ds/unslop.md', read(changed, 'skills/izzy-ds/unslop.md') + '\nA new skill line (test input).\n');
+    await applied(r, await update(r, changed), changed);
+    expect(read(r.root, SKILL_FILE)).toContain('A new skill line (test input).');
+    const without = pkgRootAt(VERSION);
+    fs.rmSync(path.join(without, 'skills/izzy-ds/unslop.md'));
+    const plan = await update(r, without);
+    expect(plan.conflicts).toEqual([]);
+    expect(fileStep(plan, SKILL_FILE)?.kind).toBe('delete');
+    expect(plan.notes.filter((n) => n.startsWith(SKILL_FILE))).toEqual([]);
+    await applied(r, plan, without);
+    expect(fs.existsSync(path.join(r.root, SKILL_FILE))).toBe(false);
+  });
+
+  it('U04: keeps and names a manifest-listed file under a skill folder that no applied plan created, and plans the rest', async () => {
+    const r = await setUp();
+    const team = '.claude/skills/izzy-ds/team-notes.md'; // a team file in a kit folder (test input)
+    const fixed = '.izzy-ds/web/rendered.spec.mjs'; // a path only the kit names, which this adapter stub doesn't produce
+    const m = await loadManifest(r.root);
+    for (const p of [team, fixed]) {
+      write(r.root, p, 'listed by hand (test input)\n');
+      m.files[p] = { ...m.files[SKILL_FILE]!, digest: `sha256:${createHash('sha256').update(read(r.root, p)).digest('hex')}` };
+    }
+    await saveManifest(r.root, m); // the planted entries (test input)
+    const next = withNewTemplate();
+    const plan = await update(r, next);
+    expect(plan.conflicts).toEqual([]);
+    expect(fileStep(plan, team)).toBeUndefined();
+    expect(fileStep(plan, fixed)?.kind).toBe('delete');
+    expect(fileStep(plan, '.izzy-ds/templates/specs/component.md')).toBeDefined();
+    expect(plan.notes.filter((n) => n.startsWith(team))).toEqual([
+      `${team}: izzy-ds ${VERSION} doesn't produce it and no applied plan in the journal created it, so it is left as it is; if it is the kit's, delete it by hand`,
+    ]);
+    await applied(r, plan, next);
+    expect(read(r.root, team)).toBe('listed by hand (test input)\n');
+  });
 });
