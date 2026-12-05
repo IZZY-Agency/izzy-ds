@@ -31,7 +31,7 @@ const HC_PROJECTION: ThemesManifest = {
 // test input: one unit of the plan
 const unitWith = (checks: RenderUnit['checks'], extra: Partial<RenderUnit> = {}): RenderUnit => ({
   id: renderedUnitId('web', 'Button', 'default', DARK_EN), component: 'Button', state: 'default', config: DARK_EN, url: `${BASE}/x`, checks,
-  forcedColors: false, screenshot: 'Button-default-x', ...extra,
+  screenshot: 'Button-default-x', ...extra,
 });
 const motionFinding = (u: RenderUnit): Finding => ({
   rule: 'web/looping-animation', scope: 'web', stage: 'rendered', message: 'test input', render: { component: u.component, state: u.state, config: u.config, element: 'body > span:nth-of-type(1)' },
@@ -45,17 +45,17 @@ describe('planUnits', () => {
     expect(projection).toEqual({ ...DARK_EN, appearance: 'high-contrast' });
     expect(configs.some((c) => c.appearance === 'high-contrast' && c.locale === 'en')).toBe(false);
     const entry = units.find((u) => u.id === renderedUnitId('web', 'Button', 'default', projection));
-    expect(entry).toMatchObject({ checks: [], forcedColors: false, url: `${BASE}/en/izzy-ds/states/Button/default/?brand=fx&theme=high-contrast&dir=ltr` });
+    expect(entry).toMatchObject({ checks: [], url: `${BASE}/en/izzy-ds/states/Button/default/?brand=fx&theme=high-contrast&dir=ltr` });
     const route = units.find((u) => u.route === '/{locale}/list/' && u.config.appearance === 'high-contrast');
     expect(route).toMatchObject({ checks: [], state: 'route', component: '/{locale}/list/' });
   });
 
-  it('at nightly gives each entry of a states-route gallery a forced-colours unit, and a Storybook gallery none', async () => {
+  it('at nightly plans no forced-colours unit, for a states-route gallery or a Storybook one (PR #60)', async () => {
     const ctx = await ctxOf('nightly');
     const configs = renderMatrix(HC_PROJECTION, ctx.config, 'en-XA', 'nightly');
     const entries = [{ component: 'Button', state: 'default', storyId: 'button--default' }];
-    const forced =(c: AdapterContext<WebOptions>) => planUnits(c, HC_PROJECTION, configs, entries, [], BASE).units.filter((u) => u.forcedColors || u.id.endsWith('#forced-colors'));
-    expect(forced(ctx)).toMatchObject([{ id: renderedUnitId('web', 'Button', 'default', DARK_EN, 'forced-colors'), checks: ['axe'], forcedColors: true, screenshot: '' }]);
+    const forced =(c: AdapterContext<WebOptions>) => planUnits(c, HC_PROJECTION, configs, entries, [], BASE).units.filter((u) => u.id.endsWith('#forced-colors'));
+    expect(forced(ctx)).toEqual([]);
     const storybook = webOptionsSchema.parse({ rendered: { gallery: { kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' }, build: null, serve: null, baseUrl: null, routes: [] } });
     expect(forced({ ...ctx, options: storybook })).toEqual([]);
   });
@@ -77,18 +77,6 @@ describe('unitResults', () => {
     expect(unitResults(u, pass, undefined, true, CLI).find((r) => r.unit === u.id)).toMatchObject({ outcome: 'pass', detail: notes[0], findings: [] });
     const fail: UnitOutcome = { id: u.id, motion: [motionFinding(u)], motionNotes: notes };
     expect(unitResults(u, fail, undefined, true, CLI).find((r) => r.unit === u.id)).toMatchObject({ outcome: 'fail', detail: notes[0] });
-  });
-
-  it("a forced-colours unit says colours weren't judged there, whatever its outcome, and no other unit does", () => {
-    const note = "axe color-contrast, color-contrast-enhanced and link-in-text-block not judged under forced colours: the palette is the user's, and axe reads the author's colours";
-    const forced = unitWith(['axe'], { forcedColors: true, screenshot: '' });
-    expect(unitResults(forced, { id: forced.id, axe: [] }, undefined, true, CLI)).toMatchObject([{ outcome: 'pass', detail: note }]);
-    const defect = { rule: 'image-alt', impact: 'critical', target: 'img', help: 'test input' };
-    expect(unitResults(forced, { id: forced.id, axe: [defect] }, undefined, true, CLI)).toMatchObject([{ outcome: 'fail', detail: note }]);
-    // a unit whose visit failed judged nothing at all: its error stands alone
-    expect(unitResults(forced, { id: forced.id, error: 'test input' }, undefined, true, CLI)).toMatchObject([{ outcome: 'error', detail: 'test input' }]);
-    const normal = unitWith(['axe'], { screenshot: '' });
-    expect(unitResults(normal, { id: normal.id, axe: [] }, undefined, true, CLI)[0]).not.toHaveProperty('detail');
   });
 
   it('reports a component unit only when it carries a check; a screenshot-only unit is its screenshot unit alone', () => {

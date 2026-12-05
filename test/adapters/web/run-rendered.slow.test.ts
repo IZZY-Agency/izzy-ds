@@ -15,7 +15,6 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { impeccableBrowserEnv } from '../../../src/adapters/web/rendered/impeccable-browser.js';
-import { FORCED_COLORS_NOTE, FORCED_COLORS_UNJUDGED_RULES } from '../../../src/adapters/web/rendered/plan-file.js';
 import { runRendered, screenshotsComparable, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { cliCommand } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -196,7 +195,7 @@ describe('runRendered on web-static (pr, scope.all)', () => {
     expect(elsewhere).toEqual([]);
   });
 
-  it('there is no forced-colours unit at pr', () => {
+  it('there is no forced-colours unit at pr either', () => {
     expect(pr.filter((r) => r.unit.endsWith('#forced-colors'))).toEqual([]);
   });
 
@@ -221,23 +220,11 @@ describe('runRendered, other scopes and tiers', () => {
     expect(await runRendered(await ctxOf('pr', { all: false, files: [], components: [] }))).toEqual([]);
   });
 
-  it('forced colours run nightly only: one axe unit per state, at the default look', async () => {
+  it('nightly judges no unit under forced colours (PR #60), and errs nowhere', async () => {
     const nightly = await runRendered(await ctxOf('nightly', { all: false, files: [], components: ['Button'] }));
     expect(nightly.filter((r) => r.outcome === 'error'), show(nightly)).toEqual([]);
-    const forced = nightly.filter((r) => r.unit.endsWith('#forced-colors'));
-    expect(forced.map((r) => r.unit).sort()).toEqual([
-      renderedUnitId('web', 'Button', 'default', DARK_EN, 'forced-colors'),
-      renderedUnitId('web', 'Button', 'disabled', DARK_EN, 'forced-colors'),
-    ]);
-    for (const u of forced) {
-      expect(['pass', 'fail']).toContain(u.outcome); // forced colours replace the page's colours: no prediction
-      for (const f of u.findings) {
-        expect(f.rule.startsWith('web/axe/')).toBe(true);
-        expect(f.render!.check).toBe('forced-colors');
-        expect(FORCED_COLORS_UNJUDGED_RULES.map((r) => `web/axe/${r}`)).not.toContain(f.rule);
-      }
-      expect(u.detail, show([u])).toBe(FORCED_COLORS_NOTE);
-    }
+    expect(nightly.filter((r) => r.unit.endsWith('#forced-colors'))).toEqual([]);
+    expect(nightly.some((r) => r.unit === renderedUnitId('web', 'Button', 'default', DARK_EN))).toBe(true);
     // no route units without scope.files
     expect(nightly.some((r) => r.unit.startsWith('web:rendered:route:'))).toBe(false);
     expect(await answers(BASE)).toBe(false);

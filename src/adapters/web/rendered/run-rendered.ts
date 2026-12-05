@@ -4,8 +4,8 @@
 //
 // runRendered builds the project (IZZY_DS_PSEUDO=1), starts its server (or serves a built Storybook), writes the plan,
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
-// unit (axe, pseudo-locale, motion, impeccable), its '#screenshot' unit, and at nightly, for a states page, a '#forced-colors' unit; routes
-// split the same way. The server stops in a `finally`.
+// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit; routes split the same way. Forced colours are
+// not judged: axe reads the author's colours, not what is painted under forced colours (PR #60). The server stops in a `finally`.
 import { randomBytes } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -30,7 +30,7 @@ import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
 import {
-  FORCED_COLORS_NOTE, PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
@@ -94,11 +94,7 @@ function parseThemes(text: string, file: string): ThemesManifest {
   return t as ThemesManifest;
 }
 
-/** The rendering of the nightly forced-colours pass: the default look, ltr, the source locale. */
-const forcedColorsLook = (ctx: AdapterContext<WebOptions>, themes: ThemesManifest): RenderConfig =>
-  ({ brand: themes.default.brand, appearance: themes.default.appearance, direction: 'ltr', textSize: 'default', locale: ctx.config.sourceLocale });
-
-/** The plan's units: one per entry or route and configuration, a forced-colours unit per entry at nightly. */
+/** The plan's units: one per entry or route and configuration. */
 export function planUnits(
   ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string,
 ): { units: RenderUnit[]; projection: RenderConfig } {
@@ -115,11 +111,11 @@ export function planUnits(
   const units: RenderUnit[] = [];
   const entryUnit = (e: GalleryEntry, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
     const id = renderedUnitId('web', e.component, e.state, c);
-    return { id, component: e.component, state: e.state, config: c, url: entryUrl(r.gallery, baseUrl, e, c), checks, forcedColors: false, screenshot: screenshotName(id, e.component, e.state, c), ...(storybook ? { gallery: 'storybook' as const } : {}) };
+    return { id, component: e.component, state: e.state, config: c, url: entryUrl(r.gallery, baseUrl, e, c), checks, screenshot: screenshotName(id, e.component, e.state, c), ...(storybook ? { gallery: 'storybook' as const } : {}) };
   };
   const routeUnit = (template: string, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
     const id = routeUnitId(template, c);
-    return { id, component: template, state: 'route', config: c, url: routeUrl(template, baseUrl, c), checks, forcedColors: false, screenshot: screenshotName(id, template, 'route', c), route: template };
+    return { id, component: template, state: 'route', config: c, url: routeUrl(template, baseUrl, c), checks, screenshot: screenshotName(id, template, 'route', c), route: template };
   };
   for (const e of entries) for (const c of configs) units.push(entryUnit(e, c, checksAt(c, !storybook)));
   for (const t of routes) for (const c of configs) units.push(routeUnit(t, c, checksAt(c, false)));
@@ -131,17 +127,6 @@ export function planUnits(
   if (!configs.some((c) => sameConfig(c, projection))) {
     for (const e of entries) units.push(entryUnit(e, projection, []));
     for (const t of routes) units.push(routeUnit(t, projection, []));
-  }
-  // nightly, a states-route gallery only: axe under forced colours, at the default look. A Storybook gallery has no such
-  // pass: addon-a11y runs its own axe there (runStorybookA11y)
-  if (ctx.tier === 'nightly' && !storybook) {
-    const look = forcedColorsLook(ctx, themes);
-    for (const e of entries) {
-      units.push({
-        id: renderedUnitId('web', e.component, e.state, look, 'forced-colors'), component: e.component, state: e.state, config: look,
-        url: entryUrl(r.gallery, baseUrl, e, look), checks: ['axe'], forcedColors: true, screenshot: '',
-      });
-    }
   }
   const seen = new Set<string>();
   for (const u of units) {
@@ -215,7 +200,7 @@ const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<
 });
 const axeFinding = (u: RenderUnit, a: NonNullable<UnitOutcome['axe']>[number]): Finding => ({
   rule: `web/axe/${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
-  render: renderOf(u, a.target, u.forcedColors ? 'forced-colors' : undefined),
+  render: renderOf(u, a.target),
 });
 const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   rule: 'web/hard-coded-string', scope: 'web', stage: 'rendered',
@@ -248,10 +233,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     else {
       if (carried.includes('axe')) {
         if (o.axe === undefined) main.errors.push('axe recorded no result');
-        else {
-          main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
-          if (u.forcedColors) main.notes.push(FORCED_COLORS_NOTE);
-        }
+        else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
       }
       if (carried.includes('pseudo')) {
         if (o.pseudo === undefined) main.errors.push('the pseudo-locale check recorded no result');
@@ -675,7 +657,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const runError = ran.code === 0 || ran.code === 1 ? null
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
     const a11y = await storybookA11yAt(ctx, p, configs, entries, { a11yTags: plan.a11yTags });
-    const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
+    const atProjection = units.filter((u) => sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection, cli);
 
     const outcomes = new Map<string, UnitOutcome | null>();

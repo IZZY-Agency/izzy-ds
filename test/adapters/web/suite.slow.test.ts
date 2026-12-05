@@ -56,7 +56,7 @@ afterAll(async () => {
 
 // test input: a unit of the rendered plan, at the given URL
 const unitAt = (url: string, checks: RenderUnit['checks']): RenderUnit => ({
-  id: renderedUnitId('web', 'Links', 'default', config), component: 'Links', state: 'default', config, url, checks, forcedColors: false, screenshot: '',
+  id: renderedUnitId('web', 'Links', 'default', config), component: 'Links', state: 'default', config, url, checks, screenshot: '',
 });
 const planOf = (u: RenderUnit): RenderPlan => ({ v: 1, root: site, results: 'results', a11yTags: A11Y_AA, units: [u] });
 // what the suite reads of Playwright's TestInfo: the test's timeout (and the screenshot path, unused without 'visual')
@@ -116,25 +116,19 @@ describe('renderUnit', () => {
   }, 60_000);
 });
 
-// Under forced colours the palette is the user's: Chromium paints its own, while getComputedStyle keeps reporting the
-// author's `-webkit-text-fill-color`, which axe reads as the text colour. The rules that decide from colours can't
-// measure what is painted there.
+// The kit's axe pass judges the author's colours with every rule its tags select (PR #60: there is no pass under forced
+// colours, where axe would read those colours and not what is painted).
 describe('renderUnit and colour rules', () => {
   const AAA = [...A11Y_AA, 'wcag2aaa', 'wcag21aaa'];
-  const found = async (forcedColors: boolean, a11yTags: string[]) => {
-    const u = { ...unitAt(`${server.url}/colours/`, ['axe']), forcedColors };
+  const found = async (a11yTags: string[]) => {
+    const u = unitAt(`${server.url}/colours/`, ['axe']);
     const outcome = await renderUnit(browser, u, { ...planOf(u), a11yTags }, infoWith(30_000), false, Date.now());
     expect(outcome.error).toBeUndefined();
     return (outcome.axe ?? []).map((a) => `${a.rule} ${a.target}`).sort();
   };
 
-  it('under forced colours, no rule that reads colours runs, and every other rule still does', async () => {
-    expect(await found(true, A11Y_AA)).toEqual(['image-alt img']);
-    expect(await found(true, AAA)).toEqual(['image-alt img']);
-  }, 60_000);
-
-  it('the pass without forced colours judges colours as before', async () => {
-    expect(await found(false, A11Y_AA)).toEqual(['color-contrast .faint', 'image-alt img', 'link-in-text-block a']);
-    expect(await found(false, AAA)).toEqual(['color-contrast .faint', 'color-contrast-enhanced .mid', 'image-alt img', 'link-in-text-block a']);
+  it('judges colours at the tags the plan gives', async () => {
+    expect(await found(A11Y_AA)).toEqual(['color-contrast .faint', 'image-alt img', 'link-in-text-block a']);
+    expect(await found(AAA)).toEqual(['color-contrast .faint', 'color-contrast-enhanced .mid', 'image-alt img', 'link-in-text-block a']);
   }, 60_000);
 });

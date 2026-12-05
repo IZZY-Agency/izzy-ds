@@ -22,6 +22,10 @@ import { loadSpecs } from '../../src/spec/load.js';
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+import type { AdapterContext } from '../../src/core/adapter.js';
+import { webOptionsSchema, type WebOptions } from '../../src/adapters/web/options.js';
+import { planUnits, unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
+import type { ThemesManifest } from '../../src/adapters/web/tokens/output.js';
 
 // Real implementations, wrapped so a test can make one call reject. Every other export stays the original.
 vi.mock(import('../../src/spec/load.js'), async (importOriginal) => {
@@ -767,6 +771,32 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(byUnit(r, card.unit)).toMatchObject({ outcome: 'error', findings: [] });
     expect(r.withheld).toEqual([fingerprintAll([accepted]).get(accepted)!.id]);
     expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  // Regression pin (PR #60): a nightly pass under forced colours repeated the normal axe run, so one violation came back
+  // from two units with one id and made both errors (exit 2). The web adapter's real planUnits and unitResults build the
+  // units here; the gallery, themes and axe result are test inputs.
+  it('at nightly, one axe violation on a states-page component state is one finding and exit 1', async () => {
+    const root = await repo();
+    const themes: ThemesManifest = {
+      v: 1, prefix: 'izzy', brands: ['izzy'], appearances: ['light'], default: { brand: 'izzy', appearance: 'light' },
+      projection: { brand: 'izzy', appearance: 'light' }, tailwind: {},
+    };
+    const options = webOptionsSchema.parse({
+      rendered: {
+        build: null, serve: ['node', 'serve.mjs', '4391'], baseUrl: 'http://127.0.0.1:4391', routes: [],
+        gallery: { kind: 'states-route', index: '/izzy-ds/states/index.json', page: '/{locale}/izzy-ds/states/{component}/{state}/?brand={brand}&theme={appearance}' },
+      },
+    });
+    const ctx = { root, config: { sourceLocale: 'en' }, options, tier: 'nightly', scope: { all: true } } as unknown as AdapterContext<WebOptions>;
+    const { units: planned } = planUnits(ctx, themes, [LIGHT], [{ component: 'Button', state: 'default' }], [], 'http://127.0.0.1:4391');
+    const axe = [{ rule: 'image-alt', impact: 'critical', target: 'img', help: 'Images must have alternative text' }];
+    const results = planned.flatMap((u) => unitResults(u, { id: u.id, axe, motion: [], visual: { status: 'match' } }, undefined, true, 'izzy-ds web update-screenshots'));
+    const web = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : results) });
+    const r = await go(root, { tier: 'nightly' }, { deps: { adapters: [web] } });
+    expect(r.results.filter((x) => x.outcome === 'error')).toEqual([]);
+    expect(r.findings.map((f) => f.rule)).toEqual(['web/axe/image-alt']);
+    expect(r.evaluation.exitCode).toBe(1);
   });
 
   // A Storybook gallery has no '#forced-colors' units. Nothing a project recorded against one is left to act: an

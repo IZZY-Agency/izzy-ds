@@ -780,8 +780,8 @@ export interface StorybookA11yOptions {
  * leaves no time for, is the error of each of its units. Throws (the caller's `web:rendered:storybook-a11y` error unit)
  * for what stops every run: a missing tool or index, a story file it can't read.
  *
- * There is no run under forced colours: addon-a11y runs its own axe, where the kit can't switch off the rules that read
- * colours (`FORCED_COLORS_UNJUDGED_RULES`), and without them such a run would only repeat what these runs judge.
+ * There is no run under forced colours, as for a states page: axe reads the author's colours, not what is painted under
+ * forced colours, and without its colour rules such a run would only repeat what these runs judge (PR #60).
  */
 export async function runStorybookA11y(
   ctx: AdapterContext<WebOptions>, configs: RenderConfig[], entries: GalleryEntry[], opts: StorybookA11yOptions = {},
