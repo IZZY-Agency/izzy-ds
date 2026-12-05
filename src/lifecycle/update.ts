@@ -14,6 +14,7 @@ import { CONFIG_PATH, ConfigError, loadConfig, type Config } from '../core/confi
 import { packageRoot } from '../core/package-root.js';
 import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
 import type { PlanStep } from '../core/seams.js';
+import type { Platform } from '../core/types.js';
 import { ciWorkflowStep } from './ci/workflow.js';
 import { assertPackageDir } from './detect.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
@@ -21,7 +22,10 @@ import { IMPECCABLE_SKILL_FILES, checkImpeccableRecord, impeccableInstall } from
 import { cliCommand, isStrictSemver, kitVersion } from './package.js';
 import { finalizePlan } from './plan/finalize.js';
 import { loadJournal } from './plan/journal.js';
+import { upsertBlock } from './plan/blocks.js';
 import { blockKey, loadManifest } from './plan/manifest.js';
+import { mergePlatformPatch } from './plan/platform-patch.js';
+import { setupRetry } from './adopt/phases.js';
 import { MANIFEST_PATH } from './plan/paths.js';
 import { DEPENDENCY_MANIFESTS, KIT_CREATE_GLOBS, OwnershipError, loadOwnership } from './plan/ownership.js';
 import { assertRunAllowed } from './plan/run.js';
@@ -45,7 +49,6 @@ export interface UpdateDeps {
   env?: NodeJS.ProcessEnv; // locates the per-user folder for finalizePlan's gates; default process.env
 }
 
-export const DROPPED_NOTE = 'already applied at setup; update never re-applies integration edits';
 export const UP_TO_DATE = 'up to date';
 
 // setup's lists (setup.ts): the spec templates it copies and the agents with an izzy-ds hook
@@ -154,7 +157,7 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   // records or KIT_CREATE_GLOBS names, a block the manifest records, and an allowlisted run that isn't a build
   const own = await loadOwnership(root);
   const dependencyManifests = new Set([pkgJsonPath, ...DEPENDENCY_MANIFESTS.slice(1)]);
-  let dropped = false;
+  const configText = (await readTextOptional(root, CONFIG_PATH)) ?? '';
   for (const p of Object.keys(config.platforms)) {
     const adapter = deps.adapters.find((a) => a.platform === p);
     if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
@@ -165,18 +168,42 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
       if (e instanceof Error) throw new PlanError('invalid', `${p}: ${e.message}`);
       throw e;
     }
+    // review 2 V07: each change the adapter plans that update leaves to the project (named by path and kind), and the
+    // adapter's manual instructions, which only setup moves into a plan's next steps
+    const left: string[] = [];
+    const manual: string[] = [];
     for (const s of planned) {
       if (s.kind === 'run' && isInstall(s.command)) continue;
+      if (s.kind === 'set-platform-config') manual.push(...(s.next ?? []));
       const keep =
         (s.kind === 'create' && s.owner === 'kit' && (Object.hasOwn(manifest.files, s.path) || own.classify(s.path) === 'kit')) ||
         (s.kind === 'managed-block' && Object.hasOwn(manifest.blocks, blockKey(s.path, s.marker))) ||
         (s.kind === 'integrate' && dependencyManifests.has(s.path) && (s.path !== pkgJsonPath || onlyDevDependencies(s.before, s.after))) ||
         (s.kind === 'run' && !(s.command[0] === 'izzy-ds' && s.command[1] === 'build') && runAllowed(s.command, compat, pm, packageDir));
       if (keep) steps.push(s);
-      else dropped = true;
+      else if (s.kind === 'set-platform-config') {
+        if (mergePlatformPatch(configText, s.platform, s.patch) !== configText) left.push(`${CONFIG_PATH} platforms.${s.platform} (set-platform-config)`);
+      } else if (s.kind === 'integrate') {
+        if (s.before !== s.after) left.push(`${s.path} (integrate)`);
+      } else if (s.kind !== 'run' && !(await holds(root, s))) left.push(`${s.path} (${s.kind})`);
     }
+    if (left.length > 0) {
+      const retry = setupRetry(cli, 'init', {
+        role: config.role,
+        locales: config.locales,
+        sourceLocale: config.sourceLocale,
+        a11y: config.a11yLevel,
+        prefix: config.prefix,
+        ...(config.home !== undefined ? { home: `${config.home.url}#${config.home.ref}` } : {}),
+        ...(agents.length > 0 ? { agents } : {}),
+        ...(config.outputs.length > 0 ? { outputs: config.outputs } : {}),
+        platforms: Object.keys(config.platforms) as Platform[],
+        ...(packageDir !== '.' ? { packageDir } : {}),
+      });
+      notes.push(`${p}: update leaves the project's own files alone, so it doesn't plan ${left.join(', ')}; to plan them, run ${retry} and apply its plan`);
+    }
+    for (const n of manual) notes.push(`${p}: ${n}`);
   }
-  if (dropped) notes.push(DROPPED_NOTE);
   // 8. a kit file the installed version no longer produces. review 1 U04: the manifest is repo content, so under a whole
   // folder of KIT_CREATE_GLOBS (a skill copy, the native kits) its entry alone doesn't make a file the kit's: only an
   // applied plan's `created` does. A path the kit names exactly proves itself.
@@ -247,6 +274,13 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   const plan = await finalizePlan(root, draft(notes), pkgRoot, deps.env);
   if (plan.steps.length > 0 || plan.conflicts.length > 0) return plan;
   return finalizePlan(root, draft([UP_TO_DATE, ...notes]), pkgRoot, deps.env);
+}
+
+// True when the file a create or managed-block step plans already holds what the step writes.
+async function holds(root: string, s: Exclude<PlanStep, { kind: 'run' | 'integrate' | 'set-platform-config' }>): Promise<boolean> {
+  const text = await readTextOptional(root, s.path);
+  if (s.kind === 'create') return text === s.contents;
+  return text !== null && upsertBlock(text, s.path, s.marker, s.block) === text;
 }
 
 // True when the two package.json texts differ only inside devDependencies: every other key, value and its order as before.

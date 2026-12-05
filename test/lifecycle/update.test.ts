@@ -30,7 +30,7 @@ import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { printShell, printedWord } from '../../src/lifecycle/shell.js';
-import { DROPPED_NOTE, planUpdate } from '../../src/lifecycle/update.js';
+import { planUpdate } from '../../src/lifecycle/update.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
@@ -153,11 +153,11 @@ describe('planUpdate', { timeout: SLOW }, () => {
     expect(step?.kind === 'delete' ? step.digest : null).toBe((await loadManifest(r.root)).files['.claude/skills/izzy-ds/unslop.md']!.digest);
   });
 
-  it("drops an adapter's other integration edits with the note", async () => {
+  it("drops an adapter's other integration edits and names each in a note", async () => {
     const r = await setUp();
     const plan = await update(r, pkgRootAt(VERSION), { pbxproj: true });
     expect(fileStep(plan, 'App.xcodeproj/project.pbxproj')).toBeUndefined();
-    expect(plan.notes).toContain('already applied at setup; update never re-applies integration edits');
+    expect(plan.notes.find((n) => n.startsWith('web: '))).toMatch(/^web: update leaves the project's own files alone, so it doesn't plan App\.xcodeproj\/project\.pbxproj \(integrate\); to plan them, run .* init --scaffold /);
   });
 
   for (const pm of ['npm', 'pnpm'] as const) {
@@ -393,6 +393,33 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(runs(bump)).toEqual([PM_COMMANDS.npm.install]);
   });
 
+  // the React/Vite web project of test/fixtures/web-install-react (test input), set up before it had Storybook
+  const REACT = path.join(import.meta.dirname, '../fixtures/web-install-react');
+  const reactFiles = () =>
+    Object.fromEntries(['package.json', 'package-lock.json', 'index.html', 'vite.config.ts', 'src/main.tsx', 'src/skip-link.css', 'src/SkipLink.tsx', 'src/i18n/en.json'].map((p) => [p, read(REACT, p)]));
+  const STORYBOOK = path.join(import.meta.dirname, '../fixtures/web-react');
+  it('V07: a project that added Storybook after init: update names each step it leaves to init --scaffold, and the manual one', async () => {
+    const r = await setUp({ files: reactFiles(), adapters: registeredAdapters });
+    // Storybook added after init (test inputs): its pins, its installed package as the web adapter reads it, its config
+    const pkg = JSON.parse(read(r.root, 'package.json'));
+    pkg.devDependencies = { ...pkg.devDependencies, storybook: '10.6.4', '@storybook/react-vite': '10.6.4' };
+    write(r.root, 'package.json', JSON.stringify(pkg, null, 2) + '\n');
+    write(r.root, 'node_modules/storybook/package.json', JSON.stringify({ name: 'storybook', version: '10.6.4' }) + '\n');
+    write(r.root, '.storybook/main.ts', read(STORYBOOK, '.storybook/main.ts'));
+    const io = fakeIO(r.root, r.env);
+    expect(await updateCommand({}, io, { adapters: registeredAdapters, pkgRoot: pkgRootAt(VERSION) })).toBe(0);
+    const out = io.stdout.join('');
+    expect(out).not.toContain('already applied at setup');
+    expect(out).toMatch(/note: web: update leaves the project's own files alone[^\n]*\.izzy-ds\/config\.json platforms\.web \(set-platform-config\)/);
+    expect(out).toContain(`${neutralNpx(VERSION, fs.realpathSync.native(r.root), printShell())} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx`);
+    expect(out).toMatch(/note: web: In Storybook, /); // the adapter's manual instruction
+    const plan = await readPlan(r.root);
+    expect(plan.steps.some((s) => s.kind === 'set-platform-config')).toBe(false);
+    // the command it names plans them: init --scaffold again, from the config's own values
+    const again = await planSetup(r.root, { createdAt: LATER, mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', prefix: 'fx', agents: ['claude-code'] }, { adapters: registeredAdapters, pkgRoot: r.pkg, env: r.env });
+    expect(again.steps.some((s) => s.kind === 'set-platform-config' && s.platform === 'web' && JSON.stringify(s.patch).includes('storybook'))).toBe(true);
+  });
+
   it('U09: an impeccable repair that leaves no readable version is planned once, then named in a note, never run again', async () => {
     const r = await setUp();
     const { impeccable: _, ...m } = await loadManifest(r.root);
@@ -619,7 +646,8 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(fileStep(plan, 'README.md')).toBeUndefined();
     expect(runs(plan)).not.toContainEqual(['izzy-ds', 'build']);
     expect(runs(plan)).toContainEqual(['izzy-ds', 'tools', 'fetch', 'web']);
-    expect(plan.notes).toContain(DROPPED_NOTE);
+    const left = plan.notes.find((n) => n.startsWith('web: '));
+    expect(left).toContain("doesn't plan package.json (integrate), src/app/new-thing.ts (create), README.md (managed-block);");
   });
 
   it('U07: the preview replays every step on a marked path, in plan order', () => {
