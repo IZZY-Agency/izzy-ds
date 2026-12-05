@@ -1146,7 +1146,7 @@ async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
   // Task 16: a remove stopped in its clean-up is finished by the next apply before anything is planned over it
   // R01: one this user's record proves; any other journal ending in a remove is refused, never acted on
   const unfinished = unfinishedRemove(await loadJournal(root));
-  if (unfinished !== null) throw (await provesRemoval(root, unfinished, env, JOURNAL_PATH)) !== null ? removeUnfinished(unfinished.id) : removeUnproven(unfinished.id);
+  if (unfinished !== null) throw (await provesRemoval(root, unfinished, env, JOURNAL_PATH)) !== null ? removeUnfinished(unfinished.id) : await removeUnproven(root, unfinished.id);
   // round 14, row 10: the checks every run makes before it writes (root's rule (a), row 1(c), round 11's ownership
   // pre-check), so a planning run names the chown too, never a raw EACCES
   const uid = process.getuid?.();
@@ -2408,16 +2408,34 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
 // finishes it first, and planning refuses until one has (mayPlan). Without the record (a journal restored or edited to end
 // in a remove, or another user's) nothing is deleted: it is refused, naming the files. A record left after both deletes
 // (a stop before it was dropped) is dropped by the next apply or --rollback (removalLeft).
+// Z13: a plan's install as the reader's shell runs it: as planned from the checkout, else with the package manager's folder
+// flag naming the package folder's absolute path (a shell elsewhere: apply --root)
+async function installIn(root: string, plan: Plan, step: Extract<ApplyStep, { kind: 'run' }>): Promise<string> {
+  const shell = shellFolder.getStore();
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const pm = plan.packageManager;
+  if (shell === undefined || pm === null || (await realpath(shell).catch(() => path.resolve(shell))) === realRoot) return step.command.join(' ');
+  const { install, dirFlag } = PM_COMMANDS[pm];
+  const folder = path.join(realRoot, ...(plan.packageDir ?? '.').split('/'));
+  return [install[0]!, dirFlag, shellWord(folder), ...install.slice(1)].join(' ');
+}
 function unfinishedRemove(journal: Journal | null): JournalEntry | null {
   const last = journal?.entries.at(-1);
   return journal != null && journal.pending === null && last?.command === 'remove' ? last : null;
 }
 const removeUnfinished = (id: string) => new PlanError('pending', `the remove ${id} was applied but stopped before it deleted ${JOURNAL_PATH}; run ${cli()} apply to finish it`);
-const removeUnproven = (id: string) =>
-  new PlanError(
+// Z05: both ways out, named for the reader's shell: finish the removal by deleting the state files left, or keep the setup
+// by bringing both back from git
+async function removeUnproven(root: string, id: string): Promise<PlanError> {
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const left = [];
+  for (const rel of [JOURNAL_PATH, MANIFEST_PATH]) if ((await readOrNull(root, rel)) !== null) left.push(shellWord(path.join(realRoot, ...rel.split('/'))));
+  return new PlanError(
     'pending',
-    `${JOURNAL_PATH} ends with the remove ${id}, but this user has no record of applying it in this checkout, so izzy-ds deletes neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}; bring both back from git as they were before that entry`,
+    `${JOURNAL_PATH} ends with the remove ${id}, but this user has no record of applying it in this checkout, so izzy-ds deletes neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}. ` +
+      `To finish the removal, delete ${left.join(' and ')} yourself; to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${shellWord(realRoot)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`,
   );
+}
 async function stateDigest(root: string, rel: string): Promise<string | null> {
   const text = await readOrNull(root, rel);
   return text === null ? null : sha256(text);
@@ -2432,11 +2450,11 @@ async function provesRemoval(root: string, entry: JournalEntry, env: NodeJS.Proc
   return now === null || now === expected ? record : null;
 }
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
-  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw removeUnproven(entry.id);
+  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
   await cleanUpApplied(root, entry.id, env, claimed?.id === entry.id ? claimed : null, true);
-  if ((await provesRemoval(root, entry, env, MANIFEST_PATH)) === null) throw removeUnproven(entry.id);
+  if ((await provesRemoval(root, entry, env, MANIFEST_PATH)) === null) throw await removeUnproven(root, entry.id);
   await removeFileSafe(root, MANIFEST_PATH);
-  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw removeUnproven(entry.id);
+  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
   await removeFileSafe(root, JOURNAL_PATH); // while it is there, the next run knows the remove isn't finished
   await dropRemovalRecord(root, env, entry.id);
   if (stopped) noteOnce(`the remove ${entry.id} was applied but stopped before it finished; izzy-ds finished it`);
@@ -3752,6 +3770,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!, env)));
   const previouslyDone = done.size;
   const ran: string[][] = [];
+  const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
   let index: number | null = null;
   const final = new Map<string, Bytes | null>();
   for (const e of expected) if (e) final.set(e.path, e.after);
@@ -3775,6 +3794,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         const before = await resultStates(root, record);
         await launch.recheck(); // S3-3: nothing awaited between it and the start
         ran.push(step.command);
+        launched.add(i);
         unrecordedRun = true;
         // review 1, L02: the paths the command changed join `wrote` once they are read, before they are recorded, so a
         // failed record write leaves the write guard on for every other path. A path unreadable before or after keeps
@@ -3882,8 +3902,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
     // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
     // them; the outcome names the package manager's install, which brings them back in line with the restored files
-    const install = plan.command === 'remove' && index !== null ? plan.steps.slice(0, index + 1).findLast((st) => st.kind === 'run') : undefined;
-    const reinstall = install?.kind === 'run' ? `; the install had started, so run ${install.command.join(' ')} to bring node_modules and the lockfile back in line` : '';
+    // Z13: from whether the install was reached: done before the failing step (in this run or a stopped one), launched by
+    // it, or done before the commit that failed; printed with the folder it runs in
+    const at = plan.command === 'remove' ? plan.steps.findIndex((st) => st.kind === 'run') : -1;
+    const reached = at !== -1 && (index === null || at < index || launched.has(at));
+    const reinstall = reached ? `; the install had started, so run ${await installIn(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>)} to bring node_modules and the lockfile back in line` : '';
     throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})${reinstall}`, { stepIndex: index, restored: outcome.restored, ran });
   }
 

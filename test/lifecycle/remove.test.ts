@@ -29,6 +29,7 @@ import { AGENTS_MARKER, agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/w
 import { printedCli } from '../../src/lifecycle/package.js';
 import { devDependencyPinsStep, installStep } from '../../src/lifecycle/wire/deps.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { shellWord } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { fakeIO } from '../support/repo.js';
@@ -681,6 +682,10 @@ describe('review 1: finishing a remove needs its record', { timeout: SLOW }, () 
       const err = await attempt().catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
       expect((err as PlanError).message).toMatch(UNPROVEN);
+      // Z05: both ways out, rooted: finish by deleting the state files, or keep the setup with git
+      const real = fs.realpathSync.native(r.root);
+      expect((err as PlanError).message).toContain(`To finish the removal, delete ${shellWord(path.join(real, JOURNAL_PATH))} and ${shellWord(path.join(real, MANIFEST_PATH))} yourself`);
+      expect((err as PlanError).message).toContain(`to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${shellWord(real)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`);
     }
     expect(await treeDigest(r.root)).toBe(before);
   });
@@ -995,5 +1000,30 @@ describe('review 2: what a remove plan binds and schedules', { timeout: SLOW }, 
     const removePlan = await writtenRemoval(r);
     expect(removePlan.drafted).toBeDefined();
     await expect(readPlan(r.root)).resolves.toMatchObject({ command: 'remove' });
+  });
+  const REINSTALL = 'to bring node_modules and the lockfile back in line';
+  it('Z13: the commit fails after the install ran: the rollback still names the install', async () => {
+    const r = await wired();
+    const SKILL_FILE = '.claude/skills/izzy-ds/SKILL.md';
+    const text = read(r.root, SKILL_FILE);
+    fs.rmSync(path.join(r.root, SKILL_FILE)); // absent when drafted: one of the plan's reads
+    const plan = await writtenRemoval(r);
+    await recordPlan(r.root, plan, r.env);
+    // test input: the install succeeds, and the read-only input comes back while it runs, so the commit's check fails
+    const runner = fakeRunner(() => (write(r.root, SKILL_FILE, text), 0));
+    const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect((err as ApplyError).message).toMatch(/^recording the applied plan failed/);
+    expect((err as ApplyError).message).toContain(`run ${PM_COMMANDS.npm.install.join(' ')} ${REINSTALL}`);
+  });
+
+  it('Z13: with --root from another folder, the install is printed with the folder it must run in', async () => {
+    const r = await wired();
+    expect(await removeCommand({}, fakeIO(r.root, r.env), {})).toBe(0);
+    const other = tempDir('izzy-ds-other-shell-'); // the shell's folder: not the checkout
+    const io = { ...fakeIO(other, r.env), findRoot: async () => r.root };
+    expect(await applyCommand({ yes: true }, io, { confirm: noTTY, runner: fakeRunner(() => 1).runner })).toBe(2);
+    const npm = PM_COMMANDS.npm;
+    expect(io.stderr.join('')).toContain(`run ${npm.install[0]} ${npm.dirFlag} ${shellWord(fs.realpathSync.native(r.root))} ${npm.install.slice(1).join(' ')} ${REINSTALL}`);
   });
 });
