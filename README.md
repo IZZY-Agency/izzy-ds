@@ -11,9 +11,9 @@ izzy-ds is an open-source kit that makes a team's own design system something AI
 
 ## Install
 
-izzy-ds is not published yet (the repository is private and nothing is on npm), so the lines below are how it will be installed from its first release; each names the exact version it installs.
+izzy-ds is not published yet (the repository is private and nothing is on npm), so the lines below are how it will be installed from its first release.
 
-Give your coding agent this prompt:
+The `npx` command and the izzy-ds marketplace line below name the exact version they install. Give your coding agent this prompt:
 
 > Set up izzy-ds in this project: run `npx --prefix=/ izzy-ds@0.0.0 init` and follow its instructions.
 

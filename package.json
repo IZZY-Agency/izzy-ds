@@ -1,6 +1,10 @@
 {
   "name": "izzy-ds",
   "version": "0.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IZZY-Agency/izzy-ds.git"
+  },
   "type": "module",
   "license": "MIT AND CC-BY-4.0",
   "bin": {

@@ -14,7 +14,7 @@ import { ROOT, runScript, scratchRepo, writeAt } from '../helpers/release-scratc
 import { tempDir } from '../helpers/temp.js';
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), 'utf8');
-const pkg = JSON.parse(read('package.json')) as { version: string; files: string[] };
+const pkg = JSON.parse(read('package.json')) as { version: string; files: string[]; repository?: unknown };
 const WORKFLOW_DIR = '.github/workflows';
 const RELEASE = '.github/workflows/release.yml';
 const releaseRaw = existsSync(path.join(ROOT, RELEASE)) ? read(RELEASE) : '';
@@ -443,7 +443,8 @@ describe('README install section', () => {
   const readme = read('README.md');
   const install = /\n## Install\n([\s\S]*?)(?=\n## )/.exec(readme)?.[1] ?? '';
 
-  it('says first that izzy-ds is not published yet', () => {
+  // Only the unreleased 0.0.0 must say so; from the first release on, the test asks nothing about status (L17).
+  it.runIf(pkg.version === '0.0.0')('says first that izzy-ds is not published yet, while package.json is 0.0.0', () => {
     expect(install).not.toBe('');
     const first = install.trim().split('\n')[0]!;
     expect(first).toMatch(/not published yet/);
@@ -459,9 +460,21 @@ describe('README install section', () => {
     expect(readme).not.toContain('@latest');
   });
 
+  it('claims a pinned version only for the npm command and the izzy-ds marketplace line', () => {
+    expect(install).toContain('The `npx` command and the izzy-ds marketplace line below name the exact version they install.');
+    expect(install).not.toMatch(/each names the exact version|every (install )?line names/);
+  });
+
   it('states the requirements, Bun included', () => {
     expect(install).toContain('### Requirements');
     expect(install).toContain("Bun isn't supported in 0.1");
     expect(install).toContain('Node ≥ 22.20');
+  });
+});
+
+describe('package.json for npm trusted publishing', () => {
+  // npm compares repository.url with the publishing workflow's repository, exactly; this is npm's normalized form.
+  it('names the GitHub repository in the form npm normalizes to', () => {
+    expect(pkg.repository).toEqual({ type: 'git', url: 'git+https://github.com/IZZY-Agency/izzy-ds.git' });
   });
 });
