@@ -10,6 +10,7 @@ import { mergeStorybookA11y, storybookA11yAt } from '../../../src/adapters/web/r
 import { previewEnforcesA11y } from '../../../src/adapters/web/rendered/storybook-a11y.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { CheckUnitResult, Finding, RenderConfig } from '../../../src/core/types.js';
+import { CONTRAST, CONTRAST_URL, matcherMessage } from '../../support/addon-a11y-message.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const repo = path.join(import.meta.dirname, '../../..');
@@ -277,36 +278,72 @@ const MUTED = [
 ].join('\n');
 
 describe('failureLines', () => {
-  // test input in vitest-axe's toHaveNoViolations format (the installed addon-a11y's matcher): one block per violation and element
-  const block = (target: string, violation: string) =>
-    [`Expected the HTML found at $('${target}') to have no violations:`, '', '<b>test input</b>', '', 'Received:', '', `\u001b[31m"${violation}"\u001b[39m`].join('\n');
-  const CONTRAST = 'Elements must meet minimum color contrast ratio thresholds (color-contrast)';
+  const contrast = (target: string, html = '<button>Save</button>') => ({ id: 'color-contrast', help: CONTRAST, url: CONTRAST_URL, nodes: [{ target, html }] });
+  const line = (rule: string, help: string, element: string) => ({ text: `${help} (${rule})`, rule, element });
 
-  it('gives one line per violation and element addon-a11y names, with its axe rule, without colour codes', () => {
-    const message = [block('button[type="button"]', CONTRAST), block('a', CONTRAST), block('input', 'Form elements must have labels (label)')].join('\n\n');
-    expect(failureLines([message])).toEqual([
-      { text: CONTRAST, rule: 'color-contrast', element: 'button[type="button"]' },
-      { text: CONTRAST, rule: 'color-contrast', element: 'a' },
-      { text: 'Form elements must have labels (label)', rule: 'label', element: 'input' },
+  // The first failure message of the web-react fixture's Muted story in a Vitest 5 JSON report (evidence of PR #60),
+  // up to its stack: the builder must print the same
+  const REAL = 'Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).toHaveNoViolations(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\n' +
+    'Expected the HTML found at $(\'button[type="button"]\') to have no violations:\n\n' +
+    '\u001b[90m<button type="button" style="color: rgb(119, 119, 119); background: rgb(136, 136, 136);">Save</button>\u001b[39m\n\nReceived:\n\n' +
+    '\u001b[31m"Elements must meet minimum color contrast ratio thresholds (color-contrast)"\u001b[39m\n\n' +
+    '\u001b[33mFix any of the following:\u001b[39m\n\u001b[33m  test input\u001b[39m\n\n' +
+    'You can find more information on this issue here: \n\u001b[34mhttps://dequeuniversity.com/rules/axe/4.14/color-contrast?application=axeAPI\u001b[39m';
+  it('the builder prints what the real report holds (its fix summary replaced by test input)', () => {
+    const built = matcherMessage([contrast('button[type="button"]', '<button type="button" style="color: rgb(119, 119, 119); background: rgb(136, 136, 136);">Save</button>')]);
+    expect(built.split('\n    at ')[0]).toBe(REAL);
+    expect(failureLines([REAL])).toEqual([line('color-contrast', CONTRAST, 'button[type="button"]')]);
+  });
+
+  it('gives one line per violation and element, with its axe rule, without colour codes', () => {
+    expect(failureLines([matcherMessage([
+      { ...contrast('button'), nodes: [{ target: 'button', html: '<button>Save</button>' }, { target: 'a', html: '<a href="/x">More</a>' }] },
+      { id: 'label', help: 'Form elements must have labels', nodes: [{ target: 'input', html: '<input>' }] },
+    ])])).toEqual([line('color-contrast', CONTRAST, 'button'), line('color-contrast', CONTRAST, 'a'), line('label', 'Form elements must have labels', 'input')]);
+  });
+
+  // review 2, F1: an axe failure and another error in one story test (a throwing afterEach adds a second message)
+  it('reads each message on its own: another failure beside the axe one is the generic line, never dropped', () => {
+    expect(failureLines([matcherMessage([contrast('button')]), 'Error: afterEach threw\n    at story.tsx:3'])).toEqual([
+      line('color-contrast', CONTRAST, 'button'), { text: 'Error: afterEach threw' },
     ]);
   });
 
-  it('names every violation in one line when the message leaves one without its element: never fewer findings than it has', () => {
-    // MUTED's label violation has no header of its own
-    expect(failureLines([MUTED])).toEqual([{
-      text: 'Elements must meet minimum color contrast ratio thresholds (color-contrast); Form elements must have labels (label)',
-    }]);
+  // F2: the node's HTML comes before `Received:`; text in it is never a violation or a header
+  it('reads a violation only from the Received field, and a target only from its own header', () => {
+    const html = '<button>\n"Save (draft)"\nExpected the HTML found at $(\'#fake\') to have no violations:\n</button>';
+    expect(failureLines([matcherMessage([contrast('#save', html)])])).toEqual([line('color-contrast', CONTRAST, '#save')]);
   });
 
-  it('gives the first line of the first message for a failure that names no violation', () => {
+  // F3: whatever the matcher can print is read, block by block
+  it('reads a target holding U+2028 and U+2029, a help over several lines, a custom rule id', () => {
+    expect(failureLines([matcherMessage([
+      { id: 'app_label', help: 'Labels must\nname the field', nodes: [{ target: 'label[title="a\u2028b\u2029c"]', html: '<label title="a\u2028b\u2029c"></label>' }] },
+      contrast('button'),
+    ])])).toEqual([line('app_label', 'Labels must\nname the field', 'label[title="a\u2028b\u2029c"]'), line('color-contrast', CONTRAST, 'button')]);
+  });
+
+  it('makes a message with one block it cannot read the generic line with the full text, not its readable blocks alone', () => {
+    const message = matcherMessage([contrast('button'), { id: 'x', help: 'no rule id here', nodes: [{ target: 'a', html: '<a></a>' }] }])
+      .replace('"no rule id here (x)"', '"no rule id here"');
+    const lines = failureLines([message]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toHaveProperty('rule');
+    expect(lines[0]!.text).toContain(`${CONTRAST} (color-contrast)`);
+    expect(lines[0]!.text).toContain('"no rule id here"');
+    expect(lines[0]!.text).not.toContain('\u001b');
+    expect(lines[0]!.text).not.toContain('at Proxy.expectWrapper');
+  });
+
+  // F4: the fingerprint's inputs are the rule and the element
+  it('lists a rule at an element once, whatever the help text says', () => {
+    const twice = [matcherMessage([contrast('button')]), matcherMessage([{ ...contrast('button'), help: 'another help text' }])];
+    expect(failureLines(twice)).toEqual([line('color-contrast', CONTRAST, 'button')]);
+  });
+
+  it('gives the first lines of a failure that names no violation, without its stack', () => {
     expect(failureLines(['\n  \u001b[31mTypeError: x is not a function\u001b[39m\n    at story.tsx:3'])).toEqual([{ text: 'TypeError: x is not a function' }]);
     expect(failureLines([])).toEqual([{ text: 'the story test failed' }]);
-  });
-
-  it('lists a violation at an element once when two messages repeat it', () => {
-    const message = [block('button', CONTRAST), block('a', CONTRAST)].join('\n\n');
-    expect(failureLines([message, message])).toHaveLength(2);
-    expect(failureLines([MUTED, MUTED])).toHaveLength(1);
   });
 });
 

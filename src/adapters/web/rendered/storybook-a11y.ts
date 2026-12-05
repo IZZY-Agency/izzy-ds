@@ -534,45 +534,83 @@ export function storyIndex(index: unknown): StoryIndexEntry[] {
   return out;
 }
 
-// addon-a11y's failure message (vitest-axe's toHaveNoViolations) has a block per violation and element: a header naming
-// the element, `Expected the HTML found at $('<target>') to have no violations:`, then the violation as a quoted line,
-// `"<axe help> (<rule id>)"`.
-const ELEMENT = /^Expected the HTML found at \$\('(.*)'\) to have no violations:$/;
-const VIOLATION = /^"(.+ \(([a-z0-9-]+)\))"$/;
+// addon-a11y's failure message is vitest-axe's toHaveNoViolations (bundled in the installed addon's matchers chunk): the
+// matcher hint, then a block per violation and node, `Expected the HTML found at $('<target>') to have no violations:`,
+// the node's HTML in grey, `Received:`, the violation `"<help> (<rule id>)"` as pretty-format quotes a string, in red,
+// the fix summary in yellow and, when axe gives one, the help URL in blue. Blocks of one violation are joined by a blank
+// line, violations by a line of eight U+2500. chalk wraps every line of a coloured text in its own codes, so a coloured
+// field is lines that each open and close its colour: text in the HTML is never read as a header or a violation.
+const MATCHER_HINT = 'expect(received).toHaveNoViolations(expected)';
+const painted = (code: number): string => `\\u001b\\[${code}m[^\\u001b]*\\u001b\\[39m(?:\\r?\\n\\u001b\\[${code}m[^\\u001b]*\\u001b\\[39m)*`;
+const MATCHER_BLOCK = new RegExp(
+  `Expected the HTML found at \\$\\('([^]+?)'\\) to have no violations:\\n\\n${painted(90)}\\n\\nReceived:\\n\\n(${painted(31)})\\n\\n` +
+  `${painted(33)}\\n\\n(?:You can find more information on this issue here: \\n${painted(34)})?`, 'y');
+const BLOCK_BREAK = /\n\n(?:\u2500{8}\n\n)?(?=Expected the HTML found at )/y;
+// pretty-format's quoted string: `"` and `\` escaped; the rule id is the last parenthesised word
+const RECEIVED = /^"((?:[^"\\]|\\["\\])*)"$/;
+const HELP_AND_RULE = /^([^]+) \(([^()\s]+)\)$/;
 
-/** One line a failed story test reports: a violation (its axe rule, and the element when the message names it), or why it failed. */
+/** One line a failed story test reports: a violation (its axe rule and element), or a failure the kit can't read as one. */
 export interface FailureLine {
   text: string;
   rule?: string; // the axe rule id of a violation
   element?: string; // the element's target, as the message names it
 }
 
+const uncoloured = (text: string): string => text.replace(ANSI, '');
+/** A message without colour codes and without the stack Vitest appends to it. */
+const withoutStack = (message: string): string =>
+  uncoloured(message).split('\n').filter((l) => !/^\s+at /.test(l)).join('\n').trim();
+
+/** Every block of a matcher failure, or null when any part of the message isn't one (then nothing in it is trusted). */
+function matcherBlocks(message: string): FailureLine[] | null {
+  const hintEnd = message.indexOf('\n\n');
+  if (hintEnd === -1 || uncoloured(message.slice(0, hintEnd)).trim().replace(/^\w*Error: /, '') !== MATCHER_HINT) return null;
+  const blocks: FailureLine[] = [];
+  let at = hintEnd + 2;
+  for (;;) {
+    MATCHER_BLOCK.lastIndex = at;
+    const m = MATCHER_BLOCK.exec(message);
+    if (m === null) return null;
+    const received = RECEIVED.exec(uncoloured(m[2]!));
+    const parts = received === null ? null : HELP_AND_RULE.exec(received[1]!.replace(/\\(["\\])/g, '$1'));
+    if (parts === null) return null;
+    blocks.push({ text: `${parts[1]!} (${parts[2]!})`, rule: parts[2]!, element: m[1]! });
+    at = MATCHER_BLOCK.lastIndex;
+    BLOCK_BREAK.lastIndex = at;
+    if (BLOCK_BREAK.exec(message) === null) break;
+    at = BLOCK_BREAK.lastIndex;
+  }
+  // what follows the last block is only blank lines and Vitest's stack
+  return message.slice(at).split('\n').every((l) => l.trim() === '' || /^\s+at /.test(l)) ? blocks : null;
+}
+
 /**
- * What a failed story test reports: every violation addon-a11y names, once per element (`Elements must meet minimum
- * color contrast ratio thresholds (color-contrast)` at `button`), so two violations in one story, or one violation at two
- * elements, stay apart as the states page's axe findings do. When a violation's element isn't named, the story's one line
- * names every violation (no rule, as for a failure that names none). For a failure that names none (the story threw), the
- * first line of its first failure message.
+ * What a failed story test reports, each failure message read on its own. A message that is addon-a11y's matcher
+ * failure, read completely, gives a line per violation and element, its rule and target the finding's identity (design
+ * 7.5), so each rule at each element is listed once. Every other message (an error beside it, such as a throwing
+ * afterEach, or a matcher message with one block the kit can't read) gives one line with its full text and no rule:
+ * the story's generic finding, which names no element and so can't be accepted, so a failure is never dropped or hidden
+ * behind an accepted violation.
  */
 export function failureLines(failureMessages: string[]): FailureLine[] {
-  const lines = failureMessages.flatMap((m) => m.replace(ANSI, '').split('\n').map((l) => l.trim()).filter((l) => l !== ''));
   const violations = new Map<string, FailureLine>();
-  let element: string | undefined;
-  for (const l of lines) {
-    const at = ELEMENT.exec(l);
-    if (at !== null) element = at[1];
-    const v = VIOLATION.exec(l);
-    if (v === null) continue;
-    const line: FailureLine = { text: v[1]!, rule: v[2]!, ...(element === undefined ? {} : { element }) };
-    violations.set(JSON.stringify([line.text, line.element ?? null]), line);
-    element = undefined; // a block names one violation: the next one needs its own header
+  const other: string[] = [];
+  for (const message of failureMessages) {
+    const blocks = matcherBlocks(message);
+    if (blocks === null) {
+      const text = withoutStack(message);
+      if (text !== '') other.push(text);
+      continue;
+    }
+    for (const b of blocks) {
+      const key = JSON.stringify([b.rule, b.element]);
+      if (!violations.has(key)) violations.set(key, b);
+    }
   }
-  const found = [...violations.values()];
-  if (found.length === 0) return [{ text: lines[0] ?? 'the story test failed' }];
-  // a violation whose element the message doesn't name can't be told apart from another of its rule: the story is one
-  // finding naming every violation, never fewer findings than it has
-  if (found.some((l) => l.element === undefined)) return [{ text: [...new Set(found.map((l) => l.text))].join('; ') }];
-  return found;
+  const lines = [...violations.values()];
+  if (other.length > 0 || lines.length === 0) lines.push({ text: other.length > 0 ? [...new Set(other)].join('\n\n') : 'the story test failed' });
+  return lines;
 }
 
 /** What one Vitest run says of the stories: the failed ones with `failureLines`, the ones it checked, and any other status. */
