@@ -351,7 +351,7 @@ Run `build`, then `check` again. That check exited 0, with the output in the nex
 The rendered stage opens each state of each component in a browser, in each combination of brand, appearance, direction (left to right and right to left), text size (default and largest) and locale (yours, and the pseudo-locale `en-XA`, which makes every string longer and marks it). Not every check runs in every combination:
 
 - **Screenshot**: in every combination.
-- **Accessibility (axe)**: in every combination. (With a Storybook gallery, axe runs through Storybook's accessibility addon instead.)
+- **Accessibility (axe)**: in every combination. (With a Storybook gallery, axe runs through Storybook's accessibility addon instead.) Forced colours (Windows high-contrast mode) are not judged in this version, at any tier: axe reads the colours the page sets, not the ones the browser paints under forced colours.
 - **Hard-coded strings**: only in the pseudo-locale combinations. A string that stays plain English there didn't come from a catalog.
 - **Looping animations**: in one combination, the theme's default look, left to right, default text size, your locale.
 

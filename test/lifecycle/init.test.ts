@@ -1700,7 +1700,9 @@ describe("an install's manual changes are next steps", { timeout: SLOW }, () => 
     // can't edit safely (F08), each with a test-input `storybook` package.json where Storybook is read from node_modules
     const fixtures = path.resolve('test/fixtures');
     const sb = tempDir('izzy-ds-init-sbnext-');
-    fs.cpSync(path.join(fixtures, 'web-react'), sb, { recursive: true });
+    // without the fixture's installed packages (CI's web job installs them): this test writes its own `storybook`
+    const installed = path.join(fixtures, 'web-react', 'node_modules');
+    fs.cpSync(path.join(fixtures, 'web-react'), sb, { recursive: true, filter: (src) => src !== installed });
     fs.rmSync(path.join(sb, '.storybook/preview.tsx'));
     fs.mkdirSync(path.join(sb, 'node_modules/storybook'), { recursive: true });
     fs.writeFileSync(path.join(sb, 'node_modules/storybook/package.json'), JSON.stringify({ name: 'storybook', version: '10.6.4' }));
