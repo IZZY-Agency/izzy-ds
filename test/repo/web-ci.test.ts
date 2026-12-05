@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
 interface Step { uses?: string; run?: string; with?: Record<string, unknown> }
+interface Gated { run?: string; if?: unknown; 'continue-on-error'?: unknown; shell?: string; 'working-directory'?: string }
 interface Job { 'runs-on'?: string; container?: string | { image: string }; 'timeout-minutes'?: number; steps?: Step[] }
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8')) as { on: unknown; jobs: Record<string, Job> };
 const compat = JSON.parse(readFileSync('compat.json', 'utf8')) as { tools: Record<string, string> };
@@ -127,20 +128,39 @@ describe('ci.yml', () => {
     it('installs, builds, installs the example, then checks it at the event tier, on the web platform only', () => {
       const steps = runs(job);
       expect(steps.slice(0, 4)).toEqual(['git config --global --add safe.directory "$GITHUB_WORKSPACE"', 'npm ci', 'npm run build', 'npm ci --prefix examples/izzy/web']);
-      const checks = steps.filter((s) => s.includes('izzy-ds check'));
-      expect(checks.length).toBeGreaterThan(0);
-      for (const c of checks) {
-        expect(c).toContain('--platform web');
-        expect(c).toContain(TIER);
-        expect(c.split('--tier').length - 1, c).toBe(1);
-      }
-      const check = (job.steps ?? []).find((s) => s.run?.includes('izzy-ds check')) as Step & { 'working-directory'?: string };
+      expect(steps.slice(4)).toEqual([`npx --prefix web izzy-ds check --platform web ${TIER}`]);
+    });
+
+    // review E04: the check runs exactly once, nothing skips it, and its failure fails the job
+    it('has exactly one check step, in the example folder, that nothing skips and whose failure fails the job', () => {
+      const all = Object.values(ci.jobs).flatMap((j) => (j.steps ?? []) as Gated[]);
+      expect(all.filter((s) => s.run?.includes('izzy-ds check'))).toHaveLength(1);
+      const check = (job.steps as Gated[]).find((s) => s.run?.includes('izzy-ds check'))!;
       expect(check['working-directory']).toBe('examples/izzy');
+      const gated = job as Job & Gated;
+      for (const unit of [gated, check]) {
+        expect(unit.if, 'an if: on the job or the step').toBeUndefined();
+        expect(unit['continue-on-error'], 'continue-on-error').toBeUndefined();
+      }
+      expect(check.shell, 'the default shell, which stops on the first failure').toBeUndefined();
+      // one command: no second command and no fallback that would swallow the check's exit code
+      expect(check.run!.replace(TIER, '')).not.toMatch(/\|\||&&|;|\||&|\n/);
+    });
+
+    it('checks pull requests at the PR tier, and pushes to main and the schedule at the nightly tier', () => {
+      // the tier expression, evaluated for each event the workflow starts on (Plan 4 Task 21: "Pull requests get the PR
+      // tier; pushes to main and the schedule get the full matrix"); the job itself runs on every event
+      const m = /\$\{\{ github\.event_name == '([a-z_]+)' && '([a-z]+)' \|\| '([a-z]+)' \}\}/.exec(TIER)!;
+      const tierFor = (event: string) => (event === m[1] ? m[2] : m[3]);
+      const on = ci.on as Record<string, { branches?: string[] } | null>;
+      expect(Object.keys(on).sort()).toEqual(['pull_request', 'push', 'schedule']);
+      expect(on.push?.branches).toEqual(['main']);
+      expect(Object.fromEntries(Object.keys(on).sort().map((e) => [e, tierFor(e)]))).toEqual({ pull_request: 'pr', push: 'nightly', schedule: 'nightly' });
     });
   });
 
   it('runs the nightly tier on a schedule, and never on pull_request_target', () => {
-    expect(triggers(ci.on)).toEqual(['pull_request', 'push', 'schedule']);
+    expect([...triggers(ci.on)].sort()).toEqual(['pull_request', 'push', 'schedule']);
     expect((ci.on as { schedule: unknown }).schedule).toEqual([{ cron: '17 3 * * *' }]);
     expect(triggers(ci.on)).not.toContain('pull_request_target');
   });
