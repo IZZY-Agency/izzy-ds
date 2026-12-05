@@ -26,6 +26,7 @@ import { CODEOWNERS_MARKER, codeownersPath, codeownersSteps, isKitCodeownersBloc
 import { isMissing } from './errno.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './plan/blocks.js';
 import { finalizePlan } from './plan/finalize.js';
+import { STAGING_ROOT } from './plan/paths.js';
 import { JOURNAL_PATH, loadJournal, type JournalEdit } from './plan/journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest } from './plan/manifest.js';
 import { HOOK_HOSTS, IZZY_HOOK_MARKER, JOURNAL_ADDS_CONTENT, applyReversal, isStrictSubtraction } from './plan/ownership.js';
@@ -38,6 +39,7 @@ import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/pr
 
 export const REMOVE_NO_MANIFEST = `izzy-ds isn't set up here (${MANIFEST_PATH} is missing), so there is nothing to remove`;
 export const REMOVE_NO_JOURNAL = `${JOURNAL_PATH} is missing, so remove can't tell what izzy-ds changed in your files; it is a committed file: bring it back from git (git checkout -- ${JOURNAL_PATH}), then plan the removal again`;
+export const REMOVE_WAS_EMPTY = 'it was an empty file before izzy-ds edited it, and a plan only deletes a file it empties; not reverted';
 export const REMOVE_CHANGED = 'changed since izzy-ds edited it; not reverted';
 export const REMOVE_EDITED = 'edited by hand';
 export const CONFIG_KEPT = 'config.json kept';
@@ -125,6 +127,15 @@ async function configOrNull(root: string): Promise<Config | null> {
   return loadConfig(root);
 }
 
+/** The package folder a remove of `root` works in (the config's, else the journal's), for printing; '.' when unreadable. */
+export async function removePackageDir(root: string): Promise<string> {
+  try {
+    return (await configOrNull(root))?.packageDir ?? journaledPackageDir((await loadJournal(root)).entries.flatMap((e) => e.edits));
+  } catch {
+    return '.';
+  }
+}
+
 /**
  * Plans removing izzy-ds from `root` (Task 16). Throws PlanError('invalid', REMOVE_NO_MANIFEST) when the kit's manifest
  * is missing, before anything is written; finalizePlan's gates (an apply pending, a remove not finished) come first.
@@ -178,7 +189,7 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
         await hookHost(edit);
         continue;
       }
-      await otherFile(edit);
+      await otherFile(edit, entry.created.some((c) => c.path === edit.path));
       handled.add(edit.path);
     }
   }
@@ -204,7 +215,8 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
     virtual.set(edit.path, result);
   }
 
-  async function otherFile(edit: JournalEdit): Promise<void> {
+  // created: the entry that made this edit lists the file as created (an empty `before` is then an absent file)
+  async function otherFile(edit: JournalEdit, created: boolean): Promise<void> {
     const current = (await now(edit.path)) ?? '';
     const op = operationOf(edit);
     const undo = (after: string, how: string) => {
@@ -229,7 +241,10 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
     };
     if (current === edit.after) {
       if (isStrictSubtraction(edit.before, edit.after, edit.path)) {
-        undo(edit.before, 'its exact inverse');
+        // R10: an empty `before` is an absent file only when the entry created it; a plan can't write an empty file
+        // (an integrate whose result is '' deletes it), so a file that existed empty is refused, never deleted
+        if (edit.before === '' && !created) conflicts.push({ path: edit.path, reason: REMOVE_WAS_EMPTY });
+        else undo(edit.before, 'its exact inverse');
         return;
       }
       // R11: an inverse that adds content (an older range wire's pin replaced) is refused; the recorded, value-checked
@@ -377,7 +392,8 @@ async function holdsNoFile(root: string, rel: string): Promise<boolean> {
  */
 export async function leftAfterRemove(root: string, plan: Plan): Promise<{ state: string[]; folders: string[] }> {
   const state: string[] = [];
-  for (const e of await readdir(path.join(root, '.izzy-ds'), { withFileTypes: true }).catch(() => [])) state.push(`.izzy-ds/${e.name}${e.isDirectory() ? '/' : ''}`);
+  // R15: the staging a rollback kept is the engine's to explain (what it kept, and why), never listed as the developer's to delete
+  for (const e of await readdir(path.join(root, '.izzy-ds'), { withFileTypes: true }).catch(() => [])) if (`.izzy-ds/${e.name}` !== STAGING_ROOT) state.push(`.izzy-ds/${e.name}${e.isDirectory() ? '/' : ''}`);
   const empty = new Set<string>();
   for (const st of plan.steps) {
     if (st.kind !== 'delete') continue;

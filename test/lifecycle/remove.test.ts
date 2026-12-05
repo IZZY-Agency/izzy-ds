@@ -16,16 +16,17 @@ import type { InstallContext, PlanStep } from '../../src/core/seams.js';
 import { CODEOWNERS_MARKER, codeownersFileFor } from '../../src/lifecycle/codeowners.js';
 import { ApplyError, applyPlan, assertMayPlan } from '../../src/lifecycle/plan/apply.js';
 import { blockKey, MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
-import { asFound, findBlock } from '../../src/lifecycle/plan/blocks.js';
+import { asFound, blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
-import { planRemove, REMOVE_CHANGED, removeKitBlocks, REMOVE_NO_MANIFEST } from '../../src/lifecycle/remove.js';
+import { leftAfterRemove, planRemove, REMOVE_CHANGED, removeKitBlocks, REMOVE_NO_MANIFEST, REMOVE_WAS_EMPTY } from '../../src/lifecycle/remove.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
-import { agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/wire/agents.js';
+import { AGENTS_MARKER, agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/wire/agents.js';
+import { printedCli } from '../../src/lifecycle/package.js';
 import { devDependencyPinsStep } from '../../src/lifecycle/wire/deps.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
@@ -574,5 +575,68 @@ describe('review 1: a wire-only checkout', { timeout: SLOW }, () => {
     expect(out.join('')).toContain('izzy-ds remove: planned');
     expect(code).toBe(0);
     expect((await readPlan(r.root)).command).toBe('remove');
+  });
+});
+
+// R10: an exact inverse with an empty `before` deletes the file only when the entry that made the edit created it
+describe('review 1: an empty before', { timeout: SLOW }, () => {
+  const NOTES = 'docs/notes.md'; // test input: a file an adapter's install integrates into
+  const NOTES_AFTER = '- izzy-ds-tokens (test input)\n';
+  const setupWithNotes = async (r: Repo) => {
+    await applyWritten(r, await planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], env: r.env }));
+    const stub = lifecycleStub('web', { detect: true, installSteps: () => [...STUB_STEPS, { kind: 'integrate', path: NOTES, before: '', after: NOTES_AFTER, description: 'add the notes line (test input)' }] });
+    await applyWritten(r, await planSetup(r.root, setupOpts(), { adapters: [stub], env: r.env }));
+    expect(read(r.root, NOTES)).toBe(NOTES_AFTER);
+  };
+
+  it('R10: a file that existed empty is never deleted: the plan refuses it', async () => {
+    const r = await fixtureRepo({ [NOTES]: '' });
+    await setupWithNotes(r);
+    const plan = await removal(r);
+    expect(plan.conflicts).toContainEqual({ path: NOTES, reason: REMOVE_WAS_EMPTY });
+    expect(plan.steps.some((s) => 'path' in s && s.path === NOTES)).toBe(false);
+  });
+
+  it('R10: a file the edit created is deleted', async () => {
+    const r = await fixtureRepo();
+    await setupWithNotes(r);
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    await applyWritten(r, plan);
+    expect(exists(r.root, NOTES)).toBe(false);
+  });
+});
+
+describe('review 1: what remove prints and lists', { timeout: SLOW }, () => {
+  // R14: a stale regenerated AGENTS.md block (the manifest's digest matches it, but it isn't this version's text): its
+  // reason names update, build, sync and remove, each printed for the shell's own folder, another checkout here
+  it('R14: a conflict reason prints its commands for a shell in another checkout', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const text = read(r.root, 'AGENTS.md');
+    const found = findBlock(text, 'AGENTS.md', AGENTS_MARKER)!;
+    const stale = `${found.content}An older izzy-ds line (test input).\n`;
+    write(r.root, 'AGENTS.md', upsertBlock(text, 'AGENTS.md', AGENTS_MARKER, stale));
+    const manifest = await loadManifest(r.root);
+    const key = blockKey('AGENTS.md', AGENTS_MARKER);
+    await saveManifest(r.root, { ...manifest, blocks: { ...manifest.blocks, [key]: blockDigest(findBlock(read(r.root, 'AGENTS.md'), 'AGENTS.md', AGENTS_MARKER)!.content) } });
+    const other = tempDir('izzy-ds-other-checkout-'); // the shell's folder: another checkout
+    const io = { ...fakeIO(other, r.env), findRoot: async () => r.root };
+    expect(await removeCommand({}, io, {})).toBe(1);
+    const cli = await printedCli(r.root, '.', undefined, other);
+    const out = io.stdout.join('');
+    expect(out).toContain(`run ${cli} update (or ${cli} build / ${cli} sync) first, then ${cli} remove`);
+  });
+
+  // R15: the staging a rollback kept is the engine's to explain; it is never listed as the developer's to delete
+  it('R15: .izzy-ds/staging/ is not listed as left for the developer to delete', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    await applyWritten(r, plan);
+    write(r.root, '.izzy-ds/staging/kept/AGENTS.md', TEAM_AGENTS); // test input: a copy a rollback kept
+    const left = await leftAfterRemove(r.root, plan);
+    expect(left.state.some((p) => p.startsWith('.izzy-ds/staging'))).toBe(false);
+    expect(left.state).toContain(CONFIG_PATH);
   });
 });
