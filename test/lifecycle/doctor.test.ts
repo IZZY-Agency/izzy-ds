@@ -525,7 +525,7 @@ describe('readiness', () => {
   it('baseline → strict: a not-run unit whose finding is baselined blocks as not-run, listed once', () => {
     const c = at('baseline', { gaps: [{ unit: 'web:source:x', reason: 'test: input' }] });
     const rep = report(
-      [unit('web:source:x', 'web', 'source', 'not-run', { findings: [fingerprinted('sha256:f3', 'web', 'source', 'raw value (test input)')] })],
+      [unit('web:source:x', 'web', 'source', 'not-run', { findings: [fingerprinted('sha256:f3', 'web', 'source', 'raw value (test input)')] }), unit('web:rendered:Button/default', 'web', 'rendered', 'pass')],
       c,
       { stages: ['freshness', 'spec', 'source', 'rendered'] },
       ['sha256:f3'],
@@ -568,7 +568,8 @@ describe('renderedBlockers', () => {
     const ci = report([{ ...notRun, requires: 'ci-environment' }], c, { stages: ['freshness', 'spec', 'source', 'rendered'] });
     expect(ci.evaluation.skippedLocally.map((u) => u.unit)).toEqual(['web:coverage:Button/disabled']);
     expect(renderedBlockers(ci, 'web')).toEqual([]);
-    expect(renderedBlockers(rep, 'ios' as Platform)).toEqual([]);
+    // a report with no ios rendered unit is no rendered evidence for ios (review 1 D12)
+    expect(renderedBlockers(rep, 'ios' as Platform)).toEqual(NOT_RAN);
   });
 });
 
@@ -752,5 +753,44 @@ describe('review 1: every check error is reported, unverified work is never ok, 
     for (const a of ['tokens', 'home', 'styling', 'product'] as const) {
       expect(area(items, a)).toEqual([{ area: a, status: 'info', message: 'not checked: .izzy-ds/config.json can\'t be read' }]);
     }
+  });
+});
+
+describe('review 1: readiness through the shared evaluator, on evidence that exists', () => {
+  const RENDERED = ['freshness', 'spec', 'source', 'rendered'] as Stage[];
+  const withWeb = (level: string) => configJson({ platforms: { web: { level, source: ['src/**/*.css'] } } });
+
+  it('D11: an observe scope with no units is not ready for baseline: the evaluator judges it as check would (<scope>:none)', async () => {
+    const r = await setUp();
+    const rep = report([unit('core:freshness', 'core', 'freshness', 'pass')], r.config);
+    expect(readiness(r.config, rep, true, null, {}).find((x) => x.scope === 'web')).toMatchObject({ ready: false, blockers: ['not-run: web:none'] });
+  });
+
+  it('D11: a folder at the baseline path is not a baseline', async () => {
+    const r = await setUp();
+    fs.mkdirSync(path.join(r.root, '.izzy-ds/baseline.json'));
+    const rep = report([unit('core:freshness', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass'), unit('web:source', 'web', 'source', 'pass')], r.config);
+    const web = area(await doctor(r, rep), 'readiness').find((i) => i.message.startsWith('web:'))!;
+    expect(web.message).toBe('web: observe → baseline not ready: no baseline (.izzy-ds/baseline.json)');
+  });
+
+  it('D12: a whole-repo report that lists the rendered stage but holds no rendered unit for the platform is not rendered evidence', async () => {
+    const r = await setUp({ config: withWeb('baseline') });
+    const rep = report([unit('web:source', 'web', 'source', 'pass')], r.config, { stages: RENDERED });
+    expect(renderedBlockers(rep, 'web')).toHaveLength(1);
+    expect(readiness(r.config, rep, true, rep, {}).find((x) => x.scope === 'web')!.ready).toBe(false);
+  });
+
+  // Pins today's rule, which the plan gives and `check` at strict applies: a finding accepted in the baseline doesn't block
+  // strict. It differs from design §9.2 step 5's "once its baseline is empty"; that ruling is on the owner's list.
+  it('D12: a finding accepted in the baseline does not block baseline → strict (the plan\'s rule, not §9.2 step 5\'s)', async () => {
+    const r = await setUp({ config: withWeb('baseline') });
+    const rep = report(
+      [unit('web:source', 'web', 'source', 'fail', { findings: [fingerprinted('sha256:acc', 'web', 'source', 'accepted (test input)')] }), unit('web:rendered:Button/default', 'web', 'rendered', 'pass')],
+      r.config,
+      { stages: RENDERED },
+      ['sha256:acc'],
+    );
+    expect(readiness(r.config, rep, true, rep, {}).find((x) => x.scope === 'web')).toMatchObject({ ready: true, blockers: [] });
   });
 });

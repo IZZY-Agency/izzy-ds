@@ -7,7 +7,7 @@
 // launcher), which the CLI rewrites for the reader's terminal (printedTexts).
 import path from 'node:path';
 import semver from 'semver';
-import { BASELINE_PATH } from '../check/baseline.js';
+import { BASELINE_PATH, loadBaseline } from '../check/baseline.js';
 import type { CheckReport } from '../check/report.js';
 import { runCheck } from '../check/run.js';
 import type { Adapter } from '../core/adapter.js';
@@ -18,7 +18,7 @@ import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, REGISTRY_PATH } from '../core/registry.js';
 import { readBytesSafe, sha256 } from '../core/safe-fs.js';
 import { requiredStandardTokens } from '../core/standard-tokens.js';
-import type { CheckUnitResult, Finding, Level, Platform, Scope, Stage } from '../core/types.js';
+import type { CheckUnitResult, Finding, Gap, Level, Platform, Scope, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTags, type GitRunner } from './home/git.js';
 import { checkImpeccableRecord, IMPECCABLE_RELEASES } from './impeccable.js';
@@ -78,6 +78,8 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' 
  */
 export function renderedBlockers(evidence: CheckReport | null, scope: Platform): string[] {
   if (evidence === null || evidence.tier === 'edit' || !evidence.scope.all || !evidence.stages.includes('rendered')) return [RENDERED_NOT_RUN];
+  // a stage listed with no unit for this platform is no evidence for it (review 1 D12)
+  if (!evidence.results.some((r) => r.scope === scope && r.stage === 'rendered')) return [RENDERED_NOT_RUN];
   const skipped = new Set(evidence.evaluation.skippedLocally.map((u) => u.unit));
   return evidence.results.filter((r) => r.scope === scope && r.stage === 'rendered' && r.outcome === 'not-run' && !skipped.has(r.unit)).map((r) => `not-run: ${r.unit}`);
 }
@@ -87,10 +89,10 @@ const idOf = (f: Finding): string | undefined => (f as { id?: unknown }).id as s
 
 /**
  * How ready each scope is to move up one level (spec §9.2 step 5), from a whole-repo report.
- * - observe → baseline: the baseline file exists, the scope has no observed or new finding, and each of its not-run units
- *   is listed in its gaps (a unit that only runs in CI excepted).
- * - baseline → strict: Plan 0's evaluate of the scope's units at `{ level: 'strict', gaps: [] }` exits 0 (a finding counts
- *   as baselined when the report didn't count it new or observed), and, for a platform, renderedBlockers is empty.
+ * Both moves are Plan 0's evaluate of the scope's units at the next level, as check would judge them there (a finding
+ * counts as baselined when the report didn't count it new or observed; a scope with no units is `<scope>:none`):
+ * - observe → baseline: a baseline was loaded (`baselineExists`), at `{ level: 'baseline', gaps: <the scope's gaps> }`;
+ * - baseline → strict: at `{ level: 'strict', gaps: [] }`, and, for a platform, renderedBlockers is empty.
  * `env` is the one runCheck got (review 1 D13): CI is read from it, never from process.env.
  * Blockers: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two rules see is listed once.
  */
@@ -100,37 +102,25 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
     const id = idOf(f);
     return id !== undefined && !unbaselined.has(id);
   };
-  const scopes: { scope: Scope; level: Level; gaps: readonly { unit: string }[] }[] = [{ scope: 'core', level: config.core.level, gaps: config.core.gaps }];
+  const scopes: { scope: Scope; level: Level; gaps: readonly Gap[] }[] = [{ scope: 'core', level: config.core.level, gaps: config.core.gaps }];
   for (const p of ['web', 'ios', 'android'] as const) {
     const pc = config.platforms[p];
     if (pc !== undefined) scopes.push({ scope: p, level: pc.level, gaps: pc.gaps });
   }
-  const skippedLocally = new Set(report.evaluation.skippedLocally.map((u) => u.unit));
   return scopes.map(({ scope, level, gaps }) => {
     const next = NEXT[level];
     if (next === null) return { scope, level, next, ready: false, blockers: [] };
     const units = report.results.filter((r) => r.scope === scope);
-    const failing = new Set<string>();
-    const errors: string[] = [];
-    const notRun: string[] = [];
     const lead: string[] = [];
-    if (next === 'baseline') {
-      if (!baselineExists) lead.push(`no baseline (${BASELINE_PATH})`);
-      const gapped = new Set(gaps.map((g) => g.unit));
-      for (const r of units) {
-        if (r.outcome === 'error') errors.push(r.unit);
-        else if (r.outcome === 'not-run' && !gapped.has(r.unit) && !skippedLocally.has(r.unit)) notRun.push(r.unit);
-        else if (r.outcome === 'fail' && r.findings.length === 0) failing.add(r.unit);
-        if (r.findings.some((f) => !isBaselined(f))) failing.add(r.unit);
-      }
-    } else {
-      const ev = evaluate(units, { [scope]: { level: 'strict', gaps: [] } }, isBaselined, { ci: isCI(env) });
-      const newOnes = new Set(ev.newFindings);
-      for (const r of ev.blockingFails) failing.add(r.unit);
-      for (const r of units) if (r.findings.some((f) => newOnes.has(f))) failing.add(r.unit);
-      errors.push(...ev.errors.map((r) => r.unit));
-      notRun.push(...ev.blockingNotRun.map((r) => r.unit));
-    }
+    if (next === 'baseline' && !baselineExists) lead.push(`no baseline (${BASELINE_PATH})`);
+    // the kit's own evaluator at the next level (review 1 D11): a scope with no units is `<scope>:none`, as check judges it
+    const policy = next === 'baseline' ? { level: next, gaps: [...gaps] } : { level: next, gaps: [] };
+    const ev = evaluate(units, { [scope]: policy }, isBaselined, { ci: isCI(env) });
+    const newOnes = new Set(ev.newFindings);
+    const failing = new Set<string>(ev.blockingFails.map((r) => r.unit));
+    for (const r of units) if (r.findings.some((f) => newOnes.has(f))) failing.add(r.unit);
+    const errors = ev.errors.map((r) => r.unit);
+    const notRun = ev.blockingNotRun.map((r) => r.unit);
     for (const u of [...errors, ...notRun]) failing.delete(u);
     const blockers = [...lead];
     if (failing.size > 0) blockers.push(plural(failing.size, 'failing unit'));
@@ -416,6 +406,10 @@ async function productArea(root: string, config: Config, cli: string): Promise<D
 
 // ---------------------------------------------------------------------------------------------------------------------
 
+// "A baseline exists" is a baseline that loads (review 1 D11): a file at its path that parses, never a folder there.
+const baselineLoaded = async (root: string): Promise<boolean> =>
+  (await pathExists(path.join(root, ...BASELINE_PATH.split('/')))) && (await loadBaseline(root).then(() => true, () => false));
+
 const configText = (e: unknown): string => {
   if (e instanceof ConfigError) {
     if (e.field === FILE_FIELD) return e.message;
@@ -485,7 +479,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     await guard('styling', () => stylingArea(root, c, deps.adapters));
     if (report !== null) {
       const r = report;
-      await guard('readiness', async () => readinessArea(c, r, await pathExists(path.join(root, ...BASELINE_PATH.split('/'))), opts.rendered, env));
+      await guard('readiness', async () => readinessArea(c, r, await baselineLoaded(root), opts.rendered, env));
     }
   }
   await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, env, deps.pkgRoot));
