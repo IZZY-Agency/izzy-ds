@@ -418,7 +418,7 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
       throw new BaselineError('(root)', 'not valid JSON (test input)');
     }) as typeof runCheck;
     const message = await refusal(raise(r, check));
-    expect(message).toContain(`${BASELINE_PATH} doesn't load ((root): not valid JSON (test input)). Fix it first`);
+    expect(message).toContain(`${BASELINE_PATH} is there but doesn't load ((root): not valid JSON (test input)). Fix it first`);
     expect(message).toMatch(step('check'));
   });
 
@@ -537,13 +537,14 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     expect(stepsOf(plan)).toEqual([`integrate:${CONFIG_PATH}`]);
   });
 
-  it('refuses observe to baseline with no baseline, or one that does not load, naming adopt --baseline', async () => {
+  it('refuses observe to baseline with no baseline, naming adopt --baseline, and one that does not load, naming its repair', async () => {
     const r = repo({ web: 'observe' }, 'strict');
     const message = await refusal(raise(r, gate(r).fn, 'web', 'baseline'));
     expect(message).toContain(`no baseline (${BASELINE_PATH})`);
     expect(message).toContain('adopt --baseline --reason "<who>: <why>"');
     write(r.root, BASELINE_PATH, '{ not json');
-    expect(await refusal(raise(r, gate(r).fn, 'web', 'baseline'))).toContain(`no baseline (${BASELINE_PATH})`);
+    // review 1 B03: there but not loading is a repair; adopt --baseline would refuse it too
+    expect(await refusal(raise(r, neverRun(), 'web', 'baseline'))).toContain(`${BASELINE_PATH} is there but doesn't load (`);
   });
 
   it('empties the gaps of the scope in the same step, and notes each: strict takes none', async () => {
@@ -572,6 +573,26 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     const clean = at();
     evidence(clean);
     expect((await raise(clean, gate(clean).fn)).notes).toEqual([]);
+  });
+
+  // review 1 B03: absent and "there but not loading" are told apart here, whatever the check would make of it
+  it.each([
+    ['a folder at the path', (root: string) => void fs.mkdirSync(path.join(root, BASELINE_PATH), { recursive: true })],
+    ['text that is not a baseline (test input)', (root: string) => write(root, BASELINE_PATH, 'not json')],
+    ['a link to nothing', (root: string) => fs.symlinkSync(path.join(root, 'nowhere.json'), path.join(root, BASELINE_PATH))],
+  ])('refuses every raise while the baseline is there and does not load: %s', async (_name, put) => {
+    for (const [scope, platforms, core, to] of [
+      ['web', { web: 'baseline' }, 'strict', 'strict'],
+      ['core', { web: 'strict' }, 'baseline', 'strict'],
+      ['web', { web: 'observe' }, 'strict', 'baseline'],
+    ] as const) {
+      const r = repo(platforms, core);
+      put(r.root);
+      const message = await refusal(raise(r, neverRun(), scope, to));
+      expect(message).toContain(`${BASELINE_PATH} is there but doesn't load (`);
+      expect(message).toMatch(step('check'));
+      expect(message).not.toContain(r.root);
+    }
   });
 
   it('a gap excuses nothing at strict', async () => {

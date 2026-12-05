@@ -74,3 +74,25 @@ describe('adopt --baseline over a real check', { timeout: 300_000 }, () => {
     await expect(raise).rejects.toThrow(`web isn't ready for strict: not-run: ${GAP.unit}. Next:`);
   });
 });
+
+// review 1 B03: through the real check, which may report a baseline it cannot read as a unit instead of throwing
+describe('adopt --level over a real check, with a folder where the baseline goes', { timeout: 300_000 }, () => {
+  it('refuses a core and a platform raise, naming the repair', async () => {
+    const at = await copyFixture('basic');
+    try {
+      const file = path.join(at, CONFIG_PATH);
+      const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { core: { level: string }; platforms: { web: { level: string } } };
+      config.core.level = 'baseline';
+      config.platforms.web.level = 'baseline';
+      fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+      await runBuild(at, await loadConfig(at));
+      fs.mkdirSync(path.join(at, BASELINE_PATH), { recursive: true });
+      const user = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+      for (const scope of ['core', 'web'] as const) {
+        await expect(planLevelChange(at, { scope, to: 'strict', reason: REASON, date: DATE }, { env: user })).rejects.toThrow(`${BASELINE_PATH} is there but doesn't load (`);
+      }
+    } finally {
+      fs.rmSync(at, { recursive: true, force: true });
+    }
+  });
+});

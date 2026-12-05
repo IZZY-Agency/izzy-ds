@@ -18,12 +18,12 @@ import type { Adapter } from '../../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type LevelChange } from '../../core/config.js';
 import { readTextCapped, readTextSafe } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
-import { BASELINE_PATH, BaselineError, REASON, loadBaseline } from '../../check/baseline.js';
+import { BASELINE_PATH, BaselineError, REASON, parseBaseline, type Baseline } from '../../check/baseline.js';
 import { trackedCacheFiles } from '../../check/git.js';
 import type { CheckReport } from '../../check/report.js';
 import { LAST_REPORT_PATH, runCheck } from '../../check/run.js';
 import { RENDERED_NOT_RUN, readiness } from '../doctor.js';
-import { isMissing, pathExists } from '../errno.js';
+import { codeOf, isMissing, pathExists } from '../errno.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { cliCommand } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
@@ -187,9 +187,26 @@ async function lastReport(root: string): Promise<{ report: CheckReport | null; r
   }
 }
 
-// "A baseline exists" as doctor judges it (review 1 D11): a file at its path that loads.
-const baselineLoads = async (root: string): Promise<boolean> =>
-  (await pathExists(path.join(root, ...BASELINE_PATH.split('/')))) && (await loadBaseline(root).then(() => true, () => false));
+export type BaselineState = { state: 'absent' } | { state: 'loads'; baseline: Baseline; text: string } | { state: 'broken'; why: string };
+
+/**
+ * What is at the baseline's path, read here rather than inferred from the check's report: nothing, a file that loads
+ * ("a baseline exists", as doctor judges it), or something that is there and doesn't load (a folder, a link to nothing,
+ * an unreadable or malformed file). `why` holds no absolute path.
+ */
+export async function baselineState(root: string): Promise<BaselineState> {
+  if (!(await pathExists(path.join(root, ...BASELINE_PATH.split('/'))))) return { state: 'absent' };
+  try {
+    const text = await readTextSafe(root, BASELINE_PATH);
+    return { state: 'loads', baseline: parseBaseline(text), text };
+  } catch (e) {
+    const code = codeOf(e);
+    return { state: 'broken', why: e instanceof BaselineError ? `${e.field}: ${e.message}` : code || 'it is not a regular file inside the repository' };
+  }
+}
+
+/** The refusal of a baseline that is there and doesn't load. */
+export const brokenBaseline = (why: string, cli: string) => new PlanError('invalid', `${BASELINE_PATH} is there but doesn't load (${why}). Fix it first, then run ${cli} check`);
 
 // the commands that take a scope from its blockers to a raise, in order
 function nextSteps(cli: string, scope: Scope, to: Level, blockers: readonly string[]): string {
@@ -219,15 +236,17 @@ function nextSteps(cli: string, scope: Scope, to: Level, blockers: readonly stri
 async function assertReady(root: string, config: Config, scope: Scope, to: Level, deps: LevelChangeDeps): Promise<string[]> {
   const env = deps.env ?? process.env;
   const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
+  const recorded = await baselineState(root);
+  if (recorded.state === 'broken') throw brokenBaseline(recorded.why, cli);
   let report: CheckReport;
   try {
     report = await (deps.runCheck ?? runCheck)({ root, tier: 'pr', scope: { all: true }, stages: ['freshness', 'spec', 'source'] }, { readOnly: true, env });
   } catch (e) {
-    if (e instanceof BaselineError) throw new PlanError('invalid', `${BASELINE_PATH} doesn't load (${e.field}: ${e.message}). Fix it first, then run ${cli} check`);
+    if (e instanceof BaselineError) throw brokenBaseline(`${e.field}: ${e.message}`, cli);
     throw e;
   }
   const evidence = to === 'strict' && scope !== 'core' ? await lastReport(root) : { report: null, refused: null };
-  const found = readiness(config, report, await baselineLoads(root), evidence.report, env).find((r) => r.scope === scope)!;
+  const found = readiness(config, report, recorded.state === 'loads', evidence.report, env).find((r) => r.scope === scope)!;
   if (found.ready) {
     if (to !== 'strict') return [];
     // ready for strict means no finding of these units is unbaselined: every one left is baselined

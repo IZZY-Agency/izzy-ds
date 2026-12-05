@@ -6,19 +6,17 @@
 // scope already past observe keeps failing on what it fails on, and a note says how many that is. A finding's scope is
 // its unit's, which is what the unit's level judges. A baseline that exists is never replaced: after the first one,
 // findings enter it one at a time (`check --accept`) and leave it by pruning (`check --update-baseline`).
-import path from 'node:path';
-import { BASELINE_PATH, BaselineError, loadBaseline, parseBaseline, serializeBaseline, withAccepted, type FingerprintedFinding } from '../../check/baseline.js';
+import { BASELINE_PATH, BaselineError, parseBaseline, serializeBaseline, withAccepted, type FingerprintedFinding } from '../../check/baseline.js';
 import type { CheckReport } from '../../check/report.js';
 import { runCheck } from '../../check/run.js';
 import { CONFIG_PATH, policiesOf, type Config, type LevelChange } from '../../core/config.js';
 import { isCI } from '../../core/env.js';
 import { evaluate } from '../../core/outcomes.js';
 import type { Scope } from '../../core/types.js';
-import { pathExists } from '../errno.js';
 import { cliCommand } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
-import { SCOPES, assertReason, changedText, loadedAfter, readLevelConfig, where } from './levels.js';
+import { SCOPES, assertReason, baselineState, brokenBaseline, changedText, loadedAfter, readLevelConfig, where } from './levels.js';
 
 export interface BaselinePlanDeps {
   runCheck?: typeof runCheck; // always run read-only
@@ -100,11 +98,9 @@ export async function planAdoptBaseline(root: string, opts: { reason: string; da
   const { text, config } = await readLevelConfig(root, deps.pkgRoot);
   const env = deps.env ?? process.env;
   const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
-  if (await pathExists(path.join(root, ...BASELINE_PATH.split('/')))) {
-    const broken = await loadBaseline(root).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
-    if (broken === null) throw new PlanError('invalid', `a baseline exists; prune it with ${cli} check --update-baseline`);
-    throw new PlanError('invalid', `${BASELINE_PATH} is there but doesn't load (${broken}). Fix it first, then run ${cli} check`);
-  }
+  const recorded = await baselineState(root);
+  if (recorded.state === 'broken') throw brokenBaseline(recorded.why, cli);
+  if (recorded.state === 'loads') throw new PlanError('invalid', `a baseline exists; prune it with ${cli} check --update-baseline`);
   const scopes = observed(config, cli);
   const { text: baseline, report } = await snapshot(root, scopes, opts.reason, opts.date, deps.runCheck ?? runCheck, env, cli);
   let after = text;
