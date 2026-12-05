@@ -240,6 +240,35 @@ export async function readBytesCapped(root: string, rel: string, maxBytes: numbe
   return readContained(root, rel, (fh) => readCappedFrom(fh, maxBytes));
 }
 
+/**
+ * A per-user record at the absolute path `file` (never a repository path: those go through readContained), opened once,
+ * read-only, without following a link and without waiting on a FIFO; its type and then `check` (the caller's owner and
+ * mode rules) are judged on that descriptor's own stat, and the same descriptor is read, at most `maxBytes + 1` bytes.
+ * null when there is no file. A link in its place is UnsafePathError. On Windows O_NOFOLLOW doesn't exist, so a link
+ * there is caught only by the lstat the caller makes first (the folder is the user's own profile; Node has no ACL API).
+ */
+export async function readTextCappedAt(file: string, maxBytes: number, check: (st: Stats) => void): Promise<{ text: string; tooLarge: boolean } | null> {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let fh: FileHandle;
+  try {
+    fh = await fsp.open(file, flags);
+  } catch (err) {
+    if (codeOf(err) === 'ENOENT') return null;
+    if (codeOf(err) === 'ELOOP') throw new UnsafePathError(file, `${q(file)} is a symbolic link`);
+    throw err;
+  }
+  try {
+    const st = await fh.stat();
+    assertRegularFile(file, st);
+    check(st);
+    const buf = Buffer.alloc(maxBytes + 1);
+    const n = await readUpTo(fh, buf);
+    return n > maxBytes ? { text: '', tooLarge: true } : { text: buf.toString('utf8', 0, n), tooLarge: false };
+  } finally {
+    await fh.close();
+  }
+}
+
 // readBytesCapped's read of the checked descriptor.
 async function readCappedFrom(fh: FileHandle, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; size?: number }> {
   const piece = Buffer.alloc(Math.min(maxBytes + 1, 64 * 1024));

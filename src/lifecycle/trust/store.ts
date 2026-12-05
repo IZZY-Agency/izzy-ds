@@ -7,7 +7,8 @@
 //
 // The record lives in the per-user folder user-dir.ts owns (`<userStateDir>/trust.json`, beside the plan and pending
 // records), never in a checkout: it is written through writeUserStateFile (0600, staged in its lock folder and renamed
-// into place), read only after checkUserStateFile, and refused when the per-user folder lies inside the checkout.
+// into place), read from one descriptor checked by checkUserStateFile's rules (readUserStateFile), and refused when the
+// per-user folder lies inside the checkout.
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -25,8 +26,8 @@ import { MANIFEST_PATH, loadManifest } from '../plan/manifest.js';
 import { PlanError } from '../plan/types.js';
 import {
   assertStateDirOutside,
-  checkUserStateFile,
   ensureUserStateDir,
+  readUserStateFile,
   userStateDir,
   userStateDirIfAny,
   withUserStateLock,
@@ -518,12 +519,15 @@ export async function computeTrustSnapshot(root: string, pkgRoot?: string): Prom
 
 // ---- the trust file ---------------------------------------------------------------------------------------------------------
 
-// The trust file in the per-user folder `dir`: empty when absent; otherwise it must pass checkUserStateFile (a regular file,
-// this user's, writable by nobody else) and parse as a trust file, or PlanError('user-dir') names it.
+// The trust file in the per-user folder `dir`: empty when absent; otherwise opened once without following a link, its
+// descriptor checked by checkUserStateFile's rules (a regular file, this user's, writable by nobody else) and read
+// (readUserStateFile), then parsed as a trust file, or PlanError('user-dir') names it. On Windows there are no owner or
+// mode checks: Node has no API for ACLs, and the folder is in the user's own profile.
 async function readTrustFile(dir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<TrustFile> {
   const file = path.join(dir, TRUST_FILE);
-  if ((await checkUserStateFile(file, platform, process.getuid?.(), env)) === 'absent') return { version: 1, repos: {} };
-  const { text, tooLarge } = await readTextCapped(dir, TRUST_FILE, MAX_TRUST_FILE);
+  const read = await readUserStateFile(file, MAX_TRUST_FILE, platform, process.getuid?.(), env);
+  if (read === 'absent') return { version: 1, repos: {} };
+  const { text, tooLarge } = read;
   if (tooLarge) throw new PlanError('user-dir', `${file} is larger than ${MAX_TRUST_FILE} bytes; delete it and trust each repository again`);
   let json: unknown;
   try {
