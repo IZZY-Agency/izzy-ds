@@ -301,9 +301,11 @@ async function readJson(root: string, rel: string): Promise<{ doc: unknown } | {
 // The kit's hook hosts, by the agent whose hook each holds.
 const HOOK_AGENTS: readonly HookAgent[] = ['claude-code', 'codex'];
 
-async function hooksArea(root: string, manifest: KitManifest | null, packageDir: string, update: UpdateAdvice): Promise<DoctorItem[]> {
+// `kitHook`: whether some host holds the izzy-ds hook, or can't be read well enough to say it doesn't.
+async function hooksArea(root: string, manifest: KitManifest | null, packageDir: string, update: UpdateAdvice): Promise<{ items: DoctorItem[]; kitHook: boolean }> {
   const out: DoctorItem[] = [];
   let hosts = 0;
+  let kitHook = false;
   for (const agent of HOOK_AGENTS) {
     const host = izzyHookListing(agent).file;
     let text: string | typeof TOO_LARGE;
@@ -313,6 +315,7 @@ async function hooksArea(root: string, manifest: KitManifest | null, packageDir:
     } catch (e) {
       if (isMissing(e)) continue;
       hosts++;
+      kitHook = true;
       out.push(item('hooks', 'problem', `${host} can't be read: ${messageOf(e)}`));
       continue;
     }
@@ -320,6 +323,7 @@ async function hooksArea(root: string, manifest: KitManifest | null, packageDir:
     // update's own recognition of its handler (review 1 D06); the hook command is a stub in this version, so an ok host is
     // described as configured, never as checking anything
     const state = kitHookState(agent, text, packageDir);
+    if (state.kind !== 'missing') kitHook = true;
     if (state.kind === 'unmergeable') out.push(item('hooks', 'problem', `${host}: ${state.why}`));
     else if (state.kind === 'missing') out.push(item('hooks', 'problem', `${host} has no izzy-ds hook; ${update.runs ? `${update.text} to add it again` : update.text}`));
     else if (state.kind === 'wrong-event') {
@@ -348,7 +352,7 @@ async function hooksArea(root: string, manifest: KitManifest | null, packageDir:
       }
     }
   }
-  return dedupe(out);
+  return { items: dedupe(out), kitHook };
 }
 
 function dedupe(items: DoctorItem[]): DoctorItem[] {
@@ -361,7 +365,11 @@ function dedupe(items: DoctorItem[]): DoctorItem[] {
   });
 }
 
-async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string, packageDir: string): Promise<DoctorItem[]> {
+// Trust only lets the izzy-ds agent hook run, on this machine: with no hook, or in CI, it isn't this project's problem
+// (review 2 Y05).
+async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string, packageDir: string, kitHook: boolean): Promise<DoctorItem[]> {
+  if (isCI(env)) return [item('trust', 'info', 'not checked in CI: trust is kept per machine, for the agent hooks run on it')];
+  if (!kitHook) return [item('trust', 'info', 'not checked: trust lets the izzy-ds agent hook run, and no agent hook file here has it')];
   const advice = `to let the agent hooks run here, run ${cli} trust in a terminal`;
   // trust snapshots the kit installed under packageDir (computeTrustSnapshot), so a kit not there (none, or hoisted to a
   // workspace root, issue #31) is named first (review 1 D15)
@@ -567,8 +575,13 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   }
   if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot));
   const update = updateAdvice(manifest, manifestProblem, kitVersion(deps.pkgRoot), cli);
-  await guard('hooks', () => hooksArea(root, manifest, packageDir, update));
-  await guard('trust', () => trustArea(root, env, cli, packageDir));
+  let kitHook = true; // unknown until the hooks area says otherwise: trust is then checked
+  await guard('hooks', async () => {
+    const hooks = await hooksArea(root, manifest, packageDir, update);
+    kitHook = hooks.kitHook;
+    return hooks.items;
+  });
+  await guard('trust', () => trustArea(root, env, cli, packageDir, kitHook));
   if (config !== null) {
     const c = config;
     await guard('home', () => homeArea(root, c, opts, cli, deps.git));

@@ -400,12 +400,15 @@ describe('hooks', () => {
   });
 });
 
+const withKitHook = (r: Repo) => writeRepoFile(r.root, '.claude/settings.json', JSON.stringify(HOOK_CLAUDE));
+
 describe('trust', () => {
   it('a kit hoisted to the workspace root, outside packageDir (issue #31): what doctor reports', async () => {
     const r = await setUp({ config: configJson({ packageDir: 'web' }) });
     await writeRepoFile(r.root, 'web/package.json', JSON.stringify({ name: 'web', private: true, devDependencies: { 'izzy-ds': KIT } }));
     await writeRepoFile(r.root, 'package.json', JSON.stringify({ name: 'workspace', private: true, workspaces: ['web'] }));
     installKit(r.root, KIT); // hoisted: <root>/node_modules/izzy-ds, none under web/
+    await withKitHook(r);
     const io = fakeIO(r.root, r.env);
     await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
     const trust = io.stdout.join('').split('\n').filter((l) => l.startsWith('problem trust: '));
@@ -415,6 +418,7 @@ describe('trust', () => {
 
   it('an untrusted repo is a trust problem; a trusted one is ok; a kit changed since is a problem naming the change', async () => {
     const r = await setUp();
+    await withKitHook(r);
     expect(problems(await doctor(r, clean(r.config)), 'trust').map((i) => i.message)).toEqual([
       `izzy-ds isn't installed at node_modules/izzy-ds, where trust looks for it; install the project's dependencies there, then run ${STORED_CLI} trust in a terminal`,
     ]);
@@ -434,6 +438,27 @@ describe('trust', () => {
     const io = fakeIO(r.root, r.env);
     await doctorCommand({ json: true }, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
     expect(io.stdout.join('')).not.toContain(r.root); // review 1 D16: no absolute checkout path in --json
+  });
+
+  it("with no izzy-ds hook in any host, trust is not checked: no problem (review 2 Y05)", async () => {
+    const r = await setUp();
+    const NO_HOOK = [{ area: 'trust', status: 'info', message: 'not checked: trust lets the izzy-ds agent hook run, and no agent hook file here has it' }];
+    expect(area(await doctor(r, clean(r.config)), 'trust')).toEqual(NO_HOOK);
+    // a host the team keeps for its own settings
+    await writeRepoFile(r.root, '.claude/settings.json', JSON.stringify({ permissions: {} }));
+    expect(area(await doctor(r, clean(r.config)), 'trust')).toEqual(NO_HOOK);
+    // a host that can't be read as JSON may hold it: trust is checked as before
+    await writeRepoFile(r.root, '.claude/settings.json', '{ not json');
+    expect(problems(await doctor(r, clean(r.config)), 'trust')).toHaveLength(1);
+  });
+
+  it('in CI, by the environment doctor was given, trust is not checked: no problem (review 2 Y05)', async () => {
+    const r = await setUp();
+    await withKitHook(r);
+    const items = await doctor(r, clean(r.config), {}, { env: { ...r.env, CI: 'true' } });
+    expect(area(items, 'trust')).toEqual([{ area: 'trust', status: 'info', message: 'not checked in CI: trust is kept per machine, for the agent hooks run on it' }]);
+    vi.stubEnv('CI', 'true');
+    expect(problems(await doctor(r, clean(r.config)), 'trust')).toHaveLength(1);
   });
 });
 
@@ -677,7 +702,7 @@ describe('doctorCommand', () => {
     expect(code).toBe(2);
     const out = io.stdout.join('');
     expect(out).toContain('problem outputs: the check could not run: config error at platforms.web.level: invalid level\n');
-    expect(out).toMatch(/^problem trust: /m);
+    expect(out).toMatch(/^info trust: /m);
   });
 
   it('a config that does not parse is one problem, the other areas still report, and the code is 2', async () => {
@@ -689,7 +714,7 @@ describe('doctorCommand', () => {
     const out = io.stdout.join('');
     expect(out.match(/config error|config/g)?.length).toBeGreaterThan(0);
     expect(out).toMatch(/^problem outputs: the check could not run: /m);
-    expect(out).toMatch(/^problem trust: /m);
+    expect(out).toMatch(/^info trust: /m);
     expect(out).toMatch(/^ok kit: /m);
   });
 
