@@ -22,6 +22,12 @@ import { loadSpecs } from '../../src/spec/load.js';
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+import type { AdapterContext } from '../../src/core/adapter.js';
+import { webOptionsSchema, type WebOptions } from '../../src/adapters/web/options.js';
+import { planUnits, unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
+import { failureLines, storyUnits } from '../../src/adapters/web/rendered/storybook-a11y.js';
+import { CONTRAST, CONTRAST_URL, matcherMessage } from '../support/addon-a11y-message.js';
+import type { ThemesManifest } from '../../src/adapters/web/tokens/output.js';
 
 // Real implementations, wrapped so a test can make one call reject. Every other export stays the original.
 vi.mock(import('../../src/spec/load.js'), async (importOriginal) => {
@@ -767,6 +773,123 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(byUnit(r, card.unit)).toMatchObject({ outcome: 'error', findings: [] });
     expect(r.withheld).toEqual([fingerprintAll([accepted]).get(accepted)!.id]);
     expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  // Regression pin (PR #60): a nightly pass under forced colours repeated the normal axe run, so one violation came back
+  // from two units with one id and made both errors (exit 2). The web adapter's real planUnits and unitResults build the
+  // units here; the gallery, themes and axe result are test inputs.
+  it('at nightly, one axe violation on a states-page component state is one finding and exit 1', async () => {
+    const root = await repo();
+    const themes: ThemesManifest = {
+      v: 1, prefix: 'izzy', brands: ['izzy'], appearances: ['light'], default: { brand: 'izzy', appearance: 'light' },
+      projection: { brand: 'izzy', appearance: 'light' }, tailwind: {},
+    };
+    const options = webOptionsSchema.parse({
+      rendered: {
+        build: null, serve: ['node', 'serve.mjs', '4391'], baseUrl: 'http://127.0.0.1:4391', routes: [],
+        gallery: { kind: 'states-route', index: '/izzy-ds/states/index.json', page: '/{locale}/izzy-ds/states/{component}/{state}/?brand={brand}&theme={appearance}' },
+      },
+    });
+    const ctx = { root, config: { sourceLocale: 'en' }, options, tier: 'nightly', scope: { all: true } } as unknown as AdapterContext<WebOptions>;
+    const { units: planned } = planUnits(ctx, themes, [LIGHT], [{ component: 'Button', state: 'default' }], [], 'http://127.0.0.1:4391');
+    const axe = [{ rule: 'image-alt', impact: 'critical', target: 'img', help: 'Images must have alternative text' }];
+    const results = planned.flatMap((u) => unitResults(u, { id: u.id, axe, motion: [], visual: { status: 'match' } }, undefined, true, 'izzy-ds web update-screenshots'));
+    const web = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : results) });
+    const r = await go(root, { tier: 'nightly' }, { deps: { adapters: [web] } });
+    expect(r.results.filter((x) => x.outcome === 'error')).toEqual([]);
+    expect(r.findings.map((f) => f.rule)).toEqual(['web/axe/image-alt']);
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  // A Storybook gallery has no '#forced-colors' units. Nothing a project recorded against one is left to act: an
+  // addon-a11y finding names no element, so it can never have been accepted, and a gap on the unit matches nothing
+  it("a gap on a '#forced-colors' unit no run makes is ignored in silence, and an addon-a11y finding of one can't be accepted", async () => {
+    const gone = 'web:rendered:Button/default@izzy,light,ltr,default,en#forced-colors';
+    const root = await repo({ platforms: { web: { ...WEB, level: 'observe', gaps: [{ unit: gone, reason: REASON_OK }] } } });
+    // test input: the finding such a unit held
+    const forced: Finding = {
+      rule: 'web/storybook-a11y', scope: 'web', stage: 'rendered', message: 'test input',
+      render: { component: 'Button', state: 'default', config: LIGHT, check: 'forced-colors' },
+    };
+    await expect(accept(root, [forced])).rejects.toThrow(/names no element, so it can't be accepted/);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')] } });
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(r.findings).toEqual([]);
+    expect(units(r)).not.toContain(gone);
+  });
+
+  // PR #60, bug 2: addon-a11y's failure message names each violation of a story once per element. The messages are
+  // test inputs in the matcher's exact format (test/support/addon-a11y-message.ts).
+  const STORY = { id: 'button--muted', name: 'Muted', importPath: './src/Button.stories.tsx', exportName: 'Muted' };
+  const storyFindings = (messages: string[]): Finding[] => [...storyUnits({
+    stories: [{ entry: { component: 'Button', state: 'default', storyId: STORY.id }, story: STORY }],
+    result: { ran: new Set([STORY.id]), failed: new Map([[STORY.id, failureLines(messages)]]), other: new Map() },
+    overrides: new Map(), preview: null, config: LIGHT, fileOf: () => 'src/Button.stories.tsx', why: 'test input',
+  }).values()].flatMap((x) => ('findings' in x ? x.findings : []));
+  const storyRun = (root: string, findings: Finding[]) =>
+    go(root, {}, { deps: { adapters: [stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web', { outcome: 'fail', findings })]) })] } });
+  const contrastAt = (target: string) => ({ id: 'color-contrast', help: CONTRAST, url: CONTRAST_URL, nodes: [{ target, html: '<b>test input</b>' }] });
+
+  it('two violations of one Storybook story are two findings with two ids: the unit fails with exit 1', async () => {
+    const root = await repo();
+    const message = matcherMessage([
+      { ...contrastAt('button'), nodes: [{ target: 'button', html: '<button>Save</button>' }, { target: 'a', html: '<a href="/x">More</a>' }] },
+      { id: 'label', help: 'Form elements must have labels', nodes: [{ target: 'input', html: '<input>' }] },
+      { id: 'button-name', help: 'Buttons must have discernible text', nodes: [{ target: 'button', html: '<button>Save</button>' }] },
+    ]);
+    const found = storyFindings([message, message]);
+    expect(found.map((f) => [f.rule, f.render?.element])).toEqual([
+      ['web/storybook-a11y/color-contrast', 'button'], ['web/storybook-a11y/color-contrast', 'a'],
+      ['web/storybook-a11y/label', 'input'], ['web/storybook-a11y/button-name', 'button'],
+    ]);
+    const r = await storyRun(root, found);
+    expect(r.results.filter((x) => x.outcome === 'error')).toEqual([]);
+    expect(r.findings).toHaveLength(4);
+    expect(r.evaluation.exitCode).toBe(1);
+
+    // naming its element, a Storybook violation can now be accepted like a states-page one: the run passes
+    await accept(root, [found[0]!]);
+    const after = await storyRun(root, [found[0]!]);
+    expect(after.findings.map((f) => [f.rule, f.baselined])).toEqual([['web/storybook-a11y/color-contrast', true]]);
+    expect(after.evaluation.exitCode).toBe(0);
+
+    // a message it can't read fails closed: one web/storybook-a11y finding with the message's text, never dropped
+    const bare = storyFindings([message.replace(/Expected the HTML found at /g, 'Found at ')]);
+    expect(bare.map((f) => [f.rule, f.render?.element])).toEqual([['web/storybook-a11y', undefined]]);
+    expect(bare[0]!.snippet).toContain('Buttons must have discernible text (button-name)');
+  });
+
+  // review 2, F1: an accepted axe finding never hides another failure of the same story test
+  it('a story whose axe finding is accepted still fails when its test failed for another reason too', async () => {
+    const root = await repo();
+    const both = storyFindings([matcherMessage([contrastAt('button')]), 'Error: afterEach threw (test input)\n    at story.tsx:3']);
+    expect(both.map((f) => f.rule)).toEqual(['web/storybook-a11y/color-contrast', 'web/storybook-a11y']);
+    await accept(root, [both[0]!]);
+    const r = await storyRun(root, both);
+    expect(r.findings.map((f) => [f.rule, f.baselined])).toEqual([['web/storybook-a11y/color-contrast', true], ['web/storybook-a11y', false]]);
+    expect(r.evaluation.exitCode).toBe(1);
+    await expect(accept(root, [both[1]!])).rejects.toThrow(/names no element, so it can't be accepted/);
+  });
+
+  // A states page has no '#forced-colors' units either (PR #60). A baseline entry accepted from one names its element and
+  // no check (identity has none), so it is the same violation in the normal unit: it keeps it accepted there, and
+  // --update-baseline prunes it once that unit runs without the violation. No note is needed.
+  it("a baseline entry accepted from a states page's '#forced-colors' unit matches the violation in the normal unit", async () => {
+    const root = await repo();
+    // test input: the axe finding such a unit held
+    const forced: Finding = {
+      rule: 'web/axe/image-alt', scope: 'web', stage: 'rendered', message: 'test input',
+      render: { component: 'Button', state: 'default', config: LIGHT, element: 'img', check: 'forced-colors' },
+    };
+    await accept(root, [forced]);
+    const { check: _, ...normalRender } = forced.render!;
+    const still = renderedUnit('web', { outcome: 'fail', findings: [{ ...forced, render: normalRender }] });
+    const r = await go(root, {}, { deps: { adapters: [stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [still]) })] } });
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(r.findings.map((f) => [f.rule, f.baselined])).toEqual([['web/axe/image-alt', true]]);
+    expect(await prunedBy(root, r)).toEqual([]);
+    const fixed = await go(root, {}, { deps: { adapters: [passing('web')] } });
+    expect((await prunedBy(root, fixed)).map((e) => e.identity)).toMatchObject([{ rule: 'web/axe/image-alt', element: 'img' }]);
   });
 
   it("a unit dropped by the path rule → every one of its findings' ids is withheld, and their scopes' stages are not complete", async () => {
