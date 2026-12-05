@@ -325,3 +325,35 @@ describe('izzy-ds update and apply', { timeout: SLOW }, () => {
     expect(cmd?.description()).not.toMatch(/not built/);
   });
 });
+
+// Review 1 of PR #65 (findings U01–U10); every value below is a test input
+describe('update, review 1', { timeout: SLOW }, () => {
+  const setManifestKit = (root: string, kit: string) => {
+    const m = JSON.parse(read(root, '.izzy-ds/manifest.json'));
+    write(root, '.izzy-ds/manifest.json', JSON.stringify({ ...m, kit }, null, 2) + '\n');
+  };
+
+  it('U08: refuses a manifest whose kit is not an exact version, naming the manifest and the value, writing nothing', async () => {
+    const r = await setUp();
+    setManifestKit(r.root, 'not-a-version');
+    const before = await treeDigest(r.root);
+    const io = fakeIO(r.root, r.env);
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: pkgRootAt(VERSION) })).toBe(2);
+    expect(io.stderr.join('')).toBe('izzy-ds update: .izzy-ds/manifest.json: kit "not-a-version" is not an exact semver version; it records the izzy-ds that set up this repo, so restore it from version control\n');
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  it('U03: an update plan binds the config it was computed from; apply refuses it once the config changed', async () => {
+    const r = await setUp();
+    const next = pkgRootAt(VERSION);
+    write(next, 'templates/specs/component.md', read(next, 'templates/specs/component.md') + '\nA new template line (test input).\n');
+    expect(await updateCommand({}, fakeIO(r.root, r.env), { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    const plan = await readPlan(r.root);
+    for (const p of [CONFIG_PATH, 'package.json', '.izzy-ds/manifest.json']) expect(Object.keys(plan.base)).toContain(p);
+    write(r.root, CONFIG_PATH, read(r.root, CONFIG_PATH).replace('"en"', '"de"'));
+    const io = fakeIO(r.root, r.env);
+    expect(await applyCommand({ yes: true }, io, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
+    expect(io.stderr.join('')).toMatch(/\.izzy-ds\/config\.json/);
+    expect(read(r.root, '.izzy-ds/templates/specs/component.md')).not.toContain('A new template line');
+  });
+});

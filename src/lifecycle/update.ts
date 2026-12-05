@@ -17,7 +17,7 @@ import { ciWorkflowStep } from './ci/workflow.js';
 import { assertPackageDir } from './detect.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { checkImpeccableRecord, impeccableInstall } from './impeccable.js';
-import { cliCommand, kitVersion } from './package.js';
+import { cliCommand, isStrictSemver, kitVersion } from './package.js';
 import { finalizePlan } from './plan/finalize.js';
 import { blockKey, loadManifest } from './plan/manifest.js';
 import { MANIFEST_PATH } from './plan/paths.js';
@@ -68,8 +68,12 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const version = kitVersion(pkgRoot);
   const manifest = await loadManifest(root);
-  if (manifest.kit === '') {
+  if (!(await pathExists(path.join(root, ...MANIFEST_PATH.split('/'))))) {
     throw new PlanError('invalid', `no izzy-ds manifest in this repository (${MANIFEST_PATH}): update changes only what izzy-ds set up; set it up first with init or adopt`);
+  }
+  // review 1 U08: the recorded version is compared only once it is one (semver.lt throws on anything else)
+  if (!isStrictSemver(manifest.kit)) {
+    throw new PlanError('invalid', `${MANIFEST_PATH}: kit ${JSON.stringify(manifest.kit)} is not an exact semver version; it records the izzy-ds that set up this repo, so restore it from version control`);
   }
   if (semver.lt(version, manifest.kit)) {
     throw new PlanError('invalid', `installed izzy-ds ${version} is older than the one that set up this repo (${manifest.kit})`);
