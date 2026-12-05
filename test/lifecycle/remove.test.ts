@@ -22,9 +22,10 @@ import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
-import { planRemove, removeKitBlocks, REMOVE_NO_MANIFEST } from '../../src/lifecycle/remove.js';
+import { planRemove, REMOVE_CHANGED, removeKitBlocks, REMOVE_NO_MANIFEST } from '../../src/lifecycle/remove.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/wire/agents.js';
+import { devDependencyPinsStep } from '../../src/lifecycle/wire/deps.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -451,5 +452,67 @@ describe('a stopped or failed remove', { timeout: SLOW }, () => {
     for (const p of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, '.izzy-ds/staging']) expect(exists(r.root, p), p).toBe(false);
     expect(read(r.root, 'AGENTS.md')).toBe(TEAM_AGENTS);
     await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+  });
+});
+
+// Review 1 of PR #66
+describe('review 1: which journal edits remove reverses', { timeout: SLOW }, () => {
+  // R06: setup pins the adapter's tools (an integrate with no reverse) after the team changed wire's izzy-ds pin. Undoing
+  // the tool pins doesn't cover wire's pin: that one is a conflict, never left silently installed.
+  it("R06: undoing the tool pins doesn't hide a failed reversal of wire's izzy-ds pin", async () => {
+    const r = await fixtureRepo();
+    await applyWritten(r, await planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], env: r.env }));
+    const pkg = JSON.parse(read(r.root, 'package.json')) as { devDependencies: Record<string, string> };
+    pkg.devDependencies['izzy-ds'] = `^${pkg.devDependencies['izzy-ds']!}`; // the team's change (test input)
+    write(r.root, 'package.json', JSON.stringify(pkg, null, 2) + '\n');
+    const pins = lifecycleStub('web', {
+      detect: true,
+      installSteps: (_ctx: InstallContext) => {
+        const step = devDependencyPinsStep(read(r.root, 'package.json'), [['stylelint', '16.26.1']]); // test input: a tool pin
+        if (!('kind' in step)) throw new Error(step.reason);
+        return [...STUB_STEPS, step];
+      },
+    });
+    await applyWritten(r, await planSetup(r.root, setupOpts(), { adapters: [pins], env: r.env }));
+    const plan = await removal(r);
+    expect(plan.conflicts).toContainEqual({ path: 'package.json', reason: REMOVE_CHANGED });
+  });
+
+  it('R06: an edit the team already reverted exactly is recognised as reversed, not a conflict', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    write(r.root, GALLERY, GALLERY_BEFORE);
+    const plan = await removal(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    expect(plan.steps.some((s) => 'path' in s && s.path === GALLERY)).toBe(false);
+  });
+
+  // R11: wire replaced the team's range with its exact pin; the file is untouched since. The exact inverse would add the
+  // range back (refused), but the recorded value-checked json-unset applies.
+  it("R11: an untouched package.json whose izzy-ds range wire replaced is reverted through the json-unset", async () => {
+    const withRange = JSON.stringify({ ...JSON.parse(PKG), devDependencies: { 'izzy-ds': '^0.1.0' } }, null, 2) + '\n'; // test input
+    const r = await fixtureRepo({ 'package.json': withRange });
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    await applyWritten(r, plan);
+    expect(JSON.parse(read(r.root, 'package.json'))).toEqual({ ...JSON.parse(PKG), devDependencies: {} });
+  });
+});
+
+describe('review 1: refusals', { timeout: SLOW }, () => {
+  // R04: a manifest without its journal: refused before a plan is published, naming the file and git; nothing deleted
+  it('R04: a manifest without a journal is refused before any plan is written', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    fs.rmSync(path.join(r.root, JOURNAL_PATH));
+    const before = await treeDigest(r.root);
+    const io = fakeIO(r.root, r.env);
+    expect(await removeCommand({}, io, {})).toBe(2);
+    const err = io.stderr.join('');
+    expect(err).toContain(`${JOURNAL_PATH} is missing`);
+    expect(err).toContain('git');
+    expect(exists(r.root, PLAN_PATH)).toBe(false);
+    expect(await treeDigest(r.root)).toBe(before);
   });
 });

@@ -27,7 +27,7 @@ import { detectPackageManager } from './detect.js';
 import { isMissing } from './errno.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './plan/blocks.js';
 import { finalizePlan } from './plan/finalize.js';
-import { loadJournal, type Journal, type JournalEdit } from './plan/journal.js';
+import { JOURNAL_PATH, loadJournal, type JournalEdit } from './plan/journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest } from './plan/manifest.js';
 import { HOOK_HOSTS, IZZY_HOOK_MARKER, JOURNAL_ADDS_CONTENT, applyReversal, isStrictSubtraction } from './plan/ownership.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type Reversal } from './plan/types.js';
@@ -37,6 +37,7 @@ import { STATE_IGNORE_MARKER, gitignoreBlock } from './wire/gitignore.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
 
 export const REMOVE_NO_MANIFEST = `izzy-ds isn't set up here (${MANIFEST_PATH} is missing), so there is nothing to remove`;
+export const REMOVE_NO_JOURNAL = `${JOURNAL_PATH} is missing, so remove can't tell what izzy-ds changed in your files; it is a committed file: bring it back from git (git checkout -- ${JOURNAL_PATH}), then plan the removal again`;
 export const REMOVE_CHANGED = 'changed since izzy-ds edited it; not reverted';
 export const REMOVE_EDITED = 'edited by hand';
 export const CONFIG_KEPT = 'config.json kept';
@@ -116,6 +117,9 @@ async function configOrNull(root: string): Promise<Config | null> {
  */
 export async function planRemove(root: string, opts: { createdAt: string }, deps: { pkgRoot?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Plan> {
   if ((await textOrNull(root, MANIFEST_PATH)) === null) throw new PlanError('invalid', REMOVE_NO_MANIFEST);
+  // R04: without its journal remove can't know what the kit changed in the team's files (the dependency, the hooks), so it
+  // would leave them installed and delete the record of them
+  if ((await textOrNull(root, JOURNAL_PATH)) === null) throw new PlanError('invalid', REMOVE_NO_JOURNAL);
   const manifest = await loadManifest(root);
   const journal = await loadJournal(root);
   let config: Config | null;
@@ -137,6 +141,11 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
     return virtual.get(p)!;
   };
   const createdByKit = (p: string) => journal.entries.some((e) => e.created.some((c) => c.path === p));
+
+  // The operation a json-unset reversal undoes (its file and pointer): a newer edit's reversal that succeeded on the same
+  // operation covers an older one (wire's pin, then update's), and nothing else does (review 1, R06).
+  const operationOf = (edit: JournalEdit) => (edit.reverse?.kind === 'json-unset' ? `${edit.path}\u0000${pointerKey(edit.reverse.pointer)}` : null);
+  const undone = new Set<string>(); // operations a newer edit's reversal undid
 
   // 1. the journal's edits, newest first
   const edits = journal.entries.flatMap((e) => e.edits);
@@ -182,33 +191,46 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
 
   async function otherFile(edit: JournalEdit): Promise<void> {
     const current = (await now(edit.path)) ?? '';
+    const op = operationOf(edit);
     const undo = (after: string, how: string) => {
       steps.push({ kind: 'integrate', path: edit.path, before: current, after, description: `${edit.path}: undo "${edit.description}" (${how})` });
       virtual.set(edit.path, after === '' ? null : after);
+      if (op !== null) undone.add(op);
+    };
+    // the reversal with its created containers unioned over every json-unset of the same pointer on this file (an
+    // update's reverse with created [] leaves no emptied devDependencies behind)
+    const reversal = (): Reversal | undefined => {
+      const reverse = edit.reverse;
+      if (reverse?.kind !== 'json-unset') return reverse;
+      const key = pointerKey(reverse.pointer);
+      const group = edits.filter((e) => e.path === edit.path && e.reverse?.kind === 'json-unset' && pointerKey(e.reverse.pointer) === key).map((e) => e.reverse!);
+      const created = unionCreated(group);
+      const { created: _own, ...rest } = reverse;
+      return { ...rest, ...(created === undefined ? {} : { created }) };
+    };
+    const reversed = (): string | null => {
+      const r = reversal();
+      return r === undefined ? null : applyReversal(current, r);
     };
     if (current === edit.after) {
-      if (isStrictSubtraction(edit.before, edit.after, edit.path)) undo(edit.before, 'its exact inverse');
+      if (isStrictSubtraction(edit.before, edit.after, edit.path)) {
+        undo(edit.before, 'its exact inverse');
+        return;
+      }
+      // R11: an inverse that adds content (an older range wire's pin replaced) is refused; the recorded, value-checked
+      // subtraction may still apply
+      const result = reversed();
+      if (result !== null && result !== current) undo(result, 'its reversal');
       else conflicts.push({ path: edit.path, reason: JOURNAL_ADDS_CONTENT });
       return;
     }
-    if (edit.reverse !== undefined) {
-      let reverse = edit.reverse;
-      if (reverse.kind === 'json-unset') {
-        // every json-unset of the same pointer on this file unions its created containers (an update's reverse with
-        // created [] leaves no emptied devDependencies behind)
-        const key = pointerKey(reverse.pointer);
-        const group = edits.filter((e) => e.path === edit.path && e.reverse?.kind === 'json-unset' && pointerKey(e.reverse.pointer) === key).map((e) => e.reverse!);
-        const created = unionCreated(group);
-        const { created: _own, ...rest } = reverse;
-        reverse = { ...rest, ...(created === undefined ? {} : { created }) };
-      }
-      const result = applyReversal(current, reverse);
-      if (result !== null) {
-        if (result !== current) undo(result, 'its reversal');
-        return;
-      }
+    if (current === edit.before) return; // reversed already (by the team, or by a newer edit's reversal)
+    const result = reversed();
+    if (result !== null) {
+      if (result !== current) undo(result, 'its reversal');
+      return;
     }
-    if (handled.has(edit.path)) return; // a newer edit on this file already undid or superseded it
+    if (op !== null && undone.has(op)) return; // a newer edit's reversal undid this same operation
     conflicts.push({ path: edit.path, reason: REMOVE_CHANGED });
   }
 
