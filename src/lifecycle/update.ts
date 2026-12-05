@@ -182,7 +182,17 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   }
   // 9. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin)
   const findings = await checkImpeccableRecord(root, manifest, cli, packageDir);
-  const repair = agents.filter((a) => findings.some((f) => f.agent === a && f.state !== 'ok'));
+  // review 1 U09: a skill whose SKILL.md holds no readable version after an install by this installer (the manifest
+  // records the installer and no bundle for the agent) was repaired once already: it is named in a note, never planned
+  // again, or every later update would run the install for ever
+  const installer = compat.tools['impeccable'];
+  const triedOnce = (a: AgentId) =>
+    installer !== undefined && manifest.impeccable?.installer === installer && manifest.impeccable.bundles[a] === undefined && findings.some((f) => f.agent === a && f.onDisk === null && f.state === 'unrecorded');
+  for (const a of agents) {
+    if (!triedOnce(a)) continue;
+    notes.push(`${IMPECCABLE_SKILL_FILES[a]} holds no readable impeccable version after impeccable ${installer} installed it; update doesn't install it again: check that file, or install impeccable for ${a} by hand`);
+  }
+  const repair = agents.filter((a) => !triedOnce(a) && findings.some((f) => f.agent === a && f.state !== 'ok'));
   const impeccable = repair.length === 0 ? null : impeccableInstall(compat, repair);
   if (impeccable !== null) {
     steps.push(impeccable.step);

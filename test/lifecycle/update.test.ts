@@ -391,6 +391,21 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(runs(bump)).toEqual([PM_COMMANDS.npm.install]);
   });
 
+  it('U09: an impeccable repair that leaves no readable version is planned once, then named in a note, never run again', async () => {
+    const r = await setUp();
+    const { impeccable: _, ...m } = await loadManifest(r.root);
+    await saveManifest(r.root, m); // no impeccable record (test input)
+    write(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\n---\n# impeccable with no version (test input)\n');
+    const impeccableRun = impeccableInstall(await loadCompat(), ['claude-code']).step.command;
+    const first = await update(r, pkgRootAt(VERSION));
+    expect(runs(first)).toContainEqual(impeccableRun);
+    await applied(r, first); // the fake runner installs nothing: the skill still holds no readable version
+    const second = await update(r, pkgRootAt(VERSION));
+    expect(runs(second)).not.toContainEqual(impeccableRun);
+    expect(second.steps).toEqual([]);
+    expect(second.notes.some((n) => n.includes('.claude/skills/impeccable/SKILL.md'))).toBe(true);
+  });
+
   it('U03: an update plan binds the config it was computed from; apply refuses it once the config changed', async () => {
     const r = await setUp();
     const next = pkgRootAt(VERSION);
