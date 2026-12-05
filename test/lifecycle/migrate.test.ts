@@ -15,6 +15,9 @@ import { CONFIG_PATH, ConfigError, parseConfig } from '../../src/core/config.js'
 import { HOME_DIR } from '../../src/core/layout.js';
 import { CURRENT_FORMATS, MIGRATIONS, draftMigrate, planMigrate, type Migration } from '../../src/lifecycle/migrate.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
+import { MAX_CONFIG_BYTES } from '../../src/lifecycle/adopt/levels.js';
+import { ONLY_WRITE } from '../../src/lifecycle/plan/run.js';
+import { REGISTRY_PATH } from '../../src/core/registry.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { assertAllowed, loadOwnership } from '../../src/lifecycle/plan/ownership.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -344,5 +347,125 @@ describe('review 1: the migration list and each leg', () => {
     expect(e).toBeInstanceOf(PlanError);
     expect(e.message).toBe(`${BUTTON}: izzy-ds ${VERSION}'s migration from izzy-ds/component@1 to izzy-ds/component@2 failed: no anatomy section`);
     expect(snapshot(r)).toEqual(before);
+  });
+});
+
+describe('review 1: what migrate reads, and how it refuses', () => {
+  const button = () => fs.readFileSync(path.join(SPECS_FIXTURE, 'components/button.md'), 'utf8');
+
+  // M02: the config is read as the config editors read it (adopt --level): bounded, one value per key
+  it('refuses a config larger than the editors read, by name, writing nothing', async () => {
+    const r = await homeRepo();
+    const config = JSON.parse(read(r.root, CONFIG_PATH));
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...config, prefix: 'x'.repeat(MAX_CONFIG_BYTES) })); // test input
+    const before = snapshot(r);
+    const e = await refusal(plan(r));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${CONFIG_PATH} is larger than ${MAX_CONFIG_BYTES} bytes; izzy-ds doesn't migrate it`);
+    expect(snapshot(r)).toEqual(before);
+  });
+
+  it('refuses a config with a duplicate key, not JSON, or not an object, by name', async () => {
+    const r = await homeRepo();
+    const text = read(r.root, CONFIG_PATH);
+    for (const [bad, why] of [
+      [text.replace('"version": 1,', '"version": 2, "version": 1,'), 'duplicate-key'], // test input: the last value would win in JSON.parse
+      ['{ "version": 1, ', 'not-json'],
+      ['[1]', 'not an object'],
+    ] as const) {
+      write(r.root, CONFIG_PATH, bad);
+      const e = await refusal(plan(r));
+      expect(e).toBeInstanceOf(PlanError);
+      expect(e.message).toBe(`${CONFIG_PATH} isn't a JSON object izzy-ds can read (${why})`);
+    }
+  });
+
+  // M03: the spec's format tag is read by the spec parser's own rule
+  it('refuses a spec format tag the parser refuses (@01 is not @1), naming the file', async () => {
+    const r = await homeRepo();
+    write(r.root, BUTTON, button().replace('spec: izzy-ds/component@1', 'spec: izzy-ds/component@01'));
+    const e = await refusal(plan(r));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${BUTTON}: unsupported spec format izzy-ds/component@01; izzy-ds ${VERSION} migrates izzy-ds/component@<n> and izzy-ds/pattern@<n>`);
+  });
+
+  it('refuses frontmatter the parser refuses (an alias, no format), naming the file', async () => {
+    const r = await homeRepo();
+    write(r.root, BUTTON, button().replace('status: stable', 'status: &s stable\nx: *s')); // test input: a YAML alias
+    let e = await refusal(plan(r));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${BUTTON}: (frontmatter): YAML aliases are not allowed in a spec`);
+    write(r.root, BUTTON, button().replace(/^spec: .*\n/m, ''));
+    e = await refusal(plan(r));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${BUTTON}: names no spec format; izzy-ds ${VERSION} migrates izzy-ds/component@<n> and izzy-ds/pattern@<n>`);
+  });
+
+  // M04: the files the spec loader reads, by its own listing
+  it('reads the files the spec loader reads: not a .MD file, nor a file outside specs/components and specs/patterns', async () => {
+    const r = await homeRepo();
+    write(r.root, 'specs/components/extra.MD', specFormat(2)(button())); // test inputs: files the loader never reads
+    write(r.root, 'specs/drafts/button.md', specFormat(2)(button()));
+    const p = await plan(r);
+    expect({ steps: p.steps, conflicts: p.conflicts }).toEqual({ steps: [], conflicts: [] });
+  });
+
+  it('reads a contained spec link the loader reads: a newer spec behind it is refused', async () => {
+    const r = await homeRepo();
+    write(r.root, 'docs/old/button.md', specFormat(2)(button())); // test input
+    fs.symlinkSync('../../docs/old/button.md', path.join(r.root, 'specs/components/linked.md'));
+    const e = await refusal(plan(r));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toContain('made by a newer izzy-ds (specs/components/linked.md@2)');
+  });
+
+  // M07(b): a spec link is never written through, so its integrate is a conflict; the build goes with the last integrate
+  it('plans no build when every integrate became a conflict, and the command exits 1 naming the conflict', async () => {
+    const r = await homeRepo();
+    for (const rel of [BUTTON, FORM_ROW]) fs.rmSync(path.join(r.root, rel));
+    write(r.root, 'docs/old/button.md', specFormat(0)(button())); // test input
+    fs.symlinkSync('../../docs/old/button.md', path.join(r.root, 'specs/components/linked.md'));
+    const p = await plan(r, { migrations: [SPEC_0_TO_1] });
+    expect(p.steps).toEqual([]);
+    expect(p.conflicts).toEqual([{ path: 'specs/components/linked.md', reason: 'is a symlink; izzy-ds never writes through one' }]);
+    const io = { ...fakeIO(r.root, r.env), now: () => PLANNED };
+    expect(await migrateCommand({}, io, { migrations: [SPEC_0_TO_1] })).toBe(1);
+    expect(io.stdout.join('')).toBe(
+      [
+        `izzy-ds migrate: planned 0 steps in ${PLAN_PATH} (the diff is in .izzy-ds/plan.diff)`,
+        'izzy-ds migrate: 1 conflict; apply refuses this plan until they are resolved:',
+        '  specs/components/linked.md: is a symlink; izzy-ds never writes through one',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  // M07(a) guard: apply backs up only plan.base, never a run step's outputs; migrate's build may write specs/index.md and
+  // tokens-dist/**. The day a real migration exists, its build must carry a declared write set the engine backs up.
+  it('has no real migration while its build carries no declared write set', async () => {
+    const r = await homeRepo();
+    const d = await draftMigrate(r.root, { createdAt: PLANNED, migrations: [SPEC_1_TO_2], current: { config: 1, spec: 2 } });
+    const build = d.steps!.find((s) => s.kind === 'run');
+    const declared = build?.kind === 'run' && build.command.some((a) => a.startsWith(ONLY_WRITE));
+    expect(MIGRATIONS.length === 0 || declared).toBe(true);
+  });
+
+  // M08: the lifecycle's package-directory gate, as sync applies it
+  it("refuses a config's packageDir the lifecycle gate refuses, naming the config", async () => {
+    const r = await homeRepo();
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...JSON.parse(read(r.root, CONFIG_PATH)), packageDir: 'apps/My App' }, null, 2)); // test input
+    const e = await refusal(plan(r));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toMatch(/\(in \.izzy-ds\/config\.json\)$/);
+  });
+
+  // M01: a command in a refusal reaches the reader in the printed form, naming the root when the shell is elsewhere
+  it("prints the finalizer's build hint with the root, run from another folder", async () => {
+    const r = await homeRepo();
+    write(r.root, REGISTRY_PATH, '{ not json'); // test input: a registry izzy-ds can't read
+    const elsewhere = tempDir('izzy-ds-shell-');
+    const io = { ...fakeIO(elsewhere, r.env), findRoot: async () => r.root, now: () => PLANNED };
+    expect(await migrateCommand({}, io)).toBe(2);
+    expect(io.stderr.join('')).toContain(`; run ${cliAt(r.root)} build to rewrite it, then plan again\n`);
   });
 });

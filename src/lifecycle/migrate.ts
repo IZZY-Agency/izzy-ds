@@ -1,16 +1,20 @@
 // `izzy-ds migrate` (spec §9, Plan 3 Task 15): plans moving the schema-bearing files (.izzy-ds/config.json's `version`
 // and the repo's own specs' `spec: izzy-ds/<component|pattern>@<n>`) to the formats this kit reads. Each file's chain of
-// migrations becomes one `integrate`; any change in a home or both repo adds `izzy-ds build`. Only specs under specs/ are
-// read: a consumer's .izzy-ds/home/specs/ is the home's generated mirror, which the home migrates and sync copies.
+// migrations becomes one `integrate`; any change in a home or both repo adds `izzy-ds build`. It reads the specs the spec
+// loader reads (specs/components and specs/patterns, by its own listing and read): a consumer's .izzy-ds/home/specs/ is
+// the home's generated mirror, which the home migrates and sync copies.
 // No format change exists yet (format 1 is the first of both files), so MIGRATIONS is empty and the real command plans
 // nothing on today's files; a file at a newer format than this kit reads is refused, writing nothing.
-import { YAMLParseError, parse as parseYaml } from 'yaml';
+import posix from 'node:path/posix';
 import { CONFIG_PATH, ConfigError, FILE_FIELD, parseConfig } from '../core/config.js';
-import { expandRepoGlobs } from '../core/glob.js';
-import { readTextSafe } from '../core/safe-fs.js';
+import { readTextCapped } from '../core/safe-fs.js';
 import { setUpWithInit } from '../core/setup-guide.js';
-import { SPEC_FORMATS } from '../spec/parse.js';
+import { SUBDIRS, listMarkdown, readSpecText } from '../spec/load.js';
+import { SPEC_FORMATS, SPEC_FORMAT_TAG, SpecError, readSpecFrontmatter } from '../spec/parse.js';
+import { MAX_CONFIG_BYTES } from './adopt/levels.js';
+import { assertPackageDir } from './detect.js';
 import { isMissing } from './errno.js';
+import { readJsonSource } from './json.js';
 import { kitVersion } from './package.js';
 import { finalizePlan } from './plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan, type PlanDraft } from './plan/types.js';
@@ -24,13 +28,11 @@ export interface Migration {
 /** The format changes this kit migrates, oldest first. None exists yet: format 1 is the first of both files. */
 export const MIGRATIONS: Migration[] = [];
 
-const SPEC_FORMAT = /^izzy-ds\/(component|pattern)@(\d+)$/;
-const formatNumber = (f: string): number => Number(SPEC_FORMAT.exec(f)?.[2] ?? NaN);
+// the number after '@' in a tag of SPEC_FORMAT_TAG's shape (the spec parser's own rule)
+const formatNumber = (tag: string): number => (SPEC_FORMAT_TAG.test(tag) ? Number(tag.slice(tag.lastIndexOf('@') + 1)) : NaN);
 /** The formats this kit reads: config `version`, and the number after '@' in Plan 2's SPEC_FORMATS (never a second literal). */
 export const CURRENT_FORMATS: { readonly config: 1; readonly spec: number } = { config: 1, spec: formatNumber(SPEC_FORMATS.component) };
 if (formatNumber(SPEC_FORMATS.pattern) !== CURRENT_FORMATS.spec) throw new Error('SPEC_FORMATS.component and SPEC_FORMATS.pattern must share one format number');
-
-export const SPEC_GLOB = 'specs/**/*.md';
 
 export interface MigrateOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string
@@ -50,50 +52,48 @@ const formatName = (f: Pick<Found, 'file' | 'kind'>, n: number): string => (f.fi
 const readsNow = (file: Migration['file'], current: { config: number; spec: number }): string =>
   file === 'config' ? `version ${current.config}` : `izzy-ds/component@${current.spec} and izzy-ds/pattern@${current.spec}`;
 
-// The format a spec's frontmatter names, or null when it names none this kit can tell (no frontmatter, YAML that doesn't
-// parse, no `spec` key): such a file isn't migrate's to judge, and `izzy-ds check` reports it.
-function specFormatOf(text: string): { kind: 'component' | 'pattern'; version: number } | null {
-  const lines = text.replace(/^﻿/, '').replace(/\r\n/g, '\n').split('\n');
-  if (lines[0] !== '---') return null;
-  const end = lines.indexOf('---', 1);
-  if (end === -1) return null;
-  let fm: unknown;
+const migratesSpecs = (version: string) => `izzy-ds ${version} migrates izzy-ds/component@<n> and izzy-ds/pattern@<n>`;
+
+// The format a spec's frontmatter names, read by the spec parser's own reader and tag rule (review 1 M03): a tag the
+// parser refuses (`@01`, an unknown kind) or frontmatter it refuses (an alias, YAML that doesn't parse) is a refusal
+// naming the file, never a file counted as current.
+function specFormatOf(text: string, file: string, version: string): { kind: 'component' | 'pattern'; version: number } {
+  let raw: Record<string, unknown>;
   try {
-    fm = parseYaml(lines.slice(1, end).join('\n'), { maxAliasCount: 0, uniqueKeys: true });
+    ({ raw } = readSpecFrontmatter(text, file));
   } catch (e) {
-    if (e instanceof YAMLParseError) return null;
-    throw e;
+    if (e instanceof SpecError) throw new PlanError('invalid', `${file}: ${e.field}: ${e.message}`);
+    throw new PlanError('invalid', `${file}: (frontmatter): ${e instanceof Error ? e.message : String(e)}`);
   }
-  const spec = fm !== null && typeof fm === 'object' && !Array.isArray(fm) ? (fm as Record<string, unknown>).spec : undefined;
-  const m = typeof spec === 'string' ? SPEC_FORMAT.exec(spec) : null;
-  return m ? { kind: m[1] as 'component' | 'pattern', version: Number(m[2]) } : null;
+  const tag = raw.spec;
+  if (typeof tag !== 'string') throw new PlanError('invalid', `${file}: names no spec format; ${migratesSpecs(version)}`);
+  const kind = SPEC_FORMAT_TAG.test(tag) ? tag.slice('izzy-ds/'.length, tag.lastIndexOf('@')) : '';
+  const n = tag.slice(tag.lastIndexOf('@') + 1);
+  if ((kind !== 'component' && kind !== 'pattern') || String(Number(n)) !== n) {
+    throw new PlanError('invalid', `${file}: unsupported spec format ${tag}; ${migratesSpecs(version)}`);
+  }
+  return { kind, version: Number(n) };
 }
 
-// The config's raw fields migrate needs, read without the schema (which reads only the current version).
-function rawConfig(text: string): { version: number | null; role: unknown; packageDir: string } {
-  let obj: unknown;
-  try {
-    obj = JSON.parse(text);
-  } catch {
-    parseConfig(text); // throws its ConfigError for text that isn't JSON
-    throw new ConfigError('(root)', 'not valid JSON');
-  }
-  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
-    parseConfig(text);
-    throw new ConfigError('(root)', 'must be an object');
-  }
+// The config's fields migrate needs, read without the schema (which reads only the current version) but as the config
+// editors read it (review 1 M02): one value per key, an object, else a refusal naming the config.
+function configFields(text: string): { version: number | null; role: unknown; packageDir: unknown } {
+  const read = readJsonSource(text);
+  const obj: unknown = read.ok ? JSON.parse(text) : null;
+  const why = !read.ok ? read.reason : obj === null || typeof obj !== 'object' || Array.isArray(obj) ? 'not an object' : null;
+  if (why !== null) throw new PlanError('invalid', `${CONFIG_PATH} isn't a JSON object izzy-ds can read (${why})`);
   const o = obj as Record<string, unknown>;
   const v = o.version;
-  return { version: Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : null, role: o.role, packageDir: typeof o.packageDir === 'string' ? o.packageDir : '.' };
+  return { version: Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : null, role: o.role, packageDir: o.packageDir };
 }
 
 // The format `text` names for a file of `f`'s type, or null when it names none izzy-ds can read.
-function formatAfter(f: Found, text: string): { kind?: Found['kind']; version: number } | null {
+function formatAfter(f: Found, text: string, version: string): { kind?: Found['kind']; version: number } | null {
   if (f.file === 'config') {
-    const v = rawConfig(text).version;
+    const v = configFields(text).version;
     return v === null ? null : { version: v };
   }
-  return specFormatOf(text);
+  return specFormatOf(text, f.path, version);
 }
 
 // Review 1 M05: one migration per file type and format; two are a kit bug, refused before any callback runs.
@@ -123,7 +123,7 @@ function migrated(f: Found, to: number, migrations: readonly Migration[], versio
     }
     let left: ReturnType<typeof formatAfter>;
     try {
-      left = formatAfter(f, text);
+      left = formatAfter(f, text, version);
     } catch {
       left = null;
     }
@@ -139,8 +139,9 @@ function migrated(f: Found, to: number, migrations: readonly Migration[], versio
  * The plan draft migrating every schema-bearing file to `opts.current` (CURRENT_FORMATS), before finalizePlan: one
  * `integrate` per file whose format is older (config first, then specs in path order), plus `izzy-ds build` when any
  * file changes outside a consumer. Throws PlanError('invalid') for a file made by a newer izzy-ds (every one named,
- * `made by a newer izzy-ds (<file>@<n>)`) or an older format no migration leads from, and ConfigError for a missing or
- * non-JSON config. Reads only; writes nothing.
+ * `made by a newer izzy-ds (<file>@<n>)`), an older format no migration leads from, a leg that fails or leaves another
+ * format, a migration list with two ways forward from one format, a config too large or not one JSON object, a refused
+ * packageDir, and a spec the spec parser's reader refuses; ConfigError for a missing config. Reads only; writes nothing.
  */
 export async function draftMigrate(root: string, opts: MigrateOptions, deps: { pkgRoot?: string } = {}): Promise<PlanDraft> {
   const version = kitVersion(deps.pkgRoot);
@@ -148,20 +149,35 @@ export async function draftMigrate(root: string, opts: MigrateOptions, deps: { p
   const migrations = opts.migrations ?? MIGRATIONS;
   assertOneWayForward(migrations, version);
 
+  // read as the config editors read it (adopt --level): bounded and contained (review 1 M02)
   let configText: string;
   try {
-    configText = await readTextSafe(root, CONFIG_PATH);
+    const read = await readTextCapped(root, CONFIG_PATH, MAX_CONFIG_BYTES);
+    if (read.tooLarge) throw new PlanError('invalid', `${CONFIG_PATH} is larger than ${MAX_CONFIG_BYTES} bytes; izzy-ds doesn't migrate it`);
+    configText = read.text;
   } catch (e) {
     if (isMissing(e)) throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found; ${await setUpWithInit(root)}`);
     throw e;
   }
-  const config = rawConfig(configText);
+  const config = configFields(configText);
+  // the lifecycle's package-directory gate, before packageDir is used, as sync applies it (review 1 M08)
+  const packageDir = typeof config.packageDir === 'string' ? config.packageDir : '.';
+  assertPackageDir(packageDir, CONFIG_PATH);
   const found: Found[] = [];
   if (config.version !== null) found.push({ path: CONFIG_PATH, file: 'config', version: config.version, text: configText });
-  for (const p of (await expandRepoGlobs(root, [SPEC_GLOB])).sort()) {
-    const text = await readTextSafe(root, p);
-    const format = specFormatOf(text);
-    if (format !== null) found.push({ path: p, file: 'spec', kind: format.kind, version: format.version, text });
+  // the specs the spec loader reads, by its own listing and read (review 1 M04): specs/components and specs/patterns,
+  // `.md` exactly, a contained link read through and one that leaves the repo refused
+  for (const { dir } of SUBDIRS) {
+    const sub = posix.join('specs', dir);
+    const listing = await listMarkdown(root, sub);
+    if (listing.problem) throw new PlanError('invalid', `${listing.problem.file}: ${listing.problem.message}`);
+    for (const name of listing.names) {
+      const p = posix.join(sub, name);
+      const read = await readSpecText(root, p);
+      if ('problem' in read) throw new PlanError('invalid', `${p}: ${read.problem.message}`);
+      const format = specFormatOf(read.text, p, version);
+      found.push({ path: p, file: 'spec', kind: format.kind, version: format.version, text: read.text });
+    }
   }
 
   const newer = found.filter((f) => f.version > current[f.file]);
@@ -187,11 +203,13 @@ export async function draftMigrate(root: string, opts: MigrateOptions, deps: { p
     command: 'migrate',
     phase: 'migrate',
     createdAt: opts.createdAt,
-    packageDir: config.packageDir,
+    packageDir,
     steps,
     notes: [],
     next: [],
     runsNeedFileSteps: true, // a build alone, once every integrate dropped, has nothing to rebuild
+    // review 1 M07(b): nor once every integrate became a conflict (the build is the last step, decided after them)
+    skip: (step, decided) => step.kind === 'run' && !decided.steps.some((s) => s.kind === 'integrate'),
     reads: [CONFIG_PATH], // the role that decided the build
   };
 }
@@ -205,7 +223,7 @@ export async function planMigrate(root: string, opts: MigrateOptions, deps: { pk
   const draft = await draftMigrate(root, opts, deps);
   for (const s of draft.steps ?? []) {
     if (s.kind !== 'integrate' || s.path !== CONFIG_PATH) continue;
-    const [from, to] = [rawConfig(s.before).version, rawConfig(s.after).version];
+    const [from, to] = [configFields(s.before).version, configFields(s.after).version];
     for (const [text, v] of [[s.before, from], [s.after, to]] as const) {
       try {
         parseConfig(text);

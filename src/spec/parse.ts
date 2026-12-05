@@ -255,23 +255,35 @@ function checkBody(body: string[], fm: Frontmatter, file: string): void {
   if (missing.length > 0) throw new SpecError(file, 'sections', missing.join('; '));
 }
 
-export function parseSpec(text: string, file: string): Spec {
+/** A spec format tag's shape, `izzy-ds/<kind>@<n>`: parseSpec refuses a tag of this shape that isn't one of SPEC_FORMATS. */
+export const SPEC_FORMAT_TAG = /^izzy-ds\/[a-z-]+@\d+$/;
+
+/**
+ * A spec's frontmatter as parseSpec reads it, and the body after it. Throws SpecError for a missing or unclosed
+ * frontmatter block, YAML that doesn't parse, an alias, or a value that isn't a mapping (shared with migrate, Plan 3 Task 15).
+ */
+export function readSpecFrontmatter(text: string, file: string): { raw: Record<string, unknown>; body: string[] } {
   const lines = text.replace(/^﻿/, '').replace(/\r\n/g, '\n').split('\n');
   const { fm: fmText, body } = splitFrontmatter(lines, file);
   const raw = parseFrontmatter(fmText, file);
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new SpecError(file, '(frontmatter)', 'the frontmatter must be a YAML mapping');
   }
+  return { raw: raw as Record<string, unknown>, body };
+}
+
+export function parseSpec(text: string, file: string): Spec {
+  const { raw, body } = readSpecFrontmatter(text, file);
   const format = (raw as Record<string, unknown>).spec;
   if (
     typeof format === 'string' &&
-    /^izzy-ds\/[a-z-]+@\d+$/.test(format) &&
+    SPEC_FORMAT_TAG.test(format) &&
     format !== SPEC_FORMATS.component &&
     format !== SPEC_FORMATS.pattern
   ) {
-    // PR #37 review G06: a reader text names only what is built, and migrate isn't (src/cli/commands/not-built.ts), so
-    // the message says which formats this version reads and names no command; the migrate hint returns with Plan 3
-    // Task 15. The message is the finding's snippet too (check/run.ts specFileUnits), so it holds no command prefix.
+    // PR #37 review G06: the message says which formats this version reads and names no command. Plan 3 Task 15 kept it
+    // so: format 1 is the first, so no format refused today is one `migrate` can migrate (it refuses a newer one too).
+    // The message is the finding's snippet too (check/run.ts specFileUnits), so it holds no command prefix.
     throw new SpecError(file, 'spec', `unsupported spec format ${format}; this version of izzy-ds reads ${SPEC_FORMATS.component} and ${SPEC_FORMATS.pattern}`);
   }
 

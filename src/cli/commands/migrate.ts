@@ -17,6 +17,7 @@ import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
 import { printedWord } from '../../lifecycle/shell.js';
 import { exitCodeTwo, line, planningTime, plural, processIO, type CommandIO } from '../command-io.js';
+import { printedTexts } from './init.js';
 
 export interface MigrateDeps {
   pkgRoot?: string;
@@ -49,8 +50,9 @@ export async function migrateCommand(_opts: Record<string, never>, io: CommandIO
   return printingFrom(io.root, () => migrateBody(io, deps));
 }
 async function migrateBody(io: CommandIO, deps: MigrateDeps): Promise<0 | 1 | 2> {
+  let root = io.root;
   try {
-    const root = io.findRoot ? await io.findRoot() : io.root;
+    root = io.findRoot ? await io.findRoot() : io.root;
     const current = deps.current ?? CURRENT_FORMATS;
     const plan = await planMigrate(
       root,
@@ -71,11 +73,15 @@ async function migrateBody(io: CommandIO, deps: MigrateDeps): Promise<0 | 1 | 2>
       printed: await printedCli(root, plan.packageDir, deps.pkgRoot, io.root),
       root: (await shellElsewhere(root, io.root)) ? await realpath(root).catch(() => path.resolve(root)) : null,
     };
-    for (const l of summary(plan, cli)) io.out(line(l));
+    const reasons = await printedTexts(plan.conflicts.map((c) => c.reason), root, undefined, deps.pkgRoot, io.root);
+    for (const l of summary({ ...plan, conflicts: plan.conflicts.map((c, i) => ({ ...c, reason: reasons[i]! })) }, cli)) io.out(line(l));
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError) {
-      io.err(line(`izzy-ds migrate: ${e.message}`));
+      // review 1 M01: a command in a refusal (the finalizer's `run <cli> build`, say) as the reader's shell runs it, naming
+      // the root when that shell is elsewhere (init's printedTexts, as init and adopt print theirs)
+      const [message] = e instanceof PlanError ? await printedTexts([e.message], root, undefined, deps.pkgRoot, io.root) : [e.message];
+      io.err(line(`izzy-ds migrate: ${message}`));
       return 2;
     }
     throw e;
