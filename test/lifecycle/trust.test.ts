@@ -6,9 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { coreChecks } from '../../src/check/core-checks.js';
+import { trustCommand, type TrustDeps } from '../../src/cli/commands/trust.js';
+import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
+import { buildProgram } from '../../src/cli/program.js';
 import type { CoreCheckContext } from '../../src/core/seams.js';
 import type { TrustedExecutable } from '../../src/core/trust-executables.js';
 import { trustExecutables } from '../../src/core/trust-executables.js';
+import { printedCli } from '../../src/lifecycle/package.js';
 import { blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import {
   computeTrustSnapshot,
@@ -22,6 +26,7 @@ import {
 import { createKitIntegrityCheck, kitIntegrityCheck } from '../../src/lifecycle/trust/kit-integrity.js';
 import { tempDir } from '../helpers/temp.js';
 import { testConfig } from '../support/fixtures.js';
+import { fakeIO } from '../support/repo.js';
 
 const KIT = '0.1.0'; // test input: the installed izzy-ds version
 const SWIFT = '// test input: the IzzyDSTestKit package manifest the native manifest lists\n';
@@ -500,5 +505,143 @@ describe('createKitIntegrityCheck (CI verifies the kit-managed copies against th
     const [unit] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
     expect(unit).toMatchObject({ unit: UNIT, outcome: 'error' });
     expect(unit!.detail).toContain('.izzy-ds/manifest.json');
+  });
+});
+
+describe('izzy-ds trust', () => {
+  const ioFor = (f: Fixture) => ({ ...fakeIO(f.root, f.env), now: () => NOW });
+  const terminal = (answer: string | (() => string), asked: string[] = []): TrustDeps => ({
+    isTTY: true,
+    prompt: async (q) => {
+      asked.push(q);
+      return typeof answer === 'string' ? answer : answer();
+    },
+  });
+  const noTerminal: TrustDeps = {
+    isTTY: false,
+    prompt: async () => {
+      throw new Error('never asked without a terminal (test input)');
+    },
+  };
+  const printed = (f: Fixture) => printedCli(f.root, '.', undefined, f.root);
+
+  it('without a terminal returns 2 with the plan\'s message and writes nothing, record or not', async () => {
+    const f = fixture();
+    const before = treeOf(f.home);
+    const io = ioFor(f);
+    expect(await trustCommand({}, io, noTerminal)).toBe(2);
+    expect(io.stderr.join('')).toBe('izzy-ds trust must be run by the developer in a terminal\n');
+    expect(treeOf(f.home)).toEqual(before);
+    await trusted(f);
+    edit(path.join(f.root, '.izzy-ds', 'config.json'), (s) => s.replace('"prefix":"izzy"', '"prefix":"izz"'));
+    const recorded = treeOf(f.home);
+    expect(await trustCommand({}, ioFor(f), noTerminal)).toBe(2);
+    expect(treeOf(f.home)).toEqual(recorded);
+    expect((await verifyTrust(f.root, f.env)).trusted).toBe(false);
+  });
+
+  it('in a terminal, shows the snapshot, asks, and records trust when the answer is exactly trust', async () => {
+    const f = fixture();
+    const asked: string[] = [];
+    const io = ioFor(f);
+    expect(await trustCommand({}, io, terminal('trust', asked))).toBe(0);
+    expect(asked).toEqual(['Type trust to trust this repo: ']);
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: true, reasons: [] });
+    const out = io.stdout.join('');
+    expect(out).toContain(`izzy-ds trust: ${f.root}\n`);
+    expect(out).toContain(`  izzy-ds ${KIT} at ${f.real}\n`);
+    expect(out).toContain(`  ${SWIFT_REL} ${sha(SWIFT)}\n`);
+    expect(out).toContain('  AGENTS.md#izzy-ds sha256:');
+    expect(out).toContain('  runtime dependencies: 1 installed, 0 not installed\n');
+    expect(out).toContain('no trust record for this repository on this machine yet\n');
+    expect(out).toContain(`izzy-ds trust: trusted ${f.root} on this machine\n`);
+    const record = JSON.parse(fs.readFileSync(trustFilePath(f.env), 'utf8')) as { repos: Record<string, { trustedAt: string }> };
+    expect(record.repos[trustKey(f.root)]!.trustedAt).toBe(NOW);
+  });
+
+  for (const answer of ['no', 'Trust', 'trust ', ' trust', 'trust\n', '']) {
+    it(`any other answer returns 1 and writes nothing (${JSON.stringify(answer)})`, async () => {
+      const f = fixture();
+      const before = treeOf(f.home);
+      const io = ioFor(f);
+      expect(await trustCommand({}, io, terminal(answer))).toBe(1);
+      expect(io.stderr.join('')).toBe('izzy-ds trust: not trusted: the answer wasn\'t "trust"\n');
+      expect(treeOf(f.home)).toEqual(before);
+    });
+  }
+
+  it('shows what differs from the stored record before it asks', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.root, '.izzy-ds', 'config.json'), (s) => s.replace('"prefix":"izzy"', '"prefix":"izz"'));
+    const io = ioFor(f);
+    expect(await trustCommand({}, io, terminal('no'))).toBe(1);
+    expect(io.stdout.join('')).toContain(`trusted on ${NOW}; since then:\n  .izzy-ds/config.json changed since it was trusted\n`);
+  });
+
+  it('records nothing when the repository changes while the developer answers', async () => {
+    const f = fixture();
+    const io = ioFor(f);
+    let before: Record<string, string> | null = null;
+    const answer = () => {
+      before = treeOf(f.home);
+      edit(path.join(f.root, '.izzy-ds', 'config.json'), (s) => s.replace('"prefix":"izzy"', '"prefix":"izz"'));
+      return 'trust';
+    };
+    expect(await trustCommand({}, io, terminal(answer))).toBe(1);
+    expect(io.stderr.join('')).toBe(
+      'izzy-ds trust: the repository changed while you answered, so nothing was recorded; run it again to see the change:\n  .izzy-ds/config.json changed since it was trusted\n',
+    );
+    expect(treeOf(f.home)).toEqual(before);
+    expect((await verifyTrust(f.root, f.env)).trusted).toBe(false);
+  });
+
+  it("refuses before it asks when an executable doesn't match its pinned digest, writing nothing", async () => {
+    const f = fixture();
+    const jar = path.join(tempDir('izzy-ds-trust-cache-'), 'detekt-rules.jar');
+    fs.writeFileSync(jar, 'test input: a swapped JAR\n');
+    trustExecutables.push(async () => [{ path: jar, expected: sha('test input: the JAR the package pins\n') }]);
+    const asked: string[] = [];
+    const before = treeOf(f.home);
+    const io = ioFor(f);
+    expect(await trustCommand({}, io, terminal('trust', asked))).toBe(1);
+    expect(asked).toEqual([]);
+    expect(io.stderr.join('')).toBe(`izzy-ds trust: ${f.root} can't be trusted as it is:\n  ${jar} doesn't match its pinned digest\n`);
+    expect(treeOf(f.home)).toEqual(before);
+  });
+
+  it('--status needs no terminal: 0 when trusted, 1 with the reasons and the way to trust it when not', async () => {
+    const f = fixture();
+    let io = ioFor(f);
+    expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
+    expect(io.stdout.join('')).toBe(
+      `izzy-ds trust: ${f.root} is not trusted:\n  ${f.root} is not trusted on this machine\nnext: ask the developer to run ${await printed(f)} trust in a terminal\n`,
+    );
+    await trusted(f);
+    io = ioFor(f);
+    expect(await trustCommand({ status: true }, io, noTerminal)).toBe(0);
+    expect(io.stdout.join('')).toBe(`izzy-ds trust: ${f.root} is trusted on this machine\n`);
+  });
+
+  it('--revoke removes the record and returns 0, and --status then returns 1', async () => {
+    const f = fixture();
+    await trusted(f);
+    const io = ioFor(f);
+    expect(await trustCommand({ revoke: true }, io, noTerminal)).toBe(0);
+    expect(io.stdout.join('')).toBe(`izzy-ds trust: revoked trust in ${f.root} on this machine\n`);
+    expect(await trustCommand({ status: true }, ioFor(f), noTerminal)).toBe(1);
+  });
+
+  it('--status with --revoke is a usage error', async () => {
+    const f = fixture();
+    const io = ioFor(f);
+    expect(await trustCommand({ status: true, revoke: true }, io, noTerminal)).toBe(2);
+    expect(io.stderr.join('')).toBe('izzy-ds trust: --status and --revoke can\'t be used together\n');
+  });
+
+  it('is a built command, registered with --status and --revoke', () => {
+    expect(Object.keys(NOT_BUILT)).not.toContain('trust');
+    const cmd = buildProgram().commands.find((c) => c.name() === 'trust');
+    expect(cmd?.options.map((o) => o.long).sort()).toEqual(['--revoke', '--status']);
   });
 });

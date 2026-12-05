@@ -707,8 +707,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       : [
           'Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.',
         ]),
-    // no `trust` line: trust isn't built yet (it exits 2, guide finding 3); it returns with Plan 3 Task 17
-    // a next step names only agents this plan sets up (example finding 6)
+    // the izzy-ds hook runs only in a repository the developer trusted in a terminal (Task 17), so a plan that installs one
+    // names trust; Cursor has no izzy-ds hook. A next step names only agents this plan sets up (example finding 6)
+    ...(HOOK_AGENTS.some((a) => agents.includes(a)) ? [`Ask the developer to run ${cli} trust in a terminal.`] : []),
     ...(agents.includes('codex') ? ['In Codex, open /hooks and approve the izzy-ds and impeccable hooks.'] : []),
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     // only what exists (guide finding 3): the template is the kit copy step 3 writes; the new-component playbook comes with Task 18
