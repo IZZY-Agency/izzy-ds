@@ -6,7 +6,8 @@
 import type { Command } from 'commander';
 import { escapeControls } from '../../check/format.js';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
-import { diagnose, type DoctorDeps } from '../../lifecycle/doctor.js';
+import { diagnose, type DoctorDeps, type DoctorItem } from '../../lifecycle/doctor.js';
+import { GitError } from '../../check/git.js';
 import { printedTexts } from '../../lifecycle/package.js';
 import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
 import { ConfigError, FILE_FIELD } from '../../core/config.js';
@@ -30,11 +31,13 @@ export async function doctorCommand(opts: DoctorCliOptions, io: CommandIO, deps:
   try {
     root = io.findRoot === undefined ? io.root : await io.findRoot();
   } catch (err) {
-    if (err instanceof ConfigError) {
-      io.err(line(err.field === FILE_FIELD ? err.message : `config error at ${err.field}: ${err.message}`));
-      return 2;
-    }
-    throw err;
+    // no root to diagnose (review 1 D03): one problem item, on stdout as every doctor report is, so --json stays JSON
+    if (!(err instanceof ConfigError) && !(err instanceof GitError)) throw err;
+    const why = err instanceof ConfigError && err.field !== FILE_FIELD ? `config error at ${err.field}: ${err.message}` : err.message;
+    const items: DoctorItem[] = [{ area: 'kit', status: 'problem', message: `${why}; or, from another folder, name the project's root with --root <folder>` }];
+    if (opts.json) io.out(`${safeJson(items)}\n`);
+    else io.out(`${line(`problem kit: ${items[0]!.message}`)}${line('doctor: 1 problem')}`);
+    return 2;
   }
   const doctorDeps: DoctorDeps = { adapters: deps.adapters ?? registeredAdapters, env: io.env };
   if (deps.runCheck !== undefined) doctorDeps.runCheck = deps.runCheck;

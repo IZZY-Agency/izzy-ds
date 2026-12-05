@@ -981,3 +981,20 @@ describe('review 1: the rendered-readiness advice is a command doctor can read t
     expect(io.stdout.join('')).toContain(`rendered checks not run; run ${cliAt(r.root)} doctor --rendered to run them\n`);
   });
 });
+
+describe('review 1: no root found (D03)', () => {
+  it('--json still prints one valid item on stdout and exits 2; the human output says the same', async () => {
+    const { projectRoot } = await import('../../src/cli/project-root.js');
+    const dir = fs.realpathSync.native(tempDir('izzy-ds-doctor-noroot-'));
+    repos.push(dir);
+    git(dir, 'init', '-q', '-b', 'main');
+    for (const json of [true, false]) {
+      const io = { ...fakeIO(dir, {}), findRoot: () => projectRoot(dir, undefined) };
+      expect(await doctorCommand({ json }, io, { adapters: [] })).toBe(2);
+      const out = io.stdout.join('');
+      const message = expect.stringMatching(/^\.izzy-ds\/config\.json not found \(searched .*; or, from another folder, name the project's root with --root <folder>$/s);
+      if (json) expect(JSON.parse(out)).toEqual([{ area: 'kit', status: 'problem', message }]);
+      else expect(out).toMatch(/^problem kit: \.izzy-ds\/config\.json not found .*--root <folder>\ndoctor: 1 problem\n$/s);
+    }
+  });
+});
