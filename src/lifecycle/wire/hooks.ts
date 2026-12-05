@@ -50,11 +50,17 @@ export function izzyHookListing(agent: HookAgent, packageDir = '.'): HookListing
   return { agent, owner: 'izzy-ds', file: HOSTS[agent], event: EVENT, matcher: MATCHERS[agent], command, timeout: TIMEOUT };
 }
 
-/** The Claude Code plugin's hooks/hooks.json: the same entry with the plugin source. */
+// The plugin is on in every project, with or without izzy-ds, so its command goes through the guard file in the
+// plugin's own folder: silent where the project has no izzy-ds, and the installed command otherwise.
+const PLUGIN_GUARD = '${CLAUDE_PLUGIN_ROOT}/hooks/izzy-ds-hook.mjs';
+
+/** The Claude Code plugin's hooks/hooks.json: the same entry with the plugin source, behind the guard. */
 export function pluginHooksJson(): string {
+  const handler = claudeHandler('.', 'plugin');
+  handler['args'] = [PLUGIN_GUARD, ...(handler['args'] as string[])];
   const doc = {
     description: 'izzy-ds edit-tier check for Swift and Kotlin files',
-    hooks: { [EVENT]: [{ matcher: MATCHERS['claude-code'], hooks: [claudeHandler('.', 'plugin')] }] },
+    hooks: { [EVENT]: [{ matcher: MATCHERS['claude-code'], hooks: [handler] }] },
   };
   return JSON.stringify(doc, null, 2) + '\n';
 }

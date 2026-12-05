@@ -300,7 +300,9 @@ describe('izzyHookListing', () => {
 });
 
 describe('pluginHooksJson', () => {
-  it('is the Claude Code entry with the plugin source', () => {
+  // the command goes through the plugin's own guard file (test/repo/plugin.test.ts): a project without izzy-ds gets
+  // nothing from it
+  it('is the Claude Code entry with the plugin source, behind the plugin guard', () => {
     const text = pluginHooksJson();
     expect(text.endsWith('\n')).toBe(true);
     expect(JSON.parse(text)).toEqual({
@@ -309,7 +311,7 @@ describe('pluginHooksJson', () => {
         PostToolUse: [
           {
             matcher: 'Edit|Write',
-            hooks: [{ type: 'command', command: 'node', args: [...CLAUDE_ARGS.slice(0, 5), 'plugin'], timeout: 30, statusMessage: 'izzy-ds edit-tier check' }],
+            hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/hooks/izzy-ds-hook.mjs', ...CLAUDE_ARGS.slice(0, 5), 'plugin'], timeout: 30, statusMessage: 'izzy-ds edit-tier check' }],
           },
         ],
       },

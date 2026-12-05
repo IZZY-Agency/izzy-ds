@@ -1,0 +1,83 @@
+// Makes plugins/izzy-ds/skills/izzy-ds/ equal to skills/izzy-ds/: the same names, bytes and executable bits. It is the
+// copy's only writer; nobody edits the copy by hand. Run it from the repo root: npm run sync:plugin-skill.
+// A copy and not a link: Claude Code drops links that leave a plugin's folder (spec §12).
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
+import path from 'node:path';
+
+const SOURCE = 'skills/izzy-ds';
+const COPY = 'plugins/izzy-ds/skills/izzy-ds';
+
+const fail = (message) => {
+  process.stderr.write(`sync:plugin-skill: ${message}\n`);
+  process.exit(1);
+};
+
+const statOf = (file) => lstatSync(file, { throwIfNoEntry: false });
+
+/** Refuses a link, or anything that isn't a folder, at `rel` or on the way to it. A missing part is fine. */
+function checkFolders(rel) {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i += 1) {
+    const part = parts.slice(0, i).join('/');
+    const stat = statOf(part);
+    if (stat === undefined) return;
+    if (stat.isSymbolicLink()) fail(`${part} is a symlink; nothing was written`);
+    if (!stat.isDirectory()) fail(`${part} is not a folder; nothing was written`);
+  }
+}
+
+/** Every file of the skill, read before anything is written, so a refusal leaves the copy as it was. */
+function sourceFiles(rel = '') {
+  const files = [];
+  for (const name of readdirSync(path.join(SOURCE, rel)).sort()) {
+    const child = rel === '' ? name : `${rel}/${name}`;
+    const stat = lstatSync(path.join(SOURCE, child));
+    if (stat.isDirectory()) files.push(...sourceFiles(child));
+    else if (stat.isFile()) files.push({ rel: child, mode: stat.mode & 0o777 });
+    else fail(`${SOURCE}/${child} is ${stat.isSymbolicLink() ? 'a symlink' : 'not a regular file'}; nothing was written`);
+  }
+  return files;
+}
+
+// Removes what the skill doesn't have under that exact name: a stale file or folder, a link, a file where a folder is
+// wanted and the reverse. Names are compared as listed, so a change of letter case is a removal and a new file.
+function prune(wanted, folders, rel = '') {
+  for (const name of readdirSync(path.join(COPY, rel)).sort()) {
+    const child = rel === '' ? name : `${rel}/${name}`;
+    const file = path.join(COPY, child);
+    const stat = lstatSync(file);
+    if (stat.isDirectory()) {
+      prune(wanted, folders, child);
+      if (!folders.has(child) && readdirSync(file).length === 0) rmSync(file, { recursive: true });
+    } else if (!stat.isFile() || !wanted.has(child)) {
+      unlinkSync(file); // the link itself, never what it points at
+      process.stdout.write(`removed ${COPY}/${child}\n`);
+      changed = true;
+    }
+  }
+}
+
+if (process.argv.length > 2) fail('takes no arguments');
+if (statOf(SOURCE) === undefined) fail(`there is no ${SOURCE} here; run it from the repo root`);
+checkFolders(SOURCE);
+checkFolders(COPY);
+const files = sourceFiles();
+const wanted = new Set(files.map((f) => f.rel));
+const folders = new Set(files.flatMap((f) => f.rel.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))));
+
+let changed = false;
+mkdirSync(COPY, { recursive: true });
+prune(wanted, folders);
+for (const { rel, mode } of files) {
+  const from = path.join(SOURCE, rel);
+  const to = path.join(COPY, rel);
+  const have = statOf(to);
+  const sameBytes = have !== undefined && readFileSync(from).equals(readFileSync(to));
+  if (sameBytes && (have.mode & 0o111) === (mode & 0o111)) continue;
+  mkdirSync(path.dirname(to), { recursive: true });
+  if (!sameBytes) copyFileSync(from, to);
+  chmodSync(to, mode);
+  process.stdout.write(`wrote ${COPY}/${rel}\n`);
+  changed = true;
+}
+if (!changed) process.stdout.write(`${COPY} already matches ${SOURCE}\n`);

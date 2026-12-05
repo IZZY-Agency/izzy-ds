@@ -1,0 +1,9 @@
+{
+  "name": "izzy-ds",
+  "version": "0.0.0",
+  "description": "The izzy-ds skill and the per-edit hook for Swift and Kotlin files",
+  "author": { "name": "IZZY Agency" },
+  "license": "MIT AND CC-BY-4.0",
+  "repository": "https://github.com/IZZY-Agency/izzy-ds",
+  "dependencies": [{ "name": "impeccable", "marketplace": "impeccable" }]
+}
