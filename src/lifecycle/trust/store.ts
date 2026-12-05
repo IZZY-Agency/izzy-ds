@@ -74,7 +74,7 @@ const TRUST_FILE = 'trust.json';
 // A trust file past this is refused, never read whole: a record per repository is a few kilobytes.
 const MAX_TRUST_FILE = 16 * 1024 * 1024;
 // A repository file the snapshot digests (the config, the manifest, a kit file, a block's host) past this is a problem.
-const MAX_DIGESTED_FILE = 64 * 1024 * 1024;
+export const MAX_DIGESTED_FILE = 64 * 1024 * 1024;
 // A package.json read to follow the dependencies or to name the kit's version.
 const MAX_PACKAGE_JSON = 1024 * 1024;
 // The repository's config and manifest, and the package's native manifest: metadata read once and parsed from those bytes.

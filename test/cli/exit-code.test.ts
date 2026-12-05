@@ -71,7 +71,7 @@ describe('cli exit codes', () => {
   it('exits 0 for --version and --help', () => {
     const v = run('--version');
     expect(v.status).toBe(0);
-    expect(v.stdout).toBe('0.0.0\n');
+    expect(v.stdout).toBe(`${kitVersion()}\n`); // the running kit's own version, read from package.json
     expect(run('--help').status).toBe(0);
   });
 
