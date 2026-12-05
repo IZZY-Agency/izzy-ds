@@ -77,6 +77,10 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   if (!isStrictSemver(manifest.kit)) {
     throw new PlanError('invalid', `${MANIFEST_PATH}: kit ${JSON.stringify(manifest.kit)} is not an exact semver version; it records the izzy-ds that set up this repo, so restore it from version control`);
   }
+  // semver compares numeric identifiers as doubles: past MAX_SAFE_INTEGER it throws (the core) or calls two equal
+  if (!comparable(manifest.kit)) {
+    throw new PlanError('invalid', `${MANIFEST_PATH}: kit ${JSON.stringify(manifest.kit)} holds a number too large to compare exactly; it records the izzy-ds that set up this repo, so restore it from version control`);
+  }
   if (semver.lt(version, manifest.kit)) {
     throw new PlanError('invalid', `installed izzy-ds ${version} is older than the one that set up this repo (${manifest.kit})`);
   }
@@ -255,6 +259,14 @@ function onlyDevDependencies(before: string, after: string): boolean {
   };
   const was = rest(before);
   return was !== null && was === rest(after);
+}
+
+// Every numeric identifier of an exact version (the core's and the prerelease's) is one a double holds exactly.
+function comparable(version: string): boolean {
+  const [main = ''] = version.split('+');
+  const dash = main.indexOf('-');
+  const ids = dash === -1 ? main.split('.') : [...main.slice(0, dash).split('.'), ...main.slice(dash + 1).split('.')];
+  return ids.every((id) => !/^\d+$/.test(id) || Number.isSafeInteger(Number(id)));
 }
 
 // The produced path among `produced` that is the file at `rel` on this disk (the same device and inode, never through a

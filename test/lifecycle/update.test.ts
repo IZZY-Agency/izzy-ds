@@ -632,4 +632,30 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(apply.stdout.join('')).toContain(CHANGED);
     expect(apply.stderr.join('')).toMatch(/the plan is stale/);
   });
+
+  it('U08: refuses a kit holding a number it can not compare exactly, and an empty or missing one', async () => {
+    const r = await setUp();
+    const run = async (kit: string | undefined) => {
+      const m = JSON.parse(read(r.root, '.izzy-ds/manifest.json'));
+      write(r.root, '.izzy-ds/manifest.json', JSON.stringify({ ...m, kit }, null, 2) + '\n');
+      const before = await treeDigest(r.root);
+      const io = fakeIO(r.root, r.env);
+      expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: pkgRootAt('9.9.9') })).toBe(2);
+      expect(await treeDigest(r.root)).toBe(before);
+      return io.stderr.join('');
+    };
+    for (const kit of ['9007199254740993.0.0', '9.9.9-9007199254740993']) {
+      expect(await run(kit)).toBe(`izzy-ds update: .izzy-ds/manifest.json: kit "${kit}" holds a number too large to compare exactly; it records the izzy-ds that set up this repo, so restore it from version control\n`);
+    }
+    expect(await run('')).toContain('kit "" is not an exact semver version');
+    expect(await run(undefined)).toContain('.izzy-ds/manifest.json');
+  });
+
+  it('U08: plans for an equal or earlier prerelease kit and refuses a later one', async () => {
+    const r = await setUp({ version: '9.9.9-rc.2' });
+    const at = (version: string) => update(r, pkgRootAt(version));
+    expect((await at('9.9.9-rc.2')).notes).toContain('up to date');
+    expect((await at('9.9.9')).kitVersion).toBe('9.9.9');
+    await expect(at('9.9.9-rc.1')).rejects.toThrow('installed izzy-ds 9.9.9-rc.1 is older than the one that set up this repo (9.9.9-rc.2)');
+  });
 });
