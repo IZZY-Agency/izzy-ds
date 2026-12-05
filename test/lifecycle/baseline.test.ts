@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { adoptCommand } from '../../src/cli/commands/adopt.js';
 import { applyCommand } from '../../src/cli/commands/apply.js';
-import { BASELINE_PATH, BaselineError, fingerprintAll, parseBaseline, type FingerprintedFinding } from '../../src/check/baseline.js';
+import { BASELINE_PATH, BaselineError, fingerprintAll, parseBaseline, serializeBaseline, withAccepted, type FingerprintedFinding } from '../../src/check/baseline.js';
 import type { CheckReport } from '../../src/check/report.js';
 import { LAST_REPORT_PATH, type runCheck } from '../../src/check/run.js';
 import type { Adapter } from '../../src/core/adapter.js';
@@ -18,7 +18,7 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import type { CheckUnitResult, Finding, Scope, Stage } from '../../src/core/types.js';
 import { baselineSnapshot, planAdoptBaseline } from '../../src/lifecycle/adopt/baseline.js';
 import { planLevelChange } from '../../src/lifecycle/adopt/levels.js';
-import { readiness } from '../../src/lifecycle/doctor.js';
+import { readiness, renderedBlockers } from '../../src/lifecycle/doctor.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -366,6 +366,11 @@ describe('adopt --baseline', { timeout: SLOW }, () => {
 
 describe('adopt --level, raising', { timeout: SLOW }, () => {
   const at = () => repo({ web: 'baseline' }, 'strict');
+  // the repository's baseline holding exactly these findings (test input): what the raise reads now
+  const accept = (r: Repo, findings: Finding[]) => {
+    const marks = fingerprintAll(findings);
+    write(r.root, BASELINE_PATH, serializeBaseline(withAccepted({ version: 1, entries: [] }, findings.map((f) => ({ ...f, ...marks.get(f)!, baselined: false })), REASON, DATE)));
+  };
   const gate = (r: Repo, results: CheckUnitResult[] = passing('core', 'web')) => stubCheck(report(configOf(r), results));
   const evidence = (r: Repo, results: CheckUnitResult[] = [...passing('core', 'web'), renderedPass('web')], over: Partial<CheckReport> = {}, baselined: readonly string[] = []) =>
     lastReport(r, fullReport(configOf(r), results, over, baselined));
@@ -470,7 +475,9 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
 
   it('lets a rendered fail the baseline holds through, as a source one', async () => {
     const r = at();
-    evidence(r, [...passing('core', 'web'), renderedFail('web', 'contrast')], {}, ['contrast']);
+    const held = renderedFail('web', 'contrast');
+    accept(r, held.findings);
+    evidence(r, [...passing('core', 'web'), held], {}, ['contrast']);
     const source = stubCheck(report(configOf(r), [...passing('core'), sourceFail('web', 'two')], {}, ['two']));
     expect((await raise(r, source.fn)).steps).toHaveLength(1);
   });
@@ -566,6 +573,7 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     const kept = unit('web:source:src/old.css', 'web', 'source', 'fail', { findings: [source!] });
     const seen = unit('web:rendered:Button/default', 'web', 'rendered', 'fail', { findings: [rendered] });
     const accepted = [source!.message, rendered.message];
+    accept(r, [source!, rendered]);
     lastReport(r, fullReport(configOf(r), [...passing('core', 'web'), seen], {}, accepted));
     const plan = await raise(r, stubCheck(report(configOf(r), [...passing('core', 'web'), kept], {}, accepted)).fn);
     expect(plan.notes.join('\n')).toContain('web keeps 2 baselined findings, which do not fail at strict either');
@@ -593,6 +601,70 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
       expect(message).toMatch(step('check'));
       expect(message).not.toContain(r.root);
     }
+  });
+
+  // review 1 B04: another version, a tier or a scope outside its own values, or a run of some stages is not a full report
+  it.each([
+    ['version 2', { version: 2 }],
+    ['an unknown tier', { tier: 'weekly' }],
+    ['the edit tier', { tier: 'edit' }],
+    ['scope.all as a string', { scope: { all: 'false' } }],
+    ['a --files run', { scope: { all: false, files: ['src/ok.css'], components: [] } }],
+    ['only the rendered stage', { stages: ['rendered'] }],
+    ['no source stage', { stages: ['freshness', 'spec', 'rendered'] }],
+  ])('does not take as evidence a last report with %s', async (_name, over) => {
+    const r = at();
+    lastReport(r, { ...fullReport(configOf(r), [...passing('core', 'web'), renderedPass('web')]), ...over });
+    expect(await refusal(raise(r, gate(r).fn))).toContain('rendered checks not run');
+  });
+
+  it('does not take rendered units of another platform as evidence for this one', async () => {
+    const r = repo({ web: 'baseline', ios: 'observe' }, 'strict');
+    evidence(r, [...passing('core', 'web'), renderedPass('ios')]);
+    expect(await refusal(raise(r, gate(r).fn))).toContain('rendered checks not run');
+  });
+
+  // review 1 B02: the baseline as it loads now, not as the report found it
+  it('refuses a rendered finding whose baseline entry was removed after the report was written', async () => {
+    const r = at();
+    const failing = renderedFail('web', 'contrast');
+    accept(r, failing.findings);
+    evidence(r, [...passing('core', 'web'), failing], {}, failing.findings.map((f) => f.message));
+    expect((await raise(r, gate(r).fn)).steps).toHaveLength(1);
+    write(r.root, BASELINE_PATH, serializeBaseline({ version: 1, entries: [] }));
+    expect(await refusal(raise(r, gate(r).fn))).toContain("web isn't ready for strict: 1 failing unit.");
+  });
+
+  // review 1 B05: the CI policy of the run that plans, not of the run that wrote the report
+  it('in CI, blocks on a unit a local report skipped only because it was not in CI', async () => {
+    const r = at();
+    const shot = unit(`web:rendered:${RENDERED_ID}#screenshot`, 'web', 'rendered', 'not-run', { requires: 'ci-environment' });
+    evidence(r, [...passing('core', 'web'), renderedPass('web'), shot]);
+    const ci = { root: r.root, env: { ...r.env, CI: '1', IZZY_DS_TRUST_CACHE: '1' } };
+    expect(await refusal(raise(ci, gate(r).fn))).toContain(`not-run: ${shot.unit}`);
+  });
+
+  it('keeps a finding on a unit whose execution CI-only rules excuse, from the cached and from a live report', async () => {
+    const r = at();
+    const [finding] = renderedFail('web', 'contrast').findings;
+    const shot = unit(`web:rendered:${RENDERED_ID}#screenshot`, 'web', 'rendered', 'not-run', { requires: 'ci-environment', findings: [finding!] });
+    const results = [...passing('core', 'web'), renderedPass('web'), shot];
+    evidence(r, results);
+    expect(await refusal(raise(r, gate(r).fn))).toContain("web isn't ready for strict: 1 failing unit.");
+    const live = fullReport(configOf(r), results);
+    expect(renderedBlockers(live, 'web', {})).toEqual(['1 failing unit']);
+    expect(renderedBlockers(live, 'web', { CI: '1' })).toEqual([`not-run: ${shot.unit}`]);
+  });
+
+  // review 1 B06: a CI job reads no cache it was not told to trust
+  it('in CI, takes no last report as evidence unless IZZY_DS_TRUST_CACHE is 1, and says what to do', async () => {
+    const r = at();
+    evidence(r);
+    const message = await refusal(raise({ root: r.root, env: { ...r.env, CI: '1' } }, gate(r).fn));
+    expect(message).toContain('rendered checks not run');
+    expect(message).toContain('IZZY_DS_TRUST_CACHE set to 1');
+    expect(message).toMatch(step('check'));
+    expect((await raise({ root: r.root, env: { ...r.env, CI: '1', IZZY_DS_TRUST_CACHE: '1' } }, gate(r).fn)).steps).toHaveLength(1);
   });
 
   it('a gap excuses nothing at strict', async () => {

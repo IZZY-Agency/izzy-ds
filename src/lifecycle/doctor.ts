@@ -9,7 +9,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
 import { BASELINE_PATH, loadBaseline } from '../check/baseline.js';
-import type { CheckReport } from '../check/report.js';
+import type { CheckReport, JudgedReport } from '../check/report.js';
 import { runCheck } from '../check/run.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, FILE_FIELD, loadConfig, type Config } from '../core/config.js';
@@ -95,7 +95,7 @@ interface Blocking {
 
 // The kit's own evaluator over `units` of `scope` at `policy` (review 1 D11): a finding counts as baselined when
 // `report`, which holds the units, didn't count it new or observed; a scope with no units is `<scope>:none`.
-function judge(units: readonly CheckUnitResult[], scope: Scope, policy: ScopePolicy, report: CheckReport, ci: boolean): Blocking {
+function judge(units: readonly CheckUnitResult[], scope: Scope, policy: ScopePolicy, report: JudgedReport, ci: boolean): Blocking {
   const unbaselined = new Set([...report.evaluation.newFindings, ...report.evaluation.observed].map(idOf).filter((id) => id !== undefined));
   const isBaselined = (f: Finding) => {
     const id = idOf(f);
@@ -109,16 +109,15 @@ function judge(units: readonly CheckUnitResult[], scope: Scope, policy: ScopePol
   return { failing, errors, notRun };
 }
 
-// `scope`'s rendered units in `evidence` as a check at strict judges them, or null when `evidence` says nothing about
-// them. A unit the run skipped only because it runs in CI doesn't block.
-function judgeRendered(evidence: CheckReport | null, scope: Platform): Blocking | null {
-  if (evidence === null || evidence.tier === 'edit' || !evidence.scope.all || !evidence.stages.includes('rendered')) return null;
+// `scope`'s rendered units in `evidence` as a check at strict judges them here, or null when `evidence` says nothing
+// about them. `ci` is this run's, never the report's: a unit that runs only in CI doesn't block outside CI, and its
+// findings count either way.
+function judgeRendered(evidence: JudgedReport | null, scope: Platform, ci: boolean): Blocking | null {
+  if (evidence === null || evidence.tier === 'edit' || evidence.scope.all !== true || !evidence.stages.includes('rendered')) return null;
   const units = evidence.results.filter((r) => r.scope === scope && r.stage === 'rendered');
   // a stage listed with no unit for this platform is no evidence for it (review 1 D12)
   if (units.length === 0) return null;
-  const skipped = new Set(evidence.evaluation.skippedLocally.map((u) => u.unit));
-  const found = judge(units, scope, { level: 'strict', gaps: [] }, evidence, true);
-  return { ...found, notRun: found.notRun.filter((u) => !skipped.has(u)) };
+  return judge(units, scope, { level: 'strict', gaps: [] }, evidence, ci);
 }
 
 // Blockers as printed: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two judgements see counts once.
@@ -137,11 +136,11 @@ function blockerTexts(found: readonly Blocking[]): string[] {
  * The blockers the rendered stage puts on a platform's move to strict (spec §9.2 step 5: galleries that exist and
  * render): `rendered checks not run` unless `evidence` is a whole-repo run past the edit tier that ran the rendered
  * stage and holds a rendered unit of `scope`; else what a check at strict would fail on among those units: an error, a
- * unit that did not run (unless it is skipped only because it runs in CI), a fail or a finding the report didn't count
- * as baselined. At strict this holds whatever the scope's gaps say.
+ * unit that did not run (unless it runs only in CI and `env` isn't CI), a fail or a finding the report didn't count as
+ * baselined. At strict this holds whatever the scope's gaps say.
  */
-export function renderedBlockers(evidence: CheckReport | null, scope: Platform): string[] {
-  const found = judgeRendered(evidence, scope);
+export function renderedBlockers(evidence: JudgedReport | null, scope: Platform, env: NodeJS.ProcessEnv): string[] {
+  const found = judgeRendered(evidence, scope, isCI(env));
   return found === null ? [RENDERED_NOT_RUN] : blockerTexts([found]);
 }
 
@@ -166,7 +165,7 @@ function failingUnits(ev: Evaluation, units: readonly CheckUnitResult[]): Set<st
  * `env` is the one runCheck got (review 1 D13): CI is read from it, never from process.env.
  * Blockers: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two rules see is listed once.
  */
-export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: CheckReport | null, env: NodeJS.ProcessEnv): Readiness[] {
+export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: JudgedReport | null, env: NodeJS.ProcessEnv): Readiness[] {
   const scopes: { scope: Scope; level: Level; gaps: readonly Gap[] }[] = [{ scope: 'core', level: config.core.level, gaps: config.core.gaps }];
   for (const p of ['web', 'ios', 'android'] as const) {
     const pc = config.platforms[p];
@@ -181,7 +180,7 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
     const policy = next === 'baseline' ? { level: next, gaps: [...gaps] } : { level: next, gaps: [] };
     const found = [judge(units, scope, policy, report, isCI(env))];
     const needsRendered = next === 'strict' && scope !== 'core';
-    const rendered = needsRendered ? judgeRendered(renderedEvidence, scope) : null;
+    const rendered = needsRendered ? judgeRendered(renderedEvidence, scope, isCI(env)) : null;
     if (rendered !== null) found.push(rendered);
     append(blockers, blockerTexts(found));
     if (needsRendered && rendered === null) blockers.push(RENDERED_NOT_RUN);

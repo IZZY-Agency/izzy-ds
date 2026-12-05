@@ -8,20 +8,22 @@
 //
 // A raise takes one step, and only when doctor's `readiness` calls the scope ready: judged on a read-only check without
 // the rendered stage and, for a platform's move to strict, on the last full report (LAST_REPORT_PATH) for its rendered
-// units. Nothing ties that report to the present tree; one that is committed to git or reached through a link is no
-// evidence (spec §7.1). A raise to strict empties the scope's gaps, which a config at strict can't hold.
+// units. Nothing ties that report to the present tree. It must be this version's report of a whole check; its findings
+// are judged against the baseline as it loads now, and its CI-only units by this run's environment. One committed to
+// git, reached through a link, or read in CI without IZZY_DS_TRUST_CACHE=1 is no evidence (spec §7.1). A raise to
+// strict empties the scope's gaps, which a config at strict can't hold.
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { z } from 'zod';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
 import type { Adapter } from '../../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type LevelChange } from '../../core/config.js';
 import { readTextCapped, readTextSafe } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
-import { BASELINE_PATH, BaselineError, REASON, parseBaseline, type Baseline } from '../../check/baseline.js';
+import { BASELINE_PATH, BaselineError, REASON, parseBaseline, type Baseline, type FingerprintedFinding } from '../../check/baseline.js';
+import { TRUST_CACHE_ENV, mayReadCache } from '../../check/cache.js';
 import { trackedCacheFiles } from '../../check/git.js';
-import type { CheckReport } from '../../check/report.js';
-import { LAST_REPORT_PATH, runCheck } from '../../check/run.js';
+import { parseStoredReport, type CheckReport, type JudgedReport } from '../../check/report.js';
+import { ALL_STAGES, LAST_REPORT_PATH, runCheck } from '../../check/run.js';
 import { RENDERED_NOT_RUN, readiness } from '../doctor.js';
 import { codeOf, isMissing, pathExists } from '../errno.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
@@ -126,27 +128,6 @@ export function assertReason(reason: string): void {
   if (!REASON.test(reason)) throw new PlanError('invalid', `--reason must say who decided and why, as "<who>: <why>" (got ${JSON.stringify(reason)})`);
 }
 
-// What the raise reads of a last report; anything else under that path is no evidence, never a TypeError.
-const stage = z.enum(['freshness', 'spec', 'source', 'rendered']);
-const identified = z.looseObject({ id: z.string() });
-const lastReportShape = z.looseObject({
-  version: z.literal(1),
-  tier: z.string(),
-  scope: z.looseObject({}),
-  stages: z.array(stage),
-  results: z.array(
-    z.looseObject({
-      unit: z.string(),
-      scope: z.enum(['core', 'web', 'ios', 'android']),
-      stage,
-      outcome: z.enum(['pass', 'fail', 'not-run', 'error']),
-      findings: z.array(identified),
-      requires: z.string().optional(),
-    }),
-  ),
-  evaluation: z.looseObject({ newFindings: z.array(identified), observed: z.array(identified), skippedLocally: z.array(z.looseObject({ unit: z.string() })) }),
-});
-
 const REPORT_PARTS = LAST_REPORT_PATH.split('/');
 
 // the first of .izzy-ds, .izzy-ds/cache and the report that is a symlink (an lstat: seen, not followed)
@@ -162,29 +143,41 @@ async function linkedOnTheWay(root: string): Promise<{ linked: string | null; th
   return { linked: null, there: true };
 }
 
+// the report with its findings judged against the baseline as it loads now (review 1 B02): what the report itself
+// counted as new or baselined is the past
+function judgedNow(report: JudgedReport, baseline: Baseline | null): JudgedReport {
+  const held = new Set(baseline?.entries.map((e) => e.id));
+  const findings = report.results.flatMap((r) => r.findings);
+  return { ...report, evaluation: { newFindings: findings.filter((f) => !held.has((f as FingerprintedFinding).id)), observed: [] } };
+}
+
 /**
- * The last full report as the rendered evidence of a raise to strict: `report` is null when it is absent, unreadable or
- * not a report, and also when it could have come from the repository (committed to git, or reached through a link); then
- * `refused` says why and what to do.
+ * The last full report as the rendered evidence of a raise to strict: `report` is null when it is absent, unreadable,
+ * not this version's report or not of a whole check (every stage, the whole repository); also when this environment
+ * reads no cache (CI, untrusted) or it could have come from the repository (committed to git, or reached through a
+ * link), and then `refused` says why and what to do.
  */
-async function lastReport(root: string): Promise<{ report: CheckReport | null; refused: string | null }> {
+async function lastReport(root: string, env: NodeJS.ProcessEnv, cli: string): Promise<{ report: JudgedReport | null; refused: string | null }> {
   const none = { report: null, refused: null };
   const refuse = (why: string) => ({ report: null, refused: `${LAST_REPORT_PATH} isn't taken as evidence: ${why}` });
   const { linked, there } = await linkedOnTheWay(root);
   if (linked !== null) return refuse(`${linked} is a link, and izzy-ds reads its cache only from real files and folders. Delete the link`);
   if (!there) return none;
+  if (!mayReadCache(env)) return refuse(`this is a CI job, which reads no restored cache. Run ${cli} check over the whole repository in this job, then plan the raise with ${TRUST_CACHE_ENV} set to 1`);
   const tracked = (await trackedCacheFiles(root))?.[0];
   if (tracked !== undefined) {
     const folder = /^(.*?\.izzy-ds\/cache)\//i.exec(tracked)?.[1] ?? '.izzy-ds/cache';
     const word = /^[A-Za-z0-9._/-]+$/.test(folder) ? folder : shellWord(folder);
     return refuse(`files under .izzy-ds/cache are committed to git (${tracked}), so the report could be anyone's. Remove them from the index with git rm -r --cached ${word}, keep that folder ignored and commit`);
   }
+  let report: JudgedReport | null;
   try {
-    const raw: unknown = JSON.parse(await readTextSafe(root, LAST_REPORT_PATH));
-    return lastReportShape.safeParse(raw).success ? { report: raw as CheckReport, refused: null } : none;
+    report = parseStoredReport(await readTextSafe(root, LAST_REPORT_PATH));
   } catch {
     return none;
   }
+  const whole = report !== null && report.tier !== 'edit' && report.scope.all === true && ALL_STAGES.every((s) => report.stages.includes(s));
+  return whole ? { report, refused: null } : none;
 }
 
 export type BaselineState = { state: 'absent' } | { state: 'loads'; baseline: Baseline; text: string } | { state: 'broken'; why: string };
@@ -245,14 +238,15 @@ async function assertReady(root: string, config: Config, scope: Scope, to: Level
     if (e instanceof BaselineError) throw brokenBaseline(`${e.field}: ${e.message}`, cli);
     throw e;
   }
-  const evidence = to === 'strict' && scope !== 'core' ? await lastReport(root) : { report: null, refused: null };
-  const found = readiness(config, report, recorded.state === 'loads', evidence.report, env).find((r) => r.scope === scope)!;
+  const evidence = to === 'strict' && scope !== 'core' ? await lastReport(root, env, cli) : { report: null, refused: null };
+  const rendered = evidence.report === null ? null : judgedNow(evidence.report, recorded.state === 'loads' ? recorded.baseline : null);
+  const found = readiness(config, report, recorded.state === 'loads', rendered, env).find((r) => r.scope === scope)!;
   if (found.ready) {
     if (to !== 'strict') return [];
     // ready for strict means no finding of these units is unbaselined: every one left is baselined
     const units = [
       ...report.results.filter((r) => r.stage !== 'rendered'),
-      ...(evidence.report?.results.filter((r) => r.stage === 'rendered') ?? []),
+      ...(rendered?.results.filter((r) => r.stage === 'rendered') ?? []),
     ];
     const kept = units.filter((r) => r.scope === scope).reduce((n, r) => n + r.findings.length, 0);
     if (kept === 0) return [];
