@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "spec": "Navigation",
+  "date": "2026-12-05",
+  "impeccable": "4.8.0",
+  "commands": [
+    "harden",
+    "audit",
+    "unslop",
+    "polish",
+    "audit"
+  ],
+  "findings": {
+    "p0": 0,
+    "p1": 0
+  },
+  "context": {
+    "digest": "sha256:6af9b701b2a717213934acff2fc4f0a98ba76d1a9de13909b03a76eea652bcfb",
+    "files": {
+      "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
+      "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
+      "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
+      "specs/components/navigation.md": "sha256:355af0bf4788f16851a00a95f46705899796028604855a14ee533c8a2f95f346",
+      "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
+      "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
+      "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
+      "specs/foundations/i18n.md": "sha256:6756e662e3c031e9f581f55555cc06f413c2a9c6e059827755c2860d416f4ba5",
+      "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
+      "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
+      "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
+      "web/src/assets/Logo.svg": "sha256:69006bcce552c27861b1ace5952900531d38c9e0ccf3875b528644225d66404f",
+      "web/src/components/Navigation.astro": "sha256:5ebf3b5bb3d9817d4088d200431b74ed422a7c7d7178db4ce3db6490a6be0893",
+      "web/src/i18n/t.ts": "sha256:f48e0d0da1dd2020cadd7b68223c00299d9842fd11db277e2e6efa3d296a4f4d",
+      "web/src/izzy-ds/GalleryFrame.astro": "sha256:1eb5e873ab205b2aa341d845978f61f2f08af701355a2b7f468bd22ee4f18b68",
+      "web/src/izzy-ds/gallery/Navigation.astro": "sha256:ef1f674cb5ed6285fce2319cf54e9524abc5205e42954965cb295a4306a8db84",
+      "web/src/izzy-ds/gallery/Navigation.states.ts": "sha256:925ad3f701503cd085ea4fe9e7c0cb0e0c9d2eec6a91be1aee2d18c26c86b5fb",
+      "web/src/layouts/Stylesheets.astro": "sha256:df87070951ca1f2fbaa2695ccae581bb9ad40c72c40c02db100b5a29d8abef71",
+      "web/src/styles/global.css": "sha256:fe111d51f7a7c6ee774242d29d09cbd3319c4404f888ff24f2bbb30292a84f37"
+    },
+    "tokens": {
+      "border.width.default": "sha256:4164886017ed0a1a73d26282f7e2a697ec12c9f43bf6110dfe0a3d3817771830",
+      "color.action.primary": "sha256:e2dd036207a28921a541c2aabcbe76d549438fc3e431b094280a43afe7138c14",
+      "color.border.divider": "sha256:3443a9928f397dc9f49f1bb41c042ff19d7b7439d10f3404c77534e5a873deab",
+      "color.focus.ring": "sha256:a1f923601cb3bf8d5338fd2c1debbdbd9900e356eee02919c5086298886b4836",
+      "color.surface.page": "sha256:a8d2e8f8eeeb3d3ceedb37ee69a9a5dd7111867d2d24cc9d43194c295c7907f6",
+      "color.text.link": "sha256:694a9680bfbb883cace16f438e4078f05e338ab60d0e8c08129d94ab7a1c4c4e",
+      "color.text.muted": "sha256:e16543a9ece1a3f25c3a40e2d3479fd2072c50ddd5fb17c058c3744b98463ecc",
+      "color.text.on-action": "sha256:1d9a4e4de3c3dbe753fe80950b947f1849f0f032284319f572ed5b072dfecb58",
+      "focus.ring.offset": "sha256:fd0078f38b782aa90e80a65b0915d02c2abc9d962dfbf0a9c9a68e1ceaa30f77",
+      "focus.ring.width": "sha256:fd0078f38b782aa90e80a65b0915d02c2abc9d962dfbf0a9c9a68e1ceaa30f77",
+      "letter-spacing.nav": "sha256:5daef225a2a027436a3c47e601f70b44995c4b8470d8ba68167d32469b0870ee",
+      "motion.duration.color": "sha256:9f00bb1bcdf86cd75bcfad387e96e2680798b14e3bc7f7b108fe3039cc58e5e2",
+      "motion.easing.standard": "sha256:0cb7517249a00c0421018fea5c7d06d6f59a3f51185fa333fbca97be52af9edc",
+      "size.nav.height": "sha256:8cf3530dc5578bb5473444a960ce95868a39e075c4fc105a21401e4a13b22969",
+      "size.target.web": "sha256:d8293a1574ca2543d0441945600283df510f0d5ec323a98b96f40a177c10d443",
+      "space.inline.lg": "sha256:d8293a1574ca2543d0441945600283df510f0d5ec323a98b96f40a177c10d443",
+      "space.inline.md": "sha256:4740b5f1bc74cf321e2f7048f345afa2f27fbfac1041d34e6edb2ba996162c5f",
+      "space.inline.sm": "sha256:805dd3ca2e41d14b5e055bccec12438e52cd0aa34023c7ce6d07c9913c9b39f1",
+      "space.page.gutter": "sha256:7f6bd467d78b15a98d6bf9ddff8e9ebaf8aed40d60c0d56782f0728d59a3f20c",
+      "space.stack.xs": "sha256:d85d7fb823bd425b12f594e551d0034bf1ab39053d02a7b768d4a4cd2d27c0b9",
+      "typography.label": "sha256:7fe21aaaa6b2d2dea606334ee95705c9ec6a85248fb5e3199e679784b86380d7"
+    },
+    "children": {}
+  }
+}

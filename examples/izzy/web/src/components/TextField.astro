@@ -13,10 +13,12 @@ interface Props {
 }
 
 const { id, label, placeholder, name, type = 'text', autocomplete, state } = Astro.props;
+// an email address reads left to right in every locale, a right-to-left page included
+const dir = type === 'email' ? 'ltr' : undefined;
 ---
 <div class="field">
   <label for={id}>{label}</label>
-  <input {id} {name} {type} {placeholder} {autocomplete} data-state={state} />
+  <input {id} {name} {type} {placeholder} {autocomplete} {dir} data-state={state} />
 </div>
 
 <style>
@@ -36,7 +38,8 @@ const { id, label, placeholder, name, type = 'text', autocomplete, state } = Ast
 
   input {
     inline-size: 100%;
-    block-size: var(--izzy-size-control-height);
+    /* a floor, not a fixed height: larger text grows the field instead of clipping it */
+    min-block-size: var(--izzy-size-control-height);
     padding-inline: var(--izzy-space-inset-field);
     border: var(--izzy-border-width-default) solid var(--izzy-color-border-control);
     border-radius: var(--izzy-radius-control);

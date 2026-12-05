@@ -1,0 +1,107 @@
+---
+// The services screen (Plan 4 Task 20), after izzy.agency's src/pages/{en,fr}/services/index.astro at b078e5c: the
+// hero (heading, description), one Card per service, the contact call to action and the footer line. Every string is
+// the site's own, from src/i18n/<locale>.json and src/content/services/<locale>.json. The site's hero label
+// (services.heroLabel) is left out: impeccable flags a label block above the h1 (kicker-above-heading), and the
+// navigation's current item already names the page (coordinator ruling 2026-12-04; the owner decides later).
+import Button from '../../../components/Button.astro';
+import Card from '../../../components/Card.astro';
+import Base from '../../../layouts/Base.astro';
+import { locales } from '../../../i18n/locales.mjs';
+import { localeOf, serviceHref, servicesOf, siteLocale, useTranslations } from '../../../i18n/t';
+import site from '../../../content/site.json';
+
+export function getStaticPaths() {
+  return locales.map((locale) => ({ params: { locale } }));
+}
+
+const locale = localeOf(Astro.currentLocale);
+const t = useTranslations(locale);
+// the site's contact page (src/i18n/slugs.ts: contact ↔ contactez-nous), as IZZY confirmed on 2026-10-28
+const contactHref = siteLocale(locale) === 'fr' ? 'https://izzy.agency/fr/contactez-nous/' : 'https://izzy.agency/en/contact/';
+// the footer's year is content (src/content/site.json), not the build's clock, so a rebuild in a later year renders the
+// same page
+const year = site.copyrightYear;
+---
+<Base title={t('services.pageTitle')} path="services/" active="services">
+  <header class="hero">
+    <h1 class="heading">{t('services.heading1')}</h1>
+    <p class="description">{t('services.heroDesc')}</p>
+  </header>
+  <ul class="services">
+    {
+      servicesOf(locale).map((s) => (
+        <li>
+          <Card num={s.num} title={s.title} subtitle={s.subtitle} href={serviceHref(locale, s.slug)} level={2} />
+        </li>
+      ))
+    }
+  </ul>
+  <div class="cta">
+    <Button label={t('contact.cta')} href={contactHref} />
+  </div>
+  <footer slot="footer" class="footer">
+    <p>{t('footer.copyright').replace('{year}', year)}</p>
+  </footer>
+</Base>
+
+<style>
+  .hero {
+    display: flex;
+    flex-direction: column;
+    gap: var(--izzy-space-stack-md);
+    max-inline-size: 72ch;
+    padding-block: var(--izzy-space-stack-xl);
+    padding-inline: var(--izzy-space-page-gutter);
+  }
+
+  .heading {
+    margin: 0;
+    font: var(--izzy-typography-title);
+  }
+
+  .description {
+    max-inline-size: 60ch;
+    margin: 0;
+    color: var(--fg-body);
+  }
+
+  .services {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 32ch), 1fr));
+    gap: var(--izzy-space-stack-md);
+    margin: 0;
+    padding-block: 0;
+    padding-inline: var(--izzy-space-page-gutter);
+    list-style: none;
+  }
+
+  .services > li {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .services > li > :global(.card) {
+    flex: 1;
+  }
+
+  .cta {
+    display: flex;
+    justify-content: center;
+    padding-block: var(--izzy-space-stack-xl);
+    padding-inline: var(--izzy-space-page-gutter);
+  }
+
+  .footer {
+    padding-block: var(--izzy-space-stack-md);
+    padding-inline: var(--izzy-space-page-gutter);
+    border-block-start: var(--izzy-border-width-default) solid var(--border);
+    color: var(--muted);
+    font: var(--izzy-typography-label);
+    font-weight: normal;
+  }
+
+  .footer p {
+    margin: 0;
+  }
+</style>

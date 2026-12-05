@@ -9,6 +9,10 @@ izzy-ds is an open-source kit that makes a team's own design system something AI
 - [Web setup by hand (W1)](docs/guides/web-w1-setup.md): set the web checks up by hand, for a project that can't use `init` yet
 - [Credits](CREDITS.md)
 
+## Licensing
+
+izzy-ds's code is MIT. The IZZY example's brand assets and copy are © IZZY Agency and outside MIT: see [examples/izzy/BRAND-LICENSE.md](examples/izzy/BRAND-LICENSE.md).
+
 ## Credits
 
 - [Hardik Pandya](https://hvpandya.com/llm-design-systems), *Expose your design system to LLMs*: the method this kit generalises.
