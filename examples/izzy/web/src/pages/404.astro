@@ -1,0 +1,22 @@
+---
+// The page a static host serves for any missing URL (Astro writes it to dist/404.html; `astro preview` and most hosts
+// answer a missing URL with it and status 404). It is the 404 route of the source locale: the same Empty state, label,
+// description and two actions as src/pages/[locale]/404.astro, whose /<locale>/404/ pages the check visits. A missing
+// URL under /fr/ gets this English page too: a page per locale needs the host's own rewrite rules (README).
+import EmptyState from '../components/EmptyState.astro';
+import Base from '../layouts/Base.astro';
+import { siteLocale, useTranslations } from '../i18n/t';
+
+const locale = 'en'; // the source locale (.izzy-ds/config.json sourceLocale)
+const t = useTranslations(locale);
+const contactHref = siteLocale(locale) === 'fr' ? 'https://izzy.agency/fr/contactez-nous/' : 'https://izzy.agency/en/contact/';
+---
+<Base title={t('error.404.label')} path="404/">
+  <EmptyState
+    level={1}
+    label={t('error.404.label')}
+    description={t('error.404.desc')}
+    primary={{ label: t('error.404.goHome'), href: `/${locale}/services/` }}
+    secondary={{ label: t('error.404.contactUs'), href: contactHref }}
+  />
+</Base>

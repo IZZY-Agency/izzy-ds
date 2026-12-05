@@ -32,6 +32,19 @@ afterAll(() => {
   if (out !== undefined) rmSync(out, { recursive: true, force: true });
 });
 
+describe('a missing URL', () => {
+  // A static host and `astro preview` answer a missing URL (such as /fr/missing/) with the root dist/404.html and
+  // status 404; before review E02 the app built only /<locale>/404/, so the answer was Astro's generic error page.
+  it("gets the site's own 404 page in the source locale, with its heading and its way back", () => {
+    const html = page('404.html');
+    const t = catalog('en');
+    expect(html).toMatch(/<html lang="en"/);
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${t['error.404.label']}</h1>`));
+    expect(html).toContain(`href="/en/services/"`);
+    expect(html).toContain(t['error.404.goHome']);
+  });
+});
+
 describe('the services screen', () => {
   it("prints the footer year from the site's content, not from the build's clock", () => {
     expect(site.copyrightYear).toMatch(/^\d{4}$/);
