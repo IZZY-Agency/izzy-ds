@@ -392,8 +392,9 @@ async function executableDigests(
 
 // A package name npm accepts as a folder name: `name` or `@scope/name`, no path tricks.
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
-// What CommonJS's require tries as a file before the folder of the same name, in each node_modules folder (LOAD_AS_FILE).
-const FILE_CANDIDATES = ['.js', '.json', '.node', '.cjs', '.mjs'];
+// What Node 22's CommonJS require tries as a file before the folder of the same name, in each node_modules folder
+// (Module._findPath: the name itself, then Module._extensions; never `.cjs` or `.mjs`; review 2 of PR #67, X03).
+const FILE_CANDIDATES = ['.js', '.json', '.node'];
 
 // A package.json's object, from the bytes its folder's walk kept (one read: digested and parsed from the same bytes).
 // null when there is none; one past MAX_PACKAGE_JSON or not a JSON object is a problem.
@@ -468,12 +469,25 @@ const exists = (p: string) => lstat(p).then(
   },
 );
 
+// Whether the package folder at `dir` has a package.json with an `exports` field (read bounded; unreadable: no).
+async function hasExports(dir: string): Promise<boolean> {
+  try {
+    const { text, tooLarge } = await readTextCapped(dir, 'package.json', MAX_PACKAGE_JSON);
+    if (tooLarge) return false;
+    const json: unknown = JSON.parse(text);
+    return json !== null && typeof json === 'object' && !Array.isArray(json) && Object.hasOwn(json, 'exports');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The folder Node's ESM resolver loads for the bare specifier `name` imported from the package folder `from` (its real
  * path, as Node resolves a module's own location): the first `<dir>/node_modules/<name>` that is a folder, walking up
  * from `from` to the file system's root (PACKAGE_RESOLVE), or null when there is none. Where CommonJS's require would pick
  * something else on the way (a file `<name>.js` and the like, which it tries before a folder; a folder with no
  * package.json, which it passes over; a node_modules folder's own node_modules, which it skips) the two loaders disagree
+ * (a file candidate beside a folder whose package.json has `exports` doesn't count: require resolves the exports first)
  * and izzy-ds can't say which one runs, so that is a problem, never a guess.
  */
 async function lookup(from: string, name: string, problems: string[]): Promise<string | null> {
@@ -487,7 +501,9 @@ async function lookup(from: string, name: string, problems: string[]): Promise<s
       ...FILE_CANDIDATES.map((ext) => exists(base + ext)),
     ]);
     const fileAt = folder === 'file' ? base : FILE_CANDIDATES.find((_, i) => files[i]);
-    if (fileAt !== undefined) {
+    // a folder whose package.json has `exports` is resolved through them before any file candidate (resolveExports
+    // comes first in Module._findPath), so both loaders take the folder
+    if (fileAt !== undefined && !(folder === 'folder' && (await hasExports(base)))) {
       const shown = folder === 'file' ? base : base + fileAt;
       problems.push(`${shown} is a file CommonJS would load for ${name} where ESM loads a folder; izzy-ds can't say which one runs, so remove it`);
       return null;

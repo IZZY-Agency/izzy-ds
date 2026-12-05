@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { coreChecks } from '../../src/check/core-checks.js';
@@ -401,8 +402,27 @@ describe('the package, its location and its runtime dependencies', () => {
   it('a node_modules/<name>.js file that CommonJS would load before the package folder is a problem (review 1, T02)', async () => {
     const f = fixture();
     write(f.root, 'node_modules/dep-a.js', 'module.exports = 4; // test input: a CommonJS file candidate\n');
+    // Node itself: require from the kit picks the file, ESM the folder
+    expect(createRequire(path.join(f.real, 'package.json')).resolve('dep-a')).toBe(path.join(f.root, 'node_modules', 'dep-a.js'));
     await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/dep-a\.js.*CommonJS/);
   });
+
+  it('an exports-only package beside <name>.js is trusted: Node\'s require takes the exports first (review 2, X03)', async () => {
+    const f = fixture();
+    write(f.root, 'node_modules/dep-a/package.json', JSON.stringify({ name: 'dep-a', version: '1.0.0', exports: { '.': './index.js' } }));
+    write(f.root, 'node_modules/dep-a.js', 'module.exports = 4; // test input: a file beside an exports-only package\n');
+    expect(createRequire(path.join(f.real, 'package.json')).resolve('dep-a')).toBe(path.join(f.root, 'node_modules', 'dep-a', 'index.js'));
+    await expect(computeTrustSnapshot(f.root)).resolves.toMatchObject({ resolutions: { [`dep-a from ${f.real}`]: path.join(f.root, 'node_modules', 'dep-a') } });
+  });
+
+  for (const ext of ['.cjs', '.mjs']) {
+    it(`a package beside <name>${ext} is trusted: Node's require never tries ${ext} (review 2, X03)`, async () => {
+      const f = fixture();
+      write(f.root, `node_modules/dep-a${ext}`, '// test input: a file require never looks for\n');
+      expect(createRequire(path.join(f.real, 'package.json')).resolve('dep-a')).toBe(path.join(f.root, 'node_modules', 'dep-a', 'index.js'));
+      await expect(computeTrustSnapshot(f.root)).resolves.toMatchObject({ resolutions: { [`dep-a from ${f.real}`]: path.join(f.root, 'node_modules', 'dep-a') } });
+    });
+  }
 
   it('a nearer CommonJS file candidate does not hide the folder ESM loads farther up (review 1, T02)', async () => {
     const f = fixture();
