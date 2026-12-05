@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { coreChecks } from '../../src/check/core-checks.js';
+import type { CoreCheckContext } from '../../src/core/seams.js';
 import type { TrustedExecutable } from '../../src/core/trust-executables.js';
 import { trustExecutables } from '../../src/core/trust-executables.js';
 import { blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
@@ -17,7 +19,9 @@ import {
   trustKey,
   verifyTrust,
 } from '../../src/lifecycle/trust/store.js';
+import { createKitIntegrityCheck, kitIntegrityCheck } from '../../src/lifecycle/trust/kit-integrity.js';
 import { tempDir } from '../helpers/temp.js';
+import { testConfig } from '../support/fixtures.js';
 
 const KIT = '0.1.0'; // test input: the installed izzy-ds version
 const SWIFT = '// test input: the IzzyDSTestKit package manifest the native manifest lists\n';
@@ -415,5 +419,86 @@ describe('pinnedInstallProblem', () => {
     const f = fixture({ packageDir: 'web' });
     expect(await pinnedInstallProblem(f.root, f.real)).toBeNull();
     expect(fs.existsSync(path.join(f.root, 'package.json'))).toBe(false);
+  });
+});
+
+describe('createKitIntegrityCheck (CI verifies the kit-managed copies against the published digests)', () => {
+  const ctxFor = (root: string): CoreCheckContext => ({ root, config: testConfig(), registry: null, specs: [], tier: 'pr', scope: { all: true } });
+  const UNIT = 'core:freshness:kit-integrity';
+  const setManifest = (root: string, files: Record<string, { digest: string; source: string | null }>) =>
+    write(root, '.izzy-ds/manifest.json', JSON.stringify({ version: 1, kit: KIT, files, blocks: {} }));
+
+  it('is registered as a core check', () => {
+    expect(coreChecks).toContain(kitIntegrityCheck);
+    expect(kitIntegrityCheck.stage).toBe('freshness');
+  });
+
+  it('passes when the repo copy of a native kit file has the digest the package publishes', async () => {
+    const f = fixture();
+    expect(await createKitIntegrityCheck(f.real).run(ctxFor(f.root))).toEqual([{ unit: UNIT, scope: 'core', stage: 'freshness', outcome: 'pass', findings: [] }]);
+  });
+
+  it('is an error naming the path and its source when the repo copy differs', async () => {
+    const f = fixture();
+    edit(path.join(f.root, 'IzzyDSTestKit', 'Package.swift'), (s) => `${s}// edited in the repo (test input)\n`);
+    const [unit, ...rest] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
+    expect(rest).toEqual([]);
+    expect(unit).toMatchObject({ unit: UNIT, scope: 'core', stage: 'freshness', outcome: 'error', findings: [] });
+    expect(unit!.detail).toBe(`IzzyDSTestKit/Package.swift doesn't match ${SWIFT_REL}, the copy izzy-ds ${KIT} publishes; restore it from the package`);
+  });
+
+  it('is an error naming the path when the repo copy is missing', async () => {
+    const f = fixture();
+    fs.rmSync(path.join(f.root, 'IzzyDSTestKit', 'Package.swift'));
+    const [unit] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
+    expect(unit).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(unit!.detail).toContain('IzzyDSTestKit/Package.swift is missing');
+  });
+
+  it.skipIf(process.platform === 'win32')('is an error when the repo copy is a link out of the repository', async () => {
+    const f = fixture();
+    const outside = path.join(tempDir('izzy-ds-trust-outside-'), 'Package.swift');
+    fs.writeFileSync(outside, SWIFT);
+    fs.rmSync(path.join(f.root, 'IzzyDSTestKit', 'Package.swift'));
+    fs.symlinkSync(outside, path.join(f.root, 'IzzyDSTestKit', 'Package.swift'));
+    const [unit] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
+    expect(unit).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(unit!.detail).toContain('IzzyDSTestKit/Package.swift');
+  });
+
+  it("checks no entry whose source is null or isn't in the native manifest", async () => {
+    const f = fixture();
+    write(f.root, 'ios/Local.swift', '// test input: changed by the team\n');
+    write(f.root, 'ios/Other.swift', '// test input: changed by the team\n');
+    setManifest(f.root, {
+      'ios/Local.swift': { digest: sha('// test input: as the kit wrote it\n'), source: null },
+      'ios/Other.swift': { digest: sha('// test input: as the kit wrote it\n'), source: 'templates/ios/Other.swift' },
+    });
+    expect(await createKitIntegrityCheck(f.real).run(ctxFor(f.root))).toEqual([{ unit: UNIT, scope: 'core', stage: 'freshness', outcome: 'pass', findings: [] }]);
+  });
+
+  it("is an error with the native manifest's own message when it can't be loaded", async () => {
+    const f = fixture();
+    fs.writeFileSync(path.join(f.real, 'native-dist', 'manifest.json'), 'not JSON (test input)');
+    const [unit] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
+    expect(unit).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(unit!.detail).toBe('native-dist/manifest.json is not valid JSON');
+  });
+
+  it('passes, reading nothing from the package, when no kit file names a source (a package with no native-dist)', async () => {
+    const f = fixture();
+    setManifest(f.root, { 'ios/Local.swift': { digest: sha('x'), source: null } });
+    const empty = fs.realpathSync.native(tempDir('izzy-ds-trust-nopkg-'));
+    expect(await createKitIntegrityCheck(empty).run(ctxFor(f.root))).toEqual([{ unit: UNIT, scope: 'core', stage: 'freshness', outcome: 'pass', findings: [] }]);
+    fs.rmSync(path.join(f.root, '.izzy-ds', 'manifest.json'));
+    expect(await createKitIntegrityCheck(empty).run(ctxFor(f.root))).toEqual([{ unit: UNIT, scope: 'core', stage: 'freshness', outcome: 'pass', findings: [] }]);
+  });
+
+  it('is an error, not a crash, when the manifest is not a manifest', async () => {
+    const f = fixture();
+    write(f.root, '.izzy-ds/manifest.json', '{"version":2}');
+    const [unit] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
+    expect(unit).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(unit!.detail).toContain('.izzy-ds/manifest.json');
   });
 });
