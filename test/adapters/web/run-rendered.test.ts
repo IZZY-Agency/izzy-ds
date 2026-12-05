@@ -50,6 +50,16 @@ describe('planUnits', () => {
     expect(route).toMatchObject({ checks: [], state: 'route', component: '/{locale}/list/' });
   });
 
+  it('at nightly gives each entry of a states-route gallery a forced-colours unit, and a Storybook gallery none', async () => {
+    const ctx = await ctxOf('nightly');
+    const configs = renderMatrix(HC_PROJECTION, ctx.config, 'en-XA', 'nightly');
+    const entries = [{ component: 'Button', state: 'default', storyId: 'button--default' }];
+    const forced =(c: AdapterContext<WebOptions>) => planUnits(c, HC_PROJECTION, configs, entries, [], BASE).units.filter((u) => u.forcedColors || u.id.endsWith('#forced-colors'));
+    expect(forced(ctx)).toMatchObject([{ id: renderedUnitId('web', 'Button', 'default', DARK_EN, 'forced-colors'), checks: ['axe'], forcedColors: true, screenshot: '' }]);
+    const storybook = webOptionsSchema.parse({ rendered: { gallery: { kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' }, build: null, serve: null, baseUrl: null, routes: [] } });
+    expect(forced({ ...ctx, options: storybook })).toEqual([]);
+  });
+
   it('adds none where the matrix has the projection already', async () => {
     const ctx = await ctxOf('pr');
     const themes = { ...HC_PROJECTION, appearances: ['dark', 'light'], projection: { brand: 'fx', appearance: 'light' } };

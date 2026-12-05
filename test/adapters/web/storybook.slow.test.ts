@@ -15,8 +15,7 @@ import type { CheckUnitResult, RenderConfig, Tier } from '../../../src/core/type
 import { renderedUnitId } from '../../../src/check/units.js';
 import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
-import { FORCED_COLORS_NOTE } from '../../../src/adapters/web/rendered/plan-file.js';
-import { runRendered, storybookA11yAt } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { materializeKitFiles } from './helpers.js';
 
 const SLOW = process.env.IZZY_DS_SLOW_TESTS === '1';
@@ -127,30 +126,8 @@ describe.skipIf(!SLOW)('runRendered on web-react, a Storybook gallery (pr, scope
   });
 });
 
-// Round 2 (finding 6): at nightly, addon-a11y runs once more with Playwright's forced-colours emulation, and at AA the
-// fixture's preview (axe's default rules) leaves no WCAG tag of the plan out.
-describe.skipIf(!SLOW)('the Storybook pass under forced colours, and the WCAG level (round 2)', () => {
-  it('makes a forced-colours unit per story from a real Vitest run, and no level note at AA', async () => {
-    const ctx = await ctxOf('nightly', { all: true });
-    const entries = ['default', 'muted', 'disabled'].map((state) => ({ component: 'Button', state, storyId: `components-button--${state}` }));
-    const { byUnit, units } = await storybookA11yAt(ctx, { dir: root } as never, [], entries, { forcedColors: DARK_EN });
-    expect(units, JSON.stringify(units)).toEqual([]);
-    const ids = entries.map((e) => renderedUnitId('web', 'Button', e.state, DARK_EN, 'forced-colors'));
-    expect([...byUnit.keys()].sort()).toEqual([...ids].sort());
-    for (const id of ids) expect(byUnit.get(id), JSON.stringify(byUnit.get(id))).not.toHaveProperty('error');
-    // Button/muted fails color-contrast in the plain run (above); under forced colours that rule judges nothing, and the
-    // unit says so
-    for (const id of ids) {
-      const r = byUnit.get(id) as { findings: { snippet?: string }[]; notes?: string[] };
-      expect(r.findings.filter((f) => /\((color-contrast|color-contrast-enhanced|link-in-text-block)\)$/.test(f.snippet ?? '')), JSON.stringify(r)).toEqual([]);
-      expect(r.notes).toEqual([FORCED_COLORS_NOTE]);
-    }
-    const disabled = byUnit.get(ids[2]!) as { findings: { rule: string; render?: { check?: string } }[] };
-    expect(disabled.findings.map((f) => [f.rule, f.render?.check])).toEqual([['web/storybook-a11y-override', 'forced-colors']]);
-    console.log('forced-colours outcome per story:', JSON.stringify([...byUnit].map(([id, r]) => [id.split('@')[0], 'findings' in r ? r.findings.map((f) => f.rule) : r])));
-    expect(running(path.join(root, '.izzy-ds/cache/web/vitest.'))).toEqual([]);
-  }, 300_000);
-
+// Round 2 (finding 6): at AA the fixture's preview (axe's default rules) leaves no WCAG tag of the plan out.
+describe.skipIf(!SLOW)('the Storybook pass and the WCAG level (round 2)', () => {
   it('reports no wcag-level note in the pr run', () => {
     expect(pr.some((r) => r.unit === 'web:rendered:storybook-a11y:wcag-level'), show(pr)).toBe(false);
   });

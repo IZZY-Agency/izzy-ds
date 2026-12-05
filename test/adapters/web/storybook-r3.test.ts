@@ -1,7 +1,7 @@
 // Plan 4 Task 13, round 3: runRendered itself turns every entry of a unit-id collision into an error unit, in every
 // rendering, while the stories that don't collide are still checked. Every story, report, theme and package below is a test
 // input: a fake `vitest` writes the report a test gives it and a fake `@playwright/test` runs nothing, so no browser starts.
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
@@ -16,6 +16,7 @@ import { tempDir } from '../../helpers/temp.js';
 const FAILED = 'forms-button--primary';
 const CLEAN = 'marketing-button--primary';
 const OTHER = 'cards-card--default';
+const RUNS = 'vitest-runs.txt'; // what the fake vitest logs, at the project's root
 
 async function project(): Promise<AdapterContext<WebOptions>> {
   const dir = realpathSync(tempDir('izzy-sb-r3-'));
@@ -45,8 +46,10 @@ async function project(): Promise<AdapterContext<WebOptions>> {
     ] }],
   };
   put('node_modules/vitest/vitest.mjs', [
-    "import { writeFileSync } from 'node:fs';",
+    "import { appendFileSync, writeFileSync } from 'node:fs';",
     "const out = process.argv.find((a) => a.startsWith('--outputFile=')).slice('--outputFile='.length);",
+    // one line per run: the config it was given, so a test can count the runs
+    `appendFileSync(${JSON.stringify(path.join(dir, RUNS))}, process.argv[process.argv.indexOf('--config') + 1] + '\\n');`,
     `writeFileSync(out, ${JSON.stringify(JSON.stringify(report))});`,
     'process.exit(1);',
   ].join('\n'));
@@ -60,6 +63,21 @@ async function project(): Promise<AdapterContext<WebOptions>> {
   const options = webOptionsSchema.parse({ rendered: { gallery: { kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' }, build: null, serve: null, baseUrl: null, routes: [] } });
   return { root: dir, config, options, tier: 'pr', scope: { all: false, components: ['Button', 'Card'], files: [] }, specs: [] } as unknown as AdapterContext<WebOptions>;
 }
+
+// Forced colours aren't judged for a Storybook gallery: addon-a11y runs its own axe, where the kit can't switch off the
+// rules that read colours, and without them a second run would only repeat what the normal one judges.
+describe('runRendered at the nightly tier with a Storybook gallery', () => {
+  it('starts one Vitest run for each rendering and none more, and has no forced-colours unit', async () => {
+    const ctx: AdapterContext<WebOptions> = { ...(await project()), tier: 'nightly' };
+    const results = await runRendered(ctx);
+    const renderings = results.filter((r) => r.unit.startsWith('web:rendered:Card/default@') && !r.unit.includes('#'));
+    expect(renderings.length).toBeGreaterThan(0);
+    const runs = readFileSync(path.join(ctx.root, RUNS), 'utf8').trim().split('\n').map((config) => path.basename(config));
+    expect(runs.filter((config) => config.includes('forced-colors'))).toEqual([]);
+    expect(runs).toHaveLength(renderings.length);
+    expect(results.map((r) => r.unit).filter((unit) => unit.endsWith('#forced-colors'))).toEqual([]);
+  });
+});
 
 describe('runRendered with two stories that give one unit id (round 2 finding 1, end to end)', () => {
   it('makes each colliding entry an error unit that names both stories, in every rendering, and still checks the other story', async () => {

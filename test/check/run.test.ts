@@ -769,6 +769,23 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(await prunedBy(root, r)).toEqual([]);
   });
 
+  // A Storybook gallery has no '#forced-colors' units. Nothing a project recorded against one is left to act: an
+  // addon-a11y finding names no element, so it can never have been accepted, and a gap on the unit matches nothing
+  it("a gap on a '#forced-colors' unit no run makes is ignored in silence, and an addon-a11y finding of one can't be accepted", async () => {
+    const gone = 'web:rendered:Button/default@izzy,light,ltr,default,en#forced-colors';
+    const root = await repo({ platforms: { web: { ...WEB, level: 'observe', gaps: [{ unit: gone, reason: REASON_OK }] } } });
+    // test input: the finding such a unit held
+    const forced: Finding = {
+      rule: 'web/storybook-a11y', scope: 'web', stage: 'rendered', message: 'test input',
+      render: { component: 'Button', state: 'default', config: LIGHT, check: 'forced-colors' },
+    };
+    await expect(accept(root, [forced])).rejects.toThrow(/names no element, so it can't be accepted/);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')] } });
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(r.findings).toEqual([]);
+    expect(units(r)).not.toContain(gone);
+  });
+
   it("a unit dropped by the path rule → every one of its findings' ids is withheld, and their scopes' stages are not complete", async () => {
     const root = await repo();
     const stale = staleSpec('web');
