@@ -761,4 +761,22 @@ describe('applyCommand', () => {
     expect(called).toBe(false);
     expect(readFileSync(path.join(root, 'AGENTS.md'), 'utf8')).toContain('## Design system');
   });
+
+  it('V10: an asked plan whose integrate target became a folder is still asked; declining exits 1, as before the preview check', async () => {
+    await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'Team text inside the markers.'));
+    await writeRepoFile(root, 'docs/x.md', 'x\n');
+    await planned(
+      draft('init', [{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: '## Design system' }, { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit x (test input)' }], {
+        kitBlocks: { [blockKey('AGENTS.md', 'izzy-ds')]: '## Design system' },
+      }),
+    );
+    await rm(path.join(root, 'docs/x.md'));
+    await mkdir(path.join(root, 'docs/x.md')); // the target is a folder now (test input)
+    const asked: string[] = [];
+    const io = fakeIO(root, env);
+    expect(await applyCommand({}, io, { confirm: { isTTY: true, confirm: async (t) => (asked.push(t), 'no') } })).toBe(1);
+    expect(asked).toEqual(['Type init to apply this plan: ']);
+    expect(io.stdout.join('')).toContain('docs/x.md changed since the plan was made: apply refuses this plan as stale');
+    expect(io.stdout.join('')).not.toContain('as it is now');
+  });
 });
