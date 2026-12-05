@@ -14,7 +14,7 @@ import { z } from 'zod';
 import { CONFIG_PATH, loadConfig, type Config } from '../../core/config.js';
 import { loadNativeManifest, verifiedNativePath } from '../../core/native.js';
 import { packageRoot } from '../../core/package-root.js';
-import { readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../../core/safe-fs.js';
+import { readBytesStable, readTextCapped, sha256 } from '../../core/safe-fs.js';
 import { trustExecutables } from '../../core/trust-executables.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
@@ -181,7 +181,9 @@ async function filesUnder(top: string, rel: string, problems: string[], skip: (r
   await visit(rel);
   return mapLimit(files, async (r): Promise<[string, string]> => {
     try {
-      return [r, sha256(await readSlot(() => readBytesSafe(top, r)))];
+      const { bytes, tooLarge } = await readSlot(() => readBytesStable(top, r, MAX_DIGESTED_FILE));
+      if (tooLarge) throw new Error(`larger than ${MAX_DIGESTED_FILE} bytes`);
+      return [r, sha256(bytes)];
     } catch (e) {
       problems.push(`${shown(r)} can't be read: ${message(e)}`);
       return [r, 'unreadable'];
@@ -193,7 +195,7 @@ async function filesUnder(top: string, rel: string, problems: string[], skip: (r
 // or one the contained read refuses (a link out of the repository, a folder), is a problem.
 async function repoFileDigest(root: string, rel: string, problems: string[]): Promise<string | null> {
   try {
-    const { bytes, tooLarge } = await readBytesCapped(root, rel, MAX_DIGESTED_FILE);
+    const { bytes, tooLarge } = await readBytesStable(root, rel, MAX_DIGESTED_FILE);
     if (!tooLarge) return sha256(bytes);
     problems.push(`${rel} is larger than ${MAX_DIGESTED_FILE} bytes`);
   } catch (e) {
@@ -221,7 +223,7 @@ async function configDigests(root: string, problems: string[]): Promise<Record<s
     const marker = key.slice(at + 1);
     out[key] = null;
     try {
-      const { bytes, tooLarge } = await readBytesCapped(root, host, MAX_DIGESTED_FILE);
+      const { bytes, tooLarge } = await readBytesStable(root, host, MAX_DIGESTED_FILE);
       if (tooLarge) {
         problems.push(`${host} is larger than ${MAX_DIGESTED_FILE} bytes`);
         continue;
@@ -280,7 +282,9 @@ async function executableDigest(abs: string, problems: string[]): Promise<string
       problems.push(`${abs} is not a regular file`);
       return null;
     }
-    return sha256(await readSlot(() => readBytesSafe(path.dirname(real), path.basename(real))));
+    const { bytes, tooLarge } = await readSlot(() => readBytesStable(path.dirname(real), path.basename(real), MAX_DIGESTED_FILE));
+    if (tooLarge) throw new Error(`larger than ${MAX_DIGESTED_FILE} bytes`);
+    return sha256(bytes);
   } catch (e) {
     problems.push(`${abs} can't be read: ${message(e)}`);
     return null;

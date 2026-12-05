@@ -9,6 +9,7 @@ import {
   isRepoPath,
   mkdirSafe,
   readBytesSafe,
+  readBytesStable,
   readTextCapped,
   readTextSafe,
   removeFileSafe,
@@ -924,5 +925,35 @@ describe('sha256', () => {
     const want = 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
     expect(sha256('abc')).toBe(want);
     expect(sha256(new TextEncoder().encode('abc'))).toBe(want);
+  });
+});
+
+describe('readBytesStable (review 1 of PR #67, T05: a digest is never of a file that changed while it was read)', () => {
+  it('reads a file that holds still, capped', async () => {
+    const root = fs.realpathSync.native(tempDir('izzy-stable-'));
+    fs.writeFileSync(path.join(root, 'a.txt'), 'still (test input)\n');
+    const r = await readBytesStable(root, 'a.txt', 1024);
+    expect(Buffer.from(r.bytes).toString()).toBe('still (test input)\n');
+    expect(r.tooLarge).toBe(false);
+    expect((await readBytesStable(root, 'a.txt', 4)).tooLarge).toBe(true);
+  });
+
+  it('refuses a file whose size, mtime or inode changed between the descriptor checks around the read', async () => {
+    const root = fs.realpathSync.native(tempDir('izzy-stable-'));
+    const file = path.join(root, 'big.bin');
+    fs.writeFileSync(file, Buffer.alloc(16 * 1024 * 1024, 1)); // 16 MiB of test input: 256 reads of 64 KiB
+    let done = false;
+    let t = 1_000_000_000;
+    const touch = () => {
+      if (done) return;
+      fs.utimesSync(file, t, t++);
+      setImmediate(touch);
+    };
+    setImmediate(touch);
+    try {
+      await expect(readBytesStable(root, 'big.bin', 64 * 1024 * 1024)).rejects.toThrow(/changed while it was read/);
+    } finally {
+      done = true;
+    }
   });
 });

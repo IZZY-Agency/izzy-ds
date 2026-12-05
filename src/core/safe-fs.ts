@@ -237,18 +237,41 @@ export async function readTextHeadSafe(root: string, rel: string, maxBytes: numb
  * nothing up front.
  */
 export async function readBytesCapped(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; size?: number }> {
+  return readContained(root, rel, (fh) => readCappedFrom(fh, maxBytes));
+}
+
+// readBytesCapped's read of the checked descriptor.
+async function readCappedFrom(fh: FileHandle, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; size?: number }> {
+  const piece = Buffer.alloc(Math.min(maxBytes + 1, 64 * 1024));
+  const parts: Buffer[] = [];
+  let n = 0;
+  while (n <= maxBytes) {
+    const { bytesRead } = await fh.read(piece, 0, Math.min(piece.length, maxBytes + 1 - n), n);
+    if (bytesRead === 0) break;
+    parts.push(Buffer.from(piece.subarray(0, bytesRead)));
+    n += bytesRead;
+  }
+  if (n <= maxBytes) return { bytes: new Uint8Array(Buffer.concat(parts, n)), tooLarge: false };
+  return { bytes: new Uint8Array(0), tooLarge: true, size: Math.max((await fh.stat()).size, n) };
+}
+
+/**
+ * readBytesCapped for a digest: the descriptor's size, modification time and inode are taken before and after the read,
+ * and a file where any of them differs, or whose bytes read aren't its size, changed while it was read: UnsafePathError,
+ * never a digest of bytes that may never have been the file's whole content at one moment.
+ */
+export async function readBytesStable(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean }> {
   return readContained(root, rel, async (fh) => {
-    const piece = Buffer.alloc(Math.min(maxBytes + 1, 64 * 1024));
-    const parts: Buffer[] = [];
-    let n = 0;
-    while (n <= maxBytes) {
-      const { bytesRead } = await fh.read(piece, 0, Math.min(piece.length, maxBytes + 1 - n), n);
-      if (bytesRead === 0) break;
-      parts.push(Buffer.from(piece.subarray(0, bytesRead)));
-      n += bytesRead;
-    }
-    if (n <= maxBytes) return { bytes: new Uint8Array(Buffer.concat(parts, n)), tooLarge: false };
-    return { bytes: new Uint8Array(0), tooLarge: true, size: Math.max((await fh.stat()).size, n) };
+    const before = await fh.stat({ bigint: true });
+    const read = await readCappedFrom(fh, maxBytes);
+    const after = await fh.stat({ bigint: true });
+    const same =
+      before.size === after.size &&
+      before.mtimeNs === after.mtimeNs &&
+      before.ino === after.ino &&
+      (read.tooLarge || BigInt(read.bytes.length) === after.size);
+    if (!same) throw new UnsafePathError(rel, `${q(rel)} changed while it was read`);
+    return { bytes: read.bytes, tooLarge: read.tooLarge };
   });
 }
 
