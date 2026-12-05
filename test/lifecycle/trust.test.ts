@@ -23,6 +23,7 @@ import {
   trustKey,
   verifyTrust,
 } from '../../src/lifecycle/trust/store.js';
+import { withUserStateLock } from '../../src/lifecycle/user-dir.js';
 import { createKitIntegrityCheck, kitIntegrityCheck } from '../../src/lifecycle/trust/kit-integrity.js';
 import { tempDir } from '../helpers/temp.js';
 import { testConfig } from '../support/fixtures.js';
@@ -433,6 +434,22 @@ describe('createKitIntegrityCheck (CI verifies the kit-managed copies against th
   const setManifest = (root: string, files: Record<string, { digest: string; source: string | null }>) =>
     write(root, '.izzy-ds/manifest.json', JSON.stringify({ version: 1, kit: KIT, files, blocks: {} }));
 
+  it('passes a web-only checkout whose sourced copies are spec templates, with a package that has no native manifest (review 1, T15)', async () => {
+    const f = fixture();
+    const spec = '# Component spec (test input)\n';
+    write(f.root, '.izzy-ds/templates/specs/component.md', spec);
+    setManifest(f.root, { '.izzy-ds/templates/specs/component.md': { digest: sha(spec), source: 'templates/specs/component.md' } });
+    fs.rmSync(path.join(f.real, 'native-dist'), { recursive: true });
+    expect(await createKitIntegrityCheck(f.real).run(ctxFor(f.root))).toEqual([{ unit: UNIT, scope: 'core', stage: 'freshness', outcome: 'pass', findings: [] }]);
+  });
+
+  it('still requires the native manifest when an entry names a native source (review 1, T15)', async () => {
+    const f = fixture();
+    fs.rmSync(path.join(f.real, 'native-dist', 'manifest.json'));
+    const [unit] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
+    expect(unit).toMatchObject({ unit: UNIT, outcome: 'error' });
+  });
+
   it('is registered as a core check', () => {
     expect(coreChecks).toContain(kitIntegrityCheck);
     expect(kitIntegrityCheck.stage).toBe('freshness');
@@ -524,6 +541,84 @@ describe('izzy-ds trust', () => {
     },
   };
   const printed = (f: Fixture) => printedCli(f.root, '.', undefined, f.root);
+  // a copy of the fixture's checkout at <root>/vendor/inner: a checkout nested in another one (test input)
+  const nestedCopy = (f: Fixture): string => {
+    const copy = path.join(fs.realpathSync.native(tempDir('izzy-ds-trust-nested-')), 'inner');
+    fs.cpSync(f.root, copy, { recursive: true, verbatimSymlinks: true });
+    fs.mkdirSync(path.join(f.root, 'vendor'));
+    fs.renameSync(copy, path.join(f.root, 'vendor', 'inner'));
+    return path.join(f.root, 'vendor', 'inner');
+  };
+
+  it('records nothing when a --root link moves to another checkout while the answer is pending (review 1, T11)', async () => {
+    if (process.platform === 'win32') return; // links need privileges there
+    const f = fixture();
+    // a second checkout with the same tracked files and the same installation (its node_modules links to the first one's)
+    const other = fs.realpathSync.native(tempDir('izzy-ds-trust-other-'));
+    fs.cpSync(f.root, other, { recursive: true, filter: (src) => path.basename(src) !== 'node_modules' });
+    fs.symlinkSync(path.join(f.root, 'node_modules'), path.join(other, 'node_modules'));
+    const link = path.join(tempDir('izzy-ds-trust-link-'), 'checkout');
+    fs.symlinkSync(f.root, link);
+    const io = { ...fakeIO(link, f.env), now: () => NOW };
+    const before = treeOf(f.home);
+    const answer = () => {
+      fs.rmSync(link);
+      fs.symlinkSync(other, link);
+      return 'trust';
+    };
+    expect(await trustCommand({}, io, terminal(answer))).toBe(1);
+    expect(io.stderr.join('')).toContain(`the repository is now ${other}, not ${f.root}`);
+    expect(treeOf(f.home)).toEqual(before);
+  });
+
+  it('without a terminal returns 2 before it looks at the repository (review 1, T14)', async () => {
+    const f = fixture();
+    fs.rmSync(path.join(f.real, 'package.json')); // the snapshot would fail (test input)
+    const io = ioFor(f);
+    expect(await trustCommand({}, io, noTerminal)).toBe(2);
+    expect(io.stdout.join('')).toBe('');
+    expect(io.stderr.join('')).toBe('izzy-ds trust must be run by the developer in a terminal\n');
+  });
+
+  it('--status and --revoke work without a terminal (review 1, T14)', async () => {
+    const f = fixture();
+    await trusted(f);
+    expect(await trustCommand({ status: true }, ioFor(f), noTerminal)).toBe(0);
+    expect(await trustCommand({ revoke: true }, ioFor(f), noTerminal)).toBe(0);
+    expect((await verifyTrust(f.root, f.env)).trusted).toBe(false);
+  });
+
+  it('--revoke removes a nested checkout\'s record by its real path after its config was removed (review 1, T13)', async () => {
+    const outer = fixture();
+    await trusted(outer);
+    // a checkout inside the outer one, trusted, whose config is then removed (test input)
+    const inner = nestedCopy(outer);
+    await recordTrust(await computeTrustSnapshot(inner), NOW, outer.env);
+    fs.rmSync(path.join(inner, '.izzy-ds', 'config.json'));
+    const io = { ...fakeIO(inner, outer.env), findRoot: async () => outer.root, now: () => NOW };
+    expect(await trustCommand({ revoke: true }, io, noTerminal)).toBe(0);
+    const repos = (JSON.parse(fs.readFileSync(trustFilePath(outer.env), 'utf8')) as { repos: Record<string, unknown> }).repos;
+    expect(Object.keys(repos)).toEqual([trustKey(outer.root)]);
+    expect(io.stdout.join('')).toContain(`revoked trust in ${inner}`);
+  });
+
+  it('--revoke from a folder inside two trusted checkouts asks for --root and removes nothing (review 1, T13)', async () => {
+    const outer = fixture();
+    await trusted(outer);
+    const inner = nestedCopy(outer);
+    await recordTrust(await computeTrustSnapshot(inner), NOW, outer.env);
+    const deeper = path.join(inner, 'src');
+    fs.mkdirSync(deeper);
+    const before = treeOf(outer.home);
+    const io = { ...fakeIO(deeper, outer.env), now: () => NOW };
+    expect(await trustCommand({ revoke: true }, io, noTerminal)).toBe(2);
+    expect(io.stderr.join('')).toContain('--root');
+    expect(treeOf(outer.home)).toEqual(before);
+    const io2 = { ...fakeIO(deeper, outer.env), now: () => NOW };
+    expect(await trustCommand({ revoke: true, root: inner }, io2, noTerminal)).toBe(0);
+    expect((await verifyTrust(outer.root, outer.env)).trusted).toBe(true);
+    expect((await verifyTrust(inner, outer.env)).trusted).toBe(false);
+  });
 
   it('without a terminal returns 2 with the plan\'s message and writes nothing, record or not', async () => {
     const f = fixture();
@@ -643,5 +738,39 @@ describe('izzy-ds trust', () => {
     expect(Object.keys(NOT_BUILT)).not.toContain('trust');
     const cmd = buildProgram().commands.find((c) => c.name() === 'trust');
     expect(cmd?.options.map((o) => o.long).sort()).toEqual(['--revoke', '--status']);
+  });
+});
+
+describe('the trust file writer (review 1)', () => {
+  it('refuses a record that would make the trust file larger than the reader takes, and keeps the old file (T10)', async () => {
+    const f = fixture();
+    await trusted(f);
+    const before = fs.readFileSync(trustFilePath(f.env));
+    const snapshot = await computeTrustSnapshot(f.root);
+    // a key of 17 MiB: no real snapshot is near the limit; this one is a test input
+    const huge = { ...snapshot, configDigests: { ...snapshot.configDigests, ['x'.repeat(17 * 1024 * 1024)]: null } };
+    await expect(recordTrust(huge, NOW, f.env)).rejects.toThrow(/larger than 16777216 bytes/);
+    expect(fs.readFileSync(trustFilePath(f.env)).equals(before)).toBe(true);
+    expect((await verifyTrust(f.root, f.env)).trusted).toBe(true);
+  });
+
+  it('reports a lock-release failure after the rename as a warning, with the record in place (T12)', async () => {
+    const f = fixture();
+    const releaseFails: typeof withUserStateLock = async (dir, name, fn) => {
+      const out = await withUserStateLock(dir, name, fn);
+      throw new Error('the lock folder could not be removed (test input)');
+      return out;
+    };
+    const warning = await recordTrust(await computeTrustSnapshot(f.root), NOW, f.env, releaseFails);
+    expect(warning).toContain('the lock folder could not be removed (test input)');
+    expect((await verifyTrust(f.root, f.env)).trusted).toBe(true);
+  });
+
+  it('still fails when the lock throws before anything was written (T12)', async () => {
+    const f = fixture();
+    const lockFails: typeof withUserStateLock = async () => {
+      throw new Error('locked (test input)');
+    };
+    await expect(recordTrust(await computeTrustSnapshot(f.root), NOW, f.env, lockFails)).rejects.toThrow('locked (test input)');
   });
 });

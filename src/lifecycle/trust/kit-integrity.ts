@@ -4,7 +4,7 @@
 // package publishes. The digests come only from the package (loadNativeManifest), never from a file in the repository; an
 // entry with no source, or one the native manifest doesn't list, isn't checked here (`doctor` reports it, Task 22).
 import { packageRoot } from '../../core/package-root.js';
-import { loadNativeManifest } from '../../core/native.js';
+import { NATIVE_DIR, loadNativeManifest } from '../../core/native.js';
 import { readBytesCapped, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
@@ -39,10 +39,12 @@ export function createKitIntegrityCheck(pkgRoot: string = packageRoot()): CoreCh
       } catch (e) {
         return [unit([message(e)])];
       }
+      // only a copy of a native file is verified here: one whose source lies in the package's native folder. A web-only
+      // checkout's copies (spec templates, skill files) name other package files, and their package needs no native manifest.
       const sourced = Object.entries(files)
-        .filter((e): e is [string, { digest: string; source: string }] => e[1].source !== null)
+        .filter((e): e is [string, { digest: string; source: string }] => e[1].source !== null && e[1].source.startsWith(`${NATIVE_DIR}/`))
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      if (sourced.length === 0) return [unit([])]; // nothing names a package file: the package isn't read
+      if (sourced.length === 0) return [unit([])]; // nothing names a native package file: the package isn't read
       let published: Record<string, string>;
       try {
         published = (await loadNativeManifest(pkgRoot)).files;

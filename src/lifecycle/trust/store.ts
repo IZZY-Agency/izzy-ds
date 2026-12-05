@@ -90,6 +90,10 @@ export function trustKey(realRoot: string, platform: NodeJS.Platform = process.p
   return platform === 'win32' ? path.win32.normalize(realRoot).normalize('NFC').toLowerCase() : realRoot;
 }
 
+// Whether a record's `repo` names the folder at `realRoot`.
+const sameRepo = (repo: string, realRoot: string, platform: NodeJS.Platform = process.platform): boolean =>
+  trustKey(repo, platform) === trustKey(realRoot, platform);
+
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const recordSchema = z.strictObject({
   repo: z.string().min(1),
@@ -489,7 +493,7 @@ async function recordFor(realRoot: string, env: NodeJS.ProcessEnv, platform: Nod
   const { repos } = await readTrustFile(dir, env, platform);
   const key = trustKey(realRoot, platform);
   const record = Object.hasOwn(repos, key) ? repos[key]! : null;
-  return record !== null && trustKey(record.repo, platform) === key ? record : null;
+  return record !== null && sameRepo(record.repo, realRoot, platform) ? record : null;
 }
 
 /** The stored record for the repository at `root`, or null (what `izzy-ds trust` compares its snapshot with). */
@@ -514,6 +518,7 @@ function diffMap(label: string, then: Record<string, string | null>, now: Record
 /** One line per item of `now` that differs from the trusted `then`. */
 export function trustDifferences(then: TrustSnapshot, now: TrustSnapshot): string[] {
   const out: string[] = [];
+  if (then.repo !== now.repo) out.push(`the repository is now ${now.repo}, not ${then.repo}`);
   if (then.kitVersion !== now.kitVersion) out.push(`the installed izzy-ds is ${now.kitVersion}, not the trusted ${then.kitVersion}`);
   if (then.packagePath !== now.packagePath) out.push(`the installed izzy-ds package is now ${now.packagePath}, not the trusted ${then.packagePath}`);
   else if (then.packageDigest !== now.packageDigest) out.push(`the installed izzy-ds package's files changed (${now.packagePath})`);
@@ -544,34 +549,102 @@ export async function verifyTrust(root: string, env: NodeJS.ProcessEnv = process
 /**
  * Records `snapshot` (computeTrustSnapshot's) as trusted on `date`, replacing this repository's record and keeping every
  * other one: under the trust file's lock, read again, then written 0600 through writeUserStateFile. A trust file that
- * can't be read as one is refused, never overwritten.
+ * can't be read as one is refused, never overwritten; nor is one this record would take past MAX_TRUST_FILE (the reader's
+ * limit), so a new record never makes the others unreadable. Resolves to null, or to a warning when the record was renamed
+ * into place and only the lock's release failed afterwards: the trust is recorded, the stale lock is the warning's subject.
+ * `lock` is withUserStateLock (a parameter for the tests that make its release fail).
  */
-export async function recordTrust(snapshot: TrustSnapshot, date: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function recordTrust(
+  snapshot: TrustSnapshot,
+  date: string,
+  env: NodeJS.ProcessEnv = process.env,
+  lock: typeof withUserStateLock = withUserStateLock,
+): Promise<string | null> {
   const platform = process.platform;
   const record = recordSchema.parse({ ...snapshot, trustedAt: date });
   await assertStateDirOutside(record.repo, env);
   const dir = await ensureUserStateDir(env, platform);
-  await withUserStateLock(dir, TRUST_FILE, async (lockDir) => {
+  let written = false;
+  try {
+    await lock(dir, TRUST_FILE, async (lockDir) => {
+      const file = await readTrustFile(dir, env, platform);
+      file.repos[trustKey(record.repo, platform)] = record;
+      await writeTrustFile(dir, file, env, platform, lockDir);
+      written = true;
+    });
+  } catch (e) {
+    if (!written) throw e;
+    return `the trust record was written, but its lock in ${dir} couldn't be released (${message(e)}); if a later izzy-ds run says the trust file is locked, delete the lock folder it names`;
+  }
+  return null;
+}
+
+// Writes the trust file under its lock, refusing one past the reader's limit (the old file then stays as it was).
+async function writeTrustFile(dir: string, file: TrustFile, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, lockDir: string): Promise<void> {
+  const text = prettyJson(file);
+  const size = Buffer.byteLength(text, 'utf8');
+  if (size > MAX_TRUST_FILE) {
+    throw new PlanError(
+      'user-dir',
+      `the trust file would be ${size} bytes, larger than ${MAX_TRUST_FILE} bytes (the most izzy-ds reads), so nothing was recorded and ${path.join(dir, TRUST_FILE)} is as it was; revoke repositories you no longer use (trust --revoke --root <folder>), then trust this one again`,
+    );
+  }
+  await writeUserStateFile(TRUST_FILE, text, env, platform, lockDir);
+}
+
+/**
+ * Removes the record of the repository at `realRoot` (a real path), keeping every other one; with no record, changes
+ * nothing. Resolves to whether a record was removed.
+ */
+async function revokeRecord(realRoot: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<boolean> {
+  await assertStateDirOutside(realRoot, env);
+  const dir = await userStateDirIfAny(env, platform);
+  if (dir === null) return false;
+  return withUserStateLock(dir, TRUST_FILE, async (lockDir) => {
     const file = await readTrustFile(dir, env, platform);
-    file.repos[trustKey(record.repo, platform)] = record;
-    await writeUserStateFile(TRUST_FILE, prettyJson(file), env, platform, lockDir);
+    const key = trustKey(realRoot, platform);
+    if (!Object.hasOwn(file.repos, key) || !sameRepo(file.repos[key]!.repo, realRoot, platform)) return false;
+    delete file.repos[key];
+    await writeTrustFile(dir, file, env, platform, lockDir);
+    return true;
   });
 }
 
 /** Removes the record of the repository at `root`, keeping every other one; with no record, changes nothing. */
-export async function revokeTrust(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function revokeTrust(root: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  return revokeRecord(await realpath(root), env, process.platform);
+}
+
+/**
+ * Which record `trust --revoke` removes, found without the repository's config (a checkout that lost it can still be
+ * revoked). With `exact` (the folder was given with --root), only the record of `folder`'s real path. Otherwise `folder`
+ * is the working folder: its own record, else the one record of a repository it lies inside; inside more than one, it
+ * would have to guess, so `ambiguous` lists them and nothing is removed.
+ */
+export async function revokeTarget(
+  folder: string,
+  exact: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ repo: string | null; ambiguous: string[] }> {
   const platform = process.platform;
-  const realRoot = await realpath(root);
-  await assertStateDirOutside(realRoot, env);
+  const real = await realpath(folder);
+  const own = await recordFor(real, env, platform);
+  if (own !== null || exact) return { repo: own === null ? null : real, ambiguous: [] };
   const dir = await userStateDirIfAny(env, platform);
-  if (dir === null) return;
-  await withUserStateLock(dir, TRUST_FILE, async (lockDir) => {
-    const file = await readTrustFile(dir, env, platform);
-    const key = trustKey(realRoot, platform);
-    if (!Object.hasOwn(file.repos, key)) return;
-    delete file.repos[key];
-    await writeUserStateFile(TRUST_FILE, prettyJson(file), env, platform, lockDir);
-  });
+  if (dir === null) return { repo: null, ambiguous: [] };
+  const { repos } = await readTrustFile(dir, env, platform);
+  const sep = platform === 'win32' ? '\\' : '/';
+  const around = Object.values(repos)
+    .map((r) => r.repo)
+    .filter((repo) => real.startsWith(repo.endsWith(sep) ? repo : `${repo}${sep}`))
+    .sort(byName);
+  if (around.length === 1) return { repo: around[0]!, ambiguous: [] };
+  return { repo: null, ambiguous: around };
+}
+
+/** Removes the record whose repository is exactly `realRoot` (revokeTarget's answer). */
+export async function revokeTrustAt(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  return revokeRecord(realRoot, env, process.platform);
 }
 
 /**

@@ -3,10 +3,12 @@
 // package, its runtime dependencies, the native files and the cached executables) and what differs from the stored record,
 // then asks in a terminal; only the exact answer `trust` records it, and only when the snapshot taken again after the answer
 // is the one shown. Without a terminal it records nothing (exit 2), so an agent can't trust a repository by itself.
-// `--status` prints verifyTrust (0 trusted, 1 not; no terminal needed); `--revoke` removes the record (0).
+// `--status` prints verifyTrust (0 trusted, 1 not; no terminal needed); `--revoke` removes the record (0), found by the real
+// path of --root or else of the working folder, never through the config (2 when that folder lies in two trusted repositories).
 // Exit codes: 0 trusted, revoked or trusted on --status; 1 the answer wasn't `trust`, the repository can't be trusted as it
 // is or changed meanwhile, or --status finds it untrusted; 2 no terminal, a usage error, or any other error.
 import { realpath } from 'node:fs/promises';
+import path from 'node:path';
 import type { Command } from 'commander';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
@@ -16,7 +18,8 @@ import {
   TrustError,
   computeTrustSnapshot,
   recordTrust,
-  revokeTrust,
+  revokeTarget,
+  revokeTrustAt,
   trustDifferences,
   trustRecord,
   verifyTrust,
@@ -32,6 +35,7 @@ export interface TrustDeps {
 export interface TrustCliOptions {
   status?: boolean;
   revoke?: boolean;
+  root?: string; // the global --root, as given: --revoke takes it as the exact folder whose record it removes
 }
 
 const QUESTION = 'Type trust to trust this repo: ';
@@ -68,6 +72,27 @@ export async function trustCommand(opts: TrustCliOptions, io: CommandIO, deps: T
     return 2;
   }
   try {
+    if (opts.revoke === true) {
+      // found by the folder's real path, never through the config: a checkout that lost its config can still be revoked
+      const folder = opts.root === undefined ? io.root : path.resolve(io.root, opts.root);
+      const { repo, ambiguous } = await revokeTarget(folder, opts.root !== undefined, io.env);
+      if (ambiguous.length > 0) {
+        io.err(line(`izzy-ds trust: ${folder} lies inside more than one trusted repository, so nothing was revoked; name the one with --root:`));
+        for (const r of ambiguous) io.err(line(`  ${r}`));
+        return 2;
+      }
+      if (repo === null || !(await revokeTrustAt(repo, io.env))) {
+        io.out(line(`izzy-ds trust: ${(await computeRealRoot(folder)) ?? folder} has no trust record on this machine; nothing to revoke`));
+        return 0;
+      }
+      io.out(line(`izzy-ds trust: revoked trust in ${repo} on this machine`));
+      return 0;
+    }
+    // the question needs a terminal: without one, say so before the repository is looked at
+    if (opts.status !== true && !deps.isTTY) {
+      io.err(line('izzy-ds trust must be run by the developer in a terminal'));
+      return 2;
+    }
     const root = io.findRoot ? await io.findRoot() : io.root;
     if (opts.status === true) {
       const status = await verifyTrust(root, io.env);
@@ -80,11 +105,6 @@ export async function trustCommand(opts: TrustCliOptions, io: CommandIO, deps: T
       for (const r of status.reasons) io.out(line(`  ${r}`));
       io.out(line(`next: ask the developer to run ${await trustCli(root, io.root)} trust in a terminal`));
       return 1;
-    }
-    if (opts.revoke === true) {
-      await revokeTrust(root, io.env);
-      io.out(line(`izzy-ds trust: revoked trust in ${(await computeRealRoot(root)) ?? root} on this machine`));
-      return 0;
     }
     let shown: TrustSnapshot;
     try {
@@ -106,10 +126,6 @@ export async function trustCommand(opts: TrustCliOptions, io: CommandIO, deps: T
         for (const c of changed) io.out(line(`  ${c}`));
       }
     }
-    if (!deps.isTTY) {
-      io.err(line('izzy-ds trust must be run by the developer in a terminal'));
-      return 2;
-    }
     const answer = await deps.prompt(QUESTION);
     if (answer !== 'trust') {
       io.err(line('izzy-ds trust: not trusted: the answer wasn\'t "trust"'));
@@ -130,8 +146,9 @@ export async function trustCommand(opts: TrustCliOptions, io: CommandIO, deps: T
       for (const c of changed) io.err(line(`  ${c}`));
       return 1;
     }
-    await recordTrust(shown, planningTime(io), io.env);
+    const warning = await recordTrust(shown, planningTime(io), io.env);
     io.out(line(`izzy-ds trust: trusted ${shown.repo} on this machine`));
+    if (warning !== null) io.err(line(`izzy-ds trust: warning: ${warning}`));
     return 0;
   } catch (e) {
     if (e instanceof PlanError || e instanceof ConfigError || e instanceof UnsafePathError || e instanceof TrustError) {
@@ -150,7 +167,8 @@ export function register(program: Command): void {
     .option('--revoke', "remove this repository's trust record on this machine")
     .exitOverride(exitCodeTwo)
     .action(async (opts: TrustCliOptions, command: Command) => {
-      const io = processIO((command.optsWithGlobals() as { root?: string }).root);
-      process.exitCode = await trustCommand(opts, io);
+      const { root } = command.optsWithGlobals() as { root?: string };
+      const io = processIO(root);
+      process.exitCode = await trustCommand({ ...opts, ...(root === undefined ? {} : { root }) }, io);
     });
 }

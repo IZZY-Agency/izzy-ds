@@ -5,7 +5,9 @@ import { packageRoot } from './package-root.js';
 import { readBytesSafe, readTextSafe, resolveInside, sha256, UnsafePathError } from './safe-fs.js';
 import type { NativeManifest } from './seams.js';
 
-const MANIFEST_REL = 'native-dist/manifest.json';
+/** The package folder the native kit files and their manifest ship in: a package path under it is a native file. */
+export const NATIVE_DIR = 'native-dist';
+const MANIFEST_REL = `${NATIVE_DIR}/manifest.json`;
 
 export class NativeIntegrityError extends Error {
   readonly path: string;
