@@ -27,7 +27,7 @@ const markers = (text: string, opts?: { preview?: boolean }) => storyA11yOverrid
 const story = (id: string, exportName: string | undefined, extra: Partial<StoryIndexEntry> = {}): StoryIndexEntry =>
   ({ id, name: exportName ?? id, importPath: './src/B.stories.tsx', ...(exportName === undefined ? {} : { exportName }), ...extra });
 const runs = (ran: string[], failed: [string, string[]][] = [], other: [string, string][] = []): StoryRuns =>
-  ({ ran: new Set(ran), failed: new Map(failed), other: new Map(other) });
+  ({ ran: new Set(ran), failed: new Map(failed.map(([id, lines]) => [id, lines.map((text) => ({ text }))])), other: new Map(other) });
 
 // ---- finding 1: two stories, one unit id ----
 describe('unit id collisions (finding 1)', () => {

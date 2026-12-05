@@ -534,25 +534,50 @@ export function storyIndex(index: unknown): StoryIndexEntry[] {
   return out;
 }
 
-// addon-a11y's failure message lists each violation as a quoted line, `"<axe help> (<rule id>)"`.
-const VIOLATION = /^"(.+ \([a-z0-9-]+\))"$/;
+// addon-a11y's failure message (vitest-axe's toHaveNoViolations) has a block per violation and element: a header naming
+// the element, `Expected the HTML found at $('<target>') to have no violations:`, then the violation as a quoted line,
+// `"<axe help> (<rule id>)"`.
+const ELEMENT = /^Expected the HTML found at \$\('(.*)'\) to have no violations:$/;
+const VIOLATION = /^"(.+ \(([a-z0-9-]+)\))"$/;
+
+/** One line a failed story test reports: a violation (its axe rule, and the element when the message names it), or why it failed. */
+export interface FailureLine {
+  text: string;
+  rule?: string; // the axe rule id of a violation
+  element?: string; // the element's target, as the message names it
+}
 
 /**
- * What a failed story test reports, one line each: every violation addon-a11y names (`Elements must meet minimum color
- * contrast ratio thresholds (color-contrast)`), so two violations in one story stay two findings; and, for a failure that
- * names none (the story threw), the first line of its first failure message.
+ * What a failed story test reports: every violation addon-a11y names, once per element (`Elements must meet minimum
+ * color contrast ratio thresholds (color-contrast)` at `button`), so two violations in one story, or one violation at two
+ * elements, stay apart as the states page's axe findings do. When a violation's element isn't named, the story's one line
+ * names every violation (no rule, as for a failure that names none). For a failure that names none (the story threw), the
+ * first line of its first failure message.
  */
-export function failureLines(failureMessages: string[]): string[] {
+export function failureLines(failureMessages: string[]): FailureLine[] {
   const lines = failureMessages.flatMap((m) => m.replace(ANSI, '').split('\n').map((l) => l.trim()).filter((l) => l !== ''));
-  const violations = [...new Set(lines.flatMap((l) => VIOLATION.exec(l)?.[1] ?? []))];
-  if (violations.length > 0) return violations;
-  const first = lines[0];
-  return [first ?? 'the story test failed'];
+  const violations = new Map<string, FailureLine>();
+  let element: string | undefined;
+  for (const l of lines) {
+    const at = ELEMENT.exec(l);
+    if (at !== null) element = at[1];
+    const v = VIOLATION.exec(l);
+    if (v === null) continue;
+    const line: FailureLine = { text: v[1]!, rule: v[2]!, ...(element === undefined ? {} : { element }) };
+    violations.set(JSON.stringify([line.text, line.element ?? null]), line);
+    element = undefined; // a block names one violation: the next one needs its own header
+  }
+  const found = [...violations.values()];
+  if (found.length === 0) return [{ text: lines[0] ?? 'the story test failed' }];
+  // a violation whose element the message doesn't name can't be told apart from another of its rule: the story is one
+  // finding naming every violation, never fewer findings than it has
+  if (found.some((l) => l.element === undefined)) return [{ text: [...new Set(found.map((l) => l.text))].join('; ') }];
+  return found;
 }
 
 /** What one Vitest run says of the stories: the failed ones with `failureLines`, the ones it checked, and any other status. */
 export interface StoryRuns {
-  failed: Map<string, string[]>;
+  failed: Map<string, FailureLine[]>;
   ran: Set<string>; // passed or failed: addon-a11y checked the story
   other: Map<string, string>; // skipped, pending, todo, disabled: no check ran
 }
@@ -571,7 +596,7 @@ export function failedStories(report: unknown, index: StoryIndexEntry[], dir: st
   if (!isObject(report) || !Array.isArray(report.testResults)) throw new Error("not a Vitest JSON report (no 'testResults')");
   const byId = new Map(index.map((e) => [e.id, e]));
   const byPath = new Map(index.map((e) => [`${path.resolve(dir, e.importPath)}\0${e.name}`, e]));
-  const failed = new Map<string, string[]>();
+  const failed = new Map<string, FailureLine[]>();
   const ran = new Set<string>();
   const other = new Map<string, string>();
   let failedTests = 0;
@@ -631,7 +656,8 @@ export interface StoryRunInput {
 const storyUnitId = (entry: GalleryEntry, config: RenderConfig) => renderedUnitId('web', entry.component, entry.state, config);
 
 /**
- * Each story's unit in one Vitest run: `web/storybook-a11y` for each violation of a story whose test failed, and
+ * Each story's unit in one Vitest run: `web/storybook-a11y/<axe rule>` for each violation at each element addon-a11y
+ * names in a story whose test failed (`web/storybook-a11y` for a failure that names no violation), and
  * `web/storybook-a11y-override` for each override that covers it (its file's, by export name; every one of the file when
  * the index gives no export name; and the preview's). A story Vitest didn't check (no result, or a status other than
  * passed and failed) is that unit's error, naming its tags. Throws when two stories map to one unit: neither may hide the
@@ -658,8 +684,9 @@ export function storyUnits(input: StoryRunInput): Map<string, StoryA11yResult> {
     const findings: Finding[] = [];
     for (const line of result.failed.get(story.id) ?? []) {
       findings.push({
-        rule: 'web/storybook-a11y', scope: 'web', stage: 'rendered', file: input.fileOf(story), snippet: line, render: render(),
-        message: `addon-a11y reports a violation in this story, with parameters.a11y.test set to 'error': ${line}`,
+        rule: line.rule === undefined ? 'web/storybook-a11y' : `web/storybook-a11y/${line.rule}`, scope: 'web', stage: 'rendered',
+        file: input.fileOf(story), snippet: line.text, render: { ...render(), ...(line.element === undefined ? {} : { element: line.element }) },
+        message: `addon-a11y reports a violation in this story, with parameters.a11y.test set to 'error': ${line.text}`,
       });
     }
     const covering = [

@@ -25,6 +25,7 @@ import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-ad
 import type { AdapterContext } from '../../src/core/adapter.js';
 import { webOptionsSchema, type WebOptions } from '../../src/adapters/web/options.js';
 import { planUnits, unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
+import { failureLines, storyUnits } from '../../src/adapters/web/rendered/storybook-a11y.js';
 import type { ThemesManifest } from '../../src/adapters/web/tokens/output.js';
 
 // Real implementations, wrapped so a test can make one call reject. Every other export stays the original.
@@ -814,6 +815,59 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(r.evaluation.exitCode).toBe(0);
     expect(r.findings).toEqual([]);
     expect(units(r)).not.toContain(gone);
+  });
+
+  // PR #60, bug 2: addon-a11y's failure message names each violation of a story once per element, in vitest-axe's
+  // toHaveNoViolations format (installed @storybook/addon-a11y 10.6.x, matchers chunk): a block per (violation, node),
+  // `Expected the HTML found at $('<target>') to have no violations:`, the node's HTML, `Received:`, `"<help> (<rule>)"`,
+  // the fix summary; blocks of one violation joined by a blank line, violations by a rule of U+2500. Every message,
+  // selector and HTML below is a test input in that format.
+  it('two violations of one Storybook story are two findings with two ids: the unit fails with exit 1', async () => {
+    const root = await repo();
+    const block = (target: string, html: string, violation: string) =>
+      [`Expected the HTML found at $('${target}') to have no violations:`, '', `\u001b[90m${html}\u001b[39m`, '', 'Received:', '',
+        `\u001b[31m"${violation}"\u001b[39m`, '', '\u001b[33mFix any of the following:\u001b[39m', '\u001b[33m  test input\u001b[39m'].join('\n');
+    const contrast = 'Elements must meet minimum color contrast ratio thresholds (color-contrast)';
+    const message = [
+      'Error: expect(received).toHaveNoViolations(expected)', '',
+      [block('button', '<button>Save</button>', contrast), block('a', '<a href="/x">More</a>', contrast)].join('\n\n'),
+      block('input', '<input>', 'Form elements must have labels (label)'),
+      block('button', '<button>Save</button>', 'Buttons must have discernible text (button-name)'),
+    ].join('\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\n');
+    const story = { id: 'button--muted', name: 'Muted', importPath: './src/Button.stories.tsx', exportName: 'Muted' };
+    const byUnit = storyUnits({
+      stories: [{ entry: { component: 'Button', state: 'default', storyId: story.id }, story }],
+      result: { ran: new Set([story.id]), failed: new Map([[story.id, failureLines([message, message])]]), other: new Map() },
+      overrides: new Map(), preview: null, config: LIGHT, fileOf: () => 'src/Button.stories.tsx', why: 'test input',
+    });
+    const found = [...byUnit.values()].flatMap((r) => ('findings' in r ? r.findings : []));
+    expect(found.map((f) => [f.rule, f.render?.element])).toEqual([
+      ['web/storybook-a11y/color-contrast', 'button'], ['web/storybook-a11y/color-contrast', 'a'],
+      ['web/storybook-a11y/label', 'input'], ['web/storybook-a11y/button-name', 'button'],
+    ]);
+    const web = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web', { outcome: 'fail', findings: found })]) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(r.results.filter((x) => x.outcome === 'error')).toEqual([]);
+    expect(r.findings).toHaveLength(4);
+    expect(r.evaluation.exitCode).toBe(1);
+
+    // naming its element, a Storybook violation can now be accepted like a states-page one: the run passes
+    await accept(root, [found[0]!]);
+    const after = await go(root, {}, { deps: { adapters: [stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web', { outcome: 'fail', findings: [found[0]!] })]) })] } });
+    expect(after.findings.map((f) => [f.rule, f.baselined])).toEqual([['web/storybook-a11y/color-contrast', true]]);
+    expect(after.evaluation.exitCode).toBe(0);
+
+    // a message whose violations aren't each named with an element fails closed: one web/storybook-a11y finding naming
+    // them all, never dropped (test input: the same violations without their headers)
+    const bare = storyUnits({
+      stories: [{ entry: { component: 'Button', state: 'default', storyId: story.id }, story }],
+      result: { ran: new Set([story.id]), failed: new Map([[story.id, failureLines([message.replace(/Expected the HTML found at .*\n/g, '')])]]), other: new Map() },
+      overrides: new Map(), preview: null, config: LIGHT, fileOf: () => 'src/Button.stories.tsx', why: 'test input',
+    });
+    expect([...bare.values()].flatMap((x) => ('findings' in x ? x.findings : [])).map((f) => [f.rule, f.render?.element, f.snippet])).toEqual([[
+      'web/storybook-a11y', undefined,
+      'Elements must meet minimum color contrast ratio thresholds (color-contrast); Form elements must have labels (label); Buttons must have discernible text (button-name)',
+    ]]);
   });
 
   // A states page has no '#forced-colors' units either (PR #60). A baseline entry accepted from one names its element and

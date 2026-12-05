@@ -79,12 +79,12 @@ describe.skipIf(!SLOW)('runRendered on web-react, a Storybook gallery (pr, scope
     for (const u of component(pr, 'default')) expect(u.findings.filter((f) => f.rule.startsWith('web/storybook-a11y')), show([u])).toEqual([]);
   });
 
-  it('Button/muted has web/storybook-a11y on every component unit, its snippet a violation line', () => {
+  it('Button/muted has web/storybook-a11y/color-contrast at its button on every component unit, its snippet a violation line', () => {
     const units = component(pr, 'muted');
     for (const u of units) {
       expect(u.outcome, show([u])).toBe('fail');
-      const found = u.findings.filter((f) => f.rule === 'web/storybook-a11y');
-      expect(found.length, show([u])).toBeGreaterThan(0);
+      const found = u.findings.filter((f) => f.rule.startsWith('web/storybook-a11y/'));
+      expect(found.map((f) => [f.rule, f.render!.element]), show([u])).toEqual([['web/storybook-a11y/color-contrast', 'button[type="button"]']]);
       for (const f of found) {
         expect(f).toMatchObject({ scope: 'web', stage: 'rendered', file: STORIES, render: { component: 'Button', state: 'muted' } });
         expect(f.render!.check).toBeUndefined();
@@ -96,7 +96,7 @@ describe.skipIf(!SLOW)('runRendered on web-react, a Storybook gallery (pr, scope
   it('Button/disabled carries the reasoned override, not the hidden violation', () => {
     const units = component(pr, 'disabled');
     for (const u of units) {
-      expect(u.findings.filter((f) => f.rule === 'web/storybook-a11y'), show([u])).toEqual([]);
+      expect(u.findings.filter((f) => f.rule === 'web/storybook-a11y' || f.rule.startsWith('web/storybook-a11y/')), show([u])).toEqual([]);
       const over = u.findings.filter((f) => f.rule === 'web/storybook-a11y-override');
       expect(over, show([u])).toHaveLength(1);
       expect(over[0]).toMatchObject({

@@ -277,20 +277,36 @@ const MUTED = [
 ].join('\n');
 
 describe('failureLines', () => {
-  it('gives one line per violation addon-a11y names, without colour codes', () => {
-    expect(failureLines([MUTED])).toEqual([
-      'Elements must meet minimum color contrast ratio thresholds (color-contrast)',
-      'Form elements must have labels (label)',
+  // test input in vitest-axe's toHaveNoViolations format (the installed addon-a11y's matcher): one block per violation and element
+  const block = (target: string, violation: string) =>
+    [`Expected the HTML found at $('${target}') to have no violations:`, '', '<b>test input</b>', '', 'Received:', '', `\u001b[31m"${violation}"\u001b[39m`].join('\n');
+  const CONTRAST = 'Elements must meet minimum color contrast ratio thresholds (color-contrast)';
+
+  it('gives one line per violation and element addon-a11y names, with its axe rule, without colour codes', () => {
+    const message = [block('button[type="button"]', CONTRAST), block('a', CONTRAST), block('input', 'Form elements must have labels (label)')].join('\n\n');
+    expect(failureLines([message])).toEqual([
+      { text: CONTRAST, rule: 'color-contrast', element: 'button[type="button"]' },
+      { text: CONTRAST, rule: 'color-contrast', element: 'a' },
+      { text: 'Form elements must have labels (label)', rule: 'label', element: 'input' },
     ]);
   });
 
-  it('gives the first line of the first message for a failure that names no violation', () => {
-    expect(failureLines(['\n  \u001b[31mTypeError: x is not a function\u001b[39m\n    at story.tsx:3'])).toEqual(['TypeError: x is not a function']);
-    expect(failureLines([])).toEqual(['the story test failed']);
+  it('names every violation in one line when the message leaves one without its element: never fewer findings than it has', () => {
+    // MUTED's label violation has no header of its own
+    expect(failureLines([MUTED])).toEqual([{
+      text: 'Elements must meet minimum color contrast ratio thresholds (color-contrast); Form elements must have labels (label)',
+    }]);
   });
 
-  it('lists a violation once when two messages repeat it', () => {
-    expect(failureLines([MUTED, MUTED])).toHaveLength(2);
+  it('gives the first line of the first message for a failure that names no violation', () => {
+    expect(failureLines(['\n  \u001b[31mTypeError: x is not a function\u001b[39m\n    at story.tsx:3'])).toEqual([{ text: 'TypeError: x is not a function' }]);
+    expect(failureLines([])).toEqual([{ text: 'the story test failed' }]);
+  });
+
+  it('lists a violation at an element once when two messages repeat it', () => {
+    const message = [block('button', CONTRAST), block('a', CONTRAST)].join('\n\n');
+    expect(failureLines([message, message])).toHaveLength(2);
+    expect(failureLines([MUTED, MUTED])).toHaveLength(1);
   });
 });
 
