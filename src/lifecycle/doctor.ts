@@ -1,0 +1,472 @@
+// `izzy-ds doctor` (spec §9.5, Plan 3 Task 22): read-only. One runCheck call with `readOnly: true`, then one report per
+// area. Nothing here writes: every file is read through safe-fs, the trust record through verifyTrust, the home's tags
+// through listHomeTags (a `git ls-remote`). An area that can't run (no config, no registry, no manifest, a file that
+// doesn't parse) is one `problem` item naming why, and every other area still reports.
+//
+// Every message is stored text: an izzy-ds command in it is cliCommand's form (`npx izzy-ds@<version>` or the project's
+// launcher), which the CLI rewrites for the reader's terminal (printedTexts).
+import path from 'node:path';
+import semver from 'semver';
+import { BASELINE_PATH } from '../check/baseline.js';
+import type { CheckReport } from '../check/report.js';
+import { runCheck } from '../check/run.js';
+import type { Adapter } from '../core/adapter.js';
+import { ConfigError, FILE_FIELD, loadConfig, type Config } from '../core/config.js';
+import { isCI } from '../core/env.js';
+import { homeLayout } from '../core/layout.js';
+import { evaluate } from '../core/outcomes.js';
+import { loadRegistry, REGISTRY_PATH } from '../core/registry.js';
+import { readBytesSafe, sha256 } from '../core/safe-fs.js';
+import { requiredStandardTokens } from '../core/standard-tokens.js';
+import type { CheckUnitResult, Finding, Level, Platform, Scope, Stage } from '../core/types.js';
+import { isMissing, pathExists, readTextOptional } from './errno.js';
+import { listHomeTags, type GitRunner } from './home/git.js';
+import { checkImpeccableRecord, IMPECCABLE_RELEASES } from './impeccable.js';
+import { cliCommand, isStrictSemver, kitVersion } from './package.js';
+import { findBlock } from './plan/blocks.js';
+import { loadJournal } from './plan/journal.js';
+import { loadManifest, MANIFEST_PATH, type KitManifest } from './plan/manifest.js';
+import { HOOK_HOSTS, isKitHookHandler } from './plan/ownership.js';
+import type { AgentId } from './plan/types.js';
+import { verifyTrust } from './trust/store.js';
+import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
+
+export type DoctorArea = 'outputs' | 'specs' | 'tokens' | 'versions' | 'hooks' | 'trust' | 'home' | 'styling' | 'readiness' | 'kit' | 'product' | 'ci-only';
+export interface DoctorItem {
+  area: DoctorArea;
+  status: 'ok' | 'problem' | 'info';
+  message: string;
+}
+export interface Readiness {
+  scope: Scope;
+  level: Level;
+  next: Level | null;
+  ready: boolean;
+  blockers: string[];
+}
+export interface DoctorOptions {
+  rendered: boolean;
+  offline: boolean;
+}
+export interface DoctorDeps {
+  runCheck?: typeof runCheck;
+  adapters: readonly Adapter[];
+  git?: GitRunner;
+  pkgRoot?: string;
+  env?: NodeJS.ProcessEnv; // the trust lookup's and the CI test's environment; default process.env
+}
+export interface Diagnosis {
+  items: DoctorItem[];
+  // the config the run read (null when it can't be read) and whether runCheck threw: the CLI's exit code 2
+  config: Config | null;
+  checkFailed: boolean;
+}
+
+// The order the areas are reported in: the plan's (Task 22).
+export const DOCTOR_AREAS: readonly DoctorArea[] = ['outputs', 'specs', 'tokens', 'versions', 'hooks', 'trust', 'home', 'styling', 'readiness', 'kit', 'product', 'ci-only'];
+
+const NEXT: Record<Level, Level | null> = { observe: 'baseline', baseline: 'strict', strict: null };
+const RENDERED_NOT_RUN = 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)';
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * The blockers the rendered stage puts on a platform's move to strict (spec §9.2 step 5: galleries that exist and
+ * render): [] only when `evidence` is a whole-repo run past the edit tier that ran the rendered stage, and every one of
+ * `scope`'s rendered units ran there or is skipped only because it runs in CI. At strict every such unit blocks, whatever
+ * the scope's gaps say.
+ */
+export function renderedBlockers(evidence: CheckReport | null, scope: Platform): string[] {
+  if (evidence === null || evidence.tier === 'edit' || !evidence.scope.all || !evidence.stages.includes('rendered')) return [RENDERED_NOT_RUN];
+  const skipped = new Set(evidence.evaluation.skippedLocally.map((u) => u.unit));
+  return evidence.results.filter((r) => r.scope === scope && r.stage === 'rendered' && r.outcome === 'not-run' && !skipped.has(r.unit)).map((r) => `not-run: ${r.unit}`);
+}
+
+// A finding's identity in the report: its fingerprint id (every finding in a report's results is fingerprinted).
+const idOf = (f: Finding): string | undefined => (f as { id?: unknown }).id as string | undefined;
+
+/**
+ * How ready each scope is to move up one level (spec §9.2 step 5), from a whole-repo report.
+ * - observe → baseline: the baseline file exists, the scope has no observed or new finding, and each of its not-run units
+ *   is listed in its gaps (a unit that only runs in CI excepted).
+ * - baseline → strict: Plan 0's evaluate of the scope's units at `{ level: 'strict', gaps: [] }` exits 0 (a finding counts
+ *   as baselined when the report didn't count it new or observed), and, for a platform, renderedBlockers is empty.
+ * Blockers: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two rules see is listed once.
+ */
+export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: CheckReport | null): Readiness[] {
+  const unbaselined = new Set([...report.evaluation.newFindings, ...report.evaluation.observed].map(idOf).filter((id) => id !== undefined));
+  const isBaselined = (f: Finding) => {
+    const id = idOf(f);
+    return id !== undefined && !unbaselined.has(id);
+  };
+  const scopes: { scope: Scope; level: Level; gaps: readonly { unit: string }[] }[] = [{ scope: 'core', level: config.core.level, gaps: config.core.gaps }];
+  for (const p of ['web', 'ios', 'android'] as const) {
+    const pc = config.platforms[p];
+    if (pc !== undefined) scopes.push({ scope: p, level: pc.level, gaps: pc.gaps });
+  }
+  const skippedLocally = new Set(report.evaluation.skippedLocally.map((u) => u.unit));
+  return scopes.map(({ scope, level, gaps }) => {
+    const next = NEXT[level];
+    if (next === null) return { scope, level, next, ready: false, blockers: [] };
+    const units = report.results.filter((r) => r.scope === scope);
+    const failing = new Set<string>();
+    const errors: string[] = [];
+    const notRun: string[] = [];
+    const lead: string[] = [];
+    if (next === 'baseline') {
+      if (!baselineExists) lead.push(`no baseline (${BASELINE_PATH})`);
+      const gapped = new Set(gaps.map((g) => g.unit));
+      for (const r of units) {
+        if (r.outcome === 'error') errors.push(r.unit);
+        else if (r.outcome === 'not-run' && !gapped.has(r.unit) && !skippedLocally.has(r.unit)) notRun.push(r.unit);
+        else if (r.outcome === 'fail' && r.findings.length === 0) failing.add(r.unit);
+        if (r.findings.some((f) => !isBaselined(f))) failing.add(r.unit);
+      }
+    } else {
+      const ev = evaluate(units, { [scope]: { level: 'strict', gaps: [] } }, isBaselined, { ci: isCI() });
+      const newOnes = new Set(ev.newFindings);
+      for (const r of ev.blockingFails) failing.add(r.unit);
+      for (const r of units) if (r.findings.some((f) => newOnes.has(f))) failing.add(r.unit);
+      errors.push(...ev.errors.map((r) => r.unit));
+      notRun.push(...ev.blockingNotRun.map((r) => r.unit));
+    }
+    for (const u of [...errors, ...notRun]) failing.delete(u);
+    const blockers = [...lead];
+    if (failing.size > 0) blockers.push(plural(failing.size, 'failing unit'));
+    blockers.push(...errors.map((u) => `error: ${u}`), ...notRun.map((u) => `not-run: ${u}`));
+    if (next === 'strict' && scope !== 'core') blockers.push(...renderedBlockers(renderedEvidence, scope));
+    const unique = [...new Set(blockers)];
+    return { scope, level, next, ready: unique.length === 0, blockers: unique };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the areas
+
+const item = (area: DoctorArea, status: DoctorItem['status'], message: string): DoctorItem => ({ area, status, message });
+
+// One line from a unit: its findings' messages, else its detail.
+function unitText(r: CheckUnitResult): string {
+  const said = r.findings.length > 0 ? r.findings.map((f) => f.message).join('; ') : (r.detail ?? r.outcome);
+  return `${r.unit}: ${said}`;
+}
+const isCompatUnit = (u: string): boolean => /^(web|ios|android):compat(:|$)/.test(u);
+const STAGE_AREA: Partial<Record<Stage, DoctorArea>> = { freshness: 'outputs', spec: 'specs' };
+
+function checkAreas(report: CheckReport): DoctorItem[] {
+  const out: DoctorItem[] = [];
+  const bad = (r: CheckUnitResult) => r.outcome === 'fail' || r.outcome === 'error' || r.findings.length > 0;
+  for (const [stage, area] of Object.entries(STAGE_AREA) as [Stage, DoctorArea][]) {
+    const units = report.results.filter((r) => r.stage === stage && !isCompatUnit(r.unit));
+    const problems = units.filter(bad);
+    if (problems.length > 0) out.push(...problems.map((r) => item(area, 'problem', unitText(r))));
+    else if (units.length > 0) out.push(item(area, 'ok', stage === 'freshness' ? 'the generated outputs are up to date' : 'the specs name only tokens and files that exist'));
+  }
+  // an error unit of another stage that isn't a compat one (the check couldn't read the config, say) is an outputs problem
+  for (const r of report.results) {
+    if (r.outcome === 'error' && STAGE_AREA[r.stage] === undefined && !isCompatUnit(r.unit) && r.scope === 'core') out.push(item('outputs', 'problem', unitText(r)));
+  }
+  for (const r of report.results) if (isCompatUnit(r.unit) && r.outcome === 'error') out.push(item('versions', 'problem', unitText(r)));
+  for (const u of report.evaluation.skippedLocally) out.push(item('ci-only', 'info', `${u.unit} runs in CI only`));
+  return out;
+}
+
+async function tokensArea(root: string, config: Config, cli: string): Promise<DoctorItem[]> {
+  const registryRoot = path.join(root, ...homeLayout(config).registryRoot.split('/'));
+  const at = path.posix.join(homeLayout(config).registryRoot, REGISTRY_PATH).replace(/^\.\//, '');
+  let names: Set<string>;
+  try {
+    names = new Set((await loadRegistry(registryRoot)).tokens.map((t) => t.name));
+  } catch (e) {
+    if (isMissing(e)) {
+      const fix = config.role === 'consumer' ? `run ${cli} sync` : `run ${cli} build`;
+      return [item('outputs', 'problem', `no token registry at ${at}; ${fix}`)];
+    }
+    return [item('tokens', 'problem', `the registry can't be read: ${messageOf(e)}`)];
+  }
+  const missing = requiredStandardTokens(config.outputs).filter((t) => !names.has(t.name));
+  if (missing.length === 0) return [item('tokens', 'ok', 'the registry holds every required standard token')];
+  return missing.map((t) => item('tokens', 'problem', `required standard token ${t.name} is missing from the registry (${t.purpose})`));
+}
+
+async function readManifest(root: string): Promise<{ manifest: KitManifest | null; problem: string | null }> {
+  try {
+    if (!(await pathExists(path.join(root, ...MANIFEST_PATH.split('/'))))) return { manifest: null, problem: null };
+    return { manifest: await loadManifest(root), problem: null };
+  } catch (e) {
+    return { manifest: null, problem: messageOf(e) };
+  }
+}
+
+async function versionsArea(root: string, manifest: KitManifest, cli: string, packageDir: string, pkgRoot: string | undefined): Promise<DoctorItem[]> {
+  const out: DoctorItem[] = [];
+  for (const f of await checkImpeccableRecord(root, manifest, cli, packageDir)) {
+    if (f.state === 'drift' && f.message !== null) out.push(item('versions', 'problem', f.message));
+    else if (f.state === 'unrecorded' && f.message !== null) out.push(item('versions', 'info', f.message));
+  }
+  const running = kitVersion(pkgRoot);
+  const recorded = manifest.kit;
+  if (!isStrictSemver(recorded)) {
+    out.push(item('versions', 'problem', `${MANIFEST_PATH}: kit ${JSON.stringify(recorded)} is not an exact semver version; it records the izzy-ds that set up this repo, so restore it from version control`));
+  } else if (semver.lt(recorded, running)) {
+    out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded} and izzy-ds ${running} is running; run ${cli} update`));
+  } else if (semver.gt(recorded, running)) {
+    out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded}, newer than the running izzy-ds ${running}; install izzy-ds ${recorded} in this project`));
+  } else out.push(item('versions', 'ok', `the kit files match the running izzy-ds ${running}`));
+  return out;
+}
+
+const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+// Every handler under a hook file's `hooks.<event>`: a group's `hooks` entries, or a bare handler.
+function handlersOf(doc: unknown, event?: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const [e, list] of Object.entries(objectOf(objectOf(doc)['hooks']))) {
+    if (event !== undefined && e !== event) continue;
+    for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
+      const group = objectOf(entry);
+      out.push(group);
+      if (Array.isArray(group['hooks'])) out.push(...(group['hooks'] as unknown[]).map(objectOf));
+    }
+  }
+  return out;
+}
+
+async function readJson(root: string, rel: string): Promise<{ doc: unknown } | { missing: true } | { problem: string }> {
+  let text: string | null;
+  try {
+    text = await readTextOptional(root, rel);
+  } catch (e) {
+    return { problem: `${rel} can't be read: ${messageOf(e)}` };
+  }
+  if (text === null) return { missing: true };
+  try {
+    return { doc: JSON.parse(text) as unknown };
+  } catch (e) {
+    return { problem: `${rel} can't be read as JSON: ${messageOf(e)}` };
+  }
+}
+
+async function hooksArea(root: string, manifest: KitManifest | null, cli: string, packageDir: string): Promise<DoctorItem[]> {
+  const out: DoctorItem[] = [];
+  let hosts = 0;
+  for (const host of HOOK_HOSTS) {
+    const read = await readJson(root, host);
+    if ('missing' in read) continue;
+    hosts++;
+    if ('problem' in read) out.push(item('hooks', 'problem', read.problem));
+    else if (handlersOf(read.doc).some(isKitHookHandler)) out.push(item('hooks', 'ok', `${host} runs the izzy-ds hook`));
+    else out.push(item('hooks', 'problem', `${host} has no izzy-ds hook, so agent edits aren't checked; run ${cli} update to add it again`));
+  }
+  if (hosts === 0) out.push(item('hooks', 'info', `no agent hook file (${HOOK_HOSTS.join(', ')}): no agent runs the izzy-ds hook here`));
+  // impeccable's own hooks, from its release table, for each agent the manifest records an install for
+  const record = manifest?.impeccable;
+  const release = record === undefined ? undefined : IMPECCABLE_RELEASES[record.installer];
+  if (record !== undefined && release === undefined) {
+    out.push(item('hooks', 'info', `impeccable ${record.installer}'s hook files aren't known to this izzy-ds, so they aren't checked`));
+  }
+  const dirFlag = packageDir === '.' ? '' : ` --package-dir ${packageDir}`;
+  for (const agent of Object.keys(record?.bundles ?? {}) as AgentId[]) {
+    for (const listing of release?.hooks[agent] ?? []) {
+      const read = await readJson(root, listing.file);
+      const again = `run ${cli} init${dirFlag} --agents ${agent} to install it again`;
+      if ('problem' in read) out.push(item('hooks', 'problem', read.problem));
+      else if ('missing' in read || !handlersOf(read.doc, listing.event).some((h) => h['command'] === listing.command)) {
+        out.push(item('hooks', 'problem', `${listing.file} is missing impeccable's ${listing.event} hook; ${again}`));
+      }
+    }
+  }
+  return dedupe(out);
+}
+
+function dedupe(items: DoctorItem[]): DoctorItem[] {
+  const seen = new Set<string>();
+  return items.filter((i) => {
+    const key = JSON.stringify(i);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string): Promise<DoctorItem[]> {
+  // one verifyTrust call: it hashes the installed kit, about a second on a real project
+  const status = await verifyTrust(root, env);
+  if (status.trusted) return [item('trust', 'ok', 'this repo is trusted on this machine, so the agent hooks run here')];
+  const advice = `to let the agent hooks run here, run ${cli} trust in a terminal`;
+  const reasons = status.reasons.length > 0 ? status.reasons : ['this repo is not trusted on this machine'];
+  return reasons.map((r) => item('trust', 'problem', `${r}; ${advice}`));
+}
+
+const HOME_TAG = /^izzy-ds-home@(.+)$/;
+async function homeArea(root: string, config: Config, opts: DoctorOptions, cli: string, git: GitRunner | undefined): Promise<DoctorItem[]> {
+  if (config.role !== 'consumer' || config.home === undefined) return [];
+  if (opts.offline) return [item('home', 'info', 'not checked (--offline)')];
+  const pinned = HOME_TAG.exec(config.home.ref)?.[1];
+  if (pinned === undefined || semver.valid(pinned) === null) {
+    return [item('home', 'info', `pinned to ${config.home.ref}, which isn't a release tag (izzy-ds-home@<version>), so izzy-ds can't tell whether it is behind`)];
+  }
+  let tags: string[];
+  try {
+    tags = await listHomeTags(root, config.home.url, git);
+  } catch (e) {
+    return [item('home', 'problem', `the home's releases can't be listed: ${messageOf(e)}`)];
+  }
+  const versions = tags.map((t) => HOME_TAG.exec(t)?.[1]).filter((v): v is string => v !== undefined && semver.valid(v) !== null);
+  const newest = versions.sort(semver.rcompare)[0];
+  if (newest !== undefined && semver.gt(newest, pinned)) {
+    const tag = `izzy-ds-home@${newest}`;
+    return [item('home', 'problem', `behind its home: pinned to ${config.home.ref}, and the home has ${tag}; run ${cli} sync --ref ${tag}`)];
+  }
+  return [item('home', 'ok', `pinned to ${config.home.ref}, the home's newest release`)];
+}
+
+async function stylingArea(root: string, config: Config, adapters: readonly Adapter[]): Promise<DoctorItem[]> {
+  const out: DoctorItem[] = [];
+  for (const adapter of adapters) {
+    if (config.platforms[adapter.platform] === undefined) continue;
+    if (adapter.scanNotBuilt) {
+      out.push(item('styling', 'info', `${adapter.platform}: unsupported styling isn't reported: this version has no ${adapter.platform} scan`));
+      continue;
+    }
+    try {
+      const scan = await adapter.scan(root);
+      for (const u of scan.unsupported) out.push(item('styling', 'info', `${adapter.platform}: ${u} isn't checked by izzy-ds in this version`));
+    } catch (e) {
+      out.push(item('styling', 'problem', `${adapter.platform}: the scan for unsupported styling failed: ${messageOf(e)}`));
+    }
+  }
+  return out;
+}
+
+function readinessArea(config: Config, report: CheckReport, baselineExists: boolean, rendered: boolean): DoctorItem[] {
+  return readiness(config, report, baselineExists, rendered ? report : null).map((r) => {
+    if (r.next === null) return item('readiness', 'info', `${r.scope}: at ${r.level}, the highest level`);
+    const move = `${r.scope}: ${r.level} → ${r.next}`;
+    return item('readiness', 'info', r.ready ? `${move} ready` : `${move} not ready: ${r.blockers.join('; ')}`);
+  });
+}
+
+async function kitArea(root: string, manifest: KitManifest | null, manifestProblem: string | null, cli: string): Promise<DoctorItem[]> {
+  const out: DoctorItem[] = [];
+  if (manifestProblem !== null) out.push(item('kit', 'problem', manifestProblem));
+  else if (manifest === null) out.push(item('kit', 'problem', `no izzy-ds manifest (${MANIFEST_PATH}): izzy-ds hasn't set up this repo; run ${cli} init`));
+  else {
+    for (const [p, entry] of Object.entries(manifest.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      try {
+        if (sha256(await readBytesSafe(root, p)) !== entry.digest) out.push(item('kit', 'problem', `${p} modified locally`));
+      } catch (e) {
+        out.push(item('kit', 'problem', isMissing(e) ? `${p} is missing (izzy-ds set it up)` : `${p} can't be read: ${messageOf(e)}`));
+      }
+    }
+  }
+  try {
+    if ((await loadJournal(root)).pending !== null) out.push(item('kit', 'problem', `an izzy-ds apply didn't finish; run ${cli} apply --rollback`));
+  } catch (e) {
+    out.push(item('kit', 'problem', `the journal can't be read: ${messageOf(e)}`));
+  }
+  if (out.length === 0) out.push(item('kit', 'ok', 'every kit file is as izzy-ds set it up, and no apply is pending'));
+  return out;
+}
+
+async function productArea(root: string, config: Config, cli: string): Promise<DoctorItem[]> {
+  if (config.role === 'consumer') return []; // its PRODUCT.md is the home's copy, which sync verifies
+  let text: string | null;
+  try {
+    text = await readTextOptional(root, PRODUCT_PATH);
+  } catch (e) {
+    return [item('product', 'problem', `${PRODUCT_PATH} can't be read: ${messageOf(e)}`)];
+  }
+  const fix = `run ${cli} update`;
+  if (text === null) return [item('product', 'problem', `there is no ${PRODUCT_PATH}; ${fix}`)];
+  let found;
+  try {
+    found = findBlock(text, PRODUCT_PATH, PRODUCT_FACTS_MARKER);
+  } catch (e) {
+    return [item('product', 'problem', `${PRODUCT_PATH}'s product-facts block can't be read: ${messageOf(e)}`)];
+  }
+  if (found === null) return [item('product', 'problem', `${PRODUCT_PATH} has no product-facts block; ${fix}`)];
+  if (found.content !== productFactsBlock(config)) return [item('product', 'problem', `${PRODUCT_PATH}'s product facts don't match .izzy-ds/config.json; ${fix}`)];
+  return [item('product', 'ok', `${PRODUCT_PATH}'s product facts match .izzy-ds/config.json`)];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+const configText = (e: unknown): string => {
+  if (e instanceof ConfigError) {
+    if (e.field === FILE_FIELD) return e.message;
+    const prefix = `${e.field}: `;
+    return `config error at ${e.field}: ${e.message.startsWith(prefix) ? e.message.slice(prefix.length) : e.message}`;
+  }
+  const field = (e as { field?: unknown }).field;
+  return typeof field === 'string' && e instanceof Error && e.name === 'BaselineError' ? `baseline error at ${field}: ${e.message}` : messageOf(e);
+};
+
+/** Every area's items, in DOCTOR_AREAS order, with the config read and whether runCheck threw (the CLI's exit code 2). */
+export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDeps): Promise<Diagnosis> {
+  const env = deps.env ?? process.env;
+  const items: DoctorItem[] = [];
+  const guard = async (area: DoctorArea, f: () => Promise<DoctorItem[]> | DoctorItem[]) => {
+    try {
+      items.push(...(await f()));
+    } catch (e) {
+      items.push(item(area, 'problem', `${area} couldn't be checked: ${messageOf(e)}`));
+    }
+  };
+
+  let config: Config | null = null;
+  try {
+    config = await loadConfig(root);
+  } catch {
+    // runCheck reads it again and throws the same error, which the outputs area reports once
+  }
+  const packageDir = config?.packageDir ?? '.';
+  let cli: string;
+  try {
+    cli = await cliCommand(root, packageDir, deps.pkgRoot);
+  } catch {
+    cli = `npx izzy-ds@${kitVersion(deps.pkgRoot)}`;
+  }
+
+  let report: CheckReport | null = null;
+  let checkFailed = false;
+  const stages: Stage[] = ['freshness', 'spec', 'source', ...(opts.rendered ? (['rendered'] as Stage[]) : [])];
+  try {
+    report = await (deps.runCheck ?? runCheck)({ root, tier: 'pr', scope: { all: true }, stages }, { readOnly: true, env });
+  } catch (e) {
+    checkFailed = true;
+    items.push(item('outputs', 'problem', `the check could not run: ${configText(e)}`));
+  }
+  if (report !== null) items.push(...checkAreas(report));
+
+  const { manifest, problem: manifestProblem } = await readManifest(root);
+  if (config !== null) {
+    const c = config;
+    await guard('tokens', () => tokensArea(root, c, cli));
+  }
+  if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot));
+  await guard('hooks', () => hooksArea(root, manifest, cli, packageDir));
+  await guard('trust', () => trustArea(root, env, cli));
+  if (config !== null) {
+    const c = config;
+    await guard('home', () => homeArea(root, c, opts, cli, deps.git));
+    await guard('styling', () => stylingArea(root, c, deps.adapters));
+    if (report !== null) {
+      const r = report;
+      await guard('readiness', async () => readinessArea(c, r, await pathExists(path.join(root, ...BASELINE_PATH.split('/'))), opts.rendered));
+    }
+  }
+  await guard('kit', () => kitArea(root, manifest, manifestProblem, cli));
+  if (config !== null) {
+    const c = config;
+    await guard('product', () => productArea(root, c, cli));
+  }
+
+  const order = (a: DoctorArea) => DOCTOR_AREAS.indexOf(a);
+  items.sort((a, b) => order(a.area) - order(b.area)); // stable: each area keeps its own order
+  return { items, config, checkFailed };
+}
+
+/** Every area's items (spec §9.5). Read-only. */
+export async function runDoctor(root: string, opts: DoctorOptions, deps: DoctorDeps): Promise<DoctorItem[]> {
+  return (await diagnose(root, opts, deps)).items;
+}

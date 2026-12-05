@@ -1,0 +1,665 @@
+// `izzy-ds doctor` (Plan 3 Task 22, spec §9.5): read-only, every area reported, one runCheck call. Every config, report,
+// registry, manifest, journal, hook file and home repository below is a test input; the reports are run through Plan 0's
+// own `evaluate`, so their evaluations are the ones runCheck would give those results.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { doctorCommand } from '../../src/cli/commands/doctor.js';
+import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
+import { buildProgram } from '../../src/cli/program.js';
+import type { FingerprintedFinding } from '../../src/check/baseline.js';
+import type { CheckReport } from '../../src/check/report.js';
+import type { runCheck } from '../../src/check/run.js';
+import { ConfigError, parseConfig, policiesOf, type Config } from '../../src/core/config.js';
+import { evaluate } from '../../src/core/outcomes.js';
+import { requiredStandardTokens, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
+import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
+import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../src/lifecycle/doctor.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
+import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
+import { computeTrustSnapshot, recordTrust } from '../../src/lifecycle/trust/store.js';
+import { tempDir } from '../helpers/temp.js';
+import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
+import { platformNames } from '../../src/core/names.js';
+import type { Registry } from '../../src/core/registry.js';
+import { git, isolateGit } from '../support/git.js';
+import { lifecycleStub, scanNotBuiltStub } from './helpers/adapter-stub.js';
+import { installKit } from './helpers/install-kit.js';
+import { cliAt, STORED_CLI } from './helpers/printed.js';
+
+const KIT = kitVersion();
+const HOOK_CLAUDE = {
+  hooks: {
+    PostToolUse: [
+      {
+        matcher: 'Edit|Write',
+        hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/node_modules/izzy-ds/dist/cli/index.js', 'hook', '--agent', 'claude-code', '--source', 'project'] }],
+      },
+    ],
+  },
+};
+const ALL_NAMES = requiredStandardTokens(['web', 'ios', 'android']).map((t) => t.name);
+// a registry holding these standard tokens, each with its standard type (a test input)
+function registryOf(names: string[]): Registry {
+  const tokens = names.map((name) => {
+    const type = STANDARD_TOKENS.find((t) => t.name === name)!.type;
+    return { name, type, tier: 'semantic' as const, names: platformNames(name, type, 'izzy'), aliases: [] };
+  });
+  return { version: 1, prefix: 'izzy', tokens, generated: { web: [], ios: [], android: [] } };
+}
+
+// a project's config, as a test input: a home-and-consumer repo with web at observe unless `over` says otherwise
+function configJson(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    version: 1,
+    role: 'both',
+    prefix: 'izzy',
+    sourceLocale: 'en',
+    locales: ['en', 'fr'],
+    a11yLevel: 'AA',
+    core: { level: 'observe' },
+    platforms: { web: { level: 'observe', source: ['src/**/*.css'] } },
+    outputs: ['web'],
+    ...over,
+  };
+}
+
+interface Repo {
+  root: string;
+  env: NodeJS.ProcessEnv;
+  config: Config;
+}
+const repos: string[] = [];
+
+async function setUp(opts: { config?: Record<string, unknown>; registry?: string[] | null; manifest?: Record<string, unknown> | null; product?: boolean } = {}): Promise<Repo> {
+  const json = opts.config ?? configJson();
+  const root = fs.realpathSync.native(await makeRepo({ '.izzy-ds/config.json': JSON.stringify(json, null, 2) }));
+  repos.push(root);
+  const config = parseConfig(JSON.stringify(json));
+  const registry = opts.registry === undefined ? ALL_NAMES : opts.registry;
+  const registryRoot = config.role === 'consumer' ? '.izzy-ds/home' : '.';
+  if (registry !== null) await writeRepoFile(root, path.posix.join(registryRoot, 'tokens-dist/registry.json'), JSON.stringify(registryOf(registry)));
+  const manifest = opts.manifest === undefined ? { version: 1, kit: KIT, files: {}, blocks: {} } : opts.manifest;
+  if (manifest !== null) await writeRepoFile(root, '.izzy-ds/manifest.json', JSON.stringify(manifest));
+  if (opts.product !== false && config.role !== 'consumer') {
+    await writeRepoFile(root, 'PRODUCT.md', upsertBlock('# Product (test input)\n', 'PRODUCT.md', 'izzy-ds-product', productFactsBlock(config)));
+  }
+  const home = tempDir('izzy-ds-doctor-user-');
+  repos.push(home);
+  return { root, env: { XDG_CONFIG_HOME: path.join(home, 'config') }, config };
+}
+
+function fingerprinted(id: string, scope: CheckUnitResult['scope'], stage: Stage, message: string): FingerprintedFinding {
+  return {
+    rule: `${scope}/test-rule`,
+    scope,
+    stage,
+    message,
+    file: 'src/a.css',
+    id,
+    identity: { kind: 'source', rule: `${scope}/test-rule`, file: 'src/a.css', symbol: '', snippetHash: id, occurrence: 0 },
+    baselined: false,
+  };
+}
+const unit = (u: string, scope: CheckUnitResult['scope'], stage: Stage, outcome: CheckUnitResult['outcome'], extra: Partial<CheckUnitResult> = {}): CheckUnitResult => ({
+  unit: u,
+  scope,
+  stage,
+  outcome,
+  findings: [],
+  ...extra,
+});
+
+// A report as runCheck builds it for these results: Plan 0's evaluate under the config's policies, `baselined` ids
+// counted as in the baseline.
+function report(results: CheckUnitResult[], config: Config, over: Partial<CheckReport> = {}, baselined: readonly string[] = []): CheckReport {
+  const stages = over.stages ?? (['freshness', 'spec', 'source'] as Stage[]);
+  const evaluation = evaluate(results, policiesOf(config), (f) => baselined.includes((f as FingerprintedFinding).id), { ci: false });
+  return {
+    version: 1,
+    tier: 'pr',
+    stages,
+    scope: { all: true },
+    results,
+    findings: results.flatMap((r) => r.findings as FingerprintedFinding[]),
+    suppressions: [],
+    evaluation,
+    coverage: { stages, affected: 'all', platforms: {} },
+    complete: [],
+    renderedComplete: [],
+    withheld: [],
+    ...over,
+  };
+}
+
+function stubCheck(r: CheckReport | Error): { fn: typeof runCheck; calls: { opts: Parameters<typeof runCheck>[0]; extras: Parameters<typeof runCheck>[1] }[] } {
+  const calls: { opts: Parameters<typeof runCheck>[0]; extras: Parameters<typeof runCheck>[1] }[] = [];
+  const fn = (async (opts, extras) => {
+    calls.push({ opts, extras });
+    if (r instanceof Error) throw r;
+    return r;
+  }) as typeof runCheck;
+  return { fn, calls };
+}
+
+const clean = (c: Config): CheckReport => report([unit('core:registry', 'core', 'freshness', 'pass'), unit('web:source', 'web', 'source', 'pass')], c);
+const doctor = (r: Repo, check: CheckReport | Error, opts: { rendered?: boolean; offline?: boolean } = {}, deps: Partial<Parameters<typeof runDoctor>[2]> = {}) =>
+  runDoctor(r.root, { rendered: opts.rendered ?? false, offline: opts.offline ?? true }, { runCheck: stubCheck(check).fn, adapters: [], env: r.env, ...deps });
+const area = (items: DoctorItem[], a: DoctorItem['area']) => items.filter((i) => i.area === a);
+const problems = (items: DoctorItem[], a?: DoctorItem['area']) => items.filter((i) => i.status === 'problem' && (a === undefined || i.area === a));
+
+// every file under `dir` with its sha256, links as their target; null when the folder isn't there
+function digestTree(dir: string): Record<string, string> | null {
+  if (!fs.existsSync(dir)) return null;
+  const out: Record<string, string> = {};
+  const walk = (d: string) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      const rel = path.relative(dir, p).split(path.sep).join('/');
+      if (e.isSymbolicLink()) out[rel] = `link:${fs.readlinkSync(p)}`;
+      else if (e.isDirectory()) {
+        out[`${rel}/`] = 'dir';
+        walk(p);
+      } else out[rel] = createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    }
+  };
+  walk(dir);
+  return out;
+}
+const userDir = (r: Repo) => r.env.XDG_CONFIG_HOME!;
+
+// izzy-ds installed in the project at the running version (a test-input package), and the repo trusted on this machine
+async function trusted(r: Repo): Promise<void> {
+  await writeRepoFile(r.root, 'package.json', JSON.stringify({ name: 'app', private: true, devDependencies: { 'izzy-ds': KIT } }));
+  installKit(r.root, KIT);
+  await recordTrust(await computeTrustSnapshot(r.root), '2026-12-05T10:00:00.000Z', r.env);
+}
+
+beforeEach(() => isolateGit());
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const r of repos.splice(0)) await removeRepo(r);
+});
+
+describe('runDoctor: one read-only check', () => {
+  it('makes one runCheck call, read-only, over the whole repo at the pr tier, with rendered only for --rendered', async () => {
+    const r = await setUp();
+    for (const rendered of [false, true]) {
+      const s = stubCheck(clean(r.config));
+      await runDoctor(r.root, { rendered, offline: true }, { runCheck: s.fn, adapters: [], env: r.env });
+      expect(s.calls).toHaveLength(1);
+      expect(s.calls[0]!.opts).toEqual({
+        root: r.root,
+        tier: 'pr',
+        scope: { all: true },
+        stages: rendered ? ['freshness', 'spec', 'source', 'rendered'] : ['freshness', 'spec', 'source'],
+      });
+      expect(s.calls[0]!.extras).toMatchObject({ readOnly: true });
+    }
+  });
+
+  it('writes nothing in the repo or the per-user folder, with and without --rendered, online and --offline', async () => {
+    const r = await setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.1.0'), outputs: [] }) });
+    await homeRepo(r.root, ['0.1.0', '0.2.0']);
+    await trusted(r);
+    for (const rendered of [false, true]) {
+      for (const offline of [false, true]) {
+        const repo = digestTree(r.root);
+        const user = digestTree(userDir(r));
+        const items = await doctor(r, clean(r.config), { rendered, offline });
+        expect(items.length).toBeGreaterThan(0);
+        expect(digestTree(r.root)).toEqual(repo);
+        expect(digestTree(userDir(r))).toEqual(user);
+      }
+    }
+  });
+});
+
+describe('outputs and specs', () => {
+  it('a stale freshness unit is an outputs problem with its finding, a failing spec unit a specs problem', async () => {
+    const r = await setUp();
+    const items = await doctor(
+      r,
+      report(
+        [
+          unit('core:freshness:tokens-dist/web/tokens.css', 'core', 'freshness', 'fail', { findings: [fingerprinted('sha256:a1', 'core', 'freshness', `tokens-dist/web/tokens.css is stale; run ${STORED_CLI} build`)] }),
+          unit('core:spec:Button', 'core', 'spec', 'fail', { findings: [fingerprinted('sha256:a2', 'core', 'spec', 'specs/Button.md names a token that is missing: color.nope')] }),
+        ],
+        r.config,
+      ),
+    );
+    expect(problems(items, 'outputs').map((i) => i.message)).toEqual([`core:freshness:tokens-dist/web/tokens.css: tokens-dist/web/tokens.css is stale; run ${STORED_CLI} build`]);
+    expect(problems(items, 'specs').map((i) => i.message)).toEqual(['core:spec:Button: specs/Button.md names a token that is missing: color.nope']);
+  });
+
+  it('with nothing stale, one ok item each', async () => {
+    const r = await setUp();
+    const items = await doctor(r, report([unit('core:freshness', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass')], r.config));
+    expect(area(items, 'outputs').map((i) => i.status)).toEqual(['ok']);
+    expect(area(items, 'specs').map((i) => i.status)).toEqual(['ok']);
+  });
+});
+
+describe('tokens', () => {
+  it('names each required standard token missing from the registry', async () => {
+    const r = await setUp({
+      config: configJson({ outputs: ['web', 'android'] }),
+      registry: ALL_NAMES.filter((n) => n !== 'color.status.error' && n !== 'size.target.android'),
+    });
+    const items = await doctor(r, clean(r.config));
+    const purpose = (n: string) => requiredStandardTokens(['web', 'android']).find((t) => t.name === n)!.purpose;
+    expect(problems(items, 'tokens').map((i) => i.message)).toEqual([
+      `required standard token color.status.error is missing from the registry (${purpose('color.status.error')})`,
+      `required standard token size.target.android is missing from the registry (${purpose('size.target.android')})`,
+    ]);
+  });
+
+  it('requires size.target.<p> only for p in outputs', async () => {
+    const r = await setUp({ registry: ALL_NAMES.filter((n) => n !== 'size.target.ios' && n !== 'size.target.android') });
+    const items = await doctor(r, clean(r.config));
+    expect(area(items, 'tokens').map((i) => i.status)).toEqual(['ok']);
+  });
+
+  it("a consumer reads the home's registry under .izzy-ds/home, and with outputs [] no size.target.<p> is required", async () => {
+    const r = await setUp({
+      config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.1.0'), outputs: [], platforms: {} }),
+      registry: ALL_NAMES.filter((n) => !n.startsWith('size.target.')),
+    });
+    expect(fs.existsSync(path.join(r.root, '.izzy-ds/home/tokens-dist/registry.json'))).toBe(true);
+    const items = await doctor(r, clean(r.config));
+    expect(area(items, 'tokens').map((i) => i.status)).toEqual(['ok']);
+  });
+
+  it('with no registry file there is no tokens item, and the outputs area says why', async () => {
+    const r = await setUp({ registry: null });
+    const items = await doctor(r, clean(r.config));
+    expect(area(items, 'tokens')).toEqual([]);
+    expect(problems(items, 'outputs').map((i) => i.message)).toEqual([`no token registry at tokens-dist/registry.json; run ${STORED_CLI} build`]);
+  });
+
+  it('a registry that does not parse is one tokens problem, and the other areas still report', async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, 'tokens-dist/registry.json', '{ not json (test input)');
+    const items = await doctor(r, clean(r.config));
+    expect(problems(items, 'tokens')).toHaveLength(1);
+    expect(problems(items, 'tokens')[0]!.message).toMatch(/^the registry can't be read: tokens-dist\/registry\.json is not valid JSON/);
+    expect(area(items, 'trust')).toHaveLength(1);
+  });
+});
+
+describe('versions', () => {
+  it('a compat error unit is a versions problem with its detail', async () => {
+    const r = await setUp();
+    const detail = 'stylelint 16.0.0 is installed; compat.json pins 16.26.1 (test input)';
+    const items = await doctor(r, report([unit('web:compat:stylelint', 'web', 'source', 'error', { detail })], r.config));
+    expect(problems(items, 'versions').map((i) => i.message)).toEqual([`web:compat:stylelint: ${detail}`]);
+    expect(problems(items, 'outputs')).toEqual([]);
+  });
+
+  it('a manifest kit older than the running izzy-ds advises update; a newer one advises installing it', async () => {
+    const older = await setUp({ manifest: { version: 1, kit: '0.0.0-0', files: {}, blocks: {} } });
+    const a = problems(await doctor(older, clean(older.config)), 'versions');
+    expect(a.map((i) => i.message)).toEqual([`the kit files are from izzy-ds 0.0.0-0 and izzy-ds ${KIT} is running; run ${STORED_CLI} update`]);
+    const newer = await setUp({ manifest: { version: 1, kit: '9.9.8', files: {}, blocks: {} } });
+    const b = problems(await doctor(newer, clean(newer.config)), 'versions');
+    expect(b.map((i) => i.message)).toEqual([`the kit files are from izzy-ds 9.9.8, newer than the running izzy-ds ${KIT}; install izzy-ds 9.9.8 in this project`]);
+    for (const i of [...a, ...b]) expect(i.message).not.toMatch(/npx izzy-ds(?!@\d)/);
+  });
+
+  it("an impeccable bundle that drifted from the manifest's record is a versions problem", async () => {
+    const r = await setUp({ manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.7.0' } } } });
+    await writeRepoFile(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.6.0\n---\n(test input)\n');
+    const items = await doctor(r, clean(r.config));
+    expect(problems(items, 'versions').map((i) => i.message)).toEqual([expect.stringMatching(/^impeccable changed since izzy-ds installed it: the manifest recorded 4\.7\.0, /)]);
+  });
+});
+
+describe('hooks', () => {
+  it('a hook host with the izzy-ds handler is ok; one whose handler was removed is a problem', async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, '.claude/settings.json', JSON.stringify(HOOK_CLAUDE));
+    expect(area(await doctor(r, clean(r.config)), 'hooks').map((i) => i.status)).toEqual(['ok']);
+    await writeRepoFile(r.root, '.claude/settings.json', JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'Edit|Write', hooks: [] }] } }));
+    expect(problems(await doctor(r, clean(r.config)), 'hooks').map((i) => i.message)).toEqual([
+      `.claude/settings.json has no izzy-ds hook, so agent edits aren't checked; run ${STORED_CLI} update to add it again`,
+    ]);
+  });
+
+  it("a hook host that doesn't parse is one hooks problem", async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, '.codex/hooks.json', '{ (test input)');
+    expect(problems(await doctor(r, clean(r.config)), 'hooks').map((i) => i.message)).toEqual([expect.stringMatching(/^\.codex\/hooks\.json can't be read as JSON: /)]);
+  });
+
+  it("an impeccable hook missing from its file is a hooks problem", async () => {
+    const r = await setUp({ manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { codex: '4.7.0' } } } });
+    await writeRepoFile(r.root, '.codex/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.7.0\n---\n(test input)\n');
+    const items = await doctor(r, clean(r.config));
+    expect(problems(items, 'hooks').map((i) => i.message)).toEqual([
+      `.codex/hooks.json is missing impeccable's PostToolUse hook; run ${STORED_CLI} init --agents codex to install it again`,
+      `.codex/hooks.json is missing impeccable's Stop hook; run ${STORED_CLI} init --agents codex to install it again`,
+    ]);
+  });
+});
+
+describe('trust', () => {
+  it('a kit hoisted to the workspace root, outside packageDir (issue #31): what doctor reports', async () => {
+    const r = await setUp({ config: configJson({ packageDir: 'web' }) });
+    await writeRepoFile(r.root, 'web/package.json', JSON.stringify({ name: 'web', private: true, devDependencies: { 'izzy-ds': KIT } }));
+    await writeRepoFile(r.root, 'package.json', JSON.stringify({ name: 'workspace', private: true, workspaces: ['web'] }));
+    installKit(r.root, KIT); // hoisted: <root>/node_modules/izzy-ds, none under web/
+    const io = fakeIO(r.root, r.env);
+    await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
+    const trust = io.stdout.join('').split('\n').filter((l) => l.startsWith('problem trust: '));
+    expect(trust).toEqual([`problem trust: ${r.root} is not trusted on this machine; to let the agent hooks run here, run ${cliAt(r.root)} trust in a terminal`]);
+  });
+
+  it('an untrusted repo is a trust problem; a trusted one is ok; a kit changed since is a problem naming the change', async () => {
+    const r = await setUp();
+    const untrusted = problems(await doctor(r, clean(r.config)), 'trust');
+    expect(untrusted.map((i) => i.message)).toEqual([`${r.root} is not trusted on this machine; to let the agent hooks run here, run ${STORED_CLI} trust in a terminal`]);
+    await trusted(r);
+    expect(area(await doctor(r, clean(r.config)), 'trust').map((i) => i.status)).toEqual(['ok']);
+    await writeRepoFile(r.root, 'node_modules/izzy-ds/dist/cli/index.js', '// changed after trust (test input)\n');
+    const changed = problems(await doctor(r, clean(r.config)), 'trust');
+    expect(changed).toHaveLength(1);
+    expect(changed[0]!.message).toMatch(/^the installed izzy-ds package's files changed \(.*\); to let the agent hooks run here, run \S+ trust in a terminal$/);
+  });
+});
+
+// A home repository as a test input: one commit per release, each tagged izzy-ds-home@<v>.
+async function homeRepo(root: string, versions: string[]): Promise<void> {
+  const at = path.join(root, 'vendor/home');
+  fs.mkdirSync(at, { recursive: true });
+  git(at, 'init', '-q', '-b', 'main');
+  for (const v of versions) {
+    fs.writeFileSync(path.join(at, 'release.txt'), `${v} (test input)\n`);
+    git(at, 'add', '-A');
+    git(at, 'commit', '-q', '-m', `release ${v} (test input)`);
+    git(at, 'tag', `izzy-ds-home@${v}`);
+  }
+}
+const homePin = (url: string, v: string) => ({ url, ref: `izzy-ds-home@${v}`, commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` });
+
+describe('home', () => {
+  it('a consumer pinned to 0.1.0 whose home has 0.2.0 is behind; --offline skips the area', async () => {
+    const r = await setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.1.0'), outputs: [] }) });
+    await homeRepo(r.root, ['0.1.0', '0.2.0']);
+    const items = await doctor(r, clean(r.config), { offline: false });
+    expect(problems(items, 'home').map((i) => i.message)).toEqual([`behind its home: pinned to izzy-ds-home@0.1.0, and the home has izzy-ds-home@0.2.0; run ${STORED_CLI} sync --ref izzy-ds-home@0.2.0`]);
+    const offline = await doctor(r, clean(r.config), { offline: true });
+    expect(area(offline, 'home')).toEqual([{ area: 'home', status: 'info', message: 'not checked (--offline)' }]);
+  });
+
+  it('a consumer at its newest release is ok; a home that cannot be listed is one home problem', async () => {
+    const r = await setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.2.0'), outputs: [] }) });
+    await homeRepo(r.root, ['0.1.0', '0.2.0']);
+    expect(area(await doctor(r, clean(r.config), { offline: false }), 'home').map((i) => i.status)).toEqual(['ok']);
+    fs.rmSync(path.join(r.root, 'vendor/home'), { recursive: true });
+    const gone = problems(await doctor(r, clean(r.config), { offline: false }), 'home');
+    expect(gone).toHaveLength(1);
+    expect(gone[0]!.message).toMatch(/^the home's releases can't be listed: /);
+  });
+
+  it('a home or both repo has no home item', async () => {
+    const r = await setUp();
+    expect(area(await doctor(r, clean(r.config), { offline: false }), 'home')).toEqual([]);
+  });
+});
+
+describe('styling', () => {
+  it("lists each adapter's unsupported styling", async () => {
+    const r = await setUp();
+    const items = await doctor(r, clean(r.config), {}, { adapters: [lifecycleStub('web', { scan: { unsupported: ['styled-components'] } })] });
+    expect(area(items, 'styling')).toEqual([{ area: 'styling', status: 'info', message: "web: styled-components isn't checked by izzy-ds in this version" }]);
+  });
+
+  it("an adapter whose scan isn't built says so", async () => {
+    const r = await setUp();
+    const items = await doctor(r, clean(r.config), {}, { adapters: [scanNotBuiltStub('web')] });
+    expect(area(items, 'styling')).toEqual([{ area: 'styling', status: 'info', message: "web: unsupported styling isn't reported: this version has no web scan" }]);
+  });
+});
+
+describe('product', () => {
+  it("changing locales without updating PRODUCT.md's product-facts block is a product problem", async () => {
+    const r = await setUp();
+    expect(area(await doctor(r, clean(r.config)), 'product').map((i) => i.status)).toEqual(['ok']);
+    await writeRepoFile(r.root, '.izzy-ds/config.json', JSON.stringify(configJson({ locales: ['en', 'fr', 'ar'] })));
+    expect(problems(await doctor(r, clean(r.config)), 'product').map((i) => i.message)).toEqual([
+      `PRODUCT.md's product facts don't match .izzy-ds/config.json; run ${STORED_CLI} update`,
+    ]);
+  });
+
+  it('a consumer has no product item', async () => {
+    const r = await setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.1.0'), outputs: [] }) });
+    expect(area(await doctor(r, clean(r.config)), 'product')).toEqual([]);
+  });
+});
+
+describe('kit', () => {
+  it('a kit file edited after apply is modified locally; a pending journal transaction is a kit problem', async () => {
+    const contents = 'kit file (test input)\n';
+    const digest = `sha256:${createHash('sha256').update(contents).digest('hex')}`;
+    const r = await setUp({ manifest: { version: 1, kit: KIT, files: { 'specs/_templates/component.md': { digest, source: 'templates/specs/component.md' } }, blocks: {} } });
+    await writeRepoFile(r.root, 'specs/_templates/component.md', contents);
+    expect(area(await doctor(r, clean(r.config)), 'kit').map((i) => i.status)).toEqual(['ok']);
+    await writeRepoFile(r.root, 'specs/_templates/component.md', `${contents}edited (test input)\n`);
+    await writeRepoFile(r.root, '.izzy-ds/journal.json', JSON.stringify({ version: 1, entries: [], pending: { id: `sha256:${'c'.repeat(64)}`, startedAt: '2026-12-05T10:00:00.000Z', done: [], backups: {} } }));
+    expect(problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message)).toEqual([
+      'specs/_templates/component.md modified locally',
+      `an izzy-ds apply didn't finish; run ${STORED_CLI} apply --rollback`,
+    ]);
+  });
+
+  it('no manifest is one kit problem, and the other areas still report', async () => {
+    const r = await setUp({ manifest: null });
+    const items = await doctor(r, clean(r.config));
+    expect(problems(items, 'kit').map((i) => i.message)).toEqual([`no izzy-ds manifest (.izzy-ds/manifest.json): izzy-ds hasn't set up this repo; run ${STORED_CLI} init`]);
+    expect(problems(items, 'versions')).toEqual([]);
+    expect(area(items, 'trust')).toHaveLength(1);
+  });
+});
+
+describe('ci-only', () => {
+  it('a skippedLocally unit is info, does not block strict readiness, and leaves the exit code at 0', async () => {
+    const r = await setUp({ config: configJson({ platforms: { web: { level: 'baseline', source: ['src/**/*.css'] } } }) });
+    await writeRepoFile(r.root, '.izzy-ds/baseline.json', JSON.stringify({ version: 1, entries: [] }));
+    await trusted(r);
+    const rep = report(
+      [unit('core:registry', 'core', 'freshness', 'pass'), unit('web:source', 'web', 'source', 'pass'), unit('web:rendered:a11y-ci', 'web', 'rendered', 'not-run', { requires: 'ci-environment' })],
+      r.config,
+      { stages: ['freshness', 'spec', 'source', 'rendered'] },
+    );
+    const items = await doctor(r, rep, { rendered: true });
+    expect(area(items, 'ci-only')).toEqual([{ area: 'ci-only', status: 'info', message: 'web:rendered:a11y-ci runs in CI only' }]);
+    const web = readiness(r.config, rep, true, rep).find((x) => x.scope === 'web')!;
+    expect(web).toMatchObject({ level: 'baseline', next: 'strict', ready: true, blockers: [] });
+    const io = fakeIO(r.root, r.env);
+    expect(await doctorCommand({ rendered: true, offline: true }, io, { runCheck: stubCheck(rep).fn, adapters: [] })).toBe(0);
+  });
+});
+
+describe('readiness', () => {
+  const at = (level: string, extra: Record<string, unknown> = {}) => parseConfig(JSON.stringify(configJson({ platforms: { web: { level, source: ['src/**/*.css'], ...extra } } })));
+
+  it('observe → baseline is ready with a baseline, no observed findings and every not-run unit in gaps', () => {
+    const c = at('observe', { gaps: [{ unit: 'web:rendered:x', reason: 'test: input' }] });
+    const rep = report([unit('web:source', 'web', 'source', 'pass'), unit('web:rendered:x', 'web', 'rendered', 'not-run')], c);
+    expect(readiness(c, rep, true, null).find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'observe', next: 'baseline', ready: true, blockers: [] });
+  });
+
+  it('observe → baseline names each blocker', () => {
+    const c = at('observe');
+    const rep = report(
+      [
+        unit('web:source:a', 'web', 'source', 'fail', { findings: [fingerprinted('sha256:f1', 'web', 'source', 'raw value (test input)')] }),
+        unit('web:rendered:x', 'web', 'rendered', 'not-run'),
+        unit('web:source:b', 'web', 'source', 'error', { detail: 'boom (test input)' }),
+      ],
+      c,
+    );
+    expect(readiness(c, rep, false, null).find((x) => x.scope === 'web')).toEqual({
+      scope: 'web',
+      level: 'observe',
+      next: 'baseline',
+      ready: false,
+      blockers: ['no baseline (.izzy-ds/baseline.json)', '1 failing unit', 'error: web:source:b', 'not-run: web:rendered:x'],
+    });
+  });
+
+  it('baseline → strict is ready when the strict evaluation passes and the rendered stage ran cleanly', () => {
+    const c = at('baseline');
+    const rep = report([unit('web:source', 'web', 'source', 'pass'), unit('web:rendered:Button/default', 'web', 'rendered', 'pass')], c, { stages: ['freshness', 'spec', 'source', 'rendered'] });
+    expect(readiness(c, rep, true, rep).find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'baseline', next: 'strict', ready: true, blockers: [] });
+  });
+
+  it('baseline → strict: a pass unit carrying a finding blocks as 1 failing unit', () => {
+    const c = at('baseline');
+    const rep = report([unit('web:source', 'web', 'source', 'pass', { findings: [fingerprinted('sha256:f2', 'web', 'source', 'raw value (test input)')] })], c);
+    expect(readiness(c, rep, true, rep).find((x) => x.scope === 'web')!.blockers).toEqual(['1 failing unit', 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)']);
+  });
+
+  it('baseline → strict: a not-run unit whose finding is baselined blocks as not-run, listed once', () => {
+    const c = at('baseline', { gaps: [{ unit: 'web:source:x', reason: 'test: input' }] });
+    const rep = report(
+      [unit('web:source:x', 'web', 'source', 'not-run', { findings: [fingerprinted('sha256:f3', 'web', 'source', 'raw value (test input)')] })],
+      c,
+      { stages: ['freshness', 'spec', 'source', 'rendered'] },
+      ['sha256:f3'],
+    );
+    expect(readiness(c, rep, true, rep).find((x) => x.scope === 'web')!.blockers).toEqual(['not-run: web:source:x']);
+  });
+
+  it('strict has no next level; core is judged too', () => {
+    const c = at('strict');
+    const rs = readiness(c, report([], c), true, null);
+    expect(rs.find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'strict', next: null, ready: false, blockers: [] });
+    expect(rs.find((x) => x.scope === 'core')).toMatchObject({ scope: 'core', level: 'observe', next: 'baseline' });
+  });
+
+  it('doctor reports one readiness item per scope', async () => {
+    const r = await setUp();
+    const items = area(await doctor(r, clean(r.config)), 'readiness');
+    expect(items).toEqual([
+      { area: 'readiness', status: 'info', message: 'core: observe → baseline not ready: no baseline (.izzy-ds/baseline.json)' },
+      { area: 'readiness', status: 'info', message: 'web: observe → baseline not ready: no baseline (.izzy-ds/baseline.json)' },
+    ]);
+  });
+});
+
+describe('renderedBlockers', () => {
+  const c = parseConfig(JSON.stringify(configJson({ platforms: { web: { level: 'baseline', source: ['src/**/*.css'], gaps: [{ unit: 'web:coverage:Button/disabled', reason: 'test: input' }] } } })));
+  const NOT_RAN = ['rendered checks not run (run a full izzy-ds check, or doctor --rendered)'];
+  const notRun = unit('web:coverage:Button/disabled', 'web', 'rendered', 'not-run');
+
+  it('null, an edit-tier report, a scoped one or one without the rendered stage: not run', () => {
+    expect(renderedBlockers(null, 'web')).toEqual(NOT_RAN);
+    expect(renderedBlockers(report([], c), 'web')).toEqual(NOT_RAN);
+    expect(renderedBlockers(report([], c, { tier: 'edit', stages: ['rendered'] }), 'web')).toEqual(NOT_RAN);
+    expect(renderedBlockers(report([], c, { stages: ['rendered'], scope: { all: false, files: ['a.css'], components: [] } }), 'web')).toEqual(NOT_RAN);
+  });
+
+  it('a not-run rendered unit blocks even when gaps list it; skippedLocally does not', () => {
+    const rep = report([notRun], c, { stages: ['freshness', 'spec', 'source', 'rendered'] });
+    expect(renderedBlockers(rep, 'web')).toEqual(['not-run: web:coverage:Button/disabled']);
+    const ci = report([{ ...notRun, requires: 'ci-environment' }], c, { stages: ['freshness', 'spec', 'source', 'rendered'] });
+    expect(ci.evaluation.skippedLocally.map((u) => u.unit)).toEqual(['web:coverage:Button/disabled']);
+    expect(renderedBlockers(ci, 'web')).toEqual([]);
+    expect(renderedBlockers(rep, 'ios' as Platform)).toEqual([]);
+  });
+});
+
+describe('doctorCommand', () => {
+  it('returns 1 with a problem and prints every item in the printed form', async () => {
+    const r = await setUp({ manifest: { version: 1, kit: '0.0.0-0', files: {}, blocks: {} } });
+    const io = fakeIO(r.root, r.env);
+    expect(await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] })).toBe(1);
+    const out = io.stdout.join('');
+    expect(out).toContain(`problem versions: the kit files are from izzy-ds 0.0.0-0 and izzy-ds ${KIT} is running; run ${cliAt(r.root)} update\n`);
+    expect(out).not.toMatch(/npx izzy-ds(?!@\d)/);
+    expect(out).not.toContain(`${STORED_CLI} `);
+  });
+
+  it('prints the printed form from a shell in another folder with --root', async () => {
+    const r = await setUp({ manifest: { version: 1, kit: '0.0.0-0', files: {}, blocks: {} } });
+    const elsewhere = fs.realpathSync.native(tempDir('izzy-ds-doctor-elsewhere-'));
+    repos.push(elsewhere);
+    const io = { ...fakeIO(elsewhere, r.env), findRoot: async () => r.root };
+    expect(await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] })).toBe(1);
+    expect(io.stdout.join('')).toContain(`run ${cliAt(r.root)} update\n`);
+    expect(fs.existsSync(path.join(elsewhere, '.izzy-ds'))).toBe(false);
+  });
+
+  it('prints the local launcher when the project has izzy-ds installed at this version', async () => {
+    const r = await setUp({ manifest: { version: 1, kit: '0.0.0-0', files: {}, blocks: {} } });
+    installKit(r.root, KIT);
+    const io = fakeIO(r.root, r.env);
+    await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
+    expect(io.stdout.join('')).toMatch(/run \S*node_modules\/\.bin\/izzy-ds update\n/);
+  });
+
+  it('returns 2 when runCheck throws a ConfigError, and still reports the other areas', async () => {
+    const r = await setUp();
+    const io = fakeIO(r.root, r.env);
+    const code = await doctorCommand({}, io, { runCheck: stubCheck(new ConfigError('platforms.web.level', 'invalid level')).fn, adapters: [] });
+    expect(code).toBe(2);
+    const out = io.stdout.join('');
+    expect(out).toContain('problem outputs: the check could not run: config error at platforms.web.level: invalid level\n');
+    expect(out).toMatch(/^problem trust: /m);
+  });
+
+  it('a config that does not parse is one problem, the other areas still report, and the code is 2', async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, '.izzy-ds/config.json', '{ "version": 1, (test input)');
+    const io = fakeIO(r.root, r.env);
+    const code = await doctorCommand({}, io, { adapters: [] });
+    expect(code).toBe(2);
+    const out = io.stdout.join('');
+    expect(out.match(/config error|config/g)?.length).toBeGreaterThan(0);
+    expect(out).toMatch(/^problem outputs: the check could not run: /m);
+    expect(out).toMatch(/^problem trust: /m);
+    expect(out).toMatch(/^ok kit: /m);
+  });
+
+  it('--json prints the items as stored, and 0 when only ok and info items exist', async () => {
+    const r = await setUp();
+    await trusted(r);
+    const io = fakeIO(r.root, r.env);
+    expect(await doctorCommand({ json: true }, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] })).toBe(0);
+    const items = JSON.parse(io.stdout.join('')) as DoctorItem[];
+    expect(items.every((i) => i.status !== 'problem')).toBe(true);
+    expect(items.map((i) => i.area)).toContain('readiness');
+  });
+
+  it('is a built command: registered, and no longer in NOT_BUILT', () => {
+    expect(Object.keys(NOT_BUILT)).not.toContain('doctor');
+    const cmd = buildProgram().commands.find((c) => c.name() === 'doctor')!;
+    expect(cmd.options.map((o) => o.long).sort()).toEqual(['--json', '--offline', '--rendered']);
+    expect(cmd.description()).not.toMatch(/not built/);
+  });
+});
+
+describe('read-only with the real runCheck', () => {
+  it('on a copy of the example (no install), the real check and registered adapters write nothing, ignored files and .git included', async () => {
+    const { adapters } = await import('../../src/adapters/index.js');
+    const src = path.join(import.meta.dirname, '../../examples/izzy');
+    const root = fs.realpathSync.native(tempDir('izzy-ds-doctor-example-'));
+    repos.push(root);
+    fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro)$/.test(p) });
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'the example (test input)');
+    const home = tempDir('izzy-ds-doctor-user-');
+    repos.push(home);
+    const env = { XDG_CONFIG_HOME: path.join(home, 'config') };
+    const repo = digestTree(root);
+    const user = digestTree(env.XDG_CONFIG_HOME);
+    const items = await runDoctor(root, { rendered: false, offline: false }, { adapters, env });
+    expect(items.length).toBeGreaterThan(0);
+    expect(digestTree(root)).toEqual(repo);
+    expect(digestTree(env.XDG_CONFIG_HOME)).toEqual(user);
+  });
+});

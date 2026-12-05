@@ -1,0 +1,69 @@
+// `izzy-ds doctor` (spec §9.5, Plan 3 Task 22): read-only. Prints one line per item, `<status> <area>: <message>`, in
+// the areas' order, each izzy-ds command in it in the form the reader's terminal runs (printedTexts), or the items as
+// stored with --json (as `check --json` prints its report). Exit codes as `check`'s: 0 with no problem (ok and info
+// items only), 1 with one, 2 when the check itself couldn't run (a config or baseline error), with every area still
+// printed. Without --rendered doctor writes nothing; with it, the rendered stage runs as `check` runs it.
+import type { Command } from 'commander';
+import { escapeControls } from '../../check/format.js';
+import { adapters as registeredAdapters } from '../../adapters/index.js';
+import { diagnose, type DoctorDeps } from '../../lifecycle/doctor.js';
+import { printedTexts } from '../../lifecycle/package.js';
+import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
+import { ConfigError, FILE_FIELD } from '../../core/config.js';
+
+export interface DoctorCliOptions {
+  rendered?: boolean;
+  offline?: boolean;
+  json?: boolean;
+}
+export type DoctorCliDeps = Partial<Omit<DoctorDeps, 'env'>>;
+
+const oneLine = (s: string): string => s.replace(/[\r\n\u2028\u2029]+/g, ' ');
+const line = (s: string): string => `${escapeControls(oneLine(s))}\n`;
+// as check.ts: JSON.stringify leaves DEL, the C1 and bidi controls and U+2028/2029 literal, and a terminal acts on them
+const JSON_UNSAFE = /[\u007F-\u009F\p{Bidi_Control}\u2028\u2029]/gu;
+const safeJson = (value: unknown): string =>
+  JSON.stringify(value, null, 2).replace(JSON_UNSAFE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+export async function doctorCommand(opts: DoctorCliOptions, io: CommandIO, deps: DoctorCliDeps = {}): Promise<0 | 1 | 2> {
+  let root: string;
+  try {
+    root = io.findRoot === undefined ? io.root : await io.findRoot();
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      io.err(line(err.field === FILE_FIELD ? err.message : `config error at ${err.field}: ${err.message}`));
+      return 2;
+    }
+    throw err;
+  }
+  const doctorDeps: DoctorDeps = { adapters: deps.adapters ?? registeredAdapters, env: io.env };
+  if (deps.runCheck !== undefined) doctorDeps.runCheck = deps.runCheck;
+  if (deps.git !== undefined) doctorDeps.git = deps.git;
+  if (deps.pkgRoot !== undefined) doctorDeps.pkgRoot = deps.pkgRoot;
+  const { items, config, checkFailed } = await diagnose(root, { rendered: opts.rendered === true, offline: opts.offline === true }, doctorDeps);
+  if (opts.json) io.out(`${safeJson(items)}\n`);
+  else {
+    const text = await printedTexts(root, config?.packageDir ?? '.', deps.pkgRoot, io.root);
+    for (const i of items) io.out(line(`${i.status} ${i.area}: ${text(i.message)}`));
+    const n = items.filter((i) => i.status === 'problem').length;
+    io.out(line(n === 0 ? 'doctor: no problems' : `doctor: ${n} problem${n === 1 ? '' : 's'}`));
+  }
+  if (checkFailed) return 2;
+  return items.some((i) => i.status === 'problem') ? 1 : 0;
+}
+
+export function register(program: Command): void {
+  program
+    .command('doctor')
+    .description('report what is stale, missing or out of date in this izzy-ds setup, and how ready each platform is for the next level (read-only)')
+    .option(
+      '--rendered',
+      "also run the rendered stage as izzy-ds check does: it runs the project's rendered build, which writes that build's output and izzy-ds's ignored .izzy-ds/cache/ folder; doctor itself changes no project file, and without this flag writes nothing",
+    )
+    .option("--offline", "don't ask a consumer's home for its releases")
+    .option('--json', 'print the items as JSON')
+    .exitOverride(exitCodeTwo)
+    .action(async (opts: DoctorCliOptions, command: Command) => {
+      process.exitCode = await doctorCommand(opts, processIO((command.optsWithGlobals() as { root?: string }).root));
+    });
+}
