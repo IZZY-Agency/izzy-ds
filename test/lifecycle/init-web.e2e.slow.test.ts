@@ -317,7 +317,9 @@ describe.each(['web-install-astro', 'web-install-react'] as const)('cut A on a c
     // 3a. izzy-ds's outputs reach git: the project's own .gitignore (the one its starter writes, in the fixture) ignores
     // none of them, and each can be added, so they can be committed and CI's freshness check sees them. The outputs are
     // the files the freshness check compares, and the build leaves nothing new that git ignores.
-    const outputs = report.results.filter((u) => u.unit.startsWith(FRESHNESS)).map((u) => u.unit.slice(FRESHNESS.length));
+    // two freshness units name a check, not a generated file: the kit's own copies and a consumer's home artifact
+    const outputs = report.results.filter((u) => u.unit.startsWith(FRESHNESS)).map((u) => u.unit.slice(FRESHNESS.length))
+      .filter((unit) => unit !== 'kit-integrity' && unit !== 'home-artifact');
     expect(outputs).toContain(REGISTRY_PATH);
     // review 1 H07: the boolean form, which prints only the paths git ignores. `-v` also prints a path a negated rule
     // keeps (a user's `!*.css` in core.excludesFile) and exits 0. The dry-run add below checks independently that git

@@ -280,13 +280,18 @@ export function parseConfig(json: string): Config {
   return result.data;
 }
 
+/** The error loadConfig throws when `root` has no config (a reader that already found it absent throws the same). */
+export async function configNotFound(root: string): Promise<ConfigError> {
+  return new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found; ${await setUpWithInit(root)}`);
+}
+
 export async function loadConfig(root: string): Promise<Config> {
   let text: string;
   try {
     text = await readTextSafe(root, CONFIG_PATH);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found; ${await setUpWithInit(root)}`);
+      throw await configNotFound(root);
     }
     throw err;
   }
