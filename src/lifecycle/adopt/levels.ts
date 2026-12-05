@@ -17,7 +17,7 @@ import path from 'node:path';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
 import type { Adapter } from '../../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type LevelChange } from '../../core/config.js';
-import { readTextCapped, readTextSafe } from '../../core/safe-fs.js';
+import { readTextCapped, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
 import { BASELINE_PATH, BaselineError, REASON, parseBaseline, type Baseline, type FingerprintedFinding } from '../../check/baseline.js';
 import { TRUST_CACHE_ENV, mayReadCache } from '../../check/cache.js';
@@ -225,8 +225,9 @@ function nextSteps(cli: string, scope: Scope, to: Level, blockers: readonly stri
 // The readiness gate of a raise (spec §9.2 step 5): throws PlanError listing the blockers unless doctor's readiness
 // calls the scope ready. Read-only: the check writes nothing. Returns the plan's notes: on the way to strict, the
 // baselined findings that go on passing there (the design says strict once the baseline is empty; the plan's rule lets
-// them through, so the reader is told).
-async function assertReady(root: string, config: Config, scope: Scope, to: Level, deps: LevelChangeDeps): Promise<string[]> {
+// them through, so the reader is told). `read` is what the plan binds, as digests (null: absent): the baseline. The last
+// report can't be bound: apply backs up every bound file, and no state path under .izzy-ds/cache may be one.
+async function assertReady(root: string, config: Config, scope: Scope, to: Level, deps: LevelChangeDeps): Promise<{ notes: string[]; read: Record<string, string | null> }> {
   const env = deps.env ?? process.env;
   const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
   const recorded = await baselineState(root);
@@ -239,18 +240,20 @@ async function assertReady(root: string, config: Config, scope: Scope, to: Level
     throw e;
   }
   const evidence = to === 'strict' && scope !== 'core' ? await lastReport(root, env, cli) : { report: null, refused: null };
+  const read: Record<string, string | null> = { [BASELINE_PATH]: recorded.state === 'loads' ? sha256(recorded.text) : null };
   const rendered = evidence.report === null ? null : judgedNow(evidence.report, recorded.state === 'loads' ? recorded.baseline : null);
   const found = readiness(config, report, recorded.state === 'loads', rendered, env).find((r) => r.scope === scope)!;
   if (found.ready) {
-    if (to !== 'strict') return [];
+    if (to !== 'strict') return { notes: [], read };
     // ready for strict means no finding of these units is unbaselined: every one left is baselined
     const units = [
       ...report.results.filter((r) => r.stage !== 'rendered'),
       ...(rendered?.results.filter((r) => r.stage === 'rendered') ?? []),
     ];
     const kept = units.filter((r) => r.scope === scope).reduce((n, r) => n + r.findings.length, 0);
-    if (kept === 0) return [];
-    return [`${scope} keeps ${kept} baselined ${kept === 1 ? 'finding, which does' : 'findings, which do'} not fail at strict either. Strict is meant for a scope whose baseline is empty, and this raise does not require that: fix what the baseline holds, then run ${cli} check --update-baseline`];
+    if (kept === 0) return { notes: [], read };
+    const note = `${scope} keeps ${kept} baselined ${kept === 1 ? 'finding, which does' : 'findings, which do'} not fail at strict either. Strict is meant for a scope whose baseline is empty, and this raise does not require that: fix what the baseline holds, then run ${cli} check --update-baseline`;
+    return { notes: [note], read };
   }
   const refused = evidence.refused !== null && found.blockers.includes(RENDERED_NOT_RUN) ? ` ${evidence.refused}.` : '';
   throw new PlanError('invalid', `${scope} isn't ready for ${to}: ${found.blockers.join('; ')}.${refused} Next: ${nextSteps(cli, scope, to, found.blockers)}`);
@@ -274,13 +277,13 @@ export async function planLevelChange(
   const draft = { command: 'adopt' as const, phase: 'level', createdAt: deps.createdAt ?? new Date().toISOString(), packageDir: config.packageDir };
   if (from === change.to) return finalizePlan(root, { ...draft, steps: [] }, deps.pkgRoot, deps.env);
   const raising = LEVELS.indexOf(change.to) > LEVELS.indexOf(from);
-  let kept: string[] = [];
+  let gate: Awaited<ReturnType<typeof assertReady>> = { notes: [], read: {} };
   if (raising) {
     const next = LEVELS[LEVELS.indexOf(from) + 1]!;
     if (change.to !== next) throw new PlanError('invalid', `raise one level at a time: ${change.scope} is ${from}, next is ${next}`);
     // before the gate runs the project's tools
     await assertPlanningAllowed(root, deps.env ?? process.env, () => cliCommand(root, config.packageDir, deps.pkgRoot));
-    kept = await assertReady(root, config, change.scope, change.to, deps);
+    gate = await assertReady(root, config, change.scope, change.to, deps);
   }
 
   const entry: LevelChange = { scope: change.scope, from, to: change.to, reason: change.reason, date: change.date };
@@ -291,7 +294,7 @@ export async function planLevelChange(
   const steps: ApplyStep[] = [
     { kind: 'integrate', path: CONFIG_PATH, before: text, after, description: `${raising ? 'raise' : 'lower'} ${where(change.scope)}.level from ${from} to ${change.to}${gaps} (${change.reason})` },
   ];
-  const notes = [...kept, ...(dropped.length > 0 ? [`${where(change.scope)}.gaps is emptied, because strict takes no gaps. Removed: ${dropped.map((g) => `${g.unit} (${g.reason})`).join(', ')}`] : [])];
+  const notes = [...gate.notes, ...(dropped.length > 0 ? [`${where(change.scope)}.gaps is emptied, because strict takes no gaps. Removed: ${dropped.map((g) => `${g.unit} (${g.reason})`).join(', ')}`] : [])];
   if (change.scope === 'ios') {
     const ios = (deps.adapters ?? registeredAdapters).find((a) => a.platform === 'ios');
     // no ios adapter registered (before Plan 5): the config step alone; the kit file, if any, follows on the next update
@@ -301,5 +304,9 @@ export async function planLevelChange(
       for (const s of planned) if (s.kind === 'create' && s.path === SWIFTLINT_CONFIG_PATH) steps.push(s);
     }
   }
-  return finalizePlan(root, { ...draft, steps, notes }, deps.pkgRoot, deps.env);
+  // apply refuses the plan once the baseline the decision read has changed (review 1 B01)
+  const plan = await finalizePlan(root, { ...draft, steps, notes, reads: Object.keys(gate.read) }, deps.pkgRoot, deps.env);
+  const moved = Object.keys(gate.read).find((p) => plan.base[p] !== gate.read[p]);
+  if (moved !== undefined) throw new PlanError('invalid', `${moved} changed while the raise was planned; plan it again`);
+  return plan;
 }

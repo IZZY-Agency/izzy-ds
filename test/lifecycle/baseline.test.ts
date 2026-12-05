@@ -22,8 +22,8 @@ import { readiness, renderedBlockers } from '../../src/lifecycle/doctor.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
-import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
-import { PLAN_DIFF_PATH, PLAN_PATH } from '../../src/lifecycle/plan/types.js';
+import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, type Plan } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
@@ -686,6 +686,55 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     expect(message).toContain('IZZY_DS_TRUST_CACHE set to 1');
     expect(message).toMatch(step('check'));
     expect((await raise({ root: r.root, env: { ...r.env, CI: '1', IZZY_DS_TRUST_CACHE: '1' } }, gate(r).fn)).steps).toHaveLength(1);
+  });
+
+  // review 1 B01: the baseline the decision read is bound to the plan; the last report is a state path, which apply
+  // can't bind
+  const empty = serializeBaseline({ version: 1, entries: [] });
+  const applyAfter = async (r: Repo, plan: Plan, change: () => void) => {
+    await writePlan(r.root, plan, r.env, { cwd: r.root });
+    change();
+    const o = fakeIO(r.root, r.env);
+    const code = await applyCommand({}, o, { confirm: { isTTY: false, confirm: async () => '' }, runner: fakeRunner().runner });
+    return { code, said: o.stderr.join(''), level: configOf(r).platforms.web?.level };
+  };
+
+  it('refuses to apply a raise to strict after a baseline appears', async () => {
+    const r = at();
+    evidence(r);
+    const done = await applyAfter(r, await raise(r, gate(r).fn), () => write(r.root, BASELINE_PATH, empty));
+    expect(done.code).not.toBe(0);
+    expect(done.said).toContain(BASELINE_PATH);
+    expect(done.level).toBe('baseline');
+  });
+
+  it.each([
+    ['removed', (r: Repo) => fs.rmSync(path.join(r.root, BASELINE_PATH))],
+    ['edited', (r: Repo) => write(r.root, BASELINE_PATH, empty + '\n')],
+  ])('refuses to apply a raise after the baseline it judged is %s', async (_name, change) => {
+    const r = repo({ web: 'observe' }, 'strict', { [BASELINE_PATH]: empty });
+    const done = await applyAfter(r, await raise(r, gate(r).fn, 'web', 'baseline'), () => change(r));
+    expect(done.code).not.toBe(0);
+    expect(done.said).toContain(BASELINE_PATH);
+    expect(done.level).toBe('observe');
+  });
+
+  it.each([['none', {}], ['one', { [BASELINE_PATH]: empty }]] as const)('applies a raise to strict when nothing changed, with %s baseline', async (_name, files) => {
+    const r = repo({ web: 'baseline' }, 'strict', files);
+    evidence(r);
+    const done = await applyAfter(r, await raise(r, gate(r).fn), () => {});
+    expect(done).toEqual({ code: 0, said: '', level: 'strict' });
+  });
+
+  it('refuses a baseline that changed while the check ran', async () => {
+    const r = at();
+    evidence(r);
+    const check = gate(r).fn;
+    const racing = (async (opts, extras) => {
+      write(r.root, BASELINE_PATH, empty);
+      return check(opts, extras);
+    }) as typeof runCheck;
+    expect(await refusal(raise(r, racing))).toContain(`${BASELINE_PATH} changed while the raise was planned`);
   });
 
   it('a gap excuses nothing at strict', async () => {
