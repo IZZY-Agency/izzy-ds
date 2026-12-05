@@ -3,11 +3,12 @@
 // the reader to the source locale's services screen at once. It is the site's own page, not Astro's redirect page: the
 // document has the source locale's lang, and its title and link are the site's strings. A host that can redirect
 // (a rewrite rule) should do it there instead.
+import { getRelativeLocaleUrl } from 'astro:i18n';
 import { useTranslations } from '../i18n/t';
 
 const locale = 'en'; // the source locale (.izzy-ds/config.json sourceLocale)
 const t = useTranslations(locale);
-const home = `/${locale}/services/`;
+const home = getRelativeLocaleUrl(locale, 'services/', { normalizeLocale: false });
 ---
 <html lang={locale}>
   <head>

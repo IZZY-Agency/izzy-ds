@@ -5,6 +5,7 @@
 // The language codes EN and FR are codes, not copy: they carry translate="no" and their own lang. Each link's name is
 // its visible code (WCAG 2.5.3, label in name); the site's "Switch to English" text is its description.
 // `state: 'focus'` forces focus on the first link for the gallery; it mirrors :focus-visible.
+import { getRelativeLocaleUrl } from 'astro:i18n';
 import Logo from '../assets/Logo.svg';
 import { localeOf, useTranslations } from '../i18n/t';
 
@@ -19,10 +20,13 @@ const { path, active, state } = Astro.props;
 const locale = localeOf(Astro.currentLocale);
 const t = useTranslations(locale);
 const SITE = 'https://izzy.agency';
+// the app's own pages go through Astro's locale URL helper, so the config's base and trailingSlash hold; the locale
+// code keeps its casing (en-XA), as its route does
+const local = (code: string, page: string) => getRelativeLocaleUrl(code, page, { normalizeLocale: false });
 const fr = locale === 'fr';
 const site = (en: string, frSlug: string) => `${SITE}/${fr ? 'fr' : 'en'}/${fr ? frSlug : en}/`;
 const links = [
-  { key: 'nav.capabilities', href: `/${locale}/services/`, current: active === 'services' },
+  { key: 'nav.capabilities', href: local(locale, 'services/'), current: active === 'services' },
   { key: 'nav.caseStudies', href: site('case-studies', 'etudes-de-cas'), current: false },
   { key: 'nav.products', href: site('products', 'produits'), current: false },
   { key: 'nav.blog', href: site('blog', 'blog'), current: false },
@@ -51,7 +55,7 @@ const languages = [
       {
         languages.map((l) => (
           <li>
-            <a class="link" href={`/${l.code}/${path}`} hreflang={l.code} lang={l.code} translate="no" aria-describedby={`switch-${l.code}`} aria-current={l.code === locale ? 'true' : undefined}>
+            <a class="link" href={local(l.code, path)} hreflang={l.code} lang={l.code} translate="no" aria-describedby={`switch-${l.code}`} aria-current={l.code === locale ? 'true' : undefined}>
               {l.code.toUpperCase()}
             </a>
             <span id={`switch-${l.code}`} hidden>{l.label}</span>
