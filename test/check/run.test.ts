@@ -816,6 +816,27 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(units(r)).not.toContain(gone);
   });
 
+  // A states page has no '#forced-colors' units either (PR #60). A baseline entry accepted from one names its element and
+  // no check (identity has none), so it is the same violation in the normal unit: it keeps it accepted there, and
+  // --update-baseline prunes it once that unit runs without the violation. No note is needed.
+  it("a baseline entry accepted from a states page's '#forced-colors' unit matches the violation in the normal unit", async () => {
+    const root = await repo();
+    // test input: the axe finding such a unit held
+    const forced: Finding = {
+      rule: 'web/axe/image-alt', scope: 'web', stage: 'rendered', message: 'test input',
+      render: { component: 'Button', state: 'default', config: LIGHT, element: 'img', check: 'forced-colors' },
+    };
+    await accept(root, [forced]);
+    const { check: _, ...normalRender } = forced.render!;
+    const still = renderedUnit('web', { outcome: 'fail', findings: [{ ...forced, render: normalRender }] });
+    const r = await go(root, {}, { deps: { adapters: [stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [still]) })] } });
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(r.findings.map((f) => [f.rule, f.baselined])).toEqual([['web/axe/image-alt', true]]);
+    expect(await prunedBy(root, r)).toEqual([]);
+    const fixed = await go(root, {}, { deps: { adapters: [passing('web')] } });
+    expect((await prunedBy(root, fixed)).map((e) => e.identity)).toMatchObject([{ rule: 'web/axe/image-alt', element: 'img' }]);
+  });
+
   it("a unit dropped by the path rule → every one of its findings' ids is withheld, and their scopes' stages are not complete", async () => {
     const root = await repo();
     const stale = staleSpec('web');
