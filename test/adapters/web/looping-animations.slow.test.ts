@@ -16,7 +16,7 @@ const config: RenderConfig = { brand: 'fx', appearance: 'dark', direction: 'ltr'
 // test input: the unit the findings belong to (no page is visited through its URL here)
 const unit: RenderUnit = {
   id: renderedUnitId('web', 'Button', 'default', config), component: 'Button', state: 'default', config,
-  url: 'about:blank', checks: ['motion'], forcedColors: false, screenshot: '',
+  url: 'about:blank', checks: ['motion'], screenshot: '',
 };
 const render = (element: string): Finding['render'] => ({ component: 'Button', state: 'default', config, element });
 
