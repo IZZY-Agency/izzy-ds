@@ -48,6 +48,8 @@ const write = (root: string, rel: string, data: string) => {
 };
 const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
 const userEnv = (): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
+// Review 1 M09: "writes nothing" is the checkout and the per-user state folder (the plan record lives there) unchanged
+const snapshot = (r: { root: string; env: NodeJS.ProcessEnv }) => ({ checkout: digestTree(r.root), user: digestTree(path.dirname(r.env.XDG_CONFIG_HOME!)) });
 
 // every file under `root`, with its digest: "writes nothing" is this map unchanged
 function digestTree(root: string): Record<string, string> {
@@ -188,21 +190,21 @@ describe('planMigrate', () => {
   it('refuses a spec made by a newer izzy-ds, writing nothing', async () => {
     const r = await homeRepo();
     write(r.root, BUTTON, specFormat(3)(read(r.root, BUTTON)));
-    const before = digestTree(r.root);
+    const before = snapshot(r);
     const e = await refusal(plan(r));
     expect(e).toBeInstanceOf(PlanError);
     expect(e.message).toContain(`made by a newer izzy-ds (${BUTTON}@3)`);
-    expect(digestTree(r.root)).toEqual(before);
+    expect(snapshot(r)).toEqual(before);
   });
 
   it('refuses a config made by a newer izzy-ds, writing nothing', async () => {
     const r = await homeRepo();
     write(r.root, CONFIG_PATH, configVersion(2)(read(r.root, CONFIG_PATH)));
-    const before = digestTree(r.root);
+    const before = snapshot(r);
     const e = await refusal(plan(r));
     expect(e).toBeInstanceOf(PlanError);
     expect(e.message).toContain(`made by a newer izzy-ds (${CONFIG_PATH}@2)`);
-    expect(digestTree(r.root)).toEqual(before);
+    expect(snapshot(r)).toEqual(before);
   });
 
   it('refuses a spec format no migration leads from, naming the file and the format', async () => {
@@ -217,14 +219,14 @@ describe('planMigrate', () => {
   // version 1. The reader gets that in plain words, not zod's.
   it('says in plain words that it cannot plan a config migration this kit’s config loader cannot read', async () => {
     const r = await homeRepo();
-    const before = digestTree(r.root);
+    const before = snapshot(r);
     const e = await refusal(plan(r, { migrations: [CONFIG_1_TO_2], current: { config: 2, spec: 1 } }));
     expect(e).toBeInstanceOf(PlanError);
     expect(e.message).toBe(
       `izzy-ds ${VERSION} can't plan migrating ${CONFIG_PATH} from version 1 to version 2: its config loader doesn't read version 2, so the plan can't be checked`,
     );
     expect(e.message).not.toContain('Invalid input');
-    expect(digestTree(r.root)).toEqual(before);
+    expect(snapshot(r)).toEqual(before);
   });
 
   it("never migrates a consumer's mirror under .izzy-ds/home/specs, even with a migration that would apply to it", async () => {
@@ -252,13 +254,13 @@ describe('izzy-ds migrate (the command)', () => {
 
   it('on a current repository says there is nothing to migrate, exits 0 and writes nothing', async () => {
     const r = await homeRepo();
-    const before = digestTree(r.root);
+    const before = snapshot(r);
     expect(await run(r)).toEqual({
       code: 0,
       out: 'izzy-ds migrate: every schema-bearing file is at the format this izzy-ds reads (.izzy-ds/config.json version 1, izzy-ds/component@1, izzy-ds/pattern@1); nothing to apply\n',
       err: '',
     });
-    expect(digestTree(r.root)).toEqual(before);
+    expect(snapshot(r)).toEqual(before);
   });
 
   it('on a repository whose config or spec names a newer format, exits 2 with one line and writes nothing', async () => {
@@ -268,13 +270,13 @@ describe('izzy-ds migrate (the command)', () => {
     ] as const) {
       const r = await homeRepo();
       write(r.root, rel, change(read(r.root, rel)));
-      const before = digestTree(r.root);
+      const before = snapshot(r);
       expect(await run(r)).toEqual({
         code: 2,
         out: '',
         err: `izzy-ds migrate: ${rel} was made by a newer izzy-ds (${rel}@2); izzy-ds ${VERSION} reads ${rel === CONFIG_PATH ? 'version 1' : 'izzy-ds/component@1 and izzy-ds/pattern@1'}, so install a newer izzy-ds to migrate it\n`,
       });
-      expect(digestTree(r.root)).toEqual(before);
+      expect(snapshot(r)).toEqual(before);
     }
   });
 
@@ -292,5 +294,55 @@ describe('izzy-ds migrate (the command)', () => {
       `next: ${cli} apply --plan ${printedWord(p.digest)}`,
       '',
     ]);
+  });
+});
+
+describe('review 1: the migration list and each leg', () => {
+  // M05: two migrations of one file type from one format are a kit bug, refused before any callback runs
+  it('refuses a migration list with two migrations of one file type from one format, whatever their order', async () => {
+    const r = await homeRepo();
+    let called = 0;
+    const other: Migration = { file: 'spec', from: 1, to: 2, apply: (t) => (called++, specFormat(2)(t)) };
+    for (const migrations of [[SPEC_1_TO_2, other], [other, SPEC_1_TO_2]]) {
+      const e = await refusal(draftMigrate(r.root, { createdAt: PLANNED, migrations, current: { config: 1, spec: 2 } }));
+      expect(e).toBeInstanceOf(PlanError);
+      expect(e.message).toBe(`izzy-ds ${VERSION} lists 2 migrations of the spec format from 1; each format has one way forward`);
+    }
+    expect(called).toBe(0);
+  });
+
+  // M06: each leg leaves exactly the format it claims, of the same kind
+  it('refuses a leg that leaves another format, even when the next leg would hide it', async () => {
+    const r = await homeRepo();
+    const lazy: Migration = { file: 'spec', from: 1, to: 2, apply: (t) => t }; // test input: claims @2, leaves @1
+    const e = await refusal(draftMigrate(r.root, { createdAt: PLANNED, migrations: [lazy, SPEC_2_TO_3], current: { config: 1, spec: 3 } }));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${BUTTON}: izzy-ds ${VERSION}'s migration from izzy-ds/component@1 to izzy-ds/component@2 left izzy-ds/component@1`);
+  });
+
+  it('refuses a leg that changes a component into a pattern', async () => {
+    const r = await homeRepo();
+    const swap: Migration = { file: 'spec', from: 1, to: 2, apply: (t) => t.replace(/^spec: izzy-ds\/component@1$/m, 'spec: izzy-ds/pattern@2').replace(/^spec: izzy-ds\/pattern@1$/m, 'spec: izzy-ds/pattern@2') }; // test input
+    const e = await refusal(draftMigrate(r.root, { createdAt: PLANNED, migrations: [swap], current: { config: 1, spec: 2 } }));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${BUTTON}: izzy-ds ${VERSION}'s migration from izzy-ds/component@1 to izzy-ds/component@2 left izzy-ds/pattern@2`);
+  });
+
+  it('refuses a config leg that leaves another version', async () => {
+    const r = await homeRepo();
+    const skip: Migration = { file: 'config', from: 1, to: 2, apply: configVersion(3) }; // test input: claims 2, leaves 3
+    const e = await refusal(draftMigrate(r.root, { createdAt: PLANNED, migrations: [skip], current: { config: 2, spec: 1 } }));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${CONFIG_PATH}: izzy-ds ${VERSION}'s migration from version 1 to version 2 left version 3`);
+  });
+
+  it('names the file and the leg when a migration throws, writing nothing', async () => {
+    const r = await homeRepo();
+    const broken: Migration = { file: 'spec', from: 1, to: 2, apply: () => { throw new Error('no anatomy section'); } }; // test input
+    const before = snapshot(r);
+    const e = await refusal(plan(r, { migrations: [broken], current: { config: 1, spec: 2 } }));
+    expect(e).toBeInstanceOf(PlanError);
+    expect(e.message).toBe(`${BUTTON}: izzy-ds ${VERSION}'s migration from izzy-ds/component@1 to izzy-ds/component@2 failed: no anatomy section`);
+    expect(snapshot(r)).toEqual(before);
   });
 });

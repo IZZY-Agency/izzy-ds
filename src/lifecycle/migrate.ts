@@ -87,7 +87,26 @@ function rawConfig(text: string): { version: number | null; role: unknown; packa
   return { version: Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : null, role: o.role, packageDir: typeof o.packageDir === 'string' ? o.packageDir : '.' };
 }
 
-// `text` taken from `f.version` to `to` along `migrations`, or a PlanError naming the file and the format when no chain leads there.
+// The format `text` names for a file of `f`'s type, or null when it names none izzy-ds can read.
+function formatAfter(f: Found, text: string): { kind?: Found['kind']; version: number } | null {
+  if (f.file === 'config') {
+    const v = rawConfig(text).version;
+    return v === null ? null : { version: v };
+  }
+  return specFormatOf(text);
+}
+
+// Review 1 M05: one migration per file type and format; two are a kit bug, refused before any callback runs.
+function assertOneWayForward(migrations: readonly Migration[], version: string): void {
+  for (const m of migrations) {
+    const n = migrations.filter((o) => o.file === m.file && o.from === m.from).length;
+    if (n > 1) throw new PlanError('invalid', `izzy-ds ${version} lists ${n} migrations of the ${m.file} format from ${m.from}; each format has one way forward`);
+  }
+}
+
+// `text` taken from `f.version` to `to` along `migrations`, or a PlanError naming the file and the format when no chain
+// leads there. Review 1 M06: every leg must leave exactly the format it claims, of the file's own kind; a leg that throws
+// or leaves another format is refused, naming the file and the leg.
 function migrated(f: Found, to: number, migrations: readonly Migration[], version: string): string {
   let text = f.text;
   let at = f.version;
@@ -96,12 +115,23 @@ function migrated(f: Found, to: number, migrations: readonly Migration[], versio
     if (step === undefined || step.to <= step.from || step.to > to) {
       throw new PlanError('invalid', `${f.path} is ${formatName(f, f.version)}, and izzy-ds ${version} has no migration from it to ${formatName(f, to)}`);
     }
-    text = step.apply(text);
+    const leg = `${f.path}: izzy-ds ${version}'s migration from ${formatName(f, step.from)} to ${formatName(f, step.to)}`;
+    try {
+      text = step.apply(text);
+    } catch (e) {
+      throw new PlanError('invalid', `${leg} failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    let left: ReturnType<typeof formatAfter>;
+    try {
+      left = formatAfter(f, text);
+    } catch {
+      left = null;
+    }
+    if (left === null || left.version !== step.to || left.kind !== f.kind) {
+      throw new PlanError('invalid', `${leg} left ${left === null ? 'no format izzy-ds can read' : formatName({ file: f.file, ...(left.kind ? { kind: left.kind } : {}) }, left.version)}`);
+    }
     at = step.to;
   }
-  // a migration that doesn't leave the format it claims is the kit's own bug, never planned
-  const left = f.file === 'config' ? rawConfig(text).version : specFormatOf(text)?.version;
-  if (left !== to) throw new Error(`a migration of ${f.path} to ${formatName(f, to)} left ${left === undefined || left === null ? 'no format' : formatName(f, left)}`);
   return text;
 }
 
@@ -116,6 +146,7 @@ export async function draftMigrate(root: string, opts: MigrateOptions, deps: { p
   const version = kitVersion(deps.pkgRoot);
   const current = opts.current ?? CURRENT_FORMATS;
   const migrations = opts.migrations ?? MIGRATIONS;
+  assertOneWayForward(migrations, version);
 
   let configText: string;
   try {
