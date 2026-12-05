@@ -8,8 +8,8 @@
 // prefix + name; `tar --format=ustar`), each member a regular file or a folder at a path under
 // native-dist/<platform>/, where <platform> comes from the archive's own name. It refuses, naming the archive and the
 // member: an absolute path, an empty, `.` or `..` part, a `\`, a path outside its platform's folder (another
-// platform's included), a symbolic or hard link, any other member type, a duplicate path, a file over 64 MiB (the
-// most the trust snapshot digests), a truncated archive, data after the end-of-archive blocks, a bad header checksum,
+// platform's included), a symbolic or hard link, any other member type, a duplicate path or two that differ only by case, a file over 64 MiB (the
+// most the trust snapshot digests), a truncated archive (both end-of-archive blocks are required), nonzero padding, data after the end blocks, a bad header checksum,
 // and every header form it does not read: a pax extended header (`x`, `g`), GNU's header form and its long names
 // (`L`, `K`) and other extensions, a v7 header with no magic, and a base-256 number. A name longer than ustar's
 // prefix (155 bytes) + name (100 bytes) split therefore can't be shipped; the native-job contract says so.
@@ -88,12 +88,15 @@ function scan(name, platform, fd) {
   const base = `${NATIVE_DIR}/${platform}`;
   const members = [];
   const seen = new Set();
+  const folded = new Map(); // the package is installed on macOS and Windows, whose volumes usually ignore case
   let at = 0;
   for (;;) {
     const h = readAt(fd, BLOCK, at);
     if (h.length < BLOCK) throw new Refusal(`${name} is truncated: it ends without its end-of-archive blocks`);
     if (h.every((b) => b === 0)) {
-      // the end: everything after this block must be zero too
+      // the end: two full zero blocks, and everything after them zero too
+      const second = readAt(fd, BLOCK, at + BLOCK);
+      if (second.length < BLOCK || !second.every((b) => b === 0)) throw new Refusal(`${name} is truncated: it ends without its second end-of-archive block`);
       for (let pos = at; pos < st.size; pos += PIECE) {
         const rest = readAt(fd, Math.min(PIECE, st.size - pos), pos);
         if (!rest.every((b) => b === 0)) throw new Refusal(`${name} has data after its end-of-archive blocks`);
@@ -122,13 +125,19 @@ function scan(name, platform, fd) {
     if (rel === base && kind !== 'dir') throw new Refusal(`${label} is not a folder`);
     if (seen.has(rel)) throw new Refusal(`${label} is a duplicate path`);
     seen.add(rel);
+    const fold = rel.normalize('NFC').toLowerCase();
+    const twin = folded.get(fold);
+    if (twin !== undefined) throw new Refusal(`${label} differs from ${JSON.stringify(twin)} only by case, so they collide on macOS and Windows`);
+    folded.set(fold, rel);
     const size = octal(h, 124, 12, label);
     if (kind === 'dir' && size !== 0) throw new Refusal(`${label} is a folder with data`);
     if (size > MAX_MEMBER) throw new Refusal(`${label} is larger than ${MAX_MEMBER} bytes, the most the kit's trust snapshot digests`);
     const data = at + BLOCK;
-    if (data + size > st.size) throw new Refusal(`${label} is truncated: ${name} ends inside its data`);
+    const next = data + Math.ceil(size / BLOCK) * BLOCK;
+    if (next > st.size) throw new Refusal(`${label} is truncated: ${name} ends inside its data`);
+    if (next > data + size && !readAt(fd, next - data - size, data + size).every((b) => b === 0)) throw new Refusal(`${label} has nonzero bytes in its padding`);
     members.push({ rel, kind, executable: (octal(h, 100, 8, label) & 0o111) !== 0, data, size });
-    at = data + Math.ceil(size / BLOCK) * BLOCK;
+    at = next;
   }
 }
 
@@ -147,7 +156,7 @@ function extract(fd, members) {
       for (let done = 0; done < m.size; ) {
         const piece = readAt(fd, Math.min(PIECE, m.size - done), m.data + done);
         if (piece.length === 0) throw new Refusal(`${m.rel} ended early while it was written`);
-        writeSync(out, piece);
+        for (let off = 0; off < piece.length; ) off += writeSync(out, piece, off, piece.length - off);
         done += piece.length;
       }
     } finally {

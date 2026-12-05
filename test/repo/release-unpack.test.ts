@@ -43,6 +43,13 @@ function ustar(members: Member[]): Buffer {
   return Buffer.concat(blocks);
 }
 
+/** `archive` with a nonzero byte at `at` (inside a member's zero padding): test input. */
+function padded(archive: Buffer, at: number): Buffer {
+  const copy = Buffer.from(archive);
+  copy[at] = 0x41;
+  return copy;
+}
+
 /** A temp repository holding the script, and a staging folder holding `archives` (file name → bytes). */
 function staged(archives: Record<string, Buffer>) {
   const repo = scratchRepo([SCRIPT]);
@@ -115,6 +122,9 @@ describe('unpack-native.mjs', () => {
     ['the native manifest', { 'native-ios.tar': ustar([{ name: 'native-dist/manifest.json', data: '{}' }]) }, 'native-dist/manifest.json'],
     ['a file at the platform folder itself', { 'native-ios.tar': ustar([{ name: 'native-dist/ios', data: 'x' }]) }, 'native-dist/ios'],
     ['a truncated archive', { 'native-ios.tar': ustar([{ name: 'native-dist/ios/a', data: 'x'.repeat(2000) }]).subarray(0, 1024) }, 'native-ios.tar'],
+    ['an archive cut between its two end-of-archive blocks', { 'native-ios.tar': ustar([{ name: 'native-dist/ios/a', data: 'x' }]).subarray(0, 512 * 3) }, 'end-of-archive'],
+    ['nonzero bytes in a member\'s padding', { 'native-ios.tar': padded(ustar([{ name: 'native-dist/ios/a', data: 'x' }]), 512 + 1) }, 'padding'],
+    ['two paths that differ only by case', { 'native-ios.tar': ustar([{ name: 'native-dist/ios/Checker', data: 'x' }, { name: 'native-dist/ios/checker', data: 'y' }]) }, 'native-dist/ios/checker'],
     ['a file that is not a native archive', { 'native-ios.tar': ustar([{ name: 'native-dist/ios/a', data: 'x' }]), 'other.tar': ustar([]) }, 'other.tar'],
   ];
   for (const [what, archives, names] of refusals) {
