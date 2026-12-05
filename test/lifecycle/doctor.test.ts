@@ -846,3 +846,16 @@ describe('review 1: a manifest-listed path is the kit\'s only as a real file whe
     expect(area(await doctor(a, clean(a.config)), 'kit').map((i) => i.status)).toEqual(['ok']);
   });
 });
+
+describe('review 1: the registry root is resolved inside the checkout, as runCheck resolves it (D08)', () => {
+  it("a consumer's home link that leaves the checkout is the problem runCheck reports, never ok tokens", async () => {
+    const r = await setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.1.0'), outputs: [] }), registry: null });
+    const outside = tempDir('izzy-ds-doctor-outside-');
+    repos.push(outside);
+    fs.mkdirSync(path.join(outside, 'tokens-dist'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'tokens-dist/registry.json'), JSON.stringify(registryOf(ALL_NAMES)));
+    fs.symlinkSync(outside, path.join(r.root, '.izzy-ds/home'));
+    const items = area(await doctor(r, clean(r.config)), 'tokens');
+    expect(items).toEqual([{ area: 'tokens', status: 'problem', message: 'the registry can\'t be read: ".izzy-ds/home" resolves outside the root' }]);
+  });
+});

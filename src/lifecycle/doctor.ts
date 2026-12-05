@@ -187,11 +187,11 @@ function checkAreas(report: CheckReport, rendered: boolean): DoctorItem[] {
 }
 
 async function tokensArea(root: string, config: Config, cli: string): Promise<DoctorItem[]> {
-  const registryRoot = path.join(root, ...homeLayout(config).registryRoot.split('/'));
   const at = path.posix.join(homeLayout(config).registryRoot, REGISTRY_PATH).replace(/^\.\//, '');
   let names: Set<string>;
   try {
-    names = new Set((await loadRegistry(registryRoot)).tokens.map((t) => t.name));
+    // inside the checkout, as runCheck resolves it (review 1 D08): a link that leaves it is the problem runCheck reports
+    names = new Set((await loadRegistry(await resolveInside(root, homeLayout(config).registryRoot))).tokens.map((t) => t.name));
   } catch (e) {
     if (isMissing(e)) {
       const fix = config.role === 'consumer' ? `run ${cli} sync` : `run ${cli} build`;
