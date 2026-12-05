@@ -6,6 +6,7 @@ import { register as registerAttest } from './commands/attest.js';
 import { register as registerBuild } from './commands/build.js';
 import { register as registerCheck } from './commands/check.js';
 import { register as registerInit } from './commands/init.js';
+import { register as registerMigrate } from './commands/migrate.js';
 import { register as registerNotBuilt } from './commands/not-built.js';
 import { register as registerSync } from './commands/sync.js';
 import { register as registerWeb } from './commands/web.js';
@@ -22,6 +23,7 @@ export function buildProgram(): Command {
   registerBuild(program);
   registerCheck(program);
   registerInit(program);
+  registerMigrate(program);
   registerNotBuilt(program);
   registerSync(program);
   registerWeb(program);
