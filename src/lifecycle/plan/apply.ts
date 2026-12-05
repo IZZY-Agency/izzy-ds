@@ -43,6 +43,7 @@ import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
+import { withHint } from '../../check/hints.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { EXACT_VERSION, cliCommand, kitVersion, localCli, printedCli as printedCliOf } from '../package.js';
 import {
@@ -3913,8 +3914,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // it, or done before the commit that failed; printed with the folder it runs in
     const at = plan.command === 'remove' ? plan.steps.findIndex((st) => st.kind === 'run') : -1;
     const reached = at !== -1 && (index === null || at < index || launched.has(at));
-    const reinstall = reached ? `; the install had started, so run ${await installIn(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>)} to bring node_modules and the lockfile back in line` : '';
-    throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})${reinstall}`, { stepIndex: index, restored: outcome.restored, ran });
+    const reinstall = reached ? `the install had started, so run ${await installIn(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>)} to bring node_modules and the lockfile back in line` : '';
+    throw new ApplyError(withHint(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})`, reinstall), { stepIndex: index, restored: outcome.restored, ran });
   }
 
   if (plan.command === 'remove') await finishRemove(root, journal.entries.at(-1)!, env, record, false); // Task 16: the manifest and the journal last
