@@ -70,12 +70,13 @@ import {
 } from '../user-dir.js';
 import { blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere, plansMadeHere } from './consent.js';
-import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
+import { journalText, loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type ImpeccableRecord, type KitManifest } from './manifest.js';
 import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
 import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
-import { readPlan } from './plan-file.js';
+import { walkRealPath } from '../../check/real-path.js';
+import { draftedMoved, readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
@@ -220,6 +221,11 @@ const transactionSchema = z.strictObject({
   // the record dropped) only while this matches it (completedIn); a journal restored or edited to list an interrupted
   // transaction as applied is a stopped apply, rolled back from its copies.
   completed: digestSchema.optional(),
+  // Review 1, R01: a remove plan's, written with `completed`: the digests of the manifest (null: absent) and the journal its
+  // commit leaves. The record is kept through its clean-up and dropped only once both are deleted; each delete happens
+  // only while the file still holds the digest recorded here (finishRemove), so a journal that merely ends with a remove
+  // entry (restored, edited, another user's) never deletes anything.
+  removing: z.strictObject({ manifest: digestSchema.nullable(), journal: digestSchema }).optional(),
   // Codex re-check R2-8: written at begin by an izzy-ds that always records `completed` before the journal entry, so a
   // record with it and without `completed` never finished, whatever the journal lists. A record without it (an older
   // izzy-ds's) whose apply the journal lists may have finished or not (legacyCompletion): --rollback keeps its copies
@@ -1049,7 +1055,7 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = fals
   const applied = (id: string) => journal?.entries.some((e) => e.id === id) === true;
   // round 14, row 5: this run's own record outranks any owner.json: the transaction it holds is this run's (Codex A2-5:
   // unless the record itself says it finished, as the journal lists)
-  if (record !== null && !(journal != null && completedIn(record, journal))) return { mine: record.id, held: 'record', marked: isMarked(record) };
+  if (record !== null && !(journal != null && completedIn(record, journal)) && !(await removalLeft(root, record))) return { mine: record.id, held: 'record', marked: isMarked(record) };
   if (me === null) return null;
   const realRoot = await realpath(root).catch(() => null);
   if (realRoot === null || !(await realFolder(realRoot, '.izzy-ds')) || !(await realFolder(realRoot, STAGING_ROOT))) return null;
@@ -1138,8 +1144,9 @@ async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
     throw found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
   }
   // Task 16: a remove stopped in its clean-up is finished by the next apply before anything is planned over it
+  // R01: one this user's record proves; any other journal ending in a remove is refused, never acted on
   const unfinished = unfinishedRemove(await loadJournal(root));
-  if (unfinished !== null) throw removeUnfinished(unfinished.id);
+  if (unfinished !== null) throw (await provesRemoval(root, unfinished, env, JOURNAL_PATH)) !== null ? removeUnfinished(unfinished.id) : removeUnproven(unfinished.id);
   // round 14, row 10: the checks every run makes before it writes (root's rule (a), row 1(c), round 11's ownership
   // pre-check), so a planning run names the chown too, never a raw EACCES
   const uid = process.getuid?.();
@@ -2368,12 +2375,15 @@ async function sweepState(root: string, keep: string | null, records: readonly P
 // the staging copies while the per-user record still claims them (round 14, row 4), then the record, then plan.diff and
 // plan.json last, so a kill before the end leaves the plan for the next run to finish the clean-up with.
 // `claimed`: this run's per-user record holds `digest` (an apply that has just finished, or one whose record is still here).
-async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessEnv, claimed: PendingRecord | null): Promise<void> {
+// `keepRecord`: a remove's record outlives this clean-up (it is dropped once the manifest and the journal are gone, R01).
+async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, keepRecord = false): Promise<void> {
   await sweepState(root, null, claimed === null ? [] : [claimed], env);
   if (claimed !== null) await dropPrivateCheckpoint(root, digest, env); // T1-2: before the record that claims it
-  await updateRecords(root, env, (all, realRoot) => {
-    if (all.get(realRoot)?.id === digest) all.delete(realRoot);
-  });
+  if (!keepRecord) {
+    await updateRecords(root, env, (all, realRoot) => {
+      if (all.get(realRoot)?.id === digest) all.delete(realRoot);
+    });
+  }
   // group a's cross item 2 (A1-5, A1-2): the plan files go only while plan.json still holds the applied plan; a plan another
   // run published since (a different digest), or one that can't be read, is left with its diff
   let published: unknown;
@@ -2390,22 +2400,55 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
 // Finishing a remove (Task 16). A remove commits as every plan does: the manifest, then the journal entry with `pending`
 // cleared (applyLocked, step 7), so up to that write a stop or a failure is rolled back from the staged copies, the
 // journal and the manifest among them, and nothing is removed. Past it the remove is applied, and what is left is its
-// clean-up: cleanUpApplied (staging, the per-user record, plan.diff and plan.json), then the manifest, then the journal
-// last. A journal whose last entry is a remove, with nothing pending, is a remove stopped in that clean-up: every apply
-// and --rollback finishes it first, and planning refuses until one has (mayPlan), so it always ends fully removed.
-function unfinishedRemove(journal: Journal): JournalEntry | null {
-  const last = journal.entries.at(-1);
-  return journal.pending === null && last?.command === 'remove' ? last : null;
+// clean-up: cleanUpApplied (staging, plan.diff and plan.json), then the manifest, then the journal, then this user's record
+// last. Review 1, R01: the record's `removing` (written with `completed`, before the journal names the remove applied) holds
+// the digests of the manifest and the journal the commit left; each of the two deletes happens under the checkout lock,
+// and only while the file still holds that digest and the record still claims this remove. A journal whose last entry is a
+// remove, with nothing pending, is a remove stopped in that clean-up only with such a record: every apply and --rollback
+// finishes it first, and planning refuses until one has (mayPlan). Without the record (a journal restored or edited to end
+// in a remove, or another user's) nothing is deleted: it is refused, naming the files. A record left after both deletes
+// (a stop before it was dropped) is dropped by the next apply or --rollback (removalLeft).
+function unfinishedRemove(journal: Journal | null): JournalEntry | null {
+  const last = journal?.entries.at(-1);
+  return journal != null && journal.pending === null && last?.command === 'remove' ? last : null;
 }
 const removeUnfinished = (id: string) => new PlanError('pending', `the remove ${id} was applied but stopped before it deleted ${JOURNAL_PATH}; run ${cli()} apply to finish it`);
-async function deleteKitState(root: string): Promise<void> {
-  await removeFileSafe(root, MANIFEST_PATH);
-  await removeFileSafe(root, JOURNAL_PATH); // last: while it is there, the next run knows the remove isn't finished
+const removeUnproven = (id: string) =>
+  new PlanError(
+    'pending',
+    `${JOURNAL_PATH} ends with the remove ${id}, but this user has no record of applying it in this checkout, so izzy-ds deletes neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}; bring both back from git as they were before that entry`,
+  );
+async function stateDigest(root: string, rel: string): Promise<string | null> {
+  const text = await readOrNull(root, rel);
+  return text === null ? null : sha256(text);
 }
-async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null): Promise<void> {
-  await cleanUpApplied(root, entry.id, env, claimed?.id === entry.id ? claimed : null);
-  await deleteKitState(root);
-  noteOnce(`the remove ${entry.id} was applied but stopped before it finished; izzy-ds finished it`);
+// The record that proves this checkout committed the remove `entry` (R01), with the state file still as the commit left
+// it: `rel`'s digest is the recorded one, or the file is gone (deleted by an earlier, stopped run of this clean-up).
+async function provesRemoval(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, rel: string): Promise<PendingRecord | null> {
+  const record = await ownRecord(root, env);
+  if (record === null || record.id !== entry.id || record.removing === undefined || record.completed !== entryDigest(entry)) return null;
+  const now = await stateDigest(root, rel);
+  const expected = rel === MANIFEST_PATH ? record.removing.manifest : record.removing.journal;
+  return now === null || now === expected ? record : null;
+}
+async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
+  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw removeUnproven(entry.id);
+  await cleanUpApplied(root, entry.id, env, claimed?.id === entry.id ? claimed : null, true);
+  if ((await provesRemoval(root, entry, env, MANIFEST_PATH)) === null) throw removeUnproven(entry.id);
+  await removeFileSafe(root, MANIFEST_PATH);
+  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw removeUnproven(entry.id);
+  await removeFileSafe(root, JOURNAL_PATH); // while it is there, the next run knows the remove isn't finished
+  await dropRemovalRecord(root, env, entry.id);
+  if (stopped) noteOnce(`the remove ${entry.id} was applied but stopped before it finished; izzy-ds finished it`);
+}
+async function dropRemovalRecord(root: string, env: NodeJS.ProcessEnv, id: string): Promise<void> {
+  await updateRecords(root, env, (all, realRoot) => {
+    if (all.get(realRoot)?.id === id) all.delete(realRoot);
+  });
+}
+// A remove's record left after both deletes (a stop before it was dropped): the journal and the manifest are gone.
+async function removalLeft(root: string, record: PendingRecord | null): Promise<boolean> {
+  return record?.removing !== undefined && (await stateDigest(root, JOURNAL_PATH)) === null && (await stateDigest(root, MANIFEST_PATH)) === null;
 }
 
 // The in-process rollback's report of what it couldn't put back. Its way out is `izzy-ds apply --rollback`, which after a
@@ -2629,8 +2672,8 @@ async function recordImpeccable(root: string, record: PendingRecord, env: NodeJS
 const impeccableInstall = (command: readonly string[]) => command[0] === 'npx' && command[1]?.startsWith('impeccable@') === true && command[2] === 'install';
 
 // Codex A2-5: the record says its transaction finished as `entry` records it, right before the journal listing it is saved.
-async function markCompleted(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, entry: JournalEntry): Promise<PendingRecord> {
-  const next: PendingRecord = { ...record, completed: entryDigest(entry) };
+async function markCompleted(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, entry: JournalEntry, removing?: PendingRecord['removing']): Promise<PendingRecord> {
+  const next: PendingRecord = { ...record, completed: entryDigest(entry), ...(removing === undefined ? {} : { removing }) };
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.set(realRoot, next);
   });
@@ -2764,6 +2807,10 @@ async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, reco
   const p = stepPath(step)!;
   if (after === null) {
     record = await checkFolders(ctx.root, record, env, p, false);
+    // review 1, R08: a file is deleted only by its exact spelling on disk, every existing segment and the leaf (a folding
+    // file system would otherwise unlink `skill.md` for `SKILL.md`); links are followed for the spelling only
+    const walk = await walkRealPath(ctx.root, p, 'file', { throughLinks: true });
+    if (walk.kind === 'refused' && walk.problem === 'spelling') throw new Error(`${p} is spelled ${walk.at} on disk; izzy-ds deletes a file only by its exact name`);
     await removeFileSafe(ctx.root, p);
     return record;
   }
@@ -3558,13 +3605,37 @@ export async function applyPlan(root: string, opts: ApplyOptions): Promise<Apply
   }));
 }
 
+/**
+ * Review 1, R13: a remove stopped after its commit (its journal's last entry, with this user's record, R01) is finished under
+ * the checkout lock, before the CLI reads plan.json or asks for consent to anything, with or without a terminal: its
+ * plan.json is still the committed remove's until its clean-up deletes it. A journal ending in a remove that no record
+ * proves is refused (removeUnproven). Nothing else is done.
+ */
+export async function finishStoppedRemove(root: string, opts: { env?: NodeJS.ProcessEnv; note?: (s: string) => void; pkgRoot?: string } = {}): Promise<void> {
+  const env = opts.env ?? process.env;
+  if (unfinishedRemove(await loadJournal(root)) === null) return;
+  await withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
+    await assertMayRun(root, env);
+    await withApplyLock(await realpath(root), env, async () => {
+      await assertStateFilesReal(root);
+      const unfinished = unfinishedRemove(await loadJournal(root)); // again, under the lock
+      if (unfinished !== null) await finishRemove(root, unfinished, env, await ownRecord(root, env));
+    }, undefined, reservedClaim(root, env));
+  }));
+}
+
 async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.ProcessEnv): Promise<ApplyResult> {
   await assertStateFilesReal(root); // round 3, row 2 and round 4, row 1
   // round 11, row 3: a rollback stopped in its clean-up, past clearing the journal, is finished by --rollback before anything
   // else; no apply writes, or starts a transaction, over its record. Round 13, row 3: nor over any record of this repo's the
   // journal doesn't list (as pending, or as applied: a run killed in its clean-up), marked or not; the stale-plan refusal
   // never comes first, and its way out (a new plan, applied) would sweep the copies
-  const stopped = await recordNow(root, env);
+  let stopped = await recordNow(root, env);
+  // R01: a remove's record left after both its deletes is dropped (its stop came right before that, its last step)
+  if (stopped !== null && (await removalLeft(root, stopped))) {
+    await dropRemovalRecord(root, env, stopped.id);
+    stopped = null;
+  }
   if (stopped !== null) {
     const now = await loadJournal(root);
     if (now.pending === null && !completedIn(stopped, now)) throw isMarked(stopped) ? rollbackUnfinished(stopped.id) : stoppedApply(stopped.id);
@@ -3655,6 +3726,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // 3. base: what the plan was made against, and what each step finds and leaves. A resume needs every staged copy, the
   // manifest's too, before it writes anything (round 11, row 1): otherwise a failure after it could no longer be undone
   const expected = expectations(plan, record === null ? await baseOnDisk(root, plan) : await resumeCopies(root, record));
+  // review 1, R02: a fresh start of a plan bound to the journal and the manifest it was drafted from (remove) needs both as
+  // they were: another apply committed since, or an owned file came back, and the plan no longer says what it removes
+  if (record === null) for (const p of await draftedMoved(root, plan)) throw stale(p, 'changed after the plan was made');
   // Codex re-check R2-9: the checkpoint read once, for the resume check and for the steps the run skips alike
   let checkpoint: number[] | null = null;
   // T2-2: what the stopped run's checkpoint says it was writing and skipped, carried on by this run's checkpoints
@@ -3780,7 +3854,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const entry = await journalEntry(root, plan, expected, (opts.today ?? todayUTC)());
     // saved first, assigned after (round 4, row 5): if the save fails, the rollback works on the journal as it is on disk
     const next: Journal = { ...journal, entries: [...journal.entries, entry], pending: null };
-    record = await markCompleted(root, record, env, entry); // Codex A2-5: the per-user evidence first, then the journal
+    // R01: a remove's record binds the two state files its commit leaves, so its clean-up deletes only those
+    const removing = plan.command === 'remove' ? { manifest: await stateDigest(root, MANIFEST_PATH), journal: sha256(journalText(next)) } : undefined;
+    record = await markCompleted(root, record, env, entry, removing); // Codex A2-5: the per-user evidence first, then the journal
     await assertReadsHold(root, plan); // S4-5: and again at the commit boundary, right before the journal names it applied
     await writeJournal(root, next, record.id);
     journal = next;
@@ -3807,7 +3883,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})`, { stepIndex: index, restored: outcome.restored, ran });
   }
 
-  await cleanUpApplied(root, plan.digest, env, record);
-  if (plan.command === 'remove') await deleteKitState(root); // Task 16: the journal and the manifest last
+  if (plan.command === 'remove') await finishRemove(root, journal.entries.at(-1)!, env, record, false); // Task 16: the manifest and the journal last
+  else await cleanUpApplied(root, plan.digest, env, record);
   return { status: 'applied', applied: plan.steps.length - previouslyDone, ran, next: plan.next };
 }

@@ -542,6 +542,14 @@ describe.runIf(process.env.IZZY_KILL_SWEEP === '1' && process.platform !== 'win3
     return { f, plan, original: await readTree(f.root) };
   }
   const removeOpts = (s: Scenario) => applyOpts(s.f, s.plan, { consented: true });
+  // the remove's commit happened: its journal entry is written with nothing pending, or the clean-up deleted the journal
+  const removeCommitted = (s: Scenario): boolean => {
+    const file = path.join(s.f.root, '.izzy-ds', 'journal.json');
+    if (!existsSync(file)) return true;
+    const text = readFileSync(file, 'utf8');
+    const journal = JSON.parse(text) as { pending?: unknown; entries: { id: string }[] };
+    return (journal.pending ?? null) === null && journal.entries.at(-1)?.id === s.plan.digest;
+  };
   for (const recover of ['rollback', 'apply'] as const) {
     it(`a remove killed at any point, then ${recover === 'rollback' ? '--rollback' : 'applied again'}: as before it, or fully removed, with nothing left behind`, async () => {
       const mine = own;
@@ -556,6 +564,10 @@ describe.runIf(process.env.IZZY_KILL_SWEEP === '1' && process.platform !== 'win3
         (s) => applyPlan(s.f.root, removeOpts(s)),
         async (s, point) => {
           const failures: string[] = [];
+          // review 1, R16: whether the stop came after the commit (the journal names the remove applied, or the clean-up
+          // deleted it), read before recovery: before it, --rollback must give back the tree as before the remove (its
+          // plan files kept, as for every plan kind); after it, both recoveries must finish the removal
+          const committed = removeCommitted(s);
           if (recover === 'rollback') await rollbackPending(s.f.root, s.f.env);
           else {
             const first = await applyPlan(s.f.root, removeOpts(s)).catch((e: unknown) => e);
@@ -565,8 +577,9 @@ describe.runIf(process.env.IZZY_KILL_SWEEP === '1' && process.platform !== 'win3
           const tree = await readTree(s.f.root);
           const removed = JSON.stringify(tree) === JSON.stringify(reference);
           const before = JSON.stringify(tree) === JSON.stringify(s.original);
-          if (!removed && !before) failures.push(`${point}: the tree is neither as before the remove nor as removed`);
-          if (recover === 'apply' && !removed) failures.push(`${point}: applied again, the remove isn't finished`);
+          if (committed && !removed) failures.push(`${point}: stopped after the commit, then ${recover}: the remove isn't finished`);
+          if (!committed && recover === 'rollback' && !before) failures.push(`${point}: stopped before the commit, then --rollback: the tree isn't as before the remove`);
+          if (!committed && recover === 'apply' && !removed) failures.push(`${point}: applied again, the remove isn't finished`);
           for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
           return failures;
         },

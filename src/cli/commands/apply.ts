@@ -10,7 +10,7 @@ import type { Command } from 'commander';
 import { GitError } from '../../check/git.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, printingFrom, rollbackPending, type ApplyOptions } from '../../lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, finishStoppedRemove, printingFrom, rollbackPending, type ApplyOptions } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
 import { leftAfterRemove } from '../../lifecycle/remove.js';
@@ -122,6 +122,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     // the transaction gate first (Task 3, round 14, row 2): another run's pending transaction, and what this run may write,
     // are decided before consent and before anything is made, the per-user folder included
     await assertApplyMayStart(root, io.env);
+    await finishStoppedRemove(root, { env: io.env, note, ...pkg }); // R13: before plan.json is read, and before consent
     let plan: Plan | null = null;
     try {
       plan = await readPlan(root);

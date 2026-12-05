@@ -14,16 +14,16 @@ import { buildProgram } from '../../src/cli/program.js';
 import { CONFIG_PATH, parseConfig } from '../../src/core/config.js';
 import type { InstallContext, PlanStep } from '../../src/core/seams.js';
 import { CODEOWNERS_MARKER, codeownersFileFor } from '../../src/lifecycle/codeowners.js';
-import { ApplyError, applyPlan, assertMayPlan } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, applyPlan, assertMayPlan, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { blockKey, MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { asFound, blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
-import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
-import { leftAfterRemove, planRemove, REMOVE_CHANGED, removeKitBlocks, REMOVE_NO_MANIFEST, REMOVE_WAS_EMPTY } from '../../src/lifecycle/remove.js';
+import { leftAfterRemove, notDeletedSpelled, notRevertedLinked, planRemove, REMOVE_CHANGED, removeKitBlocks, REMOVE_NO_MANIFEST, REMOVE_WAS_EMPTY } from '../../src/lifecycle/remove.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { AGENTS_MARKER, agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/wire/agents.js';
 import { printedCli } from '../../src/lifecycle/package.js';
@@ -340,10 +340,16 @@ describe('confirmation and output', { timeout: SLOW }, () => {
     const plan = await readPlan(r.root);
     const shown = io.stdout.join('');
     expect(shown).toContain(await renderPlanDiff(r.root, plan));
-    // the same run again, with plan.diff edited on disk in between: what it shows is still the rendered diff
-    write(r.root, PLAN_DIFF_PATH, 'edited (test input)\n');
+    // R17: plan.diff edited on disk after the plan is published and before the diff is shown (from the IO callback for the
+    // "planned" line): what it shows is still the finalised plan's rendering, never the file read back
     const again = fakeIO(r.root, r.env);
+    const out = again.out;
+    again.out = (t: string) => {
+      if (t.includes('izzy-ds remove: planned')) write(r.root, PLAN_DIFF_PATH, 'edited (test input)\n');
+      out(t);
+    };
     expect(await removeCommand({}, again, {})).toBe(0);
+    expect(read(r.root, PLAN_DIFF_PATH)).toBe('edited (test input)\n');
     expect(again.stdout.join('')).not.toContain('edited (test input)');
     expect(again.stdout.join('')).toContain(await renderPlanDiff(r.root, await readPlan(r.root)));
   });
@@ -638,5 +644,273 @@ describe('review 1: what remove prints and lists', { timeout: SLOW }, () => {
     const left = await leftAfterRemove(r.root, plan);
     expect(left.state.some((p) => p.startsWith('.izzy-ds/staging'))).toBe(false);
     expect(left.state).toContain(CONFIG_PATH);
+  });
+});
+
+// R01: the manifest and the journal are deleted only on this user's record that this checkout committed this remove
+describe('review 1: finishing a remove needs its record', { timeout: SLOW }, () => {
+  const UNPROVEN = /ends with the remove sha256:[0-9a-f]{64}, but this user has no record of applying it in this checkout, so izzy-ds deletes neither/;
+
+  it('R01: a live setup whose journal was edited to end with a remove entry: apply, --rollback and planning refuse; nothing is deleted', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const journal = await loadJournal(r.root);
+    const last = journal.entries.at(-1)!;
+    const stale = { ...last, id: `sha256:${'a'.repeat(64)}`, command: 'remove' as const }; // test input: a planted remove entry
+    await saveJournal(r.root, { ...journal, entries: [...journal.entries, stale] });
+    const before = await treeDigest(r.root);
+    for (const attempt of [
+      () => applyPlan(r.root, { confirmedDigest: '', consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner }),
+      () => rollbackPending(r.root, r.env),
+      () => assertMayPlan(r.root, r.env),
+    ]) {
+      const err = await attempt().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as PlanError).message).toMatch(UNPROVEN);
+    }
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  it.skipIf(process.platform === 'win32')('R01: stopped between the two deletes: another user is refused; this user finishes it, the record last', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    await recordPlan(r.root, plan, r.env);
+    const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner };
+    const undo = selfReadsAsDead();
+    try {
+      const at = fs.realpathSync.native(path.join(r.root, '.izzy-ds'));
+      const run = await stopAt([at], { n: 1, after: false }, () => applyPlan(r.root, opts), (op, args) => op === 'unlink' && args[0]!.endsWith('journal.json'));
+      expect(run.stopped).toBe(true);
+      expect(exists(r.root, MANIFEST_PATH)).toBe(false);
+      // another user (another per-user folder) holds no record of it: nothing is deleted
+      const other = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+      const err = await applyPlan(r.root, { ...opts, confirmedDigest: '', env: other }).catch((e: unknown) => e);
+      expect((err as Error).message).toMatch(UNPROVEN);
+      expect(exists(r.root, JOURNAL_PATH)).toBe(true);
+      expect((await applyPlan(r.root, { ...opts, confirmedDigest: '' })).status).toBe('nothing-to-apply');
+    } finally {
+      undo();
+    }
+    expect(exists(r.root, JOURNAL_PATH)).toBe(false);
+    await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('R01: stopped after both deletes, before the record is dropped: the next apply drops it', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    await recordPlan(r.root, plan, r.env);
+    const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner };
+    const undo = selfReadsAsDead();
+    try {
+      // the per-user records file is renamed into place last: stop at that write, after the journal is gone
+      const user = fs.realpathSync.native(path.dirname(r.env['XDG_CONFIG_HOME']!));
+      let journalGone = false;
+      const run = await stopAt([user], { n: 1, after: false }, () => applyPlan(r.root, opts), (op) => {
+        journalGone ||= !exists(r.root, JOURNAL_PATH);
+        return journalGone && op === 'rename';
+      });
+      expect(run.stopped).toBe(true);
+      expect(exists(r.root, JOURNAL_PATH)).toBe(false);
+      await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+      expect((await applyPlan(r.root, { ...opts, confirmedDigest: '' })).status).toBe('nothing-to-apply');
+    } finally {
+      undo();
+    }
+  });
+});
+
+// R13: a stop after the commit, before the clean-up deleted plan.json or the journal
+describe('review 1: a remove stopped after its commit', { timeout: SLOW }, () => {
+  const stoppedAt = async (r: Repo, file: string) => {
+    const plan = await writtenRemoval(r);
+    await recordPlan(r.root, plan, r.env);
+    const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner };
+    const at = fs.realpathSync.native(path.join(r.root, '.izzy-ds'));
+    const run = await stopAt([at], { n: 1, after: false }, () => applyPlan(r.root, opts), (op, args) => op === 'unlink' && args[0]!.endsWith(file));
+    expect(run.stopped).toBe(true);
+  };
+
+  for (const isTTY of [false, true]) {
+    it.skipIf(process.platform === 'win32')(`R13: the next apply (${isTTY ? 'on' : 'without'} a terminal) finishes it before asking for consent`, async () => {
+      const r = await fixtureRepo();
+      await initialised(r);
+      const undo = selfReadsAsDead();
+      try {
+        await stoppedAt(r, 'plan.json');
+        expect(exists(r.root, PLAN_PATH)).toBe(true);
+        const io = fakeIO(r.root, r.env);
+        const confirm = { isTTY, confirm: () => Promise.reject(new Error('confirm must not be called')) };
+        expect(await applyCommand({}, io, { confirm, runner: fakeRunner().runner })).toBe(0);
+        expect(io.stdout.join('')).toContain('izzy-ds finished it');
+      } finally {
+        undo();
+      }
+      for (const p of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, PLAN_DIFF_PATH]) expect(exists(r.root, p), p).toBe(false);
+    });
+  }
+
+  it.skipIf(process.platform === 'win32')('R13: remove names the unfinished remove, never "nothing to remove", after the manifest is deleted', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const undo = selfReadsAsDead();
+    try {
+      await stoppedAt(r, 'journal.json');
+      expect(exists(r.root, MANIFEST_PATH)).toBe(false);
+      const io = fakeIO(r.root, r.env);
+      expect(await removeCommand({}, io, {})).toBe(2);
+      expect(io.stderr.join('')).toMatch(/the remove sha256:[0-9a-f]{64} was applied but stopped before it deleted \.izzy-ds\/journal\.json; run .* apply to finish it/);
+      expect(io.stderr.join('')).not.toContain(REMOVE_NO_MANIFEST);
+    } finally {
+      undo();
+    }
+  });
+});
+
+// R02: a remove plan is bound to the journal and manifest it was drafted from, and to the absences that left steps out
+describe('review 1: a remove plan goes stale', { timeout: SLOW }, () => {
+  const wired = async () => {
+    const r = await fixtureRepo();
+    await applyWritten(r, await planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], env: r.env }));
+    return r;
+  };
+  const applyRemove = (r: Repo, plan: Plan) => applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner });
+
+  it('R02: another apply commits an integration between draft and publication: the remove is refused as stale', async () => {
+    const r = await wired();
+    const plan = await removal(r);
+    await applyWritten(r, await planSetup(r.root, setupOpts(), { adapters: [webStub()], env: r.env }));
+    const err = await writePlan(r.root, plan, r.env).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('stale');
+  });
+
+  it('R02: another apply commits between publication and apply: the published remove is refused as stale, nothing written', async () => {
+    const r = await wired();
+    const plan = await writtenRemoval(r);
+    const planText = read(r.root, PLAN_PATH);
+    const diffText = read(r.root, PLAN_DIFF_PATH);
+    await applyWritten(r, await planSetup(r.root, setupOpts(), { adapters: [webStub()], env: r.env }));
+    // the remove's plan files put back as they were published (test input: a copy kept by hand)
+    write(r.root, PLAN_PATH, planText);
+    write(r.root, PLAN_DIFF_PATH, diffText);
+    await recordPlan(r.root, plan, r.env);
+    const before = await treeDigest(r.root);
+    const err = await applyRemove(r, plan).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toMatch(/^the plan is stale: \.izzy-ds\/(journal|manifest)\.json changed after the plan was made/);
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  it('R02: a kit file absent when drafted, back before apply: the remove is refused as stale', async () => {
+    const r = await wired();
+    const SKILL_FILE = '.claude/skills/izzy-ds/SKILL.md';
+    const text = read(r.root, SKILL_FILE);
+    fs.rmSync(path.join(r.root, SKILL_FILE));
+    const plan = await writtenRemoval(r);
+    expect(plan.steps.some((s) => 'path' in s && s.path === SKILL_FILE)).toBe(false);
+    write(r.root, SKILL_FILE, text);
+    await recordPlan(r.root, plan, r.env);
+    const err = await applyRemove(r, plan).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toContain(`the plan is stale: ${SKILL_FILE} was created after the plan was made`);
+    expect(read(r.root, SKILL_FILE)).toBe(text);
+  });
+});
+
+// R08: a destructive target's every existing segment, the leaf included, spelled on disk as written. walkRealPath refuses a
+// folded match by name on every file system, so a case-sensitive volume (where the manifest's spelling is simply absent)
+// gives the same conflict; the probe says which kind of volume ran the test, and both expectations are asserted.
+describe('review 1: the spelling of a destructive target', { timeout: SLOW }, () => {
+  const SKILL_FILE = '.claude/skills/izzy-ds/SKILL.md';
+  const folds = (dir: string) => {
+    write(dir, 'probe-CASE.txt', 'x\n'); // test input: the volume probe
+    const folding = exists(dir, 'probe-case.txt');
+    fs.rmSync(path.join(dir, 'probe-CASE.txt'));
+    return folding;
+  };
+
+  it('R08: a kit file renamed by letter case only (the leaf) is never deleted: planning names the spelling on disk', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const lower = '.claude/skills/izzy-ds/skill.md';
+    const text = read(r.root, SKILL_FILE);
+    fs.renameSync(path.join(r.root, SKILL_FILE), path.join(r.root, `${lower}.tmp`));
+    fs.renameSync(path.join(r.root, `${lower}.tmp`), path.join(r.root, lower));
+    const plan = await removal(r);
+    // folding or not, the manifest's SKILL.md finds only skill.md, spelled otherwise: a conflict, never a delete
+    expect(exists(r.root, SKILL_FILE)).toBe(folds(r.root));
+    expect(plan.conflicts).toContainEqual({ path: SKILL_FILE, reason: notDeletedSpelled(lower) });
+    expect(plan.steps.some((s) => 'path' in s && s.path.toLowerCase() === lower)).toBe(false);
+    expect(read(r.root, lower)).toBe(text);
+  });
+
+  it('R08: renamed by case after the plan was made: the apply refuses the delete and rolls back', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    expect(plan.steps.some((s) => s.kind === 'delete' && s.path === SKILL_FILE)).toBe(true);
+    const lower = '.claude/skills/izzy-ds/skill.md';
+    const text = read(r.root, SKILL_FILE);
+    fs.renameSync(path.join(r.root, SKILL_FILE), path.join(r.root, `${lower}.tmp`));
+    fs.renameSync(path.join(r.root, `${lower}.tmp`), path.join(r.root, lower));
+    await recordPlan(r.root, plan, r.env);
+    const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner }).catch((e: unknown) => e);
+    // a folding volume reaches the file through the old spelling and the delete step refuses it by name; a case-sensitive
+    // one finds the base changed (SKILL.md gone) and refuses the plan as stale before it starts
+    expect(err).toBeInstanceOf(Error);
+    if (folds(r.root)) expect((err as Error).message).toContain(`${SKILL_FILE} is spelled ${lower} on disk`);
+    else expect((err as PlanError).code).toBe('stale');
+    expect(read(r.root, lower)).toBe(text);
+    expect(exists(r.root, JOURNAL_PATH)).toBe(true);
+  });
+});
+
+// R07 (refuted as a boundary, see the report): remove relies on the committed manifest and journal; what it removes is
+// shown in full in the plan diff, which the developer reads before typing remove. A manifest claim planted together with
+// a digest of the team's text it claims: the plan's diff shows every line of that text as removed, never a summary.
+describe('review 1: a planted manifest claim shows in the diff', { timeout: SLOW }, () => {
+  it('R07: every line of a claimed section appears as a removed line in the diff', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const HOST = 'docs/team.md'; // test input: a team file whose section a pull request wraps in the kit's markers
+    const SECTION = '## Release checklist (test input)\n\n- tag the release\n- announce it in #releases\n- update the changelog\n';
+    write(r.root, HOST, upsertBlock('# Team notes (test input)\n', HOST, AGENTS_MARKER, SECTION));
+    const found = findBlock(read(r.root, HOST), HOST, AGENTS_MARKER)!;
+    const manifest = await loadManifest(r.root);
+    await saveManifest(r.root, { ...manifest, blocks: { ...manifest.blocks, [blockKey(HOST, AGENTS_MARKER)]: blockDigest(found.content) } });
+    const plan = await removal(r);
+    expect(plan.steps).toContainEqual(expect.objectContaining({ kind: 'managed-block', path: HOST, marker: AGENTS_MARKER, block: '' }));
+    const diff = await renderPlanDiff(r.root, plan);
+    for (const l of SECTION.split('\n').filter((x) => x !== '')) expect(diff).toContain(`-${l}\n`);
+  });
+});
+
+// R09: a journaled edit is reversed only at its spelled place
+describe('review 1: a journaled path that now goes through a link', { timeout: SLOW }, () => {
+  it.skipIf(process.platform === 'win32')('R09: a parent replaced by a link to another folder with matching text: a conflict; the other file untouched', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    write(r.root, `other/${GALLERY}`, GALLERY_AFTER); // test input: the other folder, holding the text the kit wrote
+    fs.rmSync(path.join(r.root, 'docs'), { recursive: true });
+    fs.symlinkSync(path.join(r.root, 'other', 'docs'), path.join(r.root, 'docs'));
+    const plan = await removal(r);
+    expect(plan.conflicts).toContainEqual({ path: GALLERY, reason: notRevertedLinked('docs') });
+    expect(plan.steps.some((s) => 'path' in s && s.path === GALLERY)).toBe(false);
+    expect(read(r.root, `other/${GALLERY}`)).toBe(GALLERY_AFTER);
+  });
+
+  it.skipIf(process.platform === 'win32')('R09: a supported agent-folder link (.claude -> tools/claude) is still removed', async () => {
+    const r = await fixtureRepo();
+    fs.mkdirSync(path.join(r.root, 'tools', 'claude'), { recursive: true }); // test input: the team's agent folder
+    fs.symlinkSync(path.join(r.root, 'tools', 'claude'), path.join(r.root, '.claude'));
+    await initialised(r);
+    expect(exists(r.root, 'tools/claude/settings.json')).toBe(true);
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    await applyWritten(r, plan);
+    expect(exists(r.root, 'tools/claude/settings.json')).toBe(false);
+    expect(exists(r.root, 'tools/claude/skills/izzy-ds/SKILL.md')).toBe(false);
   });
 });

@@ -20,16 +20,19 @@ import path from 'node:path';
 import { CONFIG_PATH, ConfigError, loadConfig, type Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
 import { REGISTRY_PATH } from '../core/registry.js';
-import { readTextSafe, sha256 } from '../core/safe-fs.js';
+import { readTextSafe, sha256, UnsafePathError } from '../core/safe-fs.js';
+import { walkRealPath, type RealPath } from '../check/real-path.js';
 import { loadSpecs } from '../spec/load.js';
 import { CODEOWNERS_MARKER, codeownersPath, codeownersSteps, isKitCodeownersBlock, readOwners } from './codeowners.js';
 import { isMissing } from './errno.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './plan/blocks.js';
+import { assertMayPlan } from './plan/apply.js';
 import { finalizePlan } from './plan/finalize.js';
+import { draftedState } from './plan/plan-file.js';
 import { STAGING_ROOT } from './plan/paths.js';
 import { JOURNAL_PATH, loadJournal, type JournalEdit } from './plan/journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest } from './plan/manifest.js';
-import { HOOK_HOSTS, IZZY_HOOK_MARKER, JOURNAL_ADDS_CONTENT, applyReversal, isStrictSubtraction } from './plan/ownership.js';
+import { AGENT_FOLDER_LINKS, HOOK_HOSTS, IZZY_HOOK_MARKER, JOURNAL_ADDS_CONTENT, applyReversal, isStrictSubtraction } from './plan/ownership.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type Reversal } from './plan/types.js';
 import { AGENTS_MARKER, CLAUDE_IMPORT, CLAUDE_IMPORT_MARKER, agentsBlock } from './wire/agents.js';
 import { DEV_DEPENDENCY_POINTER, installStep } from './wire/deps.js';
@@ -40,6 +43,10 @@ import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/pr
 export const REMOVE_NO_MANIFEST = `izzy-ds isn't set up here (${MANIFEST_PATH} is missing), so there is nothing to remove`;
 export const REMOVE_NO_JOURNAL = `${JOURNAL_PATH} is missing, so remove can't tell what izzy-ds changed in your files; it is a committed file: bring it back from git (git checkout -- ${JOURNAL_PATH}), then plan the removal again`;
 export const REMOVE_WAS_EMPTY = 'it was an empty file before izzy-ds edited it, and a plan only deletes a file it empties; not reverted';
+// R08: a destructive target spelled otherwise on disk (`at`: the spelling found), in any existing segment, the leaf included
+export const notDeletedSpelled = (at: string) => `spelled ${at} on disk; not deleted`;
+// R09: a journaled path that reaches its file through a link (`at`) now
+export const notRevertedLinked = (at: string) => `${at} is a symlink now, so this isn't the file izzy-ds edited; not reverted`;
 export const REMOVE_CHANGED = 'changed since izzy-ds edited it; not reverted';
 export const REMOVE_EDITED = 'edited by hand';
 export const CONFIG_KEPT = 'config.json kept';
@@ -93,6 +100,20 @@ function journaledPackageDir(edits: readonly JournalEdit[]): string {
   return [...dirs][0] ?? '.';
 }
 
+// R08: the spelling on disk of `p` when an existing segment of it, the leaf included, is spelled otherwise (a folded
+// match, on every file system: walkRealPath), else null. Links are followed for the spelling only: what a link may lead
+// to is the ownership walk's (finalizePlan), which also refuses a link outside the repository.
+async function spelledOnDisk(root: string, p: string): Promise<string | null> {
+  let walk: RealPath;
+  try {
+    walk = await walkRealPath(root, p, 'file', { throughLinks: true });
+  } catch (e) {
+    if (e instanceof UnsafePathError) return null;
+    throw e;
+  }
+  return walk.kind === 'refused' && walk.problem === 'spelling' ? walk.at : null;
+}
+
 // Spec files as codeownersSteps takes them: the home's own (homeLayout(config).specs; a consumer's mounted copy).
 async function specFilesOf(root: string, config: Config): Promise<{ path: string; text: string }[]> {
   const { specs } = await loadSpecs(root, homeLayout(config).specs);
@@ -142,10 +163,13 @@ export async function removePackageDir(root: string): Promise<string> {
  * `createdAt` is the planning run's time (Global Constraints, "Dates").
  */
 export async function planRemove(root: string, opts: { createdAt: string }, deps: { pkgRoot?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Plan> {
+  // R13: a remove stopped after its commit (its manifest deleted already) is named before "nothing is installed"
+  await assertMayPlan(root, deps.env);
   if ((await textOrNull(root, MANIFEST_PATH)) === null) throw new PlanError('invalid', REMOVE_NO_MANIFEST);
   // R04: without its journal remove can't know what the kit changed in the team's files (the dependency, the hooks), so it
   // would leave them installed and delete the record of them
   if ((await textOrNull(root, JOURNAL_PATH)) === null) throw new PlanError('invalid', REMOVE_NO_JOURNAL);
+  const drafted = await draftedState(root); // R02: what this plan is drafted from, bound into it
   const manifest = await loadManifest(root);
   const journal = await loadJournal(root);
   let config: Config | null;
@@ -160,6 +184,10 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
   const steps: ApplyStep[] = [];
   const conflicts: Conflict[] = [];
   const notes: string[] = [];
+  // R02: the owned files and blocks whose absence left a step out (a delete of a file, an emptied block), as found when
+  // drafted: each goes into the plan's base, so applyPlan refuses the plan as stale once one is back
+  const absent = new Set<string>();
+
   // each path as the steps so far leave it (null: absent)
   const virtual = new Map<string, string | null>();
   const now = async (p: string) => {
@@ -194,9 +222,23 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
     }
   }
 
+  // R09: a journaled edit is reversed only at its spelled place: a path that now reaches its file through a link (a parent
+  // replaced by one) is a conflict. The documented agent-folder links stay, their destination checked by finalizePlan's
+  // walk (readAgentLinks, assertRealPathAllowed) as for every plan.
+  async function redirected(edit: JournalEdit): Promise<boolean> {
+    const walk = await walkRealPath(root, edit.path, 'file');
+    if (walk.kind !== 'refused' || walk.problem !== 'symlink' || AGENT_FOLDER_LINKS.has(walk.at)) return false;
+    conflicts.push({ path: edit.path, reason: notRevertedLinked(walk.at) });
+    return true;
+  }
+
   async function hookHost(edit: JournalEdit): Promise<void> {
+    if (await redirected(edit)) return;
     const current = await now(edit.path);
-    if (current === null) return; // gone already
+    if (current === null) {
+      absent.add(edit.path); // gone already
+      return;
+    }
     const strips = edits.filter((e) => e.path === edit.path && e.reverse?.kind === 'json-hook-strip').map((e) => e.reverse!);
     const created = unionCreated(strips.length === 0 ? [{ kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }] : strips);
     const strip: Reversal = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, ...(created === undefined ? {} : { created }) };
@@ -217,6 +259,7 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
 
   // created: the entry that made this edit lists the file as created (an empty `before` is then an absent file)
   async function otherFile(edit: JournalEdit, created: boolean): Promise<void> {
+    if (await redirected(edit)) return;
     const current = (await now(edit.path)) ?? '';
     const op = operationOf(edit);
     const undo = (after: string, how: string) => {
@@ -266,7 +309,15 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
 
   // 2. every kit file the manifest records
   for (const p of Object.keys(manifest.files).sort()) {
-    if ((await now(p)) === null) continue;
+    const spelled = await spelledOnDisk(root, p);
+    if (spelled !== null) {
+      conflicts.push({ path: p, reason: notDeletedSpelled(spelled) });
+      continue;
+    }
+    if ((await now(p)) === null) {
+      absent.add(p); // R02: its absence left the delete out, so a file that comes back makes the plan stale
+      continue;
+    }
     steps.push({ kind: 'delete', path: p, digest: manifest.files[p]!.digest, description: `${p}: a kit file` });
     virtual.set(p, null);
   }
@@ -284,7 +335,10 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
   const hosts = new Set<string>();
   for (const [key, b] of [...blocks].sort(([a], [z]) => (a < z ? -1 : a > z ? 1 : 0))) {
     const text = await now(b.path);
-    if (text === null) continue;
+    if (text === null) {
+      absent.add(b.path); // R02: as above, for a block's host
+      continue;
+    }
     let found: ReturnType<typeof findBlock>;
     try {
       found = findBlock(text, b.path, b.marker);
@@ -293,7 +347,10 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
       steps.push({ kind: 'managed-block', path: b.path, marker: b.marker, block: '' }); // finalizePlan names the broken markers
       continue;
     }
-    if (found === null) continue;
+    if (found === null) {
+      absent.add(b.path); // R02: the host without the block: a block that comes back makes the plan stale
+      continue;
+    }
     const edited =
       b.recorded !== undefined
         ? blockDigest(found.content) !== b.recorded
@@ -318,7 +375,7 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
   // 5. the install, once package.json is reverted
   const packageJson = path.posix.join(packageDir, 'package.json');
   let packageManager: Plan['packageManager'] = null;
-  const reads: string[] = [];
+  const reads: string[] = [...absent].sort(); // R02: in the plan's base as found (a step's own path is there already)
   if (steps.some((s) => s.kind === 'integrate' && s.path === packageJson)) {
     // R05: the package folder (the config's, or the journal's) is checked as init checks --package-dir
     const pm = await packageInfo(root, packageDir);
@@ -350,6 +407,7 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
       next: [],
       kitBlocks: await removeKitBlocks(root, config, deps.pkgRoot),
       reads,
+      drafted,
     },
     deps.pkgRoot,
     deps.env,

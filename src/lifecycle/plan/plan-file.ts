@@ -10,6 +10,7 @@ import { escapeControls, planDiffHeader, renderPlanDiff } from './diff.js';
 import { JOURNAL_PATH, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
+import { MANIFEST_PATH } from './manifest.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
   const { digest: _ignored, ...rest } = plan as Plan; // a stale digest field never feeds the digest
@@ -103,6 +104,7 @@ const planFields = {
   notes: z.array(z.string()),
   next: z.array(z.string()),
   base: z.record(repoPath, z.string().nullable()),
+  drafted: z.strictObject({ journal: z.string().nullable(), manifest: z.string().nullable() }).optional(),
 };
 // A plan without its digest: what finalizePlan checks before hashing.
 export const planBodySchema = z.strictObject(planFields);
@@ -226,6 +228,10 @@ async function assertStillPlannable(root: string, plan: Plan, from: PrintedFrom)
     }
     if (now !== digest) throw new PlanError('stale', `${escapeControls(p)} changed while it was planned; ${await planAgain(root, plan, from)}`);
   }
+  // review 1, R02: the journal and the manifest a remove was drafted from
+  for (const p of await draftedMoved(root, plan)) {
+    throw new PlanError('stale', `${p} changed while it was planned; ${await planAgain(root, plan, from)}`);
+  }
 }
 
 /**
@@ -291,4 +297,23 @@ export async function readPlan(root: string): Promise<Plan> {
     throw new PlanError('tampered', `${PLAN_PATH} does not match its digest; it was edited after planning. Plan again.`);
   }
   return plan;
+}
+
+/** The state digests a plan's `drafted` binds (R02): the journal's and the manifest's now (null: absent). */
+export async function draftedState(root: string): Promise<{ journal: string | null; manifest: string | null }> {
+  const digest = async (rel: string) => {
+    try {
+      return sha256(await readBytesSafe(root, rel));
+    } catch (e) {
+      if (isMissing(e)) return null;
+      throw e;
+    }
+  };
+  return { journal: await digest(JOURNAL_PATH), manifest: await digest(MANIFEST_PATH) };
+}
+/** The state files that moved since `plan` was drafted (R02); none for a plan without `drafted`. */
+export async function draftedMoved(root: string, plan: Plan): Promise<string[]> {
+  if (plan.drafted === undefined) return [];
+  const now = await draftedState(root);
+  return [...(now.journal === plan.drafted.journal ? [] : [JOURNAL_PATH]), ...(now.manifest === plan.drafted.manifest ? [] : [MANIFEST_PATH])];
 }

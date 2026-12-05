@@ -432,7 +432,7 @@ export const KIT_THROUGH_LINK_WHY = 'a symlinked folder leads this kit file else
 
 // The documented agent-folder links (round 8, R7-1): `.claude`, `.agents` or `.cursor` at the root, strictly above the
 // skill folder (`.claude -> tools/claude`).
-const AGENT_FOLDER_LINKS = new Set(['.claude', '.agents', '.cursor']);
+export const AGENT_FOLDER_LINKS: ReadonlySet<string> = new Set(['.claude', '.agents', '.cursor']);
 
 /**
  * True when no directory on `p`'s path is a symlink, except a documented agent-folder link as its first segment (round

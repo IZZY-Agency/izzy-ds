@@ -504,5 +504,6 @@ async function buildPlan(
     notes: draft.notes ?? [],
     next: draft.next ?? [],
     base: Object.fromEntries(base), // defines each key, so a path named __proto__ can't become a prototype
+    ...(draft.drafted === undefined ? {} : { drafted: draft.drafted }), // review 1, R02
   };
 }
