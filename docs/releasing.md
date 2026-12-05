@@ -1,8 +1,7 @@
 # Releasing izzy-ds
 
-The owner's checklist for publishing izzy-ds to npm (spec §12). Nothing has been released yet: the repository is
-private and the package is not on npm. The release workflow is `.github/workflows/release.yml`. It starts on a pushed
-`v*` tag and runs three jobs, each needing the one before it:
+The owner's checklist for publishing izzy-ds to npm (spec §12). The release workflow is
+`.github/workflows/release.yml`. It starts on a pushed `v*` tag and runs three jobs, each needing the one before it:
 
 - `verify` does nothing unless the tag is protected (`github.ref_protected`). It checks the version, that the tagged
   commit is on `main`, and that `ci.yml` passed on `main` for that exact commit.
@@ -20,6 +19,8 @@ refuses a prerelease or build metadata.
 
 These are still open. Each must be settled before the first tag is pushed.
 
+- **Not published yet; the repository is private.** Nothing has been released: izzy-ds is not on npm, and the
+  repository is private. Remove this item once the first version is on npm.
 - **The publication route.** Today the kit is served from a local registry in the tests
   (`test/helpers/local-registry.ts`), and nothing reaches the public npm registry. Publishing to npm, and making the
   repository public, which the README's `npx skills add` and `claude plugin marketplace add` lines need, are the
@@ -45,29 +46,64 @@ These are still open. Each must be settled before the first tag is pushed.
    they can then create, move or delete a `v*` tag. The ruleset is also what makes `github.ref_protected` true; without
    it `verify` skips, and so does every job after it.
 2. **Environment `npm-release`.** Settings → Environments → New environment:
-   - required reviewers (the release owners), with "Prevent self-review" on, so whoever pushed the tag can't approve
-     its publish;
+   - required reviewers: the release owners;
+   - "Prevent self-review": **on only while there are at least two release owners.** With it on, whoever starts a
+     deployment can't approve it, even as a required reviewer, and the tag's pusher is the one who starts it; with
+     administrators' bypass off as well, a single owner's run would wait with nobody able to approve it. So with one
+     release owner, as today, leave it off. The rule then not in force is the second person: the owner who pushes a
+     tag approves its own publish, so one person's account, or one person's mistake, is enough to publish a version,
+     and the approval is a pause for the checklist in "Every release", not a second review. Turn it on as soon as a
+     second release owner is added;
    - "Deployment branches and tags": selected tags only, the pattern `v*`;
    - "Allow administrators to bypass configured protection rules" off.
 3. **The first release by hand.** A trusted publisher can only be configured for a package that already exists on npm,
-   so the first version is published by hand, in this order. Each step must pass before the next.
-   1. Pick the commit on `main` and check that `ci.yml` passed on `main` for exactly that commit (the same query
-      `verify` makes; it must print `success`):
-      `gh api "repos/IZZY-Agency/izzy-ds/actions/workflows/ci.yml/runs?head_sha=<sha>&event=push&branch=main&per_page=1" --jq '.workflow_runs[0].conclusion'`
-   2. In a clean clone checked out at that commit: `npm ci`, `npm run typecheck`, `npm run build`, `npm test`, then
-      `node scripts/check-release-version.mjs v<version>`.
-   3. `node scripts/write-native-manifest.mjs`, `node scripts/write-native-manifest.mjs --check`, then
-      `npm pack --json --pack-destination <dir> > pack.json` and `node scripts/check-packed.mjs pack.json`. Inspect the
-      tarball (`tar -tzf <dir>/izzy-ds-<version>.tgz`): `package/native-dist/manifest.json` is there and nothing outside
-      `package.json`'s `files`.
-   4. Push the tag `v<version>` on that commit. It starts `release.yml`. **Do not approve its `npm-release`
-      deployment; cancel the run** (`gh run cancel <run id>`): no trusted publisher exists yet, so its `publish` job
-      can't publish.
-   5. Publish the inspected tarball by hand, with your two-factor challenge: `npm publish <dir>/izzy-ds-<version>.tgz`.
+   so the first version is published by hand, from the tarball the release workflow's `pack` job built and tested. It
+   needs steps 1 and 2 done and GitHub Actions running (see "GitHub Actions' billing block" above). In this order; each
+   step must pass before the next, and where this list says "not confirmed", GitHub's documentation does not settle
+   the step: if it fails, stop and do not publish anything else instead.
+   1. Pick the commit on `main` and check that `ci.yml` passed on `main` for exactly that commit, with the query
+      `verify` makes:
+      `gh api "repos/IZZY-Agency/izzy-ds/actions/workflows/ci.yml/runs?head_sha=<sha>&event=push&branch=main&per_page=1" --jq '.workflow_runs[0] // {} | "\(.status // "none") \(.conclusion // "none")"'`
+      It must print `completed success`. `none none` means there is no push run of `ci.yml` on `main` for that commit;
+      `completed <conclusion>` means the run ended otherwise (`failure`, `cancelled`, …); any other first word is the
+      status of a run that has not finished (`queued`, `in_progress`, …): wait and ask again. The query reads the
+      first run the list returns, taken as the newest: GitHub's documentation does not state that list's order, so
+      this rests on there being one push run of `ci.yml` per commit on `main` (a re-run is the same run, with a newer
+      attempt).
+   2. Push the tag `v<version>` on that commit. It starts `release.yml`. Wait until `verify` and `pack` have passed and
+      `publish` is waiting for the `npm-release` deployment. **Do not approve it**: no trusted publisher exists yet.
+      Note the run's id (`gh run list --workflow release.yml --limit 1`).
+   3. Download the tarball `pack` uploaded:
+      `gh run download <run id> -n izzy-ds-<version>.tgz -D <dir>`. The artifact is the tarball itself, uploaded with
+      `archive: false`, so its name is the file's name. Not confirmed: that an artifact can be downloaded while its run
+      is still waiting on an environment, and that `gh run download` handles an artifact uploaded with
+      `archive: false` (GitHub's REST download endpoint is documented for zip archives only). If the download fails
+      while the run waits, cancel the run first (step 6) and download it then: GitHub keeps a run's artifacts for the
+      repository's retention period (90 days by default); that this holds for an artifact uploaded before the run was
+      cancelled is not confirmed either.
+   4. Check the tarball's sha256. `pack`'s `sha256` output can't be read from outside the run (it reaches only
+      `publish`; the job objects of GitHub's REST API, as documented, list no outputs), so compare with the artifact's
+      `digest`, the SHA-256 that `actions/upload-artifact` computed of what it uploaded, which the upload step's log
+      also prints:
+      `gh api "repos/IZZY-Agency/izzy-ds/actions/runs/<run id>/artifacts" --jq '.artifacts[] | select(.name == "izzy-ds-<version>.tgz") | .digest'`
+      prints `sha256:<hex>`; `shasum -a 256 <dir>/izzy-ds-<version>.tgz` must print the same `<hex>`. `pack` checked,
+      just before that upload, that the file still had the sha256 it took right after `npm pack`. Not confirmed: that
+      the digest of an artifact uploaded with `archive: false` is the file's own sha256 (the documentation calls it
+      "the SHA256 digest of the artifact"); if the two differ, stop.
+   5. Inspect the tarball (`tar -tzf <dir>/izzy-ds-<version>.tgz`): `package/native-dist/manifest.json` is there and
+      nothing outside `package.json`'s `files`.
+   6. Cancel the run, so nobody can approve its `publish` later: `gh run cancel <run id>` (if step 3 did not already).
+   7. Publish that file by hand, with your two-factor challenge:
+      `npm publish <dir>/izzy-ds-<version>.tgz --ignore-scripts --registry https://registry.npmjs.org --tag latest`.
       This version has no provenance.
 4. **Trusted publisher, when the second release is ready to tag.** On npmjs.com, in the package's settings, add the
    trusted publisher: GitHub Actions, owner `IZZY-Agency`, repository `izzy-ds`, workflow filename `release.yml`,
-   environment `npm-release`. A new trusted publisher must complete its first publish within 2 days, or it expires and
+   environment `npm-release`. Under "Allowed actions", allow direct publishing with `npm publish` (the `npm trust`
+   command's `--allow-publish`): `npm stage publish` is always allowed, but `publish` runs `npm publish`, which a
+   publisher allowed to stage only can't do. Leave `npm dist-tag` off; the workflow runs no `npm dist-tag`. npm
+   recommends allowing staged publishing only, where a maintainer then approves each staged version with two-factor
+   authentication; this workflow publishes directly, and moving it to staged publishing would be a change to
+   `release.yml`. A new trusted publisher must complete its first publish within 2 days, or it expires and
    has to be deleted and created again, so add it only when the next tag is ready, and push that tag the same day.
    npm compares `package.json`'s `repository.url` with the repository the workflow runs in, exactly; it is
    `git+https://github.com/IZZY-Agency/izzy-ds.git`.
@@ -92,7 +128,8 @@ These are still open. Each must be settled before the first tag is pushed.
 3. Push the tag `v<version>` on that commit.
 4. **Before approving the `npm-release` deployment**, the reviewer checks, for the run's commit:
    - it is on `main`: `git merge-base --is-ancestor <sha> origin/main` exits 0;
-   - its `ci.yml` run on `main` passed (the query in step 3.1 above prints `success`);
+   - its `ci.yml` run on `main` passed: the query in step 3.1 above prints `completed success` (that step tells the
+     other answers apart);
    - `release.yml` at that commit is identical to `main`'s: `git diff --exit-code origin/main <sha> -- .github/workflows/release.yml`
      exits 0. A tag's own workflow can't be the authority over itself, so this check is the reviewer's, not the
      workflow's.
@@ -103,10 +140,12 @@ in order, up to 100 pending runs, and no pending run is cancelled. Each run stil
 
 ## What the jobs do
 
-**`verify`** (permissions `contents: read`, `actions: read`): checks out the tag with its history, runs
-`scripts/check-release-version.mjs`, checks that the tagged commit is an ancestor of `origin/main`, and asks the
-Actions API for `ci.yml`'s run on `main` for exactly that commit. Anything but `success`, including no run at all,
-fails the job.
+**`verify`** (permissions `contents: read`, `actions: read`; only on a tag with `github.ref_protected`): checks out the
+tag with its history, runs `scripts/check-release-version.mjs`, checks that the tagged commit is an ancestor of
+`origin/main`, and asks the Actions API for the newest push run of `ci.yml` on `main` for exactly that commit (the
+query in "Once, before the first release", step 3.1). It passes only on `completed success`, and fails naming which of
+the three other cases it met: no run, a run not finished (with its status), or a run that ended otherwise (with its
+conclusion).
 
 **Native jobs** (none in 0.1; Plans 5 and 6 add `native-ios` and `native-android`). Each one `needs: verify`, has
 `permissions: { contents: read }` and no `id-token`, environment or `npm publish`, and never writes
@@ -118,16 +157,29 @@ prefix (155 bytes) and name (100 bytes) can't ship, and pax or GNU long-name hea
 
 **`pack`** (permissions `contents: read`): checks out the tag, `npm ci`, typecheck, build, `npm test`; downloads every
 `native-*.tar`, unpacks each through `scripts/unpack-native.mjs` (only regular files and folders under
-`native-dist/<platform>/` for the platform in the archive's name; links, absolute paths, `..`, duplicates and any
-other member type refused); writes `native-dist/manifest.json` and checks it; `npm pack`, then
-`scripts/check-packed.mjs` (the manifest and every native file it lists are in the tarball, nothing outside
-`package.json`'s `files`); installs the tarball into a scratch project with `--ignore-scripts` and checks that
-`izzy-ds --version` prints the tag's version and that the kit's own reader accepts the installed manifest; uploads the
-tarball and gives its sha256 as a job output.
+`native-dist/<platform>/` for the platform in the archive's name; links, absolute paths, `..`, duplicates, two paths
+that differ only by case, any other member type, a truncated archive, nonzero padding and data after the two
+end-of-archive blocks refused); writes `native-dist/manifest.json` and checks it. Then `npm pack`, and right after it
+takes the tarball's sha256. `scripts/check-packed.mjs` checks `npm pack`'s output: exactly one tarball of this package
+at `package.json`'s version; the `bin` target, every `exports` target and at least one file under each `files` entry
+in it; `native-dist/` holding exactly `manifest.json` and the files that manifest lists; nothing outside `files` but
+what npm always packs (`package.json`, README and LICENSE files at the package root); and no `publishConfig` in
+`package.json`. The smoke test installs the tarball into a scratch project with `--ignore-scripts`, checks that
+`izzy-ds --version` prints the tag's version, and imports each `exports` entry that needs no peer dependency
+(`eslint/editor`, `stylelint/editor`, `web/appearance`, `web/rendered`, `web/storybook`; `./stylelint` imports its peer
+`stylelint`, which the scratch project doesn't install, and `./package.json` is not imported); then the kit's own
+reader checks the installed manifest. Just before the upload, the tarball's sha256 is checked again against the one
+taken after `npm pack`, which catches a later step changing the file by mistake (it can't guard against the tagged
+commit's own code, which `pack` runs and which is the code being released). It uploads the tarball as is
+(`archive: false`) and hands on three outputs: the tarball's name, its sha256 and the artifact's id.
 
-**`publish`**: sets up Node with the npm registry and no cache, downloads the tarball by name, checks its sha256
-against `pack`'s output, and runs `npm publish <tarball> --ignore-scripts`. npm reads `repository` from the
-`package.json` inside the tarball.
+**`publish`** (environment `npm-release`; permissions `contents: read`, `id-token: write`): first checks `pack`'s
+outputs: the tag is a plain release tag, the name is `izzy-ds-<version>.tgz` for that tag, the sha256 is 64 lower-case
+hex digits and the artifact id is a number. It sets up Node with the npm registry and no cache, downloads the artifact
+by that id, checks that the tarball is a regular file (not a link) and that its sha256 is `pack`'s, and runs
+`npm publish <tarball> --ignore-scripts --registry https://registry.npmjs.org --tag latest`: explicit flags win over a
+`publishConfig`, which `check-packed.mjs` refuses as well. npm reads `repository` from the `package.json` inside the
+tarball.
 
 The manifest is generated at release time and is never committed: `/native-dist` is in `.gitignore`, and
 `native-dist` is in `package.json`'s `files`. With no native job yet, it is `{ "version": 1, "files": {} }`.
