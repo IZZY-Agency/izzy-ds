@@ -141,6 +141,8 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     deviceScaleFactor: vp.deviceScaleFactor,
     colorScheme: attrs['data-theme'],
     contrast: attrs['data-contrast'] === 'more' ? 'more' : 'no-preference',
+    // never inherited: inside a test, newContext takes each `use` option it doesn't set, and forced colours aren't judged
+    forcedColors: 'none',
     reducedMotion: 'reduce',
     locale: unit.config.locale,
   });
