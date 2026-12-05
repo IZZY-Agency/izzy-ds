@@ -31,6 +31,7 @@ import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/t
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { printShell, printedWord } from '../../src/lifecycle/shell.js';
 import { DROPPED_NOTE, planUpdate } from '../../src/lifecycle/update.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -420,6 +421,48 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(await applyCommand({ yes: true }, io, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
     expect(io.stderr.join('')).toMatch(/\.izzy-ds\/config\.json/);
     expect(read(r.root, '.izzy-ds/templates/specs/component.md')).not.toContain('A new template line');
+  });
+
+  const SKILL = '.claude/skills/impeccable/SKILL.md';
+  const skillAt = (v: string) => `---\nname: impeccable\nversion: ${v}\n---\n# impeccable (test input)\n`;
+
+  it('V01: an impeccable repair that really writes the skill applies; the journal and the manifest record it, and the next update plans nothing', async () => {
+    const r = await setUp();
+    await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
+    write(r.root, SKILL, skillAt('4.10.0'));
+    const install = impeccableInstall(await loadCompat(), ['claude-code']).step.command;
+    const plan = await update(r, pkgRootAt(VERSION));
+    expect(runs(plan)).toContainEqual(install);
+    expect(Object.keys(plan.base)).not.toContain(SKILL); // the run changes it: setup's plan doesn't bind it either
+    await recordPlan(r.root, plan, r.env);
+    await writePlan(r.root, plan, r.env, { pkgRoot: r.pkg });
+    // the installer writes the recorded bundle (test input), as the real one does
+    const runner = fakeRunner(async (argv) => (JSON.stringify(argv) === JSON.stringify(install) ? (write(r.root, SKILL, skillAt('4.11.1')), 0) : 0));
+    const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner, pkgRoot: r.pkg });
+    expect(result.status).toBe('applied');
+    expect(read(r.root, SKILL)).toBe(skillAt('4.11.1'));
+    const last = (await loadJournal(r.root)).entries.at(-1)!;
+    expect(last.command).toBe('update');
+    expect(last.runs).toContainEqual(install);
+    expect((await loadManifest(r.root)).impeccable).toEqual({ installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } });
+    const next = await update(r, pkgRootAt(VERSION));
+    expect(next.steps).toEqual([]);
+    expect(next.notes).toEqual(['up to date']);
+  });
+
+  it('U03: with no impeccable run, the plan binds the skill it read; apply refuses it once the skill changed', async () => {
+    const r = await setUp();
+    await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
+    write(r.root, SKILL, skillAt('4.11.1'));
+    const next = pkgRootAt(VERSION);
+    write(next, 'templates/specs/component.md', read(next, 'templates/specs/component.md') + '\nA new template line (test input).\n');
+    expect(await updateCommand({}, fakeIO(r.root, r.env), { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    const plan = await readPlan(r.root);
+    expect(Object.keys(plan.base)).toContain(SKILL);
+    write(r.root, SKILL, skillAt('4.12.0')); // changed after planning (test input)
+    const io = fakeIO(r.root, r.env);
+    expect(await applyCommand({ yes: true }, io, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
+    expect(io.stderr.join('')).toContain(SKILL);
   });
 
   const HOST = '.claude/settings.json';

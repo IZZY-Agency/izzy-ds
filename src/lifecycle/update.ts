@@ -240,7 +240,9 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     // the config (platforms, locales, role, packageDir), package.json (the pins) and each chosen agent's impeccable SKILL.md
     // (the repair). A file a step changes is in base anyway. The manifest is a state path, never in base (the journal
     // refuses one): only an apply writes it, under the journal, and a kit file it vouches for is in base as a step's path.
-    reads: [lockfile, CONFIG_PATH, pkgJsonPath, ...agents.map((a) => IMPECCABLE_SKILL_FILES[a])],
+    // review 2 V01: an agent whose skill the plan's impeccable run installs is not bound, as setup's plan doesn't bind it
+    // (setup.ts reads: lockfile and config only): apply treats a bound path as read-only and would roll the repair back.
+    reads: [lockfile, CONFIG_PATH, pkgJsonPath, ...agents.filter((a) => !repair.includes(a)).map((a) => IMPECCABLE_SKILL_FILES[a])],
   });
   const plan = await finalizePlan(root, draft(notes), pkgRoot, deps.env);
   if (plan.steps.length > 0 || plan.conflicts.length > 0) return plan;
