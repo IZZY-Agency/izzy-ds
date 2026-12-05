@@ -237,18 +237,72 @@ export async function readTextHeadSafe(root: string, rel: string, maxBytes: numb
  * nothing up front.
  */
 export async function readBytesCapped(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; size?: number }> {
+  return readContained(root, rel, (fh) => readCappedFrom(fh, maxBytes));
+}
+
+/**
+ * A per-user record at the absolute path `file` (never a repository path: those go through readContained), opened once,
+ * read-only, without following a link and without waiting on a FIFO; its type and then `check` (the caller's owner and
+ * mode rules) are judged on that descriptor's own stat, and the same descriptor is read, at most `maxBytes + 1` bytes.
+ * null when there is no file. A link in its place is UnsafePathError. On Windows O_NOFOLLOW doesn't exist, so a link
+ * there is caught only by the lstat the caller makes first (the folder is the user's own profile; Node has no ACL API).
+ */
+export async function readTextCappedAt(file: string, maxBytes: number, check: (st: Stats) => void): Promise<{ text: string; tooLarge: boolean } | null> {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let fh: FileHandle;
+  try {
+    fh = await fsp.open(file, flags);
+  } catch (err) {
+    if (codeOf(err) === 'ENOENT') return null;
+    if (codeOf(err) === 'ELOOP') throw new UnsafePathError(file, `${q(file)} is a symbolic link`);
+    throw err;
+  }
+  try {
+    const st = await fh.stat();
+    assertRegularFile(file, st);
+    check(st);
+    const buf = Buffer.alloc(maxBytes + 1);
+    const n = await readUpTo(fh, buf);
+    return n > maxBytes ? { text: '', tooLarge: true } : { text: buf.toString('utf8', 0, n), tooLarge: false };
+  } finally {
+    await fh.close();
+  }
+}
+
+// readBytesCapped's read of the checked descriptor.
+async function readCappedFrom(fh: FileHandle, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; size?: number }> {
+  const piece = Buffer.alloc(Math.min(maxBytes + 1, 64 * 1024));
+  const parts: Buffer[] = [];
+  let n = 0;
+  while (n <= maxBytes) {
+    const { bytesRead } = await fh.read(piece, 0, Math.min(piece.length, maxBytes + 1 - n), n);
+    if (bytesRead === 0) break;
+    parts.push(Buffer.from(piece.subarray(0, bytesRead)));
+    n += bytesRead;
+  }
+  if (n <= maxBytes) return { bytes: new Uint8Array(Buffer.concat(parts, n)), tooLarge: false };
+  return { bytes: new Uint8Array(0), tooLarge: true, size: Math.max((await fh.stat()).size, n) };
+}
+
+/**
+ * readBytesCapped for a digest: the descriptor's size, modification time, change time and inode are taken before and after
+ * the read (ctime because a writer can set mtime back, never ctime; review 2 of PR #67, X06),
+ * and a file where any of them differs, or whose bytes read aren't its size, changed while it was read: UnsafePathError,
+ * never a digest of bytes that may never have been the file's whole content at one moment.
+ */
+export async function readBytesStable(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean }> {
   return readContained(root, rel, async (fh) => {
-    const piece = Buffer.alloc(Math.min(maxBytes + 1, 64 * 1024));
-    const parts: Buffer[] = [];
-    let n = 0;
-    while (n <= maxBytes) {
-      const { bytesRead } = await fh.read(piece, 0, Math.min(piece.length, maxBytes + 1 - n), n);
-      if (bytesRead === 0) break;
-      parts.push(Buffer.from(piece.subarray(0, bytesRead)));
-      n += bytesRead;
-    }
-    if (n <= maxBytes) return { bytes: new Uint8Array(Buffer.concat(parts, n)), tooLarge: false };
-    return { bytes: new Uint8Array(0), tooLarge: true, size: Math.max((await fh.stat()).size, n) };
+    const before = await fh.stat({ bigint: true });
+    const read = await readCappedFrom(fh, maxBytes);
+    const after = await fh.stat({ bigint: true });
+    const same =
+      before.size === after.size &&
+      before.mtimeNs === after.mtimeNs &&
+      before.ctimeNs === after.ctimeNs &&
+      before.ino === after.ino &&
+      (read.tooLarge || BigInt(read.bytes.length) === after.size);
+    if (!same) throw new UnsafePathError(rel, `${q(rel)} changed while it was read`);
+    return { bytes: read.bytes, tooLarge: read.tooLarge };
   });
 }
 

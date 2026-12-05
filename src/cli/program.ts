@@ -9,6 +9,7 @@ import { register as registerInit } from './commands/init.js';
 import { register as registerMigrate } from './commands/migrate.js';
 import { register as registerNotBuilt } from './commands/not-built.js';
 import { register as registerSync } from './commands/sync.js';
+import { register as registerTrust } from './commands/trust.js';
 import { register as registerWeb } from './commands/web.js';
 
 export function buildProgram(): Command {
@@ -26,6 +27,7 @@ export function buildProgram(): Command {
   registerMigrate(program);
   registerNotBuilt(program);
   registerSync(program);
+  registerTrust(program);
   registerWeb(program);
   return program;
 }

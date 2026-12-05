@@ -5,7 +5,9 @@ import { packageRoot } from './package-root.js';
 import { readBytesSafe, readTextSafe, resolveInside, sha256, UnsafePathError } from './safe-fs.js';
 import type { NativeManifest } from './seams.js';
 
-const MANIFEST_REL = 'native-dist/manifest.json';
+/** The package folder the native kit files and their manifest ship in: a package path under it is a native file. */
+export const NATIVE_DIR = 'native-dist';
+const MANIFEST_REL = `${NATIVE_DIR}/manifest.json`;
 
 export class NativeIntegrityError extends Error {
   readonly path: string;
@@ -38,6 +40,11 @@ export async function loadNativeManifest(pkgRoot: string = packageRoot()): Promi
     if (err instanceof NativeIntegrityError) throw err;
     throw new NativeIntegrityError(MANIFEST_REL, `${MANIFEST_REL} cannot be read: ${(err as Error).message}`);
   }
+  return parseNativeManifest(text);
+}
+
+/** The native manifest `text` holds, validated as loadNativeManifest validates it (NativeIntegrityError otherwise). */
+export function parseNativeManifest(text: string): NativeManifest {
   let json: unknown;
   try {
     json = JSON.parse(text);
