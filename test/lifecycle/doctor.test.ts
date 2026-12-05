@@ -816,3 +816,33 @@ describe('review 1: the home is current only when its pin is one of the home\'s 
     ]);
   });
 });
+
+describe('review 1: a manifest-listed path is the kit\'s only as a real file where no link leads it (D17)', () => {
+  const contents = 'kit file (test input)\n';
+  const digest = `sha256:${createHash('sha256').update(contents).digest('hex')}`;
+  const withKitFile = (p: string) => setUp({ manifest: { version: 1, kit: KIT, files: { [p]: { digest, source: 'templates/specs/component.md' } }, blocks: {} } });
+
+  it('a kit file replaced by a link to identical bytes is a problem naming it', async () => {
+    const r = await withKitFile('specs/_templates/component.md');
+    await writeRepoFile(r.root, 'docs/same.md', contents);
+    fs.mkdirSync(path.join(r.root, 'specs/_templates'), { recursive: true });
+    fs.symlinkSync('../../docs/same.md', path.join(r.root, 'specs/_templates/component.md'));
+    expect(problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message)).toEqual([
+      'specs/_templates/component.md is a link; izzy-ds set it up as a file, and apply refuses a link there',
+    ]);
+  });
+
+  it('a kit file under a folder that is a link is a problem; the documented agent-folder link is not', async () => {
+    const r = await withKitFile('specs/_templates/component.md');
+    await writeRepoFile(r.root, 'elsewhere/component.md', contents);
+    fs.mkdirSync(path.join(r.root, 'specs'), { recursive: true });
+    fs.symlinkSync('../elsewhere', path.join(r.root, 'specs/_templates'));
+    expect(problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message)).toEqual([
+      'specs/_templates/component.md: a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them',
+    ]);
+    const a = await withKitFile('.claude/skills/izzy-ds/SKILL.md');
+    await writeRepoFile(a.root, 'tools/claude/skills/izzy-ds/SKILL.md', contents);
+    fs.symlinkSync('tools/claude', path.join(a.root, '.claude'));
+    expect(area(await doctor(a, clean(a.config)), 'kit').map((i) => i.status)).toEqual(['ok']);
+  });
+});

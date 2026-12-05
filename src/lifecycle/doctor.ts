@@ -5,6 +5,7 @@
 //
 // Every message is stored text: an izzy-ds command in it is cliCommand's form (`npx izzy-ds@<version>` or the project's
 // launcher), which the CLI rewrites for the reader's terminal (printedTexts).
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
 import { BASELINE_PATH, loadBaseline } from '../check/baseline.js';
@@ -16,7 +17,7 @@ import { isCI } from '../core/env.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, REGISTRY_PATH } from '../core/registry.js';
-import { readBytesSafe, sha256 } from '../core/safe-fs.js';
+import { readBytesStable, resolveInside, sha256 } from '../core/safe-fs.js';
 import { requiredStandardTokens } from '../core/standard-tokens.js';
 import type { CheckUnitResult, Finding, Gap, Level, Platform, Scope, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
@@ -26,7 +27,7 @@ import { cliCommand, isStrictSemver, kitVersion } from './package.js';
 import { findBlock } from './plan/blocks.js';
 import { pendingRefusal } from './plan/apply.js';
 import { loadManifest, MANIFEST_PATH, type KitManifest } from './plan/manifest.js';
-import { HOOK_HOSTS, isKitHookHandler } from './plan/ownership.js';
+import { HOOK_HOSTS, isKitHookHandler, KIT_THROUGH_LINK_WHY, kitPathTrusted } from './plan/ownership.js';
 import type { AgentId } from './plan/types.js';
 import { verifyTrust } from './trust/store.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
@@ -67,6 +68,8 @@ export const DOCTOR_AREAS: readonly DoctorArea[] = ['outputs', 'specs', 'platfor
 
 const NEXT: Record<Level, Level | null> = { observe: 'baseline', baseline: 'strict', strict: null };
 const RENDERED_NOT_RUN = 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)';
+// A kit file larger than this is not one izzy-ds wrote: it reads as modified, never in full.
+const KIT_FILE_MAX = 16 * 1024 * 1024;
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -368,7 +371,18 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
   else {
     for (const [p, entry] of Object.entries(manifest.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       try {
-        if (sha256(await readBytesSafe(root, p)) !== entry.digest) out.push(item('kit', 'problem', `${p} modified locally`));
+        // the kit's by the ownership rules apply uses (review 1 D17): no link on its folders (the documented agent-folder
+        // links excepted), the leaf a file, never a link; its digest from a bounded read
+        if (!(await kitPathTrusted(root, p))) {
+          out.push(item('kit', 'problem', `${p}: ${KIT_THROUGH_LINK_WHY}`));
+          continue;
+        }
+        if ((await lstat(path.join(await resolveInside(root, '.'), ...p.split('/'))).catch(() => null))?.isSymbolicLink()) {
+          out.push(item('kit', 'problem', `${p} is a link; izzy-ds set it up as a file, and apply refuses a link there`));
+          continue;
+        }
+        const { bytes, tooLarge } = await readBytesStable(root, p, KIT_FILE_MAX);
+        if (tooLarge || sha256(bytes) !== entry.digest) out.push(item('kit', 'problem', `${p} modified locally`));
       } catch (e) {
         out.push(item('kit', 'problem', isMissing(e) ? `${p} is missing (izzy-ds set it up)` : `${p} can't be read: ${messageOf(e)}`));
       }
