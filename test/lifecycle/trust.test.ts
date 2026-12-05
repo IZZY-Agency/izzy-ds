@@ -882,15 +882,17 @@ describe('the trust file writer (review 1)', () => {
   });
 });
 
-describe('the snapshot\'s work is bounded (review 1, T08)', () => {
+describe('the snapshot\'s work is bounded (review 1, T08; message: review 2, X08)', () => {
   it('a tree with more entries than the entry budget is too large to verify', async () => {
     const f = fixture();
-    await expect(computeTrustSnapshot(f.root, undefined, { entries: 5, bytes: TRUST_BUDGET.bytes })).rejects.toThrow(/too large to verify: more than 5 entries/);
+    await expect(computeTrustSnapshot(f.root, undefined, { entries: 5, bytes: TRUST_BUDGET.bytes })).rejects.toThrow(
+      new RegExp(`too large to verify: ${f.real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.* past the limit of 5 folder entries.*this izzy-ds can't verify an install that large, so it doesn't trust the repository`),
+    );
   });
 
   it('files holding more bytes than the byte budget are too large to verify', async () => {
     const f = fixture();
-    await expect(computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: 100 })).rejects.toThrow(/too large to verify: more than 100 bytes/);
+    await expect(computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: 100 })).rejects.toThrow(/too large to verify: .* past the limit of 100 bytes read.*this izzy-ds can't verify an install that large, so it doesn't trust the repository/);
   });
 
   it('the budgets are plain constants, well above a real install (11.7k files, 155 MB measured)', () => {

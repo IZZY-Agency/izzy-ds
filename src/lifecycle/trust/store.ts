@@ -97,13 +97,17 @@ interface Walk {
 }
 const newWalk = (limits: TrustBudget): Walk => ({ problems: [], limits, entries: 0, bytes: 0, over: false });
 
-// Counts `n` of `kind` against the walk's budget; false (and one problem) once it is spent.
-function spend(w: Walk, kind: 'entries' | 'bytes', n: number): boolean {
+// Counts `n` of `kind` against the walk's budget; false (and one problem, naming `where` it was crossed: a package folder,
+// a repository file, an executable) once it is spent.
+function spend(w: Walk, kind: 'entries' | 'bytes', n: number, where: string): boolean {
   if (w.over) return false;
   w[kind] += n;
   if (w[kind] <= w.limits[kind]) return true;
   w.over = true;
-  w.problems.push(`too large to verify: more than ${w.limits[kind]} ${kind} in the repository's kit files, the installed izzy-ds and its dependencies`);
+  const limit = kind === 'entries' ? `${w.limits.entries} folder entries` : `${w.limits.bytes} bytes read`;
+  w.problems.push(
+    `too large to verify: ${where} took the snapshot of the kit's files, the installed izzy-ds and its dependencies past the limit of ${limit}; this izzy-ds can't verify an install that large, so it doesn't trust the repository`,
+  );
   return false;
 }
 
@@ -209,7 +213,7 @@ async function filesUnder(
   const kept = new Map<string, Uint8Array>();
   const shown = (r: string) => path.join(top, ...r.split('/'));
   const visit = async (r: string): Promise<void> => {
-    if (!spend(w, 'entries', 1)) return;
+    if (!spend(w, 'entries', 1, top)) return;
     const st = await lstat(shown(r)).catch((e: unknown) => {
       if (isMissing(e)) return null;
       throw e;
@@ -235,7 +239,7 @@ async function filesUnder(
     try {
       const { bytes, tooLarge } = await readSlot(() => readBytesStable(top, r, MAX_DIGESTED_FILE));
       if (tooLarge) throw new Error(`larger than ${MAX_DIGESTED_FILE} bytes`);
-      if (!spend(w, 'bytes', bytes.length)) return [r, 'unread'];
+      if (!spend(w, 'bytes', bytes.length, top)) return [r, 'unread'];
       if (keep(r)) kept.set(r, bytes);
       return [r, sha256(bytes)];
     } catch (e) {
@@ -255,7 +259,7 @@ async function repoFile(root: string, rel: string, w: Walk, max: number = MAX_DI
       w.problems.push(`${rel} is larger than ${max} bytes`);
       return null;
     }
-    if (!spend(w, 'bytes', bytes.length)) return null;
+    if (!spend(w, 'bytes', bytes.length, `the repository's ${rel}`)) return null;
     return { digest: sha256(bytes), bytes };
   } catch (e) {
     if (isMissing(e)) return 'absent';
@@ -352,7 +356,7 @@ async function executableDigest(abs: string, w: Walk, resolved?: string): Promis
     }
     const { bytes, tooLarge } = await readSlot(() => readBytesStable(path.dirname(real), path.basename(real), MAX_DIGESTED_FILE));
     if (tooLarge) throw new Error(`larger than ${MAX_DIGESTED_FILE} bytes`);
-    if (!spend(w, 'bytes', bytes.length)) return null;
+    if (!spend(w, 'bytes', bytes.length, abs)) return null;
     return sha256(bytes);
   } catch (e) {
     w.problems.push(`${abs} can't be read: ${message(e)}`);
