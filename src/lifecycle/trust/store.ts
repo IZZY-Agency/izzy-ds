@@ -55,6 +55,11 @@ export interface TrustStatus {
   kitChanged?: true; // present when what changed includes the installed izzy-ds itself (kitChanged)
 }
 
+// Said when what changed includes the installed izzy-ds (kitChanged), before anything asks to re-trust: by `trust` on its own
+// line, by `doctor` in its trust item.
+export const KIT_CHANGED =
+  'The installed izzy-ds itself changed. Running trust again runs that changed copy, so first check where the change came from (the lockfile diff, or a reinstall).';
+
 /** Why a snapshot can't be trusted as it is: each problem names the file, the package or the executable. */
 export class TrustError extends Error {
   readonly problems: string[];

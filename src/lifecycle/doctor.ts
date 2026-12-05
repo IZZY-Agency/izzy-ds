@@ -5,7 +5,7 @@
 //
 // Every message is stored text: an izzy-ds command in it is cliCommand's form (`npx izzy-ds@<version>` or the project's
 // launcher), which the CLI rewrites for the reader's terminal (printedTexts).
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
 import { BASELINE_PATH, loadBaseline } from '../check/baseline.js';
@@ -33,7 +33,7 @@ import { assertPackageDir } from './detect.js';
 import { printedWord } from './shell.js';
 import { HOOK_HOST_MAX, izzyHookListing, kitHookState, TOO_LARGE, type HookAgent } from './wire/hooks.js';
 import type { AgentId } from './plan/types.js';
-import { verifyTrust } from './trust/store.js';
+import { KIT_CHANGED, verifyTrust } from './trust/store.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
 
 export type DoctorArea = 'outputs' | 'specs' | 'platforms' | 'tokens' | 'versions' | 'hooks' | 'trust' | 'home' | 'styling' | 'readiness' | 'kit' | 'product' | 'ci-only';
@@ -346,12 +346,23 @@ function dedupe(items: DoctorItem[]): DoctorItem[] {
   });
 }
 
-async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string): Promise<DoctorItem[]> {
+async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string, packageDir: string): Promise<DoctorItem[]> {
+  const advice = `to let the agent hooks run here, run ${cli} trust in a terminal`;
+  // trust snapshots the kit installed under packageDir (computeTrustSnapshot), so a kit not there (none, or hoisted to a
+  // workspace root, issue #31) is named first (review 1 D15)
+  const installed = path.posix.join(packageDir, 'node_modules', 'izzy-ds');
+  if (!(await pathExists(path.join(root, ...installed.split('/'))))) {
+    return [item('trust', 'problem', `izzy-ds isn't installed at ${installed}, where trust looks for it; install the project's dependencies there, then run ${cli} trust in a terminal`)];
+  }
   // one verifyTrust call: it hashes the installed kit, about a second on a real project
   const status = await verifyTrust(root, env);
   if (status.trusted) return [item('trust', 'ok', 'this repo is trusted on this machine, so the agent hooks run here')];
-  const advice = `to let the agent hooks run here, run ${cli} trust in a terminal`;
-  const reasons = status.reasons.length > 0 ? status.reasons : ['this repo is not trusted on this machine'];
+  // checkout-relative labels (review 1 D16): verifyTrust names the checkout and its files by their absolute real paths
+  const realRoot = await realpath(root).catch(() => root);
+  const relabel = (t: string) => t.split(`${realRoot}${path.sep}`).join('').split(realRoot).join('this repo');
+  const reasons = status.reasons.length > 0 ? status.reasons.map(relabel) : ['this repo is not trusted on this machine'];
+  // the installed kit changed: trust's own line about where the change came from, before the advice to run it
+  if (status.kitChanged === true) return reasons.map((r) => item('trust', 'problem', `${r}. ${KIT_CHANGED} Then, ${advice}`));
   return reasons.map((r) => item('trust', 'problem', `${r}; ${advice}`));
 }
 
@@ -541,7 +552,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot));
   const update = updateAdvice(manifest, manifestProblem, kitVersion(deps.pkgRoot), cli);
   await guard('hooks', () => hooksArea(root, manifest, packageDir, update));
-  await guard('trust', () => trustArea(root, env, cli));
+  await guard('trust', () => trustArea(root, env, cli, packageDir));
   if (config !== null) {
     const c = config;
     await guard('home', () => homeArea(root, c, opts, cli, deps.git));

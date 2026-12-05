@@ -357,19 +357,31 @@ describe('trust', () => {
     const io = fakeIO(r.root, r.env);
     await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
     const trust = io.stdout.join('').split('\n').filter((l) => l.startsWith('problem trust: '));
-    expect(trust).toEqual([`problem trust: ${r.root} is not trusted on this machine; to let the agent hooks run here, run ${cliAt(r.root)} trust in a terminal`]);
+    // review 1 D15: trust looks for the kit under packageDir, so its advice names that first (a hoisted kit reads the same)
+    expect(trust).toEqual([`problem trust: izzy-ds isn't installed at web/node_modules/izzy-ds, where trust looks for it; install the project's dependencies there, then run ${cliAt(r.root)} trust in a terminal`]);
   });
 
   it('an untrusted repo is a trust problem; a trusted one is ok; a kit changed since is a problem naming the change', async () => {
     const r = await setUp();
+    expect(problems(await doctor(r, clean(r.config)), 'trust').map((i) => i.message)).toEqual([
+      `izzy-ds isn't installed at node_modules/izzy-ds, where trust looks for it; install the project's dependencies there, then run ${STORED_CLI} trust in a terminal`,
+    ]);
+    installKit(r.root, KIT);
     const untrusted = problems(await doctor(r, clean(r.config)), 'trust');
-    expect(untrusted.map((i) => i.message)).toEqual([`${r.root} is not trusted on this machine; to let the agent hooks run here, run ${STORED_CLI} trust in a terminal`]);
+    // review 1 D16: checkout-relative, never the checkout's absolute path
+    expect(untrusted.map((i) => i.message)).toEqual([expect.stringMatching(/^this repo is not trusted on this machine; to let the agent hooks run here, run \S+ trust in a terminal$/)]);
     await trusted(r);
     expect(area(await doctor(r, clean(r.config)), 'trust').map((i) => i.status)).toEqual(['ok']);
     await writeRepoFile(r.root, 'node_modules/izzy-ds/dist/cli/index.js', '// changed after trust (test input)\n');
     const changed = problems(await doctor(r, clean(r.config)), 'trust');
     expect(changed).toHaveLength(1);
-    expect(changed[0]!.message).toMatch(/^the installed izzy-ds package's files changed \(.*\); to let the agent hooks run here, run \S+ trust in a terminal$/);
+    // review 1 D15: trust's own line about checking where the change came from comes before the advice to run it
+    expect(changed[0]!.message).toMatch(
+      /^the installed izzy-ds package's files changed \(node_modules\/izzy-ds\)\. The installed izzy-ds itself changed\. Running trust again runs that changed copy, so first check where the change came from \(the lockfile diff, or a reinstall\)\. Then, to let the agent hooks run here, run \S+ trust in a terminal$/,
+    );
+    const io = fakeIO(r.root, r.env);
+    await doctorCommand({ json: true }, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
+    expect(io.stdout.join('')).not.toContain(r.root); // review 1 D16: no absolute checkout path in --json
   });
 });
 
