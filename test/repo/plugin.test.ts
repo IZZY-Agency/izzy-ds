@@ -1,22 +1,22 @@
 // The Claude Code plugin marketplace and the plugin folder (Plan 3 Task 19, spec §12). Everything read from this
-// repository is real; every temp project, skill file and broken CLI below is a test input.
+// repository is real; every temp folder and the files in it are test inputs.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import spawn from 'cross-spawn';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { isKitHookHandler, IZZY_HOOK_MARKER } from '../../src/lifecycle/plan/ownership.js';
-import { pluginHooksJson } from '../../src/lifecycle/wire/hooks.js';
 import { tempDir } from '../helpers/temp.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const PLUGIN = path.join(ROOT, 'plugins/izzy-ds');
-const SKILL = path.join(ROOT, 'skills/izzy-ds');
+const SOURCE = 'skills/izzy-ds';
+const COPY = 'plugins/izzy-ds/skills/izzy-ds';
+const LICENSE_COPY = 'plugins/izzy-ds/LICENSE';
+const SKILL = path.join(ROOT, SOURCE);
 const SCRIPT = path.join(ROOT, 'scripts/sync-plugin-skill.mjs');
-const GUARD = 'hooks/izzy-ds-hook.mjs';
 const SYNC = 'npm run sync:plugin-skill';
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), 'utf8');
@@ -24,19 +24,35 @@ const json = (rel: string) => JSON.parse(read(rel)) as Record<string, unknown>;
 const pkg = json('package.json') as { name: string; version: string; scripts: Record<string, string> };
 
 /** Every entry under `dir` that isn't a folder, as sorted POSIX paths; a link is listed as itself, never followed. */
-function entries(dir: string, rel = ''): { rel: string; link: boolean; file: boolean; exec: boolean }[] {
-  const out: { rel: string; link: boolean; file: boolean; exec: boolean }[] = [];
+function entries(dir: string, rel = ''): { rel: string; link: boolean; file: boolean; exec: number }[] {
+  const out: { rel: string; link: boolean; file: boolean; exec: number }[] = [];
   for (const name of readdirSync(path.join(dir, rel)).sort()) {
     const childRel = rel === '' ? name : `${rel}/${name}`;
     const stat = lstatSync(path.join(dir, childRel));
     if (stat.isDirectory()) out.push(...entries(dir, childRel));
-    else out.push({ rel: childRel, link: stat.isSymbolicLink(), file: stat.isFile(), exec: (stat.mode & 0o111) !== 0 });
+    else out.push({ rel: childRel, link: stat.isSymbolicLink(), file: stat.isFile(), exec: stat.mode & 0o111 });
   }
   return out;
 }
 
-/** What first differs between the skill and its copy, naming the path and the command that fixes it; null when equal. */
-function firstDifference(source: string, copy: string): string | null {
+/** The first link at `rel` under `repo` or on the way to it, never followed; undefined when there is none. */
+function linkOnTheWay(repo: string, rel: string): string | undefined {
+  const parts = rel.split('/');
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/')).find((part) => lstatSync(path.join(repo, part), { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
+/**
+ * What first differs between the skill under `repo` and its copy there, naming the path and the command that fixes it;
+ * null when equal. Executable bits are compared as the sync script compares them. No link is followed: one at or above
+ * either folder, or inside one, is a difference of its own.
+ */
+function firstDifference(repo: string): string | null {
+  for (const rel of [SOURCE, COPY]) {
+    const link = linkOnTheWay(repo, rel);
+    if (link !== undefined) return `${link} is a symlink; the skill and its copy are real folders`;
+  }
+  const source = path.join(repo, SOURCE);
+  const copy = path.join(repo, COPY);
   const a = entries(source);
   const b = existsSync(copy) ? entries(copy) : [];
   const names = [...new Set([...a, ...b].map((e) => e.rel))].sort();
@@ -71,7 +87,7 @@ describe('the marketplace and plugin manifests', () => {
       description: 'izzy-ds: make your own design system enforceable for AI coding agents',
       owner: { name: 'IZZY Agency' },
       allowCrossMarketplaceDependenciesOn: ['impeccable'],
-      plugins: [{ name: 'izzy-ds', source: './plugins/izzy-ds', description: 'The izzy-ds skill and the Swift/Kotlin edit-tier hook' }],
+      plugins: [{ name: 'izzy-ds', source: './plugins/izzy-ds', description: 'The izzy-ds skill' }],
     });
     expect(readdirSync(path.join(ROOT, '.claude-plugin'))).toEqual(['marketplace.json']);
   });
@@ -85,51 +101,91 @@ describe('the marketplace and plugin manifests', () => {
       license: 'MIT AND CC-BY-4.0',
       repository: 'https://github.com/IZZY-Agency/izzy-ds',
     });
-    expect(manifest['description']).toEqual(expect.stringMatching(/\S/));
+    expect(manifest['description']).toBe('The izzy-ds skill');
     expect(manifest['dependencies']).toStrictEqual([{ name: 'impeccable', marketplace: 'impeccable' }]);
     expect(Object.keys(manifest).sort()).toEqual(['author', 'dependencies', 'description', 'license', 'name', 'repository', 'version']);
   });
 
-  it('has hooks.json exactly as pluginHooksJson() writes it', () => {
-    expect(read('plugins/izzy-ds/hooks/hooks.json')).toBe(pluginHooksJson());
+  // No hook for now (review 1 of PR #64, P01 and P02): a per-edit hook would run a file the project controls before any
+  // trust check, and fail on every edit where `node` isn't on PATH, while `izzy-ds hook` checks nothing yet. It comes
+  // back with Plan 3 Task 21, once the owner has ruled on its trust model.
+  it('ships no hook: no hooks folder or file, and nothing declares one', () => {
+    expect(existsSync(path.join(PLUGIN, 'hooks'))).toBe(false);
+    expect(entries(PLUGIN).map((e) => e.rel).filter((rel) => /(^|\/)hooks(\/|\.json$|$)/i.test(rel))).toEqual([]);
+    expect(json('plugins/izzy-ds/.claude-plugin/plugin.json')).not.toHaveProperty('hooks');
+    expect((json('.claude-plugin/marketplace.json')['plugins'] as unknown[])[0]).not.toHaveProperty('hooks');
+    // a skill can declare hooks in its frontmatter too
+    const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(read(`${COPY}/SKILL.md`))![1]!;
+    expect(parse(frontmatter)).not.toHaveProperty('hooks');
   });
 });
 
 describe('the plugin folder', () => {
-  it('holds only the manifest, the hook and its guard, and the skill copy, with no link', () => {
+  it('holds only the manifest, the licence and the skill copy, with no link', () => {
     expect(readdirSync(path.join(ROOT, 'plugins'))).toEqual(['izzy-ds']);
     const all = entries(PLUGIN);
     expect(all.filter((e) => e.link || !e.file).map((e) => e.rel)).toEqual([]);
-    expect(all.map((e) => e.rel).filter((rel) => !rel.startsWith('skills/izzy-ds/'))).toEqual(['.claude-plugin/plugin.json', 'hooks/hooks.json', GUARD]);
+    expect(all.map((e) => e.rel).filter((rel) => !rel.startsWith('skills/izzy-ds/'))).toEqual(['.claude-plugin/plugin.json', 'LICENSE']);
     expect(existsSync(path.join(PLUGIN, 'CLAUDE.md'))).toBe(false);
+  });
+
+  // the folder is installed on its own: MIT asks for its notice in every copy. CC BY 4.0, for unslop.md alone, takes a
+  // link to the licence text, which unslop.md carries with the author, the source and the changes.
+  it('carries the licence texts its license field names', () => {
+    expect(readFileSync(path.join(ROOT, LICENSE_COPY)).equals(readFileSync(path.join(ROOT, 'LICENSE'))), `run \`${SYNC}\``).toBe(true);
+    expect(read(LICENSE_COPY)).toMatch(/^MIT License\n[\s\S]*Copyright \(c\) \d{4} IZZY Agency/);
+    const unslop = read(`${COPY}/unslop.md`);
+    for (const part of ['Damir Sokolovsky', 'https://github.com/heydamir/unslop', 'https://creativecommons.org/licenses/by/4.0/', 'Changes:']) expect(unslop).toContain(part);
   });
 
   it('has a copy of the skill equal in every name, byte and executable bit', () => {
     expect(entries(SKILL).map((e) => e.rel)).toContain('SKILL.md');
-    expect(firstDifference(SKILL, path.join(PLUGIN, 'skills/izzy-ds'))).toBeNull();
+    expect(firstDifference(ROOT)).toBeNull();
   });
 
+  /** A temp repo holding the skill files `files` and an equal copy of them (test inputs). */
+  const twins = (files: Record<string, string>) =>
+    folder(Object.fromEntries([SOURCE, COPY].flatMap((root) => Object.entries(files).map(([rel, text]) => [`${root}/${rel}`, text]))));
+  const files = { 'SKILL.md': 'one\n', 'reference/a.md': 'two\n' };
+  const tail = `; run \`${SYNC}\``;
+  const differs = (change: (copy: string, source: string) => void) => {
+    const repo = twins(files);
+    expect(firstDifference(repo)).toBeNull();
+    change(path.join(repo, COPY), path.join(repo, SOURCE));
+    return firstDifference(repo);
+  };
+
   it.skipIf(process.platform === 'win32')('would report each kind of difference, with the path and the command', () => {
-    const files = { 'SKILL.md': 'one\n', 'reference/a.md': 'two\n' };
-    const source = folder(files);
-    const differs = (change: (copy: string) => void) => {
-      const copy = folder(files);
-      expect(firstDifference(source, copy)).toBeNull();
-      change(copy);
-      return firstDifference(source, copy);
-    };
-    const tail = `; run \`${SYNC}\``;
     expect(differs((c) => writeFileSync(path.join(c, 'SKILL.md'), 'other\n'))).toBe(`SKILL.md has other bytes${tail}`);
     expect(differs((c) => rmSync(path.join(c, 'reference/a.md')))).toBe(`reference/a.md is missing from the plugin copy${tail}`);
     expect(differs((c) => writeFileSync(path.join(c, 'extra.md'), ''))).toBe(`extra.md is only in the plugin copy${tail}`);
     expect(differs((c) => chmodSync(path.join(c, 'SKILL.md'), 0o755))).toBe(`SKILL.md has another executable bit${tail}`);
     expect(differs((c) => renameSync(path.join(c, 'reference/a.md'), path.join(c, 'reference/A.md')))).toBe(`reference/A.md is only in the plugin copy${tail}`);
     expect(
-      differs((c) => {
+      differs((c, source) => {
         rmSync(path.join(c, 'SKILL.md'));
         symlinkSync(path.join(source, 'SKILL.md'), path.join(c, 'SKILL.md'));
       }),
     ).toBe(`SKILL.md is not a regular file on both sides${tail}`);
+  });
+
+  it.skipIf(process.platform === 'win32')('would report executable bits that differ while both files stay executable', () => {
+    expect(
+      differs((c, source) => {
+        chmodSync(path.join(source, 'SKILL.md'), 0o755);
+        chmodSync(path.join(c, 'SKILL.md'), 0o744);
+      }),
+    ).toBe(`SKILL.md has another executable bit${tail}`);
+  });
+
+  it.skipIf(process.platform === 'win32')('would report a link at or above the skill or its copy, whatever it points at', () => {
+    for (const link of ['skills', SOURCE, 'plugins/izzy-ds', COPY]) {
+      const repo = twins(files);
+      const moved = path.join(tempDir('izzy-ds-plugin-'), 'moved');
+      renameSync(path.join(repo, link), moved);
+      symlinkSync(moved, path.join(repo, link));
+      expect(firstDifference(repo), link).toBe(`${link} is a symlink; the skill and its copy are real folders`);
+    }
   });
 
   it('holds nothing of examples/', () => {
@@ -176,11 +232,10 @@ describe('skill discovery', () => {
 });
 
 describe('scripts/sync-plugin-skill.mjs', () => {
-  const COPY = 'plugins/izzy-ds/skills/izzy-ds';
   const sync = (repo: string, ...args: string[]) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo, encoding: 'utf8' });
-  const copyOf = (repo: string) => firstDifference(path.join(repo, 'skills/izzy-ds'), path.join(repo, COPY));
+  const copyOf = (repo: string) => firstDifference(repo);
   const listing = (dir: string) => entries(dir).map((e) => `${e.rel} ${e.link ? 'link' : readFileSync(path.join(dir, e.rel), 'utf8')}`);
-  const source = { 'skills/izzy-ds/SKILL.md': 'skill\n', 'skills/izzy-ds/reference/new.md': 'new\n' };
+  const source = { LICENSE: 'licence\n', 'skills/izzy-ds/SKILL.md': 'skill\n', 'skills/izzy-ds/reference/new.md': 'new\n' };
 
   it('has its package script', () => {
     expect(pkg.scripts['sync:plugin-skill']).toBe('node scripts/sync-plugin-skill.mjs');
@@ -191,14 +246,16 @@ describe('scripts/sync-plugin-skill.mjs', () => {
       ...source,
       [`${COPY}/SKILL.md`]: 'old\n',
       [`${COPY}/gone/stale.md`]: 'stale\n',
-      'plugins/izzy-ds/hooks/hooks.json': '{}\n',
+      'plugins/izzy-ds/.claude-plugin/plugin.json': '{}\n',
+      [LICENSE_COPY]: 'old licence\n',
     });
     const run = sync(repo);
     expect(run.status, run.stderr).toBe(0);
     expect(copyOf(repo)).toBeNull();
     expect(existsSync(path.join(repo, COPY, 'gone'))).toBe(false);
-    expect(readFileSync(path.join(repo, 'plugins/izzy-ds/hooks/hooks.json'), 'utf8')).toBe('{}\n');
-    expect(run.stdout.split('\n').filter(Boolean)).toEqual([`removed ${COPY}/gone/stale.md`, `wrote ${COPY}/SKILL.md`, `wrote ${COPY}/reference/new.md`]);
+    expect(readFileSync(path.join(repo, 'plugins/izzy-ds/.claude-plugin/plugin.json'), 'utf8')).toBe('{}\n');
+    expect(readFileSync(path.join(repo, LICENSE_COPY), 'utf8')).toBe('licence\n');
+    expect(run.stdout.split('\n').filter(Boolean)).toEqual([`removed ${COPY}/gone/stale.md`, `wrote ${COPY}/SKILL.md`, `wrote ${COPY}/reference/new.md`, `wrote ${LICENSE_COPY}`]);
     const again = sync(repo);
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout).toBe(`${COPY} already matches skills/izzy-ds\n`);
@@ -208,6 +265,66 @@ describe('scripts/sync-plugin-skill.mjs', () => {
     const repo = folder(source);
     expect(sync(repo).status).toBe(0);
     expect(copyOf(repo)).toBeNull();
+  });
+
+  it.skipIf(process.platform === 'win32')('writes a new file over an old one: a hard link elsewhere keeps its bytes and mode', () => {
+    const repo = folder({ ...source, [`${COPY}/SKILL.md`]: 'old\n', [`${COPY}/reference/new.md`]: 'new\n', [LICENSE_COPY]: 'old licence\n' });
+    const outside = tempDir('izzy-ds-plugin-');
+    chmodSync(path.join(repo, 'skills/izzy-ds/reference/new.md'), 0o755); // reference/new.md differs in its mode only
+    const linked = [`${COPY}/SKILL.md`, `${COPY}/reference/new.md`, LICENSE_COPY].map((rel, i) => {
+      const file = path.join(repo, rel);
+      const other = path.join(outside, String(i));
+      chmodSync(file, 0o640);
+      linkSync(file, other);
+      return { file, other, text: readFileSync(file, 'utf8') };
+    });
+    const run = sync(repo);
+    expect(run.status, run.stderr).toBe(0);
+    expect(copyOf(repo)).toBeNull();
+    for (const { file, other, text } of linked) {
+      expect(readFileSync(other, 'utf8'), other).toBe(text);
+      expect(lstatSync(other).mode & 0o777, other).toBe(0o640);
+      expect(lstatSync(file).ino, file).not.toBe(lstatSync(other).ino);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('replaces a link where the licence goes, and refuses a folder there or a linked licence', () => {
+    const outside = folder({ 'target.md': 'keep\n' });
+    const repo = folder(source);
+    mkdirSync(path.join(repo, 'plugins/izzy-ds'), { recursive: true });
+    symlinkSync(path.join(outside, 'target.md'), path.join(repo, LICENSE_COPY));
+    const run = sync(repo);
+    expect(run.status, run.stderr).toBe(0);
+    expect(lstatSync(path.join(repo, LICENSE_COPY)).isFile()).toBe(true);
+    expect(readFileSync(path.join(repo, LICENSE_COPY), 'utf8')).toBe('licence\n');
+    expect(listing(outside)).toEqual(['target.md keep\n']);
+
+    const withFolder = folder({ ...source, [`${LICENSE_COPY}/inside.md`]: 'x\n' });
+    const refused = sync(withFolder);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(`${LICENSE_COPY} is a folder`);
+    expect(existsSync(path.join(withFolder, COPY))).toBe(false);
+
+    const linked = folder(source);
+    rmSync(path.join(linked, 'LICENSE'));
+    symlinkSync(path.join(outside, 'target.md'), path.join(linked, 'LICENSE'));
+    const noLicence = sync(linked);
+    expect(noLicence.status).toBe(1);
+    expect(noLicence.stderr).toContain('LICENSE is a symlink');
+    expect(existsSync(path.join(linked, COPY))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('exits 1 when the skill or a folder above it is a link, writing nothing', () => {
+    for (const link of ['skills', 'skills/izzy-ds']) {
+      const repo = folder(source);
+      const moved = path.join(tempDir('izzy-ds-plugin-'), 'moved');
+      renameSync(path.join(repo, link), moved);
+      symlinkSync(moved, path.join(repo, link));
+      const run = sync(repo);
+      expect(run.status, link).toBe(1);
+      expect(run.stderr).toContain(`${link} is a symlink`);
+      expect(existsSync(path.join(repo, 'plugins'))).toBe(false);
+    }
   });
 
   it('renames a file whose name changed only in letter case', () => {
@@ -274,148 +391,6 @@ describe('scripts/sync-plugin-skill.mjs', () => {
     expect(sync(full, '--dry-run').status).toBe(1);
     expect(existsSync(path.join(full, COPY))).toBe(false);
   });
-});
-
-describe('the plugin hook command', () => {
-  type Handler = { type: string; command: string; args: string[] };
-  const handler = (): Handler => (JSON.parse(pluginHooksJson()) as { hooks: { PostToolUse: [{ hooks: [Handler] }] } }).hooks.PostToolUse[0].hooks[0];
-  // the stdin Claude Code sends a PostToolUse hook, shaped like its documented example (a test input)
-  const stdinFor = (project: string) =>
-    JSON.stringify({ hook_event_name: 'PostToolUse', cwd: project, tool_name: 'Write', tool_input: { file_path: path.join(project, 'Sources/A.swift') } });
-
-  // Claude Code copies a plugin's folder into its cache and runs the command in exec form: no shell, each argument
-  // as written once the two placeholders are replaced. The copy here is that cache, with a space in its path.
-  function installed(): string {
-    const cache = path.join(tempDir('izzy-ds-plugin-cache-'), 'plugin cache');
-    cpSync(PLUGIN, cache, { recursive: true });
-    return cache;
-  }
-  function project(files: Record<string, string> = {}): string {
-    const dir = path.join(folder(Object.fromEntries(Object.entries(files).map(([rel, text]) => [`a project/${rel}`, text]))), 'a project');
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  }
-  function runHook(dir: string, rest?: string[]) {
-    const { command, args } = handler();
-    const cache = installed();
-    const filled = args.map((a) => a.replaceAll('${CLAUDE_PLUGIN_ROOT}', cache).replaceAll('${CLAUDE_PROJECT_DIR}', dir));
-    expect(command).toBe('node');
-    return spawnSync(process.execPath, rest === undefined ? filled : [...filled.slice(0, 2), ...rest], {
-      cwd: dir,
-      input: stdinFor(dir),
-      encoding: 'utf8',
-      env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CLAUDE_PLUGIN_ROOT: cache },
-    });
-  }
-  const outcome = (r: ReturnType<typeof runHook>) => ({ status: r.status, stdout: r.stdout, stderr: r.stderr });
-  const SILENT = { status: 0, stdout: '', stderr: '' };
-  const CLI = IZZY_HOOK_MARKER; // node_modules/izzy-ds/dist/cli/index.js
-  const MANIFEST = 'node_modules/izzy-ds/package.json';
-  // a test-input CLI installed in a temp project in izzy-ds's place
-  const withCli = (code: string) => project({ [MANIFEST]: '{"name":"izzy-ds","type":"module"}\n', [CLI]: code });
-
-  it('keeps the kit marker, and is not a project handler to isKitHookHandler', () => {
-    const entry = handler();
-    expect(entry.args).toEqual([`\${CLAUDE_PLUGIN_ROOT}/${GUARD}`, `\${CLAUDE_PROJECT_DIR}/${CLI}`, 'hook', '--agent', 'claude-code', '--source', 'plugin']);
-    expect(entry.args.some((a) => a.includes(IZZY_HOOK_MARKER))).toBe(true);
-    // json-hook-strip (izzy-ds remove) and Task 21's self-skip match the project's handler only: never this one
-    expect(isKitHookHandler(entry)).toBe(false);
-    const projectEntry = { type: 'command', command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/${CLI}`, 'hook', '--agent', 'claude-code', '--source', 'project'], timeout: 30 };
-    expect(isKitHookHandler(projectEntry)).toBe(true);
-  });
-
-  it('says nothing and exits 0 in a project with no izzy-ds at all', () => {
-    expect(outcome(runHook(project()))).toEqual(SILENT);
-  });
-
-  it('says nothing and exits 0 in a project with an izzy-ds config but no install', () => {
-    expect(outcome(runHook(project({ '.izzy-ds/config.json': '{}\n' })))).toEqual(SILENT);
-  });
-
-  it('says nothing and exits 0 when the installed package has no built command', () => {
-    expect(outcome(runHook(project({ [MANIFEST]: '{"name":"izzy-ds"}\n' })))).toEqual(SILENT);
-  });
-
-  it('says nothing and exits 0 when node_modules/izzy-ds is a link to nothing', () => {
-    const dir = project();
-    mkdirSync(path.join(dir, 'node_modules'));
-    symlinkSync(path.join(dir, 'gone'), path.join(dir, 'node_modules/izzy-ds'), 'junction');
-    expect(outcome(runHook(dir))).toEqual(SILENT);
-  });
-
-  // an install that can't be read is not an absent one (root reads it anyway)
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('fails visibly when the command cannot be looked up', () => {
-    const dir = withCli('process.stdout.write("ran");\n');
-    const folderOfIt = path.join(dir, 'node_modules/izzy-ds');
-    chmodSync(folderOfIt, 0o000);
-    try {
-      const run = runHook(dir);
-      expect(run.status).not.toBe(0);
-      expect(run.stderr).toMatch(/EACCES/);
-    } finally {
-      chmodSync(folderOfIt, 0o755);
-    }
-  });
-
-  it('looks only under the project, never in a folder above it', () => {
-    const parent = folder({ [MANIFEST]: '{"name":"izzy-ds","type":"module"}\n', [CLI]: 'process.stdout.write("found above");\n', 'child/a.txt': '' });
-    expect(outcome(runHook(path.join(parent, 'child')))).toEqual(SILENT);
-  });
-
-  /** The project's own install of this checkout's build, as a link, which is what a package manager can leave. */
-  function realInstall(): string {
-    expect(existsSync(path.join(ROOT, 'dist/cli/index.js')), 'run `npm run build` first').toBe(true);
-    const dir = project();
-    mkdirSync(path.join(dir, 'node_modules'));
-    symlinkSync(ROOT, path.join(dir, 'node_modules/izzy-ds'), 'junction');
-    return dir;
-  }
-
-  it('says nothing and exits 0 with the real built CLI in a project with no izzy-ds config', () => {
-    expect(outcome(runHook(realInstall()))).toEqual(SILENT);
-  });
-
-  it('gives the real built CLI its own arguments', () => {
-    const dir = realInstall();
-    const run = runHook(dir, ['--version']);
-    expect(outcome(run)).toEqual({ status: 0, stdout: `${pkg.version}\n`, stderr: '' });
-  });
-
-  it('hands over argv, stdin, stdout, stderr and the exit code as `node <cli>` has them', () => {
-    const dir = withCli(
-      "import { readFileSync } from 'node:fs';\n" +
-        'process.stdout.write(JSON.stringify({ argv: process.argv.slice(1), execArgv: process.execArgv, stdin: readFileSync(0, "utf8") }));\n' +
-        'process.stderr.write("on stderr\\n");\n' +
-        'process.exitCode = 2;\n',
-    );
-    const run = runHook(dir);
-    expect(run.status).toBe(2);
-    expect(run.stderr).toBe('on stderr\n');
-    expect(JSON.parse(run.stdout)).toEqual({
-      argv: [`${dir}/${CLI}`, 'hook', '--agent', 'claude-code', '--source', 'plugin'],
-      execArgv: [],
-      stdin: stdinFor(dir),
-    });
-  });
-
-  // A broken install stays visible: the guard is silent only when there is no file to run.
-  const broken: [string, string, RegExp][] = [
-    ['throws', 'throw new Error("broken install (test input)");\n', /broken install \(test input\)/],
-    ['imports a missing module', 'import "./not-there.js";\n', /Cannot find module/],
-    ['does not parse', 'const = ;\n', /SyntaxError/],
-    ['rejects', 'await Promise.reject(new Error("rejected (test input)"));\n', /rejected \(test input\)/],
-  ];
-  for (const [what, code, message] of broken) {
-    it(`shows an installed command that ${what}, with the exit code \`node <cli>\` gives`, () => {
-      const dir = withCli(code);
-      const direct = spawnSync(process.execPath, [path.join(dir, CLI), 'hook'], { cwd: dir, input: '', encoding: 'utf8' });
-      const run = runHook(dir);
-      expect(direct.status).not.toBe(0);
-      expect(run.status).toBe(direct.status);
-      expect(run.stderr).toMatch(message);
-      expect(run.stdout).toBe(direct.stdout);
-    });
-  }
 });
 
 describe('the plugin job in ci.yml', () => {

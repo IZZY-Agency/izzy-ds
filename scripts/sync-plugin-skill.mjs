@@ -1,11 +1,16 @@
-// Makes plugins/izzy-ds/skills/izzy-ds/ equal to skills/izzy-ds/: the same names, bytes and executable bits. It is the
-// copy's only writer; nobody edits the copy by hand. Run it from the repo root: npm run sync:plugin-skill.
-// A copy and not a link: Claude Code drops links that leave a plugin's folder (spec §12).
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
+// Makes plugins/izzy-ds/skills/izzy-ds/ equal to skills/izzy-ds/ (the same names, bytes and executable bits) and
+// plugins/izzy-ds/LICENSE equal to LICENSE: the plugin's folder is installed on its own, so it carries the notice MIT
+// asks for. It is the only writer of both; nobody edits them by hand. Run it from the repo root:
+// npm run sync:plugin-skill. A copy and not a link: Claude Code drops links that leave a plugin's folder (spec §12).
+// No link is followed, and no file is written over: a changed one is removed and made anew, so a hard link to it
+// somewhere else keeps its bytes and mode.
+import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 const SOURCE = 'skills/izzy-ds';
 const COPY = 'plugins/izzy-ds/skills/izzy-ds';
+const LICENSE = 'LICENSE';
+const LICENSE_COPY = 'plugins/izzy-ds/LICENSE';
 
 const fail = (message) => {
   process.stderr.write(`sync:plugin-skill: ${message}\n`);
@@ -57,10 +62,26 @@ function prune(wanted, folders, rel = '') {
   }
 }
 
+// Makes `to` a file with the bytes of `from` and `mode`, unless it already is one with those bytes and executable bits.
+// What is there is removed first, never written through; COPYFILE_EXCL fails rather than write over a newcomer.
+function put(from, to, mode) {
+  const have = statOf(to);
+  if (have?.isFile() && (have.mode & 0o111) === (mode & 0o111) && readFileSync(from).equals(readFileSync(to))) return;
+  mkdirSync(path.dirname(to), { recursive: true });
+  if (have !== undefined) unlinkSync(to);
+  copyFileSync(from, to, constants.COPYFILE_EXCL);
+  chmodSync(to, mode);
+  process.stdout.write(`wrote ${to}\n`);
+  changed = true;
+}
+
 if (process.argv.length > 2) fail('takes no arguments');
 if (statOf(SOURCE) === undefined) fail(`there is no ${SOURCE} here; run it from the repo root`);
 checkFolders(SOURCE);
 checkFolders(COPY);
+const licence = statOf(LICENSE);
+if (!licence?.isFile()) fail(`${LICENSE} is ${licence?.isSymbolicLink() ? 'a symlink' : 'not a regular file'}; nothing was written`);
+if (statOf(LICENSE_COPY)?.isDirectory()) fail(`${LICENSE_COPY} is a folder; nothing was written`);
 const files = sourceFiles();
 const wanted = new Set(files.map((f) => f.rel));
 const folders = new Set(files.flatMap((f) => f.rel.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))));
@@ -68,16 +89,6 @@ const folders = new Set(files.flatMap((f) => f.rel.split('/').slice(0, -1).map((
 let changed = false;
 mkdirSync(COPY, { recursive: true });
 prune(wanted, folders);
-for (const { rel, mode } of files) {
-  const from = path.join(SOURCE, rel);
-  const to = path.join(COPY, rel);
-  const have = statOf(to);
-  const sameBytes = have !== undefined && readFileSync(from).equals(readFileSync(to));
-  if (sameBytes && (have.mode & 0o111) === (mode & 0o111)) continue;
-  mkdirSync(path.dirname(to), { recursive: true });
-  if (!sameBytes) copyFileSync(from, to);
-  chmodSync(to, mode);
-  process.stdout.write(`wrote ${COPY}/${rel}\n`);
-  changed = true;
-}
+for (const { rel, mode } of files) put(`${SOURCE}/${rel}`, `${COPY}/${rel}`, mode);
+put(LICENSE, LICENSE_COPY, licence.mode & 0o777);
 if (!changed) process.stdout.write(`${COPY} already matches ${SOURCE}\n`);
