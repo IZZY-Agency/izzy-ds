@@ -16,7 +16,7 @@ export interface SpecLoadResult {
   problems: SpecProblem[];
 }
 
-const SUBDIRS = [
+export const SUBDIRS = [
   { dir: 'components', kind: 'component' },
   { dir: 'patterns', kind: 'pattern' },
 ] as const;
@@ -30,7 +30,7 @@ function unsafeMessage(err: UnsafePathError): string {
   return err.message.endsWith('resolves outside the root') ? OUTSIDE : err.message;
 }
 
-async function listMarkdown(root: string, dir: string): Promise<{ names: string[]; problem?: SpecProblem }> {
+export async function listMarkdown(root: string, dir: string): Promise<{ names: string[]; problem?: SpecProblem }> {
   try {
     const abs = await resolveInside(root, dir);
     const entries = await readdir(abs, { withFileTypes: true });
@@ -45,6 +45,21 @@ async function listMarkdown(root: string, dir: string): Promise<{ names: string[
   }
 }
 
+/**
+ * A listed spec file's text, read as loadSpecs reads it (contained: a link that leaves the repo is refused), or the
+ * problem loadSpecs records for it. Shared with migrate (Plan 3 Task 15).
+ */
+export async function readSpecText(root: string, file: string): Promise<{ text: string } | { problem: SpecProblem }> {
+  try {
+    return { text: await readTextSafe(root, file) };
+  } catch (err) {
+    if (err instanceof UnsafePathError) return { problem: { file, field: '(file)', message: unsafeMessage(err) } };
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (typeof code === 'string' && PER_FILE_CODES.has(code)) return { problem: { file, field: '(file)', message: `unreadable (${code})` } };
+    throw err;
+  }
+}
+
 export async function loadSpecs(root: string, specsDir = 'specs'): Promise<SpecLoadResult> {
   const problems: SpecProblem[] = [];
   const loaded: Spec[] = [];
@@ -55,21 +70,12 @@ export async function loadSpecs(root: string, specsDir = 'specs'): Promise<SpecL
     if (listing.problem) problems.push(listing.problem);
     for (const entry of listing.names) {
       const file = posix.join(sub, entry);
-      let text: string;
-      try {
-        text = await readTextSafe(root, file);
-      } catch (err) {
-        if (err instanceof UnsafePathError) {
-          problems.push({ file, field: '(file)', message: unsafeMessage(err) });
-          continue;
-        }
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if (typeof code === 'string' && PER_FILE_CODES.has(code)) {
-          problems.push({ file, field: '(file)', message: `unreadable (${code})` });
-          continue;
-        }
-        throw err;
+      const read = await readSpecText(root, file);
+      if ('problem' in read) {
+        problems.push(read.problem);
+        continue;
       }
+      const { text } = read;
       try {
         const spec = parseSpec(text, file);
         if (spec.kind !== kind) {

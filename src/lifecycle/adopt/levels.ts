@@ -24,7 +24,7 @@ export const SWIFTLINT_CONFIG_PATH = '.izzy-ds/ios/swiftlint.yml';
 export const LEVELS: readonly Level[] = ['observe', 'baseline', 'strict'];
 export const SCOPES: readonly Scope[] = ['core', 'web', 'ios', 'android'];
 // a config is a few kilobytes; one past this is refused rather than read whole
-const MAX_CONFIG_BYTES = 1024 * 1024;
+export const MAX_CONFIG_BYTES = 1024 * 1024;
 
 export interface LevelChangeDeps {
   pkgRoot?: string;

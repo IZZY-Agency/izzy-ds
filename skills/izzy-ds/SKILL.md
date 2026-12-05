@@ -45,9 +45,10 @@ Every row is built. Run a command as the hard rules say.
 | `attest <Spec>` | Records that the review sequence ran over a component's current context, in `.izzy-ds/reviews/<kebab-name>.json`. Run it after the last audit with `--impeccable <x.y.z> --commands <sequence> --p0 <n> --p1 <n>`. The sequence is `harden`, the audits, `unslop`, `polish`, then the audits again; the audits are `audit` (web), then `audit.native` (iOS, Android), for the platforms the spec lists. It exits 1 and writes nothing while P0 or P1 findings are left. The record is your claim that the reviews ran, not proof: a code owner reviews it. `check` fails the component once anything in that context changes. |
 | `sync` | In a consumer repository, plans mirroring the pinned home. Not used by the init playbook. |
 | `update` | Plans bringing the kit's files (the skill copies, the AGENTS.md block, the spec templates, the workflow, the hook entries) and the `izzy-ds` dev dependency to the izzy-ds version that runs it. Like the other planning commands it writes only the plan; `apply` asks before it replaces text in a kit block that the kit didn't write. Not used by the init playbook. |
+| `migrate` | Plans moving `.izzy-ds/config.json` and the specs under `specs/` to the formats this version reads. This version reads only the first format of each, so on today's files it plans nothing, and it refuses a file a newer izzy-ds made. Not used by the init playbook. |
 | `web update-screenshots` | Records the screenshots the rendered stage compares. Not used by the init playbook. |
 
-Not built in this version: `trust`, `migrate`, `remove`, `doctor`.
+Not built in this version: `trust`, `remove`, `doctor`.
 
 Each of them exits 2 and prints that it is not built. If a message tells you to run one of them, do not. The hook command the agent hooks run is not built either: it exits 0 and prints nothing, so an edit is never blocked.
 
