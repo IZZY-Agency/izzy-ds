@@ -40,6 +40,11 @@ export async function loadNativeManifest(pkgRoot: string = packageRoot()): Promi
     if (err instanceof NativeIntegrityError) throw err;
     throw new NativeIntegrityError(MANIFEST_REL, `${MANIFEST_REL} cannot be read: ${(err as Error).message}`);
   }
+  return parseNativeManifest(text);
+}
+
+/** The native manifest `text` holds, validated as loadNativeManifest validates it (NativeIntegrityError otherwise). */
+export function parseNativeManifest(text: string): NativeManifest {
   let json: unknown;
   try {
     json = JSON.parse(text);

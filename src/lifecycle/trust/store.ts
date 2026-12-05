@@ -12,17 +12,17 @@
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { CONFIG_PATH, loadConfig, type Config } from '../../core/config.js';
-import { loadNativeManifest, verifiedNativePath } from '../../core/native.js';
+import { CONFIG_PATH, loadConfig, parseConfig, type Config } from '../../core/config.js';
+import { NATIVE_DIR, parseNativeManifest } from '../../core/native.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readBytesStable, readTextCapped, sha256 } from '../../core/safe-fs.js';
 import { trustExecutables } from '../../core/trust-executables.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
 import { prettyJson } from '../json.js';
-import { isStrictSemver, kitVersion } from '../package.js';
+import { isStrictSemver } from '../package.js';
 import { BlockError, blockDigest, findBlock } from '../plan/blocks.js';
-import { MANIFEST_PATH, loadManifest } from '../plan/manifest.js';
+import { MANIFEST_PATH, loadManifest, parseManifest } from '../plan/manifest.js';
 import { PlanError } from '../plan/types.js';
 import {
   assertStateDirOutside,
@@ -68,12 +68,42 @@ const TRUST_FILE = 'trust.json';
 const MAX_TRUST_FILE = 16 * 1024 * 1024;
 // A repository file the snapshot digests (the config, the manifest, a kit file, a block's host) past this is a problem.
 const MAX_DIGESTED_FILE = 64 * 1024 * 1024;
-// A package.json read to follow the dependencies.
+// A package.json read to follow the dependencies or to name the kit's version.
 const MAX_PACKAGE_JSON = 1024 * 1024;
+// The repository's config and manifest, and the package's native manifest: metadata read once and parsed from those bytes.
+const MAX_METADATA = 4 * 1024 * 1024;
 // The installed package's own files (Task 17): what npm packs from izzy-ds (package.json `files`) plus its manifest.
 const PACKAGE_PARTS = ['package.json', 'compat.json', 'dist', 'native-dist', 'skills', 'templates'];
 // Files hashed at once.
 const HASHING = 32;
+
+/**
+ * What one snapshot may walk (review 1 of PR #67, T08): folder entries looked at and bytes read for digests. A tree past
+ * either is "too large to verify", a problem like any other, never a partial digest. The installs measured for Task 17
+ * hold about 11.7k files and 155 MB, so both limits sit far above a real one.
+ */
+export const TRUST_BUDGET = { entries: 200_000, bytes: 1024 * 1024 * 1024 } as const;
+export type TrustBudget = { entries: number; bytes: number };
+
+// One snapshot's problems and what is left of its budget.
+interface Walk {
+  problems: string[];
+  limits: TrustBudget;
+  entries: number;
+  bytes: number;
+  over: boolean;
+}
+const newWalk = (limits: TrustBudget): Walk => ({ problems: [], limits, entries: 0, bytes: 0, over: false });
+
+// Counts `n` of `kind` against the walk's budget; false (and one problem) once it is spent.
+function spend(w: Walk, kind: 'entries' | 'bytes', n: number): boolean {
+  if (w.over) return false;
+  w[kind] += n;
+  if (w[kind] <= w.limits[kind]) return true;
+  w.over = true;
+  w.problems.push(`too large to verify: more than ${w.limits[kind]} ${kind} in the repository's kit files, the installed izzy-ds and its dependencies`);
+  return false;
+}
 
 /**
  * `<userStateDir(env, platform)>/trust.json`: `$XDG_CONFIG_HOME/izzy-ds/trust.json` when XDG_CONFIG_HOME is set (every OS),
@@ -162,17 +192,27 @@ function digestOfPairs(pairs: [string, string][]): string {
  * The regular files under `top/rel` (or `top/rel` itself), each with its digest, read without following a link. A symbolic
  * link is never followed and never digested: the file it points at would be in no digest, so it is a problem (a package
  * manager never puts one inside a package's files); so is anything that isn't a file or a folder. `skip` leaves a path out.
+ * The bytes of each path `keep` names are kept as read, so metadata (a package.json, a manifest) is read once: digested
+ * and parsed from the same bytes. Every entry and every byte is counted against the walk's budget.
  */
-async function filesUnder(top: string, rel: string, problems: string[], skip: (rel: string) => boolean = () => false): Promise<[string, string][]> {
+async function filesUnder(
+  top: string,
+  rel: string,
+  w: Walk,
+  skip: (rel: string) => boolean = () => false,
+  keep: (rel: string) => boolean = () => false,
+): Promise<{ pairs: [string, string][]; kept: Map<string, Uint8Array> }> {
   const files: string[] = [];
+  const kept = new Map<string, Uint8Array>();
   const shown = (r: string) => path.join(top, ...r.split('/'));
   const visit = async (r: string): Promise<void> => {
+    if (!spend(w, 'entries', 1)) return;
     const st = await lstat(shown(r)).catch((e: unknown) => {
       if (isMissing(e)) return null;
       throw e;
     });
     if (st === null) return;
-    if (st.isSymbolicLink()) problems.push(`${shown(r)} is a symbolic link, which izzy-ds never follows: what it points at is in no digest`);
+    if (st.isSymbolicLink()) w.problems.push(`${shown(r)} is a symbolic link, which izzy-ds never follows: what it points at is in no digest`);
     else if (st.isFile()) files.push(r);
     else if (st.isDirectory()) {
       const names = (await readdir(shown(r))).sort(byName);
@@ -180,132 +220,149 @@ async function filesUnder(top: string, rel: string, problems: string[], skip: (r
         const child = r === '' ? n : `${r}/${n}`;
         if (!skip(child)) await visit(child);
       }
-    } else problems.push(`${shown(r)} is not a regular file or folder`);
+    } else w.problems.push(`${shown(r)} is not a regular file or folder`);
   };
   await visit(rel);
-  return mapLimit(files, async (r): Promise<[string, string]> => {
+  const pairs = await mapLimit(files, async (r): Promise<[string, string]> => {
+    if (w.over) return [r, 'unread'];
     try {
       const { bytes, tooLarge } = await readSlot(() => readBytesStable(top, r, MAX_DIGESTED_FILE));
       if (tooLarge) throw new Error(`larger than ${MAX_DIGESTED_FILE} bytes`);
+      if (!spend(w, 'bytes', bytes.length)) return [r, 'unread'];
+      if (keep(r)) kept.set(r, bytes);
       return [r, sha256(bytes)];
     } catch (e) {
-      problems.push(`${shown(r)} can't be read: ${message(e)}`);
+      w.problems.push(`${shown(r)} can't be read: ${message(e)}`);
       return [r, 'unreadable'];
     }
   });
+  return { pairs, kept };
 }
 
-// The digest of a repository file (null when it is absent), read contained in the root: a file past MAX_DIGESTED_FILE,
-// or one the contained read refuses (a link out of the repository, a folder), is a problem.
-async function repoFileDigest(root: string, rel: string, problems: string[]): Promise<string | null> {
+// A repository file read once, contained in the root, for its digest and, when it is metadata, its text: 'absent' when
+// it isn't there; null when it can't be taken (past `max`, a link out of the repository, a folder: a problem is named).
+async function repoFile(root: string, rel: string, w: Walk, max: number = MAX_DIGESTED_FILE): Promise<{ digest: string; bytes: Uint8Array } | 'absent' | null> {
   try {
-    const { bytes, tooLarge } = await readBytesStable(root, rel, MAX_DIGESTED_FILE);
-    if (!tooLarge) return sha256(bytes);
-    problems.push(`${rel} is larger than ${MAX_DIGESTED_FILE} bytes`);
+    const { bytes, tooLarge } = await readBytesStable(root, rel, max);
+    if (tooLarge) {
+      w.problems.push(`${rel} is larger than ${max} bytes`);
+      return null;
+    }
+    if (!spend(w, 'bytes', bytes.length)) return null;
+    return { digest: sha256(bytes), bytes };
   } catch (e) {
-    if (isMissing(e)) return null;
-    problems.push(`${rel} can't be read: ${message(e)}`);
+    if (isMissing(e)) return 'absent';
+    w.problems.push(`${rel} can't be read: ${message(e)}`);
+    return null;
   }
-  return null;
+}
+const digestOf = (r: { digest: string } | 'absent' | null): string | null => (r === null || r === 'absent' ? null : r.digest);
+const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+
+// The repository's config, read once (repoFile) and parsed from those bytes as loadConfig parses it; with no config,
+// loadConfig's own ConfigError. null when it can't be read (the problem is named).
+async function readConfig(root: string, w: Walk): Promise<{ config: Config; digest: string } | null> {
+  const read = await repoFile(root, CONFIG_PATH, w, MAX_METADATA);
+  if (read === 'absent') return { config: await loadConfig(root), digest: '' }; // throws: no config
+  if (read === null) return null;
+  return { config: parseConfig(textOf(read.bytes)), digest: read.digest };
 }
 
-// `.izzy-ds/config.json`, `.izzy-ds/manifest.json`, every file the manifest lists, and every managed block it lists (by
-// blockKey), each as it is on disk now. The manifest is repo content, so it is read through loadManifest's validation.
-async function configDigests(root: string, problems: string[]): Promise<Record<string, string | null>> {
+// `.izzy-ds/config.json` (already read, `configDigest`), `.izzy-ds/manifest.json` (read once, digested and parsed from
+// the same bytes, as loadManifest validates it), every file the manifest lists, and every managed block it lists (by
+// blockKey), each as it is on disk now.
+async function configDigests(root: string, configDigest: string, w: Walk): Promise<Record<string, string | null>> {
   const out: Record<string, string | null> = {};
-  out[CONFIG_PATH] = await repoFileDigest(root, CONFIG_PATH, problems);
-  out[MANIFEST_PATH] = await repoFileDigest(root, MANIFEST_PATH, problems);
-  const manifest = await loadManifest(root).catch((e: unknown) => {
-    problems.push(message(e));
-    return null;
-  });
-  if (manifest === null) return out;
-  for (const rel of Object.keys(manifest.files).sort(byName)) out[rel] = await repoFileDigest(root, rel, problems);
+  out[CONFIG_PATH] = configDigest;
+  const read = await repoFile(root, MANIFEST_PATH, w, MAX_METADATA);
+  out[MANIFEST_PATH] = digestOf(read);
+  if (read === null) return out;
+  let manifest;
+  try {
+    manifest = read === 'absent' ? await loadManifest(root) : parseManifest(textOf(read.bytes));
+  } catch (e) {
+    w.problems.push(message(e));
+    return out;
+  }
+  for (const rel of Object.keys(manifest.files).sort(byName)) out[rel] = digestOf(await repoFile(root, rel, w));
   for (const key of Object.keys(manifest.blocks).sort(byName)) {
     const at = key.lastIndexOf('#');
     const host = key.slice(0, at);
     const marker = key.slice(at + 1);
     out[key] = null;
+    const hostRead = await repoFile(root, host, w);
+    if (hostRead === null || hostRead === 'absent') continue;
     try {
-      const { bytes, tooLarge } = await readBytesStable(root, host, MAX_DIGESTED_FILE);
-      if (tooLarge) {
-        problems.push(`${host} is larger than ${MAX_DIGESTED_FILE} bytes`);
-        continue;
-      }
-      const found = findBlock(new TextDecoder().decode(bytes), host, marker);
+      const found = findBlock(textOf(hostRead.bytes), host, marker);
       if (found !== null) out[key] = blockDigest(found.content);
     } catch (e) {
-      if (isMissing(e)) continue;
-      problems.push(e instanceof BlockError ? `${key}: ${e.message}` : `${host} can't be read: ${message(e)}`);
+      w.problems.push(e instanceof BlockError ? `${key}: ${e.message}` : `${host} can't be read: ${message(e)}`);
     }
   }
   return out;
 }
 
-// The installed package's native manifest, each entry verified against its file (verifiedNativePath: a regular file in
-// the package with the manifest's digest). A package with no native-dist/manifest.json has no native files to vouch for;
-// a manifest that is there but a link, unreadable or invalid, and a file that doesn't match it, are problems.
-async function nativeDigests(pkgReal: string, problems: string[]): Promise<Record<string, string>> {
-  const at = path.join(pkgReal, 'native-dist', 'manifest.json');
-  const there = await lstat(at).then(
-    () => true,
-    (e: unknown) => {
-      if (isMissing(e)) return false;
-      throw e;
-    },
-  );
-  if (!there) return {};
+const NATIVE_MANIFEST = `${NATIVE_DIR}/manifest.json`;
+
+// The installed package's native manifest (its bytes as the package walk read them, parsed once), each entry checked
+// against the digest the same walk took of that file: no second read. A package with no native manifest has no native
+// files to vouch for; a manifest that is invalid, an entry with no file and a file that doesn't match are problems.
+function nativeDigests(pkgReal: string, own: Map<string, string>, manifestBytes: Uint8Array | undefined, w: Walk): Record<string, string> {
+  if (manifestBytes === undefined) return {};
   let files: Record<string, string>;
   try {
-    files = (await loadNativeManifest(pkgReal)).files;
+    files = parseNativeManifest(textOf(manifestBytes)).files;
   } catch (e) {
-    problems.push(message(e));
+    w.problems.push(message(e));
     return {};
   }
   const out: Record<string, string> = {};
   for (const rel of Object.keys(files).sort(byName)) {
     out[rel] = files[rel]!;
-    await verifiedNativePath(rel, pkgReal).catch((e: unknown) => problems.push(message(e)));
+    const got = own.get(rel);
+    if (got === undefined) w.problems.push(`${path.join(pkgReal, ...rel.split('/'))} is listed in ${NATIVE_MANIFEST} but isn't in the package`);
+    else if (got !== files[rel]) w.problems.push(`${path.join(pkgReal, ...rel.split('/'))} doesn't match the digest ${NATIVE_MANIFEST} lists`);
   }
   return out;
 }
 
 // The digest of an executable a resolver names (null when absent): the file it resolves to, which must be a regular file,
 // read without following a link swapped in after the lookup.
-async function executableDigest(abs: string, problems: string[]): Promise<string | null> {
+async function executableDigest(abs: string, w: Walk): Promise<string | null> {
   let real: string;
   try {
     real = await realpath(abs);
   } catch (e) {
     if (isMissing(e)) return null;
-    problems.push(`${abs} can't be read: ${message(e)}`);
+    w.problems.push(`${abs} can't be read: ${message(e)}`);
     return null;
   }
   try {
     if (!(await stat(real)).isFile()) {
-      problems.push(`${abs} is not a regular file`);
+      w.problems.push(`${abs} is not a regular file`);
       return null;
     }
     const { bytes, tooLarge } = await readSlot(() => readBytesStable(path.dirname(real), path.basename(real), MAX_DIGESTED_FILE));
     if (tooLarge) throw new Error(`larger than ${MAX_DIGESTED_FILE} bytes`);
+    if (!spend(w, 'bytes', bytes.length)) return null;
     return sha256(bytes);
   } catch (e) {
-    problems.push(`${abs} can't be read: ${message(e)}`);
+    w.problems.push(`${abs} can't be read: ${message(e)}`);
     return null;
   }
 }
 
-async function executableDigests(root: string, config: Config, problems: string[]): Promise<Record<string, string | null>> {
+async function executableDigests(root: string, config: Config, w: Walk): Promise<Record<string, string | null>> {
   const out: Record<string, string | null> = {};
   for (const resolve of trustExecutables) {
     for (const exe of await resolve(root, config)) {
       if (!path.isAbsolute(exe.path)) {
-        problems.push(`${exe.path} is not an absolute path; a trust resolver must name an executable by its absolute path`);
+        w.problems.push(`${exe.path} is not an absolute path; a trust resolver must name an executable by its absolute path`);
         continue;
       }
-      const d = await executableDigest(exe.path, problems);
+      const d = await executableDigest(exe.path, w);
       out[exe.path] = d;
-      if (exe.expected !== undefined && d !== null && d !== exe.expected) problems.push(`${exe.path} doesn't match its pinned digest`);
+      if (exe.expected !== undefined && d !== null && d !== exe.expected) w.problems.push(`${exe.path} doesn't match its pinned digest`);
     }
   }
   return out;
@@ -318,18 +375,37 @@ const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
 // What CommonJS's require tries as a file before the folder of the same name, in each node_modules folder (LOAD_AS_FILE).
 const FILE_CANDIDATES = ['.js', '.json', '.node', '.cjs', '.mjs'];
 
-async function readPackageJson(dir: string, problems: string[]): Promise<Record<string, unknown> | null> {
+// A package.json's object, from the bytes its folder's walk kept (one read: digested and parsed from the same bytes).
+// null when there is none; one past MAX_PACKAGE_JSON or not a JSON object is a problem.
+function packageJsonOf(dir: string, bytes: Uint8Array | undefined, problems: string[]): Record<string, unknown> | null {
+  if (bytes === undefined) return null;
   try {
-    const { text, tooLarge } = await readTextCapped(dir, 'package.json', MAX_PACKAGE_JSON);
-    if (tooLarge) throw new Error(`larger than ${MAX_PACKAGE_JSON} bytes`);
-    const json: unknown = JSON.parse(text);
+    if (bytes.length > MAX_PACKAGE_JSON) throw new Error(`larger than ${MAX_PACKAGE_JSON} bytes`);
+    const json: unknown = JSON.parse(textOf(bytes));
     if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error('not a JSON object');
     return json as Record<string, unknown>;
   } catch (e) {
-    if (isMissing(e)) return null;
     problems.push(`${path.join(dir, 'package.json')} can't be read: ${message(e)}`);
     return null;
   }
+}
+
+// The kit's version from its package.json object: the izzy-ds package, at an exact version.
+function kitVersionOf(file: string, pkg: Record<string, unknown>): string {
+  if (pkg['name'] !== 'izzy-ds') throw new Error(`${file} is not the izzy-ds package (name ${JSON.stringify(pkg['name'])})`);
+  const v = pkg['version'];
+  if (typeof v !== 'string' || !isStrictSemver(v)) throw new Error(`${file}: version ${JSON.stringify(v)} is not an exact semver version`);
+  return v;
+}
+
+// kitVersion through a bounded regular-file read (a FIFO or a huge file in its place is an error, never a wait).
+async function readKitVersion(pkgReal: string): Promise<string> {
+  const file = path.join(pkgReal, 'package.json');
+  const { text, tooLarge } = await readTextCapped(pkgReal, 'package.json', MAX_PACKAGE_JSON);
+  if (tooLarge) throw new Error(`${file} is larger than ${MAX_PACKAGE_JSON} bytes`);
+  const json: unknown = JSON.parse(text);
+  if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error(`${file} is not a JSON object`);
+  return kitVersionOf(file, json as Record<string, unknown>);
 }
 
 const depNames = (pj: Record<string, unknown>): string[] => {
@@ -426,16 +502,17 @@ async function lookup(from: string, name: string, problems: string[]): Promise<s
  */
 async function dependencyClosure(
   pkgReal: string,
-  problems: string[],
+  pkgJson: Record<string, unknown>,
+  w: Walk,
 ): Promise<{ dependencies: Record<string, string>; resolutions: Record<string, string | null> }> {
+  const problems = w.problems;
   const dependencies: Record<string, string> = {};
   const resolutions: Record<string, string | null> = {};
   const seen = new Set<string>([pkgReal]);
-  for (let wave = [pkgReal]; wave.length > 0; ) {
+  for (let wave: { real: string; pj: Record<string, unknown> | null }[] = [{ real: pkgReal, pj: pkgJson }]; wave.length > 0; ) {
     const wanted: { from: string; name: string }[] = [];
-    for (const [i, pj] of (await mapLimit(wave, (from) => readPackageJson(from, problems))).entries()) {
+    for (const { real: from, pj } of wave) {
       if (pj === null) continue;
-      const from = wave[i]!;
       const names = new Set<string>();
       for (const name of depNames(pj)) {
         if (PACKAGE_NAME.test(name)) names.add(name);
@@ -455,17 +532,17 @@ async function dependencyClosure(
     }
     const nested = (rel: string): boolean => rel === 'node_modules';
     const digests = await mapLimit(next, async ({ real }) => {
-      const files = await filesUnder(real, '', problems, nested);
+      const { pairs: files, kept } = await filesUnder(real, '', w, nested, (rel) => rel === 'package.json');
       for (const [rel] of files) {
         if (rel.split('/').slice(0, -1).includes('node_modules')) {
           problems.push(`${path.join(real, ...rel.split('/'))} is in a node_modules folder inside the package, which Node resolves from and izzy-ds doesn't follow`);
           break;
         }
       }
-      return digestOfPairs(files);
+      return { digest: digestOfPairs(files), pj: packageJsonOf(real, kept.get('package.json'), problems) };
     });
-    for (const [i, { key }] of next.entries()) dependencies[key] = digests[i]!;
-    wave = next.map(({ real }) => real);
+    for (const [i, { key }] of next.entries()) dependencies[key] = digests[i]!.digest;
+    wave = next.map(({ real }, i) => ({ real, pj: digests[i]!.pj }));
   }
   return { dependencies, resolutions };
 }
@@ -473,10 +550,15 @@ async function dependencyClosure(
 // ---- the snapshot ---------------------------------------------------------------------------------------------------------
 
 // The snapshot of the repository at `realRoot`, with every problem that keeps it from being trusted as it is. `snapshot`
-// is null when there is nothing to compare (izzy-ds not installed, its package unreadable).
-async function snapshotOf(realRoot: string, pkgRoot?: string): Promise<{ snapshot: TrustSnapshot | null; problems: string[] }> {
-  const problems: string[] = [];
-  const config = await loadConfig(realRoot);
+// is null when there is nothing to compare (izzy-ds not installed, its package unreadable). Each metadata file (the
+// config, the manifests, each package.json) is read once, bounded, and digested and parsed from the same bytes; the walk
+// stops at `budget` (TRUST_BUDGET) with "too large to verify".
+async function snapshotOf(realRoot: string, pkgRoot?: string, budget: TrustBudget = TRUST_BUDGET): Promise<{ snapshot: TrustSnapshot | null; problems: string[] }> {
+  const w = newWalk(budget);
+  const problems = w.problems;
+  const cfg = await readConfig(realRoot, w);
+  if (cfg === null) return { snapshot: null, problems };
+  const { config } = cfg;
   assertPackageDir(config.packageDir, CONFIG_PATH);
   const pkgDir = pkgRoot ?? path.join(realRoot, ...config.packageDir.split('/'), 'node_modules', 'izzy-ds');
   let pkgReal: string;
@@ -487,23 +569,31 @@ async function snapshotOf(realRoot: string, pkgRoot?: string): Promise<{ snapsho
     const why = isMissing(e) ? "izzy-ds isn't installed" : `izzy-ds's package can't be read (${message(e)})`;
     return { snapshot: null, problems: [`${why} at ${pkgDir}; install the project's dependencies, then trust it`] };
   }
+  const own: [string, string][] = [];
+  const kept = new Map<string, Uint8Array>();
+  for (const part of PACKAGE_PARTS) {
+    const r = await filesUnder(pkgReal, part, w, undefined, (rel) => rel === 'package.json' || rel === NATIVE_MANIFEST);
+    own.push(...r.pairs);
+    for (const [k, v] of r.kept) kept.set(k, v);
+  }
+  const pjBytes = kept.get('package.json');
+  const pj = packageJsonOf(pkgReal, pjBytes, problems);
   let version: string;
   try {
-    version = kitVersion(pkgReal);
+    if (pj === null) throw new Error(pjBytes === undefined ? 'no package.json could be read' : 'its package.json is not usable');
+    version = kitVersionOf(path.join(pkgReal, 'package.json'), pj);
   } catch (e) {
-    return { snapshot: null, problems: [`${pkgDir} isn't an izzy-ds package: ${message(e)}`] };
+    return { snapshot: null, problems: [...problems, `${pkgDir} isn't an izzy-ds package: ${message(e)}`] };
   }
-  const own: [string, string][] = [];
-  for (const part of PACKAGE_PARTS) own.push(...(await filesUnder(pkgReal, part, problems)));
   const snapshot: TrustSnapshot = {
     repo: realRoot,
     kitVersion: version,
     packageDigest: digestOfPairs(own),
     packagePath: pkgReal,
-    configDigests: await configDigests(realRoot, problems),
-    native: await nativeDigests(pkgReal, problems),
-    executables: await executableDigests(realRoot, config, problems),
-    ...(await dependencyClosure(pkgReal, problems)),
+    configDigests: await configDigests(realRoot, cfg.digest, w),
+    native: nativeDigests(pkgReal, new Map(own), kept.get(NATIVE_MANIFEST), w),
+    executables: await executableDigests(realRoot, config, w),
+    ...(await dependencyClosure(pkgReal, pj!, w)),
   };
   return { snapshot, problems };
 }
@@ -514,8 +604,8 @@ async function snapshotOf(realRoot: string, pkgRoot?: string): Promise<{ snapsho
  * Throws TrustError naming every problem that keeps it from being trusted as it is: a link or a non-file in the package,
  * a native file that doesn't match the package's native manifest, an executable that doesn't match its pinned digest.
  */
-export async function computeTrustSnapshot(root: string, pkgRoot?: string): Promise<TrustSnapshot> {
-  const { snapshot, problems } = await snapshotOf(await realpath(root), pkgRoot);
+export async function computeTrustSnapshot(root: string, pkgRoot?: string, budget: TrustBudget = TRUST_BUDGET): Promise<TrustSnapshot> {
+  const { snapshot, problems } = await snapshotOf(await realpath(root), pkgRoot, budget);
   if (snapshot === null || problems.length > 0) throw new TrustError(problems);
   return snapshot;
 }
@@ -742,7 +832,12 @@ export async function pinnedInstallProblem(root: string, pkgRoot: string = packa
   const [running, inst] = await Promise.all([realpath(pkgRoot).catch(() => null), realpath(installed).catch(() => null)]);
   if (inst === null) return `izzy-ds isn't installed at ${installed}; install the project's dependencies`;
   if (running === null || trustKey(running) !== trustKey(inst)) return `the running izzy-ds (${pkgRoot}) is not the project's installed izzy-ds (${inst})`;
-  const version = kitVersion(inst);
+  let version: string;
+  try {
+    version = await readKitVersion(inst);
+  } catch (e) {
+    return `${inst} isn't an izzy-ds package: ${message(e)}`;
+  }
   if (version !== pinned) return `the installed izzy-ds is ${version}, but ${manifestRel} pins ${pinned}`;
   return null;
 }

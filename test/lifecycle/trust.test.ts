@@ -2,6 +2,7 @@
 // and executable here is a test input in a temp folder; the per-user folder is a temp XDG_CONFIG_HOME (or APPDATA on
 // Windows), never the developer's real profile.
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -18,6 +19,7 @@ import {
   computeTrustSnapshot,
   pinnedInstallProblem,
   recordTrust,
+  TRUST_BUDGET,
   revokeTrust,
   storedRecord,
   trustFilePath,
@@ -843,5 +845,35 @@ describe('the trust file writer (review 1)', () => {
       throw new Error('locked (test input)');
     };
     await expect(recordTrust(await computeTrustSnapshot(f.root), NOW, f.env, lockFails)).rejects.toThrow('locked (test input)');
+  });
+});
+
+describe('the snapshot\'s work is bounded (review 1, T08)', () => {
+  it('a tree with more entries than the entry budget is too large to verify', async () => {
+    const f = fixture();
+    await expect(computeTrustSnapshot(f.root, undefined, { entries: 5, bytes: TRUST_BUDGET.bytes })).rejects.toThrow(/too large to verify: more than 5 entries/);
+  });
+
+  it('files holding more bytes than the byte budget are too large to verify', async () => {
+    const f = fixture();
+    await expect(computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: 100 })).rejects.toThrow(/too large to verify: more than 100 bytes/);
+  });
+
+  it('the budgets are plain constants, well above a real install (11.7k files, 155 MB measured)', () => {
+    expect(TRUST_BUDGET.entries).toBeGreaterThanOrEqual(100_000);
+    expect(TRUST_BUDGET.bytes).toBeGreaterThanOrEqual(1024 * 1024 * 1024);
+  });
+
+  it('a package.json past 1 MiB in the installed package is a problem, read no further', async () => {
+    const f = fixture();
+    edit(path.join(f.real, 'package.json'), (s) => JSON.stringify({ ...JSON.parse(s), description: 'x'.repeat(1024 * 1024) }));
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/package\.json.*larger than 1048576 bytes/);
+  });
+
+  it.skipIf(process.platform === 'win32')('a FIFO in place of the installed package.json is a problem, never a wait', async () => {
+    const f = fixture();
+    fs.rmSync(path.join(f.real, 'package.json'));
+    execFileSync('mkfifo', [path.join(f.real, 'package.json')]); // test input
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/package\.json/);
   });
 });
