@@ -849,7 +849,9 @@ describe('read-only with the real runCheck', () => {
     expect(items.length).toBeGreaterThan(0);
     expect(digestTree(root)).toEqual(repo);
     expect(digestTree(env.XDG_CONFIG_HOME)).toEqual(user);
-  });
+    // a copy of the example, a git commit, the real check and two whole-tree digests: about 1.5 s alone, and past the
+    // default 5 s when the whole suite runs beside it (the merge gate of PR #81)
+  }, 30_000);
 });
 
 // Review 1 of PR #81: doctor never says `ok` about something it did not look at.
