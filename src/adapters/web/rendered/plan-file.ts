@@ -15,6 +15,17 @@ export const PLAN_ENV = 'IZZY_DS_WEB_PLAN';
 export const UPDATE_ENV = 'IZZY_DS_UPDATE'; // 'all': write every screenshot (izzy-ds web update-screenshots)
 
 export type RenderCheck = 'axe' | 'visual' | 'pseudo' | 'motion';
+
+/**
+ * axe's rules that decide from computed colours, which the pass under forced colours leaves out (every other rule runs
+ * there). Under forced colours the palette is the user's: Chromium paints its own colours, while getComputedStyle keeps
+ * the author's `-webkit-text-fill-color`, which axe 4.14.0 reads as the text colour before `color`. So all three would
+ * compare an author's foreground with a forced background, and fail or pass whatever is painted.
+ */
+export const FORCED_COLORS_UNJUDGED_RULES = ['color-contrast', 'color-contrast-enhanced', 'link-in-text-block'] as const;
+/** What a '#forced-colors' unit's detail says, so its pass is never read as a pass of those rules. */
+export const FORCED_COLORS_NOTE =
+  "axe color-contrast, color-contrast-enhanced and link-in-text-block not judged under forced colours: the palette is the user's, and axe reads the author's colours";
 /** Storybook's own markup in iframe.html (its loaders, docs placeholder, no-preview and error panels): never the project's. */
 export const STORYBOOK_CHROME = '.sb-wrapper';
 

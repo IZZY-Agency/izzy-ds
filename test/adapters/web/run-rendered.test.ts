@@ -69,6 +69,18 @@ describe('unitResults', () => {
     expect(unitResults(u, fail, undefined, true, CLI).find((r) => r.unit === u.id)).toMatchObject({ outcome: 'fail', detail: notes[0] });
   });
 
+  it("a forced-colours unit says colours weren't judged there, whatever its outcome, and no other unit does", () => {
+    const note = "axe color-contrast, color-contrast-enhanced and link-in-text-block not judged under forced colours: the palette is the user's, and axe reads the author's colours";
+    const forced = unitWith(['axe'], { forcedColors: true, screenshot: '' });
+    expect(unitResults(forced, { id: forced.id, axe: [] }, undefined, true, CLI)).toMatchObject([{ outcome: 'pass', detail: note }]);
+    const defect = { rule: 'image-alt', impact: 'critical', target: 'img', help: 'test input' };
+    expect(unitResults(forced, { id: forced.id, axe: [defect] }, undefined, true, CLI)).toMatchObject([{ outcome: 'fail', detail: note }]);
+    // a unit whose visit failed judged nothing at all: its error stands alone
+    expect(unitResults(forced, { id: forced.id, error: 'test input' }, undefined, true, CLI)).toMatchObject([{ outcome: 'error', detail: 'test input' }]);
+    const normal = unitWith(['axe'], { screenshot: '' });
+    expect(unitResults(normal, { id: normal.id, axe: [] }, undefined, true, CLI)[0]).not.toHaveProperty('detail');
+  });
+
   it('reports a component unit only when it carries a check; a screenshot-only unit is its screenshot unit alone', () => {
     const shotOnly = unitWith(['visual']);
     expect(unitResults(shotOnly, { id: shotOnly.id, visual: { status: 'match' } }, undefined, true, CLI).map((r) => [r.unit, r.outcome])).toEqual([

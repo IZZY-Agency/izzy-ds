@@ -40,6 +40,13 @@ beforeAll(async () => {
   mkdirSync(path.join(site, 'hears'));
   const apply = "<script>var q=new URLSearchParams(location.search),h=document.documentElement;for(var [k,a] of [['brand','data-brand'],['theme','data-theme'],['dir','dir']])if(q.get(k))h.setAttribute(a,q.get(k));</script>";
   writeFileSync(path.join(site, 'hears/index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hears</title>${apply}</head><body>${BANNER}<main><p>Test input</p></main></body></html>`);
+  // test input: for the forced-colours pass. `.filled` is dark text on a light fill (readable), `.faint` a real
+  // low-contrast pair, `.mid` one that passes AA and fails AAA (5.7:1), the link differs from its paragraph by a faint
+  // colour only, and the image has no alt, a defect no palette changes
+  mkdirSync(path.join(site, 'colours'));
+  const colours = '<style>body{background:#fff;color:#000;font:16px/1.5 sans-serif}button{border:0;padding:8px 12px;font:inherit}' +
+    '.filled{color:#0a0b10;background:#f5c542}.faint{color:#999;background:#aaa}.mid{color:#666;background:#fff}p a{color:#222;text-decoration:none}</style>';
+  writeFileSync(path.join(site, 'colours/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Colours</title>${colours}</head><body>${BANNER}<main><button class="filled">Filled test button</button> <button class="faint">Faint test button</button> <button class="mid">Middle test button</button><p>Test input text with <a href="#t">a link in it</a> and more text after it.</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></main></body></html>`);
   server = await serveStatic(site);
 }, 60_000);
 afterAll(async () => {
@@ -106,5 +113,28 @@ describe('renderUnit', () => {
     const u = unitAt(`${server.url}/missing/`, ['axe']);
     const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
     expect(outcome).toEqual({ id: u.id, error: `${server.url}/missing/ answered HTTP 404` });
+  }, 60_000);
+});
+
+// Under forced colours the palette is the user's: Chromium paints its own, while getComputedStyle keeps reporting the
+// author's `-webkit-text-fill-color`, which axe reads as the text colour. The rules that decide from colours can't
+// measure what is painted there.
+describe('renderUnit and colour rules', () => {
+  const AAA = [...A11Y_AA, 'wcag2aaa', 'wcag21aaa'];
+  const found = async (forcedColors: boolean, a11yTags: string[]) => {
+    const u = { ...unitAt(`${server.url}/colours/`, ['axe']), forcedColors };
+    const outcome = await renderUnit(browser, u, { ...planOf(u), a11yTags }, infoWith(30_000), false, Date.now());
+    expect(outcome.error).toBeUndefined();
+    return (outcome.axe ?? []).map((a) => `${a.rule} ${a.target}`).sort();
+  };
+
+  it('under forced colours, no rule that reads colours runs, and every other rule still does', async () => {
+    expect(await found(true, A11Y_AA)).toEqual(['image-alt img']);
+    expect(await found(true, AAA)).toEqual(['image-alt img']);
+  }, 60_000);
+
+  it('the pass without forced colours judges colours as before', async () => {
+    expect(await found(false, A11Y_AA)).toEqual(['color-contrast .faint', 'image-alt img', 'link-in-text-block a']);
+    expect(await found(false, AAA)).toEqual(['color-contrast .faint', 'color-contrast-enhanced .mid', 'image-alt img', 'link-in-text-block a']);
   }, 60_000);
 });

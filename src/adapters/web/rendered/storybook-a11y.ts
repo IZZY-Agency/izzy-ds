@@ -17,6 +17,7 @@ import { isNode, parseScript, type Node, type ScriptComment } from '../source/te
 import { binOf, resolveFromProject } from '../tools.js';
 import type { GalleryEntry } from './gallery.js';
 import { viewportFor } from './matrix.js';
+import { FORCED_COLORS_NOTE, FORCED_COLORS_UNJUDGED_RULES } from './plan-file.js';
 import { ANSI, spawnRunner, tail } from './spawn-runner.js';
 
 // ---- parsing ----
@@ -536,18 +537,29 @@ export function storyIndex(index: unknown): StoryIndexEntry[] {
 }
 
 // addon-a11y's failure message lists each violation as a quoted line, `"<axe help> (<rule id>)"`.
-const VIOLATION = /^"(.+ \([a-z0-9-]+\))"$/;
+const VIOLATION = /^"(.+ \(([a-z0-9-]+)\))"$/; // 1: the line, 2: its rule id
+const linesOf = (message: string) => message.replace(ANSI, '').split('\n').map((l) => l.trim()).filter((l) => l !== '');
+const violationsIn = (message: string) => linesOf(message).flatMap((l) => {
+  const m = VIOLATION.exec(l);
+  return m === null ? [] : [{ line: m[1]!, rule: m[2]! }];
+});
 
 /**
  * What a failed story test reports, one line each: every violation addon-a11y names (`Elements must meet minimum color
  * contrast ratio thresholds (color-contrast)`), so two violations in one story stay two findings; and, for a failure that
- * names none (the story threw), the first line of its first failure message.
+ * names none (the story threw), the first line of its first failure message. Violations of the `unjudged` rules are left
+ * out, and a message that names only those with them; a failure of that story that is no violation still shows, and a
+ * story that failed for the unjudged rules alone has no line.
  */
-export function failureLines(failureMessages: string[]): string[] {
-  const lines = failureMessages.flatMap((m) => m.replace(ANSI, '').split('\n').map((l) => l.trim()).filter((l) => l !== ''));
-  const violations = [...new Set(lines.flatMap((l) => VIOLATION.exec(l)?.[1] ?? []))];
+export function failureLines(failureMessages: string[], unjudged: readonly string[] = []): string[] {
+  const kept = failureMessages.filter((m) => {
+    const named = violationsIn(m);
+    return named.length === 0 || named.some((v) => !unjudged.includes(v.rule));
+  });
+  if (kept.length === 0 && failureMessages.length > 0) return [];
+  const violations = [...new Set(kept.flatMap(violationsIn).filter((v) => !unjudged.includes(v.rule)).map((v) => v.line))];
   if (violations.length > 0) return violations;
-  const first = lines[0];
+  const first = kept.flatMap(linesOf)[0];
   return [first ?? 'the story test failed'];
 }
 
@@ -566,9 +578,9 @@ const firstLine = (m: unknown) => (typeof m === 'string' && m !== '' ? m.replace
  * `meta.storyId`, else by the file's import path and the test's title. Throws for a report it can't trust: not a Vitest
  * JSON report, a file that failed (to load, or in a hook) with no story test failing in it, a failed test that names no
  * story of the index, or a run that failed (`exitCode` 1, `success: false`, failed suites or tests) with no story test
- * failing to explain it.
+ * failing to explain it. `unjudged`: the axe rules whose violations this run doesn't report (`failureLines`).
  */
-export function failedStories(report: unknown, index: StoryIndexEntry[], dir: string, exitCode?: number | null): StoryRuns {
+export function failedStories(report: unknown, index: StoryIndexEntry[], dir: string, exitCode?: number | null, unjudged: readonly string[] = []): StoryRuns {
   if (!isObject(report) || !Array.isArray(report.testResults)) throw new Error("not a Vitest JSON report (no 'testResults')");
   const byId = new Map(index.map((e) => [e.id, e]));
   const byPath = new Map(index.map((e) => [`${path.resolve(dir, e.importPath)}\0${e.name}`, e]));
@@ -596,7 +608,7 @@ export function failedStories(report: unknown, index: StoryIndexEntry[], dir: st
         ran.add(story.id);
         other.delete(story.id);
       } else if (!ran.has(story.id)) other.set(story.id, typeof a.status === 'string' ? a.status : 'without a status');
-      if (a.status === 'failed') failed.set(story.id, failureLines(Array.isArray(a.failureMessages) ? (a.failureMessages as string[]) : []));
+      if (a.status === 'failed') failed.set(story.id, failureLines(Array.isArray(a.failureMessages) ? (a.failureMessages as string[]) : [], unjudged));
     }
     if (file.status === 'failed' && failedHere === 0) throw new Error(`${name} failed, but none of its story tests did: ${firstLine(file.message)}`);
     failedTests += failedHere;
@@ -615,8 +627,8 @@ export function failedStories(report: unknown, index: StoryIndexEntry[], dir: st
 
 // ---- the findings of one run ----
 
-/** A component unit's part of the Storybook pass: its findings, or why the pass can't say (an error). */
-export type StoryA11yResult = { findings: Finding[] } | { error: string };
+/** A component unit's part of the Storybook pass: its findings (and what it didn't judge), or why it can't say (an error). */
+export type StoryA11yResult = { findings: Finding[]; notes?: string[] } | { error: string };
 
 export interface StoryRunInput {
   stories: { entry: GalleryEntry; story: StoryIndexEntry }[];
@@ -677,7 +689,7 @@ export function storyUnits(input: StoryRunInput): Map<string, StoryA11yResult> {
         suppression: { marker: o.marker, ...(o.reason === undefined ? {} : { reason: o.reason }) },
       });
     }
-    out.set(id, { findings });
+    out.set(id, { findings, ...(forcedColors ? { notes: [FORCED_COLORS_NOTE] } : {}) });
   }
   return out;
 }
@@ -882,7 +894,7 @@ export async function runStorybookA11y(
       }
       let result: StoryRuns;
       try {
-        result = failedStories(report, index, dir, ran.code);
+        result = failedStories(report, index, dir, ran.code, forcedColors ? FORCED_COLORS_UNJUDGED_RULES : []);
       } catch (err) {
         throw new Error(`${why}: ${errorText(err)}${tail(ran.stderr, 4) === '' ? '' : `: ${tail(ran.stderr, 4)}`}`, { cause: err });
       }

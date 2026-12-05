@@ -30,7 +30,7 @@ import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
 import {
-  PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  FORCED_COLORS_NOTE, PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
@@ -248,7 +248,10 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     else {
       if (carried.includes('axe')) {
         if (o.axe === undefined) main.errors.push('axe recorded no result');
-        else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
+        else {
+          main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
+          if (u.forcedColors) main.notes.push(FORCED_COLORS_NOTE);
+        }
       }
       if (carried.includes('pseudo')) {
         if (o.pseudo === undefined) main.errors.push('the pseudo-locale check recorded no result');
@@ -343,7 +346,7 @@ async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Pr
  * Adds Storybook's accessibility results to the component units they belong to. A story's unit that the Playwright pass
  * made no unit for (a story has no axe check there, a forced-colours unit) is made here: `pass` when its Vitest run was
  * clean, `fail` with findings, `error` when the pass can't say. A unit's error stays; the Storybook pass's error makes the
- * unit an error, keeping its findings.
+ * unit an error, keeping its findings. What the pass says it didn't judge joins the unit's detail.
  */
 export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, StoryA11yResult | Finding[]>): CheckUnitResult[] {
   const out = [...results];
@@ -356,14 +359,18 @@ export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyM
       else if (out[i]!.outcome !== 'error') out[i] = { ...out[i]!, outcome: 'error', detail: out[i]!.detail === undefined ? detail : `${out[i]!.detail}; ${detail}` };
       continue;
     }
-    const { findings } = r0;
+    const { findings, notes = [] } = r0;
     if (i === -1) {
-      out.push({ unit, scope: 'web', stage: 'rendered', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
+      out.push({ unit, scope: 'web', stage: 'rendered', outcome: findings.length > 0 ? 'fail' : 'pass', findings, ...(notes.length === 0 ? {} : { detail: notes.join('; ') }) });
       continue;
     }
     const r = out[i]!;
-    if (findings.length === 0 || r.outcome === 'error') continue;
-    out[i] = { ...r, outcome: 'fail', findings: [...r.findings, ...findings] };
+    if (r.outcome === 'error') continue;
+    out[i] = {
+      ...r,
+      ...(findings.length === 0 ? {} : { outcome: 'fail' as const, findings: [...r.findings, ...findings] }),
+      ...(notes.length === 0 ? {} : { detail: [...(r.detail === undefined ? [] : [r.detail]), ...notes].join('; ') }),
+    };
   }
   return out;
 }

@@ -15,6 +15,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { impeccableBrowserEnv } from '../../../src/adapters/web/rendered/impeccable-browser.js';
+import { FORCED_COLORS_NOTE, FORCED_COLORS_UNJUDGED_RULES } from '../../../src/adapters/web/rendered/plan-file.js';
 import { runRendered, screenshotsComparable, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { cliCommand } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -233,7 +234,9 @@ describe('runRendered, other scopes and tiers', () => {
       for (const f of u.findings) {
         expect(f.rule.startsWith('web/axe/')).toBe(true);
         expect(f.render!.check).toBe('forced-colors');
+        expect(FORCED_COLORS_UNJUDGED_RULES.map((r) => `web/axe/${r}`)).not.toContain(f.rule);
       }
+      expect(u.detail, show([u])).toBe(FORCED_COLORS_NOTE);
     }
     // no route units without scope.files
     expect(nightly.some((r) => r.unit.startsWith('web:rendered:route:'))).toBe(false);

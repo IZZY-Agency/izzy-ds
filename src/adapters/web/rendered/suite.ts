@@ -19,7 +19,7 @@ import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
 import { loopingAnimations } from './looping-animations.js';
 import { viewportFor } from './matrix.js';
-import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
+import { FORCED_COLORS_UNJUDGED_RULES, PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -30,9 +30,11 @@ type AxeResult = NonNullable<UnitOutcome['axe']>[number];
 const targetText = (target: unknown): string =>
   Array.isArray(target) ? target.map((t) => (Array.isArray(t) ? t.join(' >> ') : String(t))).join(' >>> ') : String(target);
 
-async function axe(page: Page, tags: string[]): Promise<AxeResult[]> {
+async function axe(page: Page, tags: string[], forcedColors: boolean): Promise<AxeResult[]> {
   const { default: AxeBuilder } = await import('@axe-core/playwright');
-  const results = await new AxeBuilder({ page }).withTags(tags).analyze();
+  const builder = new AxeBuilder({ page }).withTags(tags);
+  if (forcedColors) builder.disableRules([...FORCED_COLORS_UNJUDGED_RULES]); // a disabled rule stays off whatever its tags
+  const results = await builder.analyze();
   return results.violations.flatMap((v) =>
     v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help })),
   );
@@ -157,7 +159,7 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     });
     const problem = pageConfigProblem(had, unit.config, unit.gallery === 'storybook');
     if (problem !== null) throw new Error(problem); // the unit's error, as for a page that answered HTTP >= 400
-    if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
+    if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags, unit.forcedColors);
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
       outcome.pseudo = { wired: pseudoPresent(items), hardCoded: hardCoded(items) };

@@ -23,6 +23,10 @@ const LIGHT: RenderConfig = { brand: 'fx', appearance: 'light', direction: 'ltr'
 const DARK: RenderConfig = { ...LIGHT, appearance: 'dark' };
 const AA = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const AAA = [...AA, 'wcag2aaa', 'wcag21aaa'];
+const NOTE = "axe color-contrast, color-contrast-enhanced and link-in-text-block not judged under forced colours: the palette is the user's, and axe reads the author's colours";
+// test input: a story test's failure message as addon-a11y 10.6.4 words it, one quoted line per violation
+const violations = (...named: string[]) =>
+  `expect(received).toHaveNoViolations()\n\n${named.map((n) => `Expected the HTML found at $('button') to have no violations:\n\nReceived:\n\n"${n}"\n\nFix any of the following:`).join('\n\n')}`;
 const markers = (text: string, opts?: { preview?: boolean }) => storyA11yOverrides(text, opts).map((o) => [o.exportName, o.marker]);
 const story = (id: string, exportName: string | undefined, extra: Partial<StoryIndexEntry> = {}): StoryIndexEntry =>
   ({ id, name: exportName ?? id, importPath: './src/B.stories.tsx', ...(exportName === undefined ? {} : { exportName }), ...extra });
@@ -173,6 +177,36 @@ describe('forced colours and the WCAG level (finding 6)', () => {
     expect([...r.keys()]).toEqual([renderedUnitId('web', 'B', 's', LIGHT, 'forced-colors')]);
     expect([...r.values()][0]).toMatchObject({ findings: [{ rule: 'web/storybook-a11y', render: { check: 'forced-colors' } }] });
   });
+
+  // addon-a11y runs axe in the story's page with the project's own parameters, so the kit leaves the colour rules out
+  // where it reads the forced run's report
+  const index = storyIndex({ v: 5, entries: { s: { type: 'story', id: 's', name: 'S', importPath: './src/B.stories.tsx' } } });
+  const reportOf = (failureMessages: string[]) => ({ success: false, testResults: [{ name: '/w/src/B.stories.tsx', status: 'failed', assertionResults: [{ status: 'failed', title: 'S', meta: { storyId: 's' }, failureMessages }] }] });
+  const lines = (messages: string[], unjudged?: readonly string[]) => failedStories(reportOf(messages), index, '/w', 1, unjudged).failed.get('s');
+  const COLOUR = ['color-contrast', 'color-contrast-enhanced', 'link-in-text-block'];
+
+  it("drops the violations of the rules it isn't told to judge, and keeps every other", () => {
+    const mixed = violations('contrast (color-contrast)', 'enhanced (color-contrast-enhanced)', 'links (link-in-text-block)', 'alt (image-alt)');
+    expect(lines([mixed], COLOUR)).toEqual(['alt (image-alt)']);
+    expect(lines([mixed])).toEqual(['contrast (color-contrast)', 'enhanced (color-contrast-enhanced)', 'links (link-in-text-block)', 'alt (image-alt)']);
+    expect(lines([violations('contrast (color-contrast)', 'links (link-in-text-block)')], COLOUR)).toEqual([]);
+  });
+
+  it('never loses a failure that is no violation to a dropped one', () => {
+    expect(lines([violations('contrast (color-contrast)'), 'Error: the play function threw\n    at play'], COLOUR)).toEqual(['Error: the play function threw']);
+    expect(lines([], COLOUR)).toEqual(['the story test failed']);
+  });
+
+  it('says on each forced-colours unit it judged that colours were not judged there, and keeps it through the merge', () => {
+    const of = (forcedColors: boolean) => storyUnits({ stories: [{ entry: { component: 'B', state: 's', storyId: 's' }, story: story('s', 'S') }], result: runs(['s']), overrides: new Map(), preview: null, config: LIGHT, forcedColors, fileOf: () => 'x', why: 'run' });
+    expect([...of(false).values()]).toStrictEqual([{ findings: [] }]);
+    const forced = of(true);
+    expect([...forced.values()]).toEqual([{ findings: [], notes: [NOTE] }]);
+    const unit = renderedUnitId('web', 'B', 's', LIGHT, 'forced-colors');
+    expect(mergeStorybookA11y([], forced)).toEqual([{ unit, scope: 'web', stage: 'rendered', outcome: 'pass', findings: [], detail: NOTE }]);
+    // a unit the Playwright pass made already keeps its own detail beside it
+    expect(mergeStorybookA11y([{ unit, scope: 'web', stage: 'rendered', outcome: 'pass', findings: [], detail: 'test input' }], forced)[0]!.detail).toBe(`test input; ${NOTE}`);
+  });
 });
 
 // ---- finding 7: one story without a result ----
@@ -309,5 +343,12 @@ describe('runStorybookA11y with a fake vitest', () => {
       unit: 'web:rendered:storybook-a11y:wcag-level', outcome: 'not-run',
       detail: expect.stringMatching(/leave out the WCAG AAA tags wcag2aaa, wcag21aaa, so their rules weren't checked/),
     })]);
+  });
+
+  it('reports a colour violation in the plain run and not in the forced-colours one, which says so', async () => {
+    const failed = { success: false, testResults: [{ name: 'src/B.stories.tsx', status: 'failed', assertionResults: [{ status: 'failed', title: 'A', meta: { storyId: 'b--a' }, failureMessages: [violations('contrast (color-contrast)')] }] }] };
+    const r = await runStorybookA11y(project({ exit: 1, report: failed }), [LIGHT], entries, { forcedColors: LIGHT });
+    expect(r.get(idOf(LIGHT))).toMatchObject({ findings: [{ rule: 'web/storybook-a11y', snippet: 'contrast (color-contrast)' }] });
+    expect(r.get(renderedUnitId('web', 'B', 'a', LIGHT, 'forced-colors'))).toEqual({ findings: [], notes: [NOTE] });
   });
 });
