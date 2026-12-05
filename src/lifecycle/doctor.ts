@@ -377,6 +377,15 @@ async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string, pack
   // workspace root, issue #31) is named first (review 1 D15)
   const installed = path.posix.join(packageDir, 'node_modules', 'izzy-ds');
   if (!(await pathExists(path.join(root, ...installed.split('/'))))) {
+    // installed above the package folder, inside the checkout (a workspace's hoist): reinstalling would only hoist it
+    // again, so say what is there (review 2 Y06)
+    for (let dir = packageDir; dir !== '.'; ) {
+      dir = path.posix.dirname(dir);
+      const above = path.posix.join(dir, 'node_modules', 'izzy-ds');
+      if (await pathExists(path.join(root, ...above.split('/')))) {
+        return [item('trust', 'problem', `izzy-ds is installed at ${above}, above the package folder, but trust looks for it at ${installed}: this layout (a hoisted install) isn't supported yet (issue #31)`)];
+      }
+    }
     return [item('trust', 'problem', `izzy-ds isn't installed at ${installed}, where trust looks for it; install the project's dependencies there, then run ${cli} trust in a terminal`)];
   }
   // one verifyTrust call: it hashes the installed kit, about a second on a real project

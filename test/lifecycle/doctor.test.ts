@@ -400,6 +400,8 @@ describe('hooks', () => {
   });
 });
 
+const HOISTED = (at: string, wanted: string) =>
+  `izzy-ds is installed at ${at}, above the package folder, but trust looks for it at ${wanted}: this layout (a hoisted install) isn't supported yet (issue #31)`;
 const withKitHook = (r: Repo) => writeRepoFile(r.root, '.claude/settings.json', JSON.stringify(HOOK_CLAUDE));
 
 describe('trust', () => {
@@ -412,8 +414,15 @@ describe('trust', () => {
     const io = fakeIO(r.root, r.env);
     await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
     const trust = io.stdout.join('').split('\n').filter((l) => l.startsWith('problem trust: '));
-    // review 1 D15: trust looks for the kit under packageDir, so its advice names that first (a hoisted kit reads the same)
-    expect(trust).toEqual([`problem trust: izzy-ds isn't installed at web/node_modules/izzy-ds, where trust looks for it; install the project's dependencies there, then run ${cliAt(r.root)} trust in a terminal`]);
+    // review 2 Y06: a reinstall would hoist it again, so none is advised
+    expect(trust).toEqual([`problem trust: ${HOISTED('node_modules/izzy-ds', 'web/node_modules/izzy-ds')}`]);
+  });
+
+  it('a kit hoisted to a folder between the package folder and the root is named where it is (review 2 Y06)', async () => {
+    const r = await setUp({ config: configJson({ packageDir: 'apps/web' }) });
+    await writeRepoFile(r.root, 'apps/node_modules/izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: KIT }));
+    await withKitHook(r);
+    expect(problems(await doctor(r, clean(r.config)), 'trust').map((i) => i.message)).toEqual([HOISTED('apps/node_modules/izzy-ds', 'apps/web/node_modules/izzy-ds')]);
   });
 
   it('an untrusted repo is a trust problem; a trusted one is ok; a kit changed since is a problem naming the change', async () => {
