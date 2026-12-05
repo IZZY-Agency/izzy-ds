@@ -121,6 +121,21 @@ async function mapLimit<T, R>(items: readonly T[], fn: (item: T) => Promise<R>):
   return out;
 }
 
+// One snapshot reads at most HASHING files at once, however its walks nest, so it never holds more descriptors than that.
+let reading = 0;
+const waiting: (() => void)[] = [];
+async function readSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (reading >= HASHING) await new Promise<void>((resolve) => waiting.push(resolve));
+  else reading++;
+  try {
+    return await fn();
+  } finally {
+    const wake = waiting.shift();
+    if (wake !== undefined) wake();
+    else reading--;
+  }
+}
+
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** sha256 over the sorted `<relpath>\0<sha256>\n` lines: one digest for a set of files. */
@@ -160,7 +175,7 @@ async function filesUnder(top: string, rel: string, problems: string[], skip: (r
   await visit(rel);
   return mapLimit(files, async (r): Promise<[string, string]> => {
     try {
-      return [r, sha256(await readBytesSafe(top, r))];
+      return [r, sha256(await readSlot(() => readBytesSafe(top, r)))];
     } catch (e) {
       problems.push(`${shown(r)} can't be read: ${message(e)}`);
       return [r, 'unreadable'];
@@ -259,7 +274,7 @@ async function executableDigest(abs: string, problems: string[]): Promise<string
       problems.push(`${abs} is not a regular file`);
       return null;
     }
-    return sha256(await readBytesSafe(path.dirname(real), path.basename(real)));
+    return sha256(await readSlot(() => readBytesSafe(path.dirname(real), path.basename(real))));
   } catch (e) {
     problems.push(`${abs} can't be read: ${message(e)}`);
     return null;
@@ -326,10 +341,11 @@ async function lookup(from: string, name: string): Promise<Found[]> {
   for (let dir = from; ; ) {
     if (path.basename(dir) !== 'node_modules') {
       const base = path.join(dir, 'node_modules', ...name.split('/'));
+      const stats = await Promise.all(FILE_CANDIDATES.map((ext) => stat(base + ext).catch(() => null)));
       let here = false;
-      for (const ext of FILE_CANDIDATES) {
-        const st = await stat(base + ext).catch(() => null);
+      for (const [i, st] of stats.entries()) {
         if (st === null) continue;
+        const ext = FILE_CANDIDATES[i]!;
         here = true;
         if (st.isDirectory() && ext === '') {
           const real = await realpath(base);
@@ -354,38 +370,39 @@ async function lookup(from: string, name: string): Promise<Found[]> {
  * `dependencies`, `optionalDependencies` and `peerDependencies`, looked up as `lookup` does, then the same for each package
  * found, once per real folder. Each package found counts by the digest of all its files except its own top-level
  * `node_modules` (what it requires from there is looked up in turn); a file found counts by its bytes; a name found
- * nowhere is recorded as absent (null), so installing it later changes the snapshot.
+ * nowhere is recorded as absent (null), so installing it later changes the snapshot. One wave of packages at a time, each
+ * wave's lookups and digests run together; what a wave finds is taken in the order of its packages and their sorted
+ * names, so the same tree always gives the same keys.
  */
 async function dependencyClosure(pkgReal: string, problems: string[]): Promise<Record<string, string | null>> {
   const out: Record<string, string | null> = {};
   const seen = new Set<string>([pkgReal]);
-  const queue = [pkgReal];
-  while (queue.length > 0) {
-    const from = queue.shift()!;
-    const pj = await readPackageJson(from, problems);
-    if (pj === null) continue;
-    for (const name of depNames(pj)) {
-      if (!PACKAGE_NAME.test(name)) {
-        problems.push(`${path.join(from, 'package.json')} names ${JSON.stringify(name)}, which isn't a package name`);
-        continue;
+  for (let wave = [pkgReal]; wave.length > 0; ) {
+    const wanted: { from: string; name: string }[] = [];
+    for (const [i, pj] of (await mapLimit(wave, (from) => readPackageJson(from, problems))).entries()) {
+      if (pj === null) continue;
+      const from = wave[i]!;
+      for (const name of depNames(pj)) {
+        if (PACKAGE_NAME.test(name)) wanted.push({ from, name });
+        else problems.push(`${path.join(from, 'package.json')} names ${JSON.stringify(name)}, which isn't a package name`);
       }
-      const found = await lookup(from, name);
-      if (found.length === 0) {
-        out[`${name} (not installed, required by ${from})`] = null;
-        continue;
-      }
+    }
+    const looked = await mapLimit(wanted, ({ from, name }) => lookup(from, name));
+    const next: { key: string; f: Found }[] = [];
+    for (const [i, found] of looked.entries()) {
+      const { from, name } = wanted[i]!;
+      if (found.length === 0) out[`${name} (not installed, required by ${from})`] = null;
       for (const f of found) {
         if (seen.has(f.real)) continue;
         seen.add(f.real);
-        if (f.kind === 'file') {
-          out[`${name} at ${f.real}`] = await executableDigest(f.real, problems);
-          continue;
-        }
-        const files = await filesUnder(f.real, '', problems, (rel) => rel === 'node_modules');
-        out[`${name} at ${f.real}`] = digestOfPairs(files);
-        queue.push(f.real);
+        next.push({ key: `${name} at ${f.real}`, f });
       }
     }
+    const digests = await mapLimit(next, async ({ f }) =>
+      f.kind === 'file' ? executableDigest(f.real, problems) : digestOfPairs(await filesUnder(f.real, '', problems, (rel) => rel === 'node_modules')),
+    );
+    for (const [i, { key }] of next.entries()) out[key] = digests[i]!;
+    wave = next.filter(({ f }) => f.kind === 'folder').map(({ f }) => f.real);
   }
   return out;
 }
