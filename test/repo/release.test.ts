@@ -10,9 +10,9 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { loadNativeManifest, parseNativeManifest, verifiedNativePath } from '../../src/core/native.js';
 import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
+import { ROOT, runScript, scratchRepo, writeAt } from '../helpers/release-scratch.js';
 import { tempDir } from '../helpers/temp.js';
 
-const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), 'utf8');
 const pkg = JSON.parse(read('package.json')) as { version: string; files: string[] };
 const WORKFLOW_DIR = '.github/workflows';
@@ -26,26 +26,7 @@ const MANIFEST_SCRIPT = 'scripts/write-native-manifest.mjs';
 const VERSION_SCRIPT = 'scripts/check-release-version.mjs';
 const UNPACK = 'for f in native-staging/native-*.tar; do [ -e "$f" ] || continue; tar -xf "$f"; done';
 
-/** A temp repository: a copy of each `rel` from this one (scripts, manifests), at the same relative path. */
-function scratchRepo(rels: string[]): string {
-  const dir = tempDir('izzy-release-');
-  for (const rel of rels) {
-    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    copyFileSync(path.join(ROOT, rel), path.join(dir, rel));
-  }
-  return dir;
-}
-
-/** Runs `script` (a path inside `repo`) with Node from `cwd` (default: a folder outside the repository). */
-function runScript(repo: string, script: string, args: string[] = [], cwd: string = tempDir('izzy-release-cwd-')) {
-  const r = spawnSync(process.execPath, [path.join(repo, script), ...args], { cwd, encoding: 'utf8' });
-  return { status: r.status, out: `${r.stdout}${r.stderr}` };
-}
-
-const write = (dir: string, rel: string, text: string) => {
-  mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-  writeFileSync(path.join(dir, rel), text);
-};
+const write = writeAt;
 
 describe('release.yml', () => {
   it('runs only on a pushed v* tag, with no permission at the top level', () => {

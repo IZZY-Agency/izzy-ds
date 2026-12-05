@@ -1,6 +1,8 @@
 node_modules
 /dist
 /native-dist
+# write-native-manifest.mjs stages its temp file here, outside native-dist/ (removed on failure)
+/.native-manifest.*.tmp
 coverage
 **/.izzy-ds/cache/
 native/**/build/
