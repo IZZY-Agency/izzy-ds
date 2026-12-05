@@ -306,7 +306,7 @@ describe('adopt --baseline', { timeout: SLOW }, () => {
     const r = repo({ web: 'strict', ios: 'baseline' });
     const rep = fullReport(configOf(r), [sourceFail('core', 'one'), sourceFail('web', 'two'), sourceFail('ios', 'three'), sourceFail('ios', 'four')]);
     const plan = await planAdoptBaseline(r.root, { reason: REASON, date: DATE }, deps(r, stubCheck(rep).fn));
-    expect(parseBaseline(contentsOf(plan, BASELINE_PATH)).entries.map((e) => e.scope)).toEqual(['core']);
+    expect(parseBaseline(contentsOf(plan, BASELINE_PATH)).entries.map((e) => [e.scope, e.stage])).toEqual([['core', 'source']]);
     expect(afterOf(plan).levelChanges.map((c) => c.scope)).toEqual(['core']);
     expect([afterOf(plan).platforms.web?.level, afterOf(plan).platforms.ios?.level]).toEqual(['strict', 'baseline']);
     const notes = plan.notes.join('\n');
@@ -315,13 +315,16 @@ describe('adopt --baseline', { timeout: SLOW }, () => {
     expect(notes).toContain('still fail');
   });
 
-  it("takes a finding's scope from its unit", async () => {
-    const r = repo({ web: 'strict' });
-    // test input: a finding that names another scope than the unit holding it; the unit's level is what judges it
-    const odd = sourceFail('core', 'odd');
+  // review 1 B08: every producer writes the unit's scope on its findings; selection goes by the unit's, the entry stores
+  // the finding's, so one that differs is recorded under neither
+  it.each([['observe'], ['strict']] as const)('refuses a finding whose scope differs from its unit\'s, as an internal error naming the unit (web %s)', async (web) => {
+    const r = repo({ web });
+    const odd = sourceFail('core', 'odd'); // test input: a web finding in a core unit
     odd.findings = [{ ...odd.findings[0]!, scope: 'web' }];
-    const plan = await planAdoptBaseline(r.root, { reason: REASON, date: DATE }, deps(r, stubCheck(fullReport(configOf(r), [odd])).fn));
-    expect(parseBaseline(contentsOf(plan, BASELINE_PATH)).entries).toHaveLength(1);
+    const message = await refusal(planAdoptBaseline(r.root, { reason: REASON, date: DATE }, deps(r, stubCheck(fullReport(configOf(r), [odd])).fn)));
+    expect(message).toContain('internal error');
+    expect(message).toContain(odd.unit);
+    expect(exists(r.root, PLAN_PATH)).toBe(false);
   });
 
   it('refuses while a check errors, naming the units and the next step, and plans nothing', async () => {

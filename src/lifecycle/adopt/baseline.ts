@@ -3,8 +3,8 @@
 // .izzy-ds/baseline.json and one `integrate` on the config; the check runs read-only and nothing else is written.
 //
 // Only the findings of the scopes the plan moves are recorded: the reason given is for adopting those scopes, so a
-// scope already past observe keeps failing on what it fails on, and a note says how many that is. A finding's scope is
-// its unit's, which is what the unit's level judges. A baseline that exists is never replaced: after the first one,
+// scope already past observe keeps failing on what it fails on, and a note says how many that is. A finding's scope must
+// be its unit's, which is what the unit's level judges. A baseline that exists is never replaced: after the first one,
 // findings enter it one at a time (`check --accept`) and leave it by pruning (`check --update-baseline`).
 import { BASELINE_PATH, BaselineError, parseBaseline, serializeBaseline, withAccepted, type FingerprintedFinding } from '../../check/baseline.js';
 import type { CheckReport } from '../../check/report.js';
@@ -45,6 +45,12 @@ async function snapshot(root: string, scopes: readonly Scope[], reason: string, 
   const errors = report.results.filter((r) => r.outcome === 'error').map((r) => r.unit);
   if (errors.length > 0) {
     throw new PlanError('invalid', `the baseline can't be recorded while checks error: ${errors.join(', ')}. Fix what each one reports (run ${cli} check to see why), then ${again(cli)}`);
+  }
+  // selection goes by the unit's scope and the entry stores the finding's: they are one at every producer, and a report
+  // where they aren't is recorded under neither
+  const odd = report.results.find((r) => r.findings.some((f) => f.scope !== r.scope));
+  if (odd !== undefined) {
+    throw new PlanError('invalid', `internal error: unit ${odd.unit} (${odd.scope}) holds a finding of another scope, so the baseline can't tell whose it is; no baseline is planned`);
   }
   const found = report.results.filter((r) => scopes.includes(r.scope)).flatMap((r) => r.findings.map((f) => ({ unit: r.unit, finding: f as FingerprintedFinding })));
   // a rendered finding is held by the element it is on (Plan 2): without one the baseline can't hold it
