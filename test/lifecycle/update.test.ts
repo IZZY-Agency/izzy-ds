@@ -19,6 +19,7 @@ import { packageRoot } from '../../src/core/package-root.js';
 import { blockDigest } from '../../src/lifecycle/plan/blocks.js';
 import type { InstallContext, PlanStep } from '../../src/core/seams.js';
 import { devDependencyPinsStep } from '../../src/lifecycle/wire/deps.js';
+import { hookConfigStep, updateHookStep } from '../../src/lifecycle/wire/hooks.js';
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { neutralNpx } from '../../src/lifecycle/package.js';
 import { applyPlan } from '../../src/lifecycle/plan/apply.js';
@@ -419,5 +420,86 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(await applyCommand({ yes: true }, io, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
     expect(io.stderr.join('')).toMatch(/\.izzy-ds\/config\.json/);
     expect(read(r.root, '.izzy-ds/templates/specs/component.md')).not.toContain('A new template line');
+  });
+
+  const HOST = '.claude/settings.json';
+  const hostDoc = (root: string) => JSON.parse(read(root, HOST));
+  const writeHost = (root: string, change: (group: { matcher: string; hooks: { args: string[]; timeout: number }[] }) => void) => {
+    const doc = hostDoc(root);
+    change(doc.hooks.PostToolUse[0]);
+    write(root, HOST, JSON.stringify(doc, null, 2) + '\n');
+  };
+  const withNewTemplate = () => {
+    const next = pkgRootAt(VERSION);
+    write(next, 'templates/specs/component.md', read(next, 'templates/specs/component.md') + '\nA new template line (test input).\n');
+    return next;
+  };
+  const hostNotes = (plan: Plan) => plan.notes.filter((n) => n.startsWith(`${HOST}: `));
+  const stale = (g: { hooks: { args: string[] }[] }) => {
+    const { args } = g.hooks[0]!;
+    args[0] = args[0]!.replace('node_modules/', 'old/node_modules/'); // a command from another packageDir (test input)
+  };
+
+  it("U02: leaves a hook group whose command is the planned one as the team tuned it, and names what it kept", async () => {
+    const r = await setUp();
+    expect((await update(r, pkgRootAt(VERSION))).notes).toEqual(['up to date']);
+    writeHost(r.root, (g) => {
+      g.matcher = 'Edit'; // the team's matcher and timeout (test inputs)
+      g.hooks[0]!.timeout = 90;
+    });
+    const team = read(r.root, HOST);
+    const next = withNewTemplate();
+    const plan = await update(r, next);
+    expect(fileStep(plan, HOST)).toBeUndefined();
+    expect(plan.conflicts).toEqual([]);
+    expect(hostNotes(plan)).toEqual([`${HOST}: the izzy-ds hook group is kept as the team set it (matcher, timeout)`]);
+    await applied(r, plan, next);
+    expect(read(r.root, HOST)).toBe(team);
+  });
+
+  it("U02: replaces a command that is not the planned one in a group that is otherwise the kit's default", async () => {
+    const r = await setUp();
+    const kit = hostDoc(r.root);
+    writeHost(r.root, stale);
+    const plan = await update(r, pkgRootAt(VERSION));
+    expect(fileStep(plan, HOST)?.kind).toBe('integrate');
+    expect(hostNotes(plan)).toEqual([]);
+    await applied(r, plan, pkgRootAt(VERSION));
+    expect(hostDoc(r.root)).toEqual(kit);
+  });
+
+  it('U02: keeps a team-tuned group whose command is not the planned one, naming the command to put there, and plans the rest', async () => {
+    const r = await setUp();
+    const planned = hostDoc(r.root).hooks.PostToolUse[0].hooks[0];
+    writeHost(r.root, (g) => {
+      stale(g);
+      g.hooks[0]!.timeout = 90; // test input
+    });
+    const team = read(r.root, HOST);
+    const next = withNewTemplate();
+    const plan = await update(r, next);
+    expect(fileStep(plan, HOST)).toBeUndefined();
+    expect(plan.conflicts).toEqual([]);
+    expect(fileStep(plan, '.izzy-ds/templates/specs/component.md')).toBeDefined();
+    expect(hostNotes(plan)).toEqual([
+      `${HOST}: the izzy-ds hook group is kept as the team set it (timeout), so update doesn't change its command; set it by hand to "command": "node", "args": ${JSON.stringify(planned.args)}`,
+    ]);
+    await applied(r, plan, next);
+    expect(read(r.root, HOST)).toBe(team);
+  });
+
+  it('U02: the same for the Codex host, whose command is two fields', () => {
+    const merged = hookConfigStep('codex', null);
+    if (!('kind' in merged) || merged.kind !== 'integrate') throw new Error('no step');
+    expect(updateHookStep('codex', merged.after)).toEqual({});
+    const doc = JSON.parse(merged.after);
+    const planned = doc.hooks.PostToolUse[0].hooks[0];
+    doc.hooks.PostToolUse[0].matcher = 'apply_patch'; // the team's matcher (test input)
+    const other = hookConfigStep('codex', null, 'old'); // a command from another packageDir (test input)
+    if (!('kind' in other) || other.kind !== 'integrate') throw new Error('no step');
+    doc.hooks.PostToolUse[0].hooks = JSON.parse(other.after).hooks.PostToolUse[0].hooks;
+    expect(updateHookStep('codex', JSON.stringify(doc))).toEqual({
+      note: `.codex/hooks.json: the izzy-ds hook group is kept as the team set it (matcher), so update doesn't change its command; set it by hand to "command": ${JSON.stringify(planned.command)}, "commandWindows": ${JSON.stringify(planned.commandWindows)}`,
+    });
   });
 });

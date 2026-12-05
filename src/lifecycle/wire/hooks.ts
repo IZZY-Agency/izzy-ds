@@ -157,6 +157,58 @@ const invalid = (path: string, reason: string, wayOut: string): Conflict => ({ p
 // a merge step that failed its own check: a bug, not the team's file, so the entry is the developer's to add
 const failed = (path: string): Conflict => ({ path, reason: 'cannot merge this file; add the izzy-ds hook entry by hand' });
 
+// What runs, of a kit handler: the part of a hook group the kit owns once a repo is set up.
+const commandOf = (agent: HookAgent, h: Record<string, unknown>): string =>
+  (agent === 'claude-code' ? ['command', 'args'] : ['command', 'commandWindows']).map((k) => `${JSON.stringify(k)}: ${JSON.stringify(h[k])}`).join(', ');
+
+const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+// The host's izzy-ds handlers of `agent`'s kind: whether every one runs the planned command, and what the team changed
+// around them (the group's matcher, event, other keys and handlers; the handler's other fields). Null when there is none.
+function kitHandlersOn(agent: HookAgent, doc: unknown, packageDir: string): { current: boolean; changed: string[] } | null {
+  const planned = handlerFor(agent, packageDir);
+  const changed = new Set<string>();
+  let found = false;
+  let current = true;
+  for (const [event, list] of Object.entries(objectOf(objectOf(doc)['hooks']))) {
+    for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
+      const group = objectOf(entry);
+      const bare = isKitHookHandler(entry);
+      const handlers = bare ? [entry] : Array.isArray(group['hooks']) ? (group['hooks'] as unknown[]) : [];
+      const mine = handlers.filter((h) => isKitHookHandler(h) && (objectOf(h)['command'] === 'node') === (agent === 'claude-code')).map(objectOf);
+      if (mine.length === 0) continue;
+      found = true;
+      if (event !== EVENT) changed.add('event');
+      if (bare || group['matcher'] !== MATCHERS[agent]) changed.add('matcher');
+      if (!bare) for (const k of Object.keys(group)) if (!KIT_GROUP_KEYS.has(k)) changed.add(JSON.stringify(k));
+      if (!handlers.every((h) => isKitHookHandler(h))) changed.add('its other handlers');
+      for (const h of mine) {
+        if (commandOf(agent, h) !== commandOf(agent, planned)) current = false;
+        for (const k of ['timeout', 'statusMessage']) if (h[k] !== planned[k]) changed.add(k);
+      }
+    }
+  }
+  return found ? { current, changed: [...changed] } : null;
+}
+
+/**
+ * What an update does with a hook host that exists (review 1 U02). The command is the kit's; every other field of an
+ * izzy-ds hook group the team set is theirs. With no izzy-ds handler the group is merged in as setup does it. A planned
+ * command already there leaves the group alone, a different one is replaced only where the rest is the kit's default,
+ * and otherwise the note names the command to set by hand.
+ */
+export function updateHookStep(agent: HookAgent, current: string | null | typeof TOO_LARGE, packageDir = '.'): { made?: ApplyStep | Conflict; note?: string } {
+  const made = hookConfigStep(agent, current, packageDir);
+  // a host that can't be merged is the same conflict as at setup; a step means `current` is JSON this can read
+  if (!('kind' in made) || typeof current !== 'string') return { made };
+  const on = kitHandlersOn(agent, JSON.parse(current), packageDir);
+  if (on === null) return { made };
+  const kept = `${HOSTS[agent]}: the izzy-ds hook group is kept as the team set it (${on.changed.join(', ')})`;
+  if (on.current) return on.changed.length === 0 ? {} : { note: kept };
+  if (on.changed.length === 0) return { made };
+  return { note: `${kept}, so update doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
+}
+
 /**
  * Merges the izzy-ds hook group into `current` (the host's text, or null when absent) as a surgical text edit that
  * json-hook-strip removes exactly: every byte outside the edit stays as the team wrote it.

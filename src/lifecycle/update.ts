@@ -30,7 +30,7 @@ import { plannedContents } from './setup.js';
 import { AGENTS_MARKER, CLAUDE_IMPORT, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './wire/agents.js';
 import { devDependencyStep, installStep } from './wire/deps.js';
 import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './wire/gitignore.js';
-import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
+import { HOOK_HOST_MAX, TOO_LARGE, izzyHookListing, updateHookStep } from './wire/hooks.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { SKILL_DIRS, skillSteps } from './wire/skill.js';
 import { packageInfo } from './wire/wire.js';
@@ -120,11 +120,13 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   }
   // 4. the core workflow
   steps.push(ciWorkflowStep(pm, packageDir));
-  // 5. the izzy-ds hook entries, in the hosts that exist
+  // 5. the izzy-ds hook entries, in the hosts that exist; review 1 U02: what the team set in a group already there stays
   for (const agent of Object.keys(HOOK_HOSTS_BY_AGENT) as (keyof typeof HOOK_HOSTS_BY_AGENT)[]) {
     const host = HOOK_HOSTS_BY_AGENT[agent];
     if (!(await pathExists(path.join(root, ...host.split('/'))))) continue;
-    const made = hookConfigStep(agent, await hookHostText(root, host), packageDir);
+    const { made, note } = updateHookStep(agent, await hookHostText(root, host), packageDir);
+    if (note !== undefined) notes.push(note);
+    if (made === undefined) continue;
     if ('kind' in made) steps.push(made);
     else conflicts.push(made);
     hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host });
