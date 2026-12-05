@@ -285,7 +285,8 @@ async function readCappedFrom(fh: FileHandle, maxBytes: number): Promise<{ bytes
 }
 
 /**
- * readBytesCapped for a digest: the descriptor's size, modification time and inode are taken before and after the read,
+ * readBytesCapped for a digest: the descriptor's size, modification time, change time and inode are taken before and after
+ * the read (ctime because a writer can set mtime back, never ctime; review 2 of PR #67, X06),
  * and a file where any of them differs, or whose bytes read aren't its size, changed while it was read: UnsafePathError,
  * never a digest of bytes that may never have been the file's whole content at one moment.
  */
@@ -297,6 +298,7 @@ export async function readBytesStable(root: string, rel: string, maxBytes: numbe
     const same =
       before.size === after.size &&
       before.mtimeNs === after.mtimeNs &&
+      before.ctimeNs === after.ctimeNs &&
       before.ino === after.ino &&
       (read.tooLarge || BigInt(read.bytes.length) === after.size);
     if (!same) throw new UnsafePathError(rel, `${q(rel)} changed while it was read`);

@@ -957,3 +957,44 @@ describe('readBytesStable (review 1 of PR #67, T05: a digest is never of a file 
     }
   });
 });
+
+describe('readBytesStable compares ctime too (review 2 of PR #67, X06)', () => {
+  it('refuses a same-size rewrite during the read whose mtime is set back', async () => {
+    const root = fs.realpathSync.native(tempDir('izzy-stable-'));
+    const file = path.join(root, 'big.bin');
+    fs.writeFileSync(file, Buffer.alloc(16 * 1024 * 1024, 1)); // 16 MiB of test input
+    // a whole-second mtime, so setting it back restores it to the nanosecond
+    const atime = 1_000_000_000;
+    const mtime = 1_000_000_000;
+    fs.utimesSync(file, atime, mtime);
+    let done = false;
+    let b = 2;
+    const rewrite = () => {
+      if (done) return;
+      const fd = fs.openSync(file, 'r+');
+      fs.writeSync(fd, Buffer.from([b++ & 0xff]), 0, 1, 0); // same size, other bytes
+      fs.closeSync(fd);
+      fs.utimesSync(file, atime, mtime); // mtime put back as it was
+      setImmediate(rewrite);
+    };
+    setImmediate(rewrite);
+    try {
+      // the outcome as text: a resolved 16 MiB array would be pretty-printed by the matcher
+      const outcome = await readBytesStable(root, 'big.bin', 64 * 1024 * 1024).then(
+        () => 'read whole',
+        (e: unknown) => String(e),
+      );
+      expect(outcome).toMatch(/changed while it was read/);
+    } finally {
+      done = true;
+    }
+  });
+
+  it('passes an empty file and an untouched one', async () => {
+    const root = fs.realpathSync.native(tempDir('izzy-stable-'));
+    fs.writeFileSync(path.join(root, 'empty'), '');
+    fs.writeFileSync(path.join(root, 'still'), 'still (test input)\n');
+    expect(await readBytesStable(root, 'empty', 1024)).toEqual({ bytes: new Uint8Array(0), tooLarge: false });
+    expect(Buffer.from((await readBytesStable(root, 'still', 1024)).bytes).toString()).toBe('still (test input)\n');
+  });
+});
