@@ -266,6 +266,38 @@ describe('a rendered unit that did not run (review 2 Y04)', () => {
   });
 });
 
+describe('a check that fails at the current levels (review 2 Y01)', () => {
+  // web at strict: its units block; the finding is a test input
+  const run = async (baselined: boolean, level: 'observe' | 'strict' = 'strict') => {
+    const r = await setUp({ config: configJson({ platforms: { web: { level, source: ['src/**/*.css'] } } }) });
+    await trusted(r);
+    const finding: FingerprintedFinding = { ...fingerprinted('sha256:b1', 'web', 'rendered', 'Button has a contrast violation'), baselined };
+    const rep = report(
+      [...clean(r.config).results, unit('web:rendered:Button', 'web', 'rendered', 'fail', { findings: [finding] })],
+      r.config,
+      { stages: ['freshness', 'spec', 'source', 'rendered'] },
+      baselined ? ['sha256:b1'] : [],
+    );
+    const io = fakeIO(r.root, r.env);
+    const code = await doctorCommand({ rendered: true, offline: true, json: true }, io, { runCheck: stubCheck(rep).fn, adapters: [] });
+    return { code, items: JSON.parse(io.stdout.join('')) as DoctorItem[] };
+  };
+  // the stored form for a repo with the kit installed (trusted() installs it)
+  const FAILS = "the check fails at this project's levels: 1 unit fails or blocks; run ./node_modules/.bin/izzy-ds check for the findings";
+
+  it('an unaccepted rendered failure is a platforms problem and exit 1', async () => {
+    const { code, items } = await run(false);
+    expect(problems(items, 'platforms').map((i) => i.message)).toEqual([FAILS]);
+    expect(code).toBe(1);
+  });
+
+  it('the same finding accepted in the baseline, or at observe, gives no such line', async () => {
+    for (const items of [(await run(true)).items, (await run(false, 'observe')).items]) {
+      expect(problems(items, 'platforms')).toEqual([]);
+    }
+  });
+});
+
 describe('tokens', () => {
   it('names each required standard token missing from the registry', async () => {
     const r = await setUp({
@@ -733,8 +765,12 @@ describe('review 1: every check error is reported, unverified work is never ok, 
       { stages: ['freshness', 'spec', 'source', 'rendered'] },
     );
     const items = await doctor(r, rep, { rendered: true });
-    expect(problems(items, 'platforms').map((i) => i.message)).toEqual(['web:rendered: the rendered stage could not run: no browser (test input)']);
-    const missing = await doctor(r, report([unit('core:freshness', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass')], r.config), { rendered: true });
+    expect(problems(items, 'platforms').map((i) => i.message)).toEqual([
+      'web:rendered: the rendered stage could not run: no browser (test input)',
+      `the check fails at this project's levels: 1 unit fails or blocks; run ${STORED_CLI} check for the findings`,
+    ]);
+    // a passing source unit: without any web unit the strict platform would also fail as `web:none` (Y01's line)
+    const missing = await doctor(r, report(clean(r.config).results, r.config), { rendered: true });
     expect(problems(missing, 'platforms').map((i) => i.message)).toEqual(['the rendered stage did not run']);
   });
 

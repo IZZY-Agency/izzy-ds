@@ -19,7 +19,7 @@ import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, REGISTRY_PATH } from '../core/registry.js';
 import { readBytesStable, readTextCapped, resolveInside, sha256 } from '../core/safe-fs.js';
 import { requiredStandardTokens } from '../core/standard-tokens.js';
-import type { CheckUnitResult, Finding, Gap, Level, Platform, Scope, Stage } from '../core/types.js';
+import type { CheckUnitResult, Evaluation, Finding, Gap, Level, Platform, Scope, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTags, type GitRunner } from './home/git.js';
 import { checkImpeccableRecord, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
@@ -96,6 +96,14 @@ export function renderedBlockers(evidence: CheckReport | null, scope: Platform):
 // A finding's identity in the report: its fingerprint id (every finding in a report's results is fingerprinted).
 const idOf = (f: Finding): string | undefined => (f as { id?: unknown }).id as string | undefined;
 
+// The units an evaluation fails on: a new finding of theirs, a fail with nothing to show, a not-run that blocks.
+function failingUnits(ev: Evaluation, units: readonly CheckUnitResult[]): Set<string> {
+  const newOnes = new Set(ev.newFindings);
+  const failing = new Set<string>([...ev.blockingFails, ...ev.blockingNotRun].map((r) => r.unit));
+  for (const r of units) if (r.findings.some((f) => newOnes.has(f))) failing.add(r.unit);
+  return failing;
+}
+
 /**
  * How ready each scope is to move up one level (spec §9.2 step 5), from a whole-repo report.
  * Both moves are Plan 0's evaluate of the scope's units at the next level, as check would judge them there (a finding
@@ -125,9 +133,7 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
     // the kit's own evaluator at the next level (review 1 D11): a scope with no units is `<scope>:none`, as check judges it
     const policy = next === 'baseline' ? { level: next, gaps: [...gaps] } : { level: next, gaps: [] };
     const ev = evaluate(units, { [scope]: policy }, isBaselined, { ci: isCI(env) });
-    const newOnes = new Set(ev.newFindings);
-    const failing = new Set<string>(ev.blockingFails.map((r) => r.unit));
-    for (const r of units) if (r.findings.some((f) => newOnes.has(f))) failing.add(r.unit);
+    const failing = failingUnits(ev, units);
     const errors = ev.errors.map((r) => r.unit);
     const notRun = ev.blockingNotRun.map((r) => r.unit);
     for (const u of [...errors, ...notRun]) failing.delete(u);
@@ -164,7 +170,7 @@ const CONFIG_UNREAD = `not checked: ${CONFIG_PATH} can't be read`;
 // A report that holds a core:config error: runCheck returned before it ran any stage.
 const checkDidNotRun = (report: CheckReport): CheckUnitResult | undefined => report.results.find((r) => r.unit === 'core:config' && r.outcome === 'error');
 
-function checkAreas(report: CheckReport, rendered: boolean): DoctorItem[] {
+function checkAreas(report: CheckReport, rendered: boolean, cli: string): DoctorItem[] {
   const out: DoctorItem[] = [];
   const bad = (r: CheckUnitResult) => r.outcome === 'fail' || r.outcome === 'error' || r.findings.length > 0;
   const ciOnly = new Set(report.evaluation.skippedLocally.map((u) => u.unit));
@@ -190,6 +196,12 @@ function checkAreas(report: CheckReport, rendered: boolean): DoctorItem[] {
     else out.push(item('platforms', 'info', unverified(r)));
   }
   if (rendered && !report.stages.includes('rendered')) out.push(item('platforms', 'problem', 'the rendered stage did not run'));
+  // doctor doesn't list the findings, but never says "no problems" where check fails at the current levels (review 2 Y01)
+  const failing = failingUnits(report.evaluation, report.results).size;
+  if (failing > 0) {
+    const units = failing === 1 ? '1 unit fails or blocks' : `${failing} units fail or block`;
+    out.push(item('platforms', 'problem', `the check fails at this project's levels: ${units}; run ${cli} check for the findings`));
+  }
   for (const u of report.evaluation.skippedLocally) out.push(item('ci-only', 'info', `${u.unit} runs in CI only`));
   return out;
 }
@@ -544,7 +556,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     report = null;
     items.push(item('outputs', 'problem', `the check could not run: ${unstarted.detail ?? 'error'}`));
   }
-  if (report !== null) items.push(...checkAreas(report, opts.rendered));
+  if (report !== null) items.push(...checkAreas(report, opts.rendered, cli));
   else for (const a of CHECK_AREAS) if (a !== 'outputs') items.push(item(a, 'info', NOT_CHECKED));
   if (config === null) for (const a of CONFIG_AREAS) items.push(item(a, 'info', CONFIG_UNREAD));
 
