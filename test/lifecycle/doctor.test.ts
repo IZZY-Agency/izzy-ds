@@ -144,7 +144,7 @@ function stubCheck(r: CheckReport | Error): { fn: typeof runCheck; calls: { opts
   return { fn, calls };
 }
 
-const clean = (c: Config): CheckReport => report([unit('core:registry', 'core', 'freshness', 'pass'), unit('web:source', 'web', 'source', 'pass')], c);
+const clean = (c: Config): CheckReport => report([unit('core:registry', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass'), unit('web:source', 'web', 'source', 'pass')], c);
 const doctor = (r: Repo, check: CheckReport | Error, opts: { rendered?: boolean; offline?: boolean } = {}, deps: Partial<Parameters<typeof runDoctor>[2]> = {}) =>
   runDoctor(r.root, { rendered: opts.rendered ?? false, offline: opts.offline ?? true }, { runCheck: stubCheck(check).fn, adapters: [], env: r.env, ...deps });
 const area = (items: DoctorItem[], a: DoctorItem['area']) => items.filter((i) => i.area === a);
@@ -661,5 +661,96 @@ describe('read-only with the real runCheck', () => {
     expect(items.length).toBeGreaterThan(0);
     expect(digestTree(root)).toEqual(repo);
     expect(digestTree(env.XDG_CONFIG_HOME)).toEqual(user);
+  });
+});
+
+// Review 1 of PR #81: doctor never says `ok` about something it did not look at.
+describe('review 1: every check error is reported, unverified work is never ok, a check that never ran is exit 2', () => {
+  it('D02: a platform error unit (invalid adapter options, an unsupported source file, a failed rendered build) is a platforms problem with its detail', async () => {
+    const r = await setUp({ config: configJson({ platforms: { web: { level: 'strict', source: ['src/**/*.css'] } } }) });
+    const rep = report(
+      [
+        unit('core:freshness', 'core', 'freshness', 'pass'),
+        unit('core:spec', 'core', 'spec', 'pass'),
+        unit('web:platform', 'web', 'source', 'error', { detail: 'adapter options: unknown key "nope" (test input)' }),
+        unit('web:source:src/a.mdx', 'web', 'source', 'error', { detail: 'src/a.mdx: .mdx files are not supported (test input)' }),
+        unit('web:rendered', 'web', 'rendered', 'error', { detail: 'the rendered build failed: exit 1 (test input)' }),
+      ],
+      r.config,
+      { stages: ['freshness', 'spec', 'source', 'rendered'] },
+    );
+    const items = await doctor(r, rep, { rendered: true });
+    expect(problems(items, 'platforms').map((i) => i.message)).toEqual([
+      'web:platform: adapter options: unknown key "nope" (test input)',
+      'web:source:src/a.mdx: src/a.mdx: .mdx files are not supported (test input)',
+      'web:rendered: the rendered build failed: exit 1 (test input)',
+    ]);
+  });
+
+  it('D02: with --rendered, a rendered unit that did not run is a problem that says so, and so is a report without the rendered stage', async () => {
+    const r = await setUp();
+    const rep = report(
+      [unit('core:freshness', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass'), unit('web:rendered', 'web', 'rendered', 'not-run', { detail: 'no browser (test input)' })],
+      r.config,
+      { stages: ['freshness', 'spec', 'source', 'rendered'] },
+    );
+    const items = await doctor(r, rep, { rendered: true });
+    expect(problems(items, 'platforms').map((i) => i.message)).toEqual(['web:rendered: the rendered stage could not run: no browser (test input)']);
+    const missing = await doctor(r, report([unit('core:freshness', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass')], r.config), { rendered: true });
+    expect(problems(missing, 'platforms').map((i) => i.message)).toEqual(['the rendered stage did not run']);
+  });
+
+  it('D18: a stage whose units did not run, or that ran none, says what was not verified instead of ok', async () => {
+    const r = await setUp();
+    const items = await doctor(
+      r,
+      report([unit('core:freshness', 'core', 'freshness', 'pass'), unit('core:freshness:tokens-dist/web/tokens.css', 'core', 'freshness', 'not-run', { detail: 'skipped (test input)' })], r.config),
+    );
+    expect(area(items, 'outputs')).toEqual([{ area: 'outputs', status: 'info', message: 'core:freshness:tokens-dist/web/tokens.css: not verified (skipped (test input))' }]);
+    expect(area(items, 'specs')).toEqual([{ area: 'specs', status: 'info', message: 'not verified: the check ran no spec unit' }]);
+  });
+
+  it('D18: a unit with both findings and an error detail prints both', async () => {
+    const r = await setUp();
+    const items = await doctor(
+      r,
+      report(
+        [
+          unit('core:freshness:home', 'core', 'freshness', 'fail', {
+            findings: [fingerprinted('sha256:b1', 'core', 'freshness', 'the home mirror is corrupt (test input)')],
+            detail: `run ${STORED_CLI} sync (test input)`,
+          }),
+          unit('core:spec', 'core', 'spec', 'pass'),
+        ],
+        r.config,
+      ),
+    );
+    expect(problems(items, 'outputs').map((i) => i.message)).toEqual([`core:freshness:home: the home mirror is corrupt (test input); run ${STORED_CLI} sync (test input)`]);
+  });
+
+  it('D21: a report holding a core:config error is a check that could not run: exit 2, and --json has one item for every area that depends on it', async () => {
+    const r = await setUp();
+    const rep = report([unit('core:config', 'core', 'freshness', 'error', { detail: 'packageDir web is spelled Web on disk (test input)' })], r.config);
+    const io = fakeIO(r.root, r.env);
+    expect(await doctorCommand({ json: true }, io, { runCheck: stubCheck(rep).fn, adapters: [] })).toBe(2);
+    const items = JSON.parse(io.stdout.join('')) as DoctorItem[];
+    expect(area(items, 'outputs')).toEqual([{ area: 'outputs', status: 'problem', message: 'the check could not run: packageDir web is spelled Web on disk (test input)' }]);
+    for (const a of ['specs', 'platforms', 'readiness', 'ci-only'] as const) {
+      expect(area(items, a)).toEqual([{ area: a, status: 'info', message: 'not checked: the check could not run' }]);
+    }
+    expect(area(items, 'trust').length).toBeGreaterThan(0);
+    expect(area(items, 'kit').length).toBeGreaterThan(0);
+  });
+
+  it('D21: a thrown check gives the same not-checked items, and a config that cannot be read marks the config areas not checked', async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, '.izzy-ds/config.json', '{ "version": 1, (test input)');
+    const io = fakeIO(r.root, r.env);
+    expect(await doctorCommand({ json: true }, io, { runCheck: stubCheck(new ConfigError('$file', 'bad (test input)')).fn, adapters: [] })).toBe(2);
+    const items = JSON.parse(io.stdout.join('')) as DoctorItem[];
+    for (const a of ['specs', 'platforms', 'readiness', 'ci-only'] as const) expect(area(items, a)).toEqual([{ area: a, status: 'info', message: 'not checked: the check could not run' }]);
+    for (const a of ['tokens', 'home', 'styling', 'product'] as const) {
+      expect(area(items, a)).toEqual([{ area: a, status: 'info', message: 'not checked: .izzy-ds/config.json can\'t be read' }]);
+    }
   });
 });

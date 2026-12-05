@@ -11,7 +11,7 @@ import { BASELINE_PATH } from '../check/baseline.js';
 import type { CheckReport } from '../check/report.js';
 import { runCheck } from '../check/run.js';
 import type { Adapter } from '../core/adapter.js';
-import { ConfigError, FILE_FIELD, loadConfig, type Config } from '../core/config.js';
+import { CONFIG_PATH, ConfigError, FILE_FIELD, loadConfig, type Config } from '../core/config.js';
 import { isCI } from '../core/env.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
@@ -31,7 +31,7 @@ import type { AgentId } from './plan/types.js';
 import { verifyTrust } from './trust/store.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
 
-export type DoctorArea = 'outputs' | 'specs' | 'tokens' | 'versions' | 'hooks' | 'trust' | 'home' | 'styling' | 'readiness' | 'kit' | 'product' | 'ci-only';
+export type DoctorArea = 'outputs' | 'specs' | 'platforms' | 'tokens' | 'versions' | 'hooks' | 'trust' | 'home' | 'styling' | 'readiness' | 'kit' | 'product' | 'ci-only';
 export interface DoctorItem {
   area: DoctorArea;
   status: 'ok' | 'problem' | 'info';
@@ -63,7 +63,7 @@ export interface Diagnosis {
 }
 
 // The order the areas are reported in: the plan's (Task 22).
-export const DOCTOR_AREAS: readonly DoctorArea[] = ['outputs', 'specs', 'tokens', 'versions', 'hooks', 'trust', 'home', 'styling', 'readiness', 'kit', 'product', 'ci-only'];
+export const DOCTOR_AREAS: readonly DoctorArea[] = ['outputs', 'specs', 'platforms', 'tokens', 'versions', 'hooks', 'trust', 'home', 'styling', 'readiness', 'kit', 'product', 'ci-only'];
 
 const NEXT: Record<Level, Level | null> = { observe: 'baseline', baseline: 'strict', strict: null };
 const RENDERED_NOT_RUN = 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)';
@@ -145,28 +145,49 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
 
 const item = (area: DoctorArea, status: DoctorItem['status'], message: string): DoctorItem => ({ area, status, message });
 
-// One line from a unit: its findings' messages, else its detail.
+// One line from a unit: its findings' messages and its detail (a unit may carry both), else its outcome.
 function unitText(r: CheckUnitResult): string {
-  const said = r.findings.length > 0 ? r.findings.map((f) => f.message).join('; ') : (r.detail ?? r.outcome);
-  return `${r.unit}: ${said}`;
+  const said = [...r.findings.map((f) => f.message), ...(r.detail === undefined ? [] : [r.detail])];
+  return `${r.unit}: ${said.length > 0 ? said.join('; ') : r.outcome}`;
 }
 const isCompatUnit = (u: string): boolean => /^(web|ios|android):compat(:|$)/.test(u);
 const STAGE_AREA: Partial<Record<Stage, DoctorArea>> = { freshness: 'outputs', spec: 'specs' };
+// The area a unit's error belongs to: a compat unit's is the versions area, a freshness or spec unit's its stage's, and
+// every other (a platform's adapter options, a source file it can't read, the rendered stage) the platforms area.
+const errorArea = (r: CheckUnitResult): DoctorArea => (isCompatUnit(r.unit) ? 'versions' : (STAGE_AREA[r.stage] ?? 'platforms'));
+// The areas whose every item comes from the check's report, and the ones that need the config: when the check, or the
+// config, couldn't be read, each says so once, so a reader of --json can tell "nothing to report" from "not looked at".
+const CHECK_AREAS: readonly DoctorArea[] = ['outputs', 'specs', 'platforms', 'readiness', 'ci-only'];
+const CONFIG_AREAS: readonly DoctorArea[] = ['tokens', 'home', 'styling', 'product'];
+const NOT_CHECKED = 'not checked: the check could not run';
+const CONFIG_UNREAD = `not checked: ${CONFIG_PATH} can't be read`;
+// A report that holds a core:config error: runCheck returned before it ran any stage.
+const checkDidNotRun = (report: CheckReport): CheckUnitResult | undefined => report.results.find((r) => r.unit === 'core:config' && r.outcome === 'error');
 
-function checkAreas(report: CheckReport): DoctorItem[] {
+function checkAreas(report: CheckReport, rendered: boolean): DoctorItem[] {
   const out: DoctorItem[] = [];
   const bad = (r: CheckUnitResult) => r.outcome === 'fail' || r.outcome === 'error' || r.findings.length > 0;
+  const ciOnly = new Set(report.evaluation.skippedLocally.map((u) => u.unit));
+  const unverified = (r: CheckUnitResult) => `${r.unit}: not verified (${r.detail ?? 'not run'})`;
   for (const [stage, area] of Object.entries(STAGE_AREA) as [Stage, DoctorArea][]) {
     const units = report.results.filter((r) => r.stage === stage && !isCompatUnit(r.unit));
     const problems = units.filter(bad);
-    if (problems.length > 0) out.push(...problems.map((r) => item(area, 'problem', unitText(r))));
-    else if (units.length > 0) out.push(item(area, 'ok', stage === 'freshness' ? 'the generated outputs are up to date' : 'the specs name only tokens and files that exist'));
+    const notRun = units.filter((r) => r.outcome === 'not-run' && !bad(r) && !ciOnly.has(r.unit));
+    out.push(...problems.map((r) => item(area, 'problem', unitText(r))), ...notRun.map((r) => item(area, 'info', unverified(r))));
+    if (units.length === 0) out.push(item(area, 'info', `not verified: the check ran no ${stage} unit`));
+    else if (problems.length === 0 && notRun.length === 0) {
+      out.push(item(area, 'ok', stage === 'freshness' ? 'the generated outputs are up to date' : 'the specs name only tokens and files that exist'));
+    }
   }
-  // an error unit of another stage that isn't a compat one (the check couldn't read the config, say) is an outputs problem
+  // every other unit that errored, in its area, with its own detail (adapter options, an unsupported file, a build)
+  for (const r of report.results) if (r.outcome === 'error' && STAGE_AREA[r.stage] === undefined) out.push(item(errorArea(r), 'problem', unitText(r)));
+  // a platform unit that didn't run (and isn't CI-only): asked for with --rendered, a rendered one is a problem
   for (const r of report.results) {
-    if (r.outcome === 'error' && STAGE_AREA[r.stage] === undefined && !isCompatUnit(r.unit) && r.scope === 'core') out.push(item('outputs', 'problem', unitText(r)));
+    if (STAGE_AREA[r.stage] !== undefined || isCompatUnit(r.unit) || r.outcome !== 'not-run' || ciOnly.has(r.unit)) continue;
+    if (rendered && r.stage === 'rendered') out.push(item('platforms', 'problem', `${r.unit}: the rendered stage could not run: ${r.detail ?? 'not run'}`));
+    else out.push(item('platforms', 'info', unverified(r)));
   }
-  for (const r of report.results) if (isCompatUnit(r.unit) && r.outcome === 'error') out.push(item('versions', 'problem', unitText(r)));
+  if (rendered && !report.stages.includes('rendered')) out.push(item('platforms', 'problem', 'the rendered stage did not run'));
   for (const u of report.evaluation.skippedLocally) out.push(item('ci-only', 'info', `${u.unit} runs in CI only`));
   return out;
 }
@@ -436,7 +457,15 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     checkFailed = true;
     items.push(item('outputs', 'problem', `the check could not run: ${configText(e)}`));
   }
-  if (report !== null) items.push(...checkAreas(report));
+  const unstarted = report === null ? undefined : checkDidNotRun(report);
+  if (unstarted !== undefined) {
+    checkFailed = true;
+    report = null;
+    items.push(item('outputs', 'problem', `the check could not run: ${unstarted.detail ?? 'error'}`));
+  }
+  if (report !== null) items.push(...checkAreas(report, opts.rendered));
+  else for (const a of CHECK_AREAS) if (a !== 'outputs') items.push(item(a, 'info', NOT_CHECKED));
+  if (config === null) for (const a of CONFIG_AREAS) items.push(item(a, 'info', CONFIG_UNREAD));
 
   const { manifest, problem: manifestProblem } = await readManifest(root);
   if (config !== null) {
