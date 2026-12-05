@@ -20,6 +20,7 @@ import { baselineSnapshot, planAdoptBaseline } from '../../src/lifecycle/adopt/b
 import { planLevelChange } from '../../src/lifecycle/adopt/levels.js';
 import { readiness, renderedBlockers } from '../../src/lifecycle/doctor.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
+import { saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH } from '../../src/lifecycle/plan/types.js';
@@ -361,6 +362,23 @@ describe('adopt --baseline', { timeout: SLOW }, () => {
     expect(notes).toContain('web:source:src/silent.css');
     expect(notes).not.toContain('web:rendered:setup');
     expect(afterOf(plan).platforms.web?.gaps).toEqual([gap]);
+  });
+});
+
+// review 1 B10: the check runs the project's tools, so what refuses a plan at publication is asked first
+describe('a pending apply', { timeout: SLOW }, () => {
+  it('refuses a raise and adopt --baseline before any check runs', async () => {
+    const pending = { id: 'sha256:' + 'e'.repeat(64), startedAt: DATE, done: [], backups: {} };
+    for (const [platforms, plan] of [
+      [{ web: 'baseline' }, (r: Repo) => raise(r, neverRun())],
+      [{ web: 'observe' }, (r: Repo) => planAdoptBaseline(r.root, { reason: REASON, date: DATE }, deps(r, neverRun()))],
+    ] as const) {
+      const r = repo(platforms, 'strict');
+      await saveJournal(r.root, { version: 1, entries: [], pending });
+      const err = await plan(r).catch((e: unknown) => e);
+      expect(err).toMatchObject({ name: 'PlanError', code: 'pending' });
+      expect((err as Error).message).toContain('apply --rollback');
+    }
   });
 });
 

@@ -14,7 +14,7 @@ import { isCI } from '../../core/env.js';
 import { evaluate } from '../../core/outcomes.js';
 import type { Scope } from '../../core/types.js';
 import { cliCommand } from '../package.js';
-import { finalizePlan } from '../plan/finalize.js';
+import { assertPlanningAllowed, finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { SCOPES, assertReason, baselineState, brokenBaseline, changedText, loadedAfter, readLevelConfig, where } from './levels.js';
 
@@ -102,6 +102,7 @@ export async function planAdoptBaseline(root: string, opts: { reason: string; da
   if (recorded.state === 'broken') throw brokenBaseline(recorded.why, cli);
   if (recorded.state === 'loads') throw new PlanError('invalid', `a baseline exists; prune it with ${cli} check --update-baseline`);
   const scopes = observed(config, cli);
+  await assertPlanningAllowed(root, env, () => Promise.resolve(cli)); // before the check runs the project's tools
   const { text: baseline, report } = await snapshot(root, scopes, opts.reason, opts.date, deps.runCheck ?? runCheck, env, cli);
   let after = text;
   for (const scope of scopes) {

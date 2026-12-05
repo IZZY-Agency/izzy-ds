@@ -28,7 +28,7 @@ import { RENDERED_NOT_RUN, readiness } from '../doctor.js';
 import { codeOf, isMissing, pathExists } from '../errno.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { cliCommand } from '../package.js';
-import { finalizePlan } from '../plan/finalize.js';
+import { assertPlanningAllowed, finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { shellWord } from '../shell.js';
 import { packageInfo } from '../wire/wire.js';
@@ -278,6 +278,8 @@ export async function planLevelChange(
   if (raising) {
     const next = LEVELS[LEVELS.indexOf(from) + 1]!;
     if (change.to !== next) throw new PlanError('invalid', `raise one level at a time: ${change.scope} is ${from}, next is ${next}`);
+    // before the gate runs the project's tools
+    await assertPlanningAllowed(root, deps.env ?? process.env, () => cliCommand(root, config.packageDir, deps.pkgRoot));
     kept = await assertReady(root, config, change.scope, change.to, deps);
   }
 
