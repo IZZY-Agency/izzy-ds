@@ -3,8 +3,8 @@
 // link, src/components/Accordion.astro and src/styles/components.css at b078e5c) on the bordered card of its product
 // grid (.product-card). The link's accessible name is its visible text followed by the title (WCAG 2.5.3 keeps the
 // visible text first), so twelve links never read alike; the card has no id, so a page may show one service twice.
-// The link covers the card (::after), so the card's hover and its click target are the same area; the focus ring stays
-// on the link. `state: 'hover'` forces the hover state for the gallery; it mirrors :hover.
+// The link covers the card (::after), so the card's hover and its click target are the same area, except the subtitle,
+// which sits above it and stays selectable text; the focus ring stays on the link. `state: 'hover'` forces the hover state for the gallery; it mirrors :hover.
 import { localeOf, useTranslations } from '../i18n/t';
 
 interface Props {
@@ -54,7 +54,10 @@ const linkText = t('accordion.viewDetails');
     transition: color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
   }
 
+  /* above the link's overlay, so the subtitle stays selectable text (the spec's "Don't make the whole card one link") */
   .subtitle {
+    position: relative;
+    z-index: 1;
     margin: 0;
     color: var(--fg-body);
   }
