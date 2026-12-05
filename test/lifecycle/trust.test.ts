@@ -516,6 +516,18 @@ describe('createKitIntegrityCheck (CI verifies the kit-managed copies against th
     expect(await createKitIntegrityCheck(f.real).run(ctxFor(f.root))).toEqual([{ unit: UNIT, scope: 'core', stage: 'freshness', outcome: 'pass', findings: [] }]);
   });
 
+  it('verifies every sourced copy the present manifest publishes a digest for, whatever its prefix (review 2, X11)', async () => {
+    const f = fixture();
+    const example = '# Example (test input)\n';
+    write(f.real, 'templates/example.md', example);
+    write(f.real, 'native-dist/manifest.json', JSON.stringify({ version: 1, files: { [SWIFT_REL]: sha(SWIFT), 'templates/example.md': sha(example) } }));
+    write(f.root, 'docs/example.md', `${example}edited (test input)\n`);
+    setManifest(f.root, { 'docs/example.md': { digest: sha(example), source: 'templates/example.md' } });
+    const [unit] = await createKitIntegrityCheck(f.real).run(ctxFor(f.root));
+    expect(unit).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(unit!.detail).toContain("docs/example.md doesn't match templates/example.md");
+  });
+
   it('still requires the native manifest when an entry names a native source (review 1, T15)', async () => {
     const f = fixture();
     fs.rmSync(path.join(f.real, 'native-dist', 'manifest.json'));

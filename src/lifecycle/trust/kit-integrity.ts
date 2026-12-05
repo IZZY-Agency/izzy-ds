@@ -3,6 +3,8 @@
 // that source is a file the running izzy-ds package's native manifest lists, the repo copy must hold exactly the digest the
 // package publishes. The digests come only from the package (loadNativeManifest), never from a file in the repository; an
 // entry with no source, or one the native manifest doesn't list, isn't checked here (`doctor` reports it, Task 22).
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 import { packageRoot } from '../../core/package-root.js';
 import { NATIVE_DIR, loadNativeManifest } from '../../core/native.js';
 import { readBytesCapped, sha256 } from '../../core/safe-fs.js';
@@ -25,6 +27,17 @@ const unit = (problems: string[]): CheckUnitResult => ({
   ...(problems.length === 0 ? {} : { detail: problems.join('; ') }),
 });
 
+// Whether the package has anything at its native manifest's path (a link or a folder there counts, and loadNativeManifest
+// then refuses it).
+const hasNativeManifest = (pkgRoot: string): Promise<boolean> =>
+  lstat(path.join(pkgRoot, NATIVE_DIR, 'manifest.json')).then(
+    () => true,
+    (e: unknown) => {
+      if (isMissing(e)) return false;
+      throw e;
+    },
+  );
+
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** The kit integrity check over the izzy-ds package at `pkgRoot` (default: the running one). One unit, `core:freshness:kit-integrity`. */
@@ -39,12 +52,16 @@ export function createKitIntegrityCheck(pkgRoot: string = packageRoot()): CoreCh
       } catch (e) {
         return [unit([message(e)])];
       }
-      // only a copy of a native file is verified here: one whose source lies in the package's native folder. A web-only
-      // checkout's copies (spec templates, skill files) name other package files, and their package needs no native manifest.
       const sourced = Object.entries(files)
-        .filter((e): e is [string, { digest: string; source: string }] => e[1].source !== null && e[1].source.startsWith(`${NATIVE_DIR}/`))
+        .filter((e): e is [string, { digest: string; source: string }] => e[1].source !== null)
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      if (sourced.length === 0) return [unit([])]; // nothing names a native package file: the package isn't read
+      if (sourced.length === 0) return [unit([])]; // nothing names a package file: the package isn't read
+      // The native manifest is required only when a copy's source is a native file (under native-dist/): a web-only
+      // checkout's copies (spec templates, skill files) need none, and a package without one passes them (review 1, T15).
+      // When the package has a manifest, every sourced copy it publishes a digest for is verified, whatever its prefix
+      // (review 2, X11).
+      const needsNative = sourced.some(([, { source }]) => source.startsWith(`${NATIVE_DIR}/`));
+      if (!needsNative && !(await hasNativeManifest(pkgRoot))) return [unit([])];
       let published: Record<string, string>;
       try {
         published = (await loadNativeManifest(pkgRoot)).files;
