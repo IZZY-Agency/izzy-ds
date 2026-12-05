@@ -3,12 +3,16 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { planRemove } from '../../src/lifecycle/remove.js';
+import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
-import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTreeAndFolders as readTree } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
 
@@ -188,7 +192,7 @@ const sameState = (s: Scenario, tree: Record<string, string>) =>
   );
 
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
-const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300 };
+const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300, remove: 900 }; // remove: an estimate, not yet measured
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
@@ -515,5 +519,62 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
       if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
       expect(r.failures.join('\n')).toBe('');
     }, limit(POINTS.kept));
+  }
+});
+
+// Plan 3 Task 16: a remove killed at any point, its commit and the clean-up that deletes the manifest and the journal
+// last included, then --rollback or applied again: the tree is as before the remove (rolled back) or as a clean remove
+// leaves it (finished), with nothing left behind. The scenario is `izzy-ds init`'s wire plan applied with a fake runner
+// over a team AGENTS.md and package.json (test inputs), then the remove planned over it. It is long (a whole wire and
+// remove per point), so it runs only under IZZY_KILL_SWEEP=1, never in the default suite.
+describe.runIf(process.env.IZZY_KILL_SWEEP === '1' && process.platform !== 'win32')('the kill sweep of a remove', () => {
+  const TEAM = { 'package.json': '{\n  "name": "sweep-app",\n  "version": "1.0.0",\n  "private": true\n}\n', 'AGENTS.md': '# Team (test input)\n' };
+  async function removeScenario(mine: Own): Promise<Scenario> {
+    const f = await fixture(mine);
+    for (const [p, t] of Object.entries(TEAM)) await writeRepoFile(f.root, p, t);
+    const wired = await planWire(f.root, 'init', { createdAt: `${TODAY}T09:00:00.000Z`, agents: ['claude-code'] }, { adapters: [], env: f.env });
+    await recordPlan(f.root, wired, f.env);
+    await writePlan(f.root, wired, f.env);
+    await applyPlan(f.root, applyOpts(f, wired, { consented: true }));
+    const plan = await planRemove(f.root, { createdAt: `${TODAY}T10:00:00.000Z` }, { env: f.env });
+    if (plan.conflicts.length > 0) throw new Error(`the remove plan lists conflicts: ${JSON.stringify(plan.conflicts)}`);
+    await writePlan(f.root, plan, f.env);
+    return { f, plan, original: await readTree(f.root) };
+  }
+  const removeOpts = (s: Scenario) => applyOpts(s.f, s.plan, { consented: true });
+  for (const recover of ['rollback', 'apply'] as const) {
+    it(`a remove killed at any point, then ${recover === 'rollback' ? '--rollback' : 'applied again'}: as before it, or fully removed, with nothing left behind`, async () => {
+      const mine = own;
+      const ref = await removeScenario(mine);
+      await applyPlan(ref.f.root, removeOpts(ref));
+      const reference = await readTree(ref.f.root);
+      await drop(mine, ref.f);
+      const r = await sweep(
+        mine,
+        `the remove, then ${recover}`,
+        () => removeScenario(mine),
+        (s) => applyPlan(s.f.root, removeOpts(s)),
+        async (s, point) => {
+          const failures: string[] = [];
+          if (recover === 'rollback') await rollbackPending(s.f.root, s.f.env);
+          else {
+            const first = await applyPlan(s.f.root, removeOpts(s)).catch((e: unknown) => e);
+            if (first instanceof Error && (await followUnfinished(s, first))) await applyPlan(s.f.root, removeOpts(s));
+            else if (first instanceof Error) throw first;
+          }
+          const tree = await readTree(s.f.root);
+          const removed = JSON.stringify(tree) === JSON.stringify(reference);
+          const before = JSON.stringify(tree) === JSON.stringify(s.original);
+          if (!removed && !before) failures.push(`${point}: the tree is neither as before the remove nor as removed`);
+          if (recover === 'apply' && !removed) failures.push(`${point}: applied again, the remove isn't finished`);
+          for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+          return failures;
+        },
+      );
+      expect(r.ops).toBeGreaterThan(20);
+      expect(r.points).toBeGreaterThan(0);
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+      expect(r.failures.join('\n')).toBe('');
+    }, limit(POINTS.remove));
   }
 });
