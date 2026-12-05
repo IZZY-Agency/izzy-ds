@@ -23,7 +23,8 @@ import type { CheckUnitResult, Finding, Gap, Level, Platform, Scope, Stage } fro
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTags, type GitRunner } from './home/git.js';
 import { checkImpeccableRecord, IMPECCABLE_RELEASES } from './impeccable.js';
-import { cliCommand, isStrictSemver, kitVersion } from './package.js';
+import { cliCommand, kitVersion } from './package.js';
+import { kitVersionVerdict } from './update.js';
 import { findBlock } from './plan/blocks.js';
 import { pendingRefusal } from './plan/apply.js';
 import { loadManifest, MANIFEST_PATH, type KitManifest } from './plan/manifest.js';
@@ -221,14 +222,26 @@ async function versionsArea(root: string, manifest: KitManifest, cli: string, pa
   }
   const running = kitVersion(pkgRoot);
   const recorded = manifest.kit;
-  if (!isStrictSemver(recorded)) {
-    out.push(item('versions', 'problem', `${MANIFEST_PATH}: kit ${JSON.stringify(recorded)} is not an exact semver version; it records the izzy-ds that set up this repo, so restore it from version control`));
-  } else if (semver.lt(recorded, running)) {
-    out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded} and izzy-ds ${running} is running; run ${cli} update`));
-  } else if (semver.gt(recorded, running)) {
+  const verdict = kitVersionVerdict(recorded, running);
+  if (verdict.kind === 'invalid') out.push(item('versions', 'problem', verdict.why));
+  else if (verdict.kind === 'older') out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded} and izzy-ds ${running} is running; run ${cli} update`));
+  else if (verdict.kind === 'newer') {
     out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded}, newer than the running izzy-ds ${running}; install izzy-ds ${recorded} in this project`));
   } else out.push(item('versions', 'ok', `the kit files match the running izzy-ds ${running}`));
   return out;
+}
+
+/**
+ * The advice to run `update`, only where update's own version check lets it run (review 1 D14, D20); otherwise what update
+ * needs first. `manifest` null: izzy-ds hasn't set the repo up (init does); a manifest that can't be read is the kit area's.
+ */
+function updateAdvice(manifest: KitManifest | null, manifestProblem: string | null, running: string, cli: string): string {
+  if (manifestProblem !== null) return `update can't run until ${MANIFEST_PATH} can be read`;
+  if (manifest === null) return `izzy-ds hasn't set up this repo, so update can't run; run ${cli} init`;
+  const verdict = kitVersionVerdict(manifest.kit, running);
+  if (verdict.kind === 'same' || verdict.kind === 'older') return `run ${cli} update`;
+  if (verdict.kind === 'newer') return `update needs izzy-ds ${manifest.kit} or newer; install it in this project first`;
+  return `update can't run until ${MANIFEST_PATH} records the exact izzy-ds version that set up this repo: restore it from version control`;
 }
 
 const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -261,7 +274,7 @@ async function readJson(root: string, rel: string): Promise<{ doc: unknown } | {
   }
 }
 
-async function hooksArea(root: string, manifest: KitManifest | null, cli: string, packageDir: string): Promise<DoctorItem[]> {
+async function hooksArea(root: string, manifest: KitManifest | null, cli: string, packageDir: string, update: string): Promise<DoctorItem[]> {
   const out: DoctorItem[] = [];
   let hosts = 0;
   for (const host of HOOK_HOSTS) {
@@ -270,7 +283,7 @@ async function hooksArea(root: string, manifest: KitManifest | null, cli: string
     hosts++;
     if ('problem' in read) out.push(item('hooks', 'problem', read.problem));
     else if (handlersOf(read.doc).some(isKitHookHandler)) out.push(item('hooks', 'ok', `${host} runs the izzy-ds hook`));
-    else out.push(item('hooks', 'problem', `${host} has no izzy-ds hook, so agent edits aren't checked; run ${cli} update to add it again`));
+    else out.push(item('hooks', 'problem', `${host} has no izzy-ds hook, so agent edits aren't checked; ${update === `run ${cli} update` ? `${update} to add it again` : update}`));
   }
   if (hosts === 0) out.push(item('hooks', 'info', `no agent hook file (${HOOK_HOSTS.join(', ')}): no agent runs the izzy-ds hook here`));
   // impeccable's own hooks, from its release table, for each agent the manifest records an install for
@@ -400,7 +413,7 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
   return out;
 }
 
-async function productArea(root: string, config: Config, cli: string): Promise<DoctorItem[]> {
+async function productArea(root: string, config: Config, fix: string): Promise<DoctorItem[]> {
   if (config.role === 'consumer') return []; // its PRODUCT.md is the home's copy, which sync verifies
   let text: string | null;
   try {
@@ -408,7 +421,6 @@ async function productArea(root: string, config: Config, cli: string): Promise<D
   } catch (e) {
     return [item('product', 'problem', `${PRODUCT_PATH} can't be read: ${messageOf(e)}`)];
   }
-  const fix = `run ${cli} update`;
   if (text === null) return [item('product', 'problem', `there is no ${PRODUCT_PATH}; ${fix}`)];
   let found;
   try {
@@ -488,7 +500,8 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     await guard('tokens', () => tokensArea(root, c, cli));
   }
   if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot));
-  await guard('hooks', () => hooksArea(root, manifest, cli, packageDir));
+  const update = updateAdvice(manifest, manifestProblem, kitVersion(deps.pkgRoot), cli);
+  await guard('hooks', () => hooksArea(root, manifest, cli, packageDir, update));
   await guard('trust', () => trustArea(root, env, cli));
   if (config !== null) {
     const c = config;
@@ -502,7 +515,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, env, deps.pkgRoot));
   if (config !== null) {
     const c = config;
-    await guard('product', () => productArea(root, c, cli));
+    await guard('product', () => productArea(root, c, update));
   }
 
   const order = (a: DoctorArea) => DOCTOR_AREAS.indexOf(a);

@@ -859,3 +859,41 @@ describe('review 1: the registry root is resolved inside the checkout, as runChe
     expect(items).toEqual([{ area: 'tokens', status: 'problem', message: 'the registry can\'t be read: ".izzy-ds/home" resolves outside the root' }]);
   });
 });
+
+describe("review 1: update is advised only where update's own version check lets it run (D14, D20)", () => {
+  it('a recorded version too large to compare is a versions problem (not a crash), and the impeccable results still report', async () => {
+    const r = await setUp({ manifest: { version: 1, kit: '9007199254740992.0.0', files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.7.0' } } } });
+    await writeRepoFile(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.6.0\n---\n(test input)\n');
+    const msgs = problems(await doctor(r, clean(r.config)), 'versions').map((i) => i.message);
+    expect(msgs).toContainEqual(expect.stringMatching(/^impeccable changed since izzy-ds installed it/));
+    expect(msgs).toContain('.izzy-ds/manifest.json: kit "9007199254740992.0.0" holds a number too large to compare exactly; it records the izzy-ds that set up this repo, so restore it from version control');
+  });
+
+  it('a version that differs only in build metadata is not an exact match: update is advised', async () => {
+    const r = await setUp({ manifest: { version: 1, kit: `${KIT}+build.7`, files: {}, blocks: {} } });
+    expect(area(await doctor(r, clean(r.config)), 'versions')).toEqual([
+      { area: 'versions', status: 'problem', message: `the kit files are from izzy-ds ${KIT}+build.7 and izzy-ds ${KIT} is running; run ${STORED_CLI} update` },
+    ]);
+  });
+
+  it('with a newer manifest, the product and hooks areas never advise update; they say what is needed instead', async () => {
+    const r = await setUp({ manifest: { version: 1, kit: '9.9.8', files: {}, blocks: {} }, product: false });
+    await writeRepoFile(r.root, '.claude/settings.json', JSON.stringify({ hooks: {} }));
+    const items = await doctor(r, clean(r.config));
+    const msgs = [...problems(items, 'product'), ...problems(items, 'hooks')].map((i) => i.message);
+    expect(msgs).toHaveLength(2);
+    for (const m of msgs) {
+      expect(m).not.toContain(`${STORED_CLI} update`);
+      expect(m).toMatch(/update needs izzy-ds 9\.9\.8 or newer; install it in this project first$/);
+    }
+  });
+
+  it('with no manifest or an invalid one, the advice says what update needs first', async () => {
+    const none = await setUp({ manifest: null, product: false });
+    const a = problems(await doctor(none, clean(none.config)), 'product').map((i) => i.message);
+    expect(a).toEqual([`there is no PRODUCT.md; izzy-ds hasn't set up this repo, so update can't run; run ${STORED_CLI} init`]);
+    const bad = await setUp({ manifest: { version: 1, kit: 'one', files: {}, blocks: {} }, product: false });
+    const b = problems(await doctor(bad, clean(bad.config)), 'product').map((i) => i.message);
+    expect(b).toEqual(['there is no PRODUCT.md; update can\'t run until .izzy-ds/manifest.json records the exact izzy-ds version that set up this repo: restore it from version control']);
+  });
+});
