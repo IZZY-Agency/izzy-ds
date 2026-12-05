@@ -1141,6 +1141,16 @@ export async function pendingRefusal(root: string, env: NodeJS.ProcessEnv, plain
 }
 
 /**
+ * `izzy-ds doctor` (review 2 Y03): the journal that is there and does not load, with the way out `apply --rollback` names
+ * for it (journalOrWayOut; a planning run refuses on the same load, without one); null when it is absent or loads. A
+ * pendingRefusal of null alone can't tell: journalNow reads such a journal as none. Reads only.
+ */
+export async function journalRefusal(root: string, plain: string, pkgRoot?: string): Promise<Error | null> {
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  return printedForms.run({ plain, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, () => journalOrWayOut(root).then(() => null, (e: unknown) => e as Error));
+}
+
+/**
  * Round 13, rows 1 and 3: a planning run refuses, before it writes, while anything is pending in this repo: another run's
  * transaction with its way out (row 1(b)), or one whose record is lost (round 16, row 1: --adopt); this user's own, in the
  * journal or in its per-user record alone (marked or not), naming only `run izzy-ds apply --rollback`, which finishes it, so

@@ -60,3 +60,38 @@ describe('doctor: an unfinished apply, as the planners see it', () => {
     expect(problems[0]!.slice(0, 60)).toBe(want!.slice(0, 60));
   });
 });
+
+describe('doctor: a journal that is there and does not load (review 2 Y03)', () => {
+  const kitProblems = async () => (await kitItems(f.env)).filter((i) => i.status === 'problem').map((i) => i.message);
+  // what `apply --rollback` refuses with for such a journal: the engine's way out, doctor's command form in it
+  const WAY_OUT = /; restore it, then run \S+(?: \S+)? apply --rollback$/;
+
+  it.each([
+    ['invalid JSON', '{ not json', /^\.izzy-ds\/journal\.json is not valid JSON: /],
+    ['a shape izzy-ds did not write', JSON.stringify({ version: 1, entries: 'none' }), /^\.izzy-ds\/journal\.json: entries: /],
+  ])('%s is a kit problem with the way out rollback names, not "nothing pending"', async (_, text, starts) => {
+    await writeRepoFile(f.root, '.izzy-ds/journal.json', text);
+    const problems = await kitProblems();
+    expect(problems).toEqual([expect.stringMatching(starts)]);
+    expect(problems[0]).toMatch(WAY_OUT);
+  });
+
+  it('merge-conflict markers are named as such', async () => {
+    await writeRepoFile(f.root, '.izzy-ds/journal.json', '<<<<<<< ours\n{}\n=======\n{}\n>>>>>>> theirs\n');
+    expect(await kitProblems()).toEqual([expect.stringMatching(/^\.izzy-ds\/journal\.json holds git merge-conflict markers, .*apply --rollback$/)]);
+  });
+
+  it("a folder where the journal should be is reported, with no absolute path", async () => {
+    await writeRepoFile(f.root, '.izzy-ds/journal.json/x', 'test input\n');
+    const problems = await kitProblems();
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('.izzy-ds/journal.json');
+    expect(problems[0]).not.toContain(f.root);
+  });
+
+  it('an absent journal and one that loads are nothing pending', async () => {
+    expect(await kitProblems()).toEqual([]);
+    await writeRepoFile(f.root, '.izzy-ds/journal.json', JSON.stringify({ version: 1, entries: [], pending: null }));
+    expect(await kitProblems()).toEqual([]);
+  });
+});

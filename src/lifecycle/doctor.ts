@@ -26,7 +26,9 @@ import { checkImpeccableRecord, IMPECCABLE_RELEASES, impeccableInstall } from '.
 import { cliCommand, kitVersion } from './package.js';
 import { kitVersionVerdict } from './update.js';
 import { findBlock } from './plan/blocks.js';
-import { pendingRefusal } from './plan/apply.js';
+import { journalRefusal, pendingRefusal } from './plan/apply.js';
+import { JOURNAL_PATH } from './plan/paths.js';
+import { PlanError } from './plan/types.js';
 import { loadManifest, MANIFEST_PATH, type KitManifest } from './plan/manifest.js';
 import { HOOK_HOSTS, KIT_THROUGH_LINK_WHY, kitPathTrusted } from './plan/ownership.js';
 import { assertPackageDir } from './detect.js';
@@ -471,6 +473,15 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
   try {
     const pending = await pendingRefusal(root, env, cli, pkgRoot);
     if (pending !== null) out.push(item('kit', 'problem', pending.message));
+    else {
+      // a journal that doesn't load is no "nothing pending" (review 2 Y03). A system error names the file by its
+      // absolute path, so only its code is kept
+      const unread = await journalRefusal(root, cli, pkgRoot);
+      if (unread !== null) {
+        const why = unread instanceof PlanError ? unread.message : `${JOURNAL_PATH} can't be read (${(unread as NodeJS.ErrnoException).code ?? 'error'})`;
+        out.push(item('kit', 'problem', why));
+      }
+    }
   } catch (e) {
     out.push(item('kit', 'problem', `what is pending can't be read: ${messageOf(e)}`));
   }
