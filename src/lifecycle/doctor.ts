@@ -24,7 +24,7 @@ import { listHomeTags, type GitRunner } from './home/git.js';
 import { checkImpeccableRecord, IMPECCABLE_RELEASES } from './impeccable.js';
 import { cliCommand, isStrictSemver, kitVersion } from './package.js';
 import { findBlock } from './plan/blocks.js';
-import { loadJournal } from './plan/journal.js';
+import { pendingRefusal } from './plan/apply.js';
 import { loadManifest, MANIFEST_PATH, type KitManifest } from './plan/manifest.js';
 import { HOOK_HOSTS, isKitHookHandler } from './plan/ownership.js';
 import type { AgentId } from './plan/types.js';
@@ -367,7 +367,7 @@ function readinessArea(config: Config, report: CheckReport, baselineExists: bool
   });
 }
 
-async function kitArea(root: string, manifest: KitManifest | null, manifestProblem: string | null, cli: string): Promise<DoctorItem[]> {
+async function kitArea(root: string, manifest: KitManifest | null, manifestProblem: string | null, cli: string, env: NodeJS.ProcessEnv, pkgRoot: string | undefined): Promise<DoctorItem[]> {
   const out: DoctorItem[] = [];
   if (manifestProblem !== null) out.push(item('kit', 'problem', manifestProblem));
   else if (manifest === null) out.push(item('kit', 'problem', `no izzy-ds manifest (${MANIFEST_PATH}): izzy-ds hasn't set up this repo; run ${cli} init`));
@@ -380,10 +380,13 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
       }
     }
   }
+  // what is pending, as the planners classify it (the journal, this user's per-user record, the staging folders), with
+  // the way out the engine names for it
   try {
-    if ((await loadJournal(root)).pending !== null) out.push(item('kit', 'problem', `an izzy-ds apply didn't finish; run ${cli} apply --rollback`));
+    const pending = await pendingRefusal(root, env, cli, pkgRoot);
+    if (pending !== null) out.push(item('kit', 'problem', pending.message));
   } catch (e) {
-    out.push(item('kit', 'problem', `the journal can't be read: ${messageOf(e)}`));
+    out.push(item('kit', 'problem', `what is pending can't be read: ${messageOf(e)}`));
   }
   if (out.length === 0) out.push(item('kit', 'ok', 'every kit file is as izzy-ds set it up, and no apply is pending'));
   return out;
@@ -484,7 +487,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
       await guard('readiness', async () => readinessArea(c, r, await pathExists(path.join(root, ...BASELINE_PATH.split('/'))), opts.rendered));
     }
   }
-  await guard('kit', () => kitArea(root, manifest, manifestProblem, cli));
+  await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, env, deps.pkgRoot));
   if (config !== null) {
     const c = config;
     await guard('product', () => productArea(root, c, cli));

@@ -450,7 +450,7 @@ describe('kit', () => {
     await writeRepoFile(r.root, '.izzy-ds/journal.json', JSON.stringify({ version: 1, entries: [], pending: { id: `sha256:${'c'.repeat(64)}`, startedAt: '2026-12-05T10:00:00.000Z', done: [], backups: {} } }));
     expect(problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message)).toEqual([
       'specs/_templates/component.md modified locally',
-      `an izzy-ds apply didn't finish; run ${STORED_CLI} apply --rollback`,
+      `an interrupted apply (sha256:${'c'.repeat(64)}) is pending; run ${STORED_CLI} apply --rollback`,
     ]);
   });
 
