@@ -356,6 +356,21 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(out).toContain(`${neutralNpx(VERSION, fs.realpathSync.native(r.root), printShell())} init`);
   });
 
+  // a case-insensitive temp folder (the macOS and Windows default); on a case-sensitive one the two spellings are two files
+  const caseInsensitive = (() => {
+    const d = tempDir('izzy-ds-case-');
+    fs.writeFileSync(path.join(d, 'a'), '');
+    return fs.existsSync(path.join(d, 'A'));
+  })();
+  it.skipIf(!caseInsensitive)('U05: a kit file renamed only in letter case is not deleted on a case-insensitive disk', async () => {
+    const r = await setUp();
+    const next = pkgRootAt(VERSION);
+    fs.renameSync(path.join(next, 'skills/izzy-ds/unslop.md'), path.join(next, 'skills/izzy-ds/Unslop.md'));
+    const plan = await update(r, next);
+    expect(fileStep(plan, '.claude/skills/izzy-ds/unslop.md')).toBeUndefined();
+    expect(plan.notes.some((n) => n.includes('.claude/skills/izzy-ds/unslop.md') && n.includes('Unslop.md'))).toBe(true);
+  });
+
   it('U03: an update plan binds the config it was computed from; apply refuses it once the config changed', async () => {
     const r = await setUp();
     const next = pkgRootAt(VERSION);

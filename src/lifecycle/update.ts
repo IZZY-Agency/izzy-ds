@@ -5,6 +5,7 @@
 // install. A kit file the installed version no longer produces is deleted. Every other integration edit is the team's
 // after setup and is never re-applied. Nothing is written here: finalizePlan decides each step against the manifest
 // (an unmodified kit file is replaced, a locally edited one is the conflict `modified locally`).
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
 import type { Adapter } from '../core/adapter.js';
@@ -164,7 +165,15 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   // 8. a kit file the installed version no longer produces
   const produced = new Set(steps.flatMap((s) => (s.kind === 'create' && s.owner === 'kit' ? [s.path] : [])));
   for (const [p, rec] of Object.entries(manifest.files)) {
-    if (!produced.has(p)) steps.push({ kind: 'delete', path: p, digest: rec.digest, description: `Delete ${p}: izzy-ds ${version} no longer produces it` });
+    if (produced.has(p)) continue;
+    // review 1 U05: a path produced under another spelling that is the same file on this disk (a case-only rename on a
+    // case-insensitive volume) is still produced: deleting the old spelling would delete the new one
+    const same = await sameFileAs(root, p, [...produced]);
+    if (same !== null) {
+      notes.push(`${p}: izzy-ds ${version} spells it ${same}, the same file on this disk; it is kept as it is (rename it by hand to match)`);
+      continue;
+    }
+    steps.push({ kind: 'delete', path: p, digest: rec.digest, description: `Delete ${p}: izzy-ds ${version} no longer produces it` });
   }
   // 9. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin)
   const findings = await checkImpeccableRecord(root, manifest, cli, packageDir);
@@ -204,6 +213,20 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   const plan = await finalizePlan(root, draft(notes), pkgRoot, deps.env);
   if (plan.steps.length > 0 || plan.conflicts.length > 0) return plan;
   return finalizePlan(root, draft([UP_TO_DATE, ...notes]), pkgRoot, deps.env);
+}
+
+// The produced path among `produced` that is the file at `rel` on this disk (the same device and inode, never through a
+// link), compared only where the two spellings fold to the same lowercase text; null when none is.
+async function sameFileAs(root: string, rel: string, produced: readonly string[]): Promise<string | null> {
+  const at = (p: string) => lstat(path.join(root, ...p.split('/'))).catch((e: unknown) => (isMissing(e) ? null : Promise.reject(e)));
+  const mine = await at(rel);
+  if (mine === null || !mine.isFile()) return null;
+  for (const q of produced) {
+    if (q.toLowerCase() !== rel.toLowerCase()) continue;
+    const theirs = await at(q);
+    if (theirs !== null && theirs.dev === mine.dev && theirs.ino === mine.ino) return q;
+  }
+  return null;
 }
 
 function runAllowed(argv: string[], compat: Awaited<ReturnType<typeof loadCompat>>, pm: Parameters<typeof assertRunAllowed>[2], packageDir: string): boolean {
