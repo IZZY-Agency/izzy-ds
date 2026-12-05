@@ -1,7 +1,7 @@
 {
   "version": 1,
   "spec": "Navigation",
-  "date": "2026-12-04",
+  "date": "2026-12-05",
   "impeccable": "4.8.0",
   "commands": [
     "harden",
@@ -15,7 +15,7 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:dce413f9fd37dfc20ccbd9fd9d1ef518c2eba80b1598813b77a9ed818c60837d",
+    "digest": "sha256:6af9b701b2a717213934acff2fc4f0a98ba76d1a9de13909b03a76eea652bcfb",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
@@ -29,7 +29,7 @@
       "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
       "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
       "web/src/assets/Logo.svg": "sha256:69006bcce552c27861b1ace5952900531d38c9e0ccf3875b528644225d66404f",
-      "web/src/components/Navigation.astro": "sha256:acd0987907e32d76e0359e67db337b0bd9af1f0fb25cbfcdffa7547b35d32558",
+      "web/src/components/Navigation.astro": "sha256:5ebf3b5bb3d9817d4088d200431b74ed422a7c7d7178db4ce3db6490a6be0893",
       "web/src/i18n/t.ts": "sha256:f48e0d0da1dd2020cadd7b68223c00299d9842fd11db277e2e6efa3d296a4f4d",
       "web/src/izzy-ds/GalleryFrame.astro": "sha256:1eb5e873ab205b2aa341d845978f61f2f08af701355a2b7f468bd22ee4f18b68",
       "web/src/izzy-ds/gallery/Navigation.astro": "sha256:ef1f674cb5ed6285fce2319cf54e9524abc5205e42954965cb295a4306a8db84",

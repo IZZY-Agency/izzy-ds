@@ -1,7 +1,7 @@
 {
   "version": 1,
   "spec": "Card",
-  "date": "2026-12-04",
+  "date": "2026-12-05",
   "impeccable": "4.8.0",
   "commands": [
     "harden",
@@ -15,12 +15,12 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:903008ebdfb70babfc8c8516a696e3c2b71746e631060ac1261d92b17456c8a8",
+    "digest": "sha256:2af67a349985219e1ee6b95611e46553d40e433f2db1cee0697259080b30a91e",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
-      "specs/components/card.md": "sha256:0b28e40ba2fa48222aeb03d51abb98fc71853fe03edac0fc221400dbfe3c26d3",
+      "specs/components/card.md": "sha256:0e747642a54ca27ce36fee6800344f0f555ef470b9f3235715313c25185a248e",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
@@ -28,10 +28,10 @@
       "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
       "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
       "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
-      "web/src/components/Card.astro": "sha256:f3b97dd6e56f330e7abf895cea14c92d64531c4753bf8c37406a5c1626956696",
+      "web/src/components/Card.astro": "sha256:1f782d8050ce55ab34d7236bdef248015949e46628364b6cf390c8a6d7b4fd1c",
       "web/src/i18n/t.ts": "sha256:f48e0d0da1dd2020cadd7b68223c00299d9842fd11db277e2e6efa3d296a4f4d",
       "web/src/izzy-ds/GalleryFrame.astro": "sha256:1eb5e873ab205b2aa341d845978f61f2f08af701355a2b7f468bd22ee4f18b68",
-      "web/src/izzy-ds/gallery/Card.astro": "sha256:65cf346e61dcfb50f16ff5f51839b612960ed06a256dc328d8086df8fe56a50a",
+      "web/src/izzy-ds/gallery/Card.astro": "sha256:63f1df7fc58822601b98994a757ea8e0a90f24c954b54f2dd081a31f0be0c4ba",
       "web/src/izzy-ds/gallery/Card.states.ts": "sha256:2e0419c2312c5534bd56a19dcd157b1433b9285a65b35c076df238d389d878dd",
       "web/src/layouts/Stylesheets.astro": "sha256:df87070951ca1f2fbaa2695ccae581bb9ad40c72c40c02db100b5a29d8abef71",
       "web/src/styles/global.css": "sha256:fe111d51f7a7c6ee774242d29d09cbd3319c4404f888ff24f2bbb30292a84f37"
