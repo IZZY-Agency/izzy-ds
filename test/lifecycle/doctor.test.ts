@@ -26,6 +26,7 @@ import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js'
 import { platformNames } from '../../src/core/names.js';
 import type { Registry } from '../../src/core/registry.js';
 import { git, isolateGit } from '../support/git.js';
+import type { GitRunner } from '../../src/lifecycle/home/git.js';
 import { lifecycleStub, scanNotBuiltStub } from './helpers/adapter-stub.js';
 import { installKit } from './helpers/install-kit.js';
 import { cliAt, STORED_CLI } from './helpers/printed.js';
@@ -996,5 +997,22 @@ describe('review 1: no root found (D03)', () => {
       if (json) expect(JSON.parse(out)).toEqual([{ area: 'kit', status: 'problem', message }]);
       else expect(out).toMatch(/^problem kit: \.izzy-ds\/config\.json not found .*--root <folder>\ndoctor: 1 problem\n$/s);
     }
+  });
+});
+
+describe('review 1: --offline asks the home nothing (D22)', () => {
+  it('makes no git call for the home with --offline; the same repo online calls it', async () => {
+    const r = await setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.1.0'), outputs: [] }) });
+    await homeRepo(r.root, ['0.1.0']);
+    const calls: string[][] = [];
+    const failing: GitRunner = async (args) => {
+      calls.push(args);
+      throw new Error(`--offline ran git ${args.join(' ')} (test failure)`);
+    };
+    const items = await doctor(r, clean(r.config), { offline: true }, { git: failing });
+    expect(calls).toEqual([]);
+    expect(area(items, 'home')).toEqual([{ area: 'home', status: 'info', message: 'not checked (--offline)' }]);
+    await doctor(r, clean(r.config), { offline: false }, { git: failing });
+    expect(calls.length).toBeGreaterThan(0); // the runner is the one the home check uses
   });
 });
