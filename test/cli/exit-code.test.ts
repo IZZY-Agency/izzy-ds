@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'tsdown';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { cliAt } from '../lifecycle/helpers/printed.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
@@ -59,7 +60,7 @@ describe('cli exit codes', () => {
       const hook = run(...args);
       expect({ args, status: hook.status, stdout: hook.stdout, stderr: hook.stderr }).toEqual({ args, status: 0, stdout: '', stderr: '' });
     }
-    for (const name of ['doctor']) {
+    for (const name of Object.keys(NOT_BUILT)) { // an empty list is fine: every command is then built
       for (const args of [[name], [name, '--propose', 'x']]) {
         const r = run(...args);
         expect({ args, status: r.status, stderr: r.stderr }).toEqual({ args, status: 2, stderr: `izzy-ds ${name}: this command isn't built yet in izzy-ds ${VERSION}\n` });
@@ -70,7 +71,7 @@ describe('cli exit codes', () => {
   it('exits 0 for --version and --help', () => {
     const v = run('--version');
     expect(v.status).toBe(0);
-    expect(v.stdout).toBe('0.0.0\n');
+    expect(v.stdout).toBe(`${kitVersion()}\n`); // the running kit's own version, read from package.json
     expect(run('--help').status).toBe(0);
   });
 

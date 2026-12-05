@@ -2,7 +2,7 @@ import { lineIndent, readJsonSpans, type JsonSpan } from '../json.js';
 import { IZZY_HOOK_MARKER, applyReversal, isKitHookHandler } from '../plan/ownership.js';
 import type { ApplyStep, Conflict, HookListing } from '../plan/types.js';
 
-type HookAgent = 'claude-code' | 'codex';
+export type HookAgent = 'claude-code' | 'codex';
 
 const EVENT = 'PostToolUse';
 const TIMEOUT = 30;
@@ -230,6 +230,33 @@ export function updateHookStep(agent: HookAgent, current: string | null | typeof
   if (on.current) return on.changed.length === 0 ? {} : { note: kept };
   if (on.changed.length === 0 && on.exact) return { made };
   return { note: `${kept}, so update doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
+}
+
+/**
+ * What `izzy-ds doctor` reports for a hook host that exists (review 1 D06), from the recognition update uses
+ * (hookConfigStep's checks, kitHandlersOn's reading of the handlers):
+ * - `unmergeable`: a host update can't merge into (not an object, invalid JSON, too large…), with why and its way out;
+ * - `missing`: no izzy-ds handler; update merges it in;
+ * - `wrong-event`: an izzy-ds handler under another event than PostToolUse, which update keeps as the team set it;
+ * - `stale`: a handler running another command (another package folder); `updateFixes` when update replaces it (the rest
+ *   is the kit's default), else `command` is what to set by hand;
+ * - `ok`: the planned command under PostToolUse, `changed` naming what the team set around it.
+ */
+export type KitHookState =
+  | { kind: 'unmergeable'; why: string }
+  | { kind: 'missing' }
+  | { kind: 'wrong-event' }
+  | { kind: 'stale'; updateFixes: boolean; command: string }
+  | { kind: 'ok'; changed: string[] };
+export function kitHookState(agent: HookAgent, current: string | typeof TOO_LARGE, packageDir = '.'): KitHookState {
+  const made = hookConfigStep(agent, current, packageDir);
+  if (!('kind' in made)) return { kind: 'unmergeable', why: made.reason.replace(/, then run the command again$/, '') };
+  if (typeof current !== 'string') return { kind: 'missing' };
+  const on = kitHandlersOn(agent, JSON.parse(current), packageDir);
+  if (on === null) return { kind: 'missing' };
+  if (on.changed.includes('event')) return { kind: 'wrong-event' };
+  if (!on.current) return { kind: 'stale', updateFixes: on.changed.length === 0 && on.exact, command: commandOf(agent, handlerFor(agent, packageDir)) };
+  return { kind: 'ok', changed: on.changed };
 }
 
 /**

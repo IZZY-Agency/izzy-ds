@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # the nightly tier (spec §7.1, "Main / nightly (CI)"): the example's full render matrix, every night
+  schedule:
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read
@@ -75,7 +78,10 @@ jobs:
       - run: npm ci --prefix test/fixtures/web-react-eslint8
       - run: npm ci --omit=optional --prefix test/fixtures/web-next-eslint
       - run: npm ci --prefix test/fixtures/web-tailwind-plugin
-      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web
+      # test/examples/izzy-app.slow.test.ts loads the example app's code, whose tsconfig extends astro/tsconfigs/strict
+      # from the example's own node_modules
+      - run: npm ci --prefix examples/izzy/web
+      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples
       # the cut A acceptance test (Plan 4 Task 15): init, then build, then check, on a new web project, with real installs
       # (izzy-ds itself from a local registry serving this checkout's npm pack, until it is published). This image is
       # where the rendered stage must render: IZZY_DS_REQUIRE_CHROMIUM=1 fails the test if its Chromium is missing.
@@ -100,6 +106,30 @@ jobs:
       - run: npm install --no-save "tailwindcss@>=4.3.3 <5.0.0" --before="$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)"
       - run: node -p "require('tailwindcss/package.json').version"
       - run: npx vitest run test/adapters/web/tailwind-compile.test.ts test/adapters/web/class-sites.test.ts
+
+  # The Astro example (Plan 4 Task 21) passes izzy-ds check at strict in the same image: pull requests at the PR tier,
+  # pushes to main and the schedule at the nightly tier (the full matrix). --platform web keeps the iOS and Android
+  # scopes Plans 5-6 add to the example's config out of this Linux run. timeout-minutes: the measured nightly run in
+  # the pinned image plus 50%, at least 20 (Plan 4 Task 20).
+  example-web:
+    needs: web
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci --prefix examples/izzy/web
+      - run: npx --prefix web izzy-ds check --platform web --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
+        working-directory: examples/izzy
 
   # Claude Code's own validator over the plugin marketplace and the plugin folder (Plan 3 Task 19). Two runs: from the
   # marketplace root it checks the manifests but doesn't open a listed plugin's hook or skill files.

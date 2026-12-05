@@ -1,0 +1,25 @@
+---
+// The example's root (Plan 4 Task 20; PR #76 review E08): a static build has no server to redirect, so this page sends
+// the reader to the source locale's services screen at once. It is the site's own page, not Astro's redirect page: the
+// document has the source locale's lang, and its title and link are the site's strings. A host that can redirect
+// (a rewrite rule) should do it there instead.
+import { getRelativeLocaleUrl } from 'astro:i18n';
+import { useTranslations } from '../i18n/t';
+
+const locale = 'en'; // the source locale (.izzy-ds/config.json sourceLocale)
+const t = useTranslations(locale);
+const home = getRelativeLocaleUrl(locale, 'services/', { normalizeLocale: false });
+---
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="refresh" content={`0;url=${home}`} />
+    <meta name="robots" content="noindex" />
+    <link rel="canonical" href={home} />
+    <title>{t('services.pageTitle')}</title>
+  </head>
+  <body>
+    <a href={home}>{t('nav.capabilities')}</a>
+  </body>
+</html>

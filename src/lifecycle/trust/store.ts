@@ -55,6 +55,11 @@ export interface TrustStatus {
   kitChanged?: true; // present when what changed includes the installed izzy-ds itself (kitChanged)
 }
 
+// Said when what changed includes the installed izzy-ds (kitChanged), before anything asks to re-trust: by `trust` on its own
+// line, by `doctor` in its trust item.
+export const KIT_CHANGED =
+  'The installed izzy-ds itself changed. Running trust again runs that changed copy, so first check where the change came from (the lockfile diff, or a reinstall).';
+
 /** Why a snapshot can't be trusted as it is: each problem names the file, the package or the executable. */
 export class TrustError extends Error {
   readonly problems: string[];
@@ -69,7 +74,7 @@ const TRUST_FILE = 'trust.json';
 // A trust file past this is refused, never read whole: a record per repository is a few kilobytes.
 const MAX_TRUST_FILE = 16 * 1024 * 1024;
 // A repository file the snapshot digests (the config, the manifest, a kit file, a block's host) past this is a problem.
-const MAX_DIGESTED_FILE = 64 * 1024 * 1024;
+export const MAX_DIGESTED_FILE = 64 * 1024 * 1024;
 // A package.json read to follow the dependencies or to name the kit's version.
 const MAX_PACKAGE_JSON = 1024 * 1024;
 // The repository's config and manifest, and the package's native manifest: metadata read once and parsed from those bytes.

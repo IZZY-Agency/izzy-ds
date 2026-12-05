@@ -2656,6 +2656,8 @@ git commit -m "feat(dist): Claude Code plugin marketplace with impeccable depend
 
 ### Task 20: The release workflow, the native manifest and README install instructions
 
+> **2026-12-05, review 1 of PR #80:** the single `publish` job below became three: `verify`, `pack` (builds, tests, unpacks the native archives through `scripts/unpack-native.mjs`, writes and checks the manifest, packs and smoke-tests one tarball, no id-token) and `publish` (no checkout, no repository code: downloads that tarball, checks its sha256 and publishes it). A native job is now listed in `pack.needs`, not `publish.needs`, and packs its folder with `tar --format=ustar -cf native-<p>.tar native-dist/<p>` (`COPYFILE_DISABLE=1` before it on macOS). `docs/releasing.md` and `test/repo/release.test.ts` hold the shape as built.
+
 **Files:**
 - Create: `.github/workflows/release.yml`, `scripts/write-native-manifest.mjs`, `scripts/check-release-version.mjs`, `docs/releasing.md`
 - Modify: `README.md`

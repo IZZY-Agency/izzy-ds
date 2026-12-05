@@ -1129,6 +1129,35 @@ export async function assertApplyMayStart(root: string, env: NodeJS.ProcessEnv =
   await withCli(root, undefined, () => assertMayRun(root, env));
 }
 
+// The refusal a planning run gives for what pendingHere found, or null when nothing is pending.
+function refusalFor(found: Pending | null): PlanError | null {
+  if (found === null) return null;
+  if ('other' in found) return found.other;
+  if (found.held === 'journal') return new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run ${cli()} apply --rollback`);
+  return found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
+}
+
+/**
+ * `izzy-ds doctor` (review 1 D04): what a planning run would refuse for, from the same read-only classification of the
+ * journal, the per-user record and the staging folders (pendingHere), with its way out; null when nothing is pending. Reads
+ * only: unlike assertMayPlan it skips the pre-checks a run makes before it writes. `plain` is the command form the reader's
+ * own way out is stored in (doctor's cliCommand form, which its printer rewrites); another uid's way out is the pinned form.
+ */
+export async function pendingRefusal(root: string, env: NodeJS.ProcessEnv, plain: string, pkgRoot?: string): Promise<PlanError | null> {
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  return printedForms.run({ plain, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, async () => refusalFor(await pendingHere(root, env, true)));
+}
+
+/**
+ * `izzy-ds doctor` (review 2 Y03): the journal that is there and does not load, with the way out `apply --rollback` names
+ * for it (journalOrWayOut; a planning run refuses on the same load, without one); null when it is absent or loads. A
+ * pendingRefusal of null alone can't tell: journalNow reads such a journal as none. Reads only.
+ */
+export async function journalRefusal(root: string, plain: string, pkgRoot?: string): Promise<Error | null> {
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  return printedForms.run({ plain, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, () => journalOrWayOut(root).then(() => null, (e: unknown) => e as Error));
+}
+
 /**
  * Round 13, rows 1 and 3: a planning run refuses, before it writes, while anything is pending in this repo: another run's
  * transaction with its way out (row 1(b)), or one whose record is lost (round 16, row 1: --adopt); this user's own, in the
@@ -1139,12 +1168,8 @@ export async function assertMayPlan(root: string, env: NodeJS.ProcessEnv = proce
   await withCli(root, undefined, () => mayPlan(root, env));
 }
 async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const found = await pendingHere(root, env, true);
-  if (found !== null) {
-    if ('other' in found) throw found.other;
-    if (found.held === 'journal') throw new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run ${cli()} apply --rollback`);
-    throw found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
-  }
+  const refusal = refusalFor(await pendingHere(root, env, true));
+  if (refusal !== null) throw refusal;
   // Task 16: a remove stopped in its clean-up is finished by the next apply before anything is planned over it
   // R01: one this user's record proves; any other journal ending in a remove is refused, never acted on
   const unfinished = unfinishedRemove(await loadJournal(root));

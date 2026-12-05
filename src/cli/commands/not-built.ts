@@ -5,27 +5,28 @@
 // reaches this message rather than an option error. `init` is built (Plan 3 Task 12, src/cli/commands/init.ts), and so is
 // `adopt` (Task 13, src/cli/commands/adopt.ts), whose run with no flags is the adoption scan: there is no `scan` command,
 // `attest` (Plan 2 Task 13, src/cli/commands/attest.ts), `update` (Plan 3 Task 14, src/cli/commands/update.ts),
-// `migrate` (Plan 3 Task 15, src/cli/commands/migrate.ts) and `remove` (Plan 3 Task 16, src/cli/commands/remove.ts).
+// `migrate` (Plan 3 Task 15, src/cli/commands/migrate.ts), `remove` (Plan 3 Task 16, src/cli/commands/remove.ts) and
+// `doctor` (Plan 3 Task 22, src/cli/commands/doctor.ts). So the list is empty now: only `hook` is a stub.
 import type { Command } from 'commander';
 import pkg from '../../../package.json' with { type: 'json' };
 import { exitCodeTwo, processIO } from '../command-io.js';
 
-const notYet = `this command isn't built yet in izzy-ds ${pkg.version}`;
-export const NOT_BUILT = {
-  doctor: { description: 'diagnose the setup (not built yet)', message: notYet },
-} as const;
+// A command registered before it is built goes here, with the message it prints: `this command isn't built yet in
+// izzy-ds ${pkg.version}`. Every command but `hook` is built now, so the list is empty; the loop below, the skill's
+// "Not built in this version" line (test/repo/skill.test.ts) and the exit-code test all read it and accept that.
+export const NOT_BUILT: Readonly<Record<string, { description: string; message: string }>> = {};
 
 /** 2, with one `izzy-ds <name>: <not-built message>` line on `err`. */
-export function notBuiltCommand(name: keyof typeof NOT_BUILT, o: { err: (s: string) => void }): 2 {
-  o.err(`izzy-ds ${name}: ${NOT_BUILT[name].message}\n`);
+export function notBuiltCommand(name: string, o: { err: (s: string) => void }): 2 {
+  o.err(`izzy-ds ${name}: ${NOT_BUILT[name]?.message ?? `this command isn't built yet in izzy-ds ${pkg.version}`}\n`);
   return 2;
 }
 
 export function register(program: Command): void {
-  for (const name of Object.keys(NOT_BUILT) as (keyof typeof NOT_BUILT)[]) {
+  for (const name of Object.keys(NOT_BUILT)) {
     program
       .command(name)
-      .description(NOT_BUILT[name].description)
+      .description(NOT_BUILT[name]!.description)
       .allowUnknownOption()
       .allowExcessArguments()
       .exitOverride(exitCodeTwo)
