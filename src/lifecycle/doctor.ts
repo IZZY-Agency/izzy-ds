@@ -91,9 +91,10 @@ const idOf = (f: Finding): string | undefined => (f as { id?: unknown }).id as s
  *   is listed in its gaps (a unit that only runs in CI excepted).
  * - baseline → strict: Plan 0's evaluate of the scope's units at `{ level: 'strict', gaps: [] }` exits 0 (a finding counts
  *   as baselined when the report didn't count it new or observed), and, for a platform, renderedBlockers is empty.
+ * `env` is the one runCheck got (review 1 D13): CI is read from it, never from process.env.
  * Blockers: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two rules see is listed once.
  */
-export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: CheckReport | null): Readiness[] {
+export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: CheckReport | null, env: NodeJS.ProcessEnv): Readiness[] {
   const unbaselined = new Set([...report.evaluation.newFindings, ...report.evaluation.observed].map(idOf).filter((id) => id !== undefined));
   const isBaselined = (f: Finding) => {
     const id = idOf(f);
@@ -123,7 +124,7 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
         if (r.findings.some((f) => !isBaselined(f))) failing.add(r.unit);
       }
     } else {
-      const ev = evaluate(units, { [scope]: { level: 'strict', gaps: [] } }, isBaselined, { ci: isCI() });
+      const ev = evaluate(units, { [scope]: { level: 'strict', gaps: [] } }, isBaselined, { ci: isCI(env) });
       const newOnes = new Set(ev.newFindings);
       for (const r of ev.blockingFails) failing.add(r.unit);
       for (const r of units) if (r.findings.some((f) => newOnes.has(f))) failing.add(r.unit);
@@ -359,8 +360,8 @@ async function stylingArea(root: string, config: Config, adapters: readonly Adap
   return out;
 }
 
-function readinessArea(config: Config, report: CheckReport, baselineExists: boolean, rendered: boolean): DoctorItem[] {
-  return readiness(config, report, baselineExists, rendered ? report : null).map((r) => {
+function readinessArea(config: Config, report: CheckReport, baselineExists: boolean, rendered: boolean, env: NodeJS.ProcessEnv): DoctorItem[] {
+  return readiness(config, report, baselineExists, rendered ? report : null, env).map((r) => {
     if (r.next === null) return item('readiness', 'info', `${r.scope}: at ${r.level}, the highest level`);
     const move = `${r.scope}: ${r.level} → ${r.next}`;
     return item('readiness', 'info', r.ready ? `${move} ready` : `${move} not ready: ${r.blockers.join('; ')}`);
@@ -484,7 +485,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     await guard('styling', () => stylingArea(root, c, deps.adapters));
     if (report !== null) {
       const r = report;
-      await guard('readiness', async () => readinessArea(c, r, await pathExists(path.join(root, ...BASELINE_PATH.split('/'))), opts.rendered));
+      await guard('readiness', async () => readinessArea(c, r, await pathExists(path.join(root, ...BASELINE_PATH.split('/'))), opts.rendered, env));
     }
   }
   await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, env, deps.pkgRoot));

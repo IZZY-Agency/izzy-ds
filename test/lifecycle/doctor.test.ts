@@ -475,7 +475,7 @@ describe('ci-only', () => {
     );
     const items = await doctor(r, rep, { rendered: true });
     expect(area(items, 'ci-only')).toEqual([{ area: 'ci-only', status: 'info', message: 'web:rendered:a11y-ci runs in CI only' }]);
-    const web = readiness(r.config, rep, true, rep).find((x) => x.scope === 'web')!;
+    const web = readiness(r.config, rep, true, rep, r.env).find((x) => x.scope === 'web')!;
     expect(web).toMatchObject({ level: 'baseline', next: 'strict', ready: true, blockers: [] });
     const io = fakeIO(r.root, r.env);
     expect(await doctorCommand({ rendered: true, offline: true }, io, { runCheck: stubCheck(rep).fn, adapters: [] })).toBe(0);
@@ -488,7 +488,7 @@ describe('readiness', () => {
   it('observe → baseline is ready with a baseline, no observed findings and every not-run unit in gaps', () => {
     const c = at('observe', { gaps: [{ unit: 'web:rendered:x', reason: 'test: input' }] });
     const rep = report([unit('web:source', 'web', 'source', 'pass'), unit('web:rendered:x', 'web', 'rendered', 'not-run')], c);
-    expect(readiness(c, rep, true, null).find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'observe', next: 'baseline', ready: true, blockers: [] });
+    expect(readiness(c, rep, true, null, {}).find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'observe', next: 'baseline', ready: true, blockers: [] });
   });
 
   it('observe → baseline names each blocker', () => {
@@ -501,7 +501,7 @@ describe('readiness', () => {
       ],
       c,
     );
-    expect(readiness(c, rep, false, null).find((x) => x.scope === 'web')).toEqual({
+    expect(readiness(c, rep, false, null, {}).find((x) => x.scope === 'web')).toEqual({
       scope: 'web',
       level: 'observe',
       next: 'baseline',
@@ -513,13 +513,13 @@ describe('readiness', () => {
   it('baseline → strict is ready when the strict evaluation passes and the rendered stage ran cleanly', () => {
     const c = at('baseline');
     const rep = report([unit('web:source', 'web', 'source', 'pass'), unit('web:rendered:Button/default', 'web', 'rendered', 'pass')], c, { stages: ['freshness', 'spec', 'source', 'rendered'] });
-    expect(readiness(c, rep, true, rep).find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'baseline', next: 'strict', ready: true, blockers: [] });
+    expect(readiness(c, rep, true, rep, {}).find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'baseline', next: 'strict', ready: true, blockers: [] });
   });
 
   it('baseline → strict: a pass unit carrying a finding blocks as 1 failing unit', () => {
     const c = at('baseline');
     const rep = report([unit('web:source', 'web', 'source', 'pass', { findings: [fingerprinted('sha256:f2', 'web', 'source', 'raw value (test input)')] })], c);
-    expect(readiness(c, rep, true, rep).find((x) => x.scope === 'web')!.blockers).toEqual(['1 failing unit', 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)']);
+    expect(readiness(c, rep, true, rep, {}).find((x) => x.scope === 'web')!.blockers).toEqual(['1 failing unit', 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)']);
   });
 
   it('baseline → strict: a not-run unit whose finding is baselined blocks as not-run, listed once', () => {
@@ -530,12 +530,12 @@ describe('readiness', () => {
       { stages: ['freshness', 'spec', 'source', 'rendered'] },
       ['sha256:f3'],
     );
-    expect(readiness(c, rep, true, rep).find((x) => x.scope === 'web')!.blockers).toEqual(['not-run: web:source:x']);
+    expect(readiness(c, rep, true, rep, {}).find((x) => x.scope === 'web')!.blockers).toEqual(['not-run: web:source:x']);
   });
 
   it('strict has no next level; core is judged too', () => {
     const c = at('strict');
-    const rs = readiness(c, report([], c), true, null);
+    const rs = readiness(c, report([], c), true, null, {});
     expect(rs.find((x) => x.scope === 'web')).toEqual({ scope: 'web', level: 'strict', next: null, ready: false, blockers: [] });
     expect(rs.find((x) => x.scope === 'core')).toMatchObject({ scope: 'core', level: 'observe', next: 'baseline' });
   });
