@@ -343,6 +343,19 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(await treeDigest(r.root)).toBe(before);
   });
 
+  it('U10: from a shell in another checkout, every command a note names is printed for the selected root', async () => {
+    const r = await setUp();
+    await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
+    write(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.10.0\n---\n# impeccable (test input)\n');
+    const elsewhere = tempDir('izzy-ds-elsewhere-');
+    const io = { ...fakeIO(elsewhere, r.env), findRoot: async () => r.root };
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: pkgRootAt(VERSION) })).toBe(0);
+    const out = io.stdout.join('');
+    expect(out).toMatch(/note: error: /);
+    expect(out).not.toMatch(/npx izzy-ds@/);
+    expect(out).toContain(`${neutralNpx(VERSION, fs.realpathSync.native(r.root), printShell())} init`);
+  });
+
   it('U03: an update plan binds the config it was computed from; apply refuses it once the config changed', async () => {
     const r = await setUp();
     const next = pkgRootAt(VERSION);

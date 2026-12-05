@@ -12,7 +12,7 @@ import { GitError } from '../../check/git.js';
 import type { Adapter } from '../../core/adapter.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { printedCli, printedSteps, shellElsewhere } from '../../lifecycle/package.js';
+import { printedCli, printedSteps, printedTexts, shellElsewhere } from '../../lifecycle/package.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -31,12 +31,13 @@ export interface UpdateDeps {
 const marked = (s: ApplyStep) => s.kind !== 'run' && s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation';
 
 // What the reader is told (sync's form): the steps, the notes, the conflicts, then the pinned apply of this plan.
-function summary(plan: Plan, cli?: { printed: string; next: string[]; root: string | null }): string[] {
+// `text`: a stored note or conflict reason as the reader's shell runs the commands it names (printedTexts, review 1 U10)
+function summary(plan: Plan, text: (s: string) => string, cli?: { printed: string; next: string[]; root: string | null }): string[] {
   const shown = (rel: string) => (cli?.root == null ? rel : path.join(cli.root, ...rel.split('/')));
   const out: string[] = [];
   if (plan.steps.length === 0 && plan.conflicts.length === 0) {
     out.push(`izzy-ds update: the kit files and the izzy-ds pin match izzy-ds ${plan.kitVersion}; nothing to apply`);
-    for (const n of plan.notes) out.push(`  note: ${n}`);
+    for (const n of plan.notes) out.push(`  note: ${text(n)}`);
     return out;
   }
   out.push(`izzy-ds update: planned ${plural(plan.steps.length, 'step')} to izzy-ds ${plan.kitVersion} in ${shown(PLAN_PATH)} (the diff is in ${shown(PLAN_DIFF_PATH)})`);
@@ -45,10 +46,10 @@ function summary(plan: Plan, cli?: { printed: string; next: string[]; root: stri
     else if (s.kind === 'set-platform-config') out.push(`  set-platform-config ${s.platform}`);
     else out.push(`  ${s.kind} ${s.path}${marked(s) ? ' (apply asks first)' : ''}`);
   }
-  for (const n of plan.notes) out.push(`  note: ${n}`);
+  for (const n of plan.notes) out.push(`  note: ${text(n)}`);
   if (plan.conflicts.length > 0) {
     out.push(`izzy-ds update: ${plural(plan.conflicts.length, 'conflict')}; apply refuses this plan until they are resolved:`);
-    for (const c of plan.conflicts) out.push(`  ${c.path}: ${c.reason}`);
+    for (const c of plan.conflicts) out.push(`  ${c.path}: ${text(c.reason)}`);
     return out;
   }
   const next = cli?.next ?? plan.next;
@@ -69,8 +70,9 @@ async function updateBody(io: CommandIO, deps: UpdateDeps): Promise<0 | 1 | 2> {
     const pkg = deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot };
     const plan = await planUpdate(root, { createdAt: planningTime(io) }, { adapters: deps.adapters ?? registeredAdapters, ...pkg, env: io.env });
     // nothing to apply: no plan is written, so a pending one stays as it is (sync's and init's rule)
+    const text = await printedTexts(root, plan.packageDir, deps.pkgRoot, io.root);
     if (plan.steps.length === 0 && plan.conflicts.length === 0) {
-      for (const l of summary(plan)) io.out(line(l));
+      for (const l of summary(plan, text)) io.out(line(l));
       return 0;
     }
     await writePlan(root, plan, io.env, { cwd: io.root, ...pkg });
@@ -85,7 +87,7 @@ async function updateBody(io: CommandIO, deps: UpdateDeps): Promise<0 | 1 | 2> {
       io.out(line(`izzy-ds update: apply asks before it replaces text the kit can't vouch for; review this diff:`));
       io.out(await renderPlanDiff(root, { ...plan, steps: asks }));
     }
-    for (const l of summary(plan, cli)) io.out(line(l));
+    for (const l of summary(plan, text, cli)) io.out(line(l));
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {
