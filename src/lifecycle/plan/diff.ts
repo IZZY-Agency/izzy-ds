@@ -79,21 +79,22 @@ export function planDiffHeader(plan: Pick<Plan, 'command' | 'phase' | 'digest'>)
 }
 
 /**
- * A line for each file of `steps` that no longer holds what the plan was computed from (plan.base): a preview renders it
- * as it is now, and apply refuses the plan as stale (review 1 U07).
+ * A line for each file of `steps` that no longer holds what the plan was computed from (plan.base): apply refuses the plan
+ * as stale (review 1 U07). Advisory only (review 2 V10): a path it can't read (now a folder, say) is named as changed and
+ * never throws before the question, so declining exits as it did before this check.
  */
 export async function changedSincePlanned(root: string, plan: Pick<Plan, 'base'>, steps: readonly ApplyStep[]): Promise<string[]> {
   const paths = new Set(steps.flatMap((s) => ('path' in s ? [s.path] : s.kind === 'set-platform-config' ? [CONFIG_PATH] : [])));
   const out: string[] = [];
   for (const p of paths) {
     if (!Object.hasOwn(plan.base, p)) continue;
-    let now: string | null = null;
+    let now: string | null | undefined = null; // undefined: it can't be read, so it isn't what the plan read
     try {
       now = sha256(await readBytesSafe(root, p));
     } catch (e) {
-      if (!isMissing(e)) throw e;
+      now = isMissing(e) ? null : undefined;
     }
-    if (now !== plan.base[p]) out.push(`${p} changed since planning: the diff above reads it as it is now, and apply refuses this plan as stale (plan again)`);
+    if (now !== plan.base[p]) out.push(`${p} changed since the plan was made: apply refuses this plan as stale (plan again)`);
   }
   return out;
 }

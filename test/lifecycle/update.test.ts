@@ -641,7 +641,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
     await saveManifest(r.root, { ...m, blocks: { ...m.blocks, [blockKey('AGENTS.md', 'izzy-ds')]: blockDigest(content) } });
     return { r, next: pkgRootAt(VERSION) };
   };
-  const CHANGED = 'AGENTS.md changed since planning';
+  const CHANGED = 'AGENTS.md changed since the plan was made';
 
   it('U07: says so when a previewed file changed after the plan was published, and apply refuses it as stale', async () => {
     const { r, next } = await planted();
@@ -668,7 +668,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
     const { r, next } = await planted();
     const io = fakeIO(r.root, r.env);
     expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: next })).toBe(0);
-    expect(io.stdout.join('')).not.toContain('changed since planning');
+    expect(io.stdout.join('')).not.toContain('changed since the plan was made');
     fs.appendFileSync(path.join(r.root, 'AGENTS.md'), 'edited after planning (test input)\n');
     const apply = fakeIO(r.root, r.env);
     expect(await applyCommand({}, apply, { confirm: confirmer(true, ['update']), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
