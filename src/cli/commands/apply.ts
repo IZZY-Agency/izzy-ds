@@ -190,12 +190,12 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
     else if (result.status === 'already-applied') io.out(line('izzy-ds apply: this plan is already applied'));
     else if (plan?.command === 'remove') {
-      // Task 16: what the remove leaves, for the developer to delete by hand if they want it gone (izzy-ds deletes none)
+      // Task 16: what the remove leaves, for the developer to delete if they want it gone (izzy-ds deletes none)
       io.out(line(`izzy-ds apply: izzy-ds is removed (${plural(result.applied, 'step')} applied)`));
       const left = await leftAfterRemove(root, plan);
       const shown = (rel: string) => readerPath(root, io.root, rel);
-      if (left.state.length > 0) io.out(line(`izzy-ds apply: kept as project files, delete them by hand if you no longer want them: ${(await Promise.all(left.state.map(shown))).join(', ')}`));
-      if (left.folders.length > 0) io.out(line(`izzy-ds apply: folders left holding no file, delete them by hand if they aren't yours: ${(await Promise.all(left.folders.map(shown))).join(', ')}`));
+      if (left.state.length > 0) io.out(line(`izzy-ds apply: kept as project files; delete them yourself if you no longer want them: ${(await Promise.all(left.state.map(shown))).join(', ')}`));
+      if (left.folders.length > 0) io.out(line(`izzy-ds apply: folders left holding no file; delete them yourself if they aren't yours: ${(await Promise.all(left.folders.map(shown))).join(', ')}`));
       for (const n of plan.notes) io.out(line(`izzy-ds apply: ${n}`));
     } else {
       io.out(line(`izzy-ds apply: applied ${plural(result.applied, 'step')}`));

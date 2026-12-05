@@ -358,7 +358,7 @@ describe('confirmation and output', { timeout: SLOW }, () => {
       expect(out).toContain('izzy-ds apply: izzy-ds is removed (');
       expect(out).toContain(CONFIG_PATH);
       // the empty folders the deleted kit files leave are named, never deleted by a shell step izzy-ds prints
-      expect(out).toMatch(/folders left holding no file, delete them by hand if they aren't yours: .*\.claude\b/);
+      expect(out).toMatch(/folders left holding no file; delete them yourself if they aren't yours: .*\.claude\b/);
       expect(out).not.toMatch(/\brm -/);
     });
   }
