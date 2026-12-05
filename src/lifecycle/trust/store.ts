@@ -52,6 +52,7 @@ export interface TrustRecord extends TrustSnapshot {
 export interface TrustStatus {
   trusted: boolean;
   reasons: string[]; // one reason per changed item
+  kitChanged?: true; // present when what changed includes the installed izzy-ds itself (kitChanged)
 }
 
 /** Why a snapshot can't be trusted as it is: each problem names the file, the package or the executable. */
@@ -690,6 +691,24 @@ function diffMap(label: string, then: Record<string, string | null>, now: Record
   }
 }
 
+/**
+ * Whether what differs between `then` and `now` includes the installed izzy-ds itself: its version, its files, its
+ * folder, or its runtime dependencies (review 1 of PR #67, T01). Running `trust` again then runs that changed copy.
+ */
+export function kitChanged(then: TrustSnapshot, now: TrustSnapshot): boolean {
+  const same = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+    const ka = Object.keys(a);
+    return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
+  };
+  return (
+    then.kitVersion !== now.kitVersion ||
+    then.packageDigest !== now.packageDigest ||
+    then.packagePath !== now.packagePath ||
+    !same(then.dependencies, now.dependencies) ||
+    !same(then.resolutions, now.resolutions)
+  );
+}
+
 /** One line per item of `now` that differs from the trusted `then`. */
 export function trustDifferences(then: TrustSnapshot, now: TrustSnapshot): string[] {
   const out: string[] = [];
@@ -720,7 +739,7 @@ export async function verifyTrust(root: string, env: NodeJS.ProcessEnv = process
     if (record === null) return { trusted: false, reasons: [`${realRoot} is not trusted on this machine`] };
     const { snapshot, problems } = await snapshotOf(realRoot);
     const reasons = [...problems, ...(snapshot === null ? [] : trustDifferences(record, snapshot))];
-    return { trusted: reasons.length === 0, reasons };
+    return { trusted: reasons.length === 0, reasons, ...(snapshot !== null && kitChanged(record, snapshot) ? { kitChanged: true as const } : {}) };
   } catch (e) {
     return { trusted: false, reasons: [message(e)] };
   }

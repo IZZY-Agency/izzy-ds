@@ -17,6 +17,7 @@ import { PlanError } from '../../lifecycle/plan/types.js';
 import {
   TrustError,
   computeTrustSnapshot,
+  kitChanged,
   recordTrust,
   revokeTarget,
   revokeTrustAt,
@@ -39,6 +40,9 @@ export interface TrustCliOptions {
 }
 
 const QUESTION = 'Type trust to trust this repo: ';
+// Said on its own line when what changed includes the installed izzy-ds (kitChanged), before anything asks to re-trust.
+const KIT_CHANGED =
+  'The installed izzy-ds itself changed. Running trust again runs that changed copy, so first check where the change came from (the lockfile diff, or a reinstall).';
 
 // The root as the record names it (its real path), or as given when it can't be resolved.
 const computeRealRoot = (root: string): Promise<string | null> => realpath(root).catch(() => null);
@@ -102,6 +106,7 @@ export async function trustCommand(opts: TrustCliOptions, io: CommandIO, deps: T
       }
       io.out(line(`izzy-ds trust: ${shown} is not trusted:`));
       for (const r of status.reasons) io.out(line(`  ${r}`));
+      if (status.kitChanged === true) io.out(line(KIT_CHANGED));
       io.out(line(`next: ask the developer to run ${await trustCli(root, io.root)} trust in a terminal`));
       return 1;
     }
@@ -123,6 +128,7 @@ export async function trustCommand(opts: TrustCliOptions, io: CommandIO, deps: T
       else {
         io.out(line(`trusted on ${record.trustedAt}; since then:`));
         for (const c of changed) io.out(line(`  ${c}`));
+        if (kitChanged(record, shown)) io.out(line(KIT_CHANGED));
       }
     }
     const answer = await deps.prompt(QUESTION);

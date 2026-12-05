@@ -924,3 +924,38 @@ describe('executables by their real path, and the resolver contract (review 1, T
     expect((await verifyTrust(f.root, f.env)).reasons).toEqual([`${path.join(dir, 'helper.sh')} changed since it was trusted`]);
   });
 });
+
+describe('a changed kit is named before the re-trust command (review 1, T01)', () => {
+  const KIT_LINE = 'The installed izzy-ds itself changed. Running trust again runs that changed copy, so first check where the change came from (the lockfile diff, or a reinstall).\n';
+  const terminal = (answer: string): TrustDeps => ({ isTTY: true, prompt: async () => answer });
+  const noTerminal: TrustDeps = { isTTY: false, prompt: async () => 'never (test input)' };
+
+  it('--status says so on a line of its own, before the next step, when a dependency of the kit changed', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.root, 'node_modules', 'dep-a', 'index.js'), (s) => s.replace('= 1', '= 2'));
+    const io = { ...fakeIO(f.root, f.env), now: () => NOW };
+    expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
+    const out = io.stdout.join('');
+    expect(out).toContain(KIT_LINE);
+    expect(out.indexOf(KIT_LINE)).toBeLessThan(out.indexOf('next: '));
+  });
+
+  it('the screen before the question says so too when the kit\'s own files changed', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.real, 'dist', 'cli', 'index.js'), (s) => `${s}// changed (test input)\n`);
+    const io = { ...fakeIO(f.root, f.env), now: () => NOW };
+    expect(await trustCommand({}, io, terminal('no'))).toBe(1);
+    expect(io.stdout.join('')).toContain(KIT_LINE);
+  });
+
+  it('a change of the repository\'s own config is not called a kit change', async () => {
+    const f = fixture();
+    await trusted(f);
+    edit(path.join(f.root, '.izzy-ds', 'config.json'), (s) => s.replace('"prefix":"izzy"', '"prefix":"izz"'));
+    const io = { ...fakeIO(f.root, f.env), now: () => NOW };
+    expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
+    expect(io.stdout.join('')).not.toContain(KIT_LINE);
+  });
+});
