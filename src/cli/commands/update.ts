@@ -14,7 +14,7 @@ import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import { printedCli, printedSteps, printedTexts, shellElsewhere } from '../../lifecycle/package.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
-import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
+import { changedSincePlanned, renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from '../../lifecycle/plan/types.js';
@@ -29,6 +29,13 @@ export interface UpdateDeps {
 }
 
 const marked = (s: ApplyStep) => s.kind !== 'run' && s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation';
+
+/** What the preview replays (review 1 U07): every step on a path with a step apply asks about, in plan order, so an
+ * earlier unmarked edit of that file stays in what the asked one is shown against. */
+export function previewSteps(steps: readonly ApplyStep[]): ApplyStep[] {
+  const asked = new Set(steps.flatMap((s) => (marked(s) && 'path' in s ? [s.path] : [])));
+  return steps.filter((s) => 'path' in s && asked.has(s.path));
+}
 
 // What the reader is told (sync's form): the steps, the notes, the conflicts, then the pinned apply of this plan.
 // `text`: a stored note or conflict reason as the reader's shell runs the commands it names (printedTexts, review 1 U10)
@@ -81,11 +88,12 @@ async function updateBody(io: CommandIO, deps: UpdateDeps): Promise<0 | 1 | 2> {
       next: await printedSteps(plan.next, root, plan.packageDir, deps.pkgRoot, io.root),
       root: (await shellElsewhere(root, io.root)) ? await realpath(root).catch(() => path.resolve(root)) : null,
     };
-    // the steps apply asks about: their diff, re-rendered from the finalised plan restricted to them
-    const asks = plan.steps.filter(marked);
+    // the steps apply asks about: their diff, re-rendered from the finalised plan restricted to their files
+    const asks = previewSteps(plan.steps);
     if (asks.length > 0 && plan.conflicts.length === 0) {
       io.out(line(`izzy-ds update: apply asks before it replaces text the kit can't vouch for; review this diff:`));
       io.out(await renderPlanDiff(root, { ...plan, steps: asks }));
+      for (const n of await changedSincePlanned(root, plan, asks)) io.out(line(n));
     }
     for (const l of summary(plan, text, cli)) io.out(line(l));
     return plan.conflicts.length > 0 ? 1 : 0;

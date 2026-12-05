@@ -1,9 +1,9 @@
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatch, type StructuredPatchHunk } from 'diff';
 import { CONFIG_PATH } from '../../core/config.js';
-import { readTextSafe } from '../../core/safe-fs.js';
+import { readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import { UNSAFE_BLOCK_CHAR, upsertBlock } from './blocks.js';
 import { mergePlatformPatch } from './platform-patch.js';
-import type { Plan } from './types.js';
+import type { ApplyStep, Plan } from './types.js';
 import { isMissing } from '../errno.js';
 import { diffTexts } from '../package.js';
 
@@ -76,6 +76,26 @@ function filePatch(path: string, before: string | null, after: string | null, fu
  */
 export function planDiffHeader(plan: Pick<Plan, 'command' | 'phase' | 'digest'>): string {
   return escapeControls(`# izzy-ds ${plan.command} (${plan.phase}), plan ${plan.digest}`);
+}
+
+/**
+ * A line for each file of `steps` that no longer holds what the plan was computed from (plan.base): a preview renders it
+ * as it is now, and apply refuses the plan as stale (review 1 U07).
+ */
+export async function changedSincePlanned(root: string, plan: Pick<Plan, 'base'>, steps: readonly ApplyStep[]): Promise<string[]> {
+  const paths = new Set(steps.flatMap((s) => ('path' in s ? [s.path] : s.kind === 'set-platform-config' ? [CONFIG_PATH] : [])));
+  const out: string[] = [];
+  for (const p of paths) {
+    if (!Object.hasOwn(plan.base, p)) continue;
+    let now: string | null = null;
+    try {
+      now = sha256(await readBytesSafe(root, p));
+    } catch (e) {
+      if (!isMissing(e)) throw e;
+    }
+    if (now !== plan.base[p]) out.push(`${p} changed since planning: the diff above reads it as it is now, and apply refuses this plan as stale (plan again)`);
+  }
+  return out;
 }
 
 export async function renderPlanDiff(root: string, plan: Plan): Promise<string> {

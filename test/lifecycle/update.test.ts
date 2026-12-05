@@ -9,7 +9,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { applyCommand, type ConfirmDeps } from '../../src/cli/commands/apply.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
-import { updateCommand } from '../../src/cli/commands/update.js';
+import { previewSteps, updateCommand } from '../../src/cli/commands/update.js';
 import { buildProgram } from '../../src/cli/program.js';
 import { adapters as registeredAdapters } from '../../src/adapters/index.js';
 import type { Adapter } from '../../src/core/adapter.js';
@@ -27,7 +27,7 @@ import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
-import { PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
+import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { printShell, printedWord } from '../../src/lifecycle/shell.js';
 import { DROPPED_NOTE, planUpdate } from '../../src/lifecycle/update.js';
@@ -577,5 +577,59 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(runs(plan)).not.toContainEqual(['izzy-ds', 'build']);
     expect(runs(plan)).toContainEqual(['izzy-ds', 'tools', 'fetch', 'web']);
     expect(plan.notes).toContain(DROPPED_NOTE);
+  });
+
+  it('U07: the preview replays every step on a marked path, in plan order', () => {
+    const steps: ApplyStep[] = [
+      { kind: 'integrate', path: 'AGENTS.md', before: 'a\n', after: 'b\n', description: 'an earlier unmarked edit (test input)' },
+      { kind: 'create', path: 'other.md', contents: 'x\n', owner: 'kit' },
+      { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'kit (test input)', confirm: 'needs-confirmation' },
+      { kind: 'run', command: ['npm', 'install'], description: 'an install (test input)' },
+    ];
+    expect(previewSteps(steps)).toEqual([steps[0], steps[2]]);
+    expect(previewSteps(steps.slice(1, 2))).toEqual([]);
+  });
+
+  const planted = async () => {
+    const r = await setUp();
+    const content = 'Team text the kit never wrote (test input).';
+    write(r.root, 'AGENTS.md', `<!-- izzy-ds:begin izzy-ds -->\n${content}\n<!-- izzy-ds:end izzy-ds -->\n`);
+    const m = await loadManifest(r.root);
+    await saveManifest(r.root, { ...m, blocks: { ...m.blocks, [blockKey('AGENTS.md', 'izzy-ds')]: blockDigest(content) } });
+    return { r, next: pkgRootAt(VERSION) };
+  };
+  const CHANGED = 'AGENTS.md changed since planning';
+
+  it('U07: says so when a previewed file changed after the plan was published, and apply refuses it as stale', async () => {
+    const { r, next } = await planted();
+    const io = fakeIO(r.root, r.env);
+    const out = io.out;
+    io.out = (s) => {
+      out(s);
+      if (s.includes('review this diff')) fs.appendFileSync(path.join(r.root, 'AGENTS.md'), 'edited after planning (test input)\n');
+    };
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    expect(io.stdout.join('')).toContain(CHANGED);
+    const before = await treeDigest(r.root);
+    const apply = fakeIO(r.root, r.env);
+    expect(await applyCommand({}, apply, { confirm: confirmer(true, ['update']), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
+    expect(apply.stderr.join('')).toMatch(/the plan is stale: AGENTS\.md changed after the plan was made/);
+    // without a prompt the refusal comes earlier: plan.diff is no longer the diff of what is there
+    const yes = fakeIO(r.root, r.env);
+    expect(await applyCommand({ yes: true }, yes, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
+    expect(yes.stderr.join('')).toContain('.izzy-ds/plan.diff');
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  it("U07: apply's own preview says so too before it asks", async () => {
+    const { r, next } = await planted();
+    const io = fakeIO(r.root, r.env);
+    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: next })).toBe(0);
+    expect(io.stdout.join('')).not.toContain('changed since planning');
+    fs.appendFileSync(path.join(r.root, 'AGENTS.md'), 'edited after planning (test input)\n');
+    const apply = fakeIO(r.root, r.env);
+    expect(await applyCommand({}, apply, { confirm: confirmer(true, ['update']), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
+    expect(apply.stdout.join('')).toContain(CHANGED);
+    expect(apply.stderr.join('')).toMatch(/the plan is stale/);
   });
 });
