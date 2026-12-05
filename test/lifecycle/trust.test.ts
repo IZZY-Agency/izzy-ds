@@ -877,3 +877,19 @@ describe('the snapshot\'s work is bounded (review 1, T08)', () => {
     await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/package\.json/);
   });
 });
+
+describe('file names the digest can\'t tell apart (review 1, T09)', () => {
+  it('a name holding U+FFFD, which a name that isn\'t UTF-8 decodes to, is a problem', async () => {
+    const f = fixture();
+    write(f.root, 'node_modules/dep-a/odd�name.js', '// test input\n');
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/odd�name\.js.*isn't valid UTF-8/);
+  });
+
+  it.runIf(process.platform === 'linux')('two raw names that decode to the same text are a problem, never one digest twice', async () => {
+    const f = fixture();
+    const dir = path.join(f.root, 'node_modules', 'dep-a');
+    fs.writeFileSync(Buffer.concat([Buffer.from(`${dir}/x`), Buffer.from([0xff])]), 'one (test input)\n');
+    fs.writeFileSync(Buffer.concat([Buffer.from(`${dir}/x`), Buffer.from([0xfe])]), 'two (test input)\n');
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/isn't valid UTF-8/);
+  });
+});

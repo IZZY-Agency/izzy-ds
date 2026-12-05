@@ -216,9 +216,13 @@ async function filesUnder(
     else if (st.isFile()) files.push(r);
     else if (st.isDirectory()) {
       const names = (await readdir(shown(r))).sort(byName);
-      for (const n of names) {
+      for (const [k, n] of names.entries()) {
         const child = r === '' ? n : `${r}/${n}`;
-        if (!skip(child)) await visit(child);
+        // a name that isn't UTF-8 decodes with U+FFFD, and two such names can decode alike: the digest couldn't tell
+        // them apart, so neither is taken (review 1 of PR #67, T09)
+        if (n.includes('\uFFFD')) w.problems.push(`${shown(child)} has a name that isn't valid UTF-8 (or holds U+FFFD), which izzy-ds can't digest faithfully`);
+        else if (k > 0 && names[k - 1] === n) w.problems.push(`${shown(child)} is listed twice in its folder, which izzy-ds can't digest faithfully`);
+        else if (!skip(child)) await visit(child);
       }
     } else w.problems.push(`${shown(r)} is not a regular file or folder`);
   };
