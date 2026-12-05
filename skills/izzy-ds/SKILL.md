@@ -41,6 +41,7 @@ Every row is built. Run a command as the hard rules say.
 | `apply` | Applies the plan in `.izzy-ds/plan.json`. Use it with `--plan <digest>`, after the developer has approved the diff. |
 | `build` | Writes the generated files from the token source. |
 | `check` | Checks tokens, specs, source and rendered components. Exits 0 when nothing blocks. |
+| `doctor` | Reports, read-only, what is stale, missing or out of date in the setup (outputs, specs, each platform's check errors, whether `check` fails at the current levels, required tokens, versions, hooks, trust, the kit's files) and how ready each platform is for the next level. Changes no file. Exits 1 when it reports a problem. `--rendered` also runs the rendered stage as `check` does, which writes the project's build output and the ignored `.izzy-ds/cache/` folder. Not used by the init playbook. |
 | `adopt` | Adopts izzy-ds in an existing project, one phase per run: alone, a read-only scan that writes only `.izzy-ds/adoption-report.md`; then `--wire`, `--propose`, `--import` (or `--home` for a consumer), and `--level` with `--reason` to lower a level. Not used by the init playbook. |
 | `attest <Spec>` | Records that the review sequence ran over a component's current context, in `.izzy-ds/reviews/<kebab-name>.json`. Run it after the last audit with `--impeccable <x.y.z> --commands <sequence> --p0 <n> --p1 <n>`. The sequence is `harden`, the audits, `unslop`, `polish`, then the audits again; the audits are `audit` (web), then `audit.native` (iOS, Android), for the platforms the spec lists. It exits 1 and writes nothing while P0 or P1 findings are left. The record is your claim that the reviews ran, not proof: a code owner reviews it. `check` fails the component once anything in that context changes. |
 | `sync` | In a consumer repository, plans mirroring the pinned home. Not used by the init playbook. |
@@ -49,9 +50,9 @@ Every row is built. Run a command as the hard rules say.
 | `migrate` | Plans moving `.izzy-ds/config.json` and the specs under `specs/` to the formats this version reads. This version reads only the first format of each, so on today's files it plans nothing, and it refuses a file a newer izzy-ds made. Not used by the init playbook. |
 | `web update-screenshots` | Records the screenshots the rendered stage compares. Not used by the init playbook. |
 
-Not built in this version: `remove`, `doctor`.
+Not built in this version: `remove`.
 
-Each of them exits 2 and prints that it is not built. If a message tells you to run one of them, do not. The hook command the agent hooks run is not built either: it exits 0 and prints nothing, so an edit is never blocked.
+It exits 2 and prints that it is not built. If a message tells you to run it, do not. The hook command the agent hooks run is not built either: it exits 0 and prints nothing, so an edit is never blocked.
 
 Exit codes of `init`: 0 planned or written, 1 planned with conflicts (`apply` refuses it until they are resolved), 2 an error.
 

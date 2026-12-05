@@ -5,7 +5,7 @@
 // reaches this message rather than an option error. `init` is built (Plan 3 Task 12, src/cli/commands/init.ts), and so is
 // `adopt` (Task 13, src/cli/commands/adopt.ts), whose run with no flags is the adoption scan: there is no `scan` command,
 // `attest` (Plan 2 Task 13, src/cli/commands/attest.ts), `update` (Plan 3 Task 14, src/cli/commands/update.ts) and
-// `migrate` (Plan 3 Task 15, src/cli/commands/migrate.ts).
+// `migrate` (Plan 3 Task 15, src/cli/commands/migrate.ts) and `doctor` (Plan 3 Task 22, src/cli/commands/doctor.ts).
 import type { Command } from 'commander';
 import pkg from '../../../package.json' with { type: 'json' };
 import { exitCodeTwo, processIO } from '../command-io.js';
@@ -13,7 +13,6 @@ import { exitCodeTwo, processIO } from '../command-io.js';
 const notYet = `this command isn't built yet in izzy-ds ${pkg.version}`;
 export const NOT_BUILT = {
   remove: { description: 'plan removing izzy-ds (not built yet)', message: notYet },
-  doctor: { description: 'diagnose the setup (not built yet)', message: notYet },
 } as const;
 
 /** 2, with one `izzy-ds <name>: <not-built message>` line on `err`. */

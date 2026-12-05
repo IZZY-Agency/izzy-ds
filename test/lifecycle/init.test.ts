@@ -1582,7 +1582,8 @@ function deadPointers(texts: readonly string[]): string[] {
 
 describe("a plan's texts for the reader", { timeout: SLOW }, () => {
   it('the check finds an unbuilt command and a playbook that is not written', () => {
-    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} doctor in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
+    // `hook` stays a stub until Task 21, whatever NOT_BUILT holds
+    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} hook in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
   });
 
   // Plan 3 Task 17: trust is built, so a setup plan that installs an izzy-ds hook names it again, for the developer to run in

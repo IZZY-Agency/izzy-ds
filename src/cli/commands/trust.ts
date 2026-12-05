@@ -24,8 +24,7 @@ import {
   trustDifferences,
   trustRecord,
   verifyTrust,
-  type TrustSnapshot,
-} from '../../lifecycle/trust/store.js';
+  type TrustSnapshot, KIT_CHANGED } from '../../lifecycle/trust/store.js';
 import { terminalConfirm } from './apply.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
 
@@ -40,9 +39,6 @@ export interface TrustCliOptions {
 }
 
 const QUESTION = 'Type trust to trust this repo: ';
-// Said on its own line when what changed includes the installed izzy-ds (kitChanged), before anything asks to re-trust.
-const KIT_CHANGED =
-  'The installed izzy-ds itself changed. Running trust again runs that changed copy, so first check where the change came from (the lockfile diff, or a reinstall).';
 
 // The root as the record names it (its real path), or as given when it can't be resolved.
 const computeRealRoot = (root: string): Promise<string | null> => realpath(root).catch(() => null);

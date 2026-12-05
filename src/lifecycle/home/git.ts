@@ -442,24 +442,36 @@ async function removeScratch(tmp: string): Promise<string | null> {
  * is never printed. A local home needs the git hasLazyFetchFix accepts.
  */
 export async function listHomeTags(root: string, url: string, git: GitRunner = defaultRunner): Promise<string[]> {
+  return [...(await listHomeTagCommits(root, url, git)).keys()].sort(byCodePoint);
+}
+
+/** listHomeTags' tags, each with the commit it names as the home advertises it: the peeled `^{}` line's for an annotated
+ * tag, else the ref's own. */
+export async function listHomeTagCommits(root: string, url: string, git: GitRunner = defaultRunner): Promise<Map<string, string>> {
   assertHomeUrl(url);
   const protocol = protocolOf(url);
   if (protocol === 'file') await assertLazyFetchFix(git, root, url);
   const remote = await remoteOf(root, url);
   const out = text(await must(git, [...protocolFlags(protocol), 'ls-remote', '--tags', '--', remote, TAG_PATTERN], { cwd: root, protocol }, `listing the tags of ${url}`));
-  const tags = new Set<string>();
+  const tags = new Map<string, string>();
+  const peeled = new Map<string, string>();
   for (const line of out.split('\n')) {
     const tab = line.indexOf('\t');
     if (tab === -1) continue;
-    const ref = line.slice(tab + 1).trim();
-    if (!ref.startsWith(TAG_PREFIX) || ref.endsWith('^{}') || ref.slice(TAG_PREFIX.length).includes('/')) continue;
+    const full = line.slice(tab + 1).trim();
+    const isPeeled = full.endsWith('^{}');
+    const ref = isPeeled ? full.slice(0, -'^{}'.length) : full;
+    if (!ref.startsWith(TAG_PREFIX) || ref.slice(TAG_PREFIX.length).includes('/')) continue;
     const name = ref.slice('refs/tags/'.length);
     try {
       assertHomeRef(name);
     } catch {
       continue;
     }
-    tags.add(name);
+    const object = line.slice(0, tab);
+    if (!OID.test(object)) continue;
+    (isPeeled ? peeled : tags).set(name, object);
   }
-  return [...tags].sort(byCodePoint);
+  for (const [name, commit] of peeled) if (tags.has(name)) tags.set(name, commit);
+  return tags;
 }
