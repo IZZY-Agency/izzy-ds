@@ -319,8 +319,6 @@ export async function userStateDirIfAny(
   });
   if (st === null) return null;
   checkStateDir(dir, st, env, platform, uid);
-  // a reader never takes a folder others can write (review 1 of PR #67, T06): ensureUserStateDir makes and keeps it 0700
-  if (platform !== 'win32' && (st.mode & 0o022) !== 0) throw new PlanError('user-dir', `${dir} is writable by group or others; run chmod 700 ${shellWord(dir)}, then re-run`);
   return dir;
 }
 
@@ -531,6 +529,17 @@ export async function readUserStateFile(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<'absent' | { text: string; tooLarge: boolean }> {
   if (platform === 'win32' && (await checkUserStateFile(file, platform, uid, env)) === 'absent') return 'absent';
+  // a record in a folder others can write vouches for nothing (review 1 of PR #67, T06): ensureUserStateDir makes and keeps
+  // it 0700. The check is here, not in userStateDirIfAny, whose apply readers turn a refusal into "absent" (review 2, X09).
+  const dir = path.dirname(file);
+  const dirSt = await lstat(dir).catch((e: unknown) => {
+    if (isMissing(e)) return null;
+    throw e;
+  });
+  if (dirSt === null) return 'absent';
+  if (platform !== 'win32' && (dirSt.mode & 0o022) !== 0) {
+    throw new PlanError('user-dir', `${dir} is writable by group or others; run chmod 700 ${shellWord(dir)}, then re-run`);
+  }
   try {
     const read = await readTextCappedAt(file, maxBytes, (st) => checkUserStateStats(file, st, platform, uid, env));
     return read ?? 'absent';

@@ -124,13 +124,26 @@ describe('renameRetrying', () => {
 });
 
 describe('review 1 of PR #67, T06: the per-user folder and its records are checked on what is read', () => {
-  it.skipIf(process.platform === 'win32')('userStateDirIfAny refuses a folder writable by its group, which ensureUserStateDir would have made 0700', async () => {
+  it.skipIf(process.platform === 'win32')('readUserStateFile refuses a record in a folder writable by its group, with the chmod remedy', async () => {
+    const home = fs.realpathSync.native(tempDir('izzy-userdir-gw-'));
+    const env = { XDG_CONFIG_HOME: home };
+    const dir = await ensureUserStateDir(env, process.platform);
+    writeFileSync(path.join(dir, 'trust.json'), '{}\n', { mode: 0o600 });
+    await chmod(dir, 0o770);
+    await expect(readUserStateFile(path.join(dir, 'trust.json'), 1024, process.platform, process.getuid?.(), env)).rejects.toThrow(
+      /writable by group or others.*chmod 700/,
+    );
+    await chmod(dir, 0o700);
+    expect(await readUserStateFile(path.join(dir, 'trust.json'), 1024, process.platform, process.getuid?.(), env)).toEqual({ text: '{}\n', tooLarge: false });
+  });
+
+  // review 2, X09: apply's readers swallow a refusal from userStateDirIfAny (apply.ts readPrivateCheckpoint), so the folder
+  // check is not there: a group-writable folder must never make a private record read as absent
+  it.skipIf(process.platform === 'win32')('userStateDirIfAny still returns a group-writable folder, as before this PR (review 2, X09)', async () => {
     const home = fs.realpathSync.native(tempDir('izzy-userdir-gw-'));
     const env = { XDG_CONFIG_HOME: home };
     const dir = await ensureUserStateDir(env, process.platform);
     await chmod(dir, 0o770);
-    await expect(userStateDirIfAny(env, process.platform)).rejects.toThrow(/writable by group or others.*chmod 700/);
-    await ensureUserStateDir(env, process.platform); // the writer tightens it, as before
     expect(await userStateDirIfAny(env, process.platform)).toBe(dir);
   });
 

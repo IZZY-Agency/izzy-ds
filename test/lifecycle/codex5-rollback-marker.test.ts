@@ -4,11 +4,12 @@
 // bytes there while the apply was stopped (no order of marker and write removes that doubt). A file holding other bytes
 // at that step is the person's: kept and named. The apply here stops after the step's marker and before the rename onto
 // its target, as after a kill. Every repo, plan and file below is a test input.
-import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, rmSync, statSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
@@ -93,5 +94,26 @@ describe.skipIf(!posix)('U1-1/U2-1/U4-1: stopped after a step was marked as bein
     const { out } = await rollback();
     expect(read('docs/new.md')).toBe('the team\'s own\n');
     expect(out).toMatch(/docs\/new\.md: changed since the apply stopped/);
+  });
+});
+
+// Review 2 of PR #67, X09: the per-user folder made group-writable after the stop (test input). apply's checkpoint read
+// gives what main gives: the private checkpoint is read, so the marked step is still taken as the apply's own write. A
+// folder-mode refusal in userStateDirIfAny would be swallowed there and read as "no checkpoint" instead.
+describe.skipIf(!posix)('review 2, X09: a group-writable per-user folder changes nothing for apply\'s checkpoint read', { timeout: 60_000 }, () => {
+  it('rollback still takes the marked step as the apply\'s write', async () => {
+    await stoppedAfterMarker([editA, createNew], 'docs/new.md');
+    writeFileSync(at('docs/new.md'), NEW); // test input: the planned bytes, saved while the apply is stopped
+    // only the per-user copy says which step was being written: staging's copy is taken away (test input)
+    const staged = (d: string): string[] =>
+      readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? staged(path.join(d, e.name)) : e.name === 'progress.json' ? [path.join(d, e.name)] : []));
+    for (const p of staged(at('.izzy-ds/staging'))) rmSync(p);
+    chmodSync(userStateDir(f.env), 0o770);
+    const { out, restored } = await rollback();
+    // the apply lock's ensureUserStateDir tightened the folder before any record was read
+    expect(statSync(userStateDir(f.env)).mode & 0o777).toBe(0o700);
+    expect(out).toBeNull();
+    expect(read('docs/new.md')).toBeNull();
+    expect(restored).toContain('docs/new.md');
   });
 });
