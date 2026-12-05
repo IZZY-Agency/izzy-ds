@@ -21,7 +21,7 @@ import { readBytesStable, readTextCapped, resolveInside, sha256 } from '../core/
 import { requiredStandardTokens } from '../core/standard-tokens.js';
 import type { CheckUnitResult, Evaluation, Finding, Gap, Level, Platform, Scope, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { listHomeTags, type GitRunner } from './home/git.js';
+import { listHomeTagCommits, type GitRunner } from './home/git.js';
 import { checkImpeccableRecord, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
 import { cliCommand, kitVersion } from './package.js';
 import { kitVersionVerdict } from './update.js';
@@ -415,12 +415,13 @@ async function homeArea(root: string, config: Config, opts: DoctorOptions, cli: 
   if (pinned === undefined || semver.valid(pinned) === null) {
     return [item('home', 'info', `pinned to ${config.home.ref}, which isn't a release tag (izzy-ds-home@<version>), so izzy-ds can't tell whether it is behind`)];
   }
-  let tags: string[];
+  let commits: Map<string, string>;
   try {
-    tags = await listHomeTags(root, config.home.url, git);
+    commits = await listHomeTagCommits(root, config.home.url, git);
   } catch (e) {
     return [item('home', 'problem', `the home's releases can't be listed: ${messageOf(e)}; once the home can be reached, run ${cli} doctor again, or ${cli} doctor --offline to skip this check`)];
   }
+  const tags = [...commits.keys()];
   const versions = tags.map((t) => HOME_TAG.exec(t)?.[1]).filter((v): v is string => v !== undefined && semver.valid(v) !== null);
   // current only when the pin is one of the home's tags and no release is newer (review 1 D09); otherwise say which
   const newest = versions.sort(semver.rcompare)[0];
@@ -429,9 +430,17 @@ async function homeArea(root: string, config: Config, opts: DoctorOptions, cli: 
     return [item('home', 'problem', `pinned to ${config.home.ref}, and the home has no release tags (izzy-ds-home@<version>); in the home repository, tag the release izzy-ds-home@<version> and push the tag`)];
   }
   const tag = `izzy-ds-home@${newest}`;
-  if (semver.gt(newest, pinned)) {
-    return [item('home', 'problem', `behind its home: pinned to ${config.home.ref}, and the home has ${tag}; run ${cli} sync --ref ${tag}`)];
+  // the pinned tag names another commit than the one synced (review 2 Y07): plain sync refuses that; --ref takes it
+  const now = commits.get(config.home.ref);
+  const out: DoctorItem[] = [];
+  if (now !== undefined && now !== config.home.commit) {
+    out.push(item('home', 'problem', `the home's tag ${config.home.ref} moved since the sync: pinned commit ${config.home.commit}, now ${now}, so plain sync refuses it; find out why it moved, then, to take the new commit on purpose, run ${cli} sync --ref ${config.home.ref}`));
   }
+  if (semver.gt(newest, pinned)) {
+    out.push(item('home', 'problem', `behind its home: pinned to ${config.home.ref}, and the home has ${tag}; run ${cli} sync --ref ${tag}`));
+    return out;
+  }
+  if (out.length > 0) return out; // a moved tag is there, so nothing below applies
   if (!tags.includes(config.home.ref)) {
     return [item('home', 'problem', `pinned to ${config.home.ref}, which isn't among the home's tags; its newest release is ${tag}; to change the pin to it on purpose, run ${cli} sync --ref ${tag}`)];
   }

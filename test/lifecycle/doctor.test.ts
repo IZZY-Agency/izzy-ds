@@ -527,6 +527,13 @@ async function homeRepo(root: string, versions: string[]): Promise<void> {
     git(at, 'commit', '-q', '-m', `release ${v} (test input)`);
     git(at, 'tag', `izzy-ds-home@${v}`);
   }
+  // as sync records it: the pin's commit is the one its tag names (a pin of a tag this home lacks keeps its own)
+  const file = path.join(root, '.izzy-ds/config.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { home?: { ref: string; commit: string } };
+  if (config.home !== undefined && versions.some((v) => `izzy-ds-home@${v}` === config.home!.ref)) {
+    config.home.commit = git(at, 'rev-parse', `${config.home.ref}^{commit}`).trim();
+    fs.writeFileSync(file, JSON.stringify(config, null, 2));
+  }
 }
 const homePin = (url: string, v: string) => ({ url, ref: `izzy-ds-home@${v}`, commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` });
 
@@ -549,6 +556,38 @@ describe('home', () => {
     expect(gone).toHaveLength(1);
     expect(gone[0]!.message).toMatch(/^the home's releases can't be listed: /);
     expect(gone[0]!.message.endsWith(`; once the home can be reached, run ${STORED_CLI} doctor again, or ${STORED_CLI} doctor --offline to skip this check`)).toBe(true);
+  });
+
+  // review 2 Y07: a tag moved after the sync. The home's tags are made here (test inputs), lightweight and annotated
+  const commitAgain = (at: string) => {
+    fs.writeFileSync(path.join(at, 'release.txt'), 'built again (test input)\n');
+    git(at, 'add', '-A');
+    git(at, 'commit', '-q', '-m', 'built again (test input)');
+    return git(at, 'rev-parse', 'HEAD').trim();
+  };
+  it.each([
+    ['a lightweight', []],
+    ['an annotated', ['-a', '-m', 'release (test input)']],
+  ])('%s tag moved since the sync is a problem of its own, never current (review 2 Y07)', async (_, tagArgs) => {
+    const r = await setUp({ config: configJson({ role: 'consumer', home: homePin('vendor/home', '0.2.0'), outputs: [] }) });
+    const at = path.join(r.root, 'vendor/home');
+    await homeRepo(r.root, ['0.1.0']);
+    const pinned = commitAgain(at);
+    const REF = 'izzy-ds-home@0.2.0';
+    git(at, 'tag', ...tagArgs, REF);
+    const file = path.join(r.root, '.izzy-ds/config.json');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('a'.repeat(40), pinned));
+    const home = async () => area(await doctor(r, clean(r.config), { offline: false }), 'home');
+    // unmoved: the pinned commit is compared with the tag's commit, not with an annotated tag's own object
+    expect((await home()).map((i) => i.status)).toEqual(['ok']);
+    fs.writeFileSync(path.join(at, 'more.txt'), 'more (test input)\n');
+    const now = commitAgain(at);
+    git(at, 'tag', '-f', ...tagArgs, REF);
+    const MOVED = `the home's tag ${REF} moved since the sync: pinned commit ${pinned}, now ${now}, so plain sync refuses it; find out why it moved, then, to take the new commit on purpose, run ${STORED_CLI} sync --ref ${REF}`;
+    expect(await home()).toEqual([{ area: 'home', status: 'problem', message: MOVED }]);
+    // a newer release too: each has its own line
+    git(at, 'tag', 'izzy-ds-home@0.3.0');
+    expect((await home()).map((i) => i.message)).toEqual([MOVED, `behind its home: pinned to ${REF}, and the home has izzy-ds-home@0.3.0; run ${STORED_CLI} sync --ref izzy-ds-home@0.3.0`]);
   });
 
   it('a home or both repo has no home item', async () => {
