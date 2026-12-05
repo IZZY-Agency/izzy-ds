@@ -59,7 +59,7 @@ describe('cli exit codes', () => {
       const hook = run(...args);
       expect({ args, status: hook.status, stdout: hook.stdout, stderr: hook.stderr }).toEqual({ args, status: 0, stdout: '', stderr: '' });
     }
-    for (const name of ['update', 'migrate', 'remove', 'doctor']) {
+    for (const name of ['update', 'remove', 'doctor']) {
       for (const args of [[name], [name, '--propose', 'x']]) {
         const r = run(...args);
         expect({ args, status: r.status, stderr: r.stderr }).toEqual({ args, status: 2, stderr: `izzy-ds ${name}: this command isn't built yet in izzy-ds ${VERSION}\n` });

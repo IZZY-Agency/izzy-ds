@@ -12,7 +12,6 @@ import { exitCodeTwo, processIO } from '../command-io.js';
 const notYet = `this command isn't built yet in izzy-ds ${pkg.version}`;
 export const NOT_BUILT = {
   update: { description: 'plan an update of the config or the kit (not built yet)', message: notYet },
-  migrate: { description: 'plan a migration wave (not built yet)', message: notYet },
   remove: { description: 'plan removing izzy-ds (not built yet)', message: notYet },
   doctor: { description: 'diagnose the setup (not built yet)', message: notYet },
 } as const;
