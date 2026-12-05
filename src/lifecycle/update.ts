@@ -23,7 +23,7 @@ import { finalizePlan } from './plan/finalize.js';
 import { loadJournal } from './plan/journal.js';
 import { blockKey, loadManifest } from './plan/manifest.js';
 import { MANIFEST_PATH } from './plan/paths.js';
-import { DEPENDENCY_MANIFESTS, KIT_CREATE_GLOBS, OwnershipError } from './plan/ownership.js';
+import { DEPENDENCY_MANIFESTS, KIT_CREATE_GLOBS, OwnershipError, loadOwnership } from './plan/ownership.js';
 import { assertRunAllowed } from './plan/run.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan, type PlanDraft } from './plan/types.js';
 import { assertRepoTop } from './repo-top.js';
@@ -145,7 +145,10 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   // left out, so an update runs it at most once, and only while the plan keeps an edit of package.json
   const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
   const isInstall = (argv: readonly string[]) => install.kind === 'run' && argv.length === install.command.length && argv.every((a, i) => a === install.command[i]);
-  // 7. each configured adapter's install steps, as an adoption sees them; only the kit's own kinds are kept
+  // 7. each configured adapter's install steps, as an adoption sees them; only the kit's own kinds are kept, and review 1
+  // U06 only within what an update may touch: pins in devDependencies (or the version catalog), a kit file the manifest
+  // records or KIT_CREATE_GLOBS names, a block the manifest records, and an allowlisted run that isn't a build
+  const own = await loadOwnership(root);
   const dependencyManifests = new Set([pkgJsonPath, ...DEPENDENCY_MANIFESTS.slice(1)]);
   let dropped = false;
   for (const p of Object.keys(config.platforms)) {
@@ -161,10 +164,10 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     for (const s of planned) {
       if (s.kind === 'run' && isInstall(s.command)) continue;
       const keep =
-        (s.kind === 'create' && s.owner === 'kit') ||
-        s.kind === 'managed-block' ||
-        (s.kind === 'integrate' && dependencyManifests.has(s.path)) ||
-        (s.kind === 'run' && runAllowed(s.command, compat, pm, packageDir));
+        (s.kind === 'create' && s.owner === 'kit' && (Object.hasOwn(manifest.files, s.path) || own.classify(s.path) === 'kit')) ||
+        (s.kind === 'managed-block' && Object.hasOwn(manifest.blocks, blockKey(s.path, s.marker))) ||
+        (s.kind === 'integrate' && dependencyManifests.has(s.path) && (s.path !== pkgJsonPath || onlyDevDependencies(s.before, s.after))) ||
+        (s.kind === 'run' && !(s.command[0] === 'izzy-ds' && s.command[1] === 'build') && runAllowed(s.command, compat, pm, packageDir));
       if (keep) steps.push(s);
       else dropped = true;
     }
@@ -238,6 +241,20 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   const plan = await finalizePlan(root, draft(notes), pkgRoot, deps.env);
   if (plan.steps.length > 0 || plan.conflicts.length > 0) return plan;
   return finalizePlan(root, draft([UP_TO_DATE, ...notes]), pkgRoot, deps.env);
+}
+
+// True when the two package.json texts differ only inside devDependencies: every other key, value and its order as before.
+function onlyDevDependencies(before: string, after: string): boolean {
+  const rest = (text: string): string | null => {
+    try {
+      const { devDependencies: _, ...other } = JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      return JSON.stringify(other);
+    } catch {
+      return null;
+    }
+  };
+  const was = rest(before);
+  return was !== null && was === rest(after);
 }
 
 // The produced path among `produced` that is the file at `rel` on this disk (the same device and inode, never through a

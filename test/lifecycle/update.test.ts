@@ -30,7 +30,7 @@ import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { printShell, printedWord } from '../../src/lifecycle/shell.js';
-import { planUpdate } from '../../src/lifecycle/update.js';
+import { DROPPED_NOTE, planUpdate } from '../../src/lifecycle/update.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -542,5 +542,40 @@ describe('update, review 1', { timeout: SLOW }, () => {
     ]);
     await applied(r, plan, next);
     expect(read(r.root, team)).toBe('listed by hand (test input)\n');
+  });
+
+  it("U06: keeps from an adapter only dependency pins, known kit files and blocks, and no build run", async () => {
+    const r = await setUp();
+    const pkg = JSON.parse(read(r.root, 'package.json'));
+    const asText = (doc: unknown) => JSON.stringify(doc, null, 2) + '\n';
+    const steps = (ctx: InstallContext): PlanStep[] => {
+      const before = ctx.plannedFiles.get('package.json') ?? read(ctx.root, 'package.json');
+      const now = JSON.parse(before);
+      const pinned = asText({ ...now, devDependencies: { ...now.devDependencies, [TOOL]: '2.0.0' } });
+      return [
+        { kind: 'integrate', path: 'package.json', before, after: pinned, description: 'a tool pin (test input)' },
+        { kind: 'integrate', path: 'package.json', before: pinned, after: asText({ ...JSON.parse(pinned), scripts: { postinstall: 'node x.js' } }), description: 'a script (test input)' },
+        { kind: 'create', path: STUB_FILE, contents: 'web setup (test input)\n', owner: 'kit' }, // a path the manifest records, its file gone
+        { kind: 'create', path: 'src/app/new-thing.ts', contents: 'export {};\n', owner: 'kit' },
+        { kind: 'create', path: '.izzy-ds/web/rendered.spec.mjs', contents: '// a kit file (test input)\n', owner: 'kit' },
+        { kind: 'managed-block', path: 'README.md', marker: 'acme', block: 'A block of an unknown marker (test input).' },
+        { kind: 'run', command: ['izzy-ds', 'build'], description: 'a build (test input)' },
+        { kind: 'run', command: ['izzy-ds', 'tools', 'fetch', 'web'], description: 'a tool fetch (test input)' },
+      ];
+    };
+    fs.rmSync(path.join(r.root, STUB_FILE)); // deleted since setup (test input)
+    const adapter = lifecycleStub('web', { detect: true, installSteps: steps });
+    const plan = await planUpdate(r.root, { createdAt: LATER }, { adapters: [adapter], pkgRoot: pkgRootAt(VERSION), env: r.env });
+    expect(plan.conflicts).toEqual([]);
+    const pkgSteps = plan.steps.flatMap((s) => (s.kind === 'integrate' && s.path === 'package.json' ? [JSON.parse(s.after)] : []));
+    expect(pkgSteps).toHaveLength(1);
+    expect(pkgSteps[0]).toEqual({ ...pkg, devDependencies: { ...pkg.devDependencies, [TOOL]: '2.0.0' } });
+    expect(fileStep(plan, STUB_FILE)?.kind).toBe('create');
+    expect(fileStep(plan, 'src/app/new-thing.ts')).toBeUndefined();
+    expect(fileStep(plan, '.izzy-ds/web/rendered.spec.mjs')?.kind).toBe('create');
+    expect(fileStep(plan, 'README.md')).toBeUndefined();
+    expect(runs(plan)).not.toContainEqual(['izzy-ds', 'build']);
+    expect(runs(plan)).toContainEqual(['izzy-ds', 'tools', 'fetch', 'web']);
+    expect(plan.notes).toContain(DROPPED_NOTE);
   });
 });
