@@ -426,6 +426,8 @@ describe('a stopped or failed remove', { timeout: SLOW }, () => {
     await recordPlan(r.root, plan, r.env);
     const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner(() => 1).runner }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
+    // R03: the install had started, so the outcome names the command that brings node_modules and the lockfile back in line
+    expect((err as ApplyError).message).toContain(`run ${PM_COMMANDS.npm.install.join(' ')} to bring node_modules and the lockfile back in line`);
     expect(await readTreeAndFolders(r.root)).toEqual(before);
     expect(exists(r.root, JOURNAL_PATH)).toBe(true);
     expect(exists(r.root, MANIFEST_PATH)).toBe(true);

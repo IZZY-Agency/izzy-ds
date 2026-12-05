@@ -3880,7 +3880,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${messageOf(err)}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
-    throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})`, { stepIndex: index, restored: outcome.restored, ran });
+    // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
+    // them; the outcome names the package manager's install, which brings them back in line with the restored files
+    const install = plan.command === 'remove' && index !== null ? plan.steps.slice(0, index + 1).findLast((st) => st.kind === 'run') : undefined;
+    const reinstall = install?.kind === 'run' ? `; the install had started, so run ${install.command.join(' ')} to bring node_modules and the lockfile back in line` : '';
+    throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})${reinstall}`, { stepIndex: index, restored: outcome.restored, ran });
   }
 
   if (plan.command === 'remove') await finishRemove(root, journal.entries.at(-1)!, env, record, false); // Task 16: the manifest and the journal last
