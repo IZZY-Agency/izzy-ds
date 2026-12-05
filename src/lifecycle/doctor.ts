@@ -72,7 +72,8 @@ export interface Diagnosis {
 export const DOCTOR_AREAS: readonly DoctorArea[] = ['outputs', 'specs', 'platforms', 'tokens', 'versions', 'hooks', 'trust', 'home', 'styling', 'readiness', 'kit', 'product', 'ci-only'];
 
 const NEXT: Record<Level, Level | null> = { observe: 'baseline', baseline: 'strict', strict: null };
-const RENDERED_NOT_RUN = 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)';
+// readinessArea adds the command whose result doctor reads: `doctor --rendered` (review 1 D19)
+export const RENDERED_NOT_RUN = 'rendered checks not run';
 // A kit file larger than this is not one izzy-ds wrote: it reads as modified, never in full.
 const KIT_FILE_MAX = 16 * 1024 * 1024;
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -410,11 +411,12 @@ async function stylingArea(root: string, config: Config, adapters: readonly Adap
   return out;
 }
 
-function readinessArea(config: Config, report: CheckReport, baselineExists: boolean, rendered: boolean, env: NodeJS.ProcessEnv): DoctorItem[] {
+function readinessArea(config: Config, report: CheckReport, baselineExists: boolean, rendered: boolean, env: NodeJS.ProcessEnv, cli: string): DoctorItem[] {
   return readiness(config, report, baselineExists, rendered ? report : null, env).map((r) => {
     if (r.next === null) return item('readiness', 'info', `${r.scope}: at ${r.level}, the highest level`);
     const move = `${r.scope}: ${r.level} → ${r.next}`;
-    return item('readiness', 'info', r.ready ? `${move} ready` : `${move} not ready: ${r.blockers.join('; ')}`);
+    const blockers = r.blockers.map((b) => (b === RENDERED_NOT_RUN && !rendered ? `${b}; run ${cli} doctor --rendered to run them` : b));
+    return item('readiness', 'info', r.ready ? `${move} ready` : `${move} not ready: ${blockers.join('; ')}`);
   });
 }
 
@@ -559,7 +561,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     await guard('styling', () => stylingArea(root, c, deps.adapters));
     if (report !== null) {
       const r = report;
-      await guard('readiness', async () => readinessArea(c, r, await baselineLoaded(root), opts.rendered, env));
+      await guard('readiness', async () => readinessArea(c, r, await baselineLoaded(root), opts.rendered, env, cli));
     }
   }
   await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, env, deps.pkgRoot));

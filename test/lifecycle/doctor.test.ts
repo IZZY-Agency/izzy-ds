@@ -535,7 +535,7 @@ describe('readiness', () => {
   it('baseline → strict: a pass unit carrying a finding blocks as 1 failing unit', () => {
     const c = at('baseline');
     const rep = report([unit('web:source', 'web', 'source', 'pass', { findings: [fingerprinted('sha256:f2', 'web', 'source', 'raw value (test input)')] })], c);
-    expect(readiness(c, rep, true, rep, {}).find((x) => x.scope === 'web')!.blockers).toEqual(['1 failing unit', 'rendered checks not run (run a full izzy-ds check, or doctor --rendered)']);
+    expect(readiness(c, rep, true, rep, {}).find((x) => x.scope === 'web')!.blockers).toEqual(['1 failing unit', 'rendered checks not run']);
   });
 
   it('baseline → strict: a not-run unit whose finding is baselined blocks as not-run, listed once', () => {
@@ -568,7 +568,7 @@ describe('readiness', () => {
 
 describe('renderedBlockers', () => {
   const c = parseConfig(JSON.stringify(configJson({ platforms: { web: { level: 'baseline', source: ['src/**/*.css'], gaps: [{ unit: 'web:coverage:Button/disabled', reason: 'test: input' }] } } })));
-  const NOT_RAN = ['rendered checks not run (run a full izzy-ds check, or doctor --rendered)'];
+  const NOT_RAN = ['rendered checks not run'];
   const notRun = unit('web:coverage:Button/disabled', 'web', 'rendered', 'not-run');
 
   it('null, an edit-tier report, a scoped one or one without the rendered stage: not run', () => {
@@ -965,5 +965,19 @@ describe('review 1: hooks as update recognises them, and advice that works (D05,
     const items = await doctor(r, clean(r.config));
     expect(problems(items, 'kit').map((i) => i.message)).toContainEqual(expect.stringMatching(/^packageDir my app;x must be '\.' or a relative path/));
     for (const i of items) if (i.area !== 'kit') expect(i.message).not.toContain('my app');
+  });
+});
+
+describe('review 1: the rendered-readiness advice is a command doctor can read the result of (D19)', () => {
+  it('advises doctor --rendered in the stored command form, and the printer rewrites it for the reader', async () => {
+    const r = await setUp({ config: configJson({ platforms: { web: { level: 'baseline', source: ['src/**/*.css'] } } }) });
+    await writeRepoFile(r.root, '.izzy-ds/baseline.json', JSON.stringify({ version: 1, entries: [] }));
+    const web = area(await doctor(r, clean(r.config)), 'readiness').find((i) => i.message.startsWith('web:'))!;
+    expect(web.message).toBe(`web: baseline → strict not ready: rendered checks not run; run ${STORED_CLI} doctor --rendered to run them`);
+    const elsewhere = tempDir('izzy-ds-doctor-cwd-');
+    repos.push(elsewhere);
+    const io = { ...fakeIO(elsewhere, r.env), findRoot: async () => r.root };
+    await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
+    expect(io.stdout.join('')).toContain(`rendered checks not run; run ${cliAt(r.root)} doctor --rendered to run them\n`);
   });
 });
