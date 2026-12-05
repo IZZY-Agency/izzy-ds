@@ -123,14 +123,16 @@ function nothingToRender(): UncoveredUnit {
     reason:
       'no Storybook and no platforms.web.options.rendered, so this app has nothing to render component states with; the rendered checks cannot run. ' +
       'init set web up at baseline for it. The way up: add Storybook (or write your own platforms.web.options.rendered), run init --scaffold again ' +
-      'with the flags you gave it and apply its plan, then remove this gap and set platforms.web.level to "strict"',
+      'with the flags you gave it and apply its plan, then run check over the whole repository and plan the raise with adopt --level web=strict --reason "<who>: <why>"; ' +
+      'applying that plan removes this gap and sets platforms.web.level to "strict"',
     note:
       'Rendered checks are not covered. This app has no Storybook and no platforms.web.options.rendered, so it has nothing to render component states with. ' +
       "The source checks run (stylelint, impeccable and, where the project has it, ESLint); nothing is rendered in a browser: no axe, no screenshots, no pseudo-locale pass. " +
       'To cover the rendered checks, add Storybook (install it in this package, with its .storybook folder), or write platforms.web.options.rendered in .izzy-ds/config.json ' +
       'yourself (a build, a server and a gallery of component states). Then run init --scaffold again with the flags you gave it and apply its plan: it writes ' +
       "Storybook's rendered options and the izzy-ds Storybook decorator, and installs the tools the rendered checks drive. " +
-      'Then remove this gap from platforms.web.gaps and set platforms.web.level to "strict".',
+      'Then run check over the whole repository and plan the raise with adopt --level web=strict --reason "<who>: <why>"; ' +
+      'applying that plan removes this gap from platforms.web.gaps and sets platforms.web.level to "strict".',
   };
 }
 
