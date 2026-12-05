@@ -18,110 +18,190 @@ const pkg = JSON.parse(read('package.json')) as { version: string; files: string
 const WORKFLOW_DIR = '.github/workflows';
 const RELEASE = '.github/workflows/release.yml';
 const releaseRaw = existsSync(path.join(ROOT, RELEASE)) ? read(RELEASE) : '';
-const release = (parse(releaseRaw) ?? {}) as { on?: any; permissions?: unknown; jobs?: Record<string, any> };
-const jobs = release.jobs ?? {};
-const steps = (job: string): any[] => jobs[job]?.steps ?? [];
 const actionOf = (step: any) => String(step.uses ?? '').split('@')[0];
 const MANIFEST_SCRIPT = 'scripts/write-native-manifest.mjs';
 const VERSION_SCRIPT = 'scripts/check-release-version.mjs';
-const UNPACK = 'for f in native-staging/native-*.tar; do [ -e "$f" ] || continue; tar -xf "$f"; done';
 
 const write = writeAt;
 
+/** Every way `text` (a release.yml) breaks the release contract (review 1 of PR #80, L01-L03, L15, L16); [] when none. */
+function releaseProblems(text: string): string[] {
+  const p: string[] = [];
+  const wf = (parse(text) ?? {}) as Record<string, any>;
+  const jobs = (wf.jobs ?? {}) as Record<string, any>;
+  const eq = (what: string, got: unknown, want: unknown) => {
+    if (JSON.stringify(got) !== JSON.stringify(want)) p.push(`${what} is ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+  };
+  const sorted = (xs: unknown) => (Array.isArray(xs) ? [...xs].map(String).sort() : xs);
+  const sig = (s: any) => (s.uses ? `uses ${actionOf(s)}` : `run ${String(s.run ?? '').trim().split('\n')[0]}`);
+  eq('on', wf.on, { push: { tags: ['v*'] } });
+  eq('the top-level permissions', wf.permissions, {});
+  eq('concurrency', wf.concurrency, { group: 'release', 'cancel-in-progress': false, queue: 'max' });
+  const natives = Object.keys(jobs).filter((id) => !['verify', 'pack', 'publish'].includes(id));
+  for (const id of ['verify', 'pack', 'publish']) if (!(id in jobs)) p.push(`no ${id} job`);
+  // nothing may skip a required check or let a job run past a failed or skipped one
+  if (/\b(?:always|failure|cancelled|success)\s*\(/.test(text)) p.push('a status function in a condition');
+  if (text.includes('continue-on-error')) p.push('continue-on-error');
+  for (const [id, job] of Object.entries(jobs)) {
+    if (id !== 'verify' && 'if' in job) p.push(`${id} has an if`);
+    for (const s of job.steps ?? []) if ('if' in s) p.push(`a step of ${id} has an if`);
+    if (typeof job['timeout-minutes'] !== 'number') p.push(`${id} has no numeric timeout-minutes`);
+    if (id !== 'publish' && ('environment' in job || JSON.stringify(job).includes('id-token') || JSON.stringify(job).includes('npm publish')))
+      p.push(`${id} has an environment, id-token or npm publish`);
+    for (const s of job.steps ?? []) {
+      if (s.uses && !/@[0-9a-f]{40}$/.test(s.uses)) p.push(`${id}: ${s.uses} is not pinned by SHA`);
+      if (actionOf(s) === 'actions/checkout' && s.with?.['persist-credentials'] !== false) p.push(`${id}: a checkout persists credentials`);
+      if (actionOf(s) === 'actions/setup-node' && s.with?.['package-manager-cache'] !== false) p.push(`${id}: setup-node may cache`);
+      if (s.with && 'cache' in s.with) p.push(`${id}: a step caches`);
+    }
+  }
+  eq('verify.if', jobs.verify?.if, "github.ref_type == 'tag' && github.ref_protected");
+  eq('verify.permissions', jobs.verify?.permissions, { contents: 'read', actions: 'read' });
+  eq('pack.permissions', jobs.pack?.permissions, { contents: 'read' });
+  eq('publish.permissions', jobs.publish?.permissions, { contents: 'read', 'id-token': 'write' });
+  eq('publish.environment', jobs.publish?.environment, 'npm-release');
+  eq('pack.needs', sorted(jobs.pack?.needs), ['verify', ...natives].sort());
+  eq('publish.needs', sorted(jobs.publish?.needs), ['pack', 'verify']);
+  eq('verify steps', (jobs.verify?.steps ?? []).map(sig), [
+    'uses actions/checkout',
+    'uses actions/setup-node',
+    'run node scripts/check-release-version.mjs "$GITHUB_REF_NAME"',
+    'run git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
+    'run conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=1" --jq \'.workflow_runs[0].conclusion // "no run"\')"',
+  ]);
+  eq('verify checkout depth', jobs.verify?.steps?.[0]?.with?.['fetch-depth'], 0);
+  if (!String(jobs.verify?.steps?.[4]?.run ?? '').includes('if [ "$conclusion" != success ]; then')) p.push('the CI check does not fail unless the run succeeded');
+  eq('pack steps', (jobs.pack?.steps ?? []).map(sig), [
+    'uses actions/checkout',
+    'uses actions/setup-node',
+    'run npm ci',
+    'run npm run typecheck',
+    'run npm run build',
+    'run npm test',
+    'uses actions/download-artifact',
+    'run node scripts/unpack-native.mjs native-staging',
+    'run node scripts/write-native-manifest.mjs',
+    'run node scripts/write-native-manifest.mjs --check',
+    'run mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"',
+    'run node scripts/check-packed.mjs "$RUNNER_TEMP/pack.json"',
+    'run version="${GITHUB_REF_NAME#v}"',
+    'run IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts',
+    'run name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"',
+    'uses actions/upload-artifact',
+  ]);
+  const smoke = String(jobs.pack?.steps?.[12]?.run ?? '');
+  for (const part of ['npm install --prefix "$smoke" --ignore-scripts', '"$smoke/node_modules/.bin/izzy-ds" --version', 'if [ "$printed" != "$version" ]; then'])
+    if (!smoke.includes(part)) p.push(`the smoke test lacks ${part}`);
+  eq('the native download', jobs.pack?.steps?.[6]?.with, { pattern: 'native-*.tar', 'merge-multiple': true, path: 'native-staging' });
+  eq('pack.outputs', jobs.pack?.outputs, { tarball: '${{ steps.tarball.outputs.name }}', sha256: '${{ steps.tarball.outputs.sha256 }}' });
+  eq('the tarball upload', jobs.pack?.steps?.[15]?.with, { path: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', archive: false, 'if-no-files-found': 'error' });
+  // publish runs no repository code: no checkout, no install, no build, no script
+  eq('publish steps', (jobs.publish?.steps ?? []).map(sig), [
+    'uses actions/setup-node',
+    'uses actions/download-artifact',
+    'run echo "$SHA256  $TARBALL" | sha256sum --check --strict',
+    'run npm publish "$TARBALL" --ignore-scripts',
+  ]);
+  eq('publish setup-node', jobs.publish?.steps?.[0]?.with, { 'node-version': read('.nvmrc').trim(), 'registry-url': 'https://registry.npmjs.org', 'package-manager-cache': false });
+  eq('publish download', jobs.publish?.steps?.[1]?.with, { name: '${{ needs.pack.outputs.tarball }}', path: '${{ runner.temp }}/package' });
+  eq('publish sha check env', jobs.publish?.steps?.[2]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}', SHA256: '${{ needs.pack.outputs.sha256 }}' });
+  eq('publish env', jobs.publish?.steps?.[3]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}' });
+  // the native-job contract (Plans 5-6; none in 0.1)
+  for (const id of natives) {
+    const platform = /^native-([a-z][a-z0-9-]*)$/.exec(id)?.[1];
+    if (platform === undefined) {
+      p.push(`${id} is not a native-<platform> job`);
+      continue;
+    }
+    const job = jobs[id];
+    if (!(Array.isArray(job.needs) ? job.needs : [job.needs]).includes('verify')) p.push(`${id} does not need verify`);
+    eq(`${id}.permissions`, job.permissions, { contents: 'read' });
+    if (JSON.stringify(job).includes('write-native-manifest')) p.push(`${id} writes the native manifest`);
+    if (!(job.steps ?? []).some((s: any) => String(s.run ?? '').includes(`tar --format=ustar -cf native-${platform}.tar native-dist/${platform}`)))
+      p.push(`${id} does not make native-${platform}.tar with tar --format=ustar`);
+    const uploads = (job.steps ?? []).filter((s: any) => actionOf(s) === 'actions/upload-artifact');
+    eq(`${id} uploads`, uploads.map((s: any) => s.with), [{ path: `native-${platform}.tar`, archive: false, 'if-no-files-found': 'error' }]);
+  }
+  return p;
+}
+
+// A native job that meets the contract (test input for the mutants below; Plans 5-6 add the real ones).
+const NATIVE_JOB = `  native-ios:
+    needs: [verify]
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: ${ACTION_PINS.checkout.uses} # v7.0.1
+        with:
+          persist-credentials: false
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: native-ios.tar
+          archive: false
+          if-no-files-found: error
+`;
+const withNative = (text: string, job: string = NATIVE_JOB) =>
+  `${text.replace('  pack:\n    needs: [verify]\n', '  pack:\n    needs: [verify, native-ios]\n')}${job}`;
+
 describe('release.yml', () => {
-  it('runs only on a pushed v* tag, with no permission at the top level', () => {
-    expect(release.on).toEqual({ push: { tags: ['v*'] } });
-    expect(release.permissions).toEqual({});
+  it('meets the release contract', () => {
+    expect(releaseProblems(releaseRaw)).toEqual([]);
   });
 
-  it('gives id-token: write to the publish job only, through the npm-release environment, after a protected-ref check', () => {
-    expect(Object.keys(jobs)).toEqual(expect.arrayContaining(['verify', 'publish']));
-    for (const [id, job] of Object.entries(jobs)) {
-      if (id === 'publish') expect(job.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
-      else expect(JSON.stringify(job), id).not.toContain('id-token');
-    }
-    expect(jobs.publish.environment).toBe('npm-release');
-    expect(String(jobs.verify.if)).toContain('github.ref_protected');
-    expect(String(jobs.verify.if)).toContain("github.ref_type == 'tag'");
-    expect(jobs.verify.permissions).toEqual({ contents: 'read' });
-    expect(jobs.publish.needs).toContain('verify');
+  it('accepts a native job that meets the contract, listed in pack.needs', () => {
+    const text = withNative(releaseRaw);
+    expect(text).toContain('needs: [verify, native-ios]');
+    expect(releaseProblems(text)).toEqual([]);
   });
 
-  it('pins every action by SHA, never persists checkout credentials, bounds every job and caches nothing', () => {
-    expect(Object.keys(jobs).length).toBeGreaterThan(0);
-    for (const [id, job] of Object.entries(jobs)) {
-      expect(typeof job['timeout-minutes'], id).toBe('number');
-      for (const step of job.steps ?? []) {
-        if (step.uses !== undefined) expect(step.uses, id).toMatch(/^[^@\s]+@[0-9a-f]{40}$/);
-        if (actionOf(step) === 'actions/checkout') expect(step.with?.['persist-credentials'], id).toBe(false);
-        expect(step.with?.cache, id).toBeUndefined();
-        if (actionOf(step) === 'actions/setup-node') expect(step.with?.['package-manager-cache'], id).toBe(false);
-      }
-    }
+  // Each mutant is a release.yml the contract must refuse.
+  const swap = (from: string, to: string) => (t: string) => {
+    expect(t, from).toContain(from);
+    return t.replace(from, to);
+  };
+  const mutants: [string, (t: string) => string][] = [
+    ['the protection condition weakened', swap("github.ref_type == 'tag' && github.ref_protected", "github.ref_type == 'tag' || github.ref_protected")],
+    ['the protection condition dropped', swap("    if: github.ref_type == 'tag' && github.ref_protected\n", '')],
+    ['verify run always', swap("github.ref_type == 'tag' && github.ref_protected", "always() && github.ref_protected")],
+    ['publish run whatever pack did', swap('  publish:\n    needs: [verify, pack]\n', "  publish:\n    if: ${{ !cancelled() }}\n    needs: [verify, pack]\n")],
+    ['publish with a plain condition', swap('  publish:\n    needs: [verify, pack]\n', "  publish:\n    if: github.ref_type == 'tag'\n    needs: [verify, pack]\n")],
+    ['a step condition in pack', swap('      - run: npm test\n', "      - if: github.event_name == 'push'\n        run: npm test\n")],
+    ['continue-on-error on a check', swap('      - run: npm test\n', '      - run: npm test\n        continue-on-error: true\n')],
+    ['publish not needing verify', swap('needs: [verify, pack]', 'needs: [pack]')],
+    ['pack not needing verify', swap('  pack:\n    needs: [verify]\n', '  pack:\n    needs: []\n')],
+    ['no exact-commit CI check', swap('&event=push&branch=main&per_page=1', '&per_page=1')],
+    ['no main ancestry check', swap('      - name: the tagged commit is on main\n        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main\n', '')],
+    ['a shallow verify checkout', swap('          fetch-depth: 0\n', '')],
+    ['a checkout in publish', swap('    steps:\n      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: ', `    steps:\n      - uses: ${ACTION_PINS.checkout.uses} # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: `)],
+    ['an install in publish', swap('        run: npm publish "$TARBALL" --ignore-scripts', '        run: npm ci && npm publish "$TARBALL" --ignore-scripts')],
+    ['publish without the sha256 check', swap('        run: echo "$SHA256  $TARBALL" | sha256sum --check --strict', '        run: echo "$SHA256"')],
+    ['id-token in pack', swap('    permissions:\n      contents: read\n    outputs:', "    permissions:\n      contents: read\n      id-token: write\n    outputs:")],
+    ['the pending queue dropped', swap('  queue: max\n', '')],
+    ['no smoke test', swap('          npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/package/izzy-ds-$version.tgz"\n', '')],
+    ['no tests before packing', swap('      - run: npm test\n', '')],
+    ['the unchecked tar loop back', swap('      - run: node scripts/unpack-native.mjs native-staging\n', '      - run: for f in native-staging/native-*.tar; do tar -xf "$f"; done\n')],
+  ];
+  const nativeMutants: [string, string][] = [
+    ['a native job not needing verify', NATIVE_JOB.replace('    needs: [verify]\n', '    needs: []\n')],
+    ['a native job whose missing artifact passes', NATIVE_JOB.replace('if-no-files-found: error', 'if-no-files-found: warn')],
+    ['a native job packing with the default tar format', NATIVE_JOB.replace('tar --format=ustar -cf', 'tar -cf')],
+    ['a native job writing the manifest', NATIVE_JOB.replace('      - run: COPYFILE_DISABLE', '      - run: node scripts/write-native-manifest.mjs\n      - run: COPYFILE_DISABLE')],
+    ['a native job with id-token', NATIVE_JOB.replace('      contents: read\n', '      contents: read\n      id-token: write\n')],
+  ];
+  it.each(mutants)('refuses a release.yml with %s', (_name, mutate) => {
+    const text = mutate(releaseRaw);
+    expect(text).not.toBe(releaseRaw);
+    expect(releaseProblems(text)).not.toEqual([]);
   });
-
-  it('verifies the tag, the types and the suite, building before the tests (the stylelint tests load dist/)', () => {
-    expect(steps('verify').map((s) => s.run ?? actionOf(s))).toEqual([
-      'actions/checkout',
-      'actions/setup-node',
-      'npm ci',
-      'node scripts/check-release-version.mjs "$GITHUB_REF_NAME"',
-      'npm run typecheck',
-      'npm run build',
-      'npm test',
-    ]);
+  it.each(nativeMutants)('refuses %s', (_name, job) => {
+    expect(job).not.toBe(NATIVE_JOB);
+    expect(releaseProblems(withNative(releaseRaw, job))).not.toEqual([]);
   });
-
-  it('publishes in the fixed order: build, download and unpack the native tars, write and check the manifest, publish', () => {
-    const publish = steps('publish');
-    expect(publish.map((s) => s.run ?? actionOf(s))).toEqual([
-      'actions/checkout',
-      'actions/setup-node',
-      'npm ci',
-      'npm run build',
-      'actions/download-artifact',
-      UNPACK,
-      `node ${MANIFEST_SCRIPT}`,
-      `node ${MANIFEST_SCRIPT} --check`,
-      'npm publish',
-    ]);
-    expect(publish[1].with?.['registry-url']).toBe('https://registry.npmjs.org');
-    expect(publish[4].with).toEqual({ pattern: 'native-*.tar', 'merge-multiple': true, path: 'native-staging' });
-  });
-
-  it('holds every other job to the native-job contract (none in 0.1)', () => {
-    for (const [id, job] of Object.entries(jobs)) {
-      if (id === 'verify' || id === 'publish') continue;
-      const platform = /^native-([a-z0-9-]+)$/.exec(id)?.[1];
-      expect(platform, id).toBeDefined();
-      expect(jobs.publish.needs, id).toContain(id);
-      expect(job.permissions, id).toEqual({ contents: 'read' });
-      expect(job.environment, id).toBeUndefined();
-      const text = JSON.stringify(job.steps ?? []);
-      expect(text, id).not.toContain('npm publish');
-      expect(text, id).not.toContain('write-native-manifest');
-      const uploads = (job.steps ?? []).filter((s: any) => actionOf(s) === 'actions/upload-artifact');
-      expect(uploads.length, id).toBe(1);
-      expect(uploads[0].with?.path, id).toBe(`native-${platform}.tar`);
-      expect(uploads[0].with?.archive, id).toBe(false);
-    }
-  });
-
-  it.skipIf(process.platform === 'win32')('unpacks a native tar with its executable bit, and passes with no tar at all', () => {
-    // test input: one native file, executable, packed the way a native job packs it
-    const src = tempDir('izzy-release-tar-src-');
-    write(src, 'native-dist/ios/tool', '#!/bin/sh\necho test input\n');
-    chmodSync(path.join(src, 'native-dist/ios/tool'), 0o755);
-    const work = tempDir('izzy-release-tar-');
-    mkdirSync(path.join(work, 'native-staging'));
-    execFileSync('tar', ['-cf', path.join(work, 'native-staging/native-ios.tar'), 'native-dist/ios'], { cwd: src });
-    const loop = steps('publish').find((s) => typeof s.run === 'string' && s.run.includes('tar -xf'))?.run;
-    expect(loop).toBe(UNPACK);
-    // GitHub's default shell for `run` on Linux: bash -e
-    execFileSync('bash', ['-e', '-c', loop], { cwd: work });
-    expect(statSync(path.join(work, 'native-dist/ios/tool')).mode & 0o111).toBe(0o111);
-    const empty = tempDir('izzy-release-notar-');
-    expect(spawnSync('bash', ['-e', '-c', loop], { cwd: empty }).status).toBe(0);
+  it('refuses a native job left out of pack.needs', () => {
+    expect(releaseProblems(`${releaseRaw}${NATIVE_JOB}`)).not.toEqual([]);
   });
 
   it('is the only workflow that can publish', () => {
