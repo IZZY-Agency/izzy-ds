@@ -138,6 +138,10 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     if ('kind' in dep) steps.push(dep);
     else conflicts.push(dep);
   }
+  // the one package-manager install of the plan (step 10); review 1 U01: an adapter's own install of the same folder is
+  // left out, so an update runs it at most once, and only while the plan keeps an edit of package.json
+  const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
+  const isInstall = (argv: readonly string[]) => install.kind === 'run' && argv.length === install.command.length && argv.every((a, i) => a === install.command[i]);
   // 7. each configured adapter's install steps, as an adoption sees them; only the kit's own kinds are kept
   const dependencyManifests = new Set([pkgJsonPath, ...DEPENDENCY_MANIFESTS.slice(1)]);
   let dropped = false;
@@ -152,6 +156,7 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
       throw e;
     }
     for (const s of planned) {
+      if (s.kind === 'run' && isInstall(s.command)) continue;
       const keep =
         (s.kind === 'create' && s.owner === 'kit') ||
         s.kind === 'managed-block' ||
@@ -185,7 +190,6 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     for (const f of findings) if (repair.includes(f.agent) && f.message !== null) notes.push(f.state === 'drift' ? `error: ${f.message}` : f.message);
   }
   // 10. the package manager's install, while the plan keeps an edit of package.json: the lockfile changes only through it
-  const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
   steps.push(install);
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[] }) => s === install && !decided.steps.some((k) => k.kind === 'integrate' && k.path === pkgJsonPath);
 

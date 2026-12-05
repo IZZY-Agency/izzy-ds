@@ -11,6 +11,8 @@ import { applyCommand, type ConfirmDeps } from '../../src/cli/commands/apply.js'
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { updateCommand } from '../../src/cli/commands/update.js';
 import { buildProgram } from '../../src/cli/program.js';
+import { adapters as registeredAdapters } from '../../src/adapters/index.js';
+import type { Adapter } from '../../src/core/adapter.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { loadCompat } from '../../src/core/compat.js';
 import { packageRoot } from '../../src/core/package-root.js';
@@ -103,7 +105,7 @@ async function applied(r: Repo, plan: Plan, pkgRoot = r.pkg): Promise<void> {
 }
 
 /** A repo set up by izzy-ds `version` (wire, then setup), every plan applied (test inputs throughout). */
-async function setUp(o: { version?: string; pm?: Pm; stub?: StubOpts; pkgJson?: Record<string, unknown> } = {}): Promise<Repo> {
+async function setUp(o: { version?: string; pm?: Pm; stub?: StubOpts; pkgJson?: Record<string, unknown>; files?: Record<string, string>; adapters?: readonly Adapter[] } = {}): Promise<Repo> {
   const root = await copyFixture('basic');
   fs.rmSync(path.join(root, CONFIG_PATH));
   const pm = o.pm ?? 'npm';
@@ -111,10 +113,11 @@ async function setUp(o: { version?: string; pm?: Pm; stub?: StubOpts; pkgJson?: 
   write(root, 'PRODUCT.md', PRODUCT);
   write(root, 'package.json', JSON.stringify(pkgJson, null, 2) + '\n');
   write(root, LOCKS[pm][0], LOCKS[pm][1]);
+  for (const [p, t] of Object.entries(o.files ?? {})) write(root, p, t);
   const r: Repo = { root, env: userEnv(), pkg: pkgRootAt(o.version ?? VERSION) };
   await applied(r, await planWire(root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], pkgRoot: r.pkg, env: r.env }));
   const setup: SetupOptions = { createdAt: PLANNED, mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', owners: [OWNER], prefix: 'fx', agents: ['claude-code'] };
-  await applied(r, await planSetup(root, setup, { adapters: [webStub(o.stub)], pkgRoot: r.pkg, env: r.env }));
+  await applied(r, await planSetup(root, setup, { adapters: o.adapters ?? [webStub(o.stub)], pkgRoot: r.pkg, env: r.env }));
   return r;
 }
 
@@ -369,6 +372,23 @@ describe('update, review 1', { timeout: SLOW }, () => {
     const plan = await update(r, next);
     expect(fileStep(plan, '.claude/skills/izzy-ds/unslop.md')).toBeUndefined();
     expect(plan.notes.some((n) => n.includes('.claude/skills/izzy-ds/unslop.md') && n.includes('Unslop.md'))).toBe(true);
+  });
+
+  // the Astro web project of test/fixtures/web-install-astro (test input), set up through the registered adapters
+  const ASTRO = path.join(import.meta.dirname, '../fixtures/web-install-astro');
+  const astroFiles = () => Object.fromEntries(['package.json', 'package-lock.json', 'astro.config.mjs', 'src/components/SkipLink.astro'].map((p) => [p, read(ASTRO, p)]));
+  const realUpdate = (r: Repo, pkgRoot: string) => planUpdate(r.root, { createdAt: LATER }, { adapters: registeredAdapters, pkgRoot, env: r.env });
+  it('U01: with the real web adapter, a template-only update runs no install, and a pin bump runs exactly one', async () => {
+    const r = await setUp({ version: '9.9.8', files: astroFiles(), adapters: registeredAdapters });
+    const same = pkgRootAt('9.9.8');
+    write(same, 'templates/specs/component.md', read(same, 'templates/specs/component.md') + '\nA new template line (test input).\n');
+    const templateOnly = await realUpdate(r, same);
+    expect(templateOnly.conflicts).toEqual([]);
+    expect(fileStep(templateOnly, '.izzy-ds/templates/specs/component.md')).toBeDefined();
+    expect(runs(templateOnly)).toEqual([]);
+    const bump = await realUpdate(r, pkgRootAt('9.9.9'));
+    expect(bump.conflicts).toEqual([]);
+    expect(runs(bump)).toEqual([PM_COMMANDS.npm.install]);
   });
 
   it('U03: an update plan binds the config it was computed from; apply refuses it once the config changed', async () => {
