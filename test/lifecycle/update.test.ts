@@ -452,7 +452,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
     const plan = await update(r, next);
     expect(fileStep(plan, HOST)).toBeUndefined();
     expect(plan.conflicts).toEqual([]);
-    expect(hostNotes(plan)).toEqual([`${HOST}: the izzy-ds hook group is kept as the team set it (matcher, timeout)`]);
+    expect(hostNotes(plan)).toEqual([`${HOST}: the izzy-ds hook is kept as the team set it (matcher, timeout)`]);
     await applied(r, plan, next);
     expect(read(r.root, HOST)).toBe(team);
   });
@@ -482,7 +482,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect(plan.conflicts).toEqual([]);
     expect(fileStep(plan, '.izzy-ds/templates/specs/component.md')).toBeDefined();
     expect(hostNotes(plan)).toEqual([
-      `${HOST}: the izzy-ds hook group is kept as the team set it (timeout), so update doesn't change its command; set it by hand to "command": "node", "args": ${JSON.stringify(planned.args)}`,
+      `${HOST}: the izzy-ds hook is kept as the team set it (timeout), so update doesn't change its command; set it by hand to "command": "node", "args": ${JSON.stringify(planned.args)}`,
     ]);
     await applied(r, plan, next);
     expect(read(r.root, HOST)).toBe(team);
@@ -499,7 +499,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
     if (!('kind' in other) || other.kind !== 'integrate') throw new Error('no step');
     doc.hooks.PostToolUse[0].hooks = JSON.parse(other.after).hooks.PostToolUse[0].hooks;
     expect(updateHookStep('codex', JSON.stringify(doc))).toEqual({
-      note: `.codex/hooks.json: the izzy-ds hook group is kept as the team set it (matcher), so update doesn't change its command; set it by hand to "command": ${JSON.stringify(planned.command)}, "commandWindows": ${JSON.stringify(planned.commandWindows)}`,
+      note: `.codex/hooks.json: the izzy-ds hook is kept as the team set it (matcher), so update doesn't change its command; set it by hand to "command": ${JSON.stringify(planned.command)}, "commandWindows": ${JSON.stringify(planned.commandWindows)}`,
     });
   });
 
@@ -657,5 +657,41 @@ describe('update, review 1', { timeout: SLOW }, () => {
     expect((await at('9.9.9-rc.2')).notes).toContain('up to date');
     expect((await at('9.9.9')).kitVersion).toBe('9.9.9');
     await expect(at('9.9.9-rc.1')).rejects.toThrow('installed izzy-ds 9.9.9-rc.1 is older than the one that set up this repo (9.9.9-rc.2)');
+  });
+
+  const handlerOf = (agent: 'claude-code' | 'codex', packageDir = '.') => {
+    const merged = hookConfigStep(agent, null, packageDir);
+    if (!('kind' in merged) || merged.kind !== 'integrate') throw new Error('no step');
+    return JSON.parse(merged.after).hooks.PostToolUse[0] as { matcher: string; hooks: Record<string, unknown>[] };
+  };
+  const hostWith = (group: unknown) => JSON.stringify({ hooks: { PostToolUse: [group] } }, null, 2) + '\n';
+
+  it('V02: a Claude handler the team extended is kept and never duplicated, and a stale command is named', async () => {
+    const r = await setUp();
+    writeHost(r.root, (g) => Object.assign(g.hooks[0]!, { async: true })); // a team field (test input)
+    const kept = await update(r, pkgRootAt(VERSION));
+    expect(fileStep(kept, HOST)).toBeUndefined();
+    expect(hostNotes(kept)).toEqual([`${HOST}: the izzy-ds hook is kept as the team set it (async)`]);
+    writeHost(r.root, stale);
+    const plan = await update(r, pkgRootAt(VERSION));
+    expect(fileStep(plan, HOST)).toBeUndefined();
+    const planned = handlerOf('claude-code').hooks[0]!;
+    expect(hostNotes(plan)).toEqual([
+      `${HOST}: the izzy-ds hook is kept as the team set it (async), so update doesn't change its command; set it by hand to "command": "node", "args": ${JSON.stringify(planned['args'])}`,
+    ]);
+  });
+
+  it('V02: a Codex handler with a team field, or whose two commands name different paths, is never duplicated', () => {
+    const group = handlerOf('codex');
+    const planned = group.hooks[0]!;
+    const other = handlerOf('codex', 'old').hooks[0]!; // another packageDir's commands (test input)
+    const fields = `"command": ${JSON.stringify(planned['command'])}, "commandWindows": ${JSON.stringify(planned['commandWindows'])}`;
+    const CODEX = '.codex/hooks.json';
+    expect(updateHookStep('codex', hostWith({ ...group, hooks: [{ ...planned, async: true }] }))).toEqual({ note: `${CODEX}: the izzy-ds hook is kept as the team set it (async)` });
+    for (const mixed of [{ ...planned, commandWindows: other['commandWindows'] }, { ...planned, command: other['command'] }]) {
+      expect(updateHookStep('codex', hostWith({ ...group, hooks: [mixed] }))).toEqual({
+        note: `${CODEX}: the izzy-ds hook is kept as it is, so update doesn't change its command; set it by hand to ${fields}`,
+      });
+    }
   });
 });

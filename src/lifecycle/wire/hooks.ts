@@ -163,37 +163,60 @@ const commandOf = (agent: HookAgent, h: Record<string, unknown>): string =>
 
 const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-// The host's izzy-ds handlers of `agent`'s kind: whether every one runs the planned command, and what the team changed
-// around them (the group's matcher, event, other keys and handlers; the handler's other fields). Null when there is none.
-function kitHandlersOn(agent: HookAgent, doc: unknown, packageDir: string): { current: boolean; changed: string[] } | null {
+// Whether `h` runs the kit's command, current or stale (another packageDir), whatever else the team set on it: what an
+// update takes for the kit's handler, so it never adds a second one (review 2 V02). Removal stays strict
+// (isKitHookHandler). Codex has two commands; either one being the kit's is enough.
+function runsKitCommand(agent: HookAgent, h: Record<string, unknown>): boolean {
+  const isScript = (path: unknown, root: string) => typeof path === 'string' && path.startsWith(root) && path.endsWith(IZZY_HOOK_MARKER);
+  if (agent === 'claude-code') {
+    const args = h['args'];
+    const tail = ['hook', '--agent', 'claude-code', '--source', 'project'];
+    return h['command'] === 'node' && Array.isArray(args) && args.length === tail.length + 1 && isScript(args[0], `${PROJECT_DIR}/`) && tail.every((a, i) => args[i + 1] === a);
+  }
+  const between = (v: unknown, head: string, end: string) => typeof v === 'string' && v.startsWith(head) && v.includes(`${IZZY_HOOK_MARKER}${end}`) && v.endsWith(end);
+  return (
+    between(h['command'], 'F="$(git rev-parse --show-toplevel)/', '"; [ ! -f "$F" ] || node "$F" hook --agent codex') ||
+    between(h['commandWindows'], 'node ', ' hook --agent codex')
+  );
+}
+
+// The host's izzy-ds handlers of `agent`: whether every one runs the planned command, whether every one is in the exact
+// shape the kit writes (a merge replaces only that), and what the team changed around them (the group's matcher, event,
+// other keys and handlers; the handler's other fields). Null when there is none.
+function kitHandlersOn(agent: HookAgent, doc: unknown, packageDir: string): { current: boolean; exact: boolean; changed: string[] } | null {
   const planned = handlerFor(agent, packageDir);
+  const commandKeys = agent === 'claude-code' ? ['command', 'args'] : ['command', 'commandWindows'];
   const changed = new Set<string>();
   let found = false;
   let current = true;
+  let exact = true;
   for (const [event, list] of Object.entries(objectOf(objectOf(doc)['hooks']))) {
     for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
       const group = objectOf(entry);
-      const bare = isKitHookHandler(entry);
+      const bare = runsKitCommand(agent, group);
       const handlers = bare ? [entry] : Array.isArray(group['hooks']) ? (group['hooks'] as unknown[]) : [];
-      const mine = handlers.filter((h) => isKitHookHandler(h) && (objectOf(h)['command'] === 'node') === (agent === 'claude-code')).map(objectOf);
+      const mine = handlers.map(objectOf).filter((h) => runsKitCommand(agent, h));
       if (mine.length === 0) continue;
       found = true;
       if (event !== EVENT) changed.add('event');
       if (bare || group['matcher'] !== MATCHERS[agent]) changed.add('matcher');
       if (!bare) for (const k of Object.keys(group)) if (!KIT_GROUP_KEYS.has(k)) changed.add(JSON.stringify(k));
-      if (!handlers.every((h) => isKitHookHandler(h))) changed.add('its other handlers');
+      if (mine.length < handlers.length) changed.add('its other handlers');
       for (const h of mine) {
         if (commandOf(agent, h) !== commandOf(agent, planned)) current = false;
-        for (const k of ['timeout', 'statusMessage']) if (h[k] !== planned[k]) changed.add(k);
+        if (!isKitHookHandler(h)) exact = false;
+        for (const k of new Set([...Object.keys(planned), ...Object.keys(h)])) {
+          if (!commandKeys.includes(k) && JSON.stringify(h[k]) !== JSON.stringify(planned[k])) changed.add(k);
+        }
       }
     }
   }
-  return found ? { current, changed: [...changed] } : null;
+  return found ? { current, exact, changed: [...changed] } : null;
 }
 
 /**
- * What an update does with a hook host that exists (review 1 U02). The command is the kit's; every other field of an
- * izzy-ds hook group the team set is theirs. With no izzy-ds handler the group is merged in as setup does it. A planned
+ * What an update does with a hook host that exists (review 1 U02, review 2 V02). The command is the kit's; every other
+ * field of an izzy-ds hook group or handler the team set is theirs. With no izzy-ds handler the group is merged in as setup does it. A planned
  * command already there leaves the group alone, a different one is replaced only where the rest is the kit's default,
  * and otherwise the note names the command to set by hand.
  */
@@ -203,9 +226,9 @@ export function updateHookStep(agent: HookAgent, current: string | null | typeof
   if (!('kind' in made) || typeof current !== 'string') return { made };
   const on = kitHandlersOn(agent, JSON.parse(current), packageDir);
   if (on === null) return { made };
-  const kept = `${HOSTS[agent]}: the izzy-ds hook group is kept as the team set it (${on.changed.join(', ')})`;
+  const kept = `${HOSTS[agent]}: the izzy-ds hook is kept ${on.changed.length === 0 ? 'as it is' : `as the team set it (${on.changed.join(', ')})`}`;
   if (on.current) return on.changed.length === 0 ? {} : { note: kept };
-  if (on.changed.length === 0) return { made };
+  if (on.changed.length === 0 && on.exact) return { made };
   return { note: `${kept}, so update doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
 }
 
