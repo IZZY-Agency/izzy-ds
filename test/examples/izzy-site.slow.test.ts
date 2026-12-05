@@ -45,6 +45,19 @@ describe('a missing URL', () => {
   });
 });
 
+describe('the root', () => {
+  // review E08: Astro's redirect page had its own English text, no lang and a two-second delay
+  it('is a page of the site in the source locale that sends the reader to its home at once', () => {
+    const html = page('index.html');
+    const t = catalog('en');
+    expect(html).toMatch(/<html lang="en"/);
+    expect(html).toContain(`<title>${t['services.pageTitle'].replace('&', '&amp;')}</title>`);
+    expect(html).toMatch(/<meta http-equiv="refresh" content="0;url=\/en\/services\/"/);
+    expect(html).toMatch(new RegExp(`<a href="/en/services/"[^>]*>${t['nav.capabilities']}</a>`));
+    expect(html).not.toContain('Redirecting');
+  });
+});
+
 describe('the services screen', () => {
   it("prints the footer year from the site's content, not from the build's clock", () => {
     expect(site.copyrightYear).toMatch(/^\d{4}$/);
