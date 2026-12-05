@@ -1,6 +1,6 @@
 ---
 // Card's gallery: the first service of the page's locale (izzy.agency's services list), linking to its own page on
-// izzy.agency as the services screen does (Plan 4 Task 20).
+// izzy.agency as the services screen does (Plan 4 Task 20), at the screen's heading level (h2).
 import Card from '../../components/Card.astro';
 import { localeOf, serviceHref, servicesOf } from '../../i18n/t';
 import GalleryFrame from '../GalleryFrame.astro';
@@ -15,5 +15,5 @@ const [service] = servicesOf(locale);
 if (service === undefined) throw new Error(`no services for ${locale}`);
 ---
 <GalleryFrame>
-  <Card num={service.num} title={service.title} subtitle={service.subtitle} href={serviceHref(locale, service.slug)} {state} />
+  <Card num={service.num} title={service.title} subtitle={service.subtitle} href={serviceHref(locale, service.slug)} level={2} {state} />
 </GalleryFrame>

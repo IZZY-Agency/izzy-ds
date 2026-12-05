@@ -1,6 +1,7 @@
 ---
 // EmptyState's gallery: izzy.agency's 404 message and its two next steps, linked as the 404 route links them (Plan 4
-// Task 20): home is the example's services page, contact is izzy.agency's contact page.
+// Task 20): home is the example's services page, contact is izzy.agency's contact page. The label is the page's h1, as
+// on the 404.
 import { getRelativeLocaleUrl } from 'astro:i18n';
 import EmptyState from '../../components/EmptyState.astro';
 import { localeOf, siteLocale, useTranslations } from '../../i18n/t';
@@ -12,6 +13,7 @@ const fr = siteLocale(locale) === 'fr';
 ---
 <GalleryFrame>
   <EmptyState
+    level={1}
     label={t('error.404.label')}
     description={t('error.404.desc')}
     primary={{ label: t('error.404.goHome'), href: getRelativeLocaleUrl(locale, 'services/', { normalizeLocale: false }) }}
