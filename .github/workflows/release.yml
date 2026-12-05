@@ -5,7 +5,11 @@ name: release
 #           on that exact commit;
 #   pack    (no publisher identity) builds, tests, unpacks the native jobs' archives, writes the native manifest, packs
 #           one tarball, checks what is in it, smoke-tests it installed, and hands it on with its sha256;
-#   publish (environment npm-release, id-token) runs no repository code: it checks the tarball's sha256 and publishes it.
+#   publish (environment npm-release, id-token) runs no repository code: it checks pack's outputs and the tarball's
+#           sha256, then publishes it.
+# pack takes the tarball's sha256 right after npm pack and checks it again just before the upload, which catches a later
+# step changing the file by mistake; it can't guard against the tagged commit's own code, which pack runs and which is
+# the code being released.
 # Native jobs (Plans 5-6; none yet) follow the contract in docs/releasing.md and are listed in pack.needs.
 on:
   push:
@@ -38,9 +42,15 @@ jobs:
       - name: ci.yml passed on main for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
+        # the newest push run of ci.yml on main for this commit (a re-run is the same run, with a newer attempt)
         run: |
-          conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=1" --jq '.workflow_runs[0].conclusion // "no run"')"
-          if [ "$conclusion" != success ]; then echo "::error::ci.yml on main for $GITHUB_SHA: $conclusion, not success"; exit 1; fi
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=1" --jq '.workflow_runs[0] // {} | "\(.status // "none") \(.conclusion // "none")"')"
+          case "$run" in
+            "completed success") ;;
+            "none none") echo "::error::ci.yml has no push run on main for $GITHUB_SHA"; exit 1 ;;
+            completed\ *) echo "::error::ci.yml on main for $GITHUB_SHA ended with ${run#completed }, not success"; exit 1 ;;
+            *) echo "::error::ci.yml on main for $GITHUB_SHA has not finished: its status is ${run% *}"; exit 1 ;;
+          esac
   pack:
     needs: [verify]
     runs-on: ubuntu-24.04
@@ -50,6 +60,7 @@ jobs:
     outputs:
       tarball: ${{ steps.tarball.outputs.name }}
       sha256: ${{ steps.tarball.outputs.sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,7 +83,16 @@ jobs:
       - run: node scripts/write-native-manifest.mjs
       - run: node scripts/write-native-manifest.mjs --check
       - run: mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"
+      - id: tarball
+        run: |
+          name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - run: node scripts/check-packed.mjs "$RUNNER_TEMP/pack.json"
+      # init and apply from a tarball of this same commit, installed from a local registry, run in ci.yml's web job
+      # (test/lifecycle/init-web.e2e.slow.test.ts), which verify requires green; this step checks the release's own
+      # tarball: it installs, prints its version, and every exports target that needs no peer imports (./stylelint
+      # imports its peer stylelint, which a scratch project doesn't install)
       - name: smoke test from the tarball
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -82,14 +102,18 @@ jobs:
           npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/package/izzy-ds-$version.tgz"
           printed="$("$smoke/node_modules/.bin/izzy-ds" --version)"
           if [ "$printed" != "$version" ]; then echo "::error::the installed izzy-ds prints $printed, not $version"; exit 1; fi
+          for entry in eslint/editor stylelint/editor web/appearance web/rendered web/storybook; do
+            (cd "$smoke" && node --input-type=module -e "await import('izzy-ds/$entry')") || { echo "::error::izzy-ds/$entry does not import from the installed tarball"; exit 1; }
+          done
       - name: the kit's reader accepts the installed manifest
         run: IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts
-      - id: tarball
-        run: |
-          name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: the tarball is still the one packed
+        env:
+          TARBALL: ${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}
+          SHA256: ${{ steps.tarball.outputs.sha256 }}
+        run: echo "$SHA256  $TARBALL" | sha256sum --check --strict
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}
           archive: false
@@ -103,6 +127,16 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: pack's outputs are this tag's tarball name, a sha256 and an artifact id
+        env:
+          TARBALL: ${{ needs.pack.outputs.tarball }}
+          SHA256: ${{ needs.pack.outputs.sha256 }}
+          ARTIFACT_ID: ${{ needs.pack.outputs.artifact_id }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::$GITHUB_REF_NAME is not a plain release tag v<major>.<minor>.<patch>"; exit 1; }
+          [ "$TARBALL" = "izzy-ds-${GITHUB_REF_NAME#v}.tgz" ] || { echo "::error::pack handed on $TARBALL, not izzy-ds-${GITHUB_REF_NAME#v}.tgz"; exit 1; }
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::pack's sha256 is not 64 lower-case hex digits"; exit 1; }
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]] || { echo "::error::pack's artifact id is not a number"; exit 1; }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
@@ -110,13 +144,16 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.pack.outputs.tarball }}
+          artifact-ids: ${{ needs.pack.outputs.artifact_id }}
           path: ${{ runner.temp }}/package
       - name: the tarball is the one pack tested
         env:
           TARBALL: ${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}
           SHA256: ${{ needs.pack.outputs.sha256 }}
-        run: echo "$SHA256  $TARBALL" | sha256sum --check --strict
+        run: |
+          [ -f "$TARBALL" ] && [ ! -L "$TARBALL" ] || { echo "::error::$TARBALL is not a regular file"; exit 1; }
+          echo "$SHA256  $TARBALL" | sha256sum --check --strict
       - env:
           TARBALL: ${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}
-        run: npm publish "$TARBALL" --ignore-scripts
+        # explicit flags win over a publishConfig (npm's publish command); check-packed also refuses one
+        run: npm publish "$TARBALL" --ignore-scripts --registry https://registry.npmjs.org --tag latest

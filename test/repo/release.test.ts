@@ -25,6 +25,43 @@ const VERSION_SCRIPT = 'scripts/check-release-version.mjs';
 const write = writeAt;
 
 /** Every way `text` (a release.yml) breaks the release contract (review 1 of PR #80, L01-L03, L15, L16); [] when none. */
+// Lines the guards must hold exactly, so a mutant that drops an `exit 1` or weakens a pattern is refused (review 2, M12).
+const CI_QUERY = 'run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=1" --jq \'.workflow_runs[0] // {} | "\\(.status // "none") \\(.conclusion // "none")"\')"';
+const CI_LINES = [
+  CI_QUERY,
+  'case "$run" in',
+  '"completed success") ;;',
+  '"none none") echo "::error::ci.yml has no push run on main for $GITHUB_SHA"; exit 1 ;;',
+  'completed\\ *) echo "::error::ci.yml on main for $GITHUB_SHA ended with ${run#completed }, not success"; exit 1 ;;',
+  '*) echo "::error::ci.yml on main for $GITHUB_SHA has not finished: its status is ${run% *}"; exit 1 ;;',
+  'esac',
+];
+/** The exports a scratch project can import with no peer installed: all but package.json and those importing a peer. */
+const PEER_ONLY: Record<string, string> = { './stylelint': 'stylelint' }; // evidence/review2/exports-peers.txt
+const IMPORTABLE = Object.keys((JSON.parse(read('package.json')) as { exports: Record<string, string> }).exports)
+  .filter((k) => k !== './package.json' && !(k in PEER_ONLY))
+  .map((k) => k.slice(2));
+const SMOKE_LINES = [
+  'npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/package/izzy-ds-$version.tgz"',
+  'printed="$("$smoke/node_modules/.bin/izzy-ds" --version)"',
+  'if [ "$printed" != "$version" ]; then echo "::error::the installed izzy-ds prints $printed, not $version"; exit 1; fi',
+  `for entry in ${IMPORTABLE.join(' ')}; do`,
+  '(cd "$smoke" && node --input-type=module -e "await import(\'izzy-ds/$entry\')") || { echo "::error::izzy-ds/$entry does not import from the installed tarball"; exit 1; }',
+  'done',
+];
+const OUTPUT_LINES = [
+  '[[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]] || { echo "::error::$GITHUB_REF_NAME is not a plain release tag v<major>.<minor>.<patch>"; exit 1; }',
+  '[ "$TARBALL" = "izzy-ds-${GITHUB_REF_NAME#v}.tgz" ] || { echo "::error::pack handed on $TARBALL, not izzy-ds-${GITHUB_REF_NAME#v}.tgz"; exit 1; }',
+  '[[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::pack\'s sha256 is not 64 lower-case hex digits"; exit 1; }',
+  '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]] || { echo "::error::pack\'s artifact id is not a number"; exit 1; }',
+];
+const FILE_LINES = [
+  '[ -f "$TARBALL" ] && [ ! -L "$TARBALL" ] || { echo "::error::$TARBALL is not a regular file"; exit 1; }',
+  'echo "$SHA256  $TARBALL" | sha256sum --check --strict',
+];
+const PUBLISH = 'npm publish "$TARBALL" --ignore-scripts --registry https://registry.npmjs.org --tag latest';
+const linesOf = (run: unknown) => String(run ?? '').split('\n').map((l) => l.trim()).filter((l) => l !== '');
+
 function releaseProblems(text: string): string[] {
   const p: string[] = [];
   const wf = (parse(text) ?? {}) as Record<string, any>;
@@ -67,10 +104,10 @@ function releaseProblems(text: string): string[] {
     'uses actions/setup-node',
     'run node scripts/check-release-version.mjs "$GITHUB_REF_NAME"',
     'run git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
-    'run conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=1" --jq \'.workflow_runs[0].conclusion // "no run"\')"',
+    `run ${CI_QUERY}`,
   ]);
   eq('verify checkout depth', jobs.verify?.steps?.[0]?.with?.['fetch-depth'], 0);
-  if (!String(jobs.verify?.steps?.[4]?.run ?? '').includes('if [ "$conclusion" != success ]; then')) p.push('the CI check does not fail unless the run succeeded');
+  eq('the CI check', linesOf(jobs.verify?.steps?.[4]?.run), CI_LINES);
   eq('pack steps', (jobs.pack?.steps ?? []).map(sig), [
     'uses actions/checkout',
     'uses actions/setup-node',
@@ -83,29 +120,43 @@ function releaseProblems(text: string): string[] {
     'run node scripts/write-native-manifest.mjs',
     'run node scripts/write-native-manifest.mjs --check',
     'run mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"',
+    'run name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"',
     'run node scripts/check-packed.mjs "$RUNNER_TEMP/pack.json"',
     'run version="${GITHUB_REF_NAME#v}"',
     'run IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts',
-    'run name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"',
+    'run echo "$SHA256  $TARBALL" | sha256sum --check --strict',
     'uses actions/upload-artifact',
   ]);
-  const smoke = String(jobs.pack?.steps?.[12]?.run ?? '');
-  for (const part of ['npm install --prefix "$smoke" --ignore-scripts', '"$smoke/node_modules/.bin/izzy-ds" --version', 'if [ "$printed" != "$version" ]; then'])
-    if (!smoke.includes(part)) p.push(`the smoke test lacks ${part}`);
+  // the digest is taken in the step right after npm pack (M01), and checked again right before the upload
+  eq('the digest step', jobs.pack?.steps?.[11]?.id, 'tarball');
+  eq('the digest', linesOf(jobs.pack?.steps?.[11]?.run), [
+    'name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"',
+    'echo "name=$name" >> "$GITHUB_OUTPUT"',
+    'echo "sha256=$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d \' \' -f 1)" >> "$GITHUB_OUTPUT"',
+  ]);
+  eq('the re-check before the upload', jobs.pack?.steps?.[15]?.env, { TARBALL: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', SHA256: '${{ steps.tarball.outputs.sha256 }}' });
+  const smoke = linesOf(jobs.pack?.steps?.[13]?.run);
+  for (const line of SMOKE_LINES) if (!smoke.includes(line)) p.push(`the smoke test lacks ${line}`);
   eq('the native download', jobs.pack?.steps?.[6]?.with, { pattern: 'native-*.tar', 'merge-multiple': true, path: 'native-staging' });
-  eq('pack.outputs', jobs.pack?.outputs, { tarball: '${{ steps.tarball.outputs.name }}', sha256: '${{ steps.tarball.outputs.sha256 }}' });
-  eq('the tarball upload', jobs.pack?.steps?.[15]?.with, { path: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', archive: false, 'if-no-files-found': 'error' });
+  eq('pack.outputs', jobs.pack?.outputs, { tarball: '${{ steps.tarball.outputs.name }}', sha256: '${{ steps.tarball.outputs.sha256 }}', artifact_id: '${{ steps.upload.outputs.artifact-id }}' });
+  eq('the upload step', jobs.pack?.steps?.[16]?.id, 'upload');
+  eq('the tarball upload', jobs.pack?.steps?.[16]?.with, { path: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', archive: false, 'if-no-files-found': 'error' });
   // publish runs no repository code: no checkout, no install, no build, no script
   eq('publish steps', (jobs.publish?.steps ?? []).map(sig), [
+    `run ${OUTPUT_LINES[0]}`,
     'uses actions/setup-node',
     'uses actions/download-artifact',
-    'run echo "$SHA256  $TARBALL" | sha256sum --check --strict',
-    'run npm publish "$TARBALL" --ignore-scripts',
+    `run ${FILE_LINES[0]}`,
+    `run ${PUBLISH}`,
   ]);
-  eq('publish setup-node', jobs.publish?.steps?.[0]?.with, { 'node-version': read('.nvmrc').trim(), 'registry-url': 'https://registry.npmjs.org', 'package-manager-cache': false });
-  eq('publish download', jobs.publish?.steps?.[1]?.with, { name: '${{ needs.pack.outputs.tarball }}', path: '${{ runner.temp }}/package' });
-  eq('publish sha check env', jobs.publish?.steps?.[2]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}', SHA256: '${{ needs.pack.outputs.sha256 }}' });
-  eq('publish env', jobs.publish?.steps?.[3]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}' });
+  // pack's outputs are checked before anything uses them (M02); each value reaches the shell through env only
+  eq('publish output check', linesOf(jobs.publish?.steps?.[0]?.run), OUTPUT_LINES);
+  eq('publish output check env', jobs.publish?.steps?.[0]?.env, { TARBALL: '${{ needs.pack.outputs.tarball }}', SHA256: '${{ needs.pack.outputs.sha256 }}', ARTIFACT_ID: '${{ needs.pack.outputs.artifact_id }}' });
+  eq('publish setup-node', jobs.publish?.steps?.[1]?.with, { 'node-version': read('.nvmrc').trim(), 'registry-url': 'https://registry.npmjs.org', 'package-manager-cache': false });
+  eq('publish download', jobs.publish?.steps?.[2]?.with, { 'artifact-ids': '${{ needs.pack.outputs.artifact_id }}', path: '${{ runner.temp }}/package' });
+  eq('publish file check', linesOf(jobs.publish?.steps?.[3]?.run), FILE_LINES);
+  eq('publish file check env', jobs.publish?.steps?.[3]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}', SHA256: '${{ needs.pack.outputs.sha256 }}' });
+  eq('publish env', jobs.publish?.steps?.[4]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}' });
   // the native-job contract (Plans 5-6; none in 0.1)
   for (const id of natives) {
     const platform = /^native-([a-z][a-z0-9-]*)$/.exec(id)?.[1];
@@ -175,9 +226,31 @@ describe('release.yml', () => {
     ['no exact-commit CI check', swap('&event=push&branch=main&per_page=1', '&per_page=1')],
     ['no main ancestry check', swap('      - name: the tagged commit is on main\n        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main\n', '')],
     ['a shallow verify checkout', swap('          fetch-depth: 0\n', '')],
-    ['a checkout in publish', swap('    steps:\n      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: ', `    steps:\n      - uses: ${ACTION_PINS.checkout.uses} # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: `)],
-    ['an install in publish', swap('        run: npm publish "$TARBALL" --ignore-scripts', '        run: npm ci && npm publish "$TARBALL" --ignore-scripts')],
-    ['publish without the sha256 check', swap('        run: echo "$SHA256  $TARBALL" | sha256sum --check --strict', '        run: echo "$SHA256"')],
+    ['a checkout in publish', swap('      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: ', `      - uses: ${ACTION_PINS.checkout.uses} # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: `)],
+    ['an install in publish', swap(`        run: ${PUBLISH}`, `        run: npm ci && ${PUBLISH}`)],
+    ['publish without the registry and tag flags', swap(`        run: ${PUBLISH}`, '        run: npm publish "$TARBALL" --ignore-scripts')],
+    ['publish without the sha256 check', swap('          echo "$SHA256  $TARBALL" | sha256sum --check --strict\n', '')],
+    ['publish without the regular-file check', swap(`          ${FILE_LINES[0]}\n`, '')],
+    ['publish trusting the tarball name', swap(`          ${OUTPUT_LINES[1]}\n`, '')],
+    ['publish trusting the sha256', swap(`          ${OUTPUT_LINES[2]}\n`, '')],
+    ['publish trusting the artifact id', swap(`          ${OUTPUT_LINES[3]}\n`, '')],
+    ['publish not checking the tag form', swap(`          ${OUTPUT_LINES[0]}\n`, '')],
+    ['a looser sha256 pattern', swap('^[0-9a-f]{64}$', '^[0-9a-fA-F]+$')],
+    ['publish downloading by name', swap("          artifact-ids: ${{ needs.pack.outputs.artifact_id }}\n", "          name: ${{ needs.pack.outputs.tarball }}\n")],
+    ['the CI check without its exit 1 for no run', swap(CI_LINES[3]!, CI_LINES[3]!.replace('; exit 1 ;;', ' ;;'))],
+    ['the CI check without its exit 1 for a failed run', swap(CI_LINES[4]!, CI_LINES[4]!.replace('; exit 1 ;;', ' ;;'))],
+    ['the CI check without its exit 1 for an unfinished run', swap(CI_LINES[5]!, CI_LINES[5]!.replace('; exit 1 ;;', ' ;;'))],
+    ['the smoke version check without its exit 1', swap(SMOKE_LINES[2]!, SMOKE_LINES[2]!.replace('; exit 1; fi', '; fi'))],
+    ['the smoke import without its exit 1', swap(SMOKE_LINES[4]!, SMOKE_LINES[4]!.replace('; exit 1; }', '; }'))],
+    ['an export left out of the smoke import', swap(SMOKE_LINES[3]!, SMOKE_LINES[3]!.replace(` ${IMPORTABLE.at(-1)}; do`, '; do'))],
+    ['the digest taken after the smoke test', (t: string) => {
+      const step = /\n      - id: tarball\n(?: {8}.*\n)+/.exec(t)?.[0];
+      expect(step).toBeDefined();
+      const smoke = '\n      - name: smoke test from the tarball\n';
+      expect(t).toContain(smoke);
+      return t.replace(step!, '\n').replace(smoke, `${step!}      - name: smoke test from the tarball\n`).replace('\n\n', '\n');
+    }],
+    ['no digest re-check before the upload', swap('      - name: the tarball is still the one packed\n', '      - if: false\n        name: the tarball is still the one packed\n')],
     ['id-token in pack', swap('    permissions:\n      contents: read\n    outputs:', "    permissions:\n      contents: read\n      id-token: write\n    outputs:")],
     ['the pending queue dropped', swap('  queue: max\n', '')],
     ['no smoke test', swap('          npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/package/izzy-ds-$version.tgz"\n', '')],
@@ -476,5 +549,81 @@ describe('package.json for npm trusted publishing', () => {
   // npm compares repository.url with the publishing workflow's repository, exactly; this is npm's normalized form.
   it('names the GitHub repository in the form npm normalizes to', () => {
     expect(pkg.repository).toEqual({ type: 'git', url: 'git+https://github.com/IZZY-Agency/izzy-ds.git' });
+  });
+});
+
+// The workflow's shell guards, run in bash as the runner runs them (`bash --noprofile --norc -eo pipefail`). Test inputs:
+// a stub `gh` that answers with a JSON list of runs through the real `jq`, temp tarballs, made-up outputs and tags.
+describe('release.yml shell guards, run in bash', () => {
+  const wf = (parse(releaseRaw) ?? {}) as Record<string, any>;
+  const bash = (script: string, env: Record<string, string>) =>
+    spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { env: { ...process.env, ...env }, encoding: 'utf8' });
+
+  const ciCheck = String(wf.jobs?.verify?.steps?.[4]?.run ?? '');
+  const stubGh = 'gh() { [ "$1" = api ] && [ "$3" = --jq ] && printf "%s" "$GH_JSON" | jq -r "$4"; }\n';
+  const runs: [string, unknown[], number, string][] = [
+    ['a successful run', [{ status: 'completed', conclusion: 'success' }], 0, ''],
+    ['no run', [], 1, 'ci.yml has no push run on main for abc123'],
+    ['a run still in progress', [{ status: 'in_progress', conclusion: null }], 1, 'has not finished: its status is in_progress'],
+    ['a queued run', [{ status: 'queued', conclusion: null }], 1, 'has not finished: its status is queued'],
+    ['a failed run', [{ status: 'completed', conclusion: 'failure' }], 1, 'ended with failure, not success'],
+    ['a cancelled run', [{ status: 'completed', conclusion: 'cancelled' }], 1, 'ended with cancelled, not success'],
+  ];
+  for (const [what, list, status, message] of runs) {
+    it(`the CI check on ${what} exits ${status}${message ? ', saying so' : ''}`, () => {
+      const r = bash(stubGh + ciCheck, { GH_JSON: JSON.stringify({ workflow_runs: list }), GITHUB_SHA: 'abc123', GITHUB_REPOSITORY: 'IZZY-Agency/izzy-ds' });
+      expect(r.status, r.stdout + r.stderr).toBe(status);
+      expect(r.stdout).toContain(message);
+    });
+  }
+
+  const outputCheck = String(wf.jobs?.publish?.steps?.[0]?.run ?? '');
+  const GOOD_OUT = { GITHUB_REF_NAME: 'v1.2.3', TARBALL: 'izzy-ds-1.2.3.tgz', SHA256: 'a'.repeat(64), ARTIFACT_ID: '4242' };
+  it("accepts pack's outputs for a plain tag", () => {
+    const r = bash(outputCheck, GOOD_OUT);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+  });
+  const badOutputs: [string, Record<string, string>, string][] = [
+    ['a prerelease tag', { GITHUB_REF_NAME: 'v1.2.3-rc.1', TARBALL: 'izzy-ds-1.2.3-rc.1.tgz' }, 'not a plain release tag'],
+    ['a tag with a leading zero', { GITHUB_REF_NAME: 'v1.02.3', TARBALL: 'izzy-ds-1.02.3.tgz' }, 'not a plain release tag'],
+    ['another tarball name', { TARBALL: '../izzy-ds-1.2.3.tgz' }, 'pack handed on ../izzy-ds-1.2.3.tgz'],
+    ['an upper-case sha256', { SHA256: 'A'.repeat(64) }, '64 lower-case hex digits'],
+    ['a short sha256', { SHA256: 'a'.repeat(63) }, '64 lower-case hex digits'],
+    ['a sha256 with a newline', { SHA256: `${'a'.repeat(64)}\nb` }, '64 lower-case hex digits'],
+    ['an artifact id that is not a number', { ARTIFACT_ID: '42; echo' }, 'artifact id is not a number'],
+    ['an empty artifact id', { ARTIFACT_ID: '' }, 'artifact id is not a number'],
+  ];
+  for (const [what, over, message] of badOutputs) {
+    it(`refuses ${what} before the download`, () => {
+      const r = bash(outputCheck, { ...GOOD_OUT, ...over });
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain(message);
+    });
+  }
+
+  // ubuntu's sha256sum is GNU's; where it isn't (macOS ships BSD's, with no --strict), a stand-in with GNU's --check
+  // behaviour for this one line form runs instead (test input)
+  const gnu = /GNU/.test(spawnSync('sha256sum', ['--version'], { encoding: 'utf8' }).stdout ?? '');
+  const shim = gnu ? '' : 'sha256sum() { [ "$1" = --check ] && [ "$2" = --strict ] && shasum -a 256 -c; }\n';
+  const fileCheck = shim + String(wf.jobs?.publish?.steps?.[3]?.run ?? '');
+  const tarball = () => {
+    const dir = tempDir('release-file-check');
+    const file = path.join(dir, 'izzy-ds-1.2.3.tgz');
+    writeFileSync(file, 'test input\n');
+    return { dir, file, sha: createHash('sha256').update('test input\n').digest('hex') };
+  };
+  it('accepts the downloaded tarball when it is a regular file with the digest pack gave', () => {
+    const { file, sha } = tarball();
+    expect(bash(fileCheck, { TARBALL: file, SHA256: sha }).status).toBe(0);
+  });
+  it('refuses a symbolic link, a missing file and another digest', () => {
+    const { dir, file, sha } = tarball();
+    const link = path.join(dir, 'link.tgz');
+    symlinkSync(file, link);
+    const linked = bash(fileCheck, { TARBALL: link, SHA256: sha });
+    expect(linked.status).toBe(1);
+    expect(linked.stdout).toContain('is not a regular file');
+    expect(bash(fileCheck, { TARBALL: path.join(dir, 'none.tgz'), SHA256: sha }).status).toBe(1);
+    expect(bash(fileCheck, { TARBALL: file, SHA256: 'b'.repeat(64) }).status).not.toBe(0);
   });
 });
