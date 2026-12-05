@@ -4,7 +4,8 @@
 //   1. the journal's integration edits undone, newest entry first and each entry's edits in reverse order: a hook host by
 //      the json-hook-strip alone (deleted once it leaves `{}` in a file a journal entry lists as created), any other file
 //      by its exact inverse while it still holds the edit's `after`, else by its `reverse` while that still applies; an
-//      edit a newer one on the same file already undid or superseded is skipped; anything else is a conflict. The config
+//      edit a newer one on the same file already undid or superseded is skipped; anything else is a conflict, except an
+//      edit with no recorded reverse (an adapter's), which is left and named in the notes when its inverse can't apply. The config
 //      is project-owned and stays;
 //   2. a delete of every file the manifest records, at its recorded digest (finalizePlan: a file the team changed since
 //      is the conflict `modified locally`);
@@ -42,7 +43,7 @@ import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/pr
 
 export const REMOVE_NO_MANIFEST = `izzy-ds isn't set up here (${MANIFEST_PATH} is missing), so there is nothing to remove`;
 export const REMOVE_NO_JOURNAL = `${JOURNAL_PATH} is missing, so remove can't tell what izzy-ds changed in your files; it is a committed file: bring it back from git (git checkout -- ${JOURNAL_PATH}), then plan the removal again`;
-export const REMOVE_WAS_EMPTY = 'it was an empty file before izzy-ds edited it, and a plan only deletes a file it empties; not reverted';
+export const REMOVE_WAS_EMPTY = "it was an empty file before izzy-ds edited it, and a plan only deletes a file it empties; not reverted: empty the file yourself (keep it, with nothing in it), then plan the removal again";
 // R08: a destructive target spelled otherwise on disk (`at`: the spelling found), in any existing segment, the leaf included
 export const notDeletedSpelled = (at: string) => `spelled ${at} on disk; not deleted`;
 // R09: a journaled path that reaches its file through a link (`at`) now
@@ -50,6 +51,8 @@ export const notRevertedLinked = (at: string) => `${at} is a symlink now, so thi
 export const REMOVE_CHANGED = 'changed since izzy-ds edited it; not reverted';
 export const REMOVE_EDITED = 'edited by hand';
 export const CONFIG_KEPT = 'config.json kept';
+/** Z03: a journaled edit with no recorded reverse that remove can't undo exactly: left in place, and named. */
+export const leftEditNote = (file: string, description: string) => `left: ${file}: izzy-ds made the edit "${description}" there and recorded no way to undo it once the file changed; what it added is the project's to keep or delete`;
 export const DESIGN_KEPT = 'DESIGN.md and .impeccable/design.json stay as they are';
 
 const isHookHostPath = (p: string) => HOOK_HOSTS.some((h) => h.toLowerCase() === p.toLowerCase());
@@ -184,8 +187,9 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
   const steps: ApplyStep[] = [];
   const conflicts: Conflict[] = [];
   const notes: string[] = [];
-  // R02: the owned files and blocks whose absence left a step out (a delete of a file, an emptied block), as found when
-  // drafted: each goes into the plan's base, so applyPlan refuses the plan as stale once one is back
+  // R02, Z02: the files and block hosts whose state as found left a step out (absent, or already reversed: a delete of a
+  // file, an emptied block, a journal edit the team undid, a hook host without the kit's hooks), or left an edit in place:
+  // each goes into the plan's reads, so its base holds it as observed and applyPlan refuses the plan as stale once it moves
   const absent = new Set<string>();
 
   // each path as the steps so far leave it (null: absent)
@@ -243,6 +247,7 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
     const created = unionCreated(strips.length === 0 ? [{ kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }] : strips);
     const strip: Reversal = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, ...(created === undefined ? {} : { created }) };
     const result = applyReversal(current, strip);
+    if (result === current) absent.add(edit.path); // Z02: no hook of the kit's in it, as drafted
     if (result === null) {
       conflicts.push({ path: edit.path, reason: REMOVE_CHANGED });
       return;
@@ -282,6 +287,24 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
       const r = reversal();
       return r === undefined ? null : applyReversal(current, r);
     };
+    // Z03: an edit with no recorded reverse (an adapter's integrate edit: the web setup's tool pins) is undone only by its
+    // exact inverse while the file still holds its `after`; otherwise it is left and named, never a conflict, since
+    // nothing tells remove what of it is the kit's now (a dependency the team added since, a tool it already had)
+    if (edit.reverse === undefined) {
+      if (current === edit.before) {
+        absent.add(edit.path); // Z02: reversed already, as drafted
+        return;
+      }
+      if (current === edit.after && isStrictSubtraction(edit.before, edit.after, edit.path)) {
+        // R10, Z14: a file that existed empty can't be emptied by a plan; the refusal says how to do it by hand
+        if (edit.before === '' && !created) conflicts.push({ path: edit.path, reason: REMOVE_WAS_EMPTY });
+        else undo(edit.before, 'its exact inverse');
+      } else {
+        notes.push(leftEditNote(edit.path, edit.description));
+        absent.add(edit.path);
+      }
+      return;
+    }
     if (current === edit.after) {
       if (isStrictSubtraction(edit.before, edit.after, edit.path)) {
         // R10: an empty `before` is an absent file only when the entry created it; a plan can't write an empty file
@@ -297,7 +320,10 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
       else conflicts.push({ path: edit.path, reason: JOURNAL_ADDS_CONTENT });
       return;
     }
-    if (current === edit.before) return; // reversed already (by the team, or by a newer edit's reversal)
+    if (current === edit.before) {
+      absent.add(edit.path); // Z02: reversed already (by the team, or by a newer edit's reversal), as drafted
+      return;
+    }
     const result = reversed();
     if (result !== null) {
       if (result !== current) undo(result, 'its reversal');
@@ -375,8 +401,11 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
   // 5. the install, once package.json is reverted
   const packageJson = path.posix.join(packageDir, 'package.json');
   let packageManager: Plan['packageManager'] = null;
-  const reads: string[] = [...absent].sort(); // R02: in the plan's base as found (a step's own path is there already)
-  if (steps.some((s) => s.kind === 'integrate' && s.path === packageJson)) {
+  const stepped = new Set(steps.flatMap((s) => ('path' in s ? [s.path] : [])));
+  const reads: string[] = [...absent].filter((p) => !stepped.has(p)).sort(); // R02: in the plan's base as found (a step's own path is there already)
+  // Z01: also when package.json was already back without the pin: the lockfile and node_modules may still hold the kit
+  const kitPinned = edits.some((e) => e.path === packageJson && e.reverse?.kind === 'json-unset' && pointerKey(e.reverse.pointer) === pointerKey(DEV_DEPENDENCY_POINTER));
+  if (kitPinned || steps.some((s) => s.kind === 'integrate' && s.path === packageJson)) {
     // R05: the package folder (the config's, or the journal's) is checked as init checks --package-dir
     const pm = await packageInfo(root, packageDir);
     packageManager = pm.pm;

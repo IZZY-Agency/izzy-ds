@@ -53,7 +53,8 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
  * by the package manager's plain install (installStep), never a package-manager command that edits the manifest
  * unplanned. Each pin follows devDependencyStep's rules (a plain registry semver is replaced by the exact pin; a tag,
  * `file:`, `workspace:`, git or URL spec, or the name under `dependencies`, is a Conflict naming it), applied one after
- * another to the same text. The step has no reverse: like an adapter's other integrate edits, `remove` leaves it.
+ * another to the same text. The step has no reverse: like an adapter's other integrate edits, `remove` undoes it
+ * while package.json still holds its `after`, and otherwise leaves it and names it in the plan's notes (review 2, Z03).
  */
 export function devDependencyPinsStep(pkgJson: string, pins: readonly (readonly [name: string, version: string])[], packageDir = '.'): Extract<ApplyStep, { kind: 'integrate' }> | Conflict {
   const file = manifestPath(packageDir);

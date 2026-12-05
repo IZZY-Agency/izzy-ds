@@ -107,9 +107,13 @@ const planFields = {
   drafted: z.strictObject({ journal: z.string().nullable(), manifest: z.string().nullable() }).optional(),
 };
 // A plan without its digest: what finalizePlan checks before hashing.
-export const planBodySchema = z.strictObject(planFields);
+// Z07: only a remove is bound to the state it was drafted from; another command's plan that carries it is refused (a plan
+// file without it, a remove's from before R02 included, still loads)
+const draftedOnlyOnRemove = { message: 'only a remove plan is bound to the drafted journal and manifest', path: ['drafted'] };
+const draftedFits = (p: { command: string; drafted?: unknown }) => p.drafted === undefined || p.command === 'remove';
+export const planBodySchema = z.strictObject(planFields).refine(draftedFits, draftedOnlyOnRemove);
 // A plan as plan.json holds it.
-export const planSchema = z.strictObject({ ...planFields, digest: z.string() });
+export const planSchema = z.strictObject({ ...planFields, digest: z.string() }).refine(draftedFits, draftedOnlyOnRemove);
 
 export { MAX_JSON_DEPTH, jsonValueProblem } from '../json.js';
 

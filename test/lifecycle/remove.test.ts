@@ -20,14 +20,14 @@ import { asFound, blockDigest, findBlock, upsertBlock } from '../../src/lifecycl
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
-import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { planDigest, readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
-import { leftAfterRemove, notDeletedSpelled, notRevertedLinked, planRemove, REMOVE_CHANGED, removeKitBlocks, REMOVE_NO_MANIFEST, REMOVE_WAS_EMPTY } from '../../src/lifecycle/remove.js';
+import { leftAfterRemove, leftEditNote, notDeletedSpelled, notRevertedLinked, planRemove, REMOVE_CHANGED, removeKitBlocks, REMOVE_NO_MANIFEST, REMOVE_WAS_EMPTY } from '../../src/lifecycle/remove.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { AGENTS_MARKER, agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/wire/agents.js';
 import { printedCli } from '../../src/lifecycle/package.js';
-import { devDependencyPinsStep } from '../../src/lifecycle/wire/deps.js';
+import { devDependencyPinsStep, installStep } from '../../src/lifecycle/wire/deps.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -202,18 +202,18 @@ describe('izzy-ds remove, end to end', { timeout: SLOW }, () => {
     expect(read(r.root, '.claude/settings.json')).toBe(SETTINGS);
   });
 
-  it('a hand-edited gallery entry line is a conflict, and the file is never changed', async () => {
+  it('Z03: a hand-edited gallery entry line (an adapter edit with no reverse) is left and named, and the file is never changed', async () => {
     const r = await fixtureRepo();
     await initialised(r);
     const edited = GALLERY_AFTER.replace('- izzy-ds-tokens', '- izzy-ds-tokens (team note)');
     write(r.root, GALLERY, edited);
     const plan = await writtenRemoval(r);
-    expect(plan.conflicts).toContainEqual({ path: GALLERY, reason: "changed since izzy-ds edited it; not reverted" });
-    const before = await treeDigest(r.root);
-    await recordPlan(r.root, plan, r.env);
-    await expect(applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner })).rejects.toThrow(PlanError);
-    expect(await treeDigest(r.root)).toBe(before);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.steps.some((s) => 'path' in s && s.path === GALLERY)).toBe(false);
+    expect(plan.notes).toContain(leftEditNote(GALLERY, 'add the tokens gallery entry (test input)'));
+    await applyWritten(r, plan);
     expect(read(r.root, GALLERY)).toBe(edited);
+    expect(exists(r.root, JOURNAL_PATH)).toBe(false);
   });
 
   it('notes the config kept, the detached outputs, DESIGN.md and impeccable', async () => {
@@ -605,6 +605,18 @@ describe('review 1: an empty before', { timeout: SLOW }, () => {
     expect(plan.steps.some((s) => 'path' in s && s.path === NOTES)).toBe(false);
   });
 
+  it('Z14: the refusal says to empty the file; emptied by hand, it counts as reversed and the removal applies', async () => {
+    const r = await fixtureRepo({ [NOTES]: '' });
+    await setupWithNotes(r);
+    expect(REMOVE_WAS_EMPTY).toContain('empty the file yourself');
+    write(r.root, NOTES, ''); // what the refusal tells the reader to do
+    const plan = await writtenRemoval(r);
+    expect(plan.conflicts).toEqual([]);
+    await applyWritten(r, plan);
+    expect(read(r.root, NOTES)).toBe('');
+    expect(exists(r.root, JOURNAL_PATH)).toBe(false);
+  });
+
   it('R10: a file the edit created is deleted', async () => {
     const r = await fixtureRepo();
     await setupWithNotes(r);
@@ -914,5 +926,74 @@ describe('review 1: a journaled path that now goes through a link', { timeout: S
     await applyWritten(r, plan);
     expect(exists(r.root, 'tools/claude/settings.json')).toBe(false);
     expect(exists(r.root, 'tools/claude/skills/izzy-ds/SKILL.md')).toBe(false);
+  });
+});
+
+// Review 2 of PR #66
+describe('review 2: what a remove plan binds and schedules', { timeout: SLOW }, () => {
+  const wired = async (files: Record<string, string> = {}) => {
+    const r = await fixtureRepo(files);
+    await applyWritten(r, await planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], env: r.env }));
+    return r;
+  };
+  const applyRemove = (r: Repo, plan: Plan) => applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner });
+  // test input: an npm lockfile that still names izzy-ds, as wire's install left it
+  const LOCK_WITH_KIT = JSON.stringify({ ...JSON.parse(LOCK), packages: { '': { devDependencies: { 'izzy-ds': '0.0.0' } }, 'node_modules/izzy-ds': { version: '0.0.0', dev: true } } }, null, 2) + '\n';
+
+  it('Z01: package.json already back to its pre-wire contents: the install still runs (the lockfile still names izzy-ds)', async () => {
+    const r = await wired();
+    write(r.root, 'package.json', PKG); // the team took the pin out by hand, without running the package manager
+    write(r.root, 'package-lock.json', LOCK_WITH_KIT);
+    const plan = await removal(r);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.steps.some((s) => s.kind === 'integrate' && s.path === 'package.json')).toBe(false);
+    expect(plan.steps).toContainEqual(installStep('npm', '.'));
+  });
+
+  it('Z02: package.json already reverted when drafted, pinned again after publication: the remove is refused as stale', async () => {
+    const r = await wired();
+    const pinned = read(r.root, 'package.json');
+    write(r.root, 'package.json', PKG);
+    const plan = await writtenRemoval(r);
+    write(r.root, 'package.json', pinned);
+    await recordPlan(r.root, plan, r.env);
+    const err = await applyRemove(r, plan).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toContain('the plan is stale: package.json');
+    expect(read(r.root, 'package.json')).toBe(pinned);
+    expect(exists(r.root, JOURNAL_PATH)).toBe(true);
+  });
+
+  it("Z02: a hook host without izzy-ds's hooks when drafted, hooked again after publication: the remove is refused as stale", async () => {
+    const SETTINGS = '{\n  "permissions": { "allow": ["Bash(npm test)"] }\n}\n'; // test input: the team's settings
+    const r = await fixtureRepo({ '.claude/settings.json': SETTINGS });
+    await initialised(r);
+    const hooked = read(r.root, '.claude/settings.json');
+    write(r.root, '.claude/settings.json', SETTINGS); // the team took the hooks out by hand
+    const plan = await writtenRemoval(r);
+    expect(plan.steps.some((s) => 'path' in s && s.path === '.claude/settings.json')).toBe(false);
+    write(r.root, '.claude/settings.json', hooked);
+    await recordPlan(r.root, plan, r.env);
+    const err = await applyRemove(r, plan).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toContain('the plan is stale: .claude/settings.json');
+    expect(read(r.root, '.claude/settings.json')).toBe(hooked);
+  });
+  it('Z07: a plan of another command that carries drafted is refused by the plan reader; a remove plan with it, and one without, load', async () => {
+    const r = await fixtureRepo();
+    const wirePlan = await planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], env: r.env });
+    await writePlan(r.root, wirePlan, r.env);
+    const stored = JSON.parse(read(r.root, PLAN_PATH)) as Record<string, unknown>;
+    expect(stored.drafted).toBeUndefined();
+    await expect(readPlan(r.root)).resolves.toMatchObject({ command: 'init' }); // a plan file without it still loads
+    const { digest: _old, ...body } = { ...(stored as unknown as Plan), drafted: { journal: null, manifest: null } }; // test input: a planted drafted, digest matching
+    write(r.root, PLAN_PATH, JSON.stringify({ ...body, digest: planDigest(body as Omit<Plan, 'digest'>) }, null, 2) + '\n');
+    const err = await readPlan(r.root).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toContain('drafted');
+    await applyWritten(r, wirePlan);
+    const removePlan = await writtenRemoval(r);
+    expect(removePlan.drafted).toBeDefined();
+    await expect(readPlan(r.root)).resolves.toMatchObject({ command: 'remove' });
   });
 });
