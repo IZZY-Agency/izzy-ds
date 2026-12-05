@@ -419,17 +419,22 @@ async function homeArea(root: string, config: Config, opts: DoctorOptions, cli: 
   try {
     tags = await listHomeTags(root, config.home.url, git);
   } catch (e) {
-    return [item('home', 'problem', `the home's releases can't be listed: ${messageOf(e)}`)];
+    return [item('home', 'problem', `the home's releases can't be listed: ${messageOf(e)}; once the home can be reached, run ${cli} doctor again, or ${cli} doctor --offline to skip this check`)];
   }
   const versions = tags.map((t) => HOME_TAG.exec(t)?.[1]).filter((v): v is string => v !== undefined && semver.valid(v) !== null);
   // current only when the pin is one of the home's tags and no release is newer (review 1 D09); otherwise say which
   const newest = versions.sort(semver.rcompare)[0];
-  if (newest === undefined) return [item('home', 'problem', `pinned to ${config.home.ref}, and the home has no release tags (izzy-ds-home@<version>)`)];
+  // each cause has its next step (review 2 Y11); no command of the kit tags a home release
+  if (newest === undefined) {
+    return [item('home', 'problem', `pinned to ${config.home.ref}, and the home has no release tags (izzy-ds-home@<version>); in the home repository, tag the release izzy-ds-home@<version> and push the tag`)];
+  }
   const tag = `izzy-ds-home@${newest}`;
   if (semver.gt(newest, pinned)) {
     return [item('home', 'problem', `behind its home: pinned to ${config.home.ref}, and the home has ${tag}; run ${cli} sync --ref ${tag}`)];
   }
-  if (!tags.includes(config.home.ref)) return [item('home', 'problem', `pinned to ${config.home.ref}, which isn't among the home's tags; its newest release is ${tag}`)];
+  if (!tags.includes(config.home.ref)) {
+    return [item('home', 'problem', `pinned to ${config.home.ref}, which isn't among the home's tags; its newest release is ${tag}; to change the pin to it on purpose, run ${cli} sync --ref ${tag}`)];
+  }
   return [item('home', 'ok', `pinned to ${config.home.ref}, the home's newest release`)];
 }
 

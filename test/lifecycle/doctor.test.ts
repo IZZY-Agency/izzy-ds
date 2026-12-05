@@ -524,6 +524,7 @@ describe('home', () => {
     const gone = problems(await doctor(r, clean(r.config), { offline: false }), 'home');
     expect(gone).toHaveLength(1);
     expect(gone[0]!.message).toMatch(/^the home's releases can't be listed: /);
+    expect(gone[0]!.message.endsWith(`; once the home can be reached, run ${STORED_CLI} doctor again, or ${STORED_CLI} doctor --offline to skip this check`)).toBe(true);
   });
 
   it('a home or both repo has no home item', async () => {
@@ -929,7 +930,8 @@ describe('review 1: the home is current only when its pin is one of the home\'s 
     const r = await consumerAt('0.2.0');
     await homeRepo(r.root, ['0.1.0']);
     expect(problems(await doctor(r, clean(r.config), { offline: false }), 'home').map((i) => i.message)).toEqual([
-      "pinned to izzy-ds-home@0.2.0, which isn't among the home's tags; its newest release is izzy-ds-home@0.1.0",
+      // review 2 Y11: an older release is a change of pin the reader makes on purpose
+      `pinned to izzy-ds-home@0.2.0, which isn't among the home's tags; its newest release is izzy-ds-home@0.1.0; to change the pin to it on purpose, run ${STORED_CLI} sync --ref izzy-ds-home@0.1.0`,
     ]);
   });
   it('a home with no release tags (only other tags)', async () => {
@@ -940,7 +942,8 @@ describe('review 1: the home is current only when its pin is one of the home\'s 
     git(path.join(r.root, 'vendor/home'), 'commit', '-q', '-m', 'x (test input)');
     git(path.join(r.root, 'vendor/home'), 'tag', 'v0.2.0');
     expect(problems(await doctor(r, clean(r.config), { offline: false }), 'home').map((i) => i.message)).toEqual([
-      'pinned to izzy-ds-home@0.2.0, and the home has no release tags (izzy-ds-home@<version>)',
+      // review 2 Y11: no command of the kit tags a release, so the tag's form is the step
+      'pinned to izzy-ds-home@0.2.0, and the home has no release tags (izzy-ds-home@<version>); in the home repository, tag the release izzy-ds-home@<version> and push the tag',
     ]);
   });
 });
