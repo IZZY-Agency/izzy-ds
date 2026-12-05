@@ -86,15 +86,18 @@ export function trustFilePath(env: NodeJS.ProcessEnv = process.env, platform: No
 
 /**
  * The key of a repository's record: its real path, folded on Windows, whose volumes and names ignore letter case (`C:\Work`
- * and `c:\work` are one folder). Folding can only make two spellings share a record; the record still holds every digest.
+ * and `c:\work` are one folder). The key only finds a record: its `repo` must then be exactly the real path (storedRecord),
+ * so two folders that fold alike share a key and never an approval.
  */
 export function trustKey(realRoot: string, platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? path.win32.normalize(realRoot).normalize('NFC').toLowerCase() : realRoot;
 }
 
-// Whether a record's `repo` names the folder at `realRoot`.
-const sameRepo = (repo: string, realRoot: string, platform: NodeJS.Platform = process.platform): boolean =>
-  trustKey(repo, platform) === trustKey(realRoot, platform);
+// Whether a record's `repo` names the folder at `realRoot`: exactly its real path (review 1 of PR #67, T07). The key is
+// folded only to find the record; two folders that fold alike (a case-sensitive folder on Windows, two names equal only
+// after Unicode normalization) share a key, never an approval. Two spellings of one folder still match, because both
+// are compared as the real path the file system gives (fs/promises realpath is libuv's, as realpathSync.native).
+const sameRepo = (repo: string, realRoot: string): boolean => repo === realRoot;
 
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const recordSchema = z.strictObject({
@@ -549,10 +552,14 @@ async function recordFor(realRoot: string, env: NodeJS.ProcessEnv, platform: Nod
   await assertStateDirOutside(realRoot, env);
   const dir = await userStateDirIfAny(env, platform);
   if (dir === null) return null;
-  const { repos } = await readTrustFile(dir, env, platform);
+  return storedRecord((await readTrustFile(dir, env, platform)).repos, realRoot, platform);
+}
+
+/** The record of the folder at `realRoot` among `repos` (a trust file's): the one under its key whose `repo` is exactly it. */
+export function storedRecord(repos: Record<string, TrustRecord>, realRoot: string, platform: NodeJS.Platform = process.platform): TrustRecord | null {
   const key = trustKey(realRoot, platform);
   const record = Object.hasOwn(repos, key) ? repos[key]! : null;
-  return record !== null && sameRepo(record.repo, realRoot, platform) ? record : null;
+  return record !== null && sameRepo(record.repo, realRoot) ? record : null;
 }
 
 /** The stored record for the repository at `root`, or null (what `izzy-ds trust` compares its snapshot with). */
@@ -663,7 +670,7 @@ async function revokeRecord(realRoot: string, env: NodeJS.ProcessEnv, platform: 
   return withUserStateLock(dir, TRUST_FILE, async (lockDir) => {
     const file = await readTrustFile(dir, env, platform);
     const key = trustKey(realRoot, platform);
-    if (!Object.hasOwn(file.repos, key) || !sameRepo(file.repos[key]!.repo, realRoot, platform)) return false;
+    if (!Object.hasOwn(file.repos, key) || !sameRepo(file.repos[key]!.repo, realRoot)) return false;
     delete file.repos[key];
     await writeTrustFile(dir, file, env, platform, lockDir);
     return true;

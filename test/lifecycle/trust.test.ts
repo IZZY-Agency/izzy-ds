@@ -19,6 +19,7 @@ import {
   pinnedInstallProblem,
   recordTrust,
   revokeTrust,
+  storedRecord,
   trustFilePath,
   trustKey,
   verifyTrust,
@@ -164,6 +165,20 @@ describe('trustKey', () => {
     expect(trustKey('C:\\Work\\App', 'win32')).not.toBe(trustKey('D:\\Work\\App', 'win32'));
     expect(trustKey('/work/App', 'linux')).not.toBe(trustKey('/work/app', 'linux'));
     expect(trustKey('/work/App', 'linux')).toBe('/work/App');
+  });
+
+  // review 1 of PR #67, T07: the key is folded for the lookup, the record's repo is compared exactly
+  const recordAt = (repo: string) => ({ repo }) as unknown as Parameters<typeof storedRecord>[0][string];
+  it('finds the record of the same real path, and never one of another folder that only folds alike (T07)', () => {
+    const repos = { [trustKey('C:\\Work\\App', 'win32')]: recordAt('C:\\Work\\App') };
+    expect(storedRecord(repos, 'C:\\Work\\App', 'win32')).toBe(repos[trustKey('C:\\Work\\App', 'win32')]);
+    // a case-sensitive folder beside it on Windows: same key, another folder, so not trusted
+    expect(storedRecord(repos, 'C:\\Work\\APP', 'win32')).toBeNull();
+    // a name that only Unicode normalization makes equal: another folder
+    const nfc = { [trustKey('C:\\caf\u00e9', 'win32')]: recordAt('C:\\caf\u00e9') };
+    expect(storedRecord(nfc, 'C:\\cafe\u0301', 'win32')).toBeNull();
+    expect(storedRecord(nfc, 'C:\\caf\u00e9', 'win32')).not.toBeNull();
+    expect(storedRecord({ '/work/App': recordAt('/work/App') }, '/work/App', 'linux')).not.toBeNull();
   });
 });
 
