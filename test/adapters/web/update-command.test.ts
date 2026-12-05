@@ -60,7 +60,7 @@ describe('unitResults prints the command it is given', () => {
   const u: RenderUnit = {
     id: 'web:rendered:Button/default@fx/dark/ltr/default/en', component: 'Button', state: 'default',
     config: { brand: 'fx', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' }, url: 'http://127.0.0.1:4391/',
-    checks: ['visual'], forcedColors: false, screenshot: 'Button-default', // test input
+    checks: ['visual'], screenshot: 'Button-default', // test input
   };
   it('in the missing and the diff finding', () => {
     const cmd = 'npx izzy-ds@0.0.0 --root /x web update-screenshots --tier nightly'; // test input
