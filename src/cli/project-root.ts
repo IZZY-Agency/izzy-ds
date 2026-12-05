@@ -20,9 +20,11 @@ const within = (dir: string, file: string) => {
 
 /**
  * `rootOption` resolved against `cwd` when given; otherwise the walk above. With no config on the walk, the
- * missing-config ConfigError names every folder searched.
+ * missing-config ConfigError names every folder searched. `marks`: the files that make a folder a project root (remove
+ * also takes a checkout wire set up before the config exists, by its manifest: review 1, R12); the nearest folder holding
+ * any of them wins, inside the same boundary.
  */
-export async function projectRoot(cwd: string, rootOption: string | undefined): Promise<string> {
+export async function projectRoot(cwd: string, rootOption: string | undefined, marks: readonly string[] = [CONFIG_PATH]): Promise<string> {
   if (rootOption !== undefined) return path.resolve(cwd, rootOption);
   let start: string;
   try {
@@ -37,7 +39,7 @@ export async function projectRoot(cwd: string, rootOption: string | undefined): 
   const searched: string[] = [];
   for (let dir = start; ; dir = path.dirname(dir)) {
     searched.push(dir);
-    if (await isFile(path.join(dir, CONFIG_PATH))) return dir;
+    for (const mark of marks) if (await isFile(path.join(dir, mark))) return dir;
     if (dir === top || path.dirname(dir) === dir) break;
   }
   throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found (searched ${searched.join(', ')}); ${await setUpWithInit(start)}`);

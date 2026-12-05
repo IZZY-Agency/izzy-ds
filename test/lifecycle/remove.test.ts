@@ -2,6 +2,7 @@
 // blocks, the hosts it created) and `izzy-ds apply` applies it only after explicit confirmation; a stopped or failed
 // remove ends fully removed or fully rolled back. Every repo, package.json, lockfile, PRODUCT.md, owner and adapter stub
 // here is a labelled test input; token sources come from Plan 1's basic fixture. Commands run through fake runners.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -514,5 +515,64 @@ describe('review 1: refusals', { timeout: SLOW }, () => {
     expect(err).toContain('git');
     expect(exists(r.root, PLAN_PATH)).toBe(false);
     expect(await treeDigest(r.root)).toBe(before);
+  });
+});
+
+// R05 + R12: `init --package-dir apps/web` stopped after its wire phase: the journal and the manifest, no config yet
+describe('review 1: a wire-only checkout', { timeout: SLOW }, () => {
+  const APP = 'apps/web';
+  const wireOnly = async (dirs: string[] = [APP]) => {
+    const files: Record<string, string> = {};
+    for (const d of dirs) Object.assign(files, { [`${d}/package.json`]: PKG, [`${d}/package-lock.json`]: LOCK }); // test inputs
+    const r = await fixtureRepo(files);
+    for (const d of dirs) await applyWritten(r, await planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'], packageDir: d }, { adapters: [], env: r.env }));
+    expect(exists(r.root, CONFIG_PATH)).toBe(false);
+    return r;
+  };
+
+  it("R05: the package folder comes from the journaled dependency edit, and the install runs there", async () => {
+    const r = await wireOnly();
+    const runner = fakeRunner();
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    expect(plan.packageDir).toBe(APP);
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: [PM_COMMANDS.npm.install[0], PM_COMMANDS.npm.dirFlag, APP, ...PM_COMMANDS.npm.install.slice(1)] }));
+    await applyWritten(r, plan, runner);
+    expect(read(r.root, `${APP}/package.json`)).toBe(PKG);
+    expect(runner.calls).toHaveLength(1);
+    expect(exists(r.root, JOURNAL_PATH)).toBe(false);
+  });
+
+  it('R05: a history that pins izzy-ds in two package folders is refused, naming both', async () => {
+    const r = await wireOnly([APP, 'apps/docs']);
+    const err = await removal(r).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toContain('more than one package folder (apps/docs, apps/web)');
+  });
+
+  it('R12: plain `izzy-ds remove` from inside the package folder finds the checkout by its manifest', async () => {
+    const r = await wireOnly();
+    execFileSync('git', ['init', '-q'], { cwd: r.root });
+    const out: string[] = [];
+    const cwd = process.cwd();
+    const xdg = process.env['XDG_CONFIG_HOME'];
+    const write0 = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((s: string) => (out.push(String(s)), true)) as typeof process.stdout.write;
+    process.chdir(path.join(r.root, APP));
+    process.env['XDG_CONFIG_HOME'] = r.env['XDG_CONFIG_HOME'];
+    process.exitCode = undefined;
+    try {
+      await buildProgram().parseAsync(['remove'], { from: 'user' });
+    } finally {
+      process.stdout.write = write0;
+      process.chdir(cwd);
+      if (xdg === undefined) delete process.env['XDG_CONFIG_HOME'];
+      else process.env['XDG_CONFIG_HOME'] = xdg;
+    }
+    const code = process.exitCode;
+    process.exitCode = undefined;
+    expect(out.join('')).toContain('izzy-ds remove: planned');
+    expect(code).toBe(0);
+    expect((await readPlan(r.root)).command).toBe('remove');
   });
 });

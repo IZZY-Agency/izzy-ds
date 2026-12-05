@@ -10,6 +10,8 @@ import { escapeControls } from '../plan/diff.js';
 import type { ApplyStep, Conflict } from '../plan/types.js';
 
 const NAME = 'izzy-ds';
+/** The pointer of wire's izzy-ds pin in package.json (its json-unset reverse; remove reads the package folder from it). */
+export const DEV_DEPENDENCY_POINTER: readonly string[] = ['devDependencies', NAME];
 // A plain registry semver: an exact version (what `npm install --save-exact` writes), or `^x.y.z` / `~x.y.z` (what
 // `npm i -D` writes). The only existing values the step replaces. A tag, `file:`, `link:`, `workspace:`, `npm:`, git
 // or URL spec, `>=`, `0.1` or `=0.1.0` is the team's own and stays a Conflict.
@@ -41,7 +43,7 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
     before: pkgJson,
     after: pin.after,
     description: pin.replaced !== undefined && pin.replaced !== version ? `Replace ${NAME} ${pin.replaced} with the exact pin ${version} in the dev dependencies of ${file}` : `Pin ${NAME} ${version} as a dev dependency in ${file}`,
-    reverse: { kind: 'json-unset', pointer: ['devDependencies', NAME], value: version, created: pin.created ? [['devDependencies']] : [] },
+    reverse: { kind: 'json-unset', pointer: [...DEV_DEPENDENCY_POINTER], value: version, created: pin.created ? [['devDependencies']] : [] },
   };
 }
 

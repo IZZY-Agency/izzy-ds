@@ -23,7 +23,6 @@ import { REGISTRY_PATH } from '../core/registry.js';
 import { readTextSafe, sha256 } from '../core/safe-fs.js';
 import { loadSpecs } from '../spec/load.js';
 import { CODEOWNERS_MARKER, codeownersPath, codeownersSteps, isKitCodeownersBlock, readOwners } from './codeowners.js';
-import { detectPackageManager } from './detect.js';
 import { isMissing } from './errno.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './plan/blocks.js';
 import { finalizePlan } from './plan/finalize.js';
@@ -32,7 +31,8 @@ import { MANIFEST_PATH, blockKey, loadManifest } from './plan/manifest.js';
 import { HOOK_HOSTS, IZZY_HOOK_MARKER, JOURNAL_ADDS_CONTENT, applyReversal, isStrictSubtraction } from './plan/ownership.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type Reversal } from './plan/types.js';
 import { AGENTS_MARKER, CLAUDE_IMPORT, CLAUDE_IMPORT_MARKER, agentsBlock } from './wire/agents.js';
-import { installStep } from './wire/deps.js';
+import { DEV_DEPENDENCY_POINTER, installStep } from './wire/deps.js';
+import { packageInfo } from './wire/wire.js';
 import { STATE_IGNORE_MARKER, gitignoreBlock } from './wire/gitignore.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
 
@@ -74,6 +74,21 @@ function unionCreated(rs: readonly Reversal[]): string[][] | undefined {
     for (const c of r.created) all.set(pointerKey(c), c);
   }
   return [...all.values()];
+}
+
+// R05: a checkout wire set up before its config exists has no packageDir but the journal's: the folder of the
+// package.json whose izzy-ds pin wire journaled ('.' when none). Two such folders are an ambiguous history, refused by name.
+function journaledPackageDir(edits: readonly JournalEdit[]): string {
+  const dirs = new Set<string>();
+  for (const e of edits) {
+    if (e.reverse?.kind !== 'json-unset' || pointerKey(e.reverse.pointer) !== pointerKey(DEV_DEPENDENCY_POINTER)) continue;
+    if (e.path === 'package.json') dirs.add('.');
+    else if (e.path.endsWith('/package.json')) dirs.add(e.path.slice(0, -'/package.json'.length));
+  }
+  if (dirs.size > 1) {
+    throw new PlanError('invalid', `the journal pins izzy-ds in more than one package folder (${[...dirs].sort().join(', ')}), so remove can't tell which folder's install to run, and plans nothing`);
+  }
+  return [...dirs][0] ?? '.';
 }
 
 // Spec files as codeownersSteps takes them: the home's own (homeLayout(config).specs; a consumer's mounted copy).
@@ -129,7 +144,7 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
     if (!(e instanceof ConfigError)) throw e;
     throw new PlanError('invalid', `${CONFIG_PATH}: ${e.message}; fix it, then plan the removal again`);
   }
-  const packageDir = config?.packageDir ?? '.';
+  const packageDir = config?.packageDir ?? journaledPackageDir(journal.entries.flatMap((e) => e.edits));
 
   const steps: ApplyStep[] = [];
   const conflicts: Conflict[] = [];
@@ -290,7 +305,8 @@ export async function planRemove(root: string, opts: { createdAt: string }, deps
   let packageManager: Plan['packageManager'] = null;
   const reads: string[] = [];
   if (steps.some((s) => s.kind === 'integrate' && s.path === packageJson)) {
-    const pm = await detectPackageManager(root, packageDir);
+    // R05: the package folder (the config's, or the journal's) is checked as init checks --package-dir
+    const pm = await packageInfo(root, packageDir);
     packageManager = pm.pm;
     if (pm.conflict !== undefined) conflicts.push({ path: pm.lockfile, reason: pm.conflict });
     reads.push(pm.lockfile); // the install's lockfile, as wire's plan names it (the apply refuses an install without it)

@@ -7,17 +7,19 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
-import { ConfigError } from '../../core/config.js';
+import { CONFIG_PATH, ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import { printedCli, shellElsewhere } from '../../lifecycle/package.js';
 import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
+import { MANIFEST_PATH } from '../../lifecycle/plan/manifest.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError } from '../../lifecycle/plan/types.js';
 import { planRemove } from '../../lifecycle/remove.js';
 import { printedWord } from '../../lifecycle/shell.js';
 import { exitCodeTwo, line, planningTime, plural, processIO, type CommandIO } from '../command-io.js';
+import { projectRoot } from '../project-root.js';
 
 export type RemoveCliOptions = Record<string, never>;
 export interface RemoveDeps {
@@ -63,6 +65,9 @@ export function register(program: Command): void {
     .description('plan removing izzy-ds: undo its edits, delete its files and empty its blocks (writes only .izzy-ds/plan.json and plan.diff)')
     .exitOverride(exitCodeTwo)
     .action(async (_opts: RemoveCliOptions, command: Command) => {
-      process.exitCode = await removeCommand({}, processIO((command.optsWithGlobals() as { root?: string }).root));
+      const rootOption = (command.optsWithGlobals() as { root?: string }).root;
+      // R12: a checkout wire set up before its config exists is found by its manifest, inside the same git boundary
+      const io = { ...processIO(rootOption), findRoot: () => projectRoot(process.cwd(), rootOption, [CONFIG_PATH, MANIFEST_PATH]) };
+      process.exitCode = await removeCommand({}, io);
     });
 }
