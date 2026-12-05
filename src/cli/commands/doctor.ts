@@ -40,10 +40,10 @@ export async function doctorCommand(opts: DoctorCliOptions, io: CommandIO, deps:
   if (deps.runCheck !== undefined) doctorDeps.runCheck = deps.runCheck;
   if (deps.git !== undefined) doctorDeps.git = deps.git;
   if (deps.pkgRoot !== undefined) doctorDeps.pkgRoot = deps.pkgRoot;
-  const { items, config, checkFailed } = await diagnose(root, { rendered: opts.rendered === true, offline: opts.offline === true }, doctorDeps);
+  const { items, packageDir, checkFailed } = await diagnose(root, { rendered: opts.rendered === true, offline: opts.offline === true }, doctorDeps);
   if (opts.json) io.out(`${safeJson(items)}\n`);
   else {
-    const text = await printedTexts(root, config?.packageDir ?? '.', deps.pkgRoot, io.root);
+    const text = await printedTexts(root, packageDir, deps.pkgRoot, io.root);
     for (const i of items) io.out(line(`${i.status} ${i.area}: ${text(i.message)}`));
     const n = items.filter((i) => i.status === 'problem').length;
     io.out(line(n === 0 ? 'doctor: no problems' : `doctor: ${n} problem${n === 1 ? '' : 's'}`));

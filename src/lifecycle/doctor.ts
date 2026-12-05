@@ -17,18 +17,21 @@ import { isCI } from '../core/env.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, REGISTRY_PATH } from '../core/registry.js';
-import { readBytesStable, resolveInside, sha256 } from '../core/safe-fs.js';
+import { readBytesStable, readTextCapped, resolveInside, sha256 } from '../core/safe-fs.js';
 import { requiredStandardTokens } from '../core/standard-tokens.js';
 import type { CheckUnitResult, Finding, Gap, Level, Platform, Scope, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTags, type GitRunner } from './home/git.js';
-import { checkImpeccableRecord, IMPECCABLE_RELEASES } from './impeccable.js';
+import { checkImpeccableRecord, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
 import { cliCommand, kitVersion } from './package.js';
 import { kitVersionVerdict } from './update.js';
 import { findBlock } from './plan/blocks.js';
 import { pendingRefusal } from './plan/apply.js';
 import { loadManifest, MANIFEST_PATH, type KitManifest } from './plan/manifest.js';
-import { HOOK_HOSTS, isKitHookHandler, KIT_THROUGH_LINK_WHY, kitPathTrusted } from './plan/ownership.js';
+import { HOOK_HOSTS, KIT_THROUGH_LINK_WHY, kitPathTrusted } from './plan/ownership.js';
+import { assertPackageDir } from './detect.js';
+import { printedWord } from './shell.js';
+import { HOOK_HOST_MAX, izzyHookListing, kitHookState, TOO_LARGE, type HookAgent } from './wire/hooks.js';
 import type { AgentId } from './plan/types.js';
 import { verifyTrust } from './trust/store.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
@@ -61,6 +64,7 @@ export interface Diagnosis {
   items: DoctorItem[];
   // the config the run read (null when it can't be read) and whether runCheck threw: the CLI's exit code 2
   config: Config | null;
+  packageDir: string; // the config's, when the lifecycle rules accept it, else '.': what the printer reads commands with
   checkFailed: boolean;
 }
 
@@ -235,13 +239,18 @@ async function versionsArea(root: string, manifest: KitManifest, cli: string, pa
  * The advice to run `update`, only where update's own version check lets it run (review 1 D14, D20); otherwise what update
  * needs first. `manifest` null: izzy-ds hasn't set the repo up (init does); a manifest that can't be read is the kit area's.
  */
-function updateAdvice(manifest: KitManifest | null, manifestProblem: string | null, running: string, cli: string): string {
-  if (manifestProblem !== null) return `update can't run until ${MANIFEST_PATH} can be read`;
-  if (manifest === null) return `izzy-ds hasn't set up this repo, so update can't run; run ${cli} init`;
+interface UpdateAdvice {
+  runs: boolean; // whether `text` is `run <cli> update`
+  text: string;
+}
+function updateAdvice(manifest: KitManifest | null, manifestProblem: string | null, running: string, cli: string): UpdateAdvice {
+  const not = (text: string): UpdateAdvice => ({ runs: false, text });
+  if (manifestProblem !== null) return not(`update can't run until ${MANIFEST_PATH} can be read`);
+  if (manifest === null) return not(`izzy-ds hasn't set up this repo, so update can't run; run ${cli} init`);
   const verdict = kitVersionVerdict(manifest.kit, running);
-  if (verdict.kind === 'same' || verdict.kind === 'older') return `run ${cli} update`;
-  if (verdict.kind === 'newer') return `update needs izzy-ds ${manifest.kit} or newer; install it in this project first`;
-  return `update can't run until ${MANIFEST_PATH} records the exact izzy-ds version that set up this repo: restore it from version control`;
+  if (verdict.kind === 'same' || verdict.kind === 'older') return { runs: true, text: `run ${cli} update` };
+  if (verdict.kind === 'newer') return not(`update needs izzy-ds ${manifest.kit} or newer; install it in this project first`);
+  return not(`update can't run until ${MANIFEST_PATH} records the exact izzy-ds version that set up this repo: restore it from version control`);
 }
 
 const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -274,32 +283,53 @@ async function readJson(root: string, rel: string): Promise<{ doc: unknown } | {
   }
 }
 
-async function hooksArea(root: string, manifest: KitManifest | null, cli: string, packageDir: string, update: string): Promise<DoctorItem[]> {
+// The kit's hook hosts, by the agent whose hook each holds.
+const HOOK_AGENTS: readonly HookAgent[] = ['claude-code', 'codex'];
+
+async function hooksArea(root: string, manifest: KitManifest | null, packageDir: string, update: UpdateAdvice): Promise<DoctorItem[]> {
   const out: DoctorItem[] = [];
   let hosts = 0;
-  for (const host of HOOK_HOSTS) {
-    const read = await readJson(root, host);
-    if ('missing' in read) continue;
+  for (const agent of HOOK_AGENTS) {
+    const host = izzyHookListing(agent).file;
+    let text: string | typeof TOO_LARGE;
+    try {
+      const read = await readTextCapped(root, host, HOOK_HOST_MAX);
+      text = read.tooLarge ? TOO_LARGE : read.text;
+    } catch (e) {
+      if (isMissing(e)) continue;
+      hosts++;
+      out.push(item('hooks', 'problem', `${host} can't be read: ${messageOf(e)}`));
+      continue;
+    }
     hosts++;
-    if ('problem' in read) out.push(item('hooks', 'problem', read.problem));
-    else if (handlersOf(read.doc).some(isKitHookHandler)) out.push(item('hooks', 'ok', `${host} runs the izzy-ds hook`));
-    else out.push(item('hooks', 'problem', `${host} has no izzy-ds hook, so agent edits aren't checked; ${update === `run ${cli} update` ? `${update} to add it again` : update}`));
+    // update's own recognition of its handler (review 1 D06); the hook command is a stub in this version, so an ok host is
+    // described as configured, never as checking anything
+    const state = kitHookState(agent, text, packageDir);
+    if (state.kind === 'unmergeable') out.push(item('hooks', 'problem', `${host}: ${state.why}`));
+    else if (state.kind === 'missing') out.push(item('hooks', 'problem', `${host} has no izzy-ds hook; ${update.runs ? `${update.text} to add it again` : update.text}`));
+    else if (state.kind === 'wrong-event') {
+      out.push(item('hooks', 'problem', `${host}: the izzy-ds hook is under another event than ${izzyHookListing(agent).event}, so it doesn't run after an edit; move it there by hand (update keeps it as the team set it)`));
+    } else if (state.kind === 'stale') {
+      const fix = state.updateFixes && update.runs ? `${update.text} to set it` : `set it by hand to ${state.command}`;
+      out.push(item('hooks', 'problem', `${host}: the izzy-ds hook runs another command than this repo's (an old package folder?); ${fix}`));
+    } else out.push(item('hooks', 'ok', `${host} has the izzy-ds hook configured${state.changed.length === 0 ? '' : `, with the team's changes (${state.changed.join(', ')})`}`));
   }
-  if (hosts === 0) out.push(item('hooks', 'info', `no agent hook file (${HOOK_HOSTS.join(', ')}): no agent runs the izzy-ds hook here`));
+  if (hosts === 0) out.push(item('hooks', 'info', `no agent hook file (${HOOK_HOSTS.join(', ')}): no agent has the izzy-ds hook configured here`));
   // impeccable's own hooks, from its release table, for each agent the manifest records an install for
   const record = manifest?.impeccable;
   const release = record === undefined ? undefined : IMPECCABLE_RELEASES[record.installer];
   if (record !== undefined && release === undefined) {
     out.push(item('hooks', 'info', `impeccable ${record.installer}'s hook files aren't known to this izzy-ds, so they aren't checked`));
   }
-  const dirFlag = packageDir === '.' ? '' : ` --package-dir ${packageDir}`;
   for (const agent of Object.keys(record?.bundles ?? {}) as AgentId[]) {
     for (const listing of release?.hooks[agent] ?? []) {
       const read = await readJson(root, listing.file);
-      const again = `run ${cli} init${dirFlag} --agents ${agent} to install it again`;
       if ('problem' in read) out.push(item('hooks', 'problem', read.problem));
       else if ('missing' in read || !handlersOf(read.doc, listing.event).some((h) => h['command'] === listing.command)) {
-        out.push(item('hooks', 'problem', `${listing.file} is missing impeccable's ${listing.event} hook; ${again}`));
+        // no izzy-ds command restores it while the bundle is in place (init skips the install and update repairs only the
+        // bundle, review 1 D05): the installer the kit plans at setup, for the recorded version, does
+        const install = impeccableInstall({ izzyDs: kitVersion(), tools: { impeccable: record!.installer } }, [agent]).step.command.map((w) => printedWord(w)).join(' ');
+        out.push(item('hooks', 'problem', `${listing.file} is missing impeccable's ${listing.event} hook, which no izzy-ds command restores while impeccable's skill is in place; to install it again, run ${install} from the repo's root`));
       }
     }
   }
@@ -413,7 +443,8 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
   return out;
 }
 
-async function productArea(root: string, config: Config, fix: string): Promise<DoctorItem[]> {
+async function productArea(root: string, config: Config, update: UpdateAdvice): Promise<DoctorItem[]> {
+  const fix = update.text;
   if (config.role === 'consumer') return []; // its PRODUCT.md is the home's copy, which sync verifies
   let text: string | null;
   try {
@@ -467,7 +498,15 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   } catch {
     // runCheck reads it again and throws the same error, which the outputs area reports once
   }
-  const packageDir = config?.packageDir ?? '.';
+  // a packageDir the lifecycle rules refuse is a problem of its own, and no advised command is built from it (review 1 D07)
+  let packageDir = config?.packageDir ?? '.';
+  let packageDirProblem: string | null = null;
+  try {
+    assertPackageDir(packageDir, CONFIG_PATH);
+  } catch (e) {
+    packageDirProblem = messageOf(e);
+    packageDir = '.';
+  }
   let cli: string;
   try {
     cli = await cliCommand(root, packageDir, deps.pkgRoot);
@@ -501,7 +540,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   }
   if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot));
   const update = updateAdvice(manifest, manifestProblem, kitVersion(deps.pkgRoot), cli);
-  await guard('hooks', () => hooksArea(root, manifest, cli, packageDir, update));
+  await guard('hooks', () => hooksArea(root, manifest, packageDir, update));
   await guard('trust', () => trustArea(root, env, cli));
   if (config !== null) {
     const c = config;
@@ -518,9 +557,10 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     await guard('product', () => productArea(root, c, update));
   }
 
+  if (packageDirProblem !== null) items.push(item('kit', 'problem', packageDirProblem));
   const order = (a: DoctorArea) => DOCTOR_AREAS.indexOf(a);
   items.sort((a, b) => order(a.area) - order(b.area)); // stable: each area keeps its own order
-  return { items, config, checkFailed };
+  return { items, config, packageDir, checkFailed };
 }
 
 /** Every area's items (spec §9.5). Read-only. */

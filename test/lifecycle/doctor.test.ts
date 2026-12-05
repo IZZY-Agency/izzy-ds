@@ -19,6 +19,7 @@ import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../s
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
+import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
 import { computeTrustSnapshot, recordTrust } from '../../src/lifecycle/trust/store.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -40,6 +41,9 @@ const HOOK_CLAUDE = {
     ],
   },
 };
+// what doctor advises for a lost impeccable hook: the installer the kit plans at setup (impeccableInstall's argv)
+const IMPECCABLE_AGAIN = (agent: 'codex' | 'claude-code') =>
+  `which no izzy-ds command restores while impeccable's skill is in place; to install it again, run npx impeccable@4.7.0 install -y '--providers=${agent === 'codex' ? 'codex' : 'claude'}' '--scope=project' from the repo's root`;
 const ALL_NAMES = requiredStandardTokens(['web', 'ios', 'android']).map((t) => t.name);
 // a registry holding these standard tokens, each with its standard type (a test input)
 function registryOf(names: string[]): Registry {
@@ -323,14 +327,14 @@ describe('hooks', () => {
     expect(area(await doctor(r, clean(r.config)), 'hooks').map((i) => i.status)).toEqual(['ok']);
     await writeRepoFile(r.root, '.claude/settings.json', JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'Edit|Write', hooks: [] }] } }));
     expect(problems(await doctor(r, clean(r.config)), 'hooks').map((i) => i.message)).toEqual([
-      `.claude/settings.json has no izzy-ds hook, so agent edits aren't checked; run ${STORED_CLI} update to add it again`,
+      `.claude/settings.json has no izzy-ds hook; run ${STORED_CLI} update to add it again`,
     ]);
   });
 
   it("a hook host that doesn't parse is one hooks problem", async () => {
     const r = await setUp();
     await writeRepoFile(r.root, '.codex/hooks.json', '{ (test input)');
-    expect(problems(await doctor(r, clean(r.config)), 'hooks').map((i) => i.message)).toEqual([expect.stringMatching(/^\.codex\/hooks\.json can't be read as JSON: /)]);
+    expect(problems(await doctor(r, clean(r.config)), 'hooks').map((i) => i.message)).toEqual(['.codex/hooks.json: cannot merge a commented or invalid JSON file; make it valid JSON without comments']);
   });
 
   it("an impeccable hook missing from its file is a hooks problem", async () => {
@@ -338,8 +342,8 @@ describe('hooks', () => {
     await writeRepoFile(r.root, '.codex/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.7.0\n---\n(test input)\n');
     const items = await doctor(r, clean(r.config));
     expect(problems(items, 'hooks').map((i) => i.message)).toEqual([
-      `.codex/hooks.json is missing impeccable's PostToolUse hook; run ${STORED_CLI} init --agents codex to install it again`,
-      `.codex/hooks.json is missing impeccable's Stop hook; run ${STORED_CLI} init --agents codex to install it again`,
+      `.codex/hooks.json is missing impeccable's PostToolUse hook, ${IMPECCABLE_AGAIN('codex')}`,
+      `.codex/hooks.json is missing impeccable's Stop hook, ${IMPECCABLE_AGAIN('codex')}`,
     ]);
   });
 });
@@ -895,5 +899,59 @@ describe("review 1: update is advised only where update's own version check lets
     const bad = await setUp({ manifest: { version: 1, kit: 'one', files: {}, blocks: {} }, product: false });
     const b = problems(await doctor(bad, clean(bad.config)), 'product').map((i) => i.message);
     expect(b).toEqual(['there is no PRODUCT.md; update can\'t run until .izzy-ds/manifest.json records the exact izzy-ds version that set up this repo: restore it from version control']);
+  });
+});
+
+describe('review 1: hooks as update recognises them, and advice that works (D05, D06, D07)', () => {
+  // the host exactly as setup writes it (hookConfigStep's own text), then changed as each test says
+  const KIT_HANDLER = (JSON.parse((hookConfigStep('claude-code', null) as { after: string }).after) as { hooks: { PostToolUse: { hooks: Record<string, unknown>[] }[] } }).hooks.PostToolUse[0]!.hooks[0]!;
+  const KIT_ARGS = KIT_HANDLER['args'] as string[];
+  const handler = (args: string[], extra: Record<string, unknown> = {}) => ({ ...KIT_HANDLER, args, ...extra });
+  const host = (event: string, h: Record<string, unknown>) => JSON.stringify({ hooks: { [event]: [{ matcher: 'Edit|Write', hooks: [h] }] } });
+  const hookItems = async (r: Repo) => area(await doctor(r, clean(r.config)), 'hooks');
+
+  it('D06: a kit handler under another event is a problem that says so', async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, '.claude/settings.json', host('Stop', handler(KIT_ARGS)));
+    expect((await hookItems(r)).map((i) => [i.status, i.message])).toEqual([
+      ['problem', ".claude/settings.json: the izzy-ds hook is under another event than PostToolUse, so it doesn't run after an edit; move it there by hand (update keeps it as the team set it)"],
+    ]);
+  });
+
+  it('D06: a kit handler pointing at another package folder is a problem; update fixes the kit-shaped one', async () => {
+    const r = await setUp();
+    const old = KIT_ARGS.map((a) => a.replace('${CLAUDE_PROJECT_DIR}/', '${CLAUDE_PROJECT_DIR}/old/'));
+    await writeRepoFile(r.root, '.claude/settings.json', host('PostToolUse', handler(old)));
+    expect((await hookItems(r)).map((i) => i.message)).toEqual([
+      `.claude/settings.json: the izzy-ds hook runs another command than this repo's (an old package folder?); run ${STORED_CLI} update to set it`,
+    ]);
+  });
+
+  it("D06: a working handler the team extended is ok, described as configured", async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, '.claude/settings.json', host('PostToolUse', handler(KIT_ARGS, { async: true })));
+    expect(await hookItems(r)).toEqual([{ area: 'hooks', status: 'ok', message: ".claude/settings.json has the izzy-ds hook configured, with the team's changes (async)" }]);
+  });
+
+  it('D06: a host that is not an object is a problem that does not advise update', async () => {
+    const r = await setUp();
+    await writeRepoFile(r.root, '.claude/settings.json', '5');
+    const msgs = (await hookItems(r)).map((i) => i.message);
+    expect(msgs).toEqual(['.claude/settings.json: cannot merge a file whose top level is not an object; make it a JSON object']);
+  });
+
+  it('D05: a lost impeccable hook names the installer the kit plans at setup, at the recorded version', async () => {
+    const r = await setUp({ manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.7.0' } } } });
+    await writeRepoFile(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.7.0\n---\n(test input)\n');
+    const msgs = problems(await doctor(r, clean(r.config)), 'hooks').map((i) => i.message);
+    expect(msgs.length).toBeGreaterThan(0);
+    for (const m of msgs) expect(m).toMatch(new RegExp(`is missing impeccable's \\w+ hook, ${IMPECCABLE_AGAIN('claude-code').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+  });
+
+  it('D07: a packageDir the lifecycle rules refuse is a problem of its own, and no advised command is built from it', async () => {
+    const r = await setUp({ config: configJson({ packageDir: 'my app;x' }), manifest: { version: 1, kit: '0.0.0-0', files: {}, blocks: {} } });
+    const items = await doctor(r, clean(r.config));
+    expect(problems(items, 'kit').map((i) => i.message)).toContainEqual(expect.stringMatching(/^packageDir my app;x must be '\.' or a relative path/));
+    for (const i of items) if (i.area !== 'kit') expect(i.message).not.toContain('my app');
   });
 });
