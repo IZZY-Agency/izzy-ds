@@ -54,9 +54,8 @@ function snapshotLines(s: TrustSnapshot): string[] {
   for (const [k, d] of Object.entries(s.configDigests)) out.push(`  ${k} ${d ?? 'absent'}`);
   for (const [k, d] of Object.entries(s.native)) out.push(`  ${k} ${d}`);
   for (const [k, d] of Object.entries(s.executables)) out.push(`  ${k} ${d ?? 'absent'}`);
-  const deps = Object.values(s.dependencies);
-  const absent = deps.filter((d) => d === null).length;
-  out.push(`  runtime dependencies: ${deps.length - absent} installed, ${absent} not installed`);
+  const absent = Object.values(s.resolutions).filter((d) => d === null).length;
+  out.push(`  runtime dependencies: ${Object.keys(s.dependencies).length} installed, ${absent} not installed`);
   return out;
 }
 

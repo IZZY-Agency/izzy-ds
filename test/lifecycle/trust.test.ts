@@ -358,6 +358,62 @@ describe('the package, its location and its runtime dependencies', () => {
     await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/dist\/check\/linked\.js is a symbolic link/);
   });
 
+  // the kit depending on dep-a, dep-b and dep-c, and dep-a on dep-b, all at the top of node_modules (test inputs)
+  const threeDeps = (): Fixture => {
+    const f = fixture();
+    edit(path.join(f.real, 'package.json'), (s) => JSON.stringify({ ...JSON.parse(s), dependencies: { 'dep-a': '1.0.0', 'dep-b': '1.0.0', 'dep-c': '1.0.0' } }));
+    edit(path.join(f.root, 'node_modules', 'dep-a', 'package.json'), (s) => JSON.stringify({ ...JSON.parse(s), dependencies: { 'dep-b': '1.0.0' } }));
+    for (const n of ['dep-b', 'dep-c']) {
+      write(f.root, `node_modules/${n}/package.json`, JSON.stringify({ name: n, version: '1.0.0', main: 'index.js' }));
+      write(f.root, `node_modules/${n}/index.js`, `module.exports = '${n}'; // test input\n`);
+    }
+    return f;
+  };
+
+  it.skipIf(process.platform === 'win32')('a lookup that moves between two folders both already covered turns it untrusted (review 1, T03)', async () => {
+    const f = threeDeps();
+    await trusted(f);
+    // dep-a's dep-b now resolves to dep-c's folder; both folders are still reached from the kit itself
+    fs.mkdirSync(path.join(f.root, 'node_modules', 'dep-a', 'node_modules'));
+    fs.symlinkSync(path.join(f.root, 'node_modules', 'dep-c'), path.join(f.root, 'node_modules', 'dep-a', 'node_modules', 'dep-b'));
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons).toEqual([`the dependency lookup dep-b from ${path.join(f.root, 'node_modules', 'dep-a')} changed since it was trusted`]);
+  });
+
+  it('a node_modules/<name>.js file that CommonJS would load before the package folder is a problem (review 1, T02)', async () => {
+    const f = fixture();
+    write(f.root, 'node_modules/dep-a.js', 'module.exports = 4; // test input: a CommonJS file candidate\n');
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/dep-a\.js.*CommonJS/);
+  });
+
+  it('a nearer CommonJS file candidate does not hide the folder ESM loads farther up (review 1, T02)', async () => {
+    const f = fixture();
+    // inside the kit's own node_modules: a file dep-a.js, no folder; ESM goes on to the top-level dep-a folder
+    write(f.real, 'node_modules/dep-a.js', 'module.exports = 5; // test input\n');
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/dep-a\.js.*CommonJS/);
+  });
+
+  it('a dependency folder without package.json is a problem (review 1, T02)', async () => {
+    const f = fixture();
+    fs.rmSync(path.join(f.root, 'node_modules', 'dep-a', 'package.json'));
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/dep-a has no package\.json/);
+  });
+
+  it('an imports map target that names a package is looked up and covered (review 1, T02)', async () => {
+    const f = threeDeps();
+    edit(path.join(f.real, 'package.json'), (s) => JSON.stringify({ ...JSON.parse(s), dependencies: { 'dep-a': '1.0.0' }, imports: { '#c': { node: 'dep-c', default: './dist/c.js' } } }));
+    const snap = await computeTrustSnapshot(f.root);
+    expect(snap.resolutions[`dep-c from ${f.real}`]).toBe(path.join(f.root, 'node_modules', 'dep-c'));
+    expect(Object.keys(snap.dependencies)).toContain(`dep-c at ${path.join(f.root, 'node_modules', 'dep-c')}`);
+  });
+
+  it('an imports map target outside the package that is no package is a problem (review 1, T02)', async () => {
+    const f = fixture();
+    edit(path.join(f.real, 'package.json'), (s) => JSON.stringify({ ...JSON.parse(s), imports: { '#x': '/etc/x.js' } }));
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/imports.*#x.*\/etc\/x\.js/);
+  });
+
   it('a repository without izzy-ds installed is refused, naming where it looked', async () => {
     const f = fixture();
     fs.rmSync(f.pkg, { recursive: true });

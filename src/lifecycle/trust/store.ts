@@ -41,7 +41,8 @@ export interface TrustSnapshot {
   configDigests: Record<string, string | null>; // .izzy-ds/config.json, .izzy-ds/manifest.json, every manifest file, every block (blockKey)
   native: Record<string, string>; // NativeManifest entries, each verified against the file on disk
   executables: Record<string, string | null>; // absolute path → sha256 (null = absent), for every path Plan 0's trustExecutables resolvers return
-  dependencies: Record<string, string | null>; // the package's runtime dependency closure (dependencyClosure): `<name> at <real folder>` → sha256
+  dependencies: Record<string, string>; // each package folder of the runtime dependency closure (dependencyClosure): `<name> at <real folder>` → sha256
+  resolutions: Record<string, string | null>; // each lookup of that closure: `<name> from <importer's real folder>` → the real folder, or null
 }
 export interface TrustRecord extends TrustSnapshot {
   trustedAt: string;
@@ -103,7 +104,8 @@ const recordSchema = z.strictObject({
   configDigests: z.record(z.string(), digest.nullable()),
   native: z.record(z.string(), digest),
   executables: z.record(z.string(), digest.nullable()),
-  dependencies: z.record(z.string(), digest.nullable()),
+  dependencies: z.record(z.string(), digest),
+  resolutions: z.record(z.string(), z.string().min(1).nullable()),
   trustedAt: z.string().min(1),
 });
 const fileSchema = z.strictObject({ version: z.literal(1), repos: z.record(z.string(), recordSchema) });
@@ -306,7 +308,7 @@ async function executableDigests(root: string, config: Config, problems: string[
 // A package name npm accepts as a folder name: `name` or `@scope/name`, no path tricks.
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
 // What CommonJS's require tries as a file before the folder of the same name, in each node_modules folder (LOAD_AS_FILE).
-const FILE_CANDIDATES = ['', '.js', '.json', '.node'];
+const FILE_CANDIDATES = ['.js', '.json', '.node', '.cjs', '.mjs'];
 
 async function readPackageJson(dir: string, problems: string[]): Promise<Record<string, unknown> | null> {
   try {
@@ -331,84 +333,133 @@ const depNames = (pj: Record<string, unknown>): string[] => {
   return [...names].sort(byName);
 };
 
-type Found = { kind: 'folder'; real: string } | { kind: 'file'; real: string };
+// The package a bare specifier names: `name` of `name/sub`, `@scope/name` of `@scope/name/sub`.
+const packageOf = (specifier: string): string => specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
 
 /**
- * What Node finds for the bare specifier `name` required from the package folder `from`: each `node_modules` folder from
- * `from` up to the file system's root (never one inside a `node_modules` segment itself, as Node's NODE_MODULES_PATHS),
- * the first one holding anything under that name. Everything there under it is returned: CommonJS loads a file
- * `name`, `name.js`, `name.json` or `name.node` before a folder `name`, ESM only the folder, so both count. A folder with no
- * package.json, which Node passes over, is returned too and the walk goes on above it.
+ * The packages a package's `imports` map (`#name` → target, nested under conditions) reaches outside itself: a target
+ * `./…` inside the package is covered by the package's own digest; a bare specifier is a lookup like a dependency's, so
+ * it is followed; anything else (an absolute path, `../`, a URL) would load a file no digest covers, so it is a problem.
  */
-async function lookup(from: string, name: string): Promise<Found[]> {
-  const found: Found[] = [];
+function importsTargets(dir: string, pj: Record<string, unknown>, problems: string[]): string[] {
+  const out = new Set<string>();
+  const visit = (key: string, v: unknown): void => {
+    if (typeof v === 'string') {
+      if (v.startsWith('./') && !v.split('/').includes('..')) return;
+      if (PACKAGE_NAME.test(packageOf(v)) && !v.startsWith('.')) out.add(packageOf(v));
+      else problems.push(`${path.join(dir, 'package.json')} imports maps ${key} to ${JSON.stringify(v)}, outside the package and no package izzy-ds can follow`);
+    } else if (Array.isArray(v)) for (const x of v) visit(key, x);
+    else if (v !== null && typeof v === 'object') for (const x of Object.values(v)) visit(key, x);
+  };
+  const imports = pj['imports'];
+  if (imports !== null && typeof imports === 'object' && !Array.isArray(imports)) for (const [k, v] of Object.entries(imports)) visit(k, v);
+  return [...out].sort(byName);
+}
+
+const exists = (p: string) => lstat(p).then(
+  () => true,
+  (e: unknown) => {
+    if (isMissing(e)) return false;
+    throw e;
+  },
+);
+
+/**
+ * The folder Node's ESM resolver loads for the bare specifier `name` imported from the package folder `from` (its real
+ * path, as Node resolves a module's own location): the first `<dir>/node_modules/<name>` that is a folder, walking up
+ * from `from` to the file system's root (PACKAGE_RESOLVE), or null when there is none. Where CommonJS's require would pick
+ * something else on the way (a file `<name>.js` and the like, which it tries before a folder; a folder with no
+ * package.json, which it passes over; a node_modules folder's own node_modules, which it skips) the two loaders disagree
+ * and izzy-ds can't say which one runs, so that is a problem, never a guess.
+ */
+async function lookup(from: string, name: string, problems: string[]): Promise<string | null> {
   for (let dir = from; ; ) {
-    if (path.basename(dir) !== 'node_modules') {
-      const base = path.join(dir, 'node_modules', ...name.split('/'));
-      const stats = await Promise.all(FILE_CANDIDATES.map((ext) => stat(base + ext).catch(() => null)));
-      let here = false;
-      for (const [i, st] of stats.entries()) {
-        if (st === null) continue;
-        const ext = FILE_CANDIDATES[i]!;
-        here = true;
-        if (st.isDirectory() && ext === '') {
-          const real = await realpath(base);
-          found.push({ kind: 'folder', real });
-          const hasManifest = await lstat(path.join(real, 'package.json')).then(
-            () => true,
-            () => false,
-          );
-          if (!hasManifest) here = false; // Node goes on looking above it
-        } else found.push({ kind: 'file', real: await realpath(base + ext) });
+    const base = path.join(dir, 'node_modules', ...name.split('/'));
+    const [folder, ...files] = await Promise.all([
+      stat(base).then((st) => (st.isDirectory() ? 'folder' : 'file'), (e: unknown) => {
+        if (isMissing(e)) return null;
+        throw e;
+      }),
+      ...FILE_CANDIDATES.map((ext) => exists(base + ext)),
+    ]);
+    const fileAt = folder === 'file' ? base : FILE_CANDIDATES.find((_, i) => files[i]);
+    if (fileAt !== undefined) {
+      const shown = folder === 'file' ? base : base + fileAt;
+      problems.push(`${shown} is a file CommonJS would load for ${name} where ESM loads a folder; izzy-ds can't say which one runs, so remove it`);
+      return null;
+    }
+    if (folder === 'folder') {
+      if (path.basename(dir) === 'node_modules') {
+        problems.push(`${base} is inside a node_modules folder's own node_modules, which CommonJS skips and ESM loads; izzy-ds can't say which one runs`);
+        return null;
       }
-      if (here) return found;
+      const real = await realpath(base);
+      if (!(await exists(path.join(real, 'package.json')))) {
+        problems.push(`${base} has no package.json: ESM loads it, CommonJS may load another ${name}; izzy-ds can't say which one runs`);
+        return null;
+      }
+      return real;
     }
     const parent = path.dirname(dir);
-    if (parent === dir) return found;
+    if (parent === dir) return null;
     dir = parent;
   }
 }
 
 /**
- * The installed package's runtime dependency closure, as Node resolves it from the package's real folder: every name in
- * `dependencies`, `optionalDependencies` and `peerDependencies`, looked up as `lookup` does, then the same for each package
- * found, once per real folder. Each package found counts by the digest of all its files except its own top-level
- * `node_modules` (what it requires from there is looked up in turn); a file found counts by its bytes; a name found
- * nowhere is recorded as absent (null), so installing it later changes the snapshot. One wave of packages at a time, each
- * wave's lookups and digests run together; what a wave finds is taken in the order of its packages and their sorted
- * names, so the same tree always gives the same keys.
+ * The installed package's runtime dependency closure, as Node resolves it from each importing package's real folder:
+ * every name in `dependencies`, `optionalDependencies` and `peerDependencies`, and every package its `imports` map names,
+ * looked up as `lookup` does, then the same for each package found. Each lookup is recorded in `resolutions` (`<name>
+ * from <importer>` → the real folder it resolves to, or null when it resolves to nothing), so a lookup that moves to
+ * another folder changes the snapshot even when both folders are covered; each folder is digested once, in
+ * `dependencies` (`<name> at <real folder>` → the digest of all its files but its own top-level `node_modules`, whose
+ * packages are looked up in turn; a `node_modules` folder deeper in a package is a problem, as Node would resolve from it
+ * and izzy-ds doesn't). One wave of packages at a time; the same tree always gives the same keys.
  */
-async function dependencyClosure(pkgReal: string, problems: string[]): Promise<Record<string, string | null>> {
-  const out: Record<string, string | null> = {};
+async function dependencyClosure(
+  pkgReal: string,
+  problems: string[],
+): Promise<{ dependencies: Record<string, string>; resolutions: Record<string, string | null> }> {
+  const dependencies: Record<string, string> = {};
+  const resolutions: Record<string, string | null> = {};
   const seen = new Set<string>([pkgReal]);
   for (let wave = [pkgReal]; wave.length > 0; ) {
     const wanted: { from: string; name: string }[] = [];
     for (const [i, pj] of (await mapLimit(wave, (from) => readPackageJson(from, problems))).entries()) {
       if (pj === null) continue;
       const from = wave[i]!;
+      const names = new Set<string>();
       for (const name of depNames(pj)) {
-        if (PACKAGE_NAME.test(name)) wanted.push({ from, name });
+        if (PACKAGE_NAME.test(name)) names.add(name);
         else problems.push(`${path.join(from, 'package.json')} names ${JSON.stringify(name)}, which isn't a package name`);
       }
+      for (const name of importsTargets(from, pj, problems)) names.add(name);
+      for (const name of [...names].sort(byName)) wanted.push({ from, name });
     }
-    const looked = await mapLimit(wanted, ({ from, name }) => lookup(from, name));
-    const next: { key: string; f: Found }[] = [];
-    for (const [i, found] of looked.entries()) {
+    const looked = await mapLimit(wanted, ({ from, name }) => lookup(from, name, problems));
+    const next: { key: string; real: string }[] = [];
+    for (const [i, real] of looked.entries()) {
       const { from, name } = wanted[i]!;
-      if (found.length === 0) out[`${name} (not installed, required by ${from})`] = null;
-      for (const f of found) {
-        if (seen.has(f.real)) continue;
-        seen.add(f.real);
-        next.push({ key: `${name} at ${f.real}`, f });
-      }
+      resolutions[`${name} from ${from}`] = real;
+      if (real === null || seen.has(real)) continue;
+      seen.add(real);
+      next.push({ key: `${name} at ${real}`, real });
     }
-    const digests = await mapLimit(next, async ({ f }) =>
-      f.kind === 'file' ? executableDigest(f.real, problems) : digestOfPairs(await filesUnder(f.real, '', problems, (rel) => rel === 'node_modules')),
-    );
-    for (const [i, { key }] of next.entries()) out[key] = digests[i]!;
-    wave = next.filter(({ f }) => f.kind === 'folder').map(({ f }) => f.real);
+    const nested = (rel: string): boolean => rel === 'node_modules';
+    const digests = await mapLimit(next, async ({ real }) => {
+      const files = await filesUnder(real, '', problems, nested);
+      for (const [rel] of files) {
+        if (rel.split('/').slice(0, -1).includes('node_modules')) {
+          problems.push(`${path.join(real, ...rel.split('/'))} is in a node_modules folder inside the package, which Node resolves from and izzy-ds doesn't follow`);
+          break;
+        }
+      }
+      return digestOfPairs(files);
+    });
+    for (const [i, { key }] of next.entries()) dependencies[key] = digests[i]!;
+    wave = next.map(({ real }) => real);
   }
-  return out;
+  return { dependencies, resolutions };
 }
 
 // ---- the snapshot ---------------------------------------------------------------------------------------------------------
@@ -444,7 +495,7 @@ async function snapshotOf(realRoot: string, pkgRoot?: string): Promise<{ snapsho
     configDigests: await configDigests(realRoot, problems),
     native: await nativeDigests(pkgReal, problems),
     executables: await executableDigests(realRoot, config, problems),
-    dependencies: await dependencyClosure(pkgReal, problems),
+    ...(await dependencyClosure(pkgReal, problems)),
   };
   return { snapshot, problems };
 }
@@ -526,6 +577,7 @@ export function trustDifferences(then: TrustSnapshot, now: TrustSnapshot): strin
   diffMap('', then.native, now.native, out);
   diffMap('', then.executables, now.executables, out);
   diffMap('the dependency ', then.dependencies, now.dependencies, out);
+  diffMap('the dependency lookup ', then.resolutions, now.resolutions, out);
   return out;
 }
 
