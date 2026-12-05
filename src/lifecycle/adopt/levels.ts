@@ -213,8 +213,10 @@ function nextSteps(cli: string, scope: Scope, to: Level, blockers: readonly stri
 }
 
 // The readiness gate of a raise (spec §9.2 step 5): throws PlanError listing the blockers unless doctor's readiness
-// calls the scope ready. Read-only: the check writes nothing.
-async function assertReady(root: string, config: Config, scope: Scope, to: Level, deps: LevelChangeDeps): Promise<void> {
+// calls the scope ready. Read-only: the check writes nothing. Returns the plan's notes: on the way to strict, the
+// baselined findings that go on passing there (the design says strict once the baseline is empty; the plan's rule lets
+// them through, so the reader is told).
+async function assertReady(root: string, config: Config, scope: Scope, to: Level, deps: LevelChangeDeps): Promise<string[]> {
   const env = deps.env ?? process.env;
   const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
   let report: CheckReport;
@@ -226,7 +228,17 @@ async function assertReady(root: string, config: Config, scope: Scope, to: Level
   }
   const evidence = to === 'strict' && scope !== 'core' ? await lastReport(root) : { report: null, refused: null };
   const found = readiness(config, report, await baselineLoads(root), evidence.report, env).find((r) => r.scope === scope)!;
-  if (found.ready) return;
+  if (found.ready) {
+    if (to !== 'strict') return [];
+    // ready for strict means no finding of these units is unbaselined: every one left is baselined
+    const units = [
+      ...report.results.filter((r) => r.stage !== 'rendered'),
+      ...(evidence.report?.results.filter((r) => r.stage === 'rendered') ?? []),
+    ];
+    const kept = units.filter((r) => r.scope === scope).reduce((n, r) => n + r.findings.length, 0);
+    if (kept === 0) return [];
+    return [`${scope} keeps ${kept} baselined ${kept === 1 ? 'finding, which does' : 'findings, which do'} not fail at strict either. Strict is meant for a scope whose baseline is empty, and this raise does not require that: fix what the baseline holds, then run ${cli} check --update-baseline`];
+  }
   const refused = evidence.refused !== null && found.blockers.includes(RENDERED_NOT_RUN) ? ` ${evidence.refused}.` : '';
   throw new PlanError('invalid', `${scope} isn't ready for ${to}: ${found.blockers.join('; ')}.${refused} Next: ${nextSteps(cli, scope, to, found.blockers)}`);
 }
@@ -249,10 +261,11 @@ export async function planLevelChange(
   const draft = { command: 'adopt' as const, phase: 'level', createdAt: deps.createdAt ?? new Date().toISOString(), packageDir: config.packageDir };
   if (from === change.to) return finalizePlan(root, { ...draft, steps: [] }, deps.pkgRoot, deps.env);
   const raising = LEVELS.indexOf(change.to) > LEVELS.indexOf(from);
+  let kept: string[] = [];
   if (raising) {
     const next = LEVELS[LEVELS.indexOf(from) + 1]!;
     if (change.to !== next) throw new PlanError('invalid', `raise one level at a time: ${change.scope} is ${from}, next is ${next}`);
-    await assertReady(root, config, change.scope, change.to, deps);
+    kept = await assertReady(root, config, change.scope, change.to, deps);
   }
 
   const entry: LevelChange = { scope: change.scope, from, to: change.to, reason: change.reason, date: change.date };
@@ -263,7 +276,7 @@ export async function planLevelChange(
   const steps: ApplyStep[] = [
     { kind: 'integrate', path: CONFIG_PATH, before: text, after, description: `${raising ? 'raise' : 'lower'} ${where(change.scope)}.level from ${from} to ${change.to}${gaps} (${change.reason})` },
   ];
-  const notes = dropped.length > 0 ? [`${where(change.scope)}.gaps is emptied, because strict takes no gaps. Removed: ${dropped.map((g) => `${g.unit} (${g.reason})`).join(', ')}`] : [];
+  const notes = [...kept, ...(dropped.length > 0 ? [`${where(change.scope)}.gaps is emptied, because strict takes no gaps. Removed: ${dropped.map((g) => `${g.unit} (${g.reason})`).join(', ')}`] : [])];
   if (change.scope === 'ios') {
     const ios = (deps.adapters ?? registeredAdapters).find((a) => a.platform === 'ios');
     // no ios adapter registered (before Plan 5): the config step alone; the kit file, if any, follows on the next update

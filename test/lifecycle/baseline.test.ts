@@ -557,6 +557,23 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     expect((plan.steps[0] as { description: string }).description).toContain('gaps');
   });
 
+  it('says how many baselined findings still pass at strict, source and rendered, and says nothing when there are none', async () => {
+    const r = at();
+    // both findings are in the baseline: one found by this check, one by the last full report
+    const [source] = sourceFail('web', 'old').findings;
+    const rendered = { ...source!, stage: 'rendered' as const, message: 'old rendered finding (test input)' };
+    const kept = unit('web:source:src/old.css', 'web', 'source', 'fail', { findings: [source!] });
+    const seen = unit('web:rendered:Button/default', 'web', 'rendered', 'fail', { findings: [rendered] });
+    const accepted = [source!.message, rendered.message];
+    lastReport(r, fullReport(configOf(r), [...passing('core', 'web'), seen], {}, accepted));
+    const plan = await raise(r, stubCheck(report(configOf(r), [...passing('core', 'web'), kept], {}, accepted)).fn);
+    expect(plan.notes.join('\n')).toContain('web keeps 2 baselined findings, which do not fail at strict either');
+    expect(plan.notes.join('\n')).toMatch(step('check --update-baseline'));
+    const clean = at();
+    evidence(clean);
+    expect((await raise(clean, gate(clean).fn)).notes).toEqual([]);
+  });
+
   it('a gap excuses nothing at strict', async () => {
     const gaps = [{ unit: 'web:coverage:Button/disabled', reason: 'Ana: later' }]; // test input
     const r = repo({ web: { level: 'baseline', gaps } }, 'strict');
