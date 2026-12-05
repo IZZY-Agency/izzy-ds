@@ -12,7 +12,7 @@
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { CONFIG_PATH, loadConfig, parseConfig, type Config } from '../../core/config.js';
+import { CONFIG_PATH, configNotFound, loadConfig, parseConfig, type Config } from '../../core/config.js';
 import { NATIVE_DIR, parseNativeManifest } from '../../core/native.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readBytesStable, readTextCapped, sha256 } from '../../core/safe-fs.js';
@@ -22,7 +22,7 @@ import { isMissing } from '../errno.js';
 import { prettyJson } from '../json.js';
 import { isStrictSemver } from '../package.js';
 import { BlockError, blockDigest, findBlock } from '../plan/blocks.js';
-import { MANIFEST_PATH, loadManifest, parseManifest } from '../plan/manifest.js';
+import { MANIFEST_PATH, parseManifest } from '../plan/manifest.js';
 import { PlanError } from '../plan/types.js';
 import {
   assertStateDirOutside,
@@ -264,13 +264,14 @@ async function repoFile(root: string, rel: string, w: Walk, max: number = MAX_DI
   }
 }
 const digestOf = (r: { digest: string } | 'absent' | null): string | null => (r === null || r === 'absent' ? null : r.digest);
-const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+// Bytes as the kit's own loaders decode them (readFile's utf8: a BOM is kept, so they refuse it the same way).
+const textOf = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
 
 // The repository's config, read once (repoFile) and parsed from those bytes as loadConfig parses it; with no config,
 // loadConfig's own ConfigError. null when it can't be read (the problem is named).
 async function readConfig(root: string, w: Walk): Promise<{ config: Config; digest: string } | null> {
   const read = await repoFile(root, CONFIG_PATH, w, MAX_METADATA);
-  if (read === 'absent') return { config: await loadConfig(root), digest: '' }; // throws: no config
+  if (read === 'absent') throw await configNotFound(root); // loadConfig's error, with nothing read again
   if (read === null) return null;
   return { config: parseConfig(textOf(read.bytes)), digest: read.digest };
 }
@@ -286,7 +287,7 @@ async function configDigests(root: string, configDigest: string, w: Walk): Promi
   if (read === null) return out;
   let manifest;
   try {
-    manifest = read === 'absent' ? await loadManifest(root) : parseManifest(textOf(read.bytes));
+    manifest = parseManifest(read === 'absent' ? null : textOf(read.bytes)); // absent: the empty manifest, nothing read again
   } catch (e) {
     w.problems.push(message(e));
     return out;

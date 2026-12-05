@@ -31,6 +31,8 @@ import { withUserStateLock } from '../../src/lifecycle/user-dir.js';
 import { createKitIntegrityCheck, kitIntegrityCheck } from '../../src/lifecycle/trust/kit-integrity.js';
 import { tempDir } from '../helpers/temp.js';
 import { testConfig } from '../support/fixtures.js';
+import { loadConfig } from '../../src/core/config.js';
+import { loadManifest } from '../../src/lifecycle/plan/manifest.js';
 import { fakeIO } from '../support/repo.js';
 
 const KIT = '0.1.0'; // test input: the installed izzy-ds version
@@ -989,5 +991,21 @@ describe('a changed kit is named before the re-trust command (review 1, T01)', (
     const io = { ...fakeIO(f.root, f.env), now: () => NOW };
     expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
     expect(io.stdout.join('')).not.toContain(KIT_LINE);
+  });
+});
+
+describe('metadata decoded as the kit\'s own loaders decode it (review 2, X07)', () => {
+  it('a config that starts with a BOM is refused, as loadConfig refuses it', async () => {
+    const f = fixture();
+    edit(path.join(f.root, '.izzy-ds', 'config.json'), (s) => `﻿${s}`);
+    await expect(loadConfig(f.root)).rejects.toThrow(/not valid JSON/);
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/not valid JSON/);
+  });
+
+  it('a manifest that starts with a BOM is a problem, as loadManifest refuses it', async () => {
+    const f = fixture();
+    edit(path.join(f.root, '.izzy-ds', 'manifest.json'), (s) => `﻿${s}`);
+    await expect(loadManifest(f.root)).rejects.toThrow(/not valid JSON/);
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/not valid JSON/);
   });
 });
