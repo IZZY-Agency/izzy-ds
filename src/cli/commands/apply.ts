@@ -14,7 +14,7 @@ import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, finishStopped
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
 import { leftAfterRemove } from '../../lifecycle/remove.js';
-import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
+import { renderPlanDiff, changedSincePlanned } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { loadJournal } from '../../lifecycle/plan/journal.js';
 import { assertDiffOfPlan, readPlan } from '../../lifecycle/plan/plan-file.js';
@@ -157,6 +157,8 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       }
       if (needed.kind === 'ask') {
         io.out(await renderPlanDiff(root, plan)); // re-rendered from the plan, never read from plan.diff
+        // review 1 U07: it reads the files as they are now; a begun apply's own writes are not a change since planning
+        if (!(await underway(root, plan.digest))) for (const n of await changedSincePlanned(root, plan, plan.steps)) io.out(line(n));
         const runs = plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command.join(' ')] : []));
         // what run steps execute besides the command itself (the tool-trust ruling, review I-2)
         if (runs.length > 0) io.out(line(`this plan runs ${runs.join(', ')}; ${RUNS_EXECUTE}`));

@@ -390,7 +390,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(ctx?.mode).toBe('init');
     expect(plan.phase).toBe('setup');
     expect(plan.next[0]).toMatch(/^Draft the decisions in specs\/foundations\/\*\.md/);
-    expect(plan.next.some((n) => /\btrust\b/.test(n))).toBe(false); // trust isn't built yet (guide finding 3)
+    expect(plan.next[1]).toBe(`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`); // trust is built (Task 17), and the plan sets up the hook it gates
   });
 
   it('plans tokens/tests/core.json and tokens/contrast.json from the loaded source when they are absent', async () => {
@@ -678,7 +678,8 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     expect(plan.steps.some((s) => s.kind === 'run')).toBe(false);
     expect(plan.steps.some((s) => s.kind === 'integrate' && s.path === CONFIG_PATH)).toBe(false);
     expect(paths.some((p) => p.startsWith('specs/foundations/'))).toBe(false);
-    expect(plan.next[0]).toMatch(/^In Codex, open \/hooks/);
+    expect(plan.next[0]).toBe(`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`);
+    expect(plan.next[1]).toMatch(/^In Codex, open \/hooks/);
   });
 
   it('keeps a config that parses at every step of the plan', async () => {
@@ -1581,7 +1582,20 @@ function deadPointers(texts: readonly string[]): string[] {
 
 describe("a plan's texts for the reader", { timeout: SLOW }, () => {
   it('the check finds an unbuilt command and a playbook that is not written', () => {
-    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
+    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} doctor in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
+  });
+
+  // Plan 3 Task 17: trust is built, so a setup plan that installs an izzy-ds hook names it again, for the developer to run in
+  // a terminal, as the reader runs it from a project without a local install (the pinned npx form); one that installs no
+  // izzy-ds hook (Cursor has none) doesn't
+  it('asks the developer to run trust in a terminal when it installs an izzy-ds hook, in the printed pinned form', async () => {
+    const r = await fixtureRepo();
+    const plan = await setup(r, { agents: ['claude-code'] });
+    const lines = await printedSteps(plan.next, r.root, plan.packageDir, undefined, r.root);
+    expect(lines).toContain(`Ask the developer to run npx --prefix=/ izzy-ds@${VERSION} --root ${printedWord(fs.realpathSync.native(r.root))} trust in a terminal.`);
+    expect(deadPointers(readerTexts(plan))).toEqual([]);
+    const cursor = await setup(await fixtureRepo(), { agents: ['cursor'] });
+    expect(cursor.next.filter((n) => n.includes(' trust in a terminal'))).toEqual([]);
   });
 
   it('name no unbuilt command and no unwritten playbook: the wire plan, its conflict, and the setup plan for home, both and consumer', async () => {
@@ -1686,7 +1700,9 @@ describe("an install's manual changes are next steps", { timeout: SLOW }, () => 
     // can't edit safely (F08), each with a test-input `storybook` package.json where Storybook is read from node_modules
     const fixtures = path.resolve('test/fixtures');
     const sb = tempDir('izzy-ds-init-sbnext-');
-    fs.cpSync(path.join(fixtures, 'web-react'), sb, { recursive: true });
+    // without the fixture's installed packages (CI's web job installs them): this test writes its own `storybook`
+    const installed = path.join(fixtures, 'web-react', 'node_modules');
+    fs.cpSync(path.join(fixtures, 'web-react'), sb, { recursive: true, filter: (src) => src !== installed });
     fs.rmSync(path.join(sb, '.storybook/preview.tsx'));
     fs.mkdirSync(path.join(sb, 'node_modules/storybook'), { recursive: true });
     fs.writeFileSync(path.join(sb, 'node_modules/storybook/package.json'), JSON.stringify({ name: 'storybook', version: '10.6.4' }));

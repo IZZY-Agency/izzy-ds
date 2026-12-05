@@ -29,7 +29,8 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:leaks": "node test/leak-check/check.mjs"
+    "test:leaks": "node test/leak-check/check.mjs",
+    "sync:plugin-skill": "node scripts/sync-plugin-skill.mjs"
   },
   "dependencies": {
     "@csstools/css-tokenizer": "4.0.2",
@@ -46,6 +47,7 @@
     "postcss-less": "6.0.0",
     "postcss-scss": "4.0.9",
     "postcss-value-parser": "4.2.0",
+    "semver": "7.8.5",
     "style-dictionary": "5.7.1",
     "yaml": "2.9.1",
     "zod": "4.6.7"
@@ -73,6 +75,7 @@
     "@types/cross-spawn": "6.0.6",
     "@types/culori": "4.0.1",
     "@types/node": "26.6.5",
+    "@types/semver": "7.8.0",
     "impeccable": "4.7.0",
     "less": "4.9.1",
     "postcss-html": "2.0.0",

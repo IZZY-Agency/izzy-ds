@@ -301,7 +301,10 @@ describe('webInstallSteps reports what it cannot render with', () => {
   it('an Astro project and a Storybook project plan rendered options, so nothing is uncovered', async () => {
     // Storybook is read from node_modules (the install has run): the React fixture with a test-input storybook package
     const storybook = tempDir('izzy-ds-storybook-');
-    cpSync(fixture('web-react'), storybook, { recursive: true });
+    // without the fixture's installed packages (hundreds of MB where the web job installed them: the copy alone passed
+    // this test's 5 s); the storybook package.json written below is all the test reads from node_modules
+    const installed = path.join(fixture('web-react'), 'node_modules');
+    cpSync(fixture('web-react'), storybook, { recursive: true, filter: (src) => src !== installed });
     mkdirSync(path.join(storybook, 'node_modules/storybook'), { recursive: true });
     writeFileSync(path.join(storybook, 'node_modules/storybook/package.json'), JSON.stringify({ name: 'storybook', version: '10.6.4' }));
     for (const [name, root] of [['astro', fixture('web-install-astro')], ['storybook', storybook]] as const) {
