@@ -893,3 +893,34 @@ describe('file names the digest can\'t tell apart (review 1, T09)', () => {
     await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/isn't valid UTF-8/);
   });
 });
+
+describe('executables by their real path, and the resolver contract (review 1, T04)', () => {
+  it.skipIf(process.platform === 'win32')('a link retargeted at an identical executable elsewhere turns it untrusted', async () => {
+    const f = fixture();
+    const dir = fs.realpathSync.native(tempDir('izzy-ds-trust-exe-'));
+    fs.writeFileSync(path.join(dir, 'tool-1'), '#!/bin/sh\n# test input\n');
+    fs.writeFileSync(path.join(dir, 'tool-2'), '#!/bin/sh\n# test input\n');
+    fs.symlinkSync(path.join(dir, 'tool-1'), path.join(dir, 'tool'));
+    trustExecutables.push(async () => [{ path: path.join(dir, 'tool') }]);
+    await trusted(f);
+    fs.rmSync(path.join(dir, 'tool'));
+    fs.symlinkSync(path.join(dir, 'tool-2'), path.join(dir, 'tool'));
+    const s = await verifyTrust(f.root, f.env);
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.join('\n')).toContain(path.join(dir, 'tool'));
+  });
+
+  it('every file a resolver returns for one launch (the binary and what it reads) is in the snapshot', async () => {
+    const f = fixture();
+    const dir = fs.realpathSync.native(tempDir('izzy-ds-trust-exe-'));
+    fs.writeFileSync(path.join(dir, 'launcher'), '#!/bin/sh\n. ./helper.sh # test input\n');
+    fs.writeFileSync(path.join(dir, 'helper.sh'), 'echo helper # test input\n');
+    trustExecutables.push(async () => [{ path: path.join(dir, 'launcher') }, { path: path.join(dir, 'helper.sh') }]);
+    const snap = await computeTrustSnapshot(f.root);
+    expect(Object.keys(snap.executables).sort()).toEqual([path.join(dir, 'helper.sh'), path.join(dir, 'launcher')]);
+    expect(snap.executablePaths[path.join(dir, 'launcher')]).toBe(path.join(dir, 'launcher'));
+    await recordTrust(snap, NOW, f.env);
+    edit(path.join(dir, 'helper.sh'), (s) => s.replace('helper', 'changed'));
+    expect((await verifyTrust(f.root, f.env)).reasons).toEqual([`${path.join(dir, 'helper.sh')} changed since it was trusted`]);
+  });
+});

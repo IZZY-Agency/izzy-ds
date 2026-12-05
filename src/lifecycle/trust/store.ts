@@ -42,6 +42,7 @@ export interface TrustSnapshot {
   configDigests: Record<string, string | null>; // .izzy-ds/config.json, .izzy-ds/manifest.json, every manifest file, every block (blockKey)
   native: Record<string, string>; // NativeManifest entries, each verified against the file on disk
   executables: Record<string, string | null>; // absolute path → sha256 (null = absent), for every path Plan 0's trustExecutables resolvers return
+  executablePaths: Record<string, string | null>; // the same paths → the real path each resolves to (null = absent): a link moved to an identical file elsewhere differs
   dependencies: Record<string, string>; // each package folder of the runtime dependency closure (dependencyClosure): `<name> at <real folder>` → sha256
   resolutions: Record<string, string | null>; // each lookup of that closure: `<name> from <importer's real folder>` → the real folder, or null
 }
@@ -138,6 +139,7 @@ const recordSchema = z.strictObject({
   configDigests: z.record(z.string(), digest.nullable()),
   native: z.record(z.string(), digest),
   executables: z.record(z.string(), digest.nullable()),
+  executablePaths: z.record(z.string(), z.string().min(1).nullable()),
   dependencies: z.record(z.string(), digest),
   resolutions: z.record(z.string(), z.string().min(1).nullable()),
   trustedAt: z.string().min(1),
@@ -330,12 +332,12 @@ function nativeDigests(pkgReal: string, own: Map<string, string>, manifestBytes:
   return out;
 }
 
-// The digest of an executable a resolver names (null when absent): the file it resolves to, which must be a regular file,
-// read without following a link swapped in after the lookup.
-async function executableDigest(abs: string, w: Walk): Promise<string | null> {
+// The digest of an executable a resolver names (null when absent): the file it resolves to (`real`, or its real path),
+// which must be a regular file, read without following a link swapped in after the lookup.
+async function executableDigest(abs: string, w: Walk, resolved?: string): Promise<string | null> {
   let real: string;
   try {
-    real = await realpath(abs);
+    real = resolved ?? (await realpath(abs));
   } catch (e) {
     if (isMissing(e)) return null;
     w.problems.push(`${abs} can't be read: ${message(e)}`);
@@ -356,20 +358,33 @@ async function executableDigest(abs: string, w: Walk): Promise<string | null> {
   }
 }
 
-async function executableDigests(root: string, config: Config, w: Walk): Promise<Record<string, string | null>> {
-  const out: Record<string, string | null> = {};
+// Every file the trustExecutables resolvers return, by its logical path (its digest) and by the real path it resolves to.
+// A resolver's contract (src/core/trust-executables.ts): it returns every file its launch reads, so each one is here.
+async function executableDigests(
+  root: string,
+  config: Config,
+  w: Walk,
+): Promise<{ executables: Record<string, string | null>; executablePaths: Record<string, string | null> }> {
+  const executables: Record<string, string | null> = {};
+  const executablePaths: Record<string, string | null> = {};
   for (const resolve of trustExecutables) {
     for (const exe of await resolve(root, config)) {
       if (!path.isAbsolute(exe.path)) {
         w.problems.push(`${exe.path} is not an absolute path; a trust resolver must name an executable by its absolute path`);
         continue;
       }
-      const d = await executableDigest(exe.path, w);
-      out[exe.path] = d;
+      const real = await realpath(exe.path).catch((e: unknown) => {
+        if (isMissing(e)) return null;
+        w.problems.push(`${exe.path} can't be read: ${message(e)}`);
+        return null;
+      });
+      executablePaths[exe.path] = real;
+      const d = real === null ? null : await executableDigest(exe.path, w, real);
+      executables[exe.path] = d;
       if (exe.expected !== undefined && d !== null && d !== exe.expected) w.problems.push(`${exe.path} doesn't match its pinned digest`);
     }
   }
-  return out;
+  return { executables, executablePaths };
 }
 
 // ---- the runtime dependency closure -------------------------------------------------------------------------------------
@@ -596,7 +611,7 @@ async function snapshotOf(realRoot: string, pkgRoot?: string, budget: TrustBudge
     packagePath: pkgReal,
     configDigests: await configDigests(realRoot, cfg.digest, w),
     native: nativeDigests(pkgReal, new Map(own), kept.get(NATIVE_MANIFEST), w),
-    executables: await executableDigests(realRoot, config, w),
+    ...(await executableDigests(realRoot, config, w)),
     ...(await dependencyClosure(pkgReal, pj!, w)),
   };
   return { snapshot, problems };
@@ -685,6 +700,10 @@ export function trustDifferences(then: TrustSnapshot, now: TrustSnapshot): strin
   diffMap('', then.configDigests, now.configDigests, out);
   diffMap('', then.native, now.native, out);
   diffMap('', then.executables, now.executables, out);
+  // a path moved to another file says so once: by its digest when that changed, else by where it now resolves
+  const unchanged = (m: Record<string, string | null>) =>
+    Object.fromEntries(Object.entries(m).filter(([k]) => then.executables[k] === now.executables[k]));
+  diffMap('the real path of ', unchanged(then.executablePaths), unchanged(now.executablePaths), out);
   diffMap('the dependency ', then.dependencies, now.dependencies, out);
   diffMap('the dependency lookup ', then.resolutions, now.resolutions, out);
   return out;
