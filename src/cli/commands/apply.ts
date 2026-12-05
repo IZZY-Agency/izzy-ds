@@ -13,6 +13,7 @@ import { UnsafePathError } from '../../core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, printingFrom, rollbackPending, type ApplyOptions } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
+import { leftAfterRemove } from '../../lifecycle/remove.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { loadJournal } from '../../lifecycle/plan/journal.js';
@@ -188,7 +189,15 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     const result = await applyPlan(root, applyOpts);
     if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
     else if (result.status === 'already-applied') io.out(line('izzy-ds apply: this plan is already applied'));
-    else {
+    else if (plan?.command === 'remove') {
+      // Task 16: what the remove leaves, for the developer to delete by hand if they want it gone (izzy-ds deletes none)
+      io.out(line(`izzy-ds apply: izzy-ds is removed (${plural(result.applied, 'step')} applied)`));
+      const left = await leftAfterRemove(root, plan);
+      const shown = (rel: string) => readerPath(root, io.root, rel);
+      if (left.state.length > 0) io.out(line(`izzy-ds apply: kept as project files, delete them by hand if you no longer want them: ${(await Promise.all(left.state.map(shown))).join(', ')}`));
+      if (left.folders.length > 0) io.out(line(`izzy-ds apply: folders left holding no file, delete them by hand if they aren't yours: ${(await Promise.all(left.folders.map(shown))).join(', ')}`));
+      for (const n of plan.notes) io.out(line(`izzy-ds apply: ${n}`));
+    } else {
       io.out(line(`izzy-ds apply: applied ${plural(result.applied, 'step')}`));
       // plan.next as the shell at io.root runs it now (R1-9, R3-10, R4-3): each izzy-ds step in printedCli's form, with
       // the install this apply made, and --root when that shell would reach another project; the other steps run at the root

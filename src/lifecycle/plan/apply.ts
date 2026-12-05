@@ -1137,6 +1137,9 @@ async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
     if (found.held === 'journal') throw new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run ${cli()} apply --rollback`);
     throw found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
   }
+  // Task 16: a remove stopped in its clean-up is finished by the next apply before anything is planned over it
+  const unfinished = unfinishedRemove(await loadJournal(root));
+  if (unfinished !== null) throw removeUnfinished(unfinished.id);
   // round 14, row 10: the checks every run makes before it writes (root's rule (a), row 1(c), round 11's ownership
   // pre-check), so a planning run names the chown too, never a raw EACCES
   const uid = process.getuid?.();
@@ -2384,6 +2387,27 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
   await removeFileSafe(root, PLAN_PATH);
 }
 
+// Finishing a remove (Task 16). A remove commits as every plan does: the manifest, then the journal entry with `pending`
+// cleared (applyLocked, step 7), so up to that write a stop or a failure is rolled back from the staged copies, the
+// journal and the manifest among them, and nothing is removed. Past it the remove is applied, and what is left is its
+// clean-up: cleanUpApplied (staging, the per-user record, plan.diff and plan.json), then the manifest, then the journal
+// last. A journal whose last entry is a remove, with nothing pending, is a remove stopped in that clean-up: every apply
+// and --rollback finishes it first, and planning refuses until one has (mayPlan), so it always ends fully removed.
+function unfinishedRemove(journal: Journal): JournalEntry | null {
+  const last = journal.entries.at(-1);
+  return journal.pending === null && last?.command === 'remove' ? last : null;
+}
+const removeUnfinished = (id: string) => new PlanError('pending', `the remove ${id} was applied but stopped before it deleted ${JOURNAL_PATH}; run ${cli()} apply to finish it`);
+async function deleteKitState(root: string): Promise<void> {
+  await removeFileSafe(root, MANIFEST_PATH);
+  await removeFileSafe(root, JOURNAL_PATH); // last: while it is there, the next run knows the remove isn't finished
+}
+async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null): Promise<void> {
+  await cleanUpApplied(root, entry.id, env, claimed?.id === entry.id ? claimed : null);
+  await deleteKitState(root);
+  noteOnce(`the remove ${entry.id} was applied but stopped before it finished; izzy-ds finished it`);
+}
+
 // The in-process rollback's report of what it couldn't put back. Its way out is `izzy-ds apply --rollback`, which after a
 // stop always finishes, keeping and listing what it can't safely undo (round 10, row 1).
 const leftMessage = (outcome: Restored): string =>
@@ -3386,6 +3410,12 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
       const known = await stepsResults(root, record); // round 17, row 4
       return finishedAfterStop(root, known, await rollBack(root, known, journal, env, true));
     }
+    // Task 16: a remove past its commit can't be rolled back (its copies go in its clean-up); it is finished instead
+    const unfinished = unfinishedRemove(journal);
+    if (unfinished !== null) {
+      await finishRemove(root, unfinished, env, record);
+      return [];
+    }
     await sweepState(root, null, record === null ? [] : [record], env);
     if (record !== null) await dropPrivateCheckpoint(root, record.id, env); // T1-2: before the record that claims it
     // always through the record lock, so a dead run's lock and its leftovers there are swept too (round 2, M-1)
@@ -3539,6 +3569,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const now = await loadJournal(root);
     if (now.pending === null && !completedIn(stopped, now)) throw isMarked(stopped) ? rollbackUnfinished(stopped.id) : stoppedApply(stopped.id);
   }
+  // Task 16: a remove stopped in its clean-up is finished first (its plan.json goes with it, so it isn't applied again)
+  const unfinished = unfinishedRemove(await loadJournal(root));
+  if (unfinished !== null) await finishRemove(root, unfinished, env, stopped);
   let plan: Plan;
   try {
     plan = await readPlan(root);
@@ -3775,5 +3808,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   }
 
   await cleanUpApplied(root, plan.digest, env, record);
+  if (plan.command === 'remove') await deleteKitState(root); // Task 16: the journal and the manifest last
   return { status: 'applied', applied: plan.steps.length - previouslyDone, ran, next: plan.next };
 }

@@ -1,0 +1,455 @@
+// Plan 3 Task 16: `izzy-ds remove` plans the reversal of everything the kit wrote (journal edits, kit files, managed
+// blocks, the hosts it created) and `izzy-ds apply` applies it only after explicit confirmation; a stopped or failed
+// remove ends fully removed or fully rolled back. Every repo, package.json, lockfile, PRODUCT.md, owner and adapter stub
+// here is a labelled test input; token sources come from Plan 1's basic fixture. Commands run through fake runners.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { applyCommand, type ConfirmDeps } from '../../src/cli/commands/apply.js';
+import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
+import { removeCommand } from '../../src/cli/commands/remove.js';
+import { buildProgram } from '../../src/cli/program.js';
+import { CONFIG_PATH, parseConfig } from '../../src/core/config.js';
+import type { InstallContext, PlanStep } from '../../src/core/seams.js';
+import { CODEOWNERS_MARKER, codeownersFileFor } from '../../src/lifecycle/codeowners.js';
+import { ApplyError, applyPlan, assertMayPlan } from '../../src/lifecycle/plan/apply.js';
+import { blockKey, MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { asFound, findBlock } from '../../src/lifecycle/plan/blocks.js';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
+import { planRemove, removeKitBlocks, REMOVE_NO_MANIFEST } from '../../src/lifecycle/remove.js';
+import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/wire/agents.js';
+import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { tempDir } from '../helpers/temp.js';
+import { copyFixture } from '../helpers/tokens-fixture.js';
+import { fakeIO } from '../support/repo.js';
+import { lifecycleStub } from './helpers/adapter-stub.js';
+import { fakeRunner, releaseStops, selfReadsAsDead, stopAt } from './helpers/apply-fixture.js';
+import { readTree, readTreeAndFolders } from './helpers/tree.js';
+
+const DATE = '2026-12-05'; // test input
+const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
+const REMOVED_AT = `${DATE}T10:00:00.000Z`; // test input: the remove planning run's time
+const OWNER = '@octo-org/design-system'; // test input
+// test inputs: a package.json, an npm lockfile, the team's AGENTS.md and PRODUCT.md
+const PKG = JSON.stringify({ name: 'web-app', version: '1.0.0', private: true }, null, 2) + '\n';
+const LOCK = JSON.stringify({ name: 'web-app', lockfileVersion: 3, requires: true, packages: {} }, null, 2) + '\n';
+const TEAM_AGENTS = '# Team agents (test input)\n\nRun the tests before every commit.\n';
+const PRODUCT = '# Product (test input)\n\nA fixture product for the remove tests.\n';
+// test input: a gallery file the stub adapter's install integrates one entry line into
+const GALLERY = 'docs/gallery.md';
+const GALLERY_BEFORE = '# Gallery (test input)\n\n- button\n';
+const GALLERY_AFTER = '# Gallery (test input)\n\n- button\n- izzy-ds-tokens\n';
+const SLOW = 120_000; // whole init and remove plans, applied; other workers load this machine
+
+const write = (root: string, rel: string, data: string) => {
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), data);
+};
+const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+const exists = (root: string, rel: string) => fs.existsSync(path.join(root, rel));
+const digestOf = (tree: Record<string, string>) => createHash('sha256').update(JSON.stringify(tree)).digest('hex');
+const treeDigest = async (root: string) => digestOf(await readTreeAndFolders(root));
+
+afterEach(async () => {
+  await releaseStops();
+});
+
+interface Repo {
+  root: string;
+  env: NodeJS.ProcessEnv;
+  original: Record<string, string>;
+}
+
+// The basic token fixture with its config deleted, and the team's files written (test inputs). AGENTS.md exists with team
+// text; CLAUDE.md, .gitignore, .claude/ and the CODEOWNERS file don't.
+async function fixtureRepo(files: Record<string, string> = {}): Promise<Repo> {
+  const root = await copyFixture('basic');
+  fs.rmSync(path.join(root, CONFIG_PATH));
+  const all = { 'PRODUCT.md': PRODUCT, 'package.json': PKG, 'package-lock.json': LOCK, 'AGENTS.md': TEAM_AGENTS, [GALLERY]: GALLERY_BEFORE, ...files };
+  for (const [p, t] of Object.entries(all)) write(root, p, t);
+  for (const p of ['CLAUDE.md', '.gitignore', '.claude', '.github/CODEOWNERS']) if (!Object.keys(files).some((f) => f.startsWith(p))) expect(exists(root, p)).toBe(false);
+  return { root, env: { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') }, original: await readTree(root) };
+}
+
+// test input: a kit file the stub adapter's install creates (one of KIT_CREATE_GLOBS)
+const KIT_FILE = 'izzy-ds.stylelint.config.mjs';
+const STUB_STEPS: PlanStep[] = [
+  { kind: 'create', path: KIT_FILE, contents: '// izzy-ds stylelint config (test input)\nexport default {};\n', owner: 'kit' },
+  { kind: 'integrate', path: GALLERY, before: GALLERY_BEFORE, after: GALLERY_AFTER, description: 'add the tokens gallery entry (test input)' },
+];
+const webStub = () => lifecycleStub('web', { detect: true, installSteps: (_ctx: InstallContext) => STUB_STEPS });
+const setupOpts = (over: Partial<SetupOptions> = {}): SetupOptions => ({
+  createdAt: PLANNED,
+  mode: 'init',
+  role: 'both',
+  locales: ['en', 'fr', 'ar'],
+  sourceLocale: 'en',
+  a11y: 'AA',
+  owners: [OWNER],
+  prefix: 'fx',
+  agents: ['claude-code'],
+  ...over,
+});
+
+async function applyWritten(r: Repo, plan: Plan, runner = fakeRunner()): Promise<void> {
+  await recordPlan(r.root, plan, r.env);
+  await writePlan(r.root, plan, r.env);
+  const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner });
+  expect(result.status).toBe('applied');
+}
+// `izzy-ds init` on the fixture: the wire plan, then the setup plan, each applied with a fake runner.
+async function initialised(r: Repo, before?: () => void): Promise<void> {
+  await applyWritten(r, await planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], env: r.env }));
+  before?.();
+  await applyWritten(r, await planSetup(r.root, setupOpts(), { adapters: [webStub()], env: r.env }));
+}
+const removal = (r: Repo) => planRemove(r.root, { createdAt: REMOVED_AT }, { env: r.env });
+// The remove plan written as `izzy-ds remove` writes it.
+async function writtenRemoval(r: Repo): Promise<Plan> {
+  const plan = await removal(r);
+  await writePlan(r.root, plan, r.env);
+  return plan;
+}
+const withoutPlanFiles = (tree: Record<string, string>) => Object.fromEntries(Object.entries(tree).filter(([p]) => p !== PLAN_PATH && p !== PLAN_DIFF_PATH));
+const noTTY: ConfirmDeps = {
+  isTTY: false,
+  confirm: () => {
+    throw new Error('confirm must not be called');
+  },
+};
+const tty = (answer: string, asked: string[] = []): ConfirmDeps => ({
+  isTTY: true,
+  confirm: async (text) => {
+    asked.push(text);
+    return answer;
+  },
+});
+
+describe('izzy-ds remove, end to end', { timeout: SLOW }, () => {
+  it('reverses init: the tree is the original plus the project files setup made, and AGENTS.md is the team text', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const runner = fakeRunner();
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    await applyWritten(r, plan, runner);
+
+    // gone: the kit's state, the skill copy, izzy-ds in package.json, its hook entries, and the files it created
+    for (const p of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, PLAN_DIFF_PATH, '.claude/skills/izzy-ds/SKILL.md', '.claude/settings.json', 'CLAUDE.md', '.gitignore', '.github/CODEOWNERS', '.izzy-ds/staging']) {
+      expect(exists(r.root, p), p).toBe(false);
+    }
+    expect(read(r.root, 'AGENTS.md')).toBe(TEAM_AGENTS);
+    expect(read(r.root, 'package.json')).toBe(PKG);
+    expect(read(r.root, GALLERY)).toBe(GALLERY_BEFORE);
+    // the tree: the original, plus what setup made that the project owns now (the config, tokens, specs, PRODUCT.md
+    // outside its block, the workflow and the owners file are the team's from here on)
+    const now = await readTree(r.root);
+    for (const [p, text] of Object.entries(r.original)) if (p !== 'PRODUCT.md') expect(now[p], p).toBe(text);
+    expect(read(r.root, 'PRODUCT.md')).toBe(PRODUCT);
+    expect(parseConfig(now[CONFIG_PATH]!).role).toBe('both');
+    for (const p of Object.keys(now)) expect(p.startsWith('.claude/') || p === 'CLAUDE.md', p).toBe(false);
+    // the install runs last, after the package.json revert
+    const pkgStep = plan.steps.findIndex((s) => s.kind === 'integrate' && s.path === 'package.json');
+    expect(pkgStep).toBeGreaterThanOrEqual(0);
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: PM_COMMANDS.npm.install }));
+    expect(runner.calls).toEqual([PM_COMMANDS.npm.install]);
+    // a planning run after it starts afresh: no journal, nothing pending
+    await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+  });
+
+  it('keeps a line the team added to the .gitignore the kit created, and the file', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    fs.appendFileSync(path.join(r.root, '.gitignore'), 'node_modules/\n');
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    expect(plan.steps.some((s) => s.kind === 'delete' && s.path === '.gitignore')).toBe(false);
+    await applyWritten(r, plan);
+    expect(read(r.root, '.gitignore').trim()).toBe('node_modules/');
+  });
+
+  it('removes izzy-ds from devDependencies through the json-unset when the team added another devDependency since', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const pkg = JSON.parse(read(r.root, 'package.json')) as { devDependencies: Record<string, string> };
+    pkg.devDependencies['typescript'] = '5.9.3'; // test input
+    write(r.root, 'package.json', JSON.stringify(pkg, null, 2) + '\n');
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    await applyWritten(r, plan);
+    expect(JSON.parse(read(r.root, 'package.json'))).toEqual({ ...JSON.parse(PKG), devDependencies: { typescript: '5.9.3' } });
+  });
+
+  it("gives back a team-formatted .claude/settings.json byte for byte after init then remove", async () => {
+    // test input: the team's own settings, with one-line arrays and an empty PostToolUse list
+    const SETTINGS = '{\n  "permissions": { "allow": ["Bash(npm test)"], "deny": [] },\n  "hooks": {\n    "PostToolUse": [ ]\n  }\n}\n';
+    const r = await fixtureRepo({ '.claude/settings.json': SETTINGS });
+    await initialised(r);
+    expect(read(r.root, '.claude/settings.json')).not.toBe(SETTINGS);
+    const plan = await writtenRemoval(r);
+    expect(JSON.stringify(plan.conflicts)).toBe('[]');
+    await applyWritten(r, plan);
+    expect(read(r.root, '.claude/settings.json')).toBe(SETTINGS);
+  });
+
+  it('a hand-edited gallery entry line is a conflict, and the file is never changed', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const edited = GALLERY_AFTER.replace('- izzy-ds-tokens', '- izzy-ds-tokens (team note)');
+    write(r.root, GALLERY, edited);
+    const plan = await writtenRemoval(r);
+    expect(plan.conflicts).toContainEqual({ path: GALLERY, reason: "changed since izzy-ds edited it; not reverted" });
+    const before = await treeDigest(r.root);
+    await recordPlan(r.root, plan, r.env);
+    await expect(applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner })).rejects.toThrow(PlanError);
+    expect(await treeDigest(r.root)).toBe(before);
+    expect(read(r.root, GALLERY)).toBe(edited);
+  });
+
+  it('notes the config kept, the detached outputs, DESIGN.md and impeccable', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await removal(r);
+    expect(plan.notes).toContain('config.json kept');
+    expect(plan.notes).toContain('DESIGN.md and .impeccable/design.json stay as they are');
+    expect(plan.notes.some((n) => /^impeccable stays installed; it was installed with npx impeccable@\S+ install /.test(n))).toBe(true);
+  });
+});
+
+describe('what remove never touches', { timeout: SLOW }, () => {
+  it('a kit file the team changed after the kit created it: a conflict, and nothing is written', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    fs.appendFileSync(path.join(r.root, KIT_FILE), 'team line (test input)\n');
+    const plan = await writtenRemoval(r);
+    // finalizePlan's reason for a delete whose file no longer holds the digest izzy-ds recorded
+    expect(plan.conflicts).toContainEqual({ path: KIT_FILE, reason: 'modified since izzy-ds wrote it' });
+    const before = await treeDigest(r.root);
+    await expect(applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner })).rejects.toThrow(PlanError);
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  // Planning refuses (nothing written), or plans the path as a conflict, which apply refuses: either way the tree, and
+  // whatever a link reaches, keep their digests.
+  async function untouched(r: Repo, outside?: string): Promise<string> {
+    const before = digestOf(withoutPlanFiles(await readTreeAndFolders(r.root)));
+    const outsideBefore = outside === undefined ? '' : digestOf(await readTree(outside));
+    const plan = await writtenRemoval(r).catch((e: unknown) => e);
+    let why: string;
+    if (plan instanceof Error) why = plan.message;
+    else {
+      expect((plan as Plan).conflicts.length).toBeGreaterThan(0);
+      why = JSON.stringify((plan as Plan).conflicts);
+      const applied = await applyPlan(r.root, { confirmedDigest: (plan as Plan).digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner }).catch((e: unknown) => e);
+      expect(applied).toBeInstanceOf(PlanError);
+    }
+    expect(digestOf(withoutPlanFiles(await readTreeAndFolders(r.root)))).toBe(before);
+    if (outside !== undefined) expect(digestOf(await readTree(outside))).toBe(outsideBefore);
+    return why;
+  }
+  const SKILL = '.claude/skills/izzy-ds/SKILL.md';
+
+  it('a manifest entry outside the kit-created globs (a planted manifest) is never deleted', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const manifest = await loadManifest(r.root);
+    const target = 'src/app.ts'; // test input: a team file
+    write(r.root, target, 'export const app = 1;\n');
+    const digest = createHash('sha256').update('export const app = 1;\n').digest('hex');
+    await saveManifest(r.root, { ...manifest, files: { ...manifest.files, [target]: { digest: `sha256:${digest}`, source: null } } });
+    expect(await untouched(r)).toContain(target);
+    expect(read(r.root, target)).toBe('export const app = 1;\n');
+  });
+
+  it.skipIf(process.platform === 'win32')('a kit folder swapped for a symlink is never deleted through the link', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    // the team swaps the kit's skill folder for a link to a folder of its own holding the same file
+    const outside = tempDir('izzy-ds-outside-');
+    write(outside, 'SKILL.md', read(r.root, SKILL));
+    fs.rmSync(path.join(r.root, '.claude/skills/izzy-ds'), { recursive: true });
+    fs.symlinkSync(outside, path.join(r.root, '.claude/skills/izzy-ds'));
+    expect(await untouched(r, outside)).toContain('.claude/skills/izzy-ds');
+    expect(fs.lstatSync(path.join(r.root, '.claude/skills/izzy-ds')).isSymbolicLink()).toBe(true);
+  });
+
+  it('a manifest key spelled in another letter case than the file on disk is never deleted', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const manifest = await loadManifest(r.root);
+    const files = { ...manifest.files };
+    const entry = files[SKILL]!;
+    delete files[SKILL];
+    files['.claude/skills/IZZY-DS/SKILL.md'] = entry; // test input: a differently spelled key
+    await saveManifest(r.root, { ...manifest, files });
+    const before = read(r.root, SKILL);
+    expect(await untouched(r)).toContain('IZZY-DS');
+    expect(read(r.root, SKILL)).toBe(before);
+  });
+});
+
+describe('refusals write nothing', { timeout: SLOW }, () => {
+  it('with no manifest, remove refuses and the tree is unchanged', async () => {
+    const r = await fixtureRepo();
+    const before = await treeDigest(r.root);
+    const err = await removal(r).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toBe(REMOVE_NO_MANIFEST);
+    const io = fakeIO(r.root, r.env);
+    expect(await removeCommand({}, io, {})).toBe(2);
+    expect(io.stderr.join('')).toContain(REMOVE_NO_MANIFEST);
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  it('apply of a remove plan: no terminal and no --yes returns 2; a wrong answer returns 1; both change nothing', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const io = fakeIO(r.root, r.env);
+    expect(await removeCommand({}, io, {})).toBe(0);
+    const plan = await readPlan(r.root);
+    const before = await treeDigest(r.root);
+    const no = fakeIO(r.root, r.env);
+    expect(await applyCommand({}, no, { confirm: noTTY, runner: fakeRunner().runner })).toBe(2);
+    expect(no.stderr.join('')).toContain('a remove plan needs confirmation');
+    expect(await treeDigest(r.root)).toBe(before);
+    const asked: string[] = [];
+    const wrong = fakeIO(r.root, r.env);
+    expect(await applyCommand({}, wrong, { confirm: tty('yes', asked), runner: fakeRunner().runner })).toBe(1);
+    expect(asked).toEqual(['Type remove to apply this plan: ']);
+    expect(wrong.stdout.join('')).toContain(await renderPlanDiff(r.root, plan));
+    expect(await treeDigest(r.root)).toBe(before);
+  });
+});
+
+describe('confirmation and output', { timeout: SLOW }, () => {
+  it('removeCommand prints the diff of the finalised plan, never plan.diff from the disk', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const io = fakeIO(r.root, r.env);
+    expect(await removeCommand({}, io, {})).toBe(0);
+    const plan = await readPlan(r.root);
+    const shown = io.stdout.join('');
+    expect(shown).toContain(await renderPlanDiff(r.root, plan));
+    // the same run again, with plan.diff edited on disk in between: what it shows is still the rendered diff
+    write(r.root, PLAN_DIFF_PATH, 'edited (test input)\n');
+    const again = fakeIO(r.root, r.env);
+    expect(await removeCommand({}, again, {})).toBe(0);
+    expect(again.stdout.join('')).not.toContain('edited (test input)');
+    expect(again.stdout.join('')).toContain(await renderPlanDiff(r.root, await readPlan(r.root)));
+  });
+
+  for (const isTTY of [false, true]) {
+    it(`--yes applies without calling confirm (${isTTY ? 'on' : 'without'} a terminal), and says what is left to delete by hand`, async () => {
+      const r = await fixtureRepo();
+      await initialised(r);
+      expect(await removeCommand({}, fakeIO(r.root, r.env), {})).toBe(0);
+      const io = fakeIO(r.root, r.env);
+      const deps = { confirm: { ...noTTY, isTTY }, runner: fakeRunner().runner };
+      expect(await applyCommand({ yes: true }, io, deps)).toBe(0);
+      expect(exists(r.root, JOURNAL_PATH)).toBe(false);
+      const out = io.stdout.join('');
+      expect(out).toContain('izzy-ds apply: izzy-ds is removed (');
+      expect(out).toContain(CONFIG_PATH);
+      // the empty folders the deleted kit files leave are named, never deleted by a shell step izzy-ds prints
+      expect(out).toMatch(/folders left holding no file, delete them by hand if they aren't yours: .*\.claude\b/);
+      expect(out).not.toMatch(/\brm -/);
+    });
+  }
+
+  it('on a terminal, the answer remove applies', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    expect(await removeCommand({}, fakeIO(r.root, r.env), {})).toBe(0);
+    expect(await applyCommand({}, fakeIO(r.root, r.env), { confirm: tty('remove'), runner: fakeRunner().runner })).toBe(0);
+    expect(exists(r.root, MANIFEST_PATH)).toBe(false);
+    expect(read(r.root, 'AGENTS.md')).toBe(TEAM_AGENTS);
+  });
+
+  it('remove is a built command', () => {
+    expect(Object.keys(NOT_BUILT)).not.toContain('remove');
+    const cmd = buildProgram().commands.find((c) => c.name() === 'remove');
+    expect(cmd?.description()).not.toContain('not built');
+  });
+});
+
+describe('the kit blocks remove checks', { timeout: SLOW }, () => {
+  it('holds agentsBlock, the CLAUDE.md import and the CODEOWNERS block for the config', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    // the CODEOWNERS block as izzy-ds build writes it for this config (the generator's own output)
+    const config = parseConfig(read(r.root, CONFIG_PATH));
+    const [file] = await codeownersFileFor(r.root, config, [OWNER]);
+    write(r.root, file!.path, String(file!.contents));
+    const blocks = await removeKitBlocks(r.root, config);
+    expect(blocks[blockKey('AGENTS.md', 'izzy-ds')]).toBe(await agentsBlock());
+    expect(blocks[blockKey('CLAUDE.md', 'izzy-ds-agents')]).toBe(CLAUDE_IMPORT);
+    const found = findBlock(String(file!.contents), file!.path, CODEOWNERS_MARKER)!;
+    expect(asFound(blocks[blockKey(file!.path, CODEOWNERS_MARKER)]!)).toBe(found.content);
+  });
+
+  it('a CODEOWNERS block a team edited inside the kit markers is the conflict "edited by hand"', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const config = parseConfig(read(r.root, CONFIG_PATH));
+    const [file] = await codeownersFileFor(r.root, config, [OWNER]);
+    const edited = String(file!.contents).replace('# izzy-ds:begin izzy-ds\n', '# izzy-ds:begin izzy-ds\n/team/ @team-owner\n');
+    expect(edited).not.toBe(String(file!.contents));
+    write(r.root, file!.path, edited);
+    const plan = await removal(r);
+    expect(plan.conflicts).toContainEqual({ path: file!.path, reason: 'edited by hand' });
+    expect(read(r.root, file!.path)).toBe(edited);
+  });
+});
+
+describe('a stopped or failed remove', { timeout: SLOW }, () => {
+  it('a failing install rolls the whole remove back: the journal and manifest are still there', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    const before = await readTreeAndFolders(r.root);
+    await recordPlan(r.root, plan, r.env);
+    const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner(() => 1).runner }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect(await readTreeAndFolders(r.root)).toEqual(before);
+    expect(exists(r.root, JOURNAL_PATH)).toBe(true);
+    expect(exists(r.root, MANIFEST_PATH)).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('stopped after its commit, before the journal is deleted: planning refuses, and the next apply finishes it', async () => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    await recordPlan(r.root, plan, r.env);
+    const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner };
+    // stop at the unlink of the journal itself: everything else of the remove is done
+    const journalAt = fs.realpathSync.native(path.join(r.root, '.izzy-ds'));
+    const undo = selfReadsAsDead();
+    try {
+      const run = await stopAt([journalAt], { n: 1, after: false }, () => applyPlan(r.root, opts), (op, args) => op === 'unlink' && args[0]!.endsWith('journal.json'));
+      expect(run.stopped).toBe(true);
+      expect(exists(r.root, JOURNAL_PATH)).toBe(true);
+      expect(exists(r.root, MANIFEST_PATH)).toBe(false);
+      expect((await loadJournal(r.root)).entries.at(-1)?.command).toBe('remove');
+      // the stopped run holds its lock, as a killed one leaves it: its pid reads as gone (selfReadsAsDead)
+      const refused = await assertMayPlan(r.root, r.env).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(PlanError);
+      expect((refused as PlanError).message).toMatch(/^the remove sha256:[0-9a-f]{64} was applied but stopped before it deleted \.izzy-ds\/journal\.json; run .* apply to finish it$/);
+      const said: string[] = [];
+      const result = await applyPlan(r.root, { ...opts, confirmedDigest: '', note: (s) => said.push(s) });
+      expect(result.status).toBe('nothing-to-apply');
+      expect(said.join('\n')).toContain('izzy-ds finished it');
+    } finally {
+      undo();
+    }
+    for (const p of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, '.izzy-ds/staging']) expect(exists(r.root, p), p).toBe(false);
+    expect(read(r.root, 'AGENTS.md')).toBe(TEAM_AGENTS);
+    await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+  });
+});

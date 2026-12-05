@@ -1,0 +1,357 @@
+// `izzy-ds remove` (spec §9.5, Plan 3 Task 16): plans the reversal of everything the kit wrote into this repository, as one
+// plan that `izzy-ds apply` applies only after the developer confirms it (finalize.ts's confirmationFor: every remove plan
+// asks). The plan holds, in order:
+//   1. the journal's integration edits undone, newest entry first and each entry's edits in reverse order: a hook host by
+//      the json-hook-strip alone (deleted once it leaves `{}` in a file a journal entry lists as created), any other file
+//      by its exact inverse while it still holds the edit's `after`, else by its `reverse` while that still applies; an
+//      edit a newer one on the same file already undid or superseded is skipped; anything else is a conflict. The config
+//      is project-owned and stays;
+//   2. a delete of every file the manifest records, at its recorded digest (finalizePlan: a file the team changed since
+//      is the conflict `modified locally`);
+//   3. every managed block the manifest records, and the CODEOWNERS block, emptied (a block whose text isn't the kit's
+//      recorded one is the conflict `edited by hand`);
+//   4. a delete of each host step 3 leaves empty apart from whitespace, when a journal entry lists it as created;
+//   5. the package manager's install, when <packageDir>/package.json is reverted.
+// What remove never touches is decided by the same walk every plan goes through (finalizePlan and assertPlanAllowed: the
+// ownership table, the manifest's keys only inside KIT_CREATE_GLOBS, real paths through links, the exact spelling).
+// After the apply, apply.ts deletes the journal and the manifest (finishing a remove).
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { CONFIG_PATH, ConfigError, loadConfig, type Config } from '../core/config.js';
+import { homeLayout } from '../core/layout.js';
+import { REGISTRY_PATH } from '../core/registry.js';
+import { readTextSafe, sha256 } from '../core/safe-fs.js';
+import { loadSpecs } from '../spec/load.js';
+import { CODEOWNERS_MARKER, codeownersPath, codeownersSteps, isKitCodeownersBlock, readOwners } from './codeowners.js';
+import { detectPackageManager } from './detect.js';
+import { isMissing } from './errno.js';
+import { BlockError, blockDigest, findBlock, upsertBlock } from './plan/blocks.js';
+import { finalizePlan } from './plan/finalize.js';
+import { loadJournal, type Journal, type JournalEdit } from './plan/journal.js';
+import { MANIFEST_PATH, blockKey, loadManifest } from './plan/manifest.js';
+import { HOOK_HOSTS, IZZY_HOOK_MARKER, JOURNAL_ADDS_CONTENT, applyReversal, isStrictSubtraction } from './plan/ownership.js';
+import { PlanError, type ApplyStep, type Conflict, type Plan, type Reversal } from './plan/types.js';
+import { AGENTS_MARKER, CLAUDE_IMPORT, CLAUDE_IMPORT_MARKER, agentsBlock } from './wire/agents.js';
+import { installStep } from './wire/deps.js';
+import { STATE_IGNORE_MARKER, gitignoreBlock } from './wire/gitignore.js';
+import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
+
+export const REMOVE_NO_MANIFEST = `izzy-ds isn't set up here (${MANIFEST_PATH} is missing), so there is nothing to remove`;
+export const REMOVE_CHANGED = 'changed since izzy-ds edited it; not reverted';
+export const REMOVE_EDITED = 'edited by hand';
+export const CONFIG_KEPT = 'config.json kept';
+export const DESIGN_KEPT = 'DESIGN.md and .impeccable/design.json stay as they are';
+
+const isHookHostPath = (p: string) => HOOK_HOSTS.some((h) => h.toLowerCase() === p.toLowerCase());
+const pointerKey = (pointer: readonly string[]) => JSON.stringify(pointer);
+// `{}` apart from whitespace, however it is laid out (the strip of a host init created from '' leaves `{\n}\n`)
+const isEmptyObject = (text: string): boolean => {
+  try {
+    const v = JSON.parse(text) as unknown;
+    return v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0;
+  } catch {
+    return false;
+  }
+};
+const isImpeccableInstall = (command: readonly string[]) => command[0] === 'npx' && command[1]?.startsWith('impeccable@') === true && command[2] === 'install';
+
+async function textOrNull(root: string, rel: string): Promise<string | null> {
+  try {
+    return await readTextSafe(root, rel);
+  } catch (e) {
+    if (isMissing(e)) return null;
+    throw e;
+  }
+}
+
+// The union of `created` over a group of reversals; undefined when any of them has none (an older journal: every emptied
+// container goes).
+function unionCreated(rs: readonly Reversal[]): string[][] | undefined {
+  const all = new Map<string, string[]>();
+  for (const r of rs) {
+    if (r.created === undefined) return undefined;
+    for (const c of r.created) all.set(pointerKey(c), c);
+  }
+  return [...all.values()];
+}
+
+// Spec files as codeownersSteps takes them: the home's own (homeLayout(config).specs; a consumer's mounted copy).
+async function specFilesOf(root: string, config: Config): Promise<{ path: string; text: string }[]> {
+  const { specs } = await loadSpecs(root, homeLayout(config).specs);
+  const files: { path: string; text: string }[] = [];
+  for (const s of specs) {
+    const text = await textOrNull(root, s.file);
+    if (text !== null) files.push({ path: s.file, text });
+  }
+  return files;
+}
+
+/**
+ * The kit's own text for each block remove may empty (draft.kitBlocks; round 9, M-2: remove checks every regenerated kit
+ * block): agentsBlock(pkgRoot) for AGENTS.md, the CLAUDE.md import line, gitignoreBlock() and, with a config,
+ * productFactsBlock(config) and the CODEOWNERS block codeownersSteps renders for the config and its owners.
+ */
+export async function removeKitBlocks(root: string, config: Config | null, pkgRoot?: string): Promise<Record<string, string>> {
+  const blocks: Record<string, string> = {
+    [blockKey('AGENTS.md', AGENTS_MARKER)]: await agentsBlock(pkgRoot),
+    [blockKey('CLAUDE.md', CLAUDE_IMPORT_MARKER)]: CLAUDE_IMPORT,
+    [blockKey('.gitignore', STATE_IGNORE_MARKER)]: gitignoreBlock(),
+  };
+  if (config === null) return blocks;
+  blocks[blockKey(PRODUCT_PATH, PRODUCT_FACTS_MARKER)] = productFactsBlock(config);
+  const owners = await readOwners(root, 'remove');
+  if (owners.length > 0) Object.assign(blocks, (await codeownersSteps(root, config, await specFilesOf(root, config), owners)).kitBlocks);
+  return blocks;
+}
+
+async function configOrNull(root: string): Promise<Config | null> {
+  if ((await textOrNull(root, CONFIG_PATH)) === null) return null;
+  return loadConfig(root);
+}
+
+/**
+ * Plans removing izzy-ds from `root` (Task 16). Throws PlanError('invalid', REMOVE_NO_MANIFEST) when the kit's manifest
+ * is missing, before anything is written; finalizePlan's gates (an apply pending, a remove not finished) come first.
+ * `createdAt` is the planning run's time (Global Constraints, "Dates").
+ */
+export async function planRemove(root: string, opts: { createdAt: string }, deps: { pkgRoot?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Plan> {
+  if ((await textOrNull(root, MANIFEST_PATH)) === null) throw new PlanError('invalid', REMOVE_NO_MANIFEST);
+  const manifest = await loadManifest(root);
+  const journal = await loadJournal(root);
+  let config: Config | null;
+  try {
+    config = await configOrNull(root);
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    throw new PlanError('invalid', `${CONFIG_PATH}: ${e.message}; fix it, then plan the removal again`);
+  }
+  const packageDir = config?.packageDir ?? '.';
+
+  const steps: ApplyStep[] = [];
+  const conflicts: Conflict[] = [];
+  const notes: string[] = [];
+  // each path as the steps so far leave it (null: absent)
+  const virtual = new Map<string, string | null>();
+  const now = async (p: string) => {
+    if (!virtual.has(p)) virtual.set(p, await textOrNull(root, p));
+    return virtual.get(p)!;
+  };
+  const createdByKit = (p: string) => journal.entries.some((e) => e.created.some((c) => c.path === p));
+
+  // 1. the journal's edits, newest first
+  const edits = journal.entries.flatMap((e) => e.edits);
+  const handled = new Set<string>(); // paths a newer edit was planned for, or decided on
+  let configEdited = false;
+  for (const entry of [...journal.entries].reverse()) {
+    for (const edit of [...entry.edits].reverse()) {
+      if (edit.path === CONFIG_PATH) {
+        configEdited = true;
+        continue;
+      }
+      if (isHookHostPath(edit.path)) {
+        if (handled.has(edit.path)) continue; // planned once, at its newest edit
+        handled.add(edit.path);
+        await hookHost(edit);
+        continue;
+      }
+      await otherFile(edit);
+      handled.add(edit.path);
+    }
+  }
+
+  async function hookHost(edit: JournalEdit): Promise<void> {
+    const current = await now(edit.path);
+    if (current === null) return; // gone already
+    const strips = edits.filter((e) => e.path === edit.path && e.reverse?.kind === 'json-hook-strip').map((e) => e.reverse!);
+    const created = unionCreated(strips.length === 0 ? [{ kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }] : strips);
+    const strip: Reversal = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, ...(created === undefined ? {} : { created }) };
+    const result = applyReversal(current, strip);
+    if (result === null) {
+      conflicts.push({ path: edit.path, reason: REMOVE_CHANGED });
+      return;
+    }
+    if (createdByKit(edit.path) && isEmptyObject(result)) {
+      steps.push({ kind: 'delete', path: edit.path, digest: sha256(current), description: `${edit.path}: izzy-ds created it, and it holds only izzy-ds's hook entries` });
+      virtual.set(edit.path, null);
+      return;
+    }
+    if (result === current) return;
+    steps.push({ kind: 'integrate', path: edit.path, before: current, after: result, description: `${edit.path}: strip izzy-ds's hook entries` });
+    virtual.set(edit.path, result);
+  }
+
+  async function otherFile(edit: JournalEdit): Promise<void> {
+    const current = (await now(edit.path)) ?? '';
+    const undo = (after: string, how: string) => {
+      steps.push({ kind: 'integrate', path: edit.path, before: current, after, description: `${edit.path}: undo "${edit.description}" (${how})` });
+      virtual.set(edit.path, after === '' ? null : after);
+    };
+    if (current === edit.after) {
+      if (isStrictSubtraction(edit.before, edit.after, edit.path)) undo(edit.before, 'its exact inverse');
+      else conflicts.push({ path: edit.path, reason: JOURNAL_ADDS_CONTENT });
+      return;
+    }
+    if (edit.reverse !== undefined) {
+      let reverse = edit.reverse;
+      if (reverse.kind === 'json-unset') {
+        // every json-unset of the same pointer on this file unions its created containers (an update's reverse with
+        // created [] leaves no emptied devDependencies behind)
+        const key = pointerKey(reverse.pointer);
+        const group = edits.filter((e) => e.path === edit.path && e.reverse?.kind === 'json-unset' && pointerKey(e.reverse.pointer) === key).map((e) => e.reverse!);
+        const created = unionCreated(group);
+        const { created: _own, ...rest } = reverse;
+        reverse = { ...rest, ...(created === undefined ? {} : { created }) };
+      }
+      const result = applyReversal(current, reverse);
+      if (result !== null) {
+        if (result !== current) undo(result, 'its reversal');
+        return;
+      }
+    }
+    if (handled.has(edit.path)) return; // a newer edit on this file already undid or superseded it
+    conflicts.push({ path: edit.path, reason: REMOVE_CHANGED });
+  }
+
+  // 2. every kit file the manifest records
+  for (const p of Object.keys(manifest.files).sort()) {
+    if ((await now(p)) === null) continue;
+    steps.push({ kind: 'delete', path: p, digest: manifest.files[p]!.digest, description: `${p}: a kit file` });
+    virtual.set(p, null);
+  }
+
+  // 3. every managed block the manifest records, and the CODEOWNERS block
+  const blocks = new Map<string, { path: string; marker: string; recorded: string | undefined }>();
+  for (const [key, digest] of Object.entries(manifest.blocks)) {
+    const at = key.lastIndexOf('#');
+    blocks.set(key, { path: key.slice(0, at), marker: key.slice(at + 1), recorded: digest });
+  }
+  const owners = config === null ? [] : await readOwners(root, 'remove');
+  const codeowners = await codeownersPath(root);
+  const codeownersKey = blockKey(codeowners, CODEOWNERS_MARKER);
+  if (!blocks.has(codeownersKey)) blocks.set(codeownersKey, { path: codeowners, marker: CODEOWNERS_MARKER, recorded: undefined });
+  const hosts = new Set<string>();
+  for (const [key, b] of [...blocks].sort(([a], [z]) => (a < z ? -1 : a > z ? 1 : 0))) {
+    const text = await now(b.path);
+    if (text === null) continue;
+    let found: ReturnType<typeof findBlock>;
+    try {
+      found = findBlock(text, b.path, b.marker);
+    } catch (e) {
+      if (!(e instanceof BlockError)) throw e;
+      steps.push({ kind: 'managed-block', path: b.path, marker: b.marker, block: '' }); // finalizePlan names the broken markers
+      continue;
+    }
+    if (found === null) continue;
+    const edited =
+      b.recorded !== undefined
+        ? blockDigest(found.content) !== b.recorded
+        : key === codeownersKey && (config === null || owners.length === 0 || !isKitCodeownersBlock(found.content, config, await specFilesOf(root, config), owners));
+    if (edited) {
+      conflicts.push({ path: b.path, reason: REMOVE_EDITED });
+      continue;
+    }
+    steps.push({ kind: 'managed-block', path: b.path, marker: b.marker, block: '' });
+    virtual.set(b.path, upsertBlock(text, b.path, b.marker, ''));
+    hosts.add(b.path);
+  }
+
+  // 4. a host step 3 left empty, when the kit created it
+  for (const p of [...hosts].sort()) {
+    const left = await now(p);
+    if (left === null || left.trim() !== '' || !createdByKit(p)) continue;
+    steps.push({ kind: 'delete', path: p, digest: sha256(left), description: `${p}: izzy-ds created it, and removing its block leaves it empty` });
+    virtual.set(p, null);
+  }
+
+  // 5. the install, once package.json is reverted
+  const packageJson = path.posix.join(packageDir, 'package.json');
+  let packageManager: Plan['packageManager'] = null;
+  const reads: string[] = [];
+  if (steps.some((s) => s.kind === 'integrate' && s.path === packageJson)) {
+    const pm = await detectPackageManager(root, packageDir);
+    packageManager = pm.pm;
+    if (pm.conflict !== undefined) conflicts.push({ path: pm.lockfile, reason: pm.conflict });
+    reads.push(pm.lockfile); // the install's lockfile, as wire's plan names it (the apply refuses an install without it)
+    steps.push(installStep(pm.pm, packageDir));
+  }
+
+  // notes: what stays
+  if (configEdited || config !== null) notes.push(CONFIG_KEPT);
+  const detached = await generatedPaths(root, config);
+  if (detached.length > 0) notes.push(`detached (kept as project files): ${detached.join(', ')}`);
+  notes.push(DESIGN_KEPT);
+  const install = journal.entries.flatMap((e) => e.runs).findLast(isImpeccableInstall);
+  if (install !== undefined) notes.push(`impeccable stays installed; it was installed with ${install.join(' ')}`);
+
+  return finalizePlan(
+    root,
+    {
+      command: 'remove',
+      phase: 'remove',
+      createdAt: opts.createdAt,
+      packageManager,
+      packageDir,
+      steps,
+      conflicts,
+      notes,
+      next: [],
+      kitBlocks: await removeKitBlocks(root, config, deps.pkgRoot),
+      reads,
+    },
+    deps.pkgRoot,
+    deps.env,
+  );
+}
+
+// The generated outputs the registry lists (and the registry itself), as repo paths: they stay as project files.
+async function generatedPaths(root: string, config: Config | null): Promise<string[]> {
+  if (config === null) return [];
+  const base = homeLayout(config).registryRoot;
+  const at = (p: string) => (base === '.' ? p : path.posix.join(base, p));
+  const text = await textOrNull(root, at(REGISTRY_PATH));
+  if (text === null) return [];
+  let generated: Record<string, unknown> = {};
+  try {
+    generated = ((JSON.parse(text) as { generated?: Record<string, unknown> }).generated ?? {}) as Record<string, unknown>;
+  } catch {
+    return [at(REGISTRY_PATH)];
+  }
+  const paths = new Set<string>([at(REGISTRY_PATH)]);
+  for (const list of Object.values(generated)) if (Array.isArray(list)) for (const p of list) if (typeof p === 'string') paths.add(at(p));
+  return [...paths].sort();
+}
+
+// True when the folder `rel` holds no file at any depth (only folders, or nothing); a link counts as something.
+async function holdsNoFile(root: string, rel: string): Promise<boolean> {
+  const st = await lstat(path.join(root, ...rel.split('/'))).catch(() => null);
+  if (st === null || !st.isDirectory()) return false;
+  for (const e of await readdir(path.join(root, ...rel.split('/')), { withFileTypes: true })) {
+    if (!e.isDirectory() || !(await holdsNoFile(root, `${rel}/${e.name}`))) return false;
+  }
+  return true;
+}
+
+/**
+ * What an applied remove leaves for the developer to delete by hand, if they want it gone (repo-relative paths, for
+ * the CLI to print as its reader reaches them): what is left in `.izzy-ds` (the config and what setup made there are the
+ * project's), and the outermost folders the plan's deletes left holding no file. izzy-ds deletes none of them: the
+ * config and the outputs are project files now, and a folder may be the team's.
+ */
+export async function leftAfterRemove(root: string, plan: Plan): Promise<{ state: string[]; folders: string[] }> {
+  const state: string[] = [];
+  for (const e of await readdir(path.join(root, '.izzy-ds'), { withFileTypes: true }).catch(() => [])) state.push(`.izzy-ds/${e.name}${e.isDirectory() ? '/' : ''}`);
+  const empty = new Set<string>();
+  for (const st of plan.steps) {
+    if (st.kind !== 'delete') continue;
+    const parts = st.path.split('/').slice(0, -1);
+    // the outermost ancestor that holds no file
+    for (let i = 1; i <= parts.length; i++) {
+      const dir = parts.slice(0, i).join('/');
+      if (await holdsNoFile(root, dir)) {
+        empty.add(dir);
+        break;
+      }
+    }
+  }
+  return { state: state.sort(), folders: [...empty].sort() };
+}
