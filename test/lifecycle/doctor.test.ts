@@ -14,6 +14,7 @@ import type { runCheck } from '../../src/check/run.js';
 import { ConfigError, parseConfig, policiesOf, type Config } from '../../src/core/config.js';
 import { evaluate } from '../../src/core/outcomes.js';
 import { requiredStandardTokens, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
+import type { Adapter } from '../../src/core/adapter.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../src/lifecycle/doctor.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
@@ -402,6 +403,26 @@ describe('hooks', () => {
 
 const HOISTED = (at: string, wanted: string) =>
   `izzy-ds is installed at ${at}, above the package folder, but trust looks for it at ${wanted}: this layout (a hoisted install) isn't supported yet (issue #31)`;
+describe('a very large report (review 2 Y10)', () => {
+  it('is reported in full: valid JSON, one item per unit, exit 1', async () => {
+    const r = await setUp();
+    // test inputs, more than one call can take as arguments: stale outputs, source errors, and unsupported styling files
+    const many = 200_000;
+    const results = Array.from({ length: many }, (_, i) => [
+      unit(`core:freshness:f${i}`, 'core', 'freshness', 'fail'),
+      unit(`web:source:s${i}`, 'web', 'source', 'error'),
+    ]).flat();
+    const adapters = [{ platform: 'web', scan: async () => ({ unsupported: Array.from({ length: many }, (_, i) => `src/u${i}.scss`) }) }] as unknown as Adapter[];
+    const io = fakeIO(r.root, r.env);
+    const code = await doctorCommand({ json: true, offline: true }, io, { runCheck: stubCheck(report(results, r.config)).fn, adapters });
+    expect(code).toBe(1);
+    const items = JSON.parse(io.stdout.join('')) as DoctorItem[];
+    expect(items.filter((i) => i.area === 'outputs' && i.status === 'problem')).toHaveLength(many);
+    expect(items.filter((i) => i.area === 'styling' && i.status === 'info')).toHaveLength(many);
+    expect(items.find((i) => i.area === 'readiness' && i.message.startsWith('web:'))!.message).toContain(`; error: web:source:s${many - 1}`);
+  }, 60_000);
+});
+
 const withKitHook = (r: Repo) => writeRepoFile(r.root, '.claude/settings.json', JSON.stringify(HOOK_CLAUDE));
 
 describe('trust', () => {

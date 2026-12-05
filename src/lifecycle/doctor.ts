@@ -78,6 +78,11 @@ const NEXT: Record<Level, Level | null> = { observe: 'baseline', baseline: 'stri
 export const RENDERED_NOT_RUN = 'rendered checks not run';
 // A kit file larger than this is not one izzy-ds wrote: it reads as modified, never in full.
 const KIT_FILE_MAX = 16 * 1024 * 1024;
+// Never `to.push(...from)` where `from` grows with the project: a large enough report is more arguments than a call takes
+// (review 2 Y10).
+function append<T>(to: T[], from: Iterable<T>): void {
+  for (const x of from) to.push(x);
+}
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -141,8 +146,9 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
     for (const u of [...errors, ...notRun]) failing.delete(u);
     const blockers = [...lead];
     if (failing.size > 0) blockers.push(plural(failing.size, 'failing unit'));
-    blockers.push(...errors.map((u) => `error: ${u}`), ...notRun.map((u) => `not-run: ${u}`));
-    if (next === 'strict' && scope !== 'core') blockers.push(...renderedBlockers(renderedEvidence, scope));
+    append(blockers, errors.map((u) => `error: ${u}`));
+    append(blockers, notRun.map((u) => `not-run: ${u}`));
+    if (next === 'strict' && scope !== 'core') append(blockers, renderedBlockers(renderedEvidence, scope));
     const unique = [...new Set(blockers)];
     return { scope, level, next, ready: unique.length === 0, blockers: unique };
   });
@@ -181,7 +187,8 @@ function checkAreas(report: CheckReport, rendered: boolean, cli: string): Doctor
     const units = report.results.filter((r) => r.stage === stage && !isCompatUnit(r.unit));
     const problems = units.filter(bad);
     const notRun = units.filter((r) => r.outcome === 'not-run' && !bad(r) && !ciOnly.has(r.unit));
-    out.push(...problems.map((r) => item(area, 'problem', unitText(r))), ...notRun.map((r) => item(area, 'info', unverified(r))));
+    append(out, problems.map((r) => item(area, 'problem', unitText(r))));
+    append(out, notRun.map((r) => item(area, 'info', unverified(r))));
     if (units.length === 0) out.push(item(area, 'info', `not verified: the check ran no ${stage} unit`));
     else if (problems.length === 0 && notRun.length === 0) {
       out.push(item(area, 'ok', stage === 'freshness' ? 'the generated outputs are up to date' : 'the specs name only tokens and files that exist'));
@@ -541,7 +548,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   const items: DoctorItem[] = [];
   const guard = async (area: DoctorArea, f: () => Promise<DoctorItem[]> | DoctorItem[]) => {
     try {
-      items.push(...(await f()));
+      append(items, await f());
     } catch (e) {
       items.push(item(area, 'problem', `${area} couldn't be checked: ${messageOf(e)}`));
     }
@@ -584,7 +591,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     report = null;
     items.push(item('outputs', 'problem', `the check could not run: ${unstarted.detail ?? 'error'}`));
   }
-  if (report !== null) items.push(...checkAreas(report, opts.rendered, cli));
+  if (report !== null) append(items, checkAreas(report, opts.rendered, cli));
   else for (const a of CHECK_AREAS) if (a !== 'outputs') items.push(item(a, 'info', NOT_CHECKED));
   if (config === null) for (const a of CONFIG_AREAS) items.push(item(a, 'info', CONFIG_UNREAD));
 
