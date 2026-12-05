@@ -16,7 +16,7 @@ import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rmdir
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { mkdirSafe, readTextCapped, readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
+import { mkdirSafe, readTextCapped, readTextCappedAt, readTextSafe, removeFileSafe, UnsafePathError, writeFileSafe } from '../core/safe-fs.js';
 import { APPLY_CLAIM_PATH } from './plan/paths.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
@@ -497,6 +497,12 @@ export async function checkUserStateFile(
     if (isMissing(e)) return 'absent';
     throw e;
   }
+  checkUserStateStats(file, st, platform, uid, env);
+  return 'ok';
+}
+
+// checkUserStateFile's rules over a record's stat: a path's lstat, or the stat of the descriptor that is then read.
+function checkUserStateStats(file: string, st: Stats, platform: NodeJS.Platform, uid: number | undefined, env: NodeJS.ProcessEnv): void {
   const refuse = (reason: string) => new PlanError('user-dir', `${file} is ${reason}; delete it and re-run`);
   if (st.isSymbolicLink()) throw refuse('a symbolic link');
   if (!st.isFile()) throw refuse('not a regular file');
@@ -507,7 +513,41 @@ export async function checkUserStateFile(
     }
     if ((st.mode & 0o022) !== 0) throw refuse('writable by group or others');
   }
-  return 'ok';
+}
+
+/**
+ * A record in the per-user folder, read with checkUserStateFile's rules judged on the very descriptor that is read
+ * (review 1 of PR #67, T06): opened once without following a link and without waiting on a FIFO (readTextCappedAt), so a
+ * record swapped between a check and the read is never the one read. 'absent' when there is none; at most `maxBytes`.
+ * On Windows the owner and mode rules are skipped as in checkUserStateFile, and a link is refused by an lstat first.
+ */
+export async function readUserStateFile(
+  file: string,
+  maxBytes: number,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<'absent' | { text: string; tooLarge: boolean }> {
+  if (platform === 'win32' && (await checkUserStateFile(file, platform, uid, env)) === 'absent') return 'absent';
+  // a record in a folder others can write vouches for nothing (review 1 of PR #67, T06): ensureUserStateDir makes and keeps
+  // it 0700. The check is here, not in userStateDirIfAny, whose apply readers turn a refusal into "absent" (review 2, X09).
+  const dir = path.dirname(file);
+  const dirSt = await lstat(dir).catch((e: unknown) => {
+    if (isMissing(e)) return null;
+    throw e;
+  });
+  if (dirSt === null) return 'absent';
+  if (platform !== 'win32' && (dirSt.mode & 0o022) !== 0) {
+    throw new PlanError('user-dir', `${dir} is writable by group or others; run chmod 700 ${shellWord(dir)}, then re-run`);
+  }
+  try {
+    const read = await readTextCappedAt(file, maxBytes, (st) => checkUserStateStats(file, st, platform, uid, env));
+    return read ?? 'absent';
+  } catch (e) {
+    if (!(e instanceof UnsafePathError)) throw e;
+    const what = e.message.endsWith('is a symbolic link') ? 'a symbolic link' : 'not a regular file';
+    throw new PlanError('user-dir', `${file} is ${what}; delete it and re-run`);
+  }
 }
 
 /**

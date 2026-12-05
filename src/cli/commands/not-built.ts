@@ -1,18 +1,17 @@
 // Commands registered before they are built, so a command izzy-ds itself names is never commander's "unknown command"
 // (W1 Next.js run, M1; PR #21 review, ruling 2). `hook` is what the Claude Code and Codex hook entries setup installs run on every agent edit: until it is
-// built (Task 17) it exits 0 and prints nothing, so an edit is never blocked. Every other one exits 2 saying it isn't
+// built (Task 21) it exits 0 and prints nothing, so an edit is never blocked. Every other one exits 2 saying it isn't
 // built yet in this version. Each accepts any options and arguments, so the line a plan or the AGENTS.md block names
 // reaches this message rather than an option error. `init` is built (Plan 3 Task 12, src/cli/commands/init.ts), and so is
 // `adopt` (Task 13, src/cli/commands/adopt.ts), whose run with no flags is the adoption scan: there is no `scan` command,
-// and `attest` (Plan 2 Task 13, src/cli/commands/attest.ts).
+// `attest` (Plan 2 Task 13, src/cli/commands/attest.ts), `update` (Plan 3 Task 14, src/cli/commands/update.ts) and
+// `migrate` (Plan 3 Task 15, src/cli/commands/migrate.ts).
 import type { Command } from 'commander';
 import pkg from '../../../package.json' with { type: 'json' };
 import { exitCodeTwo, processIO } from '../command-io.js';
 
 const notYet = `this command isn't built yet in izzy-ds ${pkg.version}`;
 export const NOT_BUILT = {
-  trust: { description: 'trust this repository for the izzy-ds hook (not built yet)', message: notYet },
-  update: { description: 'plan an update of the config or the kit (not built yet)', message: notYet },
   remove: { description: 'plan removing izzy-ds (not built yet)', message: notYet },
   doctor: { description: 'diagnose the setup (not built yet)', message: notYet },
 } as const;
