@@ -9,6 +9,28 @@ izzy-ds is an open-source kit that makes a team's own design system something AI
 - [Web setup by hand (W1)](docs/guides/web-w1-setup.md): set the web checks up by hand, for a project that can't use `init` yet
 - [Credits](CREDITS.md)
 
+## Install
+
+izzy-ds is not published yet (the repository is private and nothing is on npm), so the lines below are how it will be installed from its first release; each names the exact version it installs.
+
+Give your coding agent this prompt:
+
+> Set up izzy-ds in this project: run `npx --prefix=/ izzy-ds@0.0.0 init` and follow its instructions.
+
+To add only the agent skill: `npx skills add IZZY-Agency/izzy-ds --skill izzy-ds`. This route tracks the repository, not a pinned release.
+
+As a Claude Code plugin (impeccable's marketplace first: the izzy-ds plugin depends on impeccable's):
+
+```sh
+claude plugin marketplace add pbakaus/impeccable
+claude plugin marketplace add IZZY-Agency/izzy-ds@v0.0.0
+claude plugin install izzy-ds@izzy-ds
+```
+
+### Requirements
+
+Node ≥ 22.20 on macOS, Linux or Windows. npm, pnpm or Yarn, with Yarn Berry on `nodeLinker: node-modules` or `pnpm`. pnpm and Yarn need an exact `packageManager` field. Bun isn't supported in 0.1.
+
 ## Licensing
 
 izzy-ds's code is MIT. The IZZY example's brand assets and copy are © IZZY Agency and outside MIT: see [examples/izzy/BRAND-LICENSE.md](examples/izzy/BRAND-LICENSE.md).
