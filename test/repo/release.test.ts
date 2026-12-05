@@ -253,7 +253,29 @@ describe('write-native-manifest.mjs', () => {
 });
 
 describe('check-release-version.mjs', () => {
-  const RELEASE_FILES = [VERSION_SCRIPT, 'package.json', 'plugins/izzy-ds/.claude-plugin/plugin.json', 'README.md'];
+  const RELEASE_FILES = [VERSION_SCRIPT, 'package.json', 'compat.json', 'plugins/izzy-ds/.claude-plugin/plugin.json', 'README.md'];
+  /** The four places that carry the version, as the release checklist bumps them; `keep` leaves one at `from`. */
+  const CARRIERS = ['package.json', 'compat.json', 'plugins/izzy-ds/.claude-plugin/plugin.json', 'README.md'] as const;
+  function bump(repo: string, from: string, to: string, keep?: (typeof CARRIERS)[number]): void {
+    const json = (rel: string, key: string) => {
+      const file = path.join(repo, rel);
+      const data = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      expect(data[key], rel).toBe(from);
+      writeFileSync(file, `${JSON.stringify({ ...data, [key]: to }, null, 2)}\n`);
+    };
+    if (keep !== 'package.json') json('package.json', 'version');
+    if (keep !== 'compat.json') json('compat.json', 'izzyDs');
+    if (keep !== 'plugins/izzy-ds/.claude-plugin/plugin.json') json('plugins/izzy-ds/.claude-plugin/plugin.json', 'version');
+    if (keep !== 'README.md') {
+      const file = path.join(repo, 'README.md');
+      const text = readFileSync(file, 'utf8');
+      const next = text.replaceAll(`izzy-ds@${from} init`, `izzy-ds@${to} init`).replaceAll(`IZZY-Agency/izzy-ds@v${from}`, `IZZY-Agency/izzy-ds@v${to}`);
+      expect(next).not.toBe(text);
+      writeFileSync(file, next);
+    }
+  }
+  const installOf = (repo: string) => readFileSync(path.join(repo, 'README.md'), 'utf8');
+  const setReadme = (repo: string, text: string) => writeFileSync(path.join(repo, 'README.md'), text); // test input
 
   it(`passes v<package.json version> on the current tree, from any folder, and refuses another tag`, () => {
     expect(runScript(ROOT, VERSION_SCRIPT, [`v${pkg.version}`]).status).toBe(0);
@@ -261,41 +283,98 @@ describe('check-release-version.mjs', () => {
     const other = runScript(ROOT, VERSION_SCRIPT, ['v9.9.9']);
     expect(other.status).toBe(1);
     expect(other.out).toContain('v9.9.9');
-    for (const bad of [pkg.version, `v${pkg.version}-rc.1`, `refs/tags/v${pkg.version}`]) expect(runScript(ROOT, VERSION_SCRIPT, [bad]).status, bad).toBe(1);
+    for (const bad of [pkg.version, `refs/tags/v${pkg.version}`, `V${pkg.version}`]) expect(runScript(ROOT, VERSION_SCRIPT, [bad]).status, bad).toBe(1);
     expect(runScript(ROOT, VERSION_SCRIPT, []).status).toBe(1);
   });
 
-  it('refuses when the plugin manifest names another version, or none', () => {
-    const repo = scratchRepo(RELEASE_FILES);
-    expect(runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]).status).toBe(0);
-    const pluginPath = path.join(repo, 'plugins/izzy-ds/.claude-plugin/plugin.json');
-    const plugin = JSON.parse(readFileSync(pluginPath, 'utf8')) as Record<string, unknown>;
-    writeFileSync(pluginPath, JSON.stringify({ ...plugin, version: '9.9.9' })); // test input
-    let r = runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]);
-    expect(r.status).toBe(1);
-    expect(r.out).toContain('plugin.json');
-    const { version: _v, ...noVersion } = plugin;
-    writeFileSync(pluginPath, JSON.stringify(noVersion)); // test input
-    r = runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]);
-    expect(r.status).toBe(1);
-    expect(r.out).toContain('plugin.json');
+  it('allows plain releases only: a prerelease, build metadata or a leading zero is refused, saying so', () => {
+    for (const tag of [`v${pkg.version}-rc.1`, `v${pkg.version}+build.5`, `v${pkg.version}-rc.01`]) {
+      const r = runScript(ROOT, VERSION_SCRIPT, [tag]);
+      expect(r.status, tag).toBe(1);
+      expect(r.out, tag).toContain('plain releases only');
+    }
+    for (const tag of ['v01.2.3', 'v1.02.3', 'v1.2.03', 'v1.2']) {
+      const r = runScript(ROOT, VERSION_SCRIPT, [tag]);
+      expect(r.status, tag).toBe(1);
+      expect(r.out, tag).toContain('no leading zeros');
+    }
+    // the same policy for package.json's own version, every carrier bumped alike (test input)
+    for (const [to, says] of [
+      ['1.2.3-rc.1', 'plain releases only'],
+      ['1.2.3+build.5', 'plain releases only'],
+      ['01.2.3', 'no leading zeros'],
+    ] as const) {
+      const repo = scratchRepo(RELEASE_FILES);
+      bump(repo, pkg.version, to);
+      const r = runScript(repo, VERSION_SCRIPT, [`v${to}`]);
+      expect(r.status, to).toBe(1);
+      expect(r.out, to).toContain(says);
+    }
   });
 
-  it("refuses when the README's init line, or any pinned izzy-ds version in it, names another version", () => {
-    const readme = read('README.md');
-    for (const edit of [
-      (t: string) => t.replace(`izzy-ds@${pkg.version} init`, 'izzy-ds@9.9.9 init'),
-      (t: string) => t.replace(`IZZY-Agency/izzy-ds@v${pkg.version}`, 'IZZY-Agency/izzy-ds@v9.9.9'),
-      (t: string) => t.replace(`npx --prefix=/ izzy-ds@${pkg.version} init`, 'npx izzy-ds init'),
-    ]) {
-      const repo = scratchRepo(RELEASE_FILES);
-      const changed = edit(readme);
-      expect(changed).not.toBe(readme);
-      writeFileSync(path.join(repo, 'README.md'), changed); // test input
-      const r = runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]);
-      expect(r.status).toBe(1);
-      expect(r.out).toContain('README.md');
+  it('passes on a copy with every carrier bumped to another version, and names each carrier left behind', () => {
+    const repo = scratchRepo(RELEASE_FILES);
+    bump(repo, pkg.version, '1.2.3'); // test input: a later release
+    const ok = runScript(repo, VERSION_SCRIPT, ['v1.2.3']);
+    expect(ok.out).toContain('matches');
+    expect(ok.status).toBe(0);
+    for (const keep of CARRIERS) {
+      const left = scratchRepo(RELEASE_FILES);
+      bump(left, pkg.version, '1.2.3', keep);
+      const r = runScript(left, VERSION_SCRIPT, ['v1.2.3']);
+      expect(r.status, keep).toBe(1);
+      expect(r.out, keep).toContain(keep);
     }
+  });
+
+  it("refuses when compat.json's izzyDs or the plugin manifest names another version, or none", () => {
+    for (const [rel, key] of [
+      ['compat.json', 'izzyDs'],
+      ['plugins/izzy-ds/.claude-plugin/plugin.json', 'version'],
+    ] as const) {
+      const repo = scratchRepo(RELEASE_FILES);
+      expect(runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]).status).toBe(0);
+      const file = path.join(repo, rel);
+      const data = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      writeFileSync(file, JSON.stringify({ ...data, [key]: '9.9.9' })); // test input
+      let r = runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]);
+      expect(r.status, rel).toBe(1);
+      expect(r.out, rel).toContain(rel);
+      const { [key]: _v, ...without } = data;
+      writeFileSync(file, JSON.stringify(without)); // test input
+      r = runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]);
+      expect(r.status, rel).toBe(1);
+      expect(r.out, rel).toContain(rel);
+    }
+  });
+
+  it("reads README.md's Install section only, needs both complete commands there, and compares whole tokens", () => {
+    const readme = read('README.md');
+    const npm = `npx --prefix=/ izzy-ds@${pkg.version} init`;
+    const market = `claude plugin marketplace add IZZY-Agency/izzy-ds@v${pkg.version}`;
+    expect(readme).toContain(npm);
+    expect(readme).toContain(market);
+    const cases: [string, (t: string) => string][] = [
+      ['the npm command moved out of the Install section', (t) => `${t.replace(npm, 'npx izzy-ds init')}\n## Elsewhere\n\n\`${npm}\`\n`],
+      ['no marketplace command', (t) => t.replace(market, 'claude plugin marketplace add IZZY-Agency/izzy-ds')],
+      ['a build suffix on the npm version', (t) => t.replace(npm, `npx --prefix=/ izzy-ds@${pkg.version}+build init`)],
+      ['a build suffix on the marketplace ref', (t) => t.replace(market, `${market}+build`)],
+      ['a longer version on the npm command', (t) => t.replace(npm, `npx --prefix=/ izzy-ds@${pkg.version}.1 init`)],
+      ['another pinned version in the section', (t) => t.replace('### Requirements', `Or \`izzy-ds@9.9.9\`.\n\n### Requirements`)],
+    ];
+    for (const [name, edit] of cases) {
+      const repo = scratchRepo(RELEASE_FILES);
+      const changed = edit(installOf(repo));
+      expect(changed, name).not.toBe(readme);
+      setReadme(repo, changed);
+      const r = runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]);
+      expect(r.status, name).toBe(1);
+      expect(r.out, name).toContain('README.md');
+    }
+    // the skill route tracks the repository on purpose, and a pin outside the Install section is not the check's
+    const repo = scratchRepo(RELEASE_FILES);
+    setReadme(repo, `${installOf(repo)}\n## Elsewhere\n\nOld: \`izzy-ds@9.9.9\`.\n`);
+    expect(runScript(repo, VERSION_SCRIPT, [`v${pkg.version}`]).status).toBe(0);
   });
 });
 
