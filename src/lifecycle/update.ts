@@ -16,7 +16,7 @@ import type { PlanStep } from '../core/seams.js';
 import { ciWorkflowStep } from './ci/workflow.js';
 import { assertPackageDir } from './detect.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { checkImpeccableRecord, impeccableInstall } from './impeccable.js';
+import { IMPECCABLE_SKILL_FILES, checkImpeccableRecord, impeccableInstall } from './impeccable.js';
 import { cliCommand, isStrictSemver, kitVersion } from './package.js';
 import { finalizePlan } from './plan/finalize.js';
 import { blockKey, loadManifest } from './plan/manifest.js';
@@ -195,7 +195,11 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     skip,
     // the adapters' runs go with the file steps they finish; impeccable's repair stands alone
     runsNeedFileSteps: (s) => impeccable === null || s !== impeccable.step,
-    reads: [lockfile],
+    // review 1 U03: every repo file the plan was computed from, so apply refuses it as stale once one changed: the lockfile,
+    // the config (platforms, locales, role, packageDir), package.json (the pins) and each chosen agent's impeccable SKILL.md
+    // (the repair). A file a step changes is in base anyway. The manifest is a state path, never in base (the journal
+    // refuses one): only an apply writes it, under the journal, and a kit file it vouches for is in base as a step's path.
+    reads: [lockfile, CONFIG_PATH, pkgJsonPath, ...agents.map((a) => IMPECCABLE_SKILL_FILES[a])],
   });
   const plan = await finalizePlan(root, draft(notes), pkgRoot, deps.env);
   if (plan.steps.length > 0 || plan.conflicts.length > 0) return plan;

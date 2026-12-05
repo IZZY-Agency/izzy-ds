@@ -349,8 +349,9 @@ describe('update, review 1', { timeout: SLOW }, () => {
     write(next, 'templates/specs/component.md', read(next, 'templates/specs/component.md') + '\nA new template line (test input).\n');
     expect(await updateCommand({}, fakeIO(r.root, r.env), { adapters: [webStub()], pkgRoot: next })).toBe(0);
     const plan = await readPlan(r.root);
-    for (const p of [CONFIG_PATH, 'package.json', '.izzy-ds/manifest.json']) expect(Object.keys(plan.base)).toContain(p);
-    write(r.root, CONFIG_PATH, read(r.root, CONFIG_PATH).replace('"en"', '"de"'));
+    for (const p of [CONFIG_PATH, 'package.json']) expect(Object.keys(plan.base)).toContain(p);
+    const config = JSON.parse(read(r.root, CONFIG_PATH));
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...config, a11yLevel: 'AAA' }, null, 2) + '\n'); // a valid config, changed after planning
     const io = fakeIO(r.root, r.env);
     expect(await applyCommand({ yes: true }, io, { confirm: confirmer(false), runner: fakeRunner().runner, pkgRoot: next })).toBe(2);
     expect(io.stderr.join('')).toMatch(/\.izzy-ds\/config\.json/);
