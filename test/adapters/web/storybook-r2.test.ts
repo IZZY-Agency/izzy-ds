@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  failedStories, projectA11yTags, runStorybookA11y, storyA11yOverrides, storybookVitestConfig, storyFile, storyIndex, storyUnits,
+  failedStories, projectA11yTags, runStorybookA11y, storyA11yOverrides, storyFile, storyIndex, storyUnits,
   uncheckedTags, UNANALYSABLE, type StoryIndexEntry, type StoryRuns,
 } from '../../../src/adapters/web/rendered/storybook-a11y.js';
 import { splitCollisions } from '../../../src/adapters/web/rendered/gallery.js';
@@ -27,7 +27,7 @@ const markers = (text: string, opts?: { preview?: boolean }) => storyA11yOverrid
 const story = (id: string, exportName: string | undefined, extra: Partial<StoryIndexEntry> = {}): StoryIndexEntry =>
   ({ id, name: exportName ?? id, importPath: './src/B.stories.tsx', ...(exportName === undefined ? {} : { exportName }), ...extra });
 const runs = (ran: string[], failed: [string, string[]][] = [], other: [string, string][] = []): StoryRuns =>
-  ({ ran: new Set(ran), failed: new Map(failed), other: new Map(other) });
+  ({ ran: new Set(ran), failed: new Map(failed.map(([id, lines]) => [id, lines.map((text) => ({ text }))])), other: new Map(other) });
 
 // ---- finding 1: two stories, one unit id ----
 describe('unit id collisions (finding 1)', () => {
@@ -45,7 +45,7 @@ describe('unit id collisions (finding 1)', () => {
     const input = {
       stories: [{ entry: forms, story: story('forms-button--primary', 'Primary') }, { entry: marketing, story: story('marketing-button--primary', 'Primary') }],
       result: runs(['forms-button--primary', 'marketing-button--primary'], [['forms-button--primary', ['contrast (color-contrast)']]]),
-      overrides: new Map(), preview: null, config: LIGHT, forcedColors: false, fileOf: () => 'src/B.stories.tsx', why: 'run',
+      overrides: new Map(), preview: null, config: LIGHT, fileOf: () => 'src/B.stories.tsx', why: 'run',
     };
     expect(() => storyUnits(input)).toThrow(/forms-button--primary and marketing-button--primary both map to unit web:rendered:Button\/primary@/);
   });
@@ -67,7 +67,7 @@ describe('a story without an export name (finding 2)', () => {
     const r = storyUnits({
       stories: [{ entry: { component: 'Button', state: 'disabled', storyId: 's' }, story: story('s', undefined) }],
       result: runs(['s']), overrides: new Map([['./src/B.stories.tsx', storyA11yOverrides(text)]]), preview: null,
-      config: LIGHT, forcedColors: false, fileOf: () => 'src/B.stories.tsx', why: 'run',
+      config: LIGHT, fileOf: () => 'src/B.stories.tsx', why: 'run',
     });
     const unit = r.get(renderedUnitId('web', 'Button', 'disabled', LIGHT));
     expect(unit).toMatchObject({ findings: [{ rule: 'web/storybook-a11y-override', suppression: { marker: 'storybook a11y.test todo', reason: 'test input' } }] });
@@ -128,7 +128,7 @@ describe('statuses (finding 4)', () => {
       const r = failedStories({ testResults: [{ name: '/w/src/B.stories.tsx', status: 'passed', assertionResults: [{ status, title: 'S', meta: { storyId: 's' } }] }] }, index, '/w');
       expect(r.ran.has('s')).toBe(false);
       expect(r.other.get('s')).toBe(status);
-      const units = storyUnits({ stories: [{ entry: { component: 'B', state: 's', storyId: 's' }, story: index[0]! }], result: r, overrides: new Map(), preview: null, config: LIGHT, forcedColors: false, fileOf: () => 'x', why: 'run' });
+      const units = storyUnits({ stories: [{ entry: { component: 'B', state: 's', storyId: 's' }, story: index[0]! }], result: r, overrides: new Map(), preview: null, config: LIGHT, fileOf: () => 'x', why: 'run' });
       expect([...units.values()]).toEqual([{ error: `run has no result for story s: Vitest reports it ${status}, so addon-a11y didn't check it` }]);
     });
   }
@@ -151,13 +151,8 @@ describe('a failed run with no failed story (finding 5)', () => {
   });
 });
 
-// ---- finding 6: forced colours and the WCAG level ----
-describe('forced colours and the WCAG level (finding 6)', () => {
-  const input = { root: '/w', configDir: '/w/.storybook', project: 'p', config: LIGHT, viewport: { width: 1280, height: 800 }, modules: { storybookTest: '/m/a.js', playwright: '/m/b.js' } };
-  it('emulates forced colours in the browser context of the forced-colours run only', () => {
-    expect(storybookVitestConfig({ ...input, forcedColors: true })).toContain("provider: playwright({ contextOptions: { forcedColors: 'active' } })");
-    expect(storybookVitestConfig(input)).toContain('provider: playwright()');
-  });
+// ---- finding 6: the WCAG level ----
+describe('the WCAG level (finding 6)', () => {
   it("reads the preview's runOnly tags, and names the plan's tags it leaves out", () => {
     expect(projectA11yTags("export default { parameters: { a11y: { test: 'error' } } };")).toBe('default');
     expect(projectA11yTags("export default { parameters: { a11y: { test: 'error', options: { runOnly: ['wcag2a', 'wcag2aa'] } } } };")).toEqual(['wcag2a', 'wcag2aa']);
@@ -168,11 +163,6 @@ describe('forced colours and the WCAG level (finding 6)', () => {
     expect(uncheckedTags(['wcag2a'], AA, AA)).toEqual(['wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']);
     expect(uncheckedTags(null, AA, AA)).toBeNull();
   });
-  it('makes the forced-colours unit with the forced-colors check', () => {
-    const r = storyUnits({ stories: [{ entry: { component: 'B', state: 's', storyId: 's' }, story: story('s', 'S') }], result: runs(['s'], [['s', ['v (color-contrast)']]]), overrides: new Map(), preview: null, config: LIGHT, forcedColors: true, fileOf: () => 'x', why: 'run' });
-    expect([...r.keys()]).toEqual([renderedUnitId('web', 'B', 's', LIGHT, 'forced-colors')]);
-    expect([...r.values()][0]).toMatchObject({ findings: [{ rule: 'web/storybook-a11y', render: { check: 'forced-colors' } }] });
-  });
 });
 
 // ---- finding 7: one story without a result ----
@@ -180,7 +170,7 @@ describe('a story without a result (finding 7)', () => {
   it('is its own unit error, naming its tags; the other stories keep their results', () => {
     const r = storyUnits({
       stories: [{ entry: { component: 'B', state: 'a', storyId: 'a' }, story: story('a', 'A') }, { entry: { component: 'B', state: 'x', storyId: 'x' }, story: story('x', 'X', { tags: ['dev', '!test'] }) }],
-      result: runs(['a']), overrides: new Map(), preview: null, config: LIGHT, forcedColors: false, fileOf: () => 'x', why: 'run',
+      result: runs(['a']), overrides: new Map(), preview: null, config: LIGHT, fileOf: () => 'x', why: 'run',
     });
     expect(r.get(renderedUnitId('web', 'B', 'a', LIGHT))).toEqual({ findings: [] });
     expect(r.get(renderedUnitId('web', 'B', 'x', LIGHT))).toEqual({ error: "run has no result for story x: its tags are dev, !test; addon-vitest runs only stories tagged 'test' (a '!test' tag excludes one)" });
@@ -300,11 +290,11 @@ describe('runStorybookA11y with a fake vitest', () => {
     expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 1.5 s/) });
   }, 20_000);
 
-  it('runs once more under forced colours at nightly, and notes the AAA tags the preview leaves out (finding 6)', async () => {
+  it('notes the AAA tags the preview leaves out (finding 6)', async () => {
     const ctx = project({ exit: 0, report: passedReport });
     (ctx.config as { a11yLevel: string }).a11yLevel = 'AAA';
-    const { byUnit, units } = await storybookA11yAt(ctx, { dir: ctx.root } as never, [LIGHT], entries, { a11yTags: AAA, forcedColors: DARK });
-    expect([...byUnit.keys()]).toEqual([idOf(LIGHT), renderedUnitId('web', 'B', 'a', DARK, 'forced-colors')]);
+    const { byUnit, units } = await storybookA11yAt(ctx, { dir: ctx.root } as never, [LIGHT], entries, { a11yTags: AAA });
+    expect([...byUnit.keys()]).toEqual([idOf(LIGHT)]);
     expect(units).toEqual([expect.objectContaining({
       unit: 'web:rendered:storybook-a11y:wcag-level', outcome: 'not-run',
       detail: expect.stringMatching(/leave out the WCAG AAA tags wcag2aaa, wcag21aaa, so their rules weren't checked/),

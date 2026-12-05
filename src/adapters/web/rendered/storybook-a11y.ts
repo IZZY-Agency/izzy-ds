@@ -463,7 +463,6 @@ export interface StorybookVitestInput {
   config: RenderConfig;
   viewport: { width: number; height: number };
   modules: { storybookTest: string; playwright: string }; // absolute paths from resolveFromProject(<packageDir>, …)
-  forcedColors?: boolean; // the browser context emulates forced colours (Playwright's `forcedColors: 'active'`)
   // The project's own Vite config (absolute), when it has one: the project extends it, as Storybook's Vitest recipe has it
   // extend the app's, so the framework plugin the project adds (React's, with the dependencies it pre-bundles) applies.
   viteConfig?: string;
@@ -497,7 +496,7 @@ export function storybookVitestConfig(input: StorybookVitestInput): string {
     '        ],',
     '        test: {',
     `          name: ${q(input.project)},`,
-    `          browser: { enabled: true, headless: true, provider: playwright(${input.forcedColors === true ? "{ contextOptions: { forcedColors: 'active' } }" : ''}), instances: [{ browser: 'chromium', viewport: { width: ${viewport.width}, height: ${viewport.height} } }] },`,
+    `          browser: { enabled: true, headless: true, provider: playwright(), instances: [{ browser: 'chromium', viewport: { width: ${viewport.width}, height: ${viewport.height} } }] },`,
     '        },',
     '      },',
     '    ],',
@@ -535,25 +534,88 @@ export function storyIndex(index: unknown): StoryIndexEntry[] {
   return out;
 }
 
-// addon-a11y's failure message lists each violation as a quoted line, `"<axe help> (<rule id>)"`.
-const VIOLATION = /^"(.+ \([a-z0-9-]+\))"$/;
+// addon-a11y's failure message is vitest-axe's toHaveNoViolations (bundled in the installed addon's matchers chunk): the
+// matcher hint, then a block per violation and node, `Expected the HTML found at $('<target>') to have no violations:`,
+// the node's HTML in grey, `Received:`, the violation `"<help> (<rule id>)"` as pretty-format quotes a string, in red,
+// the fix summary in yellow and, when axe gives one, the help URL in blue. Blocks of one violation are joined by a blank
+// line, violations by a line of eight U+2500. chalk wraps every line of a coloured text in its own codes, so a coloured
+// field is lines that each open and close its colour: text in the HTML is never read as a header or a violation.
+const MATCHER_HINT = 'expect(received).toHaveNoViolations(expected)';
+const painted = (code: number): string => `\\u001b\\[${code}m[^\\u001b]*\\u001b\\[39m(?:\\r?\\n\\u001b\\[${code}m[^\\u001b]*\\u001b\\[39m)*`;
+const MATCHER_BLOCK = new RegExp(
+  `Expected the HTML found at \\$\\('([^]+?)'\\) to have no violations:\\n\\n${painted(90)}\\n\\nReceived:\\n\\n(${painted(31)})\\n\\n` +
+  `${painted(33)}\\n\\n(?:You can find more information on this issue here: \\n${painted(34)})?`, 'y');
+const BLOCK_BREAK = /\n\n(?:\u2500{8}\n\n)?(?=Expected the HTML found at )/y;
+// pretty-format's quoted string: `"` and `\` escaped; the rule id is the last parenthesised word
+const RECEIVED = /^"((?:[^"\\]|\\["\\])*)"$/;
+const HELP_AND_RULE = /^([^]+) \(([^()\s]+)\)$/;
+
+/** One line a failed story test reports: a violation (its axe rule and element), or a failure the kit can't read as one. */
+export interface FailureLine {
+  text: string;
+  rule?: string; // the axe rule id of a violation
+  element?: string; // the element's target, as the message names it
+}
+
+const uncoloured = (text: string): string => text.replace(ANSI, '');
+/** A message without colour codes and without the stack Vitest appends to it. */
+const withoutStack = (message: string): string =>
+  uncoloured(message).split('\n').filter((l) => !/^\s+at /.test(l)).join('\n').trim();
+
+/** Every block of a matcher failure, or null when any part of the message isn't one (then nothing in it is trusted). */
+function matcherBlocks(message: string): FailureLine[] | null {
+  const hintEnd = message.indexOf('\n\n');
+  if (hintEnd === -1 || uncoloured(message.slice(0, hintEnd)).trim().replace(/^\w*Error: /, '') !== MATCHER_HINT) return null;
+  const blocks: FailureLine[] = [];
+  let at = hintEnd + 2;
+  for (;;) {
+    MATCHER_BLOCK.lastIndex = at;
+    const m = MATCHER_BLOCK.exec(message);
+    if (m === null) return null;
+    const received = RECEIVED.exec(uncoloured(m[2]!));
+    const parts = received === null ? null : HELP_AND_RULE.exec(received[1]!.replace(/\\(["\\])/g, '$1'));
+    if (parts === null) return null;
+    blocks.push({ text: `${parts[1]!} (${parts[2]!})`, rule: parts[2]!, element: m[1]! });
+    at = MATCHER_BLOCK.lastIndex;
+    BLOCK_BREAK.lastIndex = at;
+    if (BLOCK_BREAK.exec(message) === null) break;
+    at = BLOCK_BREAK.lastIndex;
+  }
+  // what follows the last block is only blank lines and Vitest's stack
+  return message.slice(at).split('\n').every((l) => l.trim() === '' || /^\s+at /.test(l)) ? blocks : null;
+}
 
 /**
- * What a failed story test reports, one line each: every violation addon-a11y names (`Elements must meet minimum color
- * contrast ratio thresholds (color-contrast)`), so two violations in one story stay two findings; and, for a failure that
- * names none (the story threw), the first line of its first failure message.
+ * What a failed story test reports, each failure message read on its own. A message that is addon-a11y's matcher
+ * failure, read completely, gives a line per violation and element, its rule and target the finding's identity (design
+ * 7.5), so each rule at each element is listed once. Every other message (an error beside it, such as a throwing
+ * afterEach, or a matcher message with one block the kit can't read) gives one line with its full text and no rule:
+ * the story's generic finding, which names no element and so can't be accepted, so a failure is never dropped or hidden
+ * behind an accepted violation.
  */
-export function failureLines(failureMessages: string[]): string[] {
-  const lines = failureMessages.flatMap((m) => m.replace(ANSI, '').split('\n').map((l) => l.trim()).filter((l) => l !== ''));
-  const violations = [...new Set(lines.flatMap((l) => VIOLATION.exec(l)?.[1] ?? []))];
-  if (violations.length > 0) return violations;
-  const first = lines[0];
-  return [first ?? 'the story test failed'];
+export function failureLines(failureMessages: string[]): FailureLine[] {
+  const violations = new Map<string, FailureLine>();
+  const other: string[] = [];
+  for (const message of failureMessages) {
+    const blocks = matcherBlocks(message);
+    if (blocks === null) {
+      const text = withoutStack(message);
+      if (text !== '') other.push(text);
+      continue;
+    }
+    for (const b of blocks) {
+      const key = JSON.stringify([b.rule, b.element]);
+      if (!violations.has(key)) violations.set(key, b);
+    }
+  }
+  const lines = [...violations.values()];
+  if (other.length > 0 || lines.length === 0) lines.push({ text: other.length > 0 ? [...new Set(other)].join('\n\n') : 'the story test failed' });
+  return lines;
 }
 
 /** What one Vitest run says of the stories: the failed ones with `failureLines`, the ones it checked, and any other status. */
 export interface StoryRuns {
-  failed: Map<string, string[]>;
+  failed: Map<string, FailureLine[]>;
   ran: Set<string>; // passed or failed: addon-a11y checked the story
   other: Map<string, string>; // skipped, pending, todo, disabled: no check ran
 }
@@ -572,7 +634,7 @@ export function failedStories(report: unknown, index: StoryIndexEntry[], dir: st
   if (!isObject(report) || !Array.isArray(report.testResults)) throw new Error("not a Vitest JSON report (no 'testResults')");
   const byId = new Map(index.map((e) => [e.id, e]));
   const byPath = new Map(index.map((e) => [`${path.resolve(dir, e.importPath)}\0${e.name}`, e]));
-  const failed = new Map<string, string[]>();
+  const failed = new Map<string, FailureLine[]>();
   const ran = new Set<string>();
   const other = new Map<string, string>();
   let failedTests = 0;
@@ -624,28 +686,27 @@ export interface StoryRunInput {
   overrides: ReadonlyMap<string, StoryOverride[]>; // by the story's importPath
   preview: { file: string; overrides: StoryOverride[] } | null; // the preview's own overrides cover every story
   config: RenderConfig;
-  forcedColors: boolean; // the nightly pass under forced colours: the '#forced-colors' units
   fileOf: (story: StoryIndexEntry) => string; // the story file, repo-relative
   why: string; // the run, for messages
 }
 
-/** The unit id of a story in one run, the forced-colours one at nightly. */
-export const storyUnitId = (entry: GalleryEntry, config: RenderConfig, forcedColors: boolean) =>
-  renderedUnitId('web', entry.component, entry.state, config, forcedColors ? 'forced-colors' : undefined);
+/** The unit id of a story in one rendering. */
+const storyUnitId = (entry: GalleryEntry, config: RenderConfig) => renderedUnitId('web', entry.component, entry.state, config);
 
 /**
- * Each story's unit in one Vitest run: `web/storybook-a11y` for each violation of a story whose test failed, and
+ * Each story's unit in one Vitest run: `web/storybook-a11y/<axe rule>` for each violation at each element addon-a11y
+ * names in a story whose test failed (`web/storybook-a11y` for a failure that names no violation), and
  * `web/storybook-a11y-override` for each override that covers it (its file's, by export name; every one of the file when
  * the index gives no export name; and the preview's). A story Vitest didn't check (no result, or a status other than
  * passed and failed) is that unit's error, naming its tags. Throws when two stories map to one unit: neither may hide the
  * other's findings.
  */
 export function storyUnits(input: StoryRunInput): Map<string, StoryA11yResult> {
-  const { config, forcedColors, result } = input;
+  const { config, result } = input;
   const out = new Map<string, StoryA11yResult>();
   const from = new Map<string, string>();
   for (const { entry, story } of input.stories) {
-    const id = storyUnitId(entry, config, forcedColors);
+    const id = storyUnitId(entry, config);
     const before = from.get(id);
     if (before !== undefined) throw new Error(`stories ${before} and ${story.id} both map to unit ${id}; give one another title or export name`);
     from.set(id, story.id);
@@ -657,12 +718,13 @@ export function storyUnits(input: StoryRunInput): Map<string, StoryA11yResult> {
       out.set(id, { error: `${input.why} has no result for story ${story.id}: ${hint}` });
       continue;
     }
-    const render = (): NonNullable<Finding['render']> => ({ component: entry.component, state: entry.state, config, ...(forcedColors ? { check: 'forced-colors' } : {}) });
+    const render = (): NonNullable<Finding['render']> => ({ component: entry.component, state: entry.state, config });
     const findings: Finding[] = [];
     for (const line of result.failed.get(story.id) ?? []) {
       findings.push({
-        rule: 'web/storybook-a11y', scope: 'web', stage: 'rendered', file: input.fileOf(story), snippet: line, render: render(),
-        message: `addon-a11y reports a violation in this story${forcedColors ? ' under forced colours' : ''}, with parameters.a11y.test set to 'error': ${line}`,
+        rule: line.rule === undefined ? 'web/storybook-a11y' : `web/storybook-a11y/${line.rule}`, scope: 'web', stage: 'rendered',
+        file: input.fileOf(story), snippet: line.text, render: { ...render(), ...(line.element === undefined ? {} : { element: line.element }) },
+        message: `addon-a11y reports a violation in this story, with parameters.a11y.test set to 'error': ${line.text}`,
       });
     }
     const covering = [
@@ -774,16 +836,17 @@ export async function storyFile(root: string, dir: string, importPath: string): 
 }
 
 export interface StorybookA11yOptions {
-  forcedColors?: RenderConfig; // nightly: one more run, under forced colours, at this rendering
   limits?: { runMs: number; passMs: number }; // tests only
 }
 
 /**
- * Runs Storybook's Vitest plugin once per rendering (and, at nightly, once under forced colours) and reports, keyed by
- * component unit id, each story's `storyUnits`. A run that fails (doesn't start, times out, writes no report or one it
- * can't trust), or one the pass's shared deadline leaves no time for, is the error of each of its units. Throws (the
- * caller's `web:rendered:storybook-a11y` error unit) for what stops every run: a missing tool or index, a story file it
- * can't read.
+ * Runs Storybook's Vitest plugin once per rendering and reports, keyed by component unit id, each story's `storyUnits`.
+ * A run that fails (doesn't start, times out, writes no report or one it can't trust), or one the pass's shared deadline
+ * leaves no time for, is the error of each of its units. Throws (the caller's `web:rendered:storybook-a11y` error unit)
+ * for what stops every run: a missing tool or index, a story file it can't read.
+ *
+ * There is no run under forced colours, as for a states page: axe reads the author's colours, not what is painted under
+ * forced colours, and without its colour rules such a run would only repeat what these runs judge (PR #60).
  */
 export async function runStorybookA11y(
   ctx: AdapterContext<WebOptions>, configs: RenderConfig[], entries: GalleryEntry[], opts: StorybookA11yOptions = {},
@@ -803,8 +866,7 @@ export async function runStorybookA11y(
     return [{ entry, story }];
   });
   const out = new Map<string, StoryA11yResult>();
-  const runs = [...configs.map((config) => ({ config, forcedColors: false })), ...(opts.forcedColors === undefined ? [] : [{ config: opts.forcedColors, forcedColors: true }])];
-  if (stories.length === 0 || runs.length === 0) return out;
+  if (stories.length === 0 || configs.length === 0) return out;
 
   const modules = {
     storybookTest: specifier(resolveFromProject(dir, '@storybook/addon-vitest/vitest-plugin', ctx.root)),
@@ -831,25 +893,25 @@ export async function runStorybookA11y(
       out.set(id, r);
     }
   };
-  const failAll = (forcedColors: boolean, config: RenderConfig, error: string) => {
+  const failAll = (config: RenderConfig, error: string) => {
     const results = new Map<string, StoryA11yResult>();
-    for (const { entry } of stories) results.set(storyUnitId(entry, config, forcedColors), { error });
+    for (const { entry } of stories) results.set(storyUnitId(entry, config), { error });
     set(results);
   };
 
-  for (const { config, forcedColors } of runs) {
-    const key = `${configKey(config)}${forcedColors ? '-forced-colors' : ''}`;
-    const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)}${forcedColors ? ', forced colours' : ''})`;
+  for (const config of configs) {
+    const key = configKey(config);
+    const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)})`;
     const left = deadline - Date.now();
     if (left <= 0) {
-      failAll(forcedColors, config, `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`);
+      failAll(config, `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`);
       continue;
     }
     const configFile = `.izzy-ds/cache/web/vitest.${key}.config.mjs`;
     const reportFile = `.izzy-ds/cache/web/vitest.${key}.json`;
     await removeFileSafe(ctx.root, reportFile); // never a stale report for this run
     await writeFileSafe(ctx.root, configFile, storybookVitestConfig({
-      root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules, forcedColors,
+      root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules,
       ...(viteConfigPath === undefined ? {} : { viteConfig: viteConfigPath }),
     }));
     const limit = Math.min(runMs, left);
@@ -886,10 +948,10 @@ export async function runStorybookA11y(
       } catch (err) {
         throw new Error(`${why}: ${errorText(err)}${tail(ran.stderr, 4) === '' ? '' : `: ${tail(ran.stderr, 4)}`}`, { cause: err });
       }
-      set(storyUnits({ stories, result, overrides, preview, config, forcedColors, fileOf, why }));
+      set(storyUnits({ stories, result, overrides, preview, config, fileOf, why }));
     } catch (err) {
       if (/both map to unit|two stories map to unit/.test(errorText(err))) throw err;
-      failAll(forcedColors, config, errorText(err));
+      failAll(config, errorText(err));
     }
   }
   return out;

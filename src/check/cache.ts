@@ -123,7 +123,9 @@ const unitResult = z
 // format 1 entry may name the checkout it was written in, so it is never read.
 // Format 3 (PR #47 review W06): a format 2 '@platform' entry may hold a files call's unanswered [], which reads as a
 // completed platform-wide answer, so no format 2 entry is read either.
-const CACHE_FORMAT = 3;
+// Format 4 (PR #60 review 2, F5): a format 3 entry may hold a Storybook story's findings from before they named their axe
+// rule and element; the digest holds the kit's version, which builds of one release share, so no format 3 entry is read.
+const CACHE_FORMAT = 4;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

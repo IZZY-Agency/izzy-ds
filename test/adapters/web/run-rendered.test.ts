@@ -31,7 +31,7 @@ const HC_PROJECTION: ThemesManifest = {
 // test input: one unit of the plan
 const unitWith = (checks: RenderUnit['checks'], extra: Partial<RenderUnit> = {}): RenderUnit => ({
   id: renderedUnitId('web', 'Button', 'default', DARK_EN), component: 'Button', state: 'default', config: DARK_EN, url: `${BASE}/x`, checks,
-  forcedColors: false, screenshot: 'Button-default-x', ...extra,
+  screenshot: 'Button-default-x', ...extra,
 });
 const motionFinding = (u: RenderUnit): Finding => ({
   rule: 'web/looping-animation', scope: 'web', stage: 'rendered', message: 'test input', render: { component: u.component, state: u.state, config: u.config, element: 'body > span:nth-of-type(1)' },
@@ -45,9 +45,19 @@ describe('planUnits', () => {
     expect(projection).toEqual({ ...DARK_EN, appearance: 'high-contrast' });
     expect(configs.some((c) => c.appearance === 'high-contrast' && c.locale === 'en')).toBe(false);
     const entry = units.find((u) => u.id === renderedUnitId('web', 'Button', 'default', projection));
-    expect(entry).toMatchObject({ checks: [], forcedColors: false, url: `${BASE}/en/izzy-ds/states/Button/default/?brand=fx&theme=high-contrast&dir=ltr` });
+    expect(entry).toMatchObject({ checks: [], url: `${BASE}/en/izzy-ds/states/Button/default/?brand=fx&theme=high-contrast&dir=ltr` });
     const route = units.find((u) => u.route === '/{locale}/list/' && u.config.appearance === 'high-contrast');
     expect(route).toMatchObject({ checks: [], state: 'route', component: '/{locale}/list/' });
+  });
+
+  it('at nightly plans no forced-colours unit, for a states-route gallery or a Storybook one (PR #60)', async () => {
+    const ctx = await ctxOf('nightly');
+    const configs = renderMatrix(HC_PROJECTION, ctx.config, 'en-XA', 'nightly');
+    const entries = [{ component: 'Button', state: 'default', storyId: 'button--default' }];
+    const forced =(c: AdapterContext<WebOptions>) => planUnits(c, HC_PROJECTION, configs, entries, [], BASE).units.filter((u) => u.id.endsWith('#forced-colors'));
+    expect(forced(ctx)).toEqual([]);
+    const storybook = webOptionsSchema.parse({ rendered: { gallery: { kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' }, build: null, serve: null, baseUrl: null, routes: [] } });
+    expect(forced({ ...ctx, options: storybook })).toEqual([]);
   });
 
   it('adds none where the matrix has the projection already', async () => {

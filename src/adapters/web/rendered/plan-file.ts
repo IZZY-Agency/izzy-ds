@@ -15,6 +15,7 @@ export const PLAN_ENV = 'IZZY_DS_WEB_PLAN';
 export const UPDATE_ENV = 'IZZY_DS_UPDATE'; // 'all': write every screenshot (izzy-ds web update-screenshots)
 
 export type RenderCheck = 'axe' | 'visual' | 'pseudo' | 'motion';
+
 /** Storybook's own markup in iframe.html (its loaders, docs placeholder, no-preview and error panels): never the project's. */
 export const STORYBOOK_CHROME = '.sb-wrapper';
 
@@ -25,7 +26,6 @@ export interface RenderUnit {
   config: RenderConfig;
   url: string;
   checks: RenderCheck[]; // [] = no page visit (the unit that only carries rendered impeccable findings)
-  forcedColors: boolean; // true only on the nightly '#forced-colors' unit
   screenshot: string; // the screenshot's name without '.png' ('' where the unit takes none)
   route?: string;
   gallery?: 'storybook'; // a Storybook story: the suite waits for Storybook to render it and judges none of Storybook's own markup

@@ -4,8 +4,8 @@
 //
 // runRendered builds the project (IZZY_DS_PSEUDO=1), starts its server (or serves a built Storybook), writes the plan,
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
-// unit (axe, pseudo-locale, motion, impeccable), its '#screenshot' unit, and at nightly a '#forced-colors' unit; routes
-// split the same way. The server stops in a `finally`.
+// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit; routes split the same way. Forced colours are
+// not judged: axe reads the author's colours, not what is painted under forced colours (PR #60). The server stops in a `finally`.
 import { randomBytes } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -94,11 +94,7 @@ function parseThemes(text: string, file: string): ThemesManifest {
   return t as ThemesManifest;
 }
 
-/** The rendering of the nightly forced-colours pass: the default look, ltr, the source locale. */
-export const forcedColorsLook = (ctx: AdapterContext<WebOptions>, themes: ThemesManifest): RenderConfig =>
-  ({ brand: themes.default.brand, appearance: themes.default.appearance, direction: 'ltr', textSize: 'default', locale: ctx.config.sourceLocale });
-
-/** The plan's units: one per entry or route and configuration, a forced-colours unit per entry at nightly. */
+/** The plan's units: one per entry or route and configuration. */
 export function planUnits(
   ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string,
 ): { units: RenderUnit[]; projection: RenderConfig } {
@@ -115,11 +111,11 @@ export function planUnits(
   const units: RenderUnit[] = [];
   const entryUnit = (e: GalleryEntry, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
     const id = renderedUnitId('web', e.component, e.state, c);
-    return { id, component: e.component, state: e.state, config: c, url: entryUrl(r.gallery, baseUrl, e, c), checks, forcedColors: false, screenshot: screenshotName(id, e.component, e.state, c), ...(storybook ? { gallery: 'storybook' as const } : {}) };
+    return { id, component: e.component, state: e.state, config: c, url: entryUrl(r.gallery, baseUrl, e, c), checks, screenshot: screenshotName(id, e.component, e.state, c), ...(storybook ? { gallery: 'storybook' as const } : {}) };
   };
   const routeUnit = (template: string, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
     const id = routeUnitId(template, c);
-    return { id, component: template, state: 'route', config: c, url: routeUrl(template, baseUrl, c), checks, forcedColors: false, screenshot: screenshotName(id, template, 'route', c), route: template };
+    return { id, component: template, state: 'route', config: c, url: routeUrl(template, baseUrl, c), checks, screenshot: screenshotName(id, template, 'route', c), route: template };
   };
   for (const e of entries) for (const c of configs) units.push(entryUnit(e, c, checksAt(c, !storybook)));
   for (const t of routes) for (const c of configs) units.push(routeUnit(t, c, checksAt(c, false)));
@@ -131,17 +127,6 @@ export function planUnits(
   if (!configs.some((c) => sameConfig(c, projection))) {
     for (const e of entries) units.push(entryUnit(e, projection, []));
     for (const t of routes) units.push(routeUnit(t, projection, []));
-  }
-  // nightly, a states-route gallery only: axe under forced colours, at the default look (a Storybook gallery runs it
-  // through addon-a11y instead: storybookA11yAt's forced-colours run)
-  if (ctx.tier === 'nightly' && !storybook) {
-    const look = forcedColorsLook(ctx, themes);
-    for (const e of entries) {
-      units.push({
-        id: renderedUnitId('web', e.component, e.state, look, 'forced-colors'), component: e.component, state: e.state, config: look,
-        url: entryUrl(r.gallery, baseUrl, e, look), checks: ['axe'], forcedColors: true, screenshot: '',
-      });
-    }
   }
   const seen = new Set<string>();
   for (const u of units) {
@@ -215,7 +200,7 @@ const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<
 });
 const axeFinding = (u: RenderUnit, a: NonNullable<UnitOutcome['axe']>[number]): Finding => ({
   rule: `web/axe/${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
-  render: renderOf(u, a.target, u.forcedColors ? 'forced-colors' : undefined),
+  render: renderOf(u, a.target),
 });
 const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   rule: 'web/hard-coded-string', scope: 'web', stage: 'rendered',
@@ -341,9 +326,9 @@ async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Pr
 
 /**
  * Adds Storybook's accessibility results to the component units they belong to. A story's unit that the Playwright pass
- * made no unit for (a story has no axe check there, a forced-colours unit) is made here: `pass` when its Vitest run was
- * clean, `fail` with findings, `error` when the pass can't say. A unit's error stays; the Storybook pass's error makes the
- * unit an error, keeping its findings.
+ * made no unit for (a story has no axe check there) is made here: `pass` when its Vitest run was clean, `fail` with
+ * findings, `error` when the pass can't say. A unit's error stays; the Storybook pass's error makes the unit an error,
+ * keeping its findings.
  */
 export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, StoryA11yResult | Finding[]>): CheckUnitResult[] {
   const out = [...results];
@@ -372,11 +357,11 @@ export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyM
  * The Vitest run of a Storybook gallery: its results by unit, and the units that say what it didn't answer: why it didn't
  * run, and the plan's WCAG tags the project's addon-a11y options leave out (`not-run`, naming them). Without
  * `parameters.a11y.test = 'error'` in the project's preview, addon-a11y violations never reach CI, so the run is skipped
- * (spec §7.2) and the other Storybook units still run. `forcedColors` (nightly) adds the run under forced colours.
+ * (spec §7.2) and the other Storybook units still run.
  */
 export async function storybookA11yAt(
   ctx: AdapterContext<WebOptions>, p: WebProject, configs: RenderConfig[], entries: GalleryEntry[],
-  opts: { a11yTags?: readonly string[]; forcedColors?: RenderConfig } = {},
+  opts: { a11yTags?: readonly string[] } = {},
 ): Promise<{ byUnit: Map<string, StoryA11yResult>; units: CheckUnitResult[] }> {
   const gallery = ctx.options.rendered!.gallery;
   const none = new Map<string, StoryA11yResult>();
@@ -398,7 +383,7 @@ export async function storybookA11yAt(
         ? `addon-a11y runs axe with ${preview.file}'s own parameters.a11y.options, which izzy-ds can't read, so the WCAG ${level} tags (${planTags.join(', ')}) aren't confirmed as checked; write runOnly as a literal list of tags`
         : `addon-a11y runs axe with ${preview.file}'s own parameters.a11y.options, which leave out the WCAG ${level} tags ${missing.join(', ')}, so their rules weren't checked; add them to parameters.a11y.options.runOnly`));
     }
-    const byUnit = await runStorybookA11y(ctx, configs, entries, opts.forcedColors === undefined ? {} : { forcedColors: opts.forcedColors });
+    const byUnit = await runStorybookA11y(ctx, configs, entries);
     return { byUnit, units };
   } catch (err) {
     return { byUnit: none, units: [plain(STORYBOOK_A11Y, 'error', errorText(err))] };
@@ -671,10 +656,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const report = await reportErrors(ctx.root, run.report);
     const runError = ran.code === 0 || ran.code === 1 ? null
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
-    const a11y = await storybookA11yAt(ctx, p, configs, entries, {
-      a11yTags: plan.a11yTags, ...(ctx.tier === 'nightly' ? { forcedColors: forcedColorsLook(ctx, themes) } : {}),
-    });
-    const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
+    const a11y = await storybookA11yAt(ctx, p, configs, entries, { a11yTags: plan.a11yTags });
+    const atProjection = units.filter((u) => sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection, cli);
 
     const outcomes = new Map<string, UnitOutcome | null>();
