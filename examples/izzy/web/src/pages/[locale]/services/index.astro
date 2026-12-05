@@ -9,6 +9,7 @@ import Card from '../../../components/Card.astro';
 import Base from '../../../layouts/Base.astro';
 import { locales } from '../../../i18n/locales.mjs';
 import { localeOf, serviceHref, servicesOf, siteLocale, useTranslations } from '../../../i18n/t';
+import site from '../../../content/site.json';
 
 export function getStaticPaths() {
   return locales.map((locale) => ({ params: { locale } }));
@@ -18,7 +19,9 @@ const locale = localeOf(Astro.currentLocale);
 const t = useTranslations(locale);
 // the site's contact page (src/i18n/slugs.ts: contact ↔ contactez-nous), as IZZY confirmed on 2026-10-28
 const contactHref = siteLocale(locale) === 'fr' ? 'https://izzy.agency/fr/contactez-nous/' : 'https://izzy.agency/en/contact/';
-const year = String(new Date().getFullYear()); // filled at build time
+// the footer's year is content (src/content/site.json), not the build's clock, so a rebuild in a later year renders the
+// same page
+const year = site.copyrightYear;
 ---
 <Base title={t('services.pageTitle')} path="services/" active="services">
   <header class="hero">
