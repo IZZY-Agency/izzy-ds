@@ -565,6 +565,27 @@ export async function withUserStateLock<T>(dir: string, name: string, fn: (lockD
   }, fn);
 }
 
+/**
+ * Gate finding (kill sweep of a remove, 9cb6f17): clears what a dead holder of the record `name`'s lock left, without
+ * taking the lock, for a run that writes no record (an apply with nothing to apply after a run stopped while it released
+ * that lock): its leftovers (sweepLockLeftovers) and the lock itself when its owner is gone (takeOver), by the same rules
+ * as holdLock, so nothing another rule wouldn't clear is cleared. A live holder's lock stays, never waited for. It never
+ * throws: what it can't clear (an odd entry at the lock's name, a stuck takeover) is left to the next writer of the record,
+ * which names it as before.
+ */
+export async function clearDeadUserStateLock(dir: string, name: string): Promise<void> {
+  const lock = path.join(dir, `${name}.lock`);
+  try {
+    await sweepLockLeftovers(dir, lock);
+    const state = await readLockState(lock);
+    if (state.kind === 'owned' && ownerGone(state.owner)) {
+      await takeOver(dir, lock, state, { waitMs: RECORD_LOCK_WAIT_MS, what: 'run', held: (owner, l) => new PlanError('locked', `${l} is held (${ownerText(owner)})`) });
+    }
+  } catch {
+    // left as it was: the next run that writes the record takes the lock and decides
+  }
+}
+
 // How long a record writer waits for another run's lock on the same record (writes take milliseconds).
 const RECORD_LOCK_WAIT_MS = 10_000;
 

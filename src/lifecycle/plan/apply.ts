@@ -60,6 +60,7 @@ import {
   shellWord,
   userNameOf,
   userStateDir,
+  clearDeadUserStateLock,
   assertNotApplying,
   withApplyLock,
   setClaimReserving,
@@ -3667,7 +3668,13 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   } catch (e) {
     if (!(e instanceof PlanError && e.code === 'missing')) throw e;
     const pending = (await loadJournal(root)).pending;
-    if (pending === null) return nothing();
+    if (pending === null) {
+      // gate finding (kill sweep of a remove): a run stopped while it released the record lock (the remove's last calls,
+      // after its record was dropped) left that lock or its renamed-away folder; this run writes no record, so it clears
+      // only what a dead holder left, by the lock's own rules. The folder is there: the apply lock is held in it.
+      await clearDeadUserStateLock(userStateDir(env), recordFile(env));
+      return nothing();
+    }
     await recordOf(root, pending, env); // a transaction this machine never started is reported as such
     throw new PlanError('missing', `plan.json is gone while an apply is pending; run ${cli()} apply --rollback`);
   }

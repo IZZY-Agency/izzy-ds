@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, utimesS
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { withApplyLock, withUserStateLock } from '../../src/lifecycle/user-dir.js';
+import { clearDeadUserStateLock, withApplyLock, withUserStateLock } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
 import { dropFixture, makeFixture, type Fixture } from './helpers/apply-fixture.js';
 
@@ -88,4 +88,37 @@ describe('a lock folder holding anything izzy-ds did not put there is never touc
     await withUserStateLock(dir, 'plans.json', async () => undefined);
     expect(existsSync(left)).toBe(false);
   });
+});
+
+// Gate finding (kill sweep of a remove): clearDeadUserStateLock, for a run that writes no record, clears only what the
+// lock's own rules clear: a dead holder's lock and its izzy-ds-made leftovers; never a live holder's lock, nor a folder
+// holding anything izzy-ds did not put there. It never throws.
+describe('clearDeadUserStateLock clears a dead holder\'s record lock, and nothing else', () => {
+  it("a dead holder's lock and its released folder go; a live holder's lock stays", async () => {
+    const dir = realpathSync.native(tempDir('izzy-ds-clear-dead-'));
+    const pid = goneProcess();
+    const lock = path.join(dir, 'pending.json.lock');
+    mkdirSync(lock);
+    writeFileSync(path.join(lock, 'owner.json'), ownerOf(pid)); // as holdLock writes it, for a process that has exited
+    const released = path.join(dir, `pending.json.lock.tmp-${pid}-${'2'.repeat(16)}-released`);
+    mkdirSync(released);
+    writeFileSync(path.join(released, 'owner.json'), ownerOf(pid));
+    await clearDeadUserStateLock(dir, 'pending.json');
+    expect(readdirSync(dir)).toEqual([]);
+    await withUserStateLock(dir, 'pending.json', async () => {
+      await clearDeadUserStateLock(dir, 'pending.json');
+      expect(readdirSync(dir)).toEqual(['pending.json.lock']);
+    });
+  });
+
+  for (const [what, owner] of OWNERS.slice(0, 4)) {
+    it(`a folder at the lock's name or a leftover's, ${what}, beside a team file: every file stays, and nothing is thrown`, async () => {
+      const dir = realpathSync.native(tempDir('izzy-ds-clear-odd-'));
+      const pid = goneProcess();
+      const shapes = ['pending.json.lock', `pending.json.lock.tmp-${pid}-${'3'.repeat(16)}-released`];
+      const planted = shapes.map((n) => [path.join(dir, n), plant(path.join(dir, n), owner, pid)] as const);
+      await clearDeadUserStateLock(dir, 'pending.json');
+      for (const [d, files] of planted) expect(contents(d)).toEqual(files);
+    });
+  }
 });
