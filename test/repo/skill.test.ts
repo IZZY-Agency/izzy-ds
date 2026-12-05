@@ -1,5 +1,5 @@
 // The izzy-ds skill folder (Plan 3 Task 18, the cut A slice): its front matter, its credits line, the commands it
-// tells an agent to run, and the proposal reference. The plugin copy (Task 19) is not built, so it is not checked here.
+// tells an agent to run, and the proposal reference. test/repo/plugin.test.ts checks that the plugin's copy equals it.
 // The slice has one playbook (init.md); the test fails if SKILL.md links a file that doesn't exist.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
