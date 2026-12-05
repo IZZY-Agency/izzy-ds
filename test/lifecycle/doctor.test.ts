@@ -247,6 +247,25 @@ describe('outputs and specs', () => {
   });
 });
 
+describe('a rendered unit that did not run (review 2 Y04)', () => {
+  const GAP = { unit: 'web:rendered:setup', reason: 'test input: no Storybook yet' };
+  const gapped = unit('web:rendered:setup', 'web', 'rendered', 'not-run', { detail: 'no rendered setup' });
+  const run = async (level: 'baseline' | 'strict') => {
+    const r = await setUp({ config: configJson({ platforms: { web: { level, source: ['src/**/*.css'], gaps: level === 'baseline' ? [GAP] : [] } } }) });
+    return doctor(r, report([...clean(r.config).results, gapped], r.config, { stages: ['freshness', 'spec', 'source', 'rendered'] }), { rendered: true });
+  };
+
+  it("one the level's gap excuses is unverified coverage, not a problem, and still blocks strict", async () => {
+    const items = await run('baseline');
+    expect(area(items, 'platforms')).toEqual([{ area: 'platforms', status: 'info', message: 'web:rendered:setup: not verified (no rendered setup)' }]);
+    expect(area(items, 'readiness').map((i) => i.message).find((m) => m.startsWith('web:'))).toContain('not-run: web:rendered:setup');
+  });
+
+  it('one the evaluation blocks on is a problem', async () => {
+    expect(problems(await run('strict'), 'platforms').map((i) => i.message)).toContain('web:rendered:setup: the rendered stage could not run: no rendered setup');
+  });
+});
+
 describe('tokens', () => {
   it('names each required standard token missing from the registry', async () => {
     const r = await setUp({
@@ -706,7 +725,8 @@ describe('review 1: every check error is reported, unverified work is never ok, 
   });
 
   it('D02: with --rendered, a rendered unit that did not run is a problem that says so, and so is a report without the rendered stage', async () => {
-    const r = await setUp();
+    // strict: the level at which check blocks on it (review 2 Y04)
+    const r = await setUp({ config: configJson({ platforms: { web: { level: 'strict', source: ['src/**/*.css'] } } }) });
     const rep = report(
       [unit('core:freshness', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass'), unit('web:rendered', 'web', 'rendered', 'not-run', { detail: 'no browser (test input)' })],
       r.config,

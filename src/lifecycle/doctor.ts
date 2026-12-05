@@ -181,10 +181,12 @@ function checkAreas(report: CheckReport, rendered: boolean): DoctorItem[] {
   }
   // every other unit that errored, in its area, with its own detail (adapter options, an unsupported file, a build)
   for (const r of report.results) if (r.outcome === 'error' && STAGE_AREA[r.stage] === undefined) out.push(item(errorArea(r), 'problem', unitText(r)));
-  // a platform unit that didn't run (and isn't CI-only): asked for with --rendered, a rendered one is a problem
+  // a platform unit that didn't run (and isn't CI-only): asked for with --rendered, a rendered one the evaluation blocks
+  // on is a problem; one the level's policy excuses (a configured gap, observe) is unverified coverage (review 2 Y04)
+  const blocked = new Set(report.evaluation.blockingNotRun.map((r) => r.unit));
   for (const r of report.results) {
     if (STAGE_AREA[r.stage] !== undefined || isCompatUnit(r.unit) || r.outcome !== 'not-run' || ciOnly.has(r.unit)) continue;
-    if (rendered && r.stage === 'rendered') out.push(item('platforms', 'problem', `${r.unit}: the rendered stage could not run: ${r.detail ?? 'not run'}`));
+    if (rendered && r.stage === 'rendered' && blocked.has(r.unit)) out.push(item('platforms', 'problem', `${r.unit}: the rendered stage could not run: ${r.detail ?? 'not run'}`));
     else out.push(item('platforms', 'info', unverified(r)));
   }
   if (rendered && !report.stages.includes('rendered')) out.push(item('platforms', 'problem', 'the rendered stage did not run'));
