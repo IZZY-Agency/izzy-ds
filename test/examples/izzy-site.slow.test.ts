@@ -1,9 +1,9 @@
 // The IZZY example app as built (PR #76 review 1): the pages `astro build` writes, read as HTML. The example's slow tests
 // had no build or server before this file; this one builds the app once, with the example's own Astro, into a
-// temporary folder, and asserts on the written files.
+// temporary folder beside the checkout, and asserts on the written files.
 // Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`), as izzy-app.slow.test.ts does.
 import { execFile } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -22,8 +22,12 @@ const catalog = (locale: string) => JSON.parse(readFileSync(path.join(app, `src/
 const site = JSON.parse(readFileSync(path.join(app, 'src/content/site.json'), 'utf8')) as { copyrightYear: string };
 
 beforeAll(async () => {
-  out = tempDir('izzy-ds-example-site-');
-  based = tempDir('izzy-ds-example-site-based-');
+  // beside the checkout, not in the OS temp folder: Astro moves its prerendered assets into the output folder with a
+  // rename, which fails across devices (EXDEV), and a CI container's /tmp is another device than its workspace
+  const beside = path.join(packageRoot(), 'node_modules', '.cache', 'izzy-ds-tests');
+  mkdirSync(beside, { recursive: true });
+  out = tempDir('izzy-ds-example-site-', beside);
+  based = tempDir('izzy-ds-example-site-based-', beside);
   // the build runs as a developer's would: without the pseudo flag and without the variables vitest sets for its own
   // Vite (BASE_URL among them, which would override the config's base in the child build)
   const vitestVars = new Set(['IZZY_DS_PSEUDO', 'BASE_URL', 'MODE', 'DEV', 'PROD', 'SSR', 'NODE_ENV', 'TEST']);
