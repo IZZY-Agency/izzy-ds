@@ -33,6 +33,10 @@ export interface HookListing {
   command: string;
   timeout: number;
 }
+export interface DraftedState {
+  journal: string | null;
+  manifest: string | null;
+}
 export interface Plan {
   version: 1;
   command: LifecycleCommand;
@@ -47,6 +51,9 @@ export interface Plan {
   notes: string[];
   next: string[]; // what to do after the plan is applied (the CLI prints the apply itself); never the apply of this plan
   base: Record<string, string | null>; // path -> sha256 at plan time; null = absent
+  // review 1, R02 (a remove plan's): the journal's and the manifest's sha256 when it was drafted (null: absent). Neither can
+  // be in `base` (a state path is never backed up); writePlan and applyPlan refuse the plan as stale once either moved.
+  drafted?: DraftedState;
   digest: string; // sha256 of prettyJson(plan without digest)
 }
 // A hook listing as a planner drafts it. `installedBy` names the step that installs it: a file step's path, or the run
@@ -76,6 +83,8 @@ export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> &
     // `base` with its digest at plan time, so applyPlan refuses the plan as stale once one changed, as it does for a file
     // a step changes. sync passes its config, the pin it fetched from. Not part of the plan.
     reads?: string[];
+    // review 1, R02: the journal and manifest digests the draft was computed from (remove); carried into the plan
+    drafted?: DraftedState;
   };
 
 export class PlanError extends Error {

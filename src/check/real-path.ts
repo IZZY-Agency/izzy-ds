@@ -19,8 +19,13 @@ export type RealPath =
   | { kind: 'refused'; problem: 'spelling'; at: string; wanted: string; name: string }
   | { kind: 'refused'; problem: 'symlink' | 'not-folder' | 'not-file'; at: string };
 
-/** Walks `rel` below `root`; `leaf` is what its last segment has to be. Throws only on an unexpected error. */
-export async function walkRealPath(root: string, rel: string, leaf: 'file' | 'folder'): Promise<RealPath> {
+/**
+ * Walks `rel` below `root`; `leaf` is what its last segment has to be. Throws only on an unexpected error.
+ * `throughLinks` (review 1, R08: what a destructive step's target checks): a linked segment is followed to its real
+ * folder (inside the repo, resolveInside; the link rules are the ownership walk's) and the walk goes on there, so every
+ * existing segment, the leaf included, is checked for its spelling; a linked leaf is still refused.
+ */
+export async function walkRealPath(root: string, rel: string, leaf: 'file' | 'folder', opts: { throughLinks?: boolean } = {}): Promise<RealPath> {
   let dir = await resolveInside(root, '.');
   const segments = rel.split('/');
   for (const [i, segment] of segments.entries()) {
@@ -41,6 +46,10 @@ export async function walkRealPath(root: string, rel: string, leaf: 'file' | 'fo
       return { kind: 'refused', problem: 'spelling', at: onDisk, wanted: shown, name: segment };
     }
     const folder = i < segments.length - 1 || leaf === 'folder';
+    if (entry.isSymbolicLink() && opts.throughLinks === true && i < segments.length - 1) {
+      dir = await resolveInside(root, shown);
+      continue;
+    }
     if (entry.isSymbolicLink()) return { kind: 'refused', problem: 'symlink', at: shown };
     if (folder && !entry.isDirectory()) return { kind: 'refused', problem: 'not-folder', at: shown };
     if (!folder && !entry.isFile()) return { kind: 'refused', problem: 'not-file', at: shown };

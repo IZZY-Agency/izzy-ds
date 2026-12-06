@@ -48,11 +48,10 @@ Every row is built. Run a command as the hard rules say.
 | `trust` | Trusts the repository for the izzy-ds hook on this machine: shows what it records, then asks the developer to type `trust` in a terminal. Only the developer runs it. `--status` says whether the repository is trusted and what changed since, with no terminal, so you may run that; `--revoke` removes the record. |
 | `update` | Plans bringing the kit's files (the skill copies, the AGENTS.md block, the spec templates, the workflow, the hook entries) and the `izzy-ds` dev dependency to the izzy-ds version that runs it. Like the other planning commands it writes only the plan; `apply` asks before it replaces text in a kit block that the kit didn't write. Not used by the init playbook. |
 | `migrate` | Plans moving `.izzy-ds/config.json` and the specs under `specs/` to the formats this version reads. This version reads only the first format of each, so on today's files it plans nothing, and it refuses a file a newer izzy-ds made. Not used by the init playbook. |
+| `remove` | Plans removing izzy-ds from the project: undoes its edits, deletes its files, empties its blocks; the config, tokens and outputs stay as project files. It prints the whole diff. `apply` asks the developer to type `remove` in a terminal; never pass `--yes` for them. Not used by the init playbook. |
 | `web update-screenshots` | Records the screenshots the rendered stage compares. Not used by the init playbook. |
 
-Not built in this version: `remove`.
-
-It exits 2 and prints that it is not built. If a message tells you to run it, do not. The hook command the agent hooks run is not built either: it exits 0 and prints nothing, so an edit is never blocked.
+The hook command the agent hooks run is not built: it exits 0 and prints nothing, so an edit is never blocked.
 
 Exit codes of `init`: 0 planned or written, 1 planned with conflicts (`apply` refuses it until they are resolved), 2 an error.
 

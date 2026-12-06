@@ -163,6 +163,9 @@ export async function loadJournal(root: string): Promise<Journal> {
  * derives for it (round 8, row 6: swept by that name, never a pattern), and `mode` its permission bits, set before it is
  * renamed into place (round 15, row 5).
  */
+/** The journal's bytes as saveJournal writes them (a remove's record binds the digest of the journal it commits: review 1, R01). */
+export const journalText = (j: Journal): string => prettyJson(validate(j));
+
 export async function saveJournal(root: string, j: Journal, temp?: string, mode?: number): Promise<void> {
-  await writeFileSafe(root, JOURNAL_PATH, prettyJson(validate(j)), { ...(temp === undefined ? {} : { temp }), ...(mode === undefined ? {} : { mode }) });
+  await writeFileSafe(root, JOURNAL_PATH, journalText(j), { ...(temp === undefined ? {} : { temp }), ...(mode === undefined ? {} : { mode }) });
 }

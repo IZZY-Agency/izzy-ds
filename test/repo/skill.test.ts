@@ -90,9 +90,13 @@ describe('the skill folder', () => {
   it('lists every built command in the table, and the not-built line names exactly NOT_BUILT', () => {
     for (const name of builtCommands) expect(body, name).toMatch(new RegExp(`^\\| \`${name}[ \`]`, 'm'));
     const line = body.split('\n').find((l) => l.startsWith('Not built in this version:'));
-    expect(line).toBeDefined();
-    const named = [...line!.matchAll(/`([a-z-]+)`/g)].map((m) => m[1]!).sort();
-    expect(named).toEqual(notBuilt);
+    // with every command built there is no such line; with any left, it names exactly those
+    if (notBuilt.length === 0) expect(line).toBeUndefined();
+    else {
+      expect(line).toBeDefined();
+      const named = [...line!.matchAll(/`([a-z-]+)`/g)].map((m) => m[1]!).sort();
+      expect(named).toEqual(notBuilt);
+    }
     // a not-built command never appears as a table row an agent would run
     for (const name of notBuilt) expect(body).not.toMatch(new RegExp(`^\\| \`${name}[ \`]`, 'm'));
   });

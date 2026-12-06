@@ -9,6 +9,7 @@ import { register as registerDoctor } from './commands/doctor.js';
 import { register as registerInit } from './commands/init.js';
 import { register as registerMigrate } from './commands/migrate.js';
 import { register as registerNotBuilt } from './commands/not-built.js';
+import { register as registerRemove } from './commands/remove.js';
 import { register as registerSync } from './commands/sync.js';
 import { register as registerTrust } from './commands/trust.js';
 import { register as registerUpdate } from './commands/update.js';
@@ -29,6 +30,7 @@ export function buildProgram(): Command {
   registerInit(program);
   registerMigrate(program);
   registerNotBuilt(program);
+  registerRemove(program);
   registerSync(program);
   registerTrust(program);
   registerUpdate(program);

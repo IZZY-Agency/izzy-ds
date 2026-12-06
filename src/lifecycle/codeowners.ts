@@ -218,7 +218,7 @@ export class CodeownersTooLargeError extends Error {
  * block from when no --owners is given (PR #21 review: the two agree on one repository). PlanError('invalid') for a line
  * that isn't an owner, or a file that can't be read, naming `command` to run again.
  */
-export async function readOwners(root: string, command: 'init' | 'sync'): Promise<string[]> {
+export async function readOwners(root: string, command: 'init' | 'sync' | 'remove'): Promise<string[]> {
   let text: string | typeof OWNERS_TOO_LONG;
   try {
     text = await ownersText(root);

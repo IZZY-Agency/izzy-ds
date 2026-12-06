@@ -10,6 +10,8 @@ import { escapeControls } from '../plan/diff.js';
 import type { ApplyStep, Conflict } from '../plan/types.js';
 
 const NAME = 'izzy-ds';
+/** The pointer of wire's izzy-ds pin in package.json (its json-unset reverse; remove reads the package folder from it). */
+export const DEV_DEPENDENCY_POINTER: readonly string[] = ['devDependencies', NAME];
 // A plain registry semver: an exact version (what `npm install --save-exact` writes), or `^x.y.z` / `~x.y.z` (what
 // `npm i -D` writes). The only existing values the step replaces. A tag, `file:`, `link:`, `workspace:`, `npm:`, git
 // or URL spec, `>=`, `0.1` or `=0.1.0` is the team's own and stays a Conflict.
@@ -41,7 +43,7 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
     before: pkgJson,
     after: pin.after,
     description: pin.replaced !== undefined && pin.replaced !== version ? `Replace ${NAME} ${pin.replaced} with the exact pin ${version} in the dev dependencies of ${file}` : `Pin ${NAME} ${version} as a dev dependency in ${file}`,
-    reverse: { kind: 'json-unset', pointer: ['devDependencies', NAME], value: version, created: pin.created ? [['devDependencies']] : [] },
+    reverse: { kind: 'json-unset', pointer: [...DEV_DEPENDENCY_POINTER], value: version, created: pin.created ? [['devDependencies']] : [] },
   };
 }
 
@@ -51,7 +53,8 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
  * by the package manager's plain install (installStep), never a package-manager command that edits the manifest
  * unplanned. Each pin follows devDependencyStep's rules (a plain registry semver is replaced by the exact pin; a tag,
  * `file:`, `workspace:`, git or URL spec, or the name under `dependencies`, is a Conflict naming it), applied one after
- * another to the same text. The step has no reverse: like an adapter's other integrate edits, `remove` leaves it.
+ * another to the same text. The step has no reverse: like an adapter's other integrate edits, `remove` undoes it
+ * while package.json still holds its `after`, and otherwise leaves it and names it in the plan's notes (review 2, Z03).
  */
 export function devDependencyPinsStep(pkgJson: string, pins: readonly (readonly [name: string, version: string])[], packageDir = '.'): Extract<ApplyStep, { kind: 'integrate' }> | Conflict {
   const file = manifestPath(packageDir);

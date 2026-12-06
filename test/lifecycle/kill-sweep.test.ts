@@ -3,12 +3,16 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { planRemove } from '../../src/lifecycle/remove.js';
+import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
-import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTreeAndFolders as readTree } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
 
@@ -31,7 +35,10 @@ import { cliAt } from './helpers/printed.js';
 // sweep a timeout left running, takes the fs hooks out, closes the stopped run's handles and drops every fixture the test
 // made, so a timeout never breaks the next test. The limit isn't a performance budget: about 2 s per point, at least 30 min.
 const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 9;
-const limit = (points: number) => Math.max(30 * 60_000, Math.ceil(points / STRIDE) * 2_000);
+const limit = (points: number, msPerPoint = 2_000) => Math.max(30 * 60_000, Math.ceil(points / STRIDE) * msPerPoint);
+// A remove's point (a whole wire, then the remove) took 1.46 to 1.79 s alone (1458 to 1790 s for 1001 points, 2026-12-05):
+// twice that, so a loaded machine doesn't time it out.
+const REMOVE_MS_PER_POINT = 3_600;
 const STEPS: ApplyStep[] = [
   { kind: 'create', path: 'docs/new/a.md', contents: 'a\n', owner: 'project' },
   { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' },
@@ -134,13 +141,14 @@ async function sweep<S extends Scenario>(
   kill: (s: S) => Promise<unknown>,
   recover: (s: S, point: string) => Promise<string[]>,
   every = STRIDE,
+  first: (ops: number) => number = () => 1, // the first call stopped at (a sweep of a run's last calls only)
 ): Promise<{ ops: number; rejected: number; points: number; failures: string[] }> {
   const s0 = await start();
   const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => kill(s0));
   await drop(mine, s0.f);
   const failures: string[] = [];
   let points = 0;
-  for (let n = 1; n <= ops; n++) {
+  for (let n = Math.max(1, first(ops)); n <= ops; n++) {
     for (const after of [false, true]) {
       if ((2 * n + (after ? 1 : 0)) % every !== 0) continue;
       if (mine.aborted) return { ops, rejected, points, failures };
@@ -188,7 +196,7 @@ const sameState = (s: Scenario, tree: Record<string, string>) =>
   );
 
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
-const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300 };
+const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300, remove: 1001 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
@@ -515,5 +523,106 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
       if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
       expect(r.failures.join('\n')).toBe('');
     }, limit(POINTS.kept));
+  }
+});
+
+// Plan 3 Task 16: a remove killed at any point, its commit and the clean-up that deletes the manifest and the journal
+// last included, then --rollback or applied again: the tree is as before the remove (rolled back) or as a clean remove
+// leaves it (finished), with nothing left behind. The scenario is `izzy-ds init`'s wire plan applied with a fake runner
+// over a team AGENTS.md and package.json (test inputs), then the remove planned over it. It is long (a whole wire and
+// remove per point), so it runs only under IZZY_KILL_SWEEP=1, never in the default suite; 'the end of a remove' below
+// sweeps its last calls in the default suite.
+const TEAM = { 'package.json': '{\n  "name": "sweep-app",\n  "version": "1.0.0",\n  "private": true\n}\n', 'AGENTS.md': '# Team (test input)\n' };
+async function removeScenario(mine: Own): Promise<Scenario> {
+  const f = await fixture(mine);
+  for (const [p, t] of Object.entries(TEAM)) await writeRepoFile(f.root, p, t);
+  const wired = await planWire(f.root, 'init', { createdAt: `${TODAY}T09:00:00.000Z`, agents: ['claude-code'] }, { adapters: [], env: f.env });
+  await recordPlan(f.root, wired, f.env);
+  await writePlan(f.root, wired, f.env);
+  await applyPlan(f.root, applyOpts(f, wired, { consented: true }));
+  const plan = await planRemove(f.root, { createdAt: `${TODAY}T10:00:00.000Z` }, { env: f.env });
+  if (plan.conflicts.length > 0) throw new Error(`the remove plan lists conflicts: ${JSON.stringify(plan.conflicts)}`);
+  await writePlan(f.root, plan, f.env);
+  return { f, plan, original: await readTree(f.root) };
+}
+const removeOpts = (s: Scenario) => applyOpts(s.f, s.plan, { consented: true });
+// the remove's commit happened: its journal entry is written with nothing pending, or the clean-up deleted the journal
+const removeCommitted = (s: Scenario): boolean => {
+  const file = path.join(s.f.root, '.izzy-ds', 'journal.json');
+  if (!existsSync(file)) return true;
+  const text = readFileSync(file, 'utf8');
+  const journal = JSON.parse(text) as { pending?: unknown; entries: { id: string }[] };
+  return (journal.pending ?? null) === null && journal.entries.at(-1)?.id === s.plan.digest;
+};
+// What follows a remove stopped at `point`, then --rollback or applied again: the failures.
+async function recoverRemove(s: Scenario, point: string, recover: 'rollback' | 'apply', reference: Record<string, string>): Promise<string[]> {
+  const failures: string[] = [];
+  // review 1, R16: whether the stop came after the commit (the journal names the remove applied, or the clean-up
+  // deleted it), read before recovery: before it, --rollback must give back the tree as before the remove (its
+  // plan files kept, as for every plan kind); after it, both recoveries must finish the removal
+  const committed = removeCommitted(s);
+  if (recover === 'rollback') await rollbackPending(s.f.root, s.f.env);
+  else {
+    const first = await applyPlan(s.f.root, removeOpts(s)).catch((e: unknown) => e);
+    if (first instanceof Error && (await followUnfinished(s, first))) await applyPlan(s.f.root, removeOpts(s));
+    else if (first instanceof Error) throw first;
+  }
+  const tree = await readTree(s.f.root);
+  const removed = JSON.stringify(tree) === JSON.stringify(reference);
+  const before = JSON.stringify(tree) === JSON.stringify(s.original);
+  if (committed && !removed) failures.push(`${point}: stopped after the commit, then ${recover}: the remove isn't finished`);
+  if (!committed && recover === 'rollback' && !before) failures.push(`${point}: stopped before the commit, then --rollback: the tree isn't as before the remove`);
+  if (!committed && recover === 'apply' && !removed) failures.push(`${point}: applied again, the remove isn't finished`);
+  for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+  return failures;
+}
+// The tree a clean remove leaves.
+async function removedTree(mine: Own): Promise<Record<string, string>> {
+  const ref = await removeScenario(mine);
+  await applyPlan(ref.f.root, removeOpts(ref));
+  const reference = await readTree(ref.f.root);
+  await drop(mine, ref.f);
+  return reference;
+}
+
+// Gate finding (kill sweep on 9cb6f17): a remove stopped in its last calls, the release of the per-user record lock after
+// its record is dropped (renamed away, then deleted), then applied again, left that lock or its renamed-away folder: the
+// apply found nothing to apply and never took the lock that sweeps a dead holder's. In the default suite: every point of
+// the remove's last 14 calls, then applied again (--rollback took the lock already, and the whole sweep covers it).
+describe.skipIf(process.platform === 'win32')('the end of a remove', () => {
+  it("a remove killed in its last calls (the record lock's release), then applied again: nothing left behind", async () => {
+    const mine = own;
+    const reference = await removedTree(mine);
+    const r = await sweep(
+      mine,
+      'the end of the remove, then apply',
+      () => removeScenario(mine),
+      (s) => applyPlan(s.f.root, removeOpts(s)),
+      (s, point) => recoverRemove(s, point, 'apply', reference),
+      1,
+      (ops) => ops - 13,
+    );
+    expect(r.points).toBeGreaterThanOrEqual(26);
+    expect(r.failures.join('\n')).toBe('');
+  }, 10 * 60_000);
+});
+
+describe.runIf(process.env.IZZY_KILL_SWEEP === '1' && process.platform !== 'win32')('the kill sweep of a remove', () => {
+  for (const recover of ['rollback', 'apply'] as const) {
+    it(`a remove killed at any point, then ${recover === 'rollback' ? '--rollback' : 'applied again'}: as before it, or fully removed, with nothing left behind`, async () => {
+      const mine = own;
+      const reference = await removedTree(mine);
+      const r = await sweep(
+        mine,
+        `the remove, then ${recover}`,
+        () => removeScenario(mine),
+        (s) => applyPlan(s.f.root, removeOpts(s)),
+        (s, point) => recoverRemove(s, point, recover, reference),
+      );
+      expect(r.ops).toBeGreaterThan(20);
+      expect(r.points).toBeGreaterThan(0);
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+      expect(r.failures.join('\n')).toBe('');
+    }, limit(POINTS.remove, REMOVE_MS_PER_POINT));
   }
 });
