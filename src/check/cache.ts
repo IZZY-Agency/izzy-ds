@@ -40,8 +40,11 @@ const OFF: CacheUse = { read: false, write: false };
  *   opt in.
  * git isn't asked when the run would neither read nor write.
  */
+/** Whether this environment reads the cache at all: a CI job only when told to trust what was restored (spec §7.1). */
+export const mayReadCache = (env: NodeJS.ProcessEnv): boolean => !isCI(env) || env[TRUST_CACHE_ENV] === '1';
+
 export async function cacheUse(root: string, env: NodeJS.ProcessEnv, wanted: CacheUse): Promise<{ use: CacheUse; unit?: CheckUnitResult }> {
-  const use: CacheUse = { read: wanted.read && (!isCI(env) || env[TRUST_CACHE_ENV] === '1'), write: wanted.write };
+  const use: CacheUse = { read: wanted.read && mayReadCache(env), write: wanted.write };
   if (!use.read && !use.write) return { use: OFF };
   const ignored = (outcome: 'not-run' | 'error', detail: string) => ({
     use: OFF, unit: { unit: 'core:cache', scope: 'core', stage: 'rendered', outcome, findings: [], detail } satisfies CheckUnitResult,

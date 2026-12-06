@@ -14,6 +14,7 @@ import { loadCompat } from '../../src/core/compat.js';
 import { CONFIG_PATH, loadConfig, parseConfig, type Config } from '../../src/core/config.js';
 import type { InstallContext, PlanStep, UncoveredUnit } from '../../src/core/seams.js';
 import { sha256 } from '../../src/core/safe-fs.js';
+import { REASON } from '../../src/check/baseline.js';
 import { STANDARD_GROUPS, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
 import { clusterValues, PAGE_PATH, PROPOSAL_PATH, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
 import { renderApprovalPage } from '../../src/lifecycle/adopt/page.js';
@@ -1658,6 +1659,17 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     expect(note).toMatch(/web is set up at level baseline, not strict/);
     expect(note).toContain(UNCOVERED.unit);
     expect(await renderPlanDiff(r.root, plan)).toContain(UNCOVERED.note);
+    // review 1 B12: the commands the note tells the reader to run name the launcher (stored form, which the terminal
+    // prints as the launcher the reader has), and what they take is what the real command takes
+    const launcher = `npx izzy-ds@${VERSION}`;
+    expect(note).toContain(`run ${launcher} check over the whole repository`);
+    // review 2 C08: and the one that sets the platform up again (the stored reason names the subcommand in words)
+    expect(note).toContain(`run ${launcher} init --scaffold again with the flags you gave it`);
+    expect(note!.split('init --scaffold').length).toBe(note!.split(`${launcher} init --scaffold`).length); // none bare
+    const printed = /run (\S+ \S+) adopt --level (\S+) --reason "([^"]+)"/.exec(note!);
+    expect(printed?.[1]).toBe(launcher);
+    expect(printed?.[2]).toMatch(/^[a-z]+=[a-z]+$/);
+    expect(printed?.[3]!.replace('<who>: <why>', 'Ana: the gallery renders')).toMatch(REASON);
     // setup consumed the report: the plan's steps (plan.json) never carry it
     expect(JSON.stringify(plan.steps)).not.toContain('uncovered');
     expect(deadPointers(readerTexts(plan))).toEqual([]);

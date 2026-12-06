@@ -1,6 +1,7 @@
 // The check report (spec §7.1): every unit, every finding with its baseline id, the evaluation, and the coverage
 // that says what actually ran. `CheckReport` is also the JSON shape: `check --json` prints it and LAST_REPORT_PATH
 // (Task 10) stores it, field for field.
+import { z } from 'zod';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult, Evaluation, Platform, Stage, Tier } from '../core/types.js';
 import type { FingerprintedFinding } from './baseline.js';
@@ -40,6 +41,43 @@ export interface CheckReport {
   // (a file that isn't repo-relative POSIX) or the shared-id rule. Each one existed, so --update-baseline counts it as
   // seen: seen = ids of `findings` ∪ `withheld` (Task 12), and an entry whose finding was found is never pruned.
   withheld: string[];
+}
+
+/** What a judgement reads of a report: a CheckReport in hand, or a stored one parseStoredReport accepted. */
+export type JudgedReport = Pick<CheckReport, 'tier' | 'stages' | 'scope' | 'results'> & { evaluation: Pick<Evaluation, 'newFindings' | 'observed'> };
+
+// The stored report's parts a judgement reads, each held to its own values; unknown fields are kept.
+const storedStage = z.enum(['freshness', 'spec', 'source', 'rendered']);
+const storedScope = z.enum(['core', 'web', 'ios', 'android']);
+const storedFinding = z.looseObject({ id: z.string(), rule: z.string(), scope: storedScope, stage: storedStage, message: z.string() });
+const storedReport = z.looseObject({
+  version: z.literal(1),
+  tier: z.enum(['edit', 'pr', 'nightly']),
+  stages: z.array(storedStage),
+  scope: z.union([z.looseObject({ all: z.literal(true) }), z.looseObject({ all: z.literal(false), files: z.array(z.string()), components: z.array(z.string()) })]),
+  results: z.array(
+    z.looseObject({
+      unit: z.string(),
+      scope: storedScope,
+      stage: storedStage,
+      outcome: z.enum(['pass', 'fail', 'error', 'not-run']),
+      findings: z.array(storedFinding),
+      requires: z.literal('ci-environment').optional(),
+    }),
+  ),
+  evaluation: z.looseObject({ newFindings: z.array(storedFinding), observed: z.array(storedFinding) }),
+});
+
+/** The text of a stored report (LAST_REPORT_PATH) as parsed, or null for anything that isn't this version's report. */
+export function parseStoredReport(text: string): JudgedReport | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = storedReport.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 // Code-unit order, so the report never depends on the host's locale.

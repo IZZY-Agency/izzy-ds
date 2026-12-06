@@ -15,7 +15,7 @@ import { cliCommand, kitVersion } from '../package.js';
 import { assertNotApplying } from '../user-dir.js';
 import { assertMayPlan } from './apply.js';
 import { BlockError, asFound, blockDigest, findBlock, upsertBlock } from './blocks.js';
-import { loadJournal } from './journal.js';
+import { loadJournal, type Journal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
 import { KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
 import { directoryInTheWay, isDirectoryRead, isProjectEditPath, stepPath } from './paths.js';
@@ -54,6 +54,24 @@ function sameJson(a: string, b: string): boolean {
 }
 
 /**
+ * What refuses a plan whatever it holds, returning the journal read for it. finalizePlan asks at publication; a planner
+ * that first runs the project's tools asks before it does (Task 23, review 1 B10).
+ * Nothing is planned while an apply is pending, in the journal or in a per-user record alone, this user's or another
+ * run's: each is refused with its one way out (Task 3, round 13, rows 1(b) and 3); then root never plans in a repo
+ * another uid owns (round 12, row 1(a)), no per-user folder another uid can reach is used (row 1(c)), and what the run
+ * will write must be this user's, a chown named otherwise (round 14, row 10).
+ */
+export async function assertPlanningAllowed(root: string, env: NodeJS.ProcessEnv, cli: () => Promise<string>): Promise<Journal> {
+  await assertMayPlan(root, env);
+  await assertNotApplying(await realpath(root), env); // never a plan from a tree an apply is changing (Task 3 review I-4)
+  const journal = await loadJournal(root);
+  // one read through a link at .izzy-ds or the journal, which assertMayPlan never reads through: still nothing is
+  // planned over its `pending` (apply --rollback names the link)
+  if (journal.pending) throw new PlanError('pending', `an interrupted apply is pending; run ${await cli()} apply --rollback`);
+  return journal;
+}
+
+/**
  * The plan for `draft`: kept steps, the conflicts, `base` (the sha256, or null, of every path a kept file step
  * touches, at plan time), `createdAt` from the draft and `kitVersion(pkgRoot)`. Throws PlanError('pending') while an
  * apply is pending (assertMayPlan), PlanError('invalid') for a broken config or registry (with the command that fixes
@@ -62,19 +80,10 @@ function sameJson(a: string, b: string): boolean {
  * PlanError('locked'); `env` locates that lock (the per-user folder), default process.env.
  */
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string, env: NodeJS.ProcessEnv = process.env): Promise<Plan> {
-  // nothing is planned while an apply is pending, in the journal or in a per-user record alone, this user's or another
-  // run's: each is refused with its one way out (Task 3, round 13, rows 1(b) and 3); then root never plans in a repo
-  // another uid owns (round 12, row 1(a)), no per-user folder another uid can reach is used (row 1(c)), and what the run
-  // will write must be this user's, a chown named otherwise (round 14, row 10)
-  await assertMayPlan(root, env);
-  await assertNotApplying(await realpath(root), env); // never a plan from a tree an apply is changing (Task 3 review I-4)
-  const journal = await loadJournal(root);
   const version = kitVersion(pkgRoot);
   const packageDir = draft.packageDir ?? '.';
   const cli = () => cliCommand(root, packageDir, pkgRoot); // a packageDir that isn't a contained path gives the npx form
-  // one read through a link at .izzy-ds or the journal, which assertMayPlan never reads through: still nothing is
-  // planned over its `pending` (apply --rollback names the link)
-  if (journal.pending) throw new PlanError('pending', `an interrupted apply is pending; run ${await cli()} apply --rollback`);
+  const journal = await assertPlanningAllowed(root, env, cli);
   if (packageDir !== '.' && !isRepoPath(packageDir)) {
     throw new PlanError('invalid', `packageDir ${JSON.stringify(packageDir)} must be "." or a repo-relative POSIX directory`);
   }

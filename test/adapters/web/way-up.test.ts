@@ -2,13 +2,14 @@
 // states with, set up at baseline with the web:rendered:setup gap) works when it is followed literally. The test follows
 // the note's Storybook path step by step: Storybook installed (a test-input `storybook` package.json, as install.test.ts
 // reads Storybook, and the web-react fixture's .storybook folder), `init --scaffold` planned again (webInstallSteps on the
-// config the first run wrote, as setup's re-run plans it) and its config patch applied, then the gap removed and the level
-// set to strict. The projects are the web-install-react and web-react fixtures (test inputs, see their README.md).
+// config the first run wrote, as setup's re-run plans it) and its config patch applied, then the raise to strict, which
+// removes the gap. The projects are the web-install-react and web-react fixtures (test inputs, see their README.md).
 import { cpSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { webInstallSteps } from '../../../src/adapters/web/install.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
+import { changedText } from '../../../src/lifecycle/adopt/levels.js';
 import { parseConfig, type Config } from '../../../src/core/config.js';
 import type { PlanStep } from '../../../src/core/seams.js';
 import { excusePlatformUnits, mergePlatformPatch } from '../../../src/lifecycle/plan/platform-patch.js';
@@ -29,10 +30,13 @@ describe('the way up from a source-only web install', () => {
     const first = patchOf(await plan(root, FIRST));
     const [uncovered] = first.uncovered ?? [];
     expect(uncovered?.unit).toBe('web:rendered:setup');
-    const order = ['add Storybook', 'run init --scaffold again with the flags you gave it', 'apply', 'remove this gap', '"strict"'];
-    for (const text of [uncovered!.note, uncovered!.reason]) {
-      const at = order.map((step) => text.indexOf(step));
-      expect(at.every((i) => i >= 0), `${text}\n\nmissing: ${order.filter((_s, i) => at[i]! < 0).join(' | ')}`).toBe(true);
+    // the note stops where setup takes over: it adds the commands with the launcher the reader has (review 1 B12, review 2
+    // C08); the reason stored in the config names the subcommands in words, since no launcher is known there
+    const upTo = ['add Storybook'];
+    const order = ['add Storybook', 'run the init subcommand again with --scaffold and the flags you gave it', 'apply', 'run the check subcommand over the whole repository', 'adopt subcommand', '--level web=strict --reason', 'removes this gap', '"strict"'];
+    for (const [text, steps] of [[uncovered!.note, upTo], [uncovered!.reason, order]] as const) {
+      const at = steps.map((step) => text.indexOf(step));
+      expect(at.every((i) => i >= 0), `${text}\n\nmissing: ${steps.filter((_s, i) => at[i]! < 0).join(' | ')}`).toBe(true);
       expect([...at].sort((a, b) => a - b)).toEqual(at);
     }
   });
@@ -58,10 +62,11 @@ describe('the way up from a source-only web install', () => {
     const pins = again.find((s): s is Extract<PlanStep, { kind: 'integrate' }> => s.kind === 'integrate' && s.path.endsWith('package.json'))!;
     expect(Object.keys((JSON.parse(pins.after) as { devDependencies: Record<string, string> }).devDependencies)).toContain('@playwright/test');
     expect(again.some((s) => s.kind === 'run' && s.command.at(-1) === 'install')).toBe(true);
-    // "remove this gap … and set platforms.web.level to strict"
-    const done = JSON.parse(config) as { platforms: { web: Record<string, unknown> } };
-    done.platforms.web = { ...done.platforms.web, gaps: [], level: 'strict' };
-    const parsed = parseConfig(JSON.stringify(done));
+    // "plan the raise … applying that plan removes this gap and sets strict": the edit the raise's plan makes (its
+    // readiness gate is test/lifecycle/baseline.test.ts's)
+    const entry = { scope: 'web' as const, from: 'baseline' as const, to: 'strict' as const, reason: 'Ana: the gallery renders', date: '2026-10-26' };
+    const parsed = parseConfig(changedText(config, 'web', 'strict', entry, true));
+    expect(parsed.platforms.web).toMatchObject({ level: 'strict', gaps: [] });
     expect(webOptionsSchema.parse(parsed.platforms.web!.options).rendered?.gallery.kind).toBe('storybook');
   });
 });
