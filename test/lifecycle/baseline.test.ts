@@ -518,8 +518,38 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     const message = await refusal(raise(r, gate(r).fn));
     expect(message).toContain('rendered checks not run');
     expect(message).toContain(`${LAST_REPORT_PATH} isn't taken as evidence: files under .izzy-ds/cache are committed to git`);
-    expect(message).toContain('git rm -r --cached .izzy-ds/cache');
-    expect(message).toMatch(/ check over the whole repository/);
+    // review 1 B13: git is asked about this checkout whatever folder it is run from, with a literal pathspec
+    expect(message).toContain(`git -C ${r.root} --literal-pathspecs rm -r --cached -- .izzy-ds/cache`);
+    expect(message).toMatch(/commit, then run .* check over the whole repository again/);
+  });
+
+  // review 1 B07: .izzy-ds can be a repository of its own (a submodule): the outer index lists none of what its index tracks
+  it('takes no evidence from a cache that a repository of .izzy-ds itself tracks', async () => {
+    isolateGit();
+    const r = at();
+    evidence(r);
+    git(r.root, 'init', '-q', '-b', 'main');
+    const inner = path.join(r.root, '.izzy-ds');
+    git(inner, 'init', '-q', '-b', 'main');
+    git(inner, 'add', '-f', 'cache/last-report.json');
+    const message = await refusal(raise(r, gate(r).fn));
+    expect(message).toContain(`${LAST_REPORT_PATH} isn't taken as evidence: files under .izzy-ds/cache are committed to git`);
+    expect(message).toContain(`git -C ${path.join(inner, 'cache')} --literal-pathspecs rm -r --cached -- .`);
+  });
+
+  // review 1 B14
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('takes a cache folder it cannot read as no evidence, naming the path and the repair', async () => {
+    const r = at();
+    evidence(r);
+    const folder = path.join(r.root, '.izzy-ds', 'cache');
+    fs.chmodSync(folder, 0o000);
+    try {
+      const message = await refusal(raise(r, gate(r).fn));
+      expect(message).toContain(`${LAST_REPORT_PATH} isn't taken as evidence: .izzy-ds/cache can't be read (EACCES)`);
+      expect(message).toMatch(/permissions.* check over the whole repository/);
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
   });
 
   it.skipIf(process.platform === 'win32')('takes no evidence through a link, and says why and what to do', async () => {

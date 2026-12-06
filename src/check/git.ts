@@ -327,6 +327,21 @@ function pathsOf(onSkip: OnSkip | undefined, ...outputs: string[]): string[] {
   return [...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+/**
+ * The paths the work tree that holds `dir` tracks at or under it, relative to `dir`, in code-unit order; or null when
+ * `dir` isn't inside a git work tree. Asked from `dir` itself, so a repository of its own (a submodule's index) is seen
+ * where the outer repository lists only its gitlink.
+ */
+export async function trackedUnder(dir: string): Promise<string[] | null> {
+  try {
+    const listed = await git(dir, ['ls-files', '-z', '--', '.']);
+    return pathsOf(undefined, listed);
+  } catch (err) {
+    if (err instanceof GitError && !(await insideWorkTree(dir))) return null;
+    throw err;
+  }
+}
+
 /** Tracked files that differ from HEAD (staged or not, deletions included) and untracked files that aren't ignored. */
 export async function changedInWorkingTree(root: string, onSkip?: OnSkip): Promise<string[]> {
   // ls-files first: outside a repo it fails with git's own 'not a git repository' line, where diff would fall back

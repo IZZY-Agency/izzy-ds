@@ -21,7 +21,7 @@ import { readTextCapped, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
 import { BASELINE_PATH, BaselineError, REASON, parseBaseline, type Baseline, type FingerprintedFinding } from '../../check/baseline.js';
 import { TRUST_CACHE_ENV, mayReadCache } from '../../check/cache.js';
-import { trackedCacheFiles } from '../../check/git.js';
+import { trackedCacheFiles, trackedUnder } from '../../check/git.js';
 import { parseStoredReport, type CheckReport, type JudgedReport } from '../../check/report.js';
 import { ALL_STAGES, LAST_REPORT_PATH, runCheck } from '../../check/run.js';
 import { RENDERED_NOT_RUN, readiness } from '../doctor.js';
@@ -30,7 +30,7 @@ import { readJsonSpans, type JsonSpan } from '../json.js';
 import { cliCommand } from '../package.js';
 import { assertPlanningAllowed, finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
-import { shellWord } from '../shell.js';
+import { printedWord, shellWord } from '../shell.js';
 import { packageInfo } from '../wire/wire.js';
 import { plannedContents } from '../setup.js';
 import { setupLine } from './phases.js';
@@ -131,17 +131,23 @@ export function assertReason(reason: string): void {
 const REPORT_PARTS = LAST_REPORT_PATH.split('/');
 
 // the first of .izzy-ds, .izzy-ds/cache and the report that is a symlink (an lstat: seen, not followed)
-async function linkedOnTheWay(root: string): Promise<{ linked: string | null; there: boolean }> {
+// (one that can't be inspected is `unreadable`, with the folder that refused: review 1 B14)
+async function linkedOnTheWay(root: string): Promise<{ linked: string | null; there: boolean; unreadable?: { path: string; code: string } }> {
   for (let i = 1; i <= REPORT_PARTS.length; i++) {
     try {
       if ((await lstat(path.join(root, ...REPORT_PARTS.slice(0, i)))).isSymbolicLink()) return { linked: REPORT_PARTS.slice(0, i).join('/'), there: true };
     } catch (e) {
       if (isMissing(e)) return { linked: null, there: false };
-      throw e;
+      const code = codeOf(e);
+      if (code === undefined) throw e;
+      return { linked: null, there: true, unreadable: { path: REPORT_PARTS.slice(0, Math.max(1, i - 1)).join('/'), code } };
     }
   }
   return { linked: null, there: true };
 }
+
+// git's command to untrack a folder of the checkout `dir`, whatever folder it is run from, with a literal pathspec
+const untrack = (dir: string, pathspec: string): string => `git -C ${printedWord(dir)} --literal-pathspecs rm -r --cached -- ${pathspec}`;
 
 // the report with its findings judged against the baseline as it loads now (review 1 B02): what the report itself
 // counted as new or baselined is the past
@@ -160,15 +166,22 @@ function judgedNow(report: JudgedReport, baseline: Baseline | null): JudgedRepor
 async function lastReport(root: string, env: NodeJS.ProcessEnv, cli: string): Promise<{ report: JudgedReport | null; refused: string | null }> {
   const none = { report: null, refused: null };
   const refuse = (why: string) => ({ report: null, refused: `${LAST_REPORT_PATH} isn't taken as evidence: ${why}` });
-  const { linked, there } = await linkedOnTheWay(root);
+  const { linked, there, unreadable } = await linkedOnTheWay(root);
   if (linked !== null) return refuse(`${linked} is a link, and izzy-ds reads its cache only from real files and folders. Delete the link`);
+  if (unreadable !== undefined) return refuse(`${unreadable.path} can't be read (${unreadable.code}). Fix its permissions, then run ${cli} check over the whole repository`);
   if (!there) return none;
   if (!mayReadCache(env)) return refuse(`this is a CI job, which reads no restored cache. Run ${cli} check over the whole repository in this job, then plan the raise with ${TRUST_CACHE_ENV} set to 1`);
   const tracked = (await trackedCacheFiles(root))?.[0];
   if (tracked !== undefined) {
     const folder = /^(.*?\.izzy-ds\/cache)\//i.exec(tracked)?.[1] ?? '.izzy-ds/cache';
     const word = /^[A-Za-z0-9._/-]+$/.test(folder) ? folder : shellWord(folder);
-    return refuse(`files under .izzy-ds/cache are committed to git (${tracked}), so the report could be anyone's. Remove them from the index with git rm -r --cached ${word}, keep that folder ignored and commit`);
+    return refuse(`files under .izzy-ds/cache are committed to git (${tracked}), so the report could be anyone's. Remove them from the index with ${untrack(root, word)}, keep that folder ignored, commit, then run ${cli} check over the whole repository again`);
+  }
+  // .izzy-ds can be a repository of its own, which the outer index lists as one gitlink (review 1 B07)
+  const cacheDir = path.join(root, ...REPORT_PARTS.slice(0, 2));
+  const inner = (await trackedUnder(cacheDir))?.[0];
+  if (inner !== undefined) {
+    return refuse(`files under .izzy-ds/cache are committed to git (${inner}), so the report could be anyone's. Remove them from the index with ${untrack(cacheDir, '.')}, keep that folder ignored, commit, then run ${cli} check over the whole repository again`);
   }
   let report: JudgedReport | null;
   try {
