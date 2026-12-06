@@ -35,7 +35,10 @@ import { cliAt } from './helpers/printed.js';
 // sweep a timeout left running, takes the fs hooks out, closes the stopped run's handles and drops every fixture the test
 // made, so a timeout never breaks the next test. The limit isn't a performance budget: about 2 s per point, at least 30 min.
 const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 9;
-const limit = (points: number) => Math.max(30 * 60_000, Math.ceil(points / STRIDE) * 2_000);
+const limit = (points: number, msPerPoint = 2_000) => Math.max(30 * 60_000, Math.ceil(points / STRIDE) * msPerPoint);
+// A remove's point (a whole wire, then the remove) took 1.46 to 1.79 s alone (1458 to 1790 s for 1001 points, 2026-12-05):
+// twice that, so a loaded machine doesn't time it out.
+const REMOVE_MS_PER_POINT = 3_600;
 const STEPS: ApplyStep[] = [
   { kind: 'create', path: 'docs/new/a.md', contents: 'a\n', owner: 'project' },
   { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' },
@@ -620,6 +623,6 @@ describe.runIf(process.env.IZZY_KILL_SWEEP === '1' && process.platform !== 'win3
       expect(r.points).toBeGreaterThan(0);
       if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
       expect(r.failures.join('\n')).toBe('');
-    }, limit(POINTS.remove));
+    }, limit(POINTS.remove, REMOVE_MS_PER_POINT));
   }
 });
