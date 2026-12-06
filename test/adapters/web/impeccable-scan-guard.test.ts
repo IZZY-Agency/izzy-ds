@@ -6,16 +6,9 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { gone } from '../../helpers/processes.js';
 import { tempDir } from '../../helpers/temp.js';
 
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe.skipIf(process.platform === 'win32')('an impeccable scan when izzy-ds is stopped', () => {
@@ -34,8 +27,10 @@ describe.skipIf(process.platform === 'win32')('an impeccable scan when izzy-ds i
       pids = JSON.parse(readFileSync(file, 'utf8')) as { engine: number; browser: number };
       child.kill('SIGINT');
       expect(await Promise.race([exited, sleep(15_000).then(() => 'timeout')])).toBe('SIGINT');
-      for (let i = 0; i < 30 && (alive(pids.engine) || alive(pids.browser)); i++) await sleep(100);
-      expect([alive(pids.engine), alive(pids.browser)]).toEqual([false, false]);
+      // gone(): the scan's own child loses its parent with the scan, and in a container whose PID 1 doesn't reap (a
+      // GitHub container job) it stays a zombie, which signal 0 still finds although it runs nothing
+      for (let i = 0; i < 30 && !(gone(pids.engine) && gone(pids.browser)); i++) await sleep(100);
+      expect([gone(pids.engine), gone(pids.browser)]).toEqual([true, true]);
     } finally {
       child.kill('SIGKILL');
       if (pids !== undefined) {
