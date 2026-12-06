@@ -385,6 +385,33 @@ describe('a pending apply', { timeout: SLOW }, () => {
   });
 });
 
+// review 1 B15: a config written with CRLF line ends stays CRLF whatever a level change inserts
+describe('a level change in a CRLF config', { timeout: SLOW }, () => {
+  const crlf = (r: Repo) => write(r.root, CONFIG_PATH, read(r.root, CONFIG_PATH).replace(/\n/g, '\r\n'));
+  const configAfter = (plan: { steps: object[] }) => (plan.steps.find((s) => 'after' in s) as { after: string }).after;
+  const bare = (t: string) => t.replace(/\r\n/g, '').includes('\n');
+
+  it('keeps every line end CRLF when adopt --baseline writes the history', async () => {
+    const r = repo({ web: 'observe' });
+    crlf(r);
+    const plan = await planAdoptBaseline(r.root, { reason: REASON, date: DATE }, deps(r, stubCheck(fullReport(configOf(r), passing('core', 'web'))).fn));
+    expect(configAfter(plan)).toContain('"levelChanges"');
+    expect(bare(configAfter(plan))).toBe(false);
+  });
+
+  it('keeps every line end CRLF when a raise adds to the history, and when a lowering does', async () => {
+    const r = repo({ web: 'observe' }, 'observe', { [BASELINE_PATH]: serializeBaseline({ version: 1, entries: [] }) });
+    crlf(r);
+    const raised = configAfter(await raise(r, stubCheck(report(configOf(r), passing('core', 'web'))).fn, 'web', 'baseline'));
+    expect(raised).toContain('"levelChanges"');
+    expect(bare(raised)).toBe(false);
+    write(r.root, CONFIG_PATH, raised);
+    const lowered = configAfter(await planLevelChange(r.root, { scope: 'web', to: 'observe', reason: REASON, date: DATE }, deps(r, neverRun())));
+    expect(lowered.match(/"to": "observe"/g)).toHaveLength(1);
+    expect(bare(lowered)).toBe(false);
+  });
+});
+
 describe('adopt --level, raising', { timeout: SLOW }, () => {
   const at = () => repo({ web: 'baseline' }, 'strict');
   // the repository's baseline holding exactly these findings (test input): what the raise reads now

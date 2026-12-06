@@ -58,8 +58,11 @@ const memberOf = (span: JsonSpan | undefined, key: string) => (span?.kind === 'o
 function rendered(text: string, at: number, value: unknown, extra = ''): string {
   const lineStart = text.lastIndexOf('\n', at - 1) + 1;
   const indent = /^[ \t]*/.exec(text.slice(lineStart))![0] + extra;
-  return JSON.stringify(value, null, 2).split('\n').join(`\n${indent}`);
+  return JSON.stringify(value, null, 2).split('\n').join(`${eolOf(text)}${indent}`);
 }
+
+// the document's own line ending (review 1 B15), as json-edit's styleOf reads it
+const eolOf = (text: string): string => (text.includes('\r\n') ? '\r\n' : '\n');
 
 /**
  * The config text with `scope`'s level set to `to` and `entry` appended to levelChanges (with `emptyGaps`, its gaps set
@@ -81,12 +84,12 @@ export function changedText(text: string, scope: Scope, to: Level, entry: LevelC
     if (list.kind !== 'array') throw new PlanError('invalid', `${CONFIG_PATH}: levelChanges isn't a list`);
     const last = list.items.at(-1);
     if (last === undefined) edits.push({ start: list.start, end: list.end, text: rendered(text, changes.start, [entry]) });
-    else edits.push({ start: last.end, end: last.end, text: `,\n${/^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', last.start - 1) + 1))![0]}${rendered(text, last.start, entry)}` });
+    else edits.push({ start: last.end, end: last.end, text: `,${eolOf(text)}${/^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', last.start - 1) + 1))![0]}${rendered(text, last.start, entry)}` });
   } else {
     const last = tree.members.at(-1)!; // a config has members: parseConfig loaded it
     const lineStart = text.lastIndexOf('\n', last.start - 1) + 1;
     const indent = /^[ \t]*/.exec(text.slice(lineStart))![0];
-    edits.push({ start: last.value.end, end: last.value.end, text: `,\n${indent}"levelChanges": ${rendered(text, last.start, [entry])}` });
+    edits.push({ start: last.value.end, end: last.value.end, text: `,${eolOf(text)}${indent}"levelChanges": ${rendered(text, last.start, [entry])}` });
   }
   let after = text;
   for (const e of edits.sort((a, b) => b.start - a.start)) after = after.slice(0, e.start) + e.text + after.slice(e.end);
