@@ -1145,7 +1145,10 @@ function refusalFor(found: Pending | null): PlanError | null {
  */
 export async function pendingRefusal(root: string, env: NodeJS.ProcessEnv, plain: string, pkgRoot?: string): Promise<PlanError | null> {
   const realRoot = await realpath(root).catch(() => path.resolve(root));
-  return printedForms.run({ plain, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, async () => refusalFor(await pendingHere(root, env, true)));
+  // a journal that does not load is no refusal here: doctor asks journalRefusal for it (the planner throws on that load)
+  return printedForms.run({ plain, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, () =>
+    planningRefusal(root, env, () => loadJournal(root).catch(() => null), async () => (await recordHere(root, env)).record),
+  );
 }
 
 /**
@@ -1167,13 +1170,22 @@ export async function journalRefusal(root: string, plain: string, pkgRoot?: stri
 export async function assertMayPlan(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await withCli(root, undefined, () => mayPlan(root, env));
 }
-async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
+// What a planning run refuses for (mayPlan) and what doctor reports as pending (pendingRefusal), one rule for both: what
+// pendingHere found, then a remove stopped in its clean-up. Reads only, given readers that read only: `journal` (the
+// planner's throws on a journal that does not load, doctor's gives null) and `record`, this user's record of this repo
+// (the planner's ownRecord, as finishRemove reads it; doctor's recordHere, which makes no per-user folder).
+async function planningRefusal(root: string, env: NodeJS.ProcessEnv, journal: () => Promise<Journal | null>, record: () => Promise<PendingRecord | null>): Promise<PlanError | null> {
   const refusal = refusalFor(await pendingHere(root, env, true));
-  if (refusal !== null) throw refusal;
+  if (refusal !== null) return refusal;
   // Task 16: a remove stopped in its clean-up is finished by the next apply before anything is planned over it
   // R01: one this user's record proves; any other journal ending in a remove is refused, never acted on
-  const unfinished = unfinishedRemove(await loadJournal(root));
-  if (unfinished !== null) throw (await provesRemoval(root, unfinished, env, JOURNAL_PATH)) !== null ? removeUnfinished(unfinished.id) : await removeUnproven(root, unfinished.id);
+  const unfinished = unfinishedRemove(await journal());
+  if (unfinished === null) return null;
+  return (await provesRemoval(root, unfinished, env, JOURNAL_PATH, record)) !== null ? removeUnfinished(unfinished.id) : await removeUnproven(root, unfinished.id);
+}
+async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const refusal = await planningRefusal(root, env, () => loadJournal(root), () => ownRecord(root, env));
+  if (refusal !== null) throw refusal;
   // round 14, row 10: the checks every run makes before it writes (root's rule (a), row 1(c), round 11's ownership
   // pre-check), so a planning run names the chown too, never a raw EACCES
   const uid = process.getuid?.();
@@ -2469,8 +2481,15 @@ async function stateDigest(root: string, rel: string): Promise<string | null> {
 }
 // The record that proves this checkout committed the remove `entry` (R01), with the state file still as the commit left
 // it: `rel`'s digest is the recorded one, or the file is gone (deleted by an earlier, stopped run of this clean-up).
-async function provesRemoval(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, rel: string): Promise<PendingRecord | null> {
-  const record = await ownRecord(root, env);
+// `read`: how this user's record is read (planningRefusal passes doctor's read-only one).
+async function provesRemoval(
+  root: string,
+  entry: JournalEntry,
+  env: NodeJS.ProcessEnv,
+  rel: string,
+  read: () => Promise<PendingRecord | null> = () => ownRecord(root, env),
+): Promise<PendingRecord | null> {
+  const record = await read();
   if (record === null || record.id !== entry.id || record.removing === undefined || record.completed !== entryDigest(entry)) return null;
   const now = await stateDigest(root, rel);
   const expected = rel === MANIFEST_PATH ? record.removing.manifest : record.removing.journal;

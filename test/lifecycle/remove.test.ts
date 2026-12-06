@@ -14,6 +14,8 @@ import { buildProgram } from '../../src/cli/program.js';
 import { CONFIG_PATH, parseConfig } from '../../src/core/config.js';
 import type { InstallContext, PlanStep } from '../../src/core/seams.js';
 import { CODEOWNERS_MARKER, codeownersFileFor } from '../../src/lifecycle/codeowners.js';
+import type { runCheck } from '../../src/check/run.js';
+import { runDoctor } from '../../src/lifecycle/doctor.js';
 import { ApplyError, applyPlan, assertMayPlan, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { blockKey, MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { asFound, blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
@@ -1025,5 +1027,79 @@ describe('review 2: what a remove plan binds and schedules', { timeout: SLOW }, 
     expect(await applyCommand({ yes: true }, io, { confirm: noTTY, runner: fakeRunner(() => 1).runner })).toBe(2);
     const npm = PM_COMMANDS.npm;
     expect(io.stderr.join('')).toContain(`run ${npm.install[0]} ${npm.dirFlag} ${shellWord(fs.realpathSync.native(r.root))} ${npm.install.slice(1).join(' ')} ${REINSTALL}`);
+  });
+});
+
+// Gate finding (doctor on main): `izzy-ds doctor` reports a remove stopped in its clean-up (its journal ends in the
+// committed remove, still there) as every planner refuses it, through the same rule (pendingRefusal and mayPlan), and
+// writes nothing: neither the repo nor the per-user folder. Its way out is the one `apply` takes.
+// each test applies init's two plans, a remove and doctor: 5 to 10 s alone, more under load
+describe('doctor: a remove stopped in its clean-up, as the planners refuse it', { timeout: 60_000 }, () => {
+  const noCheck = (async () => {
+    throw new Error('the check is not under test here');
+  }) as typeof runCheck;
+  const removeProblems = async (r: Repo, env: NodeJS.ProcessEnv, id: string) =>
+    (await runDoctor(r.root, { rendered: false, offline: true }, { runCheck: noCheck, adapters: [], env }))
+      .filter((i) => i.area === 'kit' && i.status === 'problem' && i.message.includes(id))
+      .map((i) => i.message);
+  const UNPROVEN = /ends with the remove sha256:[0-9a-f]{64}, but this user has no record of applying it in this checkout, so izzy-ds deletes neither/;
+  const planRefusal = (r: Repo, env: NodeJS.ProcessEnv) => assertMayPlan(r.root, env).then(() => null, (e: Error) => e.message);
+  // the command form each prints (doctor stores its own, the planner the reader's) as <cli>
+  const sameCli = (m: string | null) => m?.replace(/; run .+ apply to finish it$/, '; run <cli> apply to finish it');
+  async function stoppedInCleanUp(r: Repo): Promise<{ plan: Plan; opts: Parameters<typeof applyPlan>[1] }> {
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    await recordPlan(r.root, plan, r.env);
+    const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner };
+    const at = fs.realpathSync.native(path.join(r.root, '.izzy-ds'));
+    const run = await stopAt([at], { n: 1, after: false }, () => applyPlan(r.root, opts), (op, args) => op === 'unlink' && args[0]!.endsWith('journal.json'));
+    expect(run.stopped).toBe(true);
+    expect(exists(r.root, JOURNAL_PATH)).toBe(true);
+    return { plan, opts };
+  }
+
+  it.skipIf(process.platform === 'win32')("this user's record proves it: doctor names apply to finish it, as the planner does, and that apply finishes it", async () => {
+    const r = await fixtureRepo();
+    const undo = selfReadsAsDead();
+    try {
+      const { plan, opts } = await stoppedInCleanUp(r);
+      const want = await planRefusal(r, r.env);
+      expect(want).toMatch(/^the remove sha256:[0-9a-f]{64} was applied but stopped before it deleted \.izzy-ds\/journal\.json; run .+ apply to finish it$/);
+      const repo = await readTreeAndFolders(r.root);
+      const user = await readTreeAndFolders(r.env.XDG_CONFIG_HOME!);
+      const problems = await removeProblems(r, r.env, plan.digest);
+      expect(problems.map(sameCli)).toEqual([sameCli(want)]);
+      expect(await readTreeAndFolders(r.root)).toEqual(repo);
+      expect(await readTreeAndFolders(r.env.XDG_CONFIG_HOME!)).toEqual(user);
+      // the way out, followed: apply finishes the remove, and nothing is pending any more
+      expect((await applyPlan(r.root, { ...opts, confirmedDigest: '' })).status).toBe('nothing-to-apply');
+      expect(exists(r.root, JOURNAL_PATH)).toBe(false);
+      expect(await removeProblems(r, r.env, plan.digest)).toEqual([]);
+      await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+    } finally {
+      undo();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('no record of this user\'s proves it: doctor gives the planner\'s refusal and both ways out, as apply does, and makes no per-user folder', async () => {
+    const r = await fixtureRepo();
+    const undo = selfReadsAsDead();
+    try {
+      const { plan, opts } = await stoppedInCleanUp(r);
+      const other = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') }; // another per-user folder, not there yet
+      const repo = await readTreeAndFolders(r.root);
+      const problems = await removeProblems(r, other, plan.digest);
+      expect(fs.existsSync(other.XDG_CONFIG_HOME)).toBe(false);
+      expect(await readTreeAndFolders(r.root)).toEqual(repo);
+      const want = await planRefusal(r, other);
+      expect(want).toMatch(UNPROVEN);
+      expect(problems).toEqual([want]);
+      // apply as that user refuses with the same ways out, and deletes nothing
+      const err = await applyPlan(r.root, { ...opts, confirmedDigest: '', env: other }).catch((e: unknown) => e);
+      expect((err as Error).message).toBe(want);
+      expect(exists(r.root, JOURNAL_PATH)).toBe(true);
+    } finally {
+      undo();
+    }
   });
 });
