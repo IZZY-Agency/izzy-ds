@@ -49,7 +49,7 @@ afterAll(() => {
 });
 
 describe('adopt --baseline over a real check', { timeout: 300_000 }, () => {
-  it('records a baseline the real parser accepts, after which the next real check at baseline passes', async () => {
+  it('records a baseline the real parser accepts, after which the next real check at baseline passes and a raise reads its report', async () => {
     const before = await whole(true);
     expect(before.findings.length).toBeGreaterThan(0);
 
@@ -67,9 +67,9 @@ describe('adopt --baseline over a real check', { timeout: 300_000 }, () => {
     const after = await whole(false); // not read-only: this writes the last full report the next test reads
     expect(after.evaluation).toMatchObject({ exitCode: 0, newFindings: [], errors: [], blockingFails: [], blockingNotRun: [] });
     expect(after.findings).toHaveLength(before.findings.length);
-  });
 
-  it('then reads the real last report for a raise to strict, and refuses on the rendered unit that did not run', async () => {
+    // then the real last report that check wrote is read for a raise to strict, which refuses on the rendered unit that
+    // did not run (one lifecycle: review 1 B16, the second step needs the first's baseline and report)
     const raise = planLevelChange(root, { scope: 'web', to: 'strict', reason: REASON, date: DATE }, { env });
     await expect(raise).rejects.toThrow(`web isn't ready for strict: not-run: ${GAP.unit}. Next:`);
   });
