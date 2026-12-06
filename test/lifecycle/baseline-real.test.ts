@@ -51,6 +51,8 @@ afterAll(() => {
 describe('adopt --baseline over a real check', { timeout: 300_000 }, () => {
   it('records a baseline the real parser accepts, after which the next real check at baseline passes and a raise reads its report', async () => {
     const before = await whole(true);
+    // no baseline is recorded over an error unit, so a unit that errors here is named with its reason
+    expect(before.results.filter((r) => r.outcome === 'error').map((r) => `${r.unit}: ${r.detail ?? ''}`)).toEqual([]);
     expect(before.findings.length).toBeGreaterThan(0);
 
     const plan = await planAdoptBaseline(root, { reason: REASON, date: DATE }, { env });

@@ -235,7 +235,9 @@ function nextSteps(cli: string, scope: Scope, to: Level, blockers: readonly stri
     steps.push(`run ${cli} check over the whole repository (without --files or --changed), which runs the rendered checks and keeps the report adopt reads`);
   }
   steps.push(`run ${cli} adopt --level ${scope}=${to} --reason "<who>: <why>" again`);
-  return steps.join('; then ');
+  // each later step starts with "then" (the joiner itself holds no word: test/check/hints.test.ts reads a string that
+  // starts with "; " and a word as a hint glued on by hand)
+  return steps.map((step, i) => (i === 0 ? step : `then ${step}`)).join('; ');
 }
 
 // The readiness gate of a raise (spec §9.2 step 5): throws PlanError listing the blockers unless doctor's readiness

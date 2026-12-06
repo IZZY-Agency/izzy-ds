@@ -547,7 +547,8 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     expect(message).toContain('rendered checks not run');
     expect(message).toContain(`${LAST_REPORT_PATH} isn't taken as evidence: files under .izzy-ds/cache are committed to git`);
     // review 1 B13: git is asked about this checkout whatever folder it is run from, with a literal pathspec
-    expect(message).toContain(`git -C ${r.root} --literal-pathspecs rm -r --cached -- .izzy-ds/cache`);
+    // quoted for this platform's shell (PowerShell quotes a Windows temp path such as C:\Users\RUNNER~1\…)
+    expect(message).toContain(untrack(r.root, '.izzy-ds/cache'));
     expect(message).toMatch(/commit, then run .* check over the whole repository again/);
   });
 
@@ -568,7 +569,7 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     git(inner, 'add', '-f', 'cache/last-report.json');
     const message = await refusal(raise(r, gate(r).fn));
     expect(message).toContain(`${LAST_REPORT_PATH} isn't taken as evidence: files under .izzy-ds/cache are committed to git`);
-    expect(message).toContain(`git -C ${path.join(inner, 'cache')} --literal-pathspecs rm -r --cached -- .`);
+    expect(message).toContain(untrack(path.join(inner, 'cache'), '.'));
   });
 
   // review 1 B14
