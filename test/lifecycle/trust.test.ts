@@ -205,7 +205,8 @@ describe('recordTrust and verifyTrust', () => {
     edit(path.join(f.real, ...SWIFT_REL.split('/')), (s) => s.replace('test input', 'test inpuT'));
     const s = await verifyTrust(f.root, f.env);
     expect(s.trusted).toBe(false);
-    expect(s.reasons.join('\n')).toContain(SWIFT_REL);
+    // by its real path, so with this platform's separators (backslashes on Windows)
+    expect(s.reasons.join('\n')).toContain(path.join(f.real, ...SWIFT_REL.split('/')));
   });
 
   const layouts: { name: string; opts: Parameters<typeof fixture>[0]; skip?: boolean }[] = [

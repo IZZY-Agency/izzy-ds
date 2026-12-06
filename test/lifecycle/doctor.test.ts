@@ -486,9 +486,11 @@ describe('trust', () => {
     const changed = problems(await doctor(r, clean(r.config)), 'trust');
     expect(changed).toHaveLength(1);
     // review 1 D15: trust's own line about checking where the change came from comes before the advice to run it
-    expect(changed[0]!.message).toMatch(
-      /^the installed izzy-ds package's files changed \(node_modules\/izzy-ds\)\. The installed izzy-ds itself changed\. Running trust again runs that changed copy, so first check where the change came from \(the lockfile diff, or a reinstall\)\. Then, to let the agent hooks run here, run \S+ trust in a terminal$/,
-    );
+    // the folder as this platform writes it (node_modules\izzy-ds on Windows): the label is the real path without the checkout
+    const kitAt = path.join('node_modules', 'izzy-ds');
+    const head = `the installed izzy-ds package's files changed (${kitAt}). The installed izzy-ds itself changed. Running trust again runs that changed copy, so first check where the change came from (the lockfile diff, or a reinstall). Then, to let the agent hooks run here, run `;
+    expect(changed[0]!.message.slice(0, head.length)).toBe(head);
+    expect(changed[0]!.message.slice(head.length)).toMatch(/^\S+ trust in a terminal$/);
     const io = fakeIO(r.root, r.env);
     await doctorCommand({ json: true }, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
     expect(io.stdout.join('')).not.toContain(r.root); // review 1 D16: no absolute checkout path in --json
@@ -786,7 +788,9 @@ describe('doctorCommand', () => {
     installKit(r.root, KIT);
     const io = fakeIO(r.root, r.env);
     await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
-    expect(io.stdout.join('')).toMatch(/run \S*node_modules\/\.bin\/izzy-ds update\n/);
+    // the launcher as this platform's shell runs it (codex-x-printed.test.ts pins both forms)
+    const launcher = process.platform === 'win32' ? '.\\node_modules\\.bin\\izzy-ds.cmd' : './node_modules/.bin/izzy-ds';
+    expect(io.stdout.join('')).toContain(`run ${launcher} update\n`);
   });
 
   it('returns 2 when runCheck throws a ConfigError, and still reports the other areas', async () => {
