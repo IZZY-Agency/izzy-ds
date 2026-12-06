@@ -17,7 +17,7 @@ import { evaluate } from '../../src/core/outcomes.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import type { CheckUnitResult, Finding, Scope, Stage } from '../../src/core/types.js';
 import { baselineSnapshot, planAdoptBaseline } from '../../src/lifecycle/adopt/baseline.js';
-import { planLevelChange } from '../../src/lifecycle/adopt/levels.js';
+import { planLevelChange, untrack } from '../../src/lifecycle/adopt/levels.js';
 import { readiness, renderedBlockers } from '../../src/lifecycle/doctor.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { saveJournal } from '../../src/lifecycle/plan/journal.js';
@@ -524,9 +524,10 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
   it('lets a rendered fail the baseline holds through, as a source one', async () => {
     const r = at();
     const held = renderedFail('web', 'contrast');
-    accept(r, held.findings);
+    const two = sourceFail('web', 'two');
+    accept(r, [...held.findings, ...two.findings]); // review 2 C09: the baseline on disk holds both findings the stubs call baselined
     evidence(r, [...passing('core', 'web'), held], {}, ['contrast']);
-    const source = stubCheck(report(configOf(r), [...passing('core'), sourceFail('web', 'two')], {}, ['two']));
+    const source = stubCheck(report(configOf(r), [...passing('core'), two], {}, ['two']));
     expect((await raise(r, source.fn)).steps).toHaveLength(1);
   });
 
@@ -548,6 +549,12 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     // review 1 B13: git is asked about this checkout whatever folder it is run from, with a literal pathspec
     expect(message).toContain(`git -C ${r.root} --literal-pathspecs rm -r --cached -- .izzy-ds/cache`);
     expect(message).toMatch(/commit, then run .* check over the whole repository again/);
+  });
+
+  // review 2 C07: the folder is quoted for the reader's shell like the root
+  it('quotes the root and the folder of the untrack command for the reader\'s shell', () => {
+    expect(untrack('/tmp/it\'s here', "pk's/.izzy-ds/cache", 'powershell')).toBe("git -C '/tmp/it''s here' --literal-pathspecs rm -r --cached -- 'pk''s/.izzy-ds/cache'");
+    expect(untrack('/tmp/r', '.izzy-ds/cache', 'posix')).toBe('git -C /tmp/r --literal-pathspecs rm -r --cached -- .izzy-ds/cache');
   });
 
   // review 1 B07: .izzy-ds can be a repository of its own (a submodule): the outer index lists none of what its index tracks

@@ -1663,6 +1663,9 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     // prints as the launcher the reader has), and what they take is what the real command takes
     const launcher = `npx izzy-ds@${VERSION}`;
     expect(note).toContain(`run ${launcher} check over the whole repository`);
+    // review 2 C08: and the one that sets the platform up again (the stored reason names the subcommand in words)
+    expect(note).toContain(`run ${launcher} init --scaffold again with the flags you gave it`);
+    expect(note!.split('init --scaffold').length).toBe(note!.split(`${launcher} init --scaffold`).length); // none bare
     const printed = /run (\S+ \S+) adopt --level (\S+) --reason "([^"]+)"/.exec(note!);
     expect(printed?.[1]).toBe(launcher);
     expect(printed?.[2]).toMatch(/^[a-z]+=[a-z]+$/);

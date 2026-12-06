@@ -30,10 +30,10 @@ describe('the way up from a source-only web install', () => {
     const first = patchOf(await plan(root, FIRST));
     const [uncovered] = first.uncovered ?? [];
     expect(uncovered?.unit).toBe('web:rendered:setup');
-    // the note stops where setup takes over: it adds the commands with the launcher the reader has (review 1 B12), and
-    // the reason stored in the config names the subcommands in words, since no launcher is known there
-    const upTo = ['add Storybook', 'run init --scaffold again with the flags you gave it', 'apply'];
-    const order = [...upTo, 'run the check subcommand over the whole repository', 'adopt subcommand', '--level web=strict --reason', 'removes this gap', '"strict"'];
+    // the note stops where setup takes over: it adds the commands with the launcher the reader has (review 1 B12, review 2
+    // C08); the reason stored in the config names the subcommands in words, since no launcher is known there
+    const upTo = ['add Storybook'];
+    const order = ['add Storybook', 'run the init subcommand again with --scaffold and the flags you gave it', 'apply', 'run the check subcommand over the whole repository', 'adopt subcommand', '--level web=strict --reason', 'removes this gap', '"strict"'];
     for (const [text, steps] of [[uncovered!.note, upTo], [uncovered!.reason, order]] as const) {
       const at = steps.map((step) => text.indexOf(step));
       expect(at.every((i) => i >= 0), `${text}\n\nmissing: ${steps.filter((_s, i) => at[i]! < 0).join(' | ')}`).toBe(true);

@@ -30,7 +30,7 @@ import { readJsonSpans, type JsonSpan } from '../json.js';
 import { cliCommand } from '../package.js';
 import { assertPlanningAllowed, finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
-import { printedWord, shellWord } from '../shell.js';
+import { printShell, printedWord, type PrintShell } from '../shell.js';
 import { packageInfo } from '../wire/wire.js';
 import { plannedContents } from '../setup.js';
 import { setupLine } from './phases.js';
@@ -150,7 +150,8 @@ async function linkedOnTheWay(root: string): Promise<{ linked: string | null; th
 }
 
 // git's command to untrack a folder of the checkout `dir`, whatever folder it is run from, with a literal pathspec
-const untrack = (dir: string, pathspec: string): string => `git -C ${printedWord(dir)} --literal-pathspecs rm -r --cached -- ${pathspec}`;
+export const untrack = (dir: string, pathspec: string, shell: PrintShell = printShell()): string =>
+  `git -C ${printedWord(dir, shell)} --literal-pathspecs rm -r --cached -- ${printedWord(pathspec, shell)}`;
 
 // the report with its findings judged against the baseline as it loads now (review 1 B02): what the report itself
 // counted as new or baselined is the past
@@ -177,8 +178,7 @@ async function lastReport(root: string, env: NodeJS.ProcessEnv, cli: string): Pr
   const tracked = (await trackedCacheFiles(root))?.[0];
   if (tracked !== undefined) {
     const folder = /^(.*?\.izzy-ds\/cache)\//i.exec(tracked)?.[1] ?? '.izzy-ds/cache';
-    const word = /^[A-Za-z0-9._/-]+$/.test(folder) ? folder : shellWord(folder);
-    return refuse(`files under .izzy-ds/cache are committed to git (${tracked}), so the report could be anyone's. Remove them from the index with ${untrack(root, word)}, keep that folder ignored, commit, then run ${cli} check over the whole repository again`);
+    return refuse(`files under .izzy-ds/cache are committed to git (${tracked}), so the report could be anyone's. Remove them from the index with ${untrack(root, folder)}, keep that folder ignored, commit, then run ${cli} check over the whole repository again`);
   }
   // .izzy-ds can be a repository of its own, which the outer index lists as one gitlink (review 1 B07)
   const cacheDir = path.join(root, ...REPORT_PARTS.slice(0, 2));

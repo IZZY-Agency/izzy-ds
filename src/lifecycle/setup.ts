@@ -658,7 +658,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         // which would block the first check on it and refuses gaps. Only a config created now at strict is lowered.
         if (uncovered !== undefined && uncovered.length > 0 && level === 'strict') {
           configStep.contents = excusePlatformUnits(configStep.contents, s.platform, uncovered);
-          const raise = `Then run ${cli} check over the whole repository, and run ${cli} adopt --level ${s.platform}=strict --reason "<who>: <why>" to plan the raise; applying that plan removes the gap from platforms.${s.platform}.gaps and sets platforms.${s.platform}.level to "strict".`;
+          const raise = `Then run ${cli} init --scaffold again with the flags you gave it and apply its plan. Then run ${cli} check over the whole repository, and run ${cli} adopt --level ${s.platform}=strict --reason "<who>: <why>" to plan the raise; applying that plan removes the gap from platforms.${s.platform}.gaps and sets platforms.${s.platform}.level to "strict".`;
           notes.push(`${s.platform} is set up at level baseline, not strict, with a gap for ${uncovered.map((u) => u.unit).join(', ')}. ${uncovered.map((u) => u.note).join(' ')} ${raise}`);
         }
       } catch (e) {
