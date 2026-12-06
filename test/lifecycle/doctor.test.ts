@@ -745,20 +745,20 @@ describe('renderedBlockers', () => {
   const notRun = unit('web:coverage:Button/disabled', 'web', 'rendered', 'not-run');
 
   it('null, an edit-tier report, a scoped one or one without the rendered stage: not run', () => {
-    expect(renderedBlockers(null, 'web')).toEqual(NOT_RAN);
-    expect(renderedBlockers(report([], c), 'web')).toEqual(NOT_RAN);
-    expect(renderedBlockers(report([], c, { tier: 'edit', stages: ['rendered'] }), 'web')).toEqual(NOT_RAN);
-    expect(renderedBlockers(report([], c, { stages: ['rendered'], scope: { all: false, files: ['a.css'], components: [] } }), 'web')).toEqual(NOT_RAN);
+    expect(renderedBlockers(null, 'web', {})).toEqual(NOT_RAN);
+    expect(renderedBlockers(report([], c), 'web', {})).toEqual(NOT_RAN);
+    expect(renderedBlockers(report([], c, { tier: 'edit', stages: ['rendered'] }), 'web', {})).toEqual(NOT_RAN);
+    expect(renderedBlockers(report([], c, { stages: ['rendered'], scope: { all: false, files: ['a.css'], components: [] } }), 'web', {})).toEqual(NOT_RAN);
   });
 
   it('a not-run rendered unit blocks even when gaps list it; skippedLocally does not', () => {
     const rep = report([notRun], c, { stages: ['freshness', 'spec', 'source', 'rendered'] });
-    expect(renderedBlockers(rep, 'web')).toEqual(['not-run: web:coverage:Button/disabled']);
+    expect(renderedBlockers(rep, 'web', {})).toEqual(['not-run: web:coverage:Button/disabled']);
     const ci = report([{ ...notRun, requires: 'ci-environment' }], c, { stages: ['freshness', 'spec', 'source', 'rendered'] });
     expect(ci.evaluation.skippedLocally.map((u) => u.unit)).toEqual(['web:coverage:Button/disabled']);
-    expect(renderedBlockers(ci, 'web')).toEqual([]);
+    expect(renderedBlockers(ci, 'web', {})).toEqual([]);
     // a report with no ios rendered unit is no rendered evidence for ios (review 1 D12)
-    expect(renderedBlockers(rep, 'ios' as Platform)).toEqual(NOT_RAN);
+    expect(renderedBlockers(rep, 'ios' as Platform, {})).toEqual(NOT_RAN);
   });
 });
 
@@ -975,7 +975,7 @@ describe('review 1: readiness through the shared evaluator, on evidence that exi
   it('D12: a whole-repo report that lists the rendered stage but holds no rendered unit for the platform is not rendered evidence', async () => {
     const r = await setUp({ config: withWeb('baseline') });
     const rep = report([unit('web:source', 'web', 'source', 'pass')], r.config, { stages: RENDERED });
-    expect(renderedBlockers(rep, 'web')).toHaveLength(1);
+    expect(renderedBlockers(rep, 'web', {})).toHaveLength(1);
     expect(readiness(r.config, rep, true, rep, {}).find((x) => x.scope === 'web')!.ready).toBe(false);
   });
 

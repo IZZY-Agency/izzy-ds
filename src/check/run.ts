@@ -75,7 +75,7 @@ export interface RunCheckExtras {
 
 export const LAST_REPORT_PATH = '.izzy-ds/cache/last-report.json';
 
-const ALL_STAGES: readonly Stage[] = ['freshness', 'spec', 'source', 'rendered'];
+export const ALL_STAGES: readonly Stage[] = ['freshness', 'spec', 'source', 'rendered'];
 const CORE_STAGES = ['freshness', 'spec'] as const;
 const ADAPTER_STAGES = ['source', 'rendered'] as const;
 // The stages `complete` reports on; rendered entries are judged unit by unit (Task 12).

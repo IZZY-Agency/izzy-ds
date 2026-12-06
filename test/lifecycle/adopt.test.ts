@@ -222,16 +222,18 @@ describe('phase flags and refusals', { timeout: SLOW }, () => {
     expect(digestTree(r.root)).toEqual(before);
   });
 
-  it('refuses raising a level with the readiness-check message, which names no command that is not built', async () => {
+  it('refuses to raise a scope its real check does not call ready, naming no command that is not built', async () => {
     const r = repo({ [CONFIG_PATH]: configText({ ios: 'baseline' }) });
     const before = digestTree(r.root);
     const o = io(r.root, r.env);
+    // the real runCheck over a project with nothing in it: the ios scope has no unit and no rendered report
     expect(await adoptCommand({ level: 'ios=strict', reason: 'Sergey: baseline is empty' }, o, { adapters: [] })).toBe(2);
     const err = o.stderr.join('');
-    expect(err).toContain('raising a level needs the readiness check (Task 23)');
+    expect(err).toContain("ios isn't ready for strict:");
+    expect(err).toContain('rendered checks not run');
     for (const name of Object.keys(NOT_BUILT)) expect(err).not.toMatch(new RegExp(`izzy-ds\\S* ${name}\\b`));
     expect(digestTree(r.root)).toEqual(before);
-  });
+  }, SLOW);
 });
 
 describe('adopt --level', { timeout: SLOW }, () => {
@@ -295,8 +297,8 @@ describe('adopt --level', { timeout: SLOW }, () => {
         },
       });
 
-    it('plans only the config change when the content is unchanged (observe to baseline is refused as a raise; strict to baseline with warning kept)', async () => {
-      // raising observe -> baseline is refused (Task 23), so the unchanged-content case is a lowering whose file already holds warning
+    it('plans only the config change when the content is unchanged (strict to baseline with warning kept)', async () => {
+      // the unchanged-content case: a lowering whose file already holds warning
       const r = repo({ [CONFIG_PATH]: configText({ ios: 'strict' }), [SWIFTLINT]: swiftlintYaml('warning') });
       await saveManifest(r.root, { version: 1, kit: VERSION, files: { [SWIFTLINT]: { digest: sha256(swiftlintYaml('warning')), source: null } }, blocks: {} });
       const seen: string[] = [];

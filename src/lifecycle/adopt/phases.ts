@@ -7,7 +7,7 @@ import { A11Y_LEVELS, ROLES, SCAFFOLD_REQUIRED } from '../scaffold-flags.js';
 import type { AgentId } from '../plan/types.js';
 
 export type SetupFlag = 'role' | 'locales' | 'sourceLocale' | 'a11y' | 'prefix' | 'owners' | 'outputs' | 'agents' | 'platforms' | 'packageDir';
-export type AdoptPhase = 'scan' | 'propose' | 'wire' | 'import' | 'home' | 'level';
+export type AdoptPhase = 'scan' | 'propose' | 'wire' | 'import' | 'home' | 'baseline' | 'level';
 
 export const ADOPT_PHASES: Record<AdoptPhase, { flag: string | null; takes: readonly string[]; roles?: readonly (typeof ROLES)[number][]; required?: readonly SetupFlag[] }> = {
   scan: { flag: null, takes: [] },
@@ -17,6 +17,7 @@ export const ADOPT_PHASES: Record<AdoptPhase, { flag: string | null; takes: read
   import: { flag: '--import', takes: ['role', 'locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'outputs', 'agents', 'platforms', 'packageDir'], roles: ['home', 'both'], required: ['role', 'locales', 'sourceLocale', 'a11y'] },
   // a consumer builds no token outputs (its home does) and its role is fixed: no --role, no --outputs
   home: { flag: '--home', takes: ['locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'agents', 'platforms', 'packageDir'], roles: ['consumer'], required: ['locales', 'sourceLocale', 'a11y'] },
+  baseline: { flag: '--baseline', takes: ['reason'] },
   level: { flag: '--level', takes: ['reason'] },
 };
 
