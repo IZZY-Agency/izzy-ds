@@ -30,6 +30,7 @@ let env: NodeJS.ProcessEnv;
 const whole = (readOnly: boolean) => runCheck({ root, tier: 'pr', scope: { all: true } }, { readOnly, env });
 
 beforeAll(async () => {
+  if (process.platform === 'win32') return; // the tests below are skipped there
   root = await copyFixture('basic');
   env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
   const web = path.join(packageRoot(), 'test/fixtures/web-source');
@@ -48,7 +49,10 @@ afterAll(() => {
   if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('adopt --baseline over a real check', { timeout: 300_000 }, () => {
+// Not on Windows: there this project's real check ends with the error unit `web:source:impeccable: impeccable's native
+// engine for windows-x64 isn't installed` (issue #90: the web adapter's own suites don't run on Windows in CI, and this
+// project borrows the repository's node_modules through a junction), and no baseline is recorded over an error unit.
+describe.skipIf(process.platform === 'win32')('adopt --baseline over a real check', { timeout: 300_000 }, () => {
   it('records a baseline the real parser accepts, after which the next real check at baseline passes and a raise reads its report', async () => {
     const before = await whole(true);
     // no baseline is recorded over an error unit, so a unit that errors here is named with its reason
