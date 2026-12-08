@@ -7,6 +7,7 @@ import {
   ReadBudget,
   entryKey,
   galleryListSchema,
+  notPng,
   plannedRunSchema,
   readRunFolder,
   renderUnitResultSchema,
@@ -277,5 +278,31 @@ describe('reportedRepoFile for a path that does not exist (Q08)', () => {
       expect(found, reported).toMatchObject({ ok: false });
       expect(found, reported).not.toHaveProperty('missing');
     }
+  });
+});
+
+describe('notPng: a capture cut short or without its image is caught (Q02)', () => {
+  const png = readFileSync(path.join(FIXTURE, 'capture.png'));
+  const ihdr = png.subarray(0, 33); // signature + IHDR
+  const idat = png.subarray(33, png.length - 12);
+  const iend = png.subarray(png.length - 12);
+
+  it('the fixture is a whole PNG: IHDR, IDAT, IEND', () => {
+    expect(idat.subarray(4, 8).toString('latin1')).toBe('IDAT');
+    expect(notPng(png)).toBeNull();
+    expect(notPng(Buffer.concat([ihdr, idat, idat, iend]))).toBeNull(); // an image split over two IDAT chunks
+  });
+
+  it.each([
+    ['IDAT removed', Buffer.concat([ihdr, iend]), /no IDAT chunk/],
+    ['cut after IHDR', Buffer.from(ihdr), /cut short/],
+    ['cut inside IDAT', Buffer.from(png.subarray(0, 33 + 14)), /cut short/],
+    ['cut inside IDAT, then an IEND', Buffer.concat([ihdr, idat.subarray(0, 14), iend]), /cut short|IEND/],
+    ['bytes after IEND', Buffer.concat([png, Buffer.from([0])]), /after the IEND chunk/],
+    ['bytes after IEND that end like one', Buffer.concat([png, iend]), /after the IEND chunk/],
+    ['an IEND that holds data', Buffer.concat([ihdr, idat, Buffer.from([0, 0, 0, 1]), Buffer.from('IEND'), Buffer.alloc(5)]), /IEND/],
+    ['a chunk type that is not four letters', Buffer.concat([ihdr, Buffer.alloc(12), idat, iend]), /chunk/],
+  ])('%s', (_name, bytes, why) => {
+    expect(notPng(bytes)).toMatch(why);
   });
 });

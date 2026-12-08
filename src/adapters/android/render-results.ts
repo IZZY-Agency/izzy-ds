@@ -425,22 +425,36 @@ export async function screenshotFile(root: string, dir: string, reported: string
 /** The largest capture read (a full-screen capture at the largest text size is well under it). */
 export const MAX_PNG = 16 * 1024 * 1024;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const IEND = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]; // the empty IEND chunk with its CRC
+const IEND_CRC = 0xae426082; // the CRC of the empty IEND chunk, the same in every PNG
 
 /**
- * Why `b` is not a whole PNG file, or null: the signature, then an IHDR chunk (length 13) with a non-zero width and
- * height, and the IEND chunk at the very end (PNG spec, ISO/IEC 15948 §5.2, §11.2.2, §11.2.5), so a file cut short is
- * caught too. The pixels are not decoded: the kit has no PNG library and the check needs none.
+ * Why `b` is not a whole PNG file, or null: the signature, then chunk after chunk (length, type, data, CRC) to the end
+ * of the file: IHDR first (length 13, non-zero width and height), at least one IDAT with data, and the empty IEND last,
+ * with nothing after it (PNG spec, ISO/IEC 15948 §5.2, §5.3, §11.2), so a file cut short anywhere is caught. No CRC is
+ * computed and the pixels are not decoded: the kit has no PNG library and the check needs none. Each step moves at least
+ * 12 bytes on, so the walk is bounded by the file's size (MAX_PNG).
  */
 export function notPng(b: Uint8Array): string | null {
   if (b.length === 0) return 'an empty file';
-  if (b.length < 8 + 25 + 12 || !PNG_SIGNATURE.every((x, i) => b[i] === x)) return b.length < 8 + 25 + 12 && PNG_SIGNATURE.every((x, i) => b[i] === x) ? 'cut short' : 'no PNG signature';
+  if (!PNG_SIGNATURE.every((x, i) => b[i] === x)) return 'no PNG signature';
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  if (view.getUint32(8) !== 13 || String.fromCharCode(...b.subarray(12, 16)) !== 'IHDR') return 'no IHDR chunk first';
-  if (view.getUint32(16) === 0 || view.getUint32(20) === 0) return 'a width or height of 0';
-  const end = b.subarray(b.length - 12);
-  if (!IEND.every((x, i) => end[i] === x)) return 'cut short: it does not end with the IEND chunk';
-  return null;
+  let image = false;
+  for (let at = 8; b.length - at >= 12; ) {
+    const length = view.getUint32(at);
+    const type = String.fromCharCode(...b.subarray(at + 4, at + 8));
+    if (at === 8 && (type !== 'IHDR' || length !== 13)) return 'no IHDR chunk first';
+    if (!/^[A-Za-z]{4}$/.test(type)) return 'a chunk whose type is not four letters';
+    if (length > b.length - at - 12) return `cut short inside the ${type} chunk`;
+    if (at === 8 && (view.getUint32(16) === 0 || view.getUint32(20) === 0)) return 'a width or height of 0';
+    if (type === 'IDAT' && length > 0) image = true;
+    if (type === 'IEND') {
+      if (length !== 0 || view.getUint32(at + 8) !== IEND_CRC) return 'a damaged IEND chunk';
+      if (at + 12 !== b.length) return 'bytes after the IEND chunk';
+      return image ? null : 'no IDAT chunk with data, so no image';
+    }
+    at += 12 + length;
+  }
+  return 'cut short: it does not end with the IEND chunk';
 }
 
 /**
