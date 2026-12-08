@@ -17,6 +17,7 @@
 // Off macOS nothing is spawned: the stage reports itself `not-run`, as runCheck does for a darwin-only adapter.
 import { realpath } from 'node:fs/promises';
 import type { AdapterContext } from '../../../core/adapter.js';
+import { UnsafePathError } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { CATALOG_BUILD_UNIT, runCatalogGate } from '../catalog/gate.js';
 import type { IosDeps } from '../deps.js';
@@ -111,6 +112,16 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
   }
 }
 
+/**
+ * A failure of the machine or the project, not of izzy-ds: an IosToolError, safe-fs refusing a path (UnsafePathError: a
+ * link where the gate writes its sync folder), or an error carrying a system code (EACCES).
+ */
+function operational(err: Error): boolean {
+  if (err instanceof IosToolError || err instanceof UnsafePathError) return true;
+  const code = (err as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code);
+}
+
 /** What the stage calls besides the tools, so a test can stand in for it. */
 export interface IosSourceSeams {
   catalogGate?: (ctx: AdapterContext<IosOptions>, deps: IosDeps) => Promise<CheckUnitResult[]>;
@@ -125,13 +136,18 @@ export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDep
   }
   const units = [...(await iosCopyUnits(ctx)), ...(await toolUnits(ctx, deps))];
   if (ctx.tier === 'edit') return units;
-  // a gate that rejects (it reports its refusals as units; a throw is an unexpected failure, such as EACCES reading a
-  // catalog) costs only its own unit, never the units collected above (review codex-1, V17)
+  // a gate that rejects for an operational reason (it reports its refusals as units; a throw is an unexpected failure,
+  // such as EACCES reading a catalog) costs only its own unit, never the units collected above (review codex-1, V17).
+  // Anything else is a bug and propagates as one (review codex-2, W10).
   let gate: CheckUnitResult[];
   try {
     gate = await (seams.catalogGate ?? runCatalogGate)(ctx, deps);
   } catch (err) {
-    gate = [errorUnit(CATALOG_BUILD_UNIT, `the String Catalog gate failed: ${(err as Error).message}; fix that and run the check again`)];
+    if (!(err instanceof Error)) {
+      throw new Error(`the String Catalog gate rejected with ${err === null ? 'null' : typeof err}, not an error`, { cause: err });
+    }
+    if (!operational(err)) throw err;
+    gate = [errorUnit(CATALOG_BUILD_UNIT, `the String Catalog gate failed: ${err.message}; fix that and run the check again`)];
   }
   return [...units, ...gate];
 }

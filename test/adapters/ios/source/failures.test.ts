@@ -4,6 +4,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js';
 import { SWIFTLINT_CONFIG } from '../../../../src/adapters/ios/source/swiftlint.js';
+import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
+import { UnsafePathError } from '../../../../src/core/safe-fs.js';
 import { ctx, deps, isSwiftLint, repo, tools, violation } from './support.js';
 
 const FILES = {
@@ -67,4 +69,44 @@ describe('a gate that rejects (V17)', () => {
     ]);
     expect(units[2]!.detail).toContain('EACCES');
   });
+});
+
+describe('only an operational gate failure becomes a unit (W10)', () => {
+  const run = async (reject: () => unknown) => {
+    const root = await repo(FILES);
+    const { exec } = tools();
+    return runIosSource(ctx(root, { tier: 'pr', translations: ['ios/**/*.xcstrings'] }), deps(exec), {
+      catalogGate: async () => { throw reject(); },
+    });
+  };
+
+  it('an IosToolError is a catalog-build error unit', async () => {
+    const units = await run(() => new IosToolError('xcode', 'test input: xcodebuild was not found'));
+    expect(outcomes(units).at(-1)).toEqual(['ios:source:catalog-build', 'error']);
+    expect(units.at(-1)!.detail).toContain('xcodebuild was not found');
+  });
+
+  it("an UnsafePathError (safe-fs refusing a link where the gate writes its sync folder) is a catalog-build error unit", async () => {
+    const units = await run(() => new UnsafePathError('.izzy-ds/cache/ios/catalog-sync', 'test input: is a symlink'));
+    expect(outcomes(units).at(-1)).toEqual(['ios:source:catalog-build', 'error']);
+  });
+
+  it('a TypeError (a bug) propagates as itself', async () => {
+    const bug = new TypeError("test input: Cannot read properties of undefined (reading 'strings')");
+    await expect(run(() => bug)).rejects.toBe(bug);
+  });
+
+  it('an error with no system code propagates as itself', async () => {
+    const bug = new Error('test input: unexpected');
+    await expect(run(() => bug)).rejects.toBe(bug);
+  });
+
+  for (const [what, value] of [['null', null], ['a string', 'test input'], ['an object', { code: 'EACCES' }]] as const) {
+    it(`a rejection with ${what} propagates as an error that says so, with the value as its cause`, async () => {
+      const err = await run(() => value).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain('not an error');
+      expect((err as Error).cause).toBe(value);
+    });
+  }
 });
