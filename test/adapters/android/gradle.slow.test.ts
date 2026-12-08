@@ -175,6 +175,19 @@ describe('a real Gradle build ended at its deadline', () => {
 // copy of native/android, once to the end and once ended by the deadline while it compiles.
 const KOTLIN_TASKS = [':detekt-v1:compileKotlin', '--rerun-tasks', '--no-build-cache'];
 const KOTLIN_GONE_WITHIN_MS = 10_000;
+const KOTLIN_DAEMON = 'Kotlin compiler daemon';
+
+/**
+ * What a watched Kotlin build must show: the compiler daemon was observed (else the run says nothing about it), it was
+ * gone within its bound after the end, and every other process within the Gradle bound.
+ */
+function expectKotlinBuildGone(what: string, w: Awaited<ReturnType<typeof watchBuild>>) {
+  const after = (kotlin: boolean) => w.lifetimes.filter((l) => (l.kind === KOTLIN_DAEMON) === kotlin).map((l) => l.lastMs - w.endMs);
+  expect(after(true).length, `${what}: no Kotlin compiler daemon was observed`).toBeGreaterThan(0);
+  expect(w.left, what).toEqual([]);
+  expect(Math.max(0, ...after(true)), `${what}: the Kotlin compiler daemon`).toBeLessThanOrEqual(KOTLIN_GONE_WITHIN_MS);
+  expect(Math.max(0, ...after(false)), `${what}: the Gradle processes`).toBeLessThanOrEqual(GONE_WITHIN_MS);
+}
 
 describe('a real Kotlin compile', () => {
   it('leaves no process of the build alive after it ends, completed or at its deadline', { timeout: 900_000 }, async (t) => {
@@ -185,16 +198,13 @@ describe('a real Kotlin compile', () => {
     const done = await watchBuild(dir, KOTLIN_TASKS, 600_000, 30_000);
     report('completed', done);
     expect(done.result.code, done.result.stdout + done.result.stderr).toBe(0);
-    expect(done.left).toEqual([]);
-    expect(done.goneAfterMs).toBeLessThanOrEqual(KOTLIN_GONE_WITHIN_MS);
+    expectKotlinBuildGone('completed', done);
 
-    // the deadline falls while the compiler works: when the completed run's compile started, plus a second
-    const compiler = done.lifetimes.find((l) => l.kind === 'Kotlin compiler daemon');
-    const deadline = compiler === undefined ? Math.round(done.endMs * 0.7) : compiler.firstMs + 1_000;
+    // the deadline falls while the compiler works: a second after the completed run's daemon was first seen
+    const deadline = done.lifetimes.find((l) => l.kind === KOTLIN_DAEMON)!.firstMs + 1_000;
     const ended = await watchBuild(dir, KOTLIN_TASKS, deadline, 30_000);
     report(`ended at ${deadline} ms`, ended);
     expect(ended.result.timedOut).toBe(true);
-    expect(ended.left).toEqual([]);
-    expect(ended.goneAfterMs).toBeLessThanOrEqual(KOTLIN_GONE_WITHIN_MS);
+    expectKotlinBuildGone(`ended at ${deadline} ms`, ended);
   });
 });
