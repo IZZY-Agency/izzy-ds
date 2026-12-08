@@ -125,3 +125,91 @@ const val COLOR_STATE_FACTORY_PACKAGE = "androidx.compose.animation"
 
 /** The member that reads a state holder. */
 const val STATE_VALUE = "value"
+
+// ---- DsTokenUse ----
+
+/** `Modifier` members whose every argument must be a token, on a chain that starts at `Modifier` or `modifier`. */
+val MODIFIER_CALLS = setOf(
+    "padding", "absolutePadding", "paddingFromBaseline", "size", "requiredSize", "sizeIn", "requiredSizeIn",
+    "width", "requiredWidth", "widthIn", "requiredWidthIn", "height", "requiredHeight", "heightIn",
+    "requiredHeightIn", "defaultMinSize", "offset", "absoluteOffset", "background", "border", "clip", "shadow",
+)
+
+/** Compose's `Modifier`, as (package, name): a bare `Modifier` in a file that imports another one is that one. */
+val COMPOSE_MODIFIER = "androidx.compose.ui" to "Modifier"
+
+/** The conventional name of a composable's modifier parameter, a chain root like `Modifier`. */
+const val MODIFIER_PARAMETER = "modifier"
+
+/**
+ * Calls that build a design value from their arguments, as name → (package, owner path): every argument must be
+ * allowed, and one whose arguments all are is allowed itself (`shape = RoundedCornerShape(DsRadius.control)`).
+ */
+val VALUE_CALLS = mapOf(
+    "PaddingValues" to ("androidx.compose.foundation.layout" to "PaddingValues"),
+    "RoundedCornerShape" to ("androidx.compose.foundation.shape" to "RoundedCornerShape"),
+    "CutCornerShape" to ("androidx.compose.foundation.shape" to "CutCornerShape"),
+    "BorderStroke" to ("androidx.compose.foundation" to "BorderStroke"),
+)
+
+/** `Arrangement.spacedBy(…)` and `Arrangement.Absolute.spacedBy(…)`, value calls on an owner. */
+const val SPACED_BY = "spacedBy"
+const val ARRANGEMENT_PACKAGE = "androidx.compose.foundation.layout"
+val SPACED_BY_OWNERS = setOf("Arrangement", "Arrangement.Absolute")
+
+/** Named arguments that must be a token on any call. `*Defaults.*Colors(…)` adds its `*Color` parameters. */
+val CONSTRAINED_PARAMETERS = setOf(
+    "color", "contentColor", "containerColor", "backgroundColor", "fontSize", "fontFamily", "fontWeight",
+    "letterSpacing", "lineHeight", "style", "textStyle", "shape", "elevation", "tonalElevation", "shadowElevation",
+    "contentPadding", "thickness",
+)
+
+/** A Material component-defaults owner (`ButtonDefaults`, `CardDefaults`), matched on a name segment. */
+val DEFAULTS_OWNER = Regex("[A-Z]\\w*Defaults")
+
+/** The suffixes of `*Defaults.*Colors(…)` and of its `*Color` parameters. */
+const val COLORS_SUFFIX = "Colors"
+const val COLOR_SUFFIX = "Color"
+
+/** Values that carry no design amount, each with the package of its owner. */
+val NEUTRAL_VALUES = mapOf(
+    "Dp.Unspecified" to "androidx.compose.ui.unit",
+    "Dp.Hairline" to "androidx.compose.ui.unit",
+    "Color.Transparent" to "androidx.compose.ui.graphics",
+    "Color.Unspecified" to "androidx.compose.ui.graphics",
+    "TextUnit.Unspecified" to "androidx.compose.ui.unit",
+    "CircleShape" to "androidx.compose.foundation.shape",
+    "RectangleShape" to "androidx.compose.ui.graphics",
+    "TextStyle.Default" to "androidx.compose.ui.text",
+    "IntrinsicSize.Min" to "androidx.compose.foundation.layout",
+    "IntrinsicSize.Max" to "androidx.compose.foundation.layout",
+)
+
+/** A CompositionLocal read, `LocalContentColor.current`: a runtime value the theme provides, like a parameter. */
+val COMPOSITION_LOCAL = Regex("Local[A-Z]\\w*")
+const val COMPOSITION_LOCAL_VALUE = "current"
+
+/** System window insets, `WindowInsets.systemBars.asPaddingValues()`: runtime values, like a parameter. */
+const val WINDOW_INSETS = "WindowInsets"
+
+/** `Brush` gradient factories and `SolidColor(…)`, whose colour arguments are judged like a value call's. */
+val BRUSH_OWNER = "androidx.compose.ui.graphics" to "Brush"
+val BRUSH_GRADIENTS = setOf("linearGradient", "verticalGradient", "horizontalGradient", "radialGradient", "sweepGradient")
+val BRUSH_COLOR_PARAMETERS = setOf("colors", "colorStops")
+val SOLID_COLOR = "androidx.compose.ui.graphics" to "SolidColor"
+
+/** Collection builders whose elements are a gradient's colours: `listOf(DsColor.a, DsColor.b)`. */
+val COLOR_LIST_CALLS = setOf("listOf", "arrayOf")
+
+/** The infix call of a gradient stop, `0f to DsColor.a`, whose right side is the colour. */
+const val PAIR_CALL = "to"
+
+/** `animateDpAsState(…)`, `animateColorAsState(…)`: a `val … by` one is allowed when its target value is. */
+val ANIMATE_AS_STATE = Regex("animate\\w*AsState")
+const val TARGET_VALUE = "targetValue"
+
+/** `.copy(…)` on an allowed value is allowed; its constrained named arguments are judged on their own. */
+const val COPY_CALL = "copy"
+
+/** A lambda's implicit parameter, a runtime value like a declared one. */
+const val IMPLICIT_LAMBDA_PARAMETER = "it"

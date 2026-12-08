@@ -42,11 +42,7 @@ object RawValueAnalyzer {
             it.importedFqName?.asString() == ANDROID_COLOR && it.aliasName == null
         }
 
-        val foreignColorImported = file.importDirectives.any {
-            val name = it.importedFqName
-            it.aliasName == null && !it.isAllUnder && name != null &&
-                name.shortName().asString() == COLOR_OWNER && name.asString() != COMPOSE_COLOR
-        }
+        val foreignColorImported = foreignColorImported(file)
 
         forEachCodeElement(file) { element ->
             when (element) {
@@ -59,6 +55,38 @@ object RawValueAnalyzer {
             }
         }
         return found
+    }
+
+    /** True when [file] imports a `Color` other than Compose's, which a bare `Color(…)` then names. */
+    internal fun foreignColorImported(file: KtFile): Boolean = file.importDirectives.any {
+        val name = it.importedFqName
+        it.aliasName == null && !it.isAllUnder && name != null &&
+            name.shortName().asString() == COLOR_OWNER && name.asString() != COMPOSE_COLOR
+    }
+
+    /**
+     * True when this rule judges [expression] by itself, whether it flags it or finds it neutral: a numeric literal,
+     * `<x>.dp`/`.sp`/`.em`, a named value (`Color.Red`, `Color.Transparent`), a raw factory (`Color.hsv(…)`) or a
+     * Compose value constructor (`Dp(4f)`, `Color(0)`), through parentheses and signs. `DsTokenUse` leaves these here,
+     * so a value is never reported twice.
+     */
+    internal fun judgesValue(expression: KtExpression?, foreignColorImported: Boolean): Boolean {
+        val value = unwrapAmount(expression)
+        if (isNumericLiteral(value)) return true
+        val call = value as? KtCallExpression ?: (value as? KtDotQualifiedExpression)?.selectorExpression as? KtCallExpression
+        val constructor = calleeName(call)
+        if (call != null && constructor in RAW_VALUE_CONSTRUCTORS) {
+            return isComposeConstructor(call, constructor!!, foreignColorImported)
+        }
+        if (value !is KtDotQualifiedExpression) return false
+        val selector = value.selectorExpression
+        if (selector is KtNameReferenceExpression && selector.getReferencedName() in RAW_UNIT_PROPERTIES) return true
+        if (selector is KtNameReferenceExpression && selector.getReferencedName() != COMPANION &&
+            valueOwner(value.receiverExpression) != null
+        ) {
+            return true
+        }
+        return isRawFactoryCall(value)
     }
 
     /** What a call flags: itself for a raw-value constructor, else the raw amounts among its arguments. */
@@ -259,7 +287,7 @@ private val NUMERIC_CONSTANTS = setOf(KtNodeTypes.INTEGER_CONSTANT, KtNodeTypes.
 private val SIGNS = setOf(KtTokens.MINUS, KtTokens.PLUS)
 
 /** The literal inside any parentheses and signs: `(15)` and `-((0f))` give `15` and `0f`; they change no amount. */
-private fun unwrapAmount(expression: KtExpression?): KtExpression? {
+internal fun unwrapAmount(expression: KtExpression?): KtExpression? {
     var current = expression
     while (true) {
         current = when {

@@ -29,6 +29,10 @@ private fun percentEncode(value: String): String = buildString {
 fun rawValueMessage(text: String): String =
     "Use a registry token instead of the raw value '${text.trim().replace(WHITESPACE, " ")}'"
 
+/** `DsTokenUse`: [parameter] is what the value sets (a named argument, else the call), [text] the value found. */
+fun tokenUseMessage(parameter: String, text: String): String =
+    "Use a registry token for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
+
 /** `DsUnparsableSource`: [errorDescription] is the parser's own message. */
 fun unparsableMessage(errorDescription: String): String =
     "This detekt engine's Kotlin parser cannot read this file ($errorDescription), so its rules did not run"

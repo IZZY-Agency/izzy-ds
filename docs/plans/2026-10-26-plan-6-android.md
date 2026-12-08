@@ -1596,6 +1596,18 @@ git commit -m "feat(native-android): add engine-agnostic rules-core with raw-val
   - `+`/`-` of allowed operands.
 - Anything else is a violation: `Use a registry token for '<param>' (found '<text>')`.
 
+**Rulings (2026-12-08)**, from the closest Task 12 rulings and the review of Task 12:
+- **Nothing in a file with a syntax error**, as `DsRawValue`.
+- **A value is reported once, as written.** Parentheses, signs and `!!` are unwrapped before judging, and the finding keeps them (`(other.gap)`, `-(other.x)`). A unary `+`/`-` of an allowed value is allowed. A positional argument's message names the call (`'padding'`); a value reached from two sites (a value call that is also a `shape =` argument) is reported once, at the first site.
+- **Raw values stay `DsRawValue`'s.** Everything that rule judges by itself, flagged or neutral (`13.dp`, `g.dp`, `Color(0)`, `Color.Red`, `TextStyle(…)`, `Color.hsv(…)`), is allowed here, and so are constants of every kind (`true`, `null`, strings), lambdas (`Modifier.offset { … }`), and `throw`/`return` branches.
+- **Tokens are matched by name, not by text**: read from the PSI, unquoted, so comments and line breaks inside `DsSpace . /* c */ inlineMd` change nothing. A token or alias reached through an explicit member import (`import …DsSpace.inlineMd`), an import alias (`import …DsColor as C`, `import …MaterialTheme as M3`) or a package prefix (`agency.x.DsSpace.inlineMd`) counts; so does a property read on one (`DsTypography.bodyMd.fontSize`).
+- **Runtime values pass like parameters**: a parameter of a function, constructor or lambda (`Scaffold { innerPadding -> … }`), the implicit `it`, a property read on an allowed name (`state.title`, `colors.container`, `it.gap`), an unlabelled `this.<name>`, a CompositionLocal's `current` (`LocalContentColor.current`) and `WindowInsets.*`. A name is resolved by every same-file declaration of that name (as Task 12's colour sources): one non-token declaration anywhere in the file, or a `var`, makes it a violation; a cycle of names is never allowed. Names are resolved together by a worklist, once each, without recursion.
+- **`<allowed>.copy(…)` is allowed whatever its arguments**: its constrained named arguments (`color =`) are sites of their own, and the others (`textAlign`, `alpha`, positional) carry no token kind.
+- **Material component defaults pass** (`ButtonDefaults.ContentPadding`, `ButtonDefaults.shape`, `DividerDefaults.Thickness`, `ButtonDefaults.buttonElevation()`): passing one is the same as leaving the argument out, which is never flagged. Matched on a `[A-Z]\w*Defaults` name segment.
+- **Neutral values** add `TextStyle.Default`, `IntrinsicSize.Min` and `IntrinsicSize.Max`, and are read through imports and full names.
+- **Gradients are judged like value calls**: `Brush.linearGradient`/`verticalGradient`/`horizontalGradient`/`radialGradient`/`sweepGradient` judge their colours (the `colors`/`colorStops` argument, `listOf`/`arrayOf` elements, the colour of each `stop to colour` pair) and leave offsets and tile modes alone; `SolidColor(…)` judges its argument.
+- **`Modifier` and the value calls are Compose's**: a qualified one must be in its Compose package (`androidx.compose.ui.Modifier.padding(…)` is judged, `com.example.shapes.RoundedCornerShape(…)` is not), a bare one in a file that imports another of that name is that one, and an aliased import of Compose's counts.
+
 - [ ] **Step 1: Write the failing tests**
 
 Settings: registry `{DsColor.textDefault, DsSpace.inlineMd, DsRadius.control, DsTypography.bodyMd, DsColor.is}` (bare names, as Task 8 writes them), alias `{MaterialTheme.colorScheme.primary}`.
