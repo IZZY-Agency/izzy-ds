@@ -4,6 +4,7 @@ import java.io.File
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -255,9 +256,12 @@ class IzzyDsModesTest : KitFixtureTest() {
 
         // the emulator run writes it before its tests too; without izzyds.out nothing is written
         val dry = build(project, ":feature:app:connectedDebugAndroidTest", "--dry-run", "$EMULATOR_RUN=e1", "-Pizzyds.out=${out.absolutePath}").output
-        assertTrue(dry, dry.contains(":feature:app:izzyDsRunRecord SKIPPED"))
-        record.delete()
-        build(project, test, "--tests", SEEN_TEST, "-Pizzyds.run=r2")
-        assertFalse(record.exists())
+        // the dry run lists the tasks in execution order
+        val order = dry.lines().filter { it.endsWith(" SKIPPED") }.map { it.removeSuffix(" SKIPPED") }
+        assertTrue(dry, ":feature:app:izzyDsRunRecord" in order && ":feature:app:connectedDebugAndroidTest" in order)
+        assertTrue(dry, order.indexOf(":feature:app:izzyDsRunRecord") < order.indexOf(":feature:app:connectedDebugAndroidTest"))
+        val without = build(project, test, "--tests", SEEN_TEST, "-Pizzyds.run=r2")
+        assertNull(without.output, without.task(":feature:app:izzyDsRunRecord"))
+        assertFalse(File(out, "r2/module.json").exists())
     }
 }
