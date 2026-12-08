@@ -1449,7 +1449,7 @@ git commit -m "feat(android): add install steps, the trusted-executables resolve
 
 **Files:**
 - Create: `native/android/{settings.gradle.kts,build.gradle.kts,gradle.properties,gradle/libs.versions.toml}`, plus the wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/*`)
-- Create: `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/{Violation.kt,Vocabulary.kt,Messages.kt,RawValueAnalyzer.kt,ColorSources.kt,ParseHealthAnalyzer.kt}`
+- Create: `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/{Violation.kt,Symbols.kt,Vocabulary.kt,Messages.kt,RawValueAnalyzer.kt,ColorSources.kt,ParseHealthAnalyzer.kt}`
 - Create: `native/android/rules-core/psi-embeddable/agency/izzy/ds/rules/psi/Psi.kt`
 - Create: `native/android/detekt-v1/build.gradle.kts`, `native/android/detekt-v1/src/test/kotlin/agency/izzy/ds/rules/TestPsi.kt`
 - Test: `native/android/rules-core/src/test/kotlin/agency/izzy/ds/rules/{RawValueAnalyzerTest.kt,ParseHealthAnalyzerTest.kt,MessagesTest.kt}`, `test/native/rules-core-boundary.test.ts`
@@ -1465,7 +1465,7 @@ fun firstErrorElement(file: KtFile): PsiErrorElement?
 
 object RuleIds { const val TOKEN_USE = "DsTokenUse"; const val RAW_VALUE = "DsRawValue"; const val HARDCODED_TEXT = "DsHardcodedText"; const val UNPARSABLE = "DsUnparsableSource" }
 data class Violation(val ruleId: String, val element: PsiElement, val message: String, val symbol: String?, val snippet: String)
-fun enclosingSymbol(element: PsiElement): String?                        // 'Outer.inner' from named declarations (lambdas and constructors add nothing: `class A(val d: Dp = 1.dp)` → 'A.d'); null at file level
+fun enclosingSymbol(element: PsiElement, objects: ObjectLabels = ObjectLabels()): String?  // 'Outer.inner()' from the enclosing declarations (lambdas and the primary constructor add nothing: `class A(val d: Dp = 1.dp)` → 'A.d'); null at file level
 fun izzyMessage(text: String, symbol: String?, snippet: String): String  // "<text> [izzy-ds:symbol=<pct>;snippet=<pct>]"; a null symbol leaves its field out: "<text> [izzy-ds:snippet=<pct>]"
 object RawValueAnalyzer { fun analyze(file: KtFile): List<Violation> }
 object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // one violation at firstErrorElement
@@ -1485,7 +1485,22 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
 - Wrapper: `gradle wrapper --gradle-version 9.7.1 --distribution-type bin --gradle-distribution-sha256-sum acd53f1edaf02f1a8ff99879f8a34b302661a057d9b063ae9e35b552f804d20a`.
 - Dependency verification: `native/android/gradle/verification-metadata.xml` pins the sha256 of every dependency and plugin (`mavenCentral()` is the only repository), and Gradle fails on any unlisted or changed artifact. Any task that adds or bumps a dependency (Tasks 13–16) regenerates it with `native/android/gradlew -p native/android --write-verification-metadata sha256 help build` and commits it.
 
+**Symbol, the "where" of a finding's baseline identity** (ruling of 2026-12-08: declarations that can coexist in a file never share it). The enclosing declarations, outermost first, joined with `.`:
+- a class, object or local variable: its name, unquoted;
+- a function: `(Receiver).name<TypeParameters>(Types)where(Constraints)`, with only the parts it has (`pad(Int,String?)`, `(Int).pad()`); a `vararg` parameter is `vararg:Type`; an extension property is `(Receiver).name`;
+- a property accessor adds `<get>` or `<set>`;
+- a secondary constructor adds `<init>(Types)`, for the same reason (two overloads must not share an occurrence group); the primary constructor adds nothing;
+- an anonymous object adds `<object:Supertypes>` (or `<object>`), and a later one with the same label in the same declaration gets `#1`, `#2`, …;
+- lambdas, anonymous functions and scripts add nothing.
+
+Types are as written, without whitespace or comments. The suffix and its decoder carry the symbol as an opaque percent-encoded string.
+
 **`DsRawValue` flags**, outside generated files (the adapter excludes those from `--input`) and never in the package directive or imports (rulings from Task 12's review are folded in):
+- **Nothing in a file with a syntax error** (2026-12-08): `DsUnparsableSource` reports it and Task 8 runs it again on the other engine, whose findings replace this one's. The other source analyzers do the same.
+- **Constructors are Compose's** (2026-12-08): a qualified one must be in its Compose package (`java.awt.Color(…)` isn't), and a bare `Color(…)` in a file that imports another `Color` is that one.
+- **Parentheses change no amount** (2026-12-08): `(-0f).dp` is zero and `copy(alpha = (0.5f))` is flagged.
+- **Fully qualified factory** (2026-12-08): `androidx.compose.animation.animateColorAsState(…)` is a colour source like the imported form.
+- **`keyframes` timings** (2026-12-08) also count on the builder's `this` and in a parenthesised lambda.
 - **Zero is neutral** in every numeric form, `0`, `0f`, `0F`, `0.0`, `0.00`, `0.0f`, `0x0`, `0e5` and `-0f` alike. This holds wherever a literal is judged: unit receivers, constructors, the literal arguments below, `keyframes` timings and `copy` channels (as iOS R3).
 - `.dp`, `.sp` and `.em` on any receiver except a zero literal.
 - The `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors, bare or qualified (`androidx.compose.ui.graphics.Color(…)`), unless they build a zero value.
