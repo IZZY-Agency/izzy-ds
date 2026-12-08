@@ -8,7 +8,7 @@ license: MIT AND CC-BY-4.0
 
 The izzy-ds command line does the mechanical steps: it plans changes, applies them, builds the token files and checks the project. You do the work that needs a decision, with the developer. The kit never invents a value. Neither do you.
 
-This version covers a new web project: `init`, `build` and `check`. Playbooks, commands and platforms the kit does not have yet are named below, so you never reach for one that is not there.
+This version covers web projects: setting up a new one, adopting an existing one, building a component, changing a token, and migrating raw values to tokens in waves. SwiftUI and Jetpack Compose are not in this version: there is no iOS or Android adapter, so no step runs a native review, linter or build. The one command that is not built is named below, so you never reach for it.
 
 ## Hard rules
 
@@ -23,11 +23,15 @@ This version covers a new web project: `init`, `build` and `check`. Playbooks, c
 
 | You are | Read |
 | --- | --- |
-| Setting up izzy-ds on a new project | `playbooks/init.md` |
-| Writing or reading `.izzy-ds/adoption/proposal.json` | `reference/proposal.md` |
-| Reviewing a screen for generic design | `unslop.md` |
+| Setting up izzy-ds on a new project | [playbooks/init.md](playbooks/init.md) |
+| Setting up izzy-ds on a project that already has code and styles | [playbooks/adopt.md](playbooks/adopt.md) |
+| Building a component other code builds on | [playbooks/new-component.md](playbooks/new-component.md). It holds the definition of done, and its review step links [unslop.md](unslop.md). |
+| Changing a token, in the home or, through `sync`, in a consumer | [playbooks/token-change.md](playbooks/token-change.md) |
+| Replacing baselined raw values with tokens, or raising a level | [playbooks/migration-wave.md](playbooks/migration-wave.md) |
+| Writing or reading `.izzy-ds/adoption/proposal.json` | [reference/proposal.md](reference/proposal.md) |
+| Reviewing a screen for generic design | [unslop.md](unslop.md) |
 
-Not written in this version: the adopt, new-component, token-change and migration-wave playbooks. If the work needs one, say so to the developer. Do not improvise it from this file.
+If the work fits no playbook, say so to the developer. Do not improvise one from this file.
 
 ## Commands
 
@@ -41,15 +45,15 @@ Every row is built. Run a command as the hard rules say.
 | `apply` | Applies the plan in `.izzy-ds/plan.json`. Use it with `--plan <digest>`, after the developer has approved the diff. |
 | `build` | Writes the generated files from the token source. |
 | `check` | Checks tokens, specs, source and rendered components. Exits 0 when nothing blocks. |
-| `doctor` | Reports, read-only, what is stale, missing or out of date in the setup (outputs, specs, each platform's check errors, whether `check` fails at the current levels, required tokens, versions, hooks, trust, the kit's files) and how ready each platform is for the next level. Changes no file. Exits 1 when it reports a problem. `--rendered` also runs the rendered stage as `check` does, which writes the project's build output and the ignored `.izzy-ds/cache/` folder. Not used by the init playbook. |
-| `adopt` | Adopts izzy-ds in an existing project, one phase per run: alone, a read-only scan that writes only `.izzy-ds/adoption-report.md`; then `--wire`, `--propose`, `--import` (or `--home` for a consumer), `--baseline` with `--reason` to record today's findings in the baseline and move every scope at `observe` to `baseline` (it runs the whole check, so where rendered options are set the project's build runs and writes its output), and `--level` with `--reason` to change one level (a raise takes one step and is refused until the scope is ready). Not used by the init playbook. |
+| `doctor` | Reports, read-only, what is stale, missing or out of date in the setup (outputs, specs, each platform's check errors, whether `check` fails at the current levels, required tokens, versions, hooks, trust, the kit's files) and how ready each platform is for the next level. Changes no file. Exits 1 when it reports a problem. `--rendered` also runs the rendered stage as `check` does, which writes the project's build output and the ignored `.izzy-ds/cache/` folder. The migration-wave playbook reads its readiness lines. |
+| `adopt` | Adopts izzy-ds in an existing project, one phase per run: alone, a read-only scan that writes only `.izzy-ds/adoption-report.md`; then `--wire`, `--propose`, `--import` (or `--home` for a consumer), `--baseline` with `--reason` to record today's findings in the baseline and move every scope at `observe` to `baseline` (it runs the whole check, so where rendered options are set the project's build runs and writes its output), and `--level` with `--reason` to change one level (a raise takes one step and is refused until the scope is ready). Used by the adopt and migration-wave playbooks. |
 | `attest <Spec>` | Records that the review sequence ran over a component's current context, in `.izzy-ds/reviews/<kebab-name>.json`. Run it after the last audit with `--impeccable <x.y.z> --commands <sequence> --p0 <n> --p1 <n>`. The sequence is `harden`, the audits, `unslop`, `polish`, then the audits again; the audits are `audit` (web), then `audit.native` (iOS, Android), for the platforms the spec lists. It exits 1 and writes nothing while P0 or P1 findings are left. The record is your claim that the reviews ran, not proof: a code owner reviews it. `check` fails the component once anything in that context changes. |
-| `sync` | In a consumer repository, plans mirroring the pinned home. Not used by the init playbook. |
+| `sync` | In a consumer repository, plans mirroring the pinned home; `--ref <tag>` moves the pin to another release tag of the same home. Used by the token-change playbook. |
 | `trust` | Trusts the repository for the izzy-ds hook on this machine: shows what it records, then asks the developer to type `trust` in a terminal. Only the developer runs it. `--status` says whether the repository is trusted and what changed since, with no terminal, so you may run that; `--revoke` removes the record. |
-| `update` | Plans bringing the kit's files (the skill copies, the AGENTS.md block, the spec templates, the workflow, the hook entries) and the `izzy-ds` dev dependency to the izzy-ds version that runs it. Like the other planning commands it writes only the plan; `apply` asks before it replaces text in a kit block that the kit didn't write. Not used by the init playbook. |
-| `migrate` | Plans moving `.izzy-ds/config.json` and the specs under `specs/` to the formats this version reads. This version reads only the first format of each, so on today's files it plans nothing, and it refuses a file a newer izzy-ds made. Not used by the init playbook. |
-| `remove` | Plans removing izzy-ds from the project: undoes its edits, deletes its files, empties its blocks; the config, tokens and outputs stay as project files. It prints the whole diff. `apply` asks the developer to type `remove` in a terminal; never pass `--yes` for them. Not used by the init playbook. |
-| `web update-screenshots` | Records the screenshots the rendered stage compares. Not used by the init playbook. |
+| `update` | Plans bringing the kit's files (the skill copies, the AGENTS.md block, the spec templates, the workflow, the hook entries) and the `izzy-ds` dev dependency to the izzy-ds version that runs it. Like the other planning commands it writes only the plan; `apply` asks before it replaces text in a kit block that the kit didn't write. No playbook uses it. |
+| `migrate` | Plans moving `.izzy-ds/config.json` and the specs under `specs/` to the formats this version reads. This version reads only the first format of each, so on today's files it plans nothing, and it refuses a file a newer izzy-ds made. No playbook uses it. |
+| `remove` | Plans removing izzy-ds from the project: undoes its edits, deletes its files, empties its blocks; the config, tokens and outputs stay as project files. It prints the whole diff. `apply` asks the developer to type `remove` in a terminal; never pass `--yes` for them. No playbook uses it. |
+| `web update-screenshots` | Records the screenshots the rendered stage compares. It runs on linux only. Used by the new-component playbook. |
 
 The hook command the agent hooks run is not built: it exits 0 and prints nothing, so an edit is never blocked.
 
