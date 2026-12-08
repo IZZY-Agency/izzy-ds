@@ -727,11 +727,13 @@ describe('adopt is a built command', () => {
     expect(program.commands.some((c) => c.name() === 'scan')).toBe(false);
   });
 
-  // issue #97 finding 8: a scope at observe moves up with --baseline, which records the findings; --help says so
-  it("--help says that --level doesn't take a scope from observe, --baseline does", () => {
+  // issue #97 finding 8, review codex-1 F11: the first baseline is --baseline's, which records the findings; a scope
+  // lowered to observe afterwards returns with --level <scope>=baseline; --help says both
+  it('--help says --baseline takes the first baseline, and --level <scope>=baseline a return to it', () => {
     const adopt = buildProgram().commands.find((c) => c.name() === 'adopt')!;
     const level = adopt.options.find((o) => o.long === '--level')!;
-    expect(level.description).toContain('a scope at observe is raised with --baseline');
-    expect(adopt.helpInformation().replace(/\s+/g, ' ')).toContain('a scope at observe is raised with --baseline');
+    const said = 'a scope at observe takes its first baseline with --baseline, and once .izzy-ds/baseline.json exists returns to baseline with --level <scope>=baseline';
+    expect(level.description).toContain(said);
+    expect(adopt.helpInformation().replace(/\s+/g, ' ')).toContain(said);
   });
 });
