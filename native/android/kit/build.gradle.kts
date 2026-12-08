@@ -91,7 +91,8 @@ sourceSets.main {
 //   It is removed when the test task ends, passed or failed. To diagnose a failure keep it:
 //   `test --rerun -Pizzyds.kitTest.keep=true`.
 // - build/testkit/, the Gradle user home of the fixture builds (downloaded dependencies and Gradle's caches, among them
-//   the older Android Gradle and Roborazzi plugins of the version tests); about 2 GB. It is kept, so the next run
+//   the older Android Gradle and Roborazzi plugins of the version tests). About 2 GB after one run from a clean build/;
+//   Gradle's artifact transforms in it grow with further runs (4.8 GB after about ten). It is kept, so the next run
 //   downloads nothing; `clean` removes it.
 // The fixture builds run in TestKit's own Gradle daemons, which TestKit stops when the test JVM ends; they and the Kotlin
 // compile daemons they start were gone within 20 seconds of the build's end (measured on macOS, 2026-12-08).
