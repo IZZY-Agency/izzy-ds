@@ -286,12 +286,14 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   // ---- the runs ----
   const inCi = isCI(deps.env);
   const requires = inCi ? ('ci-environment' as const) : undefined;
+  // why nothing was rendered, on every unit; with no spec unit (screens only), on the run's own: never an empty result
+  const noRun = (detail: string) => {
+    const out = allUnits((e, check) => errorUnit(id({ ...e, config: e.config.config }, check), detail, requires));
+    return out.length > 0 ? out : [errorUnit(JVM_UNIT, detail, requires)];
+  };
   const gradleDir = path.join(root, options.gradleRoot);
   const gradle = gradleLaunch(gradleDir, deps.platform);
-  if (!gradle.ok) {
-    const out = allUnits((e, check) => errorUnit(id({ ...e, config: e.config.config }, check), gradle.problem, requires));
-    return out.length > 0 ? out : [errorUnit(JVM_UNIT, gradle.problem, requires)]; // screens only: still an answer
-  }
+  if (!gradle.ok) return noRun(gradle.problem);
   await sweepRuns(root);
   const runDir = `${RENDERED_CACHE}/${runId}`;
   let folderProblem: string | null;
@@ -300,7 +302,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   } catch (err) {
     folderProblem = `the run folder ${runDir} can't be made: ${(err as Error).message}`;
   }
-  if (folderProblem !== null) return allUnits((e, check) => errorUnit(id({ ...e, config: e.config.config }, check), folderProblem, requires));
+  if (folderProblem !== null) return noRun(folderProblem);
 
   try {
     const env = gradleEnv(deps.env, options);
@@ -336,6 +338,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     }
 
     let emuFailure: string | null = null;
+    let emuStarted = false;
     let emu: EmulatorRead = { ...emptyRead(), folders: [], origin: new Map() };
     if (inCi && choice?.kind === 'device' && jvmFailure === null) {
       const p = '-Pandroid.testInstrumentationRunnerArguments.';
@@ -348,6 +351,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         `${p}izzyds.brands=${brands}`,
         `${p}izzyds.run=${runId}`,
       ];
+      emuStarted = true;
       const emuRun = await deps.run(gradle.command, emuArgs, { cwd: gradleDir, timeoutMs, env: { ...env, ANDROID_SERIAL: choice.serial } });
       if (emuRun.code !== 0 || emuRun.timedOut) {
         emuFailure = gradleFailure('the emulator accessibility run', gradle.command, emuArgs, emuRun, minutes);
@@ -501,9 +505,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     const out: CheckUnitResult[] = [];
     for (const e of expected.values()) for (const check of ['screenshot', 'a11y'] as const) out.push(await answer(e, check));
     out.push(...extraUnits.values());
-    if (engineProblems.jvm.length > 0) out.push(errorUnit(JVM_UNIT, `the JVM run left files izzy-ds does not believe: ${engineProblems.jvm.join('; ')}`, requires));
+    // A run's own unit: the files it left that izzy-ds does not believe, and its failure when no other unit carries it
+    // (screens only, or no gallery entry), so a Gradle run that did not complete is never an error-free result.
+    const runUnit = (unit: string, what: string, failure: string | null, problems: string[]) => {
+      const details = failure === null || out.some((u) => u.detail?.includes(failure)) ? [] : [failure];
+      if (problems.length > 0) details.push(`the ${what} run left files izzy-ds does not believe: ${problems.join('; ')}`);
+      if (details.length > 0) out.push(errorUnit(unit, details.join('\n'), requires));
+    };
+    runUnit(JVM_UNIT, 'JVM', jvmFailure, engineProblems.jvm);
     if (choice?.kind === 'none') out.push(errorUnit(EMULATOR_UNIT, choice.detail, requires));
-    if (engineProblems.emulator.length > 0) out.push(errorUnit(EMULATOR_UNIT, `the emulator run left files izzy-ds does not believe: ${engineProblems.emulator.join('; ')}`, requires));
+    runUnit(EMULATOR_UNIT, 'emulator', emuStarted ? emuFailure : null, engineProblems.emulator);
     return out;
   } finally {
     await removeTreeSafe(root, runDir).catch(() => undefined); // a folder left here is never read again; a later run sweeps it

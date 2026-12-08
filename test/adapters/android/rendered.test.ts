@@ -12,7 +12,7 @@ import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { RUN_ID, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { JVM_UNIT, RENDERED_CACHE, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { EMULATOR_UNIT, JVM_UNIT, RENDERED_CACHE, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
@@ -40,6 +40,7 @@ interface Scenario {
   jvmTimedOut?: boolean;
   emu?: { units: Unit[]; planned?: Unit[] };
   emuExit?: number;
+  emuTimedOut?: boolean;
   devices?: string;
 }
 
@@ -89,7 +90,7 @@ function fakeRunner(root: string, s: Scenario) {
       return ok('BUILD SUCCESSFUL');
     }
     if (args.some((a) => a.includes(':connected'))) {
-      if (s.emuExit !== undefined) return { code: s.emuExit, stdout: 'tests failed', stderr: '', timedOut: false };
+      if (s.emuExit !== undefined || s.emuTimedOut) return { code: s.emuExit ?? null, stdout: 'tests failed', stderr: '', timedOut: s.emuTimedOut ?? false };
       if (s.emu !== undefined) writeRun(path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId), runId, 'emulator', s.emu.units, s.emu.planned);
       return ok('BUILD SUCCESSFUL');
     }
@@ -570,6 +571,74 @@ describe('runAndroidRendered', () => {
       expect(out.every((u) => u.outcome === 'not-run' && /apply the agency\.izzy\.ds\.android plugin/.test(u.detail ?? '')), text).toBe(true);
       expect(f.calls).toEqual([]);
     }
+  });
+
+  describe('a Gradle run that did not complete is never an empty or an error-free result', () => {
+    const errors = (out: CheckUnitResult[]) => out.filter((u) => u.outcome === 'error');
+    const jvmOk = { units: [], gallery: [] as [string, string][] }; // test input: a run that rendered nothing
+
+    it.each([
+      ['fails', { jvmExit: 1 }, /the JVM render run failed: .* exited with 1\./],
+      ['times out', { jvmTimedOut: true }, /the JVM render run failed: .* timed out after/],
+    ] as const)('screens only, the JVM run %s: one unit for the run, with the failure', async (_name, scenario, detail) => {
+      const root = project();
+      const f = fakeRunner(root, scenario);
+      const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit: JVM_UNIT, outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(detail) })]);
+    });
+
+    it.each([
+      ['fails', { emuExit: 1 }, /the emulator accessibility run failed: .* exited with 1\./],
+      ['times out', { emuTimedOut: true }, /the emulator accessibility run failed: .* timed out after/],
+    ] as const)('screens only, the emulator run %s: one unit for that run, with the failure', async (_name, scenario, detail) => {
+      const root = project();
+      const f = fakeRunner(root, { jvm: jvmOk, ...scenario });
+      const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit: EMULATOR_UNIT, outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(detail) })]);
+    });
+
+    it('whenever the stage started Gradle and the run did not complete, the result holds an error unit', async () => {
+      const runs: [string, Scenario, boolean][] = [
+        ['JVM exit', { jvmExit: 1 }, true],
+        ['JVM could not start', { jvmExit: null }, true],
+        ['JVM timeout', { jvmTimedOut: true }, true],
+        ['JVM wrote no plan', {}, true],
+        ['emulator exit', { jvm: jvmOk, emuExit: 1 }, false],
+        ['emulator timeout', { jvm: jvmOk, emuTimedOut: true }, false],
+        ['emulator wrote no plan', { jvm: jvmOk }, false],
+      ];
+      for (const [name, scenario, isJvm] of runs) {
+        // with no spec unit, and with spec units that no run's answer touches (none is in the gallery: all gaps)
+        for (const specs of [[], [BUTTON]]) {
+          for (const env of isJvm ? [CI, LOCAL] : [CI]) { // outside CI the emulator run is never started
+            const root = project();
+            const f = fakeRunner(root, scenario);
+            const out = await runAndroidRendered(ctx(root, { specs }), { run: f.run, env, runId: 'r1' });
+            expect(errors(out).length, `${name}, ${specs.length} specs`).toBeGreaterThan(0);
+            expect(new Set(out.map((u) => u.unit)).size, name).toBe(out.length); // one result per unit id
+          }
+        }
+      }
+    });
+
+    it('a run that left no plan and a file izzy-ds does not believe is still one unit', async () => {
+      const root = project();
+      const f = fakeRunner(root, { jvm: { units: [], gallery: [], skipPlanned: true, extra: (dir) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'x.json'), '{'); } } }); // test input
+      const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: LOCAL, runId: 'r1' });
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatchObject({ unit: JVM_UNIT, outcome: 'error' });
+      expect(out[0]!.detail).toContain('the test task did not run for this run id');
+      expect(out[0]!.detail).toContain('files izzy-ds does not believe');
+    });
+
+    it('a run folder that cannot be made is an error with screens only too', async () => {
+      const root = project();
+      mkdirSync(path.join(root, RENDERED_CACHE, 'r1'), { recursive: true });
+      const f = fakeRunner(root, {});
+      const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: LOCAL, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit: JVM_UNIT, outcome: 'error', detail: expect.stringMatching(/already exists/) })]);
+      expect(f.calls).toEqual([]);
+    });
   });
 
   describe('run folders of stopped runs', () => {
