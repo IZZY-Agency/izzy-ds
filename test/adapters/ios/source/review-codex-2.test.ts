@@ -1,10 +1,11 @@
 // Review codex-2 of PR #110: W01 (a file saved after its own chunk), W02 (a refused file is context the checker did not
-// have), W08 (a SwiftLint config failure keeps the units already known). All file contents are test inputs.
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+// have), W07 (the path hashed is the path spawned), W08 (a SwiftLint config failure keeps the units already known). All file contents are test inputs.
+import { chmodSync, cpSync, mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js';
 import { SWIFTLINT_CONFIG } from '../../../../src/adapters/ios/source/swiftlint.js';
+import { SWIFTLINT_BIN } from '../../../../src/adapters/ios/toolchain.js';
 import { ctx, deps, isChecker, isSwiftLint, lintFiles, repo, tools } from './support.js';
 
 const outcomes = (units: { unit: string; outcome: string }[]) => units.map((u) => [u.unit, u.outcome]);
@@ -81,5 +82,31 @@ describe("a SwiftLint config that can't be written keeps the units already known
     } finally {
       chmodSync(path.join(root, path.dirname(SWIFTLINT_CONFIG)), 0o755);
     }
+  });
+});
+
+describe('the SwiftLint that was hashed is the one spawned (W07)', () => {
+  it('a linked build folder retargeted after the version probe: the lint run spawns the path hashed just before it', async () => {
+    const root = await repo({ 'ios/App/A.swift': '// test input\nlet a = 1\n' });
+    const tools_ = path.join(root, '.izzy-ds/ios/tools');
+    // test input: two identical builds of the fake binary, `.build` a link to the first
+    renameSync(path.join(tools_, '.build'), path.join(tools_, 'build-a'));
+    cpSync(path.join(tools_, 'build-a'), path.join(tools_, 'build-b'), { recursive: true });
+    symlinkSync('build-a', path.join(tools_, '.build'));
+    const inBuild = (dir: string) => realpathSync(path.join(tools_, dir, path.relative('.izzy-ds/ios/tools/.build', SWIFTLINT_BIN)));
+    const { exec, calls } = tools({
+      version: () => {
+        // the link now leads to the second build, and the first is gone
+        renameSync(path.join(tools_, '.build'), path.join(tools_, 'old-link'));
+        symlinkSync('build-b', path.join(tools_, '.build'));
+        renameSync(path.join(tools_, 'build-a'), path.join(tools_, 'gone-a'));
+        return { stdout: '0.65.1\n' };
+      },
+    });
+    const a = inBuild('build-a');
+    const units = await runIosSource(ctx(root), deps(exec));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['ios:source:ios/App/A.swift', 'pass']]);
+    const spawned = calls.filter(isSwiftLint).map((c) => [c.args[0], c.file]);
+    expect(spawned).toEqual([['version', a], ['lint', inBuild('build-b')]]);
   });
 });

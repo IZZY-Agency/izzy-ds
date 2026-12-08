@@ -5,7 +5,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { NativeIntegrityError, verifiedNativePath } from '../../core/native.js';
-import { UnsafePathError, readBytesStable, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
+import { UnsafePathError, readBytesStableAt, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
 import type { IosDeps } from './deps.js';
 import type { IosOptions } from './options.js';
 
@@ -98,20 +98,24 @@ export const SWIFTLINT_SHA256 = '52112ece2dfa99c2442a1367f9a365d43784714cf224c36
 const MAX_SWIFTLINT_BYTES = 256 * 1024 * 1024;
 
 /**
- * IosToolError('swiftlint', …) unless the file at SWIFTLINT_BIN (repo-contained, read once without following a link,
- * unchanged while it was read) has the pinned digest. Called before every run of the executable.
+ * The resolved path of SWIFTLINT_BIN, once the file there (repo-contained, read once without following a link,
+ * unchanged while it was read) has the pinned digest; else IosToolError('swiftlint', …). Called before every run of the
+ * executable, and that run spawns exactly the path returned (review codex-2, W07). What remains open: the file at that
+ * path replaced between this hash and the process start (Node can't exec a descriptor), in a build folder the
+ * developer owns.
  */
-export async function verifySwiftLint(root: string, deps: Pick<IosDeps, 'swiftlintSha256'>): Promise<void> {
+export async function verifySwiftLint(root: string, deps: Pick<IosDeps, 'swiftlintSha256'>): Promise<string> {
   const expected = deps.swiftlintSha256 ?? SWIFTLINT_SHA256;
-  let read: { bytes: Uint8Array; tooLarge: boolean };
+  let read: { bytes: Uint8Array; tooLarge: boolean; path: string };
   try {
-    read = await readBytesStable(root, SWIFTLINT_BIN, MAX_SWIFTLINT_BYTES);
+    read = await readBytesStableAt(root, SWIFTLINT_BIN, MAX_SWIFTLINT_BYTES);
   } catch (err) {
     throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} could not be read to verify it (${(err as Error).message}): run swift package --package-path ${TOOLS_PACKAGE} resolve`);
   }
   if (read.tooLarge || sha256(read.bytes) !== `sha256:${expected}`) {
     throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} is not the SwiftLint 0.65.1 izzy-ds pinned (its sha256 differs), so it is not run: delete ${TOOLS_PACKAGE}/.build and run swift package --package-path ${TOOLS_PACKAGE} resolve`);
   }
+  return read.path;
 }
 
 function outcome(r: { code: number | null; signal: string | null; timedOut: boolean; overflowed: boolean }): string {
@@ -137,13 +141,13 @@ export async function resolveSwiftLint(root: string, developerDir: string, deps:
   if (!isFile) {
     throw new IosToolError('swiftlint', `SwiftLint is not resolved (${SWIFTLINT_BIN}): run swift package --package-path ${TOOLS_PACKAGE} resolve`);
   }
-  await verifySwiftLint(root, deps);
-  const r = await deps.exec(bin, ['version'], { cwd: root, env: toolEnv(developerDir, deps.env), timeoutMs: VERSION_TIMEOUT_MS });
+  const hashed = await verifySwiftLint(root, deps);
+  const r = await deps.exec(hashed, ['version'], { cwd: root, env: toolEnv(developerDir, deps.env), timeoutMs: VERSION_TIMEOUT_MS });
   const version = r.stdout.trim();
   if (r.code !== 0 || r.timedOut || version === '') {
     throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} version ${outcome(r)}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').at(-1)}`}`);
   }
-  return { path: bin, version };
+  return { path: hashed, version };
 }
 
 export const CHECKER_BIN = 'native-dist/ios/izzy-ds-swift-check';

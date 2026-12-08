@@ -120,8 +120,9 @@ export async function lintFiles(
     const asked = new Set(chunk);
     let foreign = false;
     const args = ['lint', '--strict', '--no-cache', '--quiet', '--reporter', 'json', '--config', SWIFTLINT_CONFIG, ...only, '--', ...chunk];
-    await verifySwiftLint(ctx.root, deps); // the executable is the pinned one at every spawn, not only at the probe
-    const r = await deps.exec(tool.path, args, { cwd: ctx.root, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS });
+    // the executable is the pinned one at every spawn, not only at the probe, and the path hashed is the path run (W07)
+    const bin = await verifySwiftLint(ctx.root, deps);
+    const r = await deps.exec(bin, args, { cwd: ctx.root, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS });
     const ended = r.code === 0 || r.code === 2;
     if (!ended || r.timedOut || r.overflowed) {
       const said = stderrLines(r.stderr);
