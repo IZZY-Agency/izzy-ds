@@ -33,7 +33,8 @@ import { iosSourceFiles } from '../source/files.js';
 import { readySwiftFiles } from '../source/inputs.js';
 import { configKey, expectedCanvas, launchArguments, parseMinTarget, renderMatrix, snapshotRelativePath } from './matrix.js';
 import { bothError, renderedError, reportToResults, snapshotUnitId, type PlannedUnit } from './report.js';
-import { withResultBundle, resultFailures } from './result-bundle.js';
+import { readSummary, summaryProblem, withResultBundle } from './result-bundle.js';
+import { linkedSegment, regularFile } from './paths.js';
 import { encodeRunPlan, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan, type RunReport, type RunUnit } from './run-plan.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator, XCRUN } from './simulator.js';
 import { succeeded } from './tool.js';
@@ -51,6 +52,9 @@ const FAILED = 'failed-snapshots';
 const PLUTIL = '/usr/bin/plutil';
 const MINUTE_MS = 60_000;
 const SHORT_MS = 120_000;
+// Each unit id on the wire carries a random value made for this run, which the runner echoes (review D03): a report
+// whose ids do not carry it is not this run's and answers nothing. The ids are opaque to the runner.
+const RUN_VALUE = '|run=';
 const STATE_NAME = /^[a-z][a-z0-9-]*$/; // a spec's state grammar (src/spec/parse.ts); screens' states are held to it too
 
 const UNIT = {
@@ -227,6 +231,7 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
     return [...early, renderedError(UNIT.matrix, errorText(err))];
   }
   if (configs.length === 0) return [...early, renderedError(UNIT.matrix, `the tokens package for ${brand} lists no appearance without high contrast (${meta.appearances.join(', ') || 'none'}), so there is nothing to render at ${ctx.tier}`)];
+  const nonce = randomBytes(8).toString('hex');
   const planned: Planned[] = [];
   const refused: CheckUnitResult[] = [];
   for (const { entry, spec } of targets(ctx, usable)) {
@@ -247,7 +252,7 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
       planned.push({
         unit,
         run: {
-          id: unit.id, component: entry.component, state: entry.state, configKey: key, launchArguments: launchArguments(entry.component, entry.state, config, ctx.config.sourceLocale),
+          id: `${unit.id}${RUN_VALUE}${nonce}`, component: entry.component, state: entry.state, configKey: key, launchArguments: launchArguments(entry.component, entry.state, config, ctx.config.sourceLocale),
           expectedCanvas: expectedCanvas(entry.component, entry.state, config), minTarget,
         },
       });
@@ -281,7 +286,7 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
     return [...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${errorText(err)}`)), renderedError(UNIT.run, `can't make this run's folder under ${RUNS_DIR}: ${errorText(err)}`)];
   }
   try {
-    const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan });
+    const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan, nonce });
     return [...early, ...refused, ...out];
   } catch (err) {
     if (err instanceof IosTokenError || err instanceof IosToolError) {
@@ -297,7 +302,7 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
 
 interface RunInput {
   env: Record<string, string>; developerDir: string; brand: string; xcode: string; compare: boolean; record: 'never' | 'missing' | 'all';
-  realRoot: string; runRel: string; plan: Planned[];
+  realRoot: string; runRel: string; plan: Planned[]; nonce: string;
 }
 
 async function execute(ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput): Promise<CheckUnitResult[]> {
@@ -384,9 +389,9 @@ async function onDevice(
 
   // ---- the runner ----
   const t2 = Date.now();
-  const got: { crash: string; summary: { json: string; failures: string[] } | null; report: RunReport | null; unreadable: string | null } = {
-    crash: '', summary: null, report: null, unreadable: null,
-  };
+  const got: {
+    crash: string; runnerFailed: string | null; proof: string | null; summaryJson: string | null; report: RunReport | null; unreadable: string | null;
+  } = { crash: '', runnerFailed: null, proof: null, summaryJson: null, report: null, unreadable: null };
   await withResultBundle(async (bundlePath) => {
     let r: ExecResult;
     try {
@@ -403,10 +408,19 @@ async function onDevice(
       got.crash = `the runner ${how(r, testMinutes)}; nothing it wrote is read`;
       return;
     }
-    got.summary = await resultFailures(bundlePath, i.env, deps.exec);
-    const first = got.summary?.failures[0];
+    const sum = await readSummary(bundlePath, i.env, deps.exec);
+    let first: string | undefined;
+    if ('problem' in sum) {
+      got.proof = sum.problem;
+    } else {
+      got.summaryJson = sum.json;
+      got.proof = summaryProblem(sum.summary, udid);
+      first = sum.summary.failures[0];
+    }
     got.crash = withHint(`the runner ${how(r, testMinutes)}`, first === undefined ? '' : `first failure: ${first}`);
-    const read = await readReport(root, i.runRel);
+    // A report is trusted for passes only when the runner ended by itself with exit 0 (review D01).
+    if (!succeeded(r)) got.runnerFailed = got.crash;
+    const read = await readReport(root, i.runRel, i.nonce);
     if ('error' in read) got.unreadable = read.error;
     else got.report = read.report;
   });
@@ -414,21 +428,32 @@ async function onDevice(
 
   const failedAbs = `${path.join(runAbsOf(i), FAILED)}/`;
   const publishedFailed = `${PUBLISHED_DIR}/${FAILED}/`;
+  const infra: CheckUnitResult[] = [];
   let results = got.unreadable !== null
     ? all(got.unreadable)
     : reportToResults(i.plan.map((p) => p.unit), got.report, got.crash, {
-      compare: i.compare, xcode: i.xcode, simulator: options.simulator, message: (m) => m.split(failedAbs).join(publishedFailed),
+      compare: i.compare, record: i.record, xcode: i.xcode, simulator: options.simulator, message: (m) => m.split(failedAbs).join(publishedFailed),
     });
+  if (got.runnerFailed !== null) {
+    results = demotePasses(results, withHint(got.runnerFailed, 'a pass needs the runner to end by itself with exit 0'));
+  } else if (got.report !== null && got.proof !== null) {
+    results = demotePasses(results, `not proven by this run's result bundle (see ${UNIT.run})`);
+    infra.push(renderedError(UNIT.run, `the runner's result bundle does not prove its passes: ${got.proof}`));
+  }
 
   // ---- publish ----
-  const infra: CheckUnitResult[] = [];
-  if (got.summary !== null) await writeFileSafe(root, `${i.runRel}/result-summary.json`, got.summary.json);
+  if (got.summaryJson !== null) await writeFileSafe(root, `${i.runRel}/result-summary.json`, got.summaryJson);
   await writeFileSafe(root, `${i.runRel}/timings.json`, `${JSON.stringify({ buildSeconds: Math.round(buildMs / 100) / 10, testSeconds: Math.round(testMs / 100) / 10 })}\n`);
-  results = await publish(root, i, results, infra, got.summary !== null);
+  results = await publish(root, i, results, infra, got.summaryJson !== null);
   return [...results, tokensUnit, ...infra];
 }
 
 const runAbsOf = (i: RunInput) => path.join(i.realRoot, i.runRel);
+
+/** Every unit that would pass becomes `error` with `detail`; a unit the report fails, or answered otherwise, keeps it. */
+function demotePasses(results: CheckUnitResult[], detail: string): CheckUnitResult[] {
+  return results.map((r) => (r.outcome === 'pass' ? { ...renderedError(r.unit, detail), ...(r.requires ? { requires: r.requires } : {}) } : r));
+}
 
 /** The first failing assertion of a Swift Testing or XCTest run, as xcodebuild prints it. */
 function firstAssertion(r: ExecResult): string | undefined {
@@ -436,10 +461,20 @@ function firstAssertion(r: ExecResult): string | undefined {
   return lines.find((l) => /^\s*\u2718 Test .* recorded an issue/.test(l) || /: error: -\[.*\] : /.test(l))?.trim();
 }
 
-async function readReport(root: string, runRel: string): Promise<{ report: RunReport | null } | { error: string }> {
+/**
+ * The runner's report, read as a regular file of this run's folder with no link followed on the way (review D03), and
+ * bound to this run: every unit id must carry this run's value, which is then taken off.
+ */
+async function readReport(root: string, runRel: string, nonce: string): Promise<{ report: RunReport | null } | { error: string }> {
+  const rel = `${runRel}/report.json`;
   let text: string;
   try {
-    text = await readTextSafe(root, `${runRel}/report.json`);
+    const folder = await linkedSegment(root, runRel);
+    if (folder !== null) return { error: `the runner's report could not be read: ${folder}` };
+    const kind = await regularFile(root, rel);
+    if (kind === 'missing') return { report: null };
+    if (kind !== 'file') return { error: `the runner's report could not be read: ${kind}` };
+    text = await readTextSafe(root, rel);
   } catch (err) {
     if (isMissing(err)) return { report: null };
     return { error: `the runner's report could not be read: ${errorText(err)}` };
@@ -455,7 +490,9 @@ async function readReport(root: string, runRel: string): Promise<{ report: RunRe
     const issue = parsed.error.issues[0]!;
     return { error: `the runner's report does not match its contract (at ${issue.path.join('.') || 'the top'}: ${issue.message})` };
   }
-  return { report: parsed.data };
+  const suffix = `${RUN_VALUE}${nonce}`;
+  if (parsed.data.units.some((u) => !u.id.endsWith(suffix))) return { error: 'the runner\'s report is not this run\'s: its unit ids do not carry this run\'s value' };
+  return { report: { ...parsed.data, units: parsed.data.units.map((u) => ({ ...u, id: u.id.slice(0, -suffix.length) })) } };
 }
 
 /** The one built `.app` whose CFBundleIdentifier is the app's bundle id. */

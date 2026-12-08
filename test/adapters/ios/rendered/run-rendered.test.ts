@@ -1,5 +1,5 @@
 // runIosRendered with a fake Exec: every tool answers from a script (test input), the repository is a temp folder.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -52,6 +52,7 @@ const ranClean = (u: RunPlan['units'][number]): UnitReport => ({
   id: u.id, status: 'ran', audits: u.expectedCanvas.includes('|size=large|') ? ALL7 : ALL7.filter((a) => a !== 'dynamic-type'), issues: [], snapshot: 'compared',
 });
 const writeReport = (plan: RunPlan, units: UnitReport[]) => writeFileSync(plan.reportPath, `${JSON.stringify({ version: 1, units })}\n`);
+const runValue = (plan: RunPlan) => plan.units[0]!.id.slice(plan.units[0]!.id.lastIndexOf('|run='));
 const cleanRunner = (plan: RunPlan) => {
   writeReport(plan, plan.units.map(ranClean));
   return done(0);
@@ -186,7 +187,10 @@ describe('runIosRendered', () => {
     expect(new Set(buttons.map((u) => u.state))).toEqual(new Set(['default', 'disabled']));
     expect(buttons.every((u) => u.minTarget === 48)).toBe(true);
     expect(plan.units.filter((u) => u.component === 'ServicesScreen').every((u) => u.minTarget === 44)).toBe(true);
-    for (const u of plan.units) expect(parseRenderedUnitId(u.id)!.configKey).toBe(u.configKey);
+    // each wire id is the unit id plus this run's random value (review D03), the same value for every unit
+    const values = new Set(plan.units.map((u) => /\|run=([0-9a-f]{16})$/.exec(u.id)![1]));
+    expect(values.size).toBe(1);
+    for (const u of plan.units) expect(parseRenderedUnitId(u.id.slice(0, u.id.lastIndexOf('|run=')))!.configKey).toBe(u.configKey);
     expect(existsSync(runDir)).toBe(false); // removed after the run
   });
 
@@ -247,6 +251,73 @@ describe('runIosRendered', () => {
     expect(kinds(b.calls).at(-1)).toBe('xcrun simctl shutdown');
   });
 
+  // ---- review D01, D02, D03: a pass needs this run's own proof ----
+  const contrast = (u: RunPlan['units'][number]): UnitReport => ({ ...ranClean(u), issues: [{ rule: 'ios/a11y-contrast', message: 'test input: low contrast', element: 'staticText:x' }] });
+  const firstFails = (plan: RunPlan) => writeReport(plan, plan.units.map((u, n) => (n === 0 ? contrast(u) : ranClean(u))));
+  const rendered = (r: CheckUnitResult[]) => r.filter((u) => u.unit.startsWith('ios:rendered:Button') || u.unit.startsWith('ios:rendered:ServicesScreen'));
+
+  it('the runner exits 65 after a clean report: no unit passes, each names the exit; a unit the report fails keeps its answer (D01)', async () => {
+    const t = await setup({ runner: (plan) => { firstFails(plan); return done(65, '', '** TEST FAILED **'); }, summary: () => done(0, FAILED_SUMMARY) });
+    const r = rendered(await t.run());
+    expect(r).toHaveLength(54);
+    expect(r.filter((u) => u.outcome === 'pass')).toEqual([]);
+    expect(r.filter((u) => u.outcome === 'fail').map((u) => u.unit)).toEqual(['ios:rendered:Button/default@izzy,light,ltr,default,en']);
+    for (const u of r.filter((x) => x.outcome !== 'fail')) expect([u.outcome, u.detail]).toEqual(['error', expect.stringContaining('the runner exited 65')]);
+  });
+
+  it('the runner ended by a signal after a clean report: no unit passes (D01)', async () => {
+    const t = await setup({ runner: (plan) => { cleanRunner(plan); return { ...done(0), code: null, signal: 'SIGKILL' }; } });
+    const r = rendered(await t.run());
+    expect(r).toHaveLength(54);
+    for (const u of r) expect([u.outcome, u.detail]).toEqual(['error', expect.stringContaining('was ended by SIGKILL')]);
+  });
+
+  const summaryOf = (over: (s: Record<string, unknown>) => void) => () => {
+    const s = JSON.parse(PASSED_SUMMARY) as Record<string, unknown>;
+    over(s);
+    return done(0, JSON.stringify(s));
+  };
+  it.each([
+    ['xcresulttool fails', () => done(1, '', 'test input: no bundle'), /xcresulttool/],
+    ['the summary is not JSON', () => done(0, 'test input: not json'), /summary/],
+    ['the summary says Failed', () => done(0, FAILED_SUMMARY), /Failed/],
+    ['the summary ran no test', summaryOf((s) => { s.totalTestCount = 0; s.passedTests = 0; }), /no test/],
+    ['the summary is of another device', summaryOf((s) => { (s.devicesAndConfigurations as { device: { deviceId: string } }[])[0]!.device.deviceId = '00000000-0000-4000-8000-000000000099'; }), /another device|00000000-0000-4000-8000-000000000099/],
+    ['the summary lists a failure the report does not explain', summaryOf((s) => { s.testFailures = [{ failureText: 'test input: unexplained' }]; }), /unexplained/],
+  ] as const)('exit 0 and a clean report, but %s: no unit passes, one ios:rendered:run error says why (D02)', async (_name, summary, why) => {
+    const t = await setup({ runner: (plan) => { firstFails(plan); return done(0); }, summary });
+    const all = await t.run();
+    const r = rendered(all);
+    expect(r).toHaveLength(54);
+    expect(r.filter((u) => u.outcome === 'pass')).toEqual([]);
+    expect(r.filter((u) => u.outcome === 'fail')).toHaveLength(1);
+    const run = all.filter((u) => u.unit === 'ios:rendered:run');
+    expect(run).toHaveLength(1);
+    expect(run[0]!.detail).toMatch(why);
+  });
+
+  it('a report.json that is a link to a clean report elsewhere in the checkout answers nothing (D03)', async () => {
+    const t = await setup({ runner: (plan) => {
+      const elsewhere = path.join(path.dirname(path.dirname(path.dirname(plan.reportPath))), 'elsewhere-report.json');
+      writeFileSync(elsewhere, `${JSON.stringify({ version: 1, units: plan.units.map(ranClean) })}\n`);
+      symlinkSync(elsewhere, plan.reportPath);
+      return done(0);
+    } });
+    const r = rendered(await t.run());
+    expect(r).toHaveLength(54);
+    expect(r.every((u) => u.outcome === 'error')).toBe(true);
+  });
+
+  it('a report copied from another run (its ids carry that run\'s value) answers nothing (D03)', async () => {
+    const first = await setup();
+    await first.run();
+    const old = first.plans[0]!;
+    const t = await setup({ runner: (plan) => { writeFileSync(plan.reportPath, `${JSON.stringify({ version: 1, units: old.units.map(ranClean) })}\n`); return done(0); } });
+    const r = rendered(await t.run());
+    expect(r).toHaveLength(54);
+    for (const u of r) expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(/not this run's/)]);
+  });
+
   it('a report that does not parse: every unit error saying so', async () => {
     const t = await setup({ runner: (plan) => { writeFileSync(plan.reportPath, '{"version":1,"units":[{"id":1}]}'); return done(0); } });
     const r = await t.run();
@@ -256,7 +327,7 @@ describe('runIosRendered', () => {
 
   it('a report entry nobody planned is an error unit', async () => {
     const t = await setup({ runner: (plan) => {
-      writeReport(plan, [...plan.units.map(ranClean), { ...ranClean(plan.units[0]!), id: 'ios:rendered:Ghost/default@izzy,light,ltr,default,en' }]);
+      writeReport(plan, [...plan.units.map(ranClean), { ...ranClean(plan.units[0]!), id: `ios:rendered:Ghost/default@izzy,light,ltr,default,en${runValue(plan)}` }]);
       return done(0);
     } });
     const r = await t.run();

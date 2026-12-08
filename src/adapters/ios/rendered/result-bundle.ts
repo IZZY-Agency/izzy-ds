@@ -1,6 +1,9 @@
 // The xcodebuild result bundle (Plan 5 Task 8, step 9): Plan 5's one write outside the repository. A bundle is a
 // directory xcodebuild creates itself and refuses to reuse, so each run gets a fresh mkdtemp folder under the system
 // temp folder, and the folder is removed in `finally`, whatever the runner did.
+//
+// The bundle is evidence, not decoration (review D02, D04): a pass needs this invocation's summary to say the run
+// passed, that at least one test ran, and, when it names the device, that it ran on the device this run selected.
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,17 +23,50 @@ export async function withResultBundle<T>(fn: (bundlePath: string) => Promise<T>
   }
 }
 
-// `xcresulttool get test-results summary` (schema 0.4.0 on Xcode 27.0, `--schema`): `testFailures[].failureText`.
-const summarySchema = z.object({ result: z.string(), testFailures: z.array(z.object({ failureText: z.string() })) });
+// `xcresulttool get test-results summary` (schema 0.4.0 on Xcode 27.0, `--schema`; recorded summaries in
+// test/adapters/ios/rendered/fixtures): only the fields a verdict needs.
+const summarySchema = z.object({
+  result: z.string(),
+  totalTestCount: z.number().int(),
+  testFailures: z.array(z.object({ failureText: z.string() })),
+  devicesAndConfigurations: z.array(z.object({ device: z.object({ deviceId: z.string() }).optional() })).optional(),
+});
 
-/** The bundle's summary as xcresulttool prints it, and its failure texts; null when it fails or prints another shape. */
-export async function resultFailures(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<{ json: string; failures: string[] } | null> {
-  const r = await exec(XCRUN, ['xcresulttool', 'get', 'test-results', 'summary', '--path', bundlePath, '--compact'], { cwd: '/', env, timeoutMs: SUMMARY_TIMEOUT_MS });
-  if (!succeeded(r)) return null;
+export interface Summary { result: string; totalTestCount: number; failures: string[]; deviceIds: string[] }
+
+/** The bundle's summary as xcresulttool prints it, or why it can't be read. */
+export async function readSummary(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<{ json: string; summary: Summary } | { problem: string }> {
+  let r;
   try {
-    const parsed = summarySchema.parse(JSON.parse(r.stdout));
-    return { json: r.stdout, failures: parsed.testFailures.map((f) => f.failureText) };
-  } catch {
-    return null;
+    r = await exec(XCRUN, ['xcresulttool', 'get', 'test-results', 'summary', '--path', bundlePath, '--compact'], { cwd: '/', env, timeoutMs: SUMMARY_TIMEOUT_MS });
+  } catch (err) {
+    return { problem: `xcrun xcresulttool could not run: ${err instanceof Error ? err.message : String(err)}` };
   }
+  if (!succeeded(r)) {
+    const how = r.timedOut ? 'timed out' : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;
+    return { problem: `xcrun xcresulttool ${how}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').slice(-2).join(' ')}`}` };
+  }
+  let parsed: z.infer<typeof summarySchema>;
+  try {
+    parsed = summarySchema.parse(JSON.parse(r.stdout));
+  } catch {
+    return { problem: 'xcrun xcresulttool printed a test summary izzy-ds can\'t read (not the schema 0.4.0 shape)' };
+  }
+  return {
+    json: r.stdout,
+    summary: {
+      result: parsed.result, totalTestCount: parsed.totalTestCount, failures: parsed.testFailures.map((f) => f.failureText),
+      deviceIds: (parsed.devicesAndConfigurations ?? []).flatMap((d) => (d.device === undefined ? [] : [d.device.deviceId])),
+    },
+  };
+}
+
+/** Why the summary does not prove a passing run of at least one test on `udid`; null when it does. */
+export function summaryProblem(s: Summary, udid: string): string | null {
+  const other = s.deviceIds.find((d) => d !== udid);
+  if (other !== undefined) return `the result bundle is of another device (${other}), not the one this run selected (${udid})`;
+  if (s.result !== 'Passed') return `the result bundle says ${s.result}${s.failures[0] === undefined ? '' : `: ${s.failures[0]}`}`;
+  if (s.totalTestCount < 1) return 'the result bundle shows no test ran';
+  if (s.failures.length > 0) return `the result bundle lists a failure the report does not explain: ${s.failures[0]}`;
+  return null;
 }

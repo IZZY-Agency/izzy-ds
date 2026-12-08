@@ -10,7 +10,7 @@ const LARGEST: RenderConfig = { ...DEFAULT, textSize: 'largest' };
 const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const NO_DT = ALL7.filter((a) => a !== 'dynamic-type');
 const planned = (state: string, config = DEFAULT): PlannedUnit => ({ id: renderedUnitId('ios', 'Button', state, config), component: 'Button', state, config });
-const CTX: ReportContext = { compare: true, xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' } };
+const CTX: ReportContext = { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' } };
 // test input: report entries shaped as the Swift runner writes them (Fixtures/run-report.json)
 const ran = (u: PlannedUnit, over: Partial<UnitReport> = {}): UnitReport => ({
   id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', ...over,
@@ -50,6 +50,18 @@ describe('reportToResults', () => {
     });
   });
 
+  // review D05: the snapshot state must agree with the plan's recording mode, for every (mode, state) pair
+  it.each([
+    [true, 'never', 'compared', 'pass'], [true, 'never', 'recorded', 'error'], [true, 'never', 'skipped', 'error'],
+    [true, 'missing', 'compared', 'pass'], [true, 'missing', 'recorded', 'not-run'], [true, 'missing', 'skipped', 'error'],
+    [true, 'all', 'compared', 'error'], [true, 'all', 'recorded', 'not-run'], [true, 'all', 'skipped', 'error'],
+    [false, 'never', 'compared', 'error'], [false, 'never', 'recorded', 'error'], [false, 'never', 'skipped', 'not-run'],
+  ] as const)('compare %s, record %s, the runner says %s: the snapshot unit is %s', (compare, record, state, want) => {
+    const r = byId(reportToResults([u], report(ran(u, { snapshot: state })), null, { ...CTX, compare, record }));
+    expect(r.get(snap)!.outcome).toBe(want);
+    expect(r.get(u.id)!.outcome).toBe('pass');
+  });
+
   it('a unit missing from the report is error on both units, with the exit and the first failure text', () => {
     const r = reportToResults([u], report(), 'the runner exited 65; first failure: run plan units[0].minTarget: 300', CTX);
     for (const x of r) {
@@ -71,7 +83,7 @@ describe('reportToResults', () => {
   });
 
   it('snapshot recorded is not-run; skipped off the pinned Xcode is not-run requiring the CI environment', () => {
-    const rec = byId(reportToResults([u], report(ran(u, { snapshot: 'recorded' })), null, CTX)).get(snap)!;
+    const rec = byId(reportToResults([u], report(ran(u, { snapshot: 'recorded' })), null, { ...CTX, record: 'missing' })).get(snap)!;
     expect([rec.outcome, rec.detail]).toEqual(['not-run', 'snapshot recorded; run again to compare']);
     const off: ReportContext = { ...CTX, compare: false, xcode: '27.1' };
     const skip = byId(reportToResults([u], report(ran(u, { snapshot: 'skipped' })), null, off)).get(snap)!;

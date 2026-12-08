@@ -10,6 +10,7 @@ export interface PlannedUnit { id: string; component: string; state: string; con
 
 export interface ReportContext {
   compare: boolean; // the plan's snapshot.compare
+  record: 'never' | 'missing' | 'all'; // the plan's snapshot.record
   xcode: string; // this machine's Xcode version
   simulator: { device: string; runtime: string };
   message?: (text: string) => string; // rewrites an issue's text (the published failed-snapshot path)
@@ -63,10 +64,13 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
     snap = r.snapshot === 'skipped' && snaps.length === 0
       ? { ...result(id, 'not-run', [], `snapshots compare only on Xcode ${PINNED_XCODE} with ${ctx.simulator.device} ${ctx.simulator.runtime}; this machine has Xcode ${ctx.xcode}`), requires: 'ci-environment' }
       : { ...renderedError(id, `the plan asked not to compare snapshots, but the runner says ${r.snapshot}`), requires: 'ci-environment' };
-  } else if (r.snapshot === 'compared') {
+  } else if (r.snapshot === 'compared' && ctx.record !== 'all') {
+    // `all` records every reference without comparing (Task 7), so a comparison under it is a contradiction
     snap = result(id, snaps.length > 0 ? 'fail' : 'pass', snaps);
-  } else if (r.snapshot === 'recorded' && snaps.length === 0) {
+  } else if (r.snapshot === 'recorded' && snaps.length === 0 && ctx.record !== 'never') {
     snap = result(id, 'not-run', [], 'snapshot recorded; run again to compare');
+  } else if (r.snapshot !== 'skipped' && (r.snapshot === 'compared' || ctx.record === 'never')) {
+    snap = renderedError(id, `the plan's recording mode is ${ctx.record}, but the runner says ${r.snapshot}`);
   } else {
     snap = renderedError(id, `the plan asked to compare snapshots, but the runner says ${r.snapshot}${snaps.length > 0 ? ` with ${snaps.length} snapshot issue(s)` : ''}`);
   }

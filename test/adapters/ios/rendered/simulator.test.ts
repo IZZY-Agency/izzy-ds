@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { resultFailures, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
+import { readSummary, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
 import { fakeExec, done } from './support.js';
@@ -121,16 +121,28 @@ describe('withResultBundle (the one write outside the repository)', () => {
     }
   });
 
-  it('resultFailures reads xcresulttool’s summary: the failure texts, or null when it fails or prints another shape', async () => {
+  it('readSummary reads xcresulttool’s summary, or says why it can’t', async () => {
     const summary = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-failed.json', 'utf8');
     const { exec, calls } = fakeExec(() => done(0, summary));
-    const r = await resultFailures('/test-input/result.xcresult', ENV, exec);
-    expect(r!.json).toBe(summary);
-    expect(r!.failures.length).toBeGreaterThan(0);
+    const r = await readSummary('/test-input/result.xcresult', ENV, exec);
+    expect('json' in r && r.json).toBe(summary);
+    expect('summary' in r && r.summary).toMatchObject({ result: 'Failed', totalTestCount: 1, deviceIds: [IPHONE_17] });
     expect(calls[0]!.args).toEqual(['xcresulttool', 'get', 'test-results', 'summary', '--path', '/test-input/result.xcresult', '--compact']);
-    expect(await resultFailures('/b', ENV, fakeExec(() => done(1)).exec)).toBeNull();
-    expect(await resultFailures('/b', ENV, fakeExec(() => done(0, '{"result":"Passed"}')).exec)).toBeNull();
+    expect(await readSummary('/b', ENV, fakeExec(() => done(1)).exec)).toEqual({ problem: 'xcrun xcresulttool exited 1' });
+    expect(await readSummary('/b', ENV, fakeExec(() => ({ ...done(0, summary), overflowed: true })).exec)).toHaveProperty('problem');
+    expect(await readSummary('/b', ENV, fakeExec(() => done(0, '{"result":"Passed"}')).exec)).toHaveProperty('problem');
+    expect(await readSummary('/b', ENV, fakeExec(() => { throw new Error('test input: spawn failed'); }).exec)).toEqual({ problem: 'xcrun xcresulttool could not run: test input: spawn failed' });
+  });
+
+  it('summaryProblem: only a Passed summary of at least one test on the selected device, with no failure, proves a pass', async () => {
     const passed = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8');
-    expect((await resultFailures('/b', ENV, fakeExec(() => done(0, passed)).exec))!.failures).toEqual([]);
+    const r = await readSummary('/b', ENV, fakeExec(() => done(0, passed)).exec);
+    if (!('summary' in r)) throw new Error('unreadable');
+    expect(summaryProblem(r.summary, IPHONE_17)).toBeNull();
+    expect(summaryProblem(r.summary, '00000000-0000-4000-8000-000000000099')).toMatch(/another device/);
+    expect(summaryProblem({ ...r.summary, deviceIds: [] }, IPHONE_17)).toBeNull(); // a summary without the device
+    expect(summaryProblem({ ...r.summary, totalTestCount: 0 }, IPHONE_17)).toBe('the result bundle shows no test ran');
+    expect(summaryProblem({ ...r.summary, result: 'Failed' }, IPHONE_17)).toBe('the result bundle says Failed');
+    expect(summaryProblem({ ...r.summary, failures: ['x'] }, IPHONE_17)).toMatch(/does not explain: x/);
   });
 });
