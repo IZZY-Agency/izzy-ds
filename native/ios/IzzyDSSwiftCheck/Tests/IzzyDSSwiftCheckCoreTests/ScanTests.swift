@@ -232,6 +232,124 @@ private func skipLines(_ file: ScanFile) -> [Int] { file.skipped.map(\.line) }
         #expect(!swiftUI.uikitView)
     }
 
+    // MARK: review codex-1 (test inputs)
+
+    @Test func onlyTheFrameworkSRGBCaseIsSRGB() throws { // N02
+        let file = try scanOne("""
+        let a = Color(.sRGB, red: 1, green: 0, blue: 0)
+        let b = Color(Color.RGBColorSpace.sRGB, red: 1, green: 0, blue: 0)
+        let c = Color(RGBColorSpace.sRGB, red: 1, green: 0, blue: 0)
+        let d = Color(SwiftUI.Color.RGBColorSpace.sRGB, red: 1, green: 0, blue: 0)
+        let e = Color(Palette.sRGB, red: 1, green: 0, blue: 0)
+        let f = Color(Color.RGBColorSpace.displayP3, red: 1, green: 0, blue: 0)
+        let g = Color(Palette.displayP3, red: 1, green: 0, blue: 0)
+        """)
+        #expect(file.values.map(\.line) == [1, 2, 3, 4, 6])
+        #expect(file.values.map(\.color?.colorSpace) == ["srgb", "srgb", "srgb", "srgb", "display-p3"])
+        #expect(skipLines(file) == [5, 7])
+        #expect(file.skipped.first?.reason.contains("Palette.sRGB") == true)
+    }
+
+    @Test func parenthesesDoNotHideOpacity() throws { // N03
+        let file = try scanOne("""
+        let a = (Color(red: 1, green: 0, blue: 0)).opacity(0.5)
+        let b = ((Color(red: 1, green: 0, blue: 0))).opacity(0.5)
+        """)
+        #expect(file.values == [])
+        #expect(skipLines(file) == [1, 2])
+        #expect(file.skipped.allSatisfy { $0.reason.contains(".opacity") })
+    }
+
+    @Test func colorLiteralComponentsAreReadAtFloatPrecision() throws { // N04
+        let file = try scanOne("""
+        let a = #colorLiteral(red: 0.499999999, green: 0.2, blue: 120/255, alpha: 1)
+        let b = UIColor(red: 0.499999999, green: 0.2, blue: 0, alpha: 1)
+        """)
+        #expect(file.values.map(\.color?.components) == [
+            [Double(Float(0.499999999)), Double(Float(0.2)), Double(Float(120) / Float(255))],
+            [0.499999999, 0.2, 0],
+        ])
+        #expect(file.values.first?.color?.components.first == 0.5)
+    }
+
+    @Test func candidatesInsideConditionalCompilationAreSkipped() throws { // N05
+        let file = try scanOne("""
+        #if false
+        let a = Text("a").padding(99)
+        #elseif DEBUG
+        let b = Color(red: 1, green: 0, blue: 0)
+        #else
+        let c = Text("c").padding(-4)
+        #endif
+        let d = Text("d").padding(5)
+        """)
+        #expect(dims(file) == [Dim("5px", "spacing", 8)])
+        #expect(skipLines(file) == [2, 4, 6])
+        #expect(file.skipped[0].reason.contains("inside a conditional compilation block"))
+        #expect(file.skipped[1].reason.contains("inside a conditional compilation block"))
+        #expect(file.skipped[0].snippet == "99")
+    }
+
+    @Test func moduleQualifiedCallsAreReadTheSameWay() throws { // N09
+        let file = try scanOne("""
+        let a = SwiftUI.Color(red: 1, green: 0, blue: 0)
+        let b = SwiftUI.VStack(spacing: 8) {}
+        let c = UIKit.UIColor(red: 0, green: 0, blue: 1, alpha: 1)
+        let d = UIKit.UIFont.systemFont(ofSize: 15)
+        let e = SwiftUI.Font.system(size: 12)
+        let f = SwiftUI.RoundedRectangle(cornerRadius: 4)
+        let g = SwiftUI.Color(red: k, green: 0, blue: 0)
+        """)
+        #expect(file.values.map(\.line) == [1, 2, 3, 4, 5, 6])
+        #expect(dims(file) == [Dim("8px", "spacing", 2), Dim("15px", "font size", 4), Dim("12px", "font size", 5), Dim("4px", "radius", 6)])
+        #expect(skipLines(file) == [7])
+    }
+
+    @Test func anIncompleteColourSignatureIsSkipped() throws { // N10
+        let file = try scanOne("""
+        let a = Color(red: 1, green: 0)
+        let b = Color(.sRGB, green: 0, blue: 0)
+        let c = UIColor(displayP3Red: 1, green: 0, blue: 0)
+        let d = #colorLiteral(red: 1, green: 0, blue: 0)
+        let e = Color(red: 1, green: 0, blue: 0, alpha: 1)
+        let f = Text("f").padding(items[0].insets)
+        """)
+        #expect(file.values == [])
+        #expect(skipLines(file) == [1, 2, 3, 4, 5])
+        #expect(file.skipped.allSatisfy { $0.reason.contains("red, green, blue") })
+    }
+
+    @Test func anUnreadableOrInvalidFileIsItsOwnAnswer() throws { // N17, N18
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("izzy-ds-scan-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // test input: an invalid UTF-8 byte (0xFF) inside a string, and a valid literal after it
+        try Data("let s = \"".utf8 + [0xFF] + "\"\nText(s).padding(13)\n".utf8).write(to: root.appendingPathComponent("Bad.swift"))
+        try Data("Text(\"a\").padding(5)\n".utf8).write(to: root.appendingPathComponent("Good.swift"))
+        let response = try runScan(ScanRequest(version: 1, root: root.path, files: ["Bad.swift", "Gone.swift", "Good.swift"]))
+        let bad = try #require(response.files["Bad.swift"])
+        #expect(bad.values == [] && bad.skipped == [] && bad.syntaxError == nil)
+        #expect(bad.error?.contains("UTF-8") == true)
+        let gone = try #require(response.files["Gone.swift"])
+        #expect(gone.values == [])
+        #expect(gone.error?.contains("can't be read") == true)
+        #expect(dims(try #require(response.files["Good.swift"])) == [Dim("5px", "spacing", 1)])
+        #expect(response.files["Good.swift"]?.error == nil)
+    }
+
+    @Test func anUnterminatedBlockCommentIsReportedWhereItOpens() throws { // N23
+        let file = try scanOne("let a = 1\n/* open\nlet b = 2\nlet c = 3\nlet d = 4\n")
+        #expect(file.syntaxError == 2)
+    }
+
+    @Test func uiKitViewsAreFoundByTheirSuperclass() throws { // N24
+        for superclass in ["UIButton", "UILabel", "UIControl", "UIScrollView", "UIViewController", "UIKit.UIButton", "BaseCardView", "MyControl"] {
+            #expect(try scanOne("import UIKit\nclass Primary: \(superclass) {}\n").uikitView, "\(superclass)")
+        }
+        #expect(try !scanOne("import UIKit\nclass Model: NSObject, UIViewDelegateLike {}\n").uikitView)
+        #expect(try !scanOne("import UIKit\nclass Model: Codable {}\n").uikitView)
+    }
+
     // MARK: the request
 
     @Test func malformedRequestsAreRefused() throws {
@@ -251,7 +369,6 @@ private func skipLines(_ file: ScanFile) -> [Int] { file.skipped.map(\.line) }
         #expect(refused(#"{"version":1,"root":"/x","files":["../a.swift"]}"#)?.contains("repo-relative") == true)
         #expect(refused(#"{"version":1,"root":"/x","files":[],"extra":1}"#)?.contains("extra") == true)
         #expect(refused(#"{"version":1,"root":"/x"}"#)?.contains("files") == true)
-        #expect(refused(#"{"version":1,"root":"/nonexistent-izzy","files":["a.swift"]}"#)?.contains("can't read a.swift") == true)
     }
 
     @Test func cliScanReadsTheRequestFromStdin() throws {

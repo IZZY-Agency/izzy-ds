@@ -85,13 +85,17 @@ public struct ScanFile: Codable, Equatable, Sendable {
     public var uikitView: Bool
     /// The line of the first syntax error; when set, `values` and `skipped` are empty.
     public var syntaxError: Int?
+    /// Why the file was not scanned (it can't be read, or it isn't valid UTF-8); when set, nothing else is read from it.
+    public var error: String?
 
-    public init(values: [ScanValue], skipped: [ScanSkip], disableComments: Int, uikitView: Bool, syntaxError: Int? = nil) {
+    public init(values: [ScanValue], skipped: [ScanSkip], disableComments: Int, uikitView: Bool, syntaxError: Int? = nil,
+                error: String? = nil) {
         self.values = values
         self.skipped = skipped
         self.disableComments = disableComments
         self.uikitView = uikitView
         self.syntaxError = syntaxError
+        self.error = error
     }
 }
 
@@ -117,7 +121,7 @@ public func runScan(_ request: ScanRequest) throws -> ScanResponse {
     }
     var files: [String: ScanFile] = [:]
     for path in request.files where files[path] == nil {
-        files[path] = scanFile(try SourceFile(root: request.root, path: path))
+        files[path] = scanFile(root: request.root, path: path)
     }
     return ScanResponse(version: protocolVersion, files: files)
 }
@@ -141,13 +145,29 @@ public func runScan(requestData: Data) throws -> Data {
     return try encoder.encode(runScan(request)) + Data("\n".utf8)
 }
 
+/// One requested file: read and decoded strictly as UTF-8 (`check` decodes leniently; a replaced byte could hide what
+/// the author wrote). A file that can't be read or decoded is its own answer, never the run's failure.
+func scanFile(root: String, path: String) -> ScanFile {
+    let data: Data
+    do {
+        data = try Data(contentsOf: URL(fileURLWithPath: root).appendingPathComponent(path))
+    } catch {
+        let reason = error.localizedDescription.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return ScanFile(values: [], skipped: [], disableComments: 0, uikitView: false, error: "it can't be read (\(reason))")
+    }
+    guard let text = String(data: data, encoding: .utf8) else {
+        return ScanFile(values: [], skipped: [], disableComments: 0, uikitView: false, error: "it isn't valid UTF-8")
+    }
+    return scanFile(SourceFile(path: path, text: text))
+}
+
 func scanFile(_ source: SourceFile) -> ScanFile {
     let disables = suppressionFindings(source).count
     let uikit = isUIKitViewFile(source.tree)
     if source.tree.hasError {
         let finder = FirstErrorFinder(viewMode: .all)
         finder.walk(source.tree)
-        let line = source.line(at: finder.position ?? source.tree.endPosition)
+        let line = source.line(at: finder.earliest ?? source.tree.endPosition)
         return ScanFile(values: [], skipped: [], disableComments: disables, uikitView: uikit, syntaxError: line)
     }
     let visitor = LiteralScanner(source: source)
@@ -159,20 +179,27 @@ func scanFile(_ source: SourceFile) -> ScanFile {
 
 // MARK: - syntax errors
 
+/// The earliest position of any parse error: unexpected nodes, missing tokens, and the lexer's own diagnostics, which sit
+/// on a token at an offset from its leading trivia (an unterminated block comment is reported where it opens).
 private final class FirstErrorFinder: SyntaxAnyVisitor {
-    var position: AbsolutePosition?
+    var earliest: AbsolutePosition?
+
+    private func note(_ position: AbsolutePosition) {
+        if earliest.map({ position < $0 }) ?? true { earliest = position }
+    }
 
     override func visitAny(_ node: Syntax) -> SyntaxVisitorContinueKind {
-        guard position == nil else { return .skipChildren }
+        guard node.hasError else { return .skipChildren }
         if node.is(UnexpectedNodesSyntax.self) {
-            position = node.positionAfterSkippingLeadingTrivia
-            return .skipChildren
+            note(node.positionAfterSkippingLeadingTrivia)
         }
-        if let token = node.as(TokenSyntax.self), token.presence == .missing {
-            position = token.positionAfterSkippingLeadingTrivia
-            return .skipChildren
+        if let token = node.as(TokenSyntax.self) {
+            if token.presence == .missing { note(token.positionAfterSkippingLeadingTrivia) }
+            if let diagnostic = token.tokenDiagnostic, diagnostic.severity == .error {
+                note(token.position.advanced(by: Int(diagnostic.byteOffset)))
+            }
         }
-        return node.hasError ? .visitChildren : .skipChildren
+        return .visitChildren
     }
 }
 
@@ -188,19 +215,26 @@ private func isUIKitViewFile(_ tree: SourceFileSyntax) -> Bool {
     return finder.found
 }
 
-/// `UIView`, `UIViewController`, and the UIKit classes named like their subclasses (`UITableViewController`,
-/// `UICollectionViewCell`, `UIStackView`).
+/// UIKit's own view and view-controller classes.
+private let uiKitViewClasses: Set<String> = [
+    "UIView", "UIControl", "UIButton", "UILabel", "UIImageView", "UIScrollView", "UITableView", "UICollectionView",
+    "UIStackView", "UITextField", "UITextView", "UITableViewCell", "UICollectionViewCell", "UICollectionReusableView",
+    "UIViewController", "UITableViewController", "UICollectionViewController", "UINavigationController",
+    "UITabBarController", "UIPageViewController",
+]
+
+/// A superclass (a class's first inherited type) that makes it a UIKit view, by name: one of UIKit's view and
+/// view-controller classes, or a name ending in `View`, `ViewController`, `Cell` or `Control` (a project's own base view).
 func isUIKitViewType(_ name: String) -> Bool {
     let last = name.split(separator: ".").last.map(String.init) ?? name
-    guard last.hasPrefix("UI") else { return false }
-    return last.hasSuffix("View") || last.hasSuffix("ViewController") || last.hasSuffix("Cell")
+    return uiKitViewClasses.contains(last) || ["View", "ViewController", "Cell", "Control"].contains { last.hasSuffix($0) }
 }
 
 private final class UIKitSubclassFinder: SyntaxVisitor {
     var found = false
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        if node.inheritanceClause?.inheritedTypes.contains(where: { isUIKitViewType($0.type.trimmedDescription) }) == true {
+        if let first = node.inheritanceClause?.inheritedTypes.first, isUIKitViewType(first.type.trimmedDescription) {
             found = true
         }
         return found ? .skipChildren : .visitChildren
@@ -269,8 +303,9 @@ private func readLiteral(_ expr: ExprSyntax) -> NumberRead {
 }
 
 /// A number literal, or, with `division`, `a / b` of two of them (`120/255`): Swift types both operands as the
-/// argument's floating-point type, so the value is the real quotient.
-func readNumber(_ expr: ExprSyntax, division: Bool) -> NumberRead {
+/// argument's floating-point type, so the value is the real quotient. With `float`, the argument's type is `Float`
+/// (`#colorLiteral`'s initialiser), so each literal and the quotient are rounded to `Float` as Swift computes them.
+func readNumber(_ expr: ExprSyntax, division: Bool, float: Bool = false) -> NumberRead {
     let expr = unwrapParens(expr)
     if division, let sequence = expr.as(SequenceExprSyntax.self), sequence.elements.count == 3 {
         let parts = Array(sequence.elements)
@@ -279,7 +314,7 @@ func readNumber(_ expr: ExprSyntax, division: Bool) -> NumberRead {
             switch (left, right) {
             case (.value(let a, _), .value(let b, _)):
                 guard b != 0 else { return .skip("a division by zero") }
-                let q = a / b
+                let q = float ? Double(Float(a) / Float(b)) : a / b
                 return .value(q, "\(q)")
             case (.skip(let reason), _), (_, .skip(let reason)):
                 return .skip(reason)
@@ -288,7 +323,12 @@ func readNumber(_ expr: ExprSyntax, division: Bool) -> NumberRead {
             }
         }
     }
-    return readLiteral(expr)
+    let read = readLiteral(expr)
+    if float, case .value(let v, _) = read {
+        let rounded = Double(Float(v))
+        return .value(rounded, "\(rounded)")
+    }
+    return read
 }
 
 // MARK: - the literal scanner
@@ -296,11 +336,34 @@ func readNumber(_ expr: ExprSyntax, division: Bool) -> NumberRead {
 private let stackCalls: Set<String> = ["VStack", "HStack", "LazyVStack", "LazyHStack", "LazyVGrid", "LazyHGrid", "GridItem"]
 private let frameLabels: Set<String> = ["width", "height", "minWidth", "idealWidth", "maxWidth", "minHeight", "idealHeight", "maxHeight"]
 private let uiFontSizeCalls: Set<String> = ["systemFont", "boldSystemFont", "italicSystemFont", "monospacedSystemFont", "monospacedDigitSystemFont"]
+private let colorLabels: Set<String> = ["red", "green", "blue", "displayP3Red"]
+/// The qualifiers of SwiftUI's `Color.RGBColorSpace` cases (`""` is the implicit member `.sRGB`).
+private let colorSpaceQualifiers: Set<String> = ["", "Color.RGBColorSpace", "RGBColorSpace", "SwiftUI.Color.RGBColorSpace", "SwiftUI.RGBColorSpace"]
+
+/// A name, or a name qualified by a framework module (`SwiftUI.Color` → `Color`); nil for anything else.
+private func frameworkName(_ expr: ExprSyntax) -> String? {
+    if let reference = expr.as(DeclReferenceExprSyntax.self) { return reference.baseName.text }
+    if let member = expr.as(MemberAccessExprSyntax.self), let module = member.base?.as(DeclReferenceExprSyntax.self),
+       frameworkModules.contains(module.baseName.text) {
+        return member.declName.baseName.text
+    }
+    return nil
+}
+
+/// The receiver of `x.f(…)` when it is a (framework-qualified) name, `""` with no receiver (`.f(…)`), nil otherwise.
+/// It looks at the receiver's own node only, never its text: a long modifier chain must not be rebuilt per call.
+private func receiverName(_ member: MemberAccessExprSyntax) -> String? {
+    guard let base = member.base else { return "" }
+    return frameworkName(base)
+}
 
 private final class LiteralScanner: SyntaxVisitor {
     let source: SourceFile
     var values: [(Int, ScanValue)] = []
     var skipped: [(Int, ScanSkip)] = []
+    /// How many `#if` blocks enclose the current node.
+    private var conditional = 0
+    private static let conditionalReason = "inside a conditional compilation block (#if), which may not be compiled; not imported"
 
     init(source: SourceFile) {
         self.source = source
@@ -312,8 +375,19 @@ private final class LiteralScanner: SyntaxVisitor {
                         ScanSkip(line: source.line(of: node), reason: reason, snippet: node.trimmedDescription)))
     }
 
+    override func visit(_ node: IfConfigDeclSyntax) -> SyntaxVisitorContinueKind {
+        conditional += 1
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: IfConfigDeclSyntax) {
+        conditional -= 1
+    }
+
     private func dimension(_ expr: ExprSyntax, _ context: String) {
         switch readNumber(expr, division: false) {
+        case .value where conditional > 0:
+            skip(expr, Self.conditionalReason)
         case .value(_, let text):
             values.append((expr.positionAfterSkippingLeadingTrivia.utf8Offset,
                            ScanValue(type: "dimension", context: context, line: source.line(of: expr), value: "\(text)px")))
@@ -332,7 +406,7 @@ private final class LiteralScanner: SyntaxVisitor {
 
     override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
         if node.macroName.text == "colorLiteral" {
-            color(node, Array(node.arguments), space: "srgb", alphaLabel: "alpha", alphaDefault: nil)
+            color(node, Array(node.arguments), space: "srgb", alphaLabel: "alpha", alphaDefault: nil, float: true)
         }
         return .visitChildren
     }
@@ -340,8 +414,7 @@ private final class LiteralScanner: SyntaxVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let arguments = node.arguments
         let unlabeled = arguments.filter { $0.label == nil }
-        if let reference = node.calledExpression.as(DeclReferenceExprSyntax.self) {
-            let name = reference.baseName.text
+        if let name = frameworkName(node.calledExpression) {
             switch name {
             case "Color", "UIColor": colorCall(node, uikit: name == "UIColor")
             case _ where stackCalls.contains(name): labeled(arguments, ["spacing"], "spacing")
@@ -352,7 +425,6 @@ private final class LiteralScanner: SyntaxVisitor {
             }
         } else if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
             let name = member.declName.baseName.text
-            let base = member.base?.trimmedDescription
             switch name {
             case "padding":
                 if unlabeled.count == 2, arguments.count == 2 {
@@ -362,10 +434,11 @@ private final class LiteralScanner: SyntaxVisitor {
                     if !expr.is(MemberAccessExprSyntax.self), !expr.is(ArrayExprSyntax.self) { dimension(only.expression, "spacing") }
                 }
             case "frame": labeled(arguments, frameLabels, "size")
-            case "rect" where base == nil || base == "RoundedRectangle": labeled(arguments, ["cornerRadius"], "radius")
+            case "rect" where ["", "RoundedRectangle"].contains(receiverName(member)): labeled(arguments, ["cornerRadius"], "radius")
             case "cornerRadius": if let first = unlabeled.first { dimension(first.expression, "radius") }
-            case "system" where base == nil || base == "Font", "custom" where base == nil || base == "Font": labeled(arguments, ["size"], "font size")
-            case _ where uiFontSizeCalls.contains(name) && base == "UIFont": labeled(arguments, ["ofSize"], "font size")
+            case "system" where ["", "Font"].contains(receiverName(member)), "custom" where ["", "Font"].contains(receiverName(member)):
+                labeled(arguments, ["size"], "font size")
+            case _ where uiFontSizeCalls.contains(name) && receiverName(member) == "UIFont": labeled(arguments, ["ofSize"], "font size")
             default: break
             }
         }
@@ -380,12 +453,17 @@ private final class LiteralScanner: SyntaxVisitor {
         let labels = Set(arguments.compactMap { $0.label?.text })
         if labels.contains("white") { return skip(node, "a white (grey level) colour isn't read; not imported") }
         if labels.contains("hue") { return skip(node, "a hue, saturation and brightness colour isn't read; not imported") }
+        // `Color("Name")`, `Color(uiColor:)`, `UIColor(named:)`: no components, not a value.
+        guard !labels.isDisjoint(with: colorLabels) else { return }
         var space = "srgb"
         if uikit {
             if labels.contains("displayP3Red") { space = "display-p3" }
         } else if let first = arguments.first, first.label == nil {
-            guard labels.contains("red") else { return }
-            switch unwrapParens(first.expression).as(MemberAccessExprSyntax.self)?.declName.baseName.text {
+            // Only the framework's own cases: the implicit member `.sRGB` or one qualified by `Color.RGBColorSpace`.
+            // `Palette.sRGB` may be any colour space.
+            let member = unwrapParens(first.expression).as(MemberAccessExprSyntax.self)
+            let qualifier = member.map { $0.base?.trimmedDescription.filter { !$0.isWhitespace } ?? "" }
+            switch qualifier.flatMap({ colorSpaceQualifiers.contains($0) ? member?.declName.baseName.text : nil }) {
             case "sRGB": space = "srgb"
             case "displayP3": space = "display-p3"
             case "sRGBLinear": return skip(node, "a linear sRGB colour isn't read; not imported")
@@ -398,16 +476,18 @@ private final class LiteralScanner: SyntaxVisitor {
     }
 
     private func color(_ node: some ExprSyntaxProtocol, _ arguments: [LabeledExprSyntax], space: String, alphaLabel: String,
-                       alphaDefault: Double?, redLabel: String = "red") {
+                       alphaDefault: Double?, redLabel: String = "red", float: Bool = false) {
         let labels = arguments.map { $0.label?.text ?? "_" }
         let expected = [redLabel, "green", "blue"]
-        guard Array(labels.prefix(3)) == expected else { return }
         let rest = Array(labels.dropFirst(3))
-        guard rest == [alphaLabel] || (rest.isEmpty && alphaDefault != nil) else { return }
+        guard Array(labels.prefix(3)) == expected, rest == [alphaLabel] || (rest.isEmpty && alphaDefault != nil) else {
+            let signature = (expected + (alphaDefault == nil ? [alphaLabel] : ["\(alphaLabel) (optional)"])).map { "\($0):" }
+            return skip(node, "a colour whose arguments (\(labels.map { "\($0):" }.joined(separator: " "))) aren't the red, green, blue signature \(signature.joined(separator: " ")); not imported")
+        }
         var numbers: [Double] = []
         for argument in arguments {
             let label = argument.label!.text
-            switch readNumber(argument.expression, division: true) {
+            switch readNumber(argument.expression, division: true, float: float) {
             case .value(let v, _):
                 guard v >= 0, v <= 1 else { return skip(node, "\(label) \(argument.expression.trimmedDescription) is outside 0…1 (an extended-range colour); not imported") }
                 numbers.append(v)
@@ -417,10 +497,18 @@ private final class LiteralScanner: SyntaxVisitor {
                 return skip(node, "\(label) \(argument.expression.trimmedDescription) is not a number literal; not imported")
             }
         }
-        if let member = node.parent?.as(MemberAccessExprSyntax.self), member.base?.id == Syntax(node).id,
+        // The receiver of `.opacity(…)`, looking through parentheses: `(Color(…)).opacity(0.5)`.
+        var receiver = Syntax(node)
+        while let element = receiver.parent?.as(LabeledExprSyntax.self), element.label == nil,
+              let list = element.parent?.as(LabeledExprListSyntax.self), list.count == 1,
+              let tuple = list.parent?.as(TupleExprSyntax.self) {
+            receiver = Syntax(tuple)
+        }
+        if let member = receiver.parent?.as(MemberAccessExprSyntax.self), member.base?.id == receiver.id,
            member.declName.baseName.text == "opacity" {
             return skip(node, "its .opacity(…) changes the colour; not imported")
         }
+        if conditional > 0 { return skip(node, Self.conditionalReason) }
         let alpha = numbers.count == 4 ? numbers[3] : alphaDefault!
         values.append((node.positionAfterSkippingLeadingTrivia.utf8Offset,
                        ScanValue(type: "color", context: "color", line: source.line(of: node),
