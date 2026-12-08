@@ -224,7 +224,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - **Task 18's `build` needs Task 11** (adapter registration) merged. `build` reaches the Android output only through the adapter registered in Plan 0's `adapters` array.
 - **Task 8** needs the unslop plan's Task 2 (`src/check/copy-tells.ts`, `docs/plans/2026-11-01-unslop.md`) on main, for its copy units.
 - **Task 11** needs Plan 3 Task 6 (`ciInstallSteps(pm, packageDir?)`, `ACTION_PINS`, `workflowHygieneProblems`) on main, because the generated workflow is built from them.
-- **Task 15** (Stream B) needs **Task 17** (Stream C) merged, because `npm run native:android` step 4 reads `native/android/kit/kit-files.json`, and **Plan 3 Task 20** on main, because step 5 and the verification run `scripts/write-native-manifest.mjs`.
+- **Task 15** (Stream B) needs **Task 17** (Stream C) merged, because `npm run build:native:android` step 4 reads `native/android/kit/kit-files.json`, and **Plan 3 Task 20** on main, because step 5 and the verification run `scripts/write-native-manifest.mjs`.
 - **Tasks 19–22:** Task 19 answers the JVM questions that need no gallery. Task 21 creates the components, previews and gallery, and adds the `bridge` capability test that needs them. Task 22 adds the preview tester and is the first task that runs the rendered stage.
 - **Task 26** adds the `android-example` CI job it needs to record Linux goldens. **Task 27** (the `android-native` job, the release job and the measured timeouts) comes last.
 - **Example merge order: Plan 4 → Plan 5 → Plan 6.** Tasks 18–26 rebase on Plan 5's merged example. Task 26 is the last task that edits specs, and it re-attests every spec this plan edits, so Plan 6's attestations are the final ones.
@@ -1863,6 +1863,13 @@ git commit -m "feat(native-android): build the detekt 1.23.8 rules JAR and verif
 
 > **2026-12-08 (review S01 of PR #108): each engine reports every file it analysed.** detekt's SARIF lists no analysed files, and 1.23.8's driver rule list is fixed whatever plugins ran (2.0.0-alpha.6 lists the rules it loaded). So the wrapper must make the engine report every file it analysed: prove on the real engine one of (a) a `FileProcessListener` in the rules JAR that writes the list of files to a path the stage passes in its yml, or (b) one notification per file inside the SARIF report. `source.ts` then turns a requested file the list lacks into an `error`. Until then a file is `pass` when its chunk's report has the engine's shape and holds no finding for it.
 
+> **2026-12-08 (Tasks 15 and 16 as built, android-detekt):**
+> - **The script** is `scripts/build-native-android.mjs`, run as `npm run build:native:android` (main names the iOS one `build:native:ios`), not `scripts/native-android.mjs` / `npm run native:android`; line 227 and Tasks 26 and 27 now say so. It follows the iOS script's two reviews (PR #111): it proves the repository root (the folder above it, the top of a git work tree that tracks it, no link at `native-dist`, `native-dist/android` or any folder it builds in), removes `native-dist/android` before it builds and again when any later step fails (exiting with that step's status), deletes the old JARs before Gradle runs, copies only git-tracked regular files matched by `kit-files.json` (a tracked link is refused), runs Gradle with `--no-daemon` and `JAVA_HOME` (required), and with `--no-manifest` writes nothing outside `native-dist/android/` but Gradle's build state. Its guards run in temp checkouts with stand-in tools (`test/scripts/build-native-android.test.ts`); the real build is opt-in (`IZZY_DS_ANDROID_E2E=1`, `test/scripts/build-native-android.e2e.test.ts`) and proves the same digests from two builds and from a second checkout at another path.
+> - **The analysed-files list (review S01 of PR #108), contract (a):** each rules JAR ships a `FileProcessListener` service (`AnalysedFilesListener`, id `IzzyDsAnalysedFiles`) beside the rule set. Each kit rule marks the file it is given (1.23.8: in `visitCondition`, when active and not path-filtered; 2.0.0-alpha.6: when the engine builds the rule for that file, between the listener's `onProcess` and `onProcessComplete` on one thread), the listener marks the file finished in `onProcessComplete` (both engines end the run before it when a rule throws), and `onFinish` writes `{"version":1,"engine":"detekt-v1"|"detekt-v2","rules":["DsTokenUse","DsRawValue","DsHardcodedText","DsUnparsableSource"],"files":[<absolute paths>]}` atomically to `IzzyDs.analysedFilesReport`. A file-level `@Suppress` still lists the file (the stage reports the marker). The listener throws from its init when the path is not set, so detekt exits 1. Option (b) is impossible: neither engine's SARIF writer emits notifications. `renderDetektYaml` takes the list path as a fifth argument and sets `processors.active: true`; the stage writes one yml per chunk (`detekt-<engine>-<nnnn>.yml`) naming `<engine>-<nnnn>.files.json` in the run's own folder, reads the list as tool output (at most 16 MiB, a strict schema, each path resolved by real path through `src/check/tool-paths.ts`), and makes a requested file the list lacks an `error`, a listed file that was not requested an error for the chunk, and a missing or malformed list an error for every file of the chunk.
+> - **Real-tool tests** follow main, not `test/integration/android/` behind `IZZY_DS_ANDROID_INTEGRATION=1`: `test/adapters/android/detekt.real.test.ts` (this task's `detekt-cli.int.test.ts` and Task 16's `routing.int.test.ts` in one file) runs when a JDK 21, the fetched tools and the built, manifest-verified JARs are there, and is skipped with the reason in its title otherwise. Fixtures: `test/fixtures/android/source-repo/` (also `Clean.kt`, and a project `detekt.yml` and `config/detekt/detekt.yml` that would switch the kit off if detekt read them).
+> - **compose-rules 0.4.24 on 1.23.8 stays** (state of main); the 0.4.28 fallback paragraph above is out of date.
+> - The rules JAR's default `config/config.yml` declares `analysedFilesReport`; a JAR whose config lacks it makes both engines refuse the stage's yml (exit 3, "Property 'IzzyDs>analysedFilesReport' is misspelled or does not exist").
+
 ### Task 16: detekt 2.0.0-alpha.6 wrappers, the v2 JAR and engine-routing integration
 
 **Files:**
@@ -1932,6 +1939,8 @@ git commit -m "feat(native-android): add the detekt 2.0 engine for files 1.23.8 
 ```
 
 > **2026-12-08 (review S01 of PR #108):** the same as the Task 15 note, for the 2.0.0-alpha.6 wrapper: the engine must report every file it analysed, through the same contract, and the stage treats a requested file the list lacks as an `error`.
+
+> **2026-12-08 (Task 16 as built, android-detekt):** `Modern.kt` uses Kotlin 2.2 **context parameters** (`context(logger: Logger) fun log()`): detekt 1.23.8 parses guard conditions and multi-dollar interpolation (real run, ledger `evidence/probe-v2-syntax`), and reports only context parameters as `DsUnparsableSource`. detekt-test and detekt-test-utils 2.0.0-alpha.6 declare no JUnit in their POMs, so `:detekt-v2` uses the catalog's JUnit Jupiter 5.10.2, as `:detekt-v1` does. 2.0.0-alpha.6's `RuleSet(id, list)` builds each rule once with `Config.empty` to read its name; the rules mark a file only while the listener holds one on that thread, so that build marks nothing.
 
 ### Task 17: Kit Gradle plugin and gallery sources
 
@@ -2615,7 +2624,7 @@ The job is created here, not in Task 27, because this task records its goldens f
 
 **Job `android-example`** (`ubuntu-latest`, `timeout-minutes: 60` until Task 27 measures it):
 1. checkout (`persist-credentials: false`), setup-java (`temurin`, `21`), `gradle/actions/wrapper-validation`, `gradle/actions/setup-gradle`, setup-node (`node-version-file: .nvmrc`), each pinned as in Global Constraints;
-2. `npm ci`, `npm run build`, `npm run native:android`, `node dist/cli/index.js tools fetch android`;
+2. `npm ci`, `npm run build`, `npm run build:native:android`, `node dist/cli/index.js tools fetch android`;
 3. the KVM step, verbatim from the emulator runner README at the pinned commit (Task 11's `KVM_STEP`):
    ```yaml
    - name: Enable KVM group perms
@@ -2681,14 +2690,14 @@ git commit -m "feat(example-android): add the emulator CI job and pass izzy-ds c
 
 **Jobs:**
 - **`android-native`** (`ubuntu-latest`, `timeout-minutes: 30` until measured):
-  1. the same setup as Task 26's `android-example` through `npm run native:android`;
+  1. the same setup as Task 26's `android-example` through `npm run build:native:android`;
   2. `native/android/gradlew -p native/android check` and `native/android/gradlew -p native/android/kit test`;
   3. `node dist/cli/index.js tools fetch android --all`;
   4. `IZZY_DS_ANDROID_INTEGRATION=1 npx vitest run test/integration/android`.
 - **`release.yml` `native-android`.** Plan 3 owns the file, and Plan 6 adds this job and one `publish.needs` entry, following Plan 3 Task 20's native-job contract:
   - `needs: verify`, `permissions: { contents: read }`, `runs-on: ubuntu-24.04`, `timeout-minutes: 30`. No `id-token`, no `environment`, no `npm publish`;
   - checkout (`persist-credentials: false`), setup-java (`temurin`, `21`), `gradle/actions/wrapper-validation`, `gradle/actions/setup-gradle` with `cache-disabled: true` (a release build reads no cache), and setup-node (`node-version-file: .nvmrc`, `package-manager-cache: false`);
-  - `node scripts/native-android.mjs --no-manifest`, which builds both rules JARs and fills only `native-dist/android/`;
+  - `node scripts/build-native-android.mjs --no-manifest`, which builds both rules JARs and fills only `native-dist/android/`;
   - `tar -cf native-android.tar native-dist/android`, from the repo root;
   - `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2` with `path: native-android.tar`, `archive: false` and `if-no-files-found: error`, and **no `name`** (with `archive: false` the file name is the artifact name, which Plan 3's `native-*.tar` pattern matches; a test asserts there is no `name`);
   - `native-android` is added to `publish.needs`. Plan 3's publish job downloads `native-*.tar`, unpacks it, writes `native-dist/manifest.json` and checks it. Plan 6 adds no step to `publish`.
@@ -2701,7 +2710,7 @@ Add to `android-ci.test.ts`:
 - `release.yml` job `native-android`:
   - has `needs: verify`, `permissions` deep-equal to `{ contents: 'read' }`, a numeric `timeout-minutes`, and checkout with `persist-credentials: false`;
   - has no `environment`, and its text contains no `id-token` or `npm publish`;
-  - runs `node scripts/native-android.mjs --no-manifest`, then `tar -cf native-android.tar native-dist/android`;
+  - runs `node scripts/build-native-android.mjs --no-manifest`, then `tar -cf native-android.tar native-dist/android`;
   - uploads with `path: native-android.tar`, `archive: false` and `if-no-files-found: error`;
 - `publish.needs` includes `native-android`, and no `publish` step mentions `android`.
 

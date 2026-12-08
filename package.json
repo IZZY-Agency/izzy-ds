@@ -35,7 +35,8 @@
     "test": "vitest run",
     "test:leaks": "node test/leak-check/check.mjs",
     "sync:plugin-skill": "node scripts/sync-plugin-skill.mjs",
-    "build:native:ios": "scripts/build-native-ios.sh"
+    "build:native:ios": "scripts/build-native-ios.sh",
+    "build:native:android": "node scripts/build-native-android.mjs"
   },
   "dependencies": {
     "@csstools/css-tokenizer": "4.0.2",
