@@ -72,7 +72,7 @@ public enum IzzyDSPlanRunner {
             return failed("element snapshot failed: \(error.localizedDescription)", issues, audits: audit.audits)
         }
 
-        var snapshot = "skipped"
+        var outcome: SnapshotOutcome?
         if plan.snapshot.compare {
             // The screenshot must still be of this canvas, in front, alone.
             let now = canvasPresence(app)
@@ -80,11 +80,9 @@ public enum IzzyDSPlanRunner {
                 return failed("gallery canvas not usable before the screenshot: \(problem)", issues, audits: audit.audits)
             }
             let canvas = app.descendants(matching: .any).matching(identifier: got!).firstMatch
-            let outcome = snapshotStep(canvas, unit: unit, plan: plan, record: record)
-            snapshot = outcome.snapshot
-            if let issue = outcome.issue { issues.append(issue) }
+            outcome = snapshotStep(canvas, unit: unit, plan: plan, record: record)
         }
-        return UnitReport(id: unit.id, status: "ran", detail: nil, audits: audit.audits, issues: issues, snapshot: snapshot)
+        return unitReport(id: unit.id, audits: audit.audits, issues: issues, snapshot: outcome)
     }
 
     /// Whether the app is in front, and the identifiers of every element that carries a canvas identifier,
