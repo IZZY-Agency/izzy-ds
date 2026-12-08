@@ -1,9 +1,10 @@
 // Plan 6 Task 4: the Android token output's generate, and the readers of its JSON files.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NameCollisionError } from '../../../src/core/names.js';
-import type { Config } from '../../../src/core/config.js';
+import { parseConfig, type Config } from '../../../src/core/config.js';
+import { loadTokenSource } from '../../../src/tokens/resolve.js';
 import type { GeneratedFile } from '../../../src/core/seams.js';
 import { M3MappingError } from '../../../src/adapters/android/m3-roles.js';
 import { ANDROID_DIST } from '../../../src/adapters/android/options.js';
@@ -88,6 +89,20 @@ describe('androidTokenOutput.generate', () => {
     const err = await androidTokenOutput.generate(set(extra), config()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(NameCollisionError);
     expect([...(err as NameCollisionError).names].sort()).toEqual(['color.text-default', 'color.text.default']);
+  });
+});
+
+describe('the IZZY example tokens', () => {
+  it('standalone letter spacing is a TextUnit in sp, by the default spGroups', async () => {
+    const root = path.join(import.meta.dirname, '../../../examples/izzy');
+    const set = (await loadTokenSource(root)).set;
+    const files = await androidTokenOutput.generate(set, parseConfig(readFileSync(path.join(root, '.izzy-ds/config.json'), 'utf8')));
+    const kt = text(files, `${KT}/DsLetterSpacing.kt`);
+    // izzy.agency em values converted to px at 13px text: .06em → 0.78px, .1em → 1.3px, .15em → 1.95px
+    expect(kt).toContain('val label = 0.78.sp');
+    expect(kt).toContain('val nav = 1.3.sp');
+    expect(kt).toContain('val eyebrow = 1.95.sp');
+    expect(kt).not.toContain('.dp');
   });
 });
 

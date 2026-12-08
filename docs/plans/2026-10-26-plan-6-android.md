@@ -58,7 +58,8 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - Supported DTCG types are `color`, `dimension`, `number`, `duration`, `cubicBezier`, `fontFamily`, `fontWeight` and `typography`. Any other type on a UI token is a build error that names the token.
 - Units:
   - `dimension` `px` → `dp` 1:1, and `rem` → `dp` × 16.
-  - Dimensions in `outputOptions.android.spGroups` (default `["font"]`), and the `fontSize`/`letterSpacing` of `typography` tokens, become `sp` by the same rule.
+  - Dimensions in `outputOptions.android.spGroups` (default `["font", "letter-spacing"]`), and the `fontSize`/`letterSpacing` of `typography` tokens, become `sp` by the same rule.
+    > **2026-12-08:** the default gained `letter-spacing`. Compose takes letter spacing only as a `TextUnit`, so a `Dp` constant in a group of that name has no use, and the IZZY example set must come out usable with no configuration. An explicit `spGroups` is kept as written.
   - `lineHeight` → `.em`.
   - `duration` → integer milliseconds; a non-integral value is an error.
 - **Fonts come from the app.** The home's output never imports an app's `R` class or names a font resource.
@@ -311,7 +312,7 @@ export interface AndroidOutputOptions {   // outputOptions.android — token gen
   brands?: string[];                  // brands the generated theme contains; min 1, unique; default = every resolver brand
   prAppearances: string[];            // default ['light', 'dark']
   appearanceMode: Record<string, 'light' | 'dark'>;  // default { light:'light', dark:'dark', 'high-contrast':'light', 'dark-high-contrast':'dark' }
-  spGroups: string[];                 // default ['font']
+  spGroups: string[];                 // default ['font', 'letter-spacing'] (2026-12-08: Compose letter spacing is a TextUnit)
 }
 export interface AndroidOptions {         // platforms.android.options — per-app settings
   gradleRoot: string;                 // repo-relative dir holding gradlew; default '.'
@@ -478,7 +479,7 @@ Expected: FAIL.
 - [ ] **Step 3: Implement**
 
 - The name transform is `kotlinName` of the part of `platformNames(...).android` after the first `.`.
-- sp applies when the first segment is in `spGroups` (from `outputOptions.android`).
+- sp applies when the first segment is in `spGroups` (from `outputOptions.android`; default `['font', 'letter-spacing']` since 2026-12-08, because Compose takes letter spacing only as a `TextUnit`).
 - Every thrown error is a `TokenValueError` naming the token.
 
 - [ ] **Step 4: Run them to verify they pass**
