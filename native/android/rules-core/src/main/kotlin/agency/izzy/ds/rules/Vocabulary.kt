@@ -290,6 +290,9 @@ val ANIMATION_FUNCTIONS = setOf(
     "AnimatedContent", "AnimatedVisibility", "Crossfade", "Animatable",
 )
 
+/** The [ANIMATION_FUNCTIONS] besides `animate*AsState` that are top-level, never extensions, so never on a value. */
+val TOP_LEVEL_ANIMATION_FUNCTIONS = setOf("updateTransition", "rememberTransition", "rememberInfiniteTransition")
+
 /** The package every [ANIMATION_FUNCTIONS] lives under. */
 const val ANIMATION_PACKAGE = "androidx.compose.animation"
 

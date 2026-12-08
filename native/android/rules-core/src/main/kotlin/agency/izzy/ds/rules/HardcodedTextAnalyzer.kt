@@ -176,9 +176,13 @@ private class TextSinks(file: KtFile) {
      * True when [callee] is one of Compose's [ANIMATION_FUNCTIONS]: bare or on a value (`state.transition.animateFloat`),
      * or imported or qualified from the `androidx.compose.animation…` packages. Another package makes it another function.
      */
-    private fun isComposeAnimation(callee: Callee?): Boolean =
-        callee != null && callee.simpleName in ANIMATION_FUNCTIONS &&
-            (if (callee.exact) callee.name.startsWith("$ANIMATION_PACKAGE.") else true)
+    private fun isComposeAnimation(callee: Callee?): Boolean {
+        if (callee == null || callee.simpleName !in ANIMATION_FUNCTIONS) return false
+        if (callee.exact && !callee.name.startsWith("$ANIMATION_PACKAGE.")) return false
+        // A top-level one is never called on a value: `foreign.animateFloatAsState(…)` is some other function.
+        val topLevel = ANIMATE_AS_STATE.matches(callee.simpleName) || callee.simpleName in TOP_LEVEL_ANIMATION_FUNCTIONS
+        return !topLevel || callee.receiver !is Path.Value
+    }
 
     /** `this` without a label, or labelled with one of [labels]. */
     private fun isOwnThis(receiver: KtExpression?, labels: Set<String>): Boolean {

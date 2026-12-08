@@ -19,13 +19,16 @@ import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 
 /**
  * What a receiver or qualifier path is, as Kotlin reads it without types:
  * - [Value]: a runtime value, whose members and extensions are called (`state.transition`, `this.x`, `f().y`);
  * - [Static]: a package, type or object path, [name] as the file's imports resolve its first segment. [exact] when
  *   that name is fully qualified (through an import, or written with its package), so it is compared in full; a bare
- *   type such as `Arrangement` is compared as written. [isPackage] when every segment is a lower-case package name;
+ *   type such as `Arrangement` is compared as written. [isPackage] when every segment is lower-case and a package is
+ *   in evidence: the path starts with the file's package or an import's, or an upper-case name follows it (`a.b.Text`).
+ *   Capitalisation alone is no proof, and a `?.` chain is never a package;
  * - [Unknown]: a static path longer than any name the rules match ([MAX_NAME_SEGMENTS]).
  */
 internal sealed interface Path {
@@ -74,7 +77,8 @@ internal data class Callee(val name: String, val exact: Boolean, val receiver: P
  *    rules the Compose meaning out;
  * 3. a visible same-file binding (a parameter, a local declared earlier in an enclosing block, a property of an
  *    enclosing class, a top-level property) wins over both;
- * 4. a receiver path rooted in a binding, `it`, `this` or any non-name expression is a value, not a package.
+ * 4. a receiver path rooted in a binding, `it`, `this` or any non-name expression is a value, not a package; so is a
+ *    lower-case path with no package in evidence (see [Path.Static]).
  * Bindings are indexed once per file; a lookup compares text ranges, so nothing walks the tree again.
  */
 internal class Names(file: KtFile) {
@@ -82,6 +86,18 @@ internal class Names(file: KtFile) {
     val imports: Map<String, String> = file.importDirectives
         .filter { !it.isAllUnder && it.importedFqName != null }
         .associate { (it.aliasName ?: it.importedFqName!!.shortName().asString()) to it.importedFqName!!.asString() }
+
+    /**
+     * The packages the file gives evidence of: its own, each explicit import's, and each star import's. A lower-case
+     * path that starts with one of them is a package path.
+     */
+    private val knownPackages: List<List<String>> = buildList {
+        add(file.packageFqName.pathSegments().map { it.asString() })
+        file.importDirectives.forEach { directive ->
+            val name = directive.importedFqName ?: return@forEach
+            add((if (directive.isAllUnder) name else name.parent()).pathSegments().map { it.asString() })
+        }
+    }.filter { it.isNotEmpty() }.distinct()
 
     private val bindings: Map<String, List<KtNamedDeclaration>> by lazy {
         val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
@@ -139,11 +155,16 @@ internal class Names(file: KtFile) {
         return owner
     }
 
-    /** What [expression], a receiver or qualifier, is; walked iteratively, through `.` and `?.`. */
-    fun path(expression: KtExpression?): Path {
+    /**
+     * What [expression], a receiver or qualifier, is; walked iteratively, through `.` and `?.`. [upperSelector] is
+     * true when the receiver is followed by an upper-case name (the call `a.b.Text(…)`), which a qualified name has.
+     */
+    fun path(expression: KtExpression?, upperSelector: Boolean = false): Path {
         val segments = ArrayList<String>()
         var current = expression
+        var safe = false
         while (current is KtQualifiedExpression) {
+            if (current is KtSafeQualifiedExpression) safe = true
             val selector = current.selectorExpression as? KtNameReferenceExpression ?: return Path.Value
             if (segments.size < MAX_NAME_SEGMENTS) segments.add(selector.getReferencedName())
             current = current.receiverExpression
@@ -164,10 +185,15 @@ internal class Names(file: KtFile) {
         return when {
             !lowerRoot -> Path.Static(written, exact = false, isPackage = false)
             segments.any { it.firstOrNull()?.isUpperCase() == true } -> Path.Static(written, exact = true, isPackage = false)
-            segments.size > 1 -> Path.Static(written, exact = true, isPackage = true)
-            else -> Path.Value // a lone lower-case name declared elsewhere: a value
+            segments.size > 1 && !safe && (upperSelector || isKnownPackage(segments)) ->
+                Path.Static(written, exact = true, isPackage = true)
+            else -> Path.Value // a lower-case name declared elsewhere, or a safe chain: a value
         }
     }
+
+    /** True when [segments] start with a package the file names ([knownPackages]). */
+    private fun isKnownPackage(segments: List<String>): Boolean =
+        knownPackages.any { it.size <= segments.size && segments.subList(0, it.size) == it }
 
     /** [call]'s callee, or null when it is not a name or it invokes a same-file binding (`Text: (String) -> Unit`). */
     fun callee(call: KtCallExpression): Callee? {
@@ -176,7 +202,7 @@ internal class Names(file: KtFile) {
             if (binding(name, call) != null) return null
             return imports[name]?.let { Callee(it, true, null) } ?: Callee(name, false, null)
         }
-        val receiver = path((call.parent as KtQualifiedExpression).receiverExpression)
+        val receiver = path((call.parent as KtQualifiedExpression).receiverExpression, name.first().isUpperCase())
         if (receiver is Path.Static && receiver.isPackage) return Callee("${receiver.name}.$name", true, receiver)
         return imports[name]?.let { Callee(it, true, receiver) } ?: Callee(name, false, receiver)
     }

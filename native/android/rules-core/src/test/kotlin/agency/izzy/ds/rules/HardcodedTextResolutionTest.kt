@@ -138,4 +138,27 @@ class HardcodedTextResolutionTest {
 
         assertEquals(listOf("\"Real\""), found)
     }
+
+    @Test
+    fun `N09 reads a lower-case receiver as a value unless a package is in evidence`() {
+        // test input: values declared in another file of the package, a safe chain, and Compose's own names
+        val found = flagged(
+            """
+            package com.example.app
+
+            import androidx.compose.animation.core.animateFloat
+
+            suspend fun a() = inheritedState.snackbarHostState.showSnackbar("Saved")
+            suspend fun b() = ui?.host?.showSnackbar("Undone")
+
+            @Composable
+            fun C() {
+                val scale by inheritedTransition.animateFloat(label = "scale") { 1f }
+                androidx.compose.material3.Text("Hello")
+            }
+            """,
+        )
+
+        assertEquals(listOf("\"Saved\"", "\"Undone\"", "\"Hello\""), found)
+    }
 }

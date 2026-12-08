@@ -100,9 +100,44 @@ class NamesTest {
         assertEquals(Path.Value, receiver("animateFloat()"))
         assertEquals(listOf(Path.Value, Path.Value, Path.Value), calls(file).filter { it.text == "animateFloat()" }.take(3)
             .map { names.callee(it)?.receiver })
-        assertEquals(Path.Static("com.example.anim", true, true), calls(file).filter { it.text == "animateFloat()" }[3]
-            .let { names.callee(it)?.receiver })
+        // N09: capitalisation alone is no proof of a package, so `com.example.anim` is a value here.
+        assertEquals(Path.Value, calls(file).filter { it.text == "animateFloat()" }[3].let { names.callee(it)?.receiver })
         assertEquals(Path.Static("androidx.compose.foundation.layout.WindowInsets.systemBars", true, false), receiver("asPaddingValues"))
         assertEquals(Path.Static("Arrangement.Absolute", false, false), receiver("spacedBy"))
+    }
+
+    @Test
+    fun `N09 reads a lower-case path as a package only on evidence`() {
+        // test input: the file's package, an import's package, a star import, a later upper-case segment
+        val file = parse(
+            """
+            package com.example.app
+
+            import androidx.compose.runtime.remember
+            import kotlinx.coroutines.*
+
+            suspend fun a() {
+                com.example.app.ui.show()
+                androidx.compose.runtime.key()
+                kotlinx.coroutines.delay()
+                androidx.compose.material3.Text()
+                android.widget.Toast.makeText()
+                inheritedState.snackbarHostState.showSnackbar()
+                ui?.host?.showSnackbar()
+                com?.example?.app?.ui?.show()
+            }
+            """.trimIndent(),
+        )
+        val names = Names(file)
+        val receiver = { text: String -> names.callee(call(file, text))?.receiver }
+
+        assertEquals(Path.Static("com.example.app.ui", true, true), receiver("show()"))
+        assertEquals(Path.Static("androidx.compose.runtime", true, true), receiver("key("))
+        assertEquals(Path.Static("kotlinx.coroutines", true, true), receiver("delay("))
+        assertEquals(Path.Static("androidx.compose.material3", true, true), receiver("Text("))
+        assertEquals(Path.Static("android.widget.Toast", true, false), receiver("makeText("))
+        assertEquals(listOf(Path.Value, Path.Value), calls(file).filter { it.text == "showSnackbar()" }
+            .map { names.callee(it)?.receiver })
+        assertEquals(Path.Value, calls(file).filter { it.text == "show()" }[1].let { names.callee(it)?.receiver })
     }
 }
