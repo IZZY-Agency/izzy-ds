@@ -6,12 +6,17 @@
 // can't pass by repairing them; the run folder is removed when the gate ends. Wired into the source stage by
 // run-source.ts once Task 5 lands.
 //
+// The gate builds the project, so the project's own build phases run, and write what they write, as in any build of it.
+//
 // What Xcode 27.0 does (probed 2026-12-08, evidence in the ios-adapter ledger): a plain `xcodebuild build` with
 // SWIFT_EMIT_LOC_STRINGS=YES extracts every target's Swift strings, with empty catalogs too, into
-// `<target>.build/Objects-normal/<arch>/*.stringsdata`; for each catalog it prints `xcstringstool compile --dry-run
-// --output-directory <target>.build <catalog>` (paths unescaped); no xcodebuild switch keeps package resolution off
+// `<target>.build/Objects-normal/<arch>/*.stringsdata`. For each catalog and target it prints `xcstringstool compile
+// --dry-run [options] --output-directory <folder> <catalog>` (paths bare), and, when there is something to compile,
+// echoes the command indented, with the paths backslash-escaped. A local Swift package compiles its catalog in the
+// resource bundle's target (`<project>_<target>-b.build`) and extracts in the code target (`<target>-t.build`); the log's
+// "Target dependency graph" shows the second depending on the first. No xcodebuild switch keeps package resolution off
 // the network, so the gate refuses unless every pinned package is already checked out in its own package folder.
-import { readdir, realpath } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -65,31 +70,88 @@ export function buildFailure(what: string, r: ExecResult, minutes: number): stri
   return `${what} ${how}${tail === '' ? '' : `:\n${tail}`}`;
 }
 
-const COMPILE = 'xcstringstool compile --dry-run --output-directory ';
+// ---- which targets own a catalog (I02) ----
+
+const COMPILE = /xcstringstool compile(?= |$)/;
+const OUTPUT = ' --output-directory ';
+// Longer than two paths of macOS's PATH_MAX, escaped: such a line is not read, and so is an error.
+const MAX_RECORD_CHARS = 16 * 1024;
+
+export interface CompileRecord {
+  line: string;
+  /** Each way the line reads as a folder and a catalog: paths hold spaces, so only the disk can tell which one it is. */
+  splits: { dir: string; catalog: string }[];
+}
+
+/** Every line of a build log that names `xcstringstool compile`, whatever options it has. */
+export function compileRecords(log: string): CompileRecord[] {
+  const records: CompileRecord[] = [];
+  for (const raw of log.split('\n')) {
+    const line = raw.trimEnd();
+    if (!COMPILE.test(line)) continue;
+    const splits: CompileRecord['splits'] = [];
+    // An indented line is the echo of the command, escaped for a shell; the others hold the paths as they are.
+    const text = line.length > MAX_RECORD_CHARS ? '' : /^\s/.test(line) ? line.replace(/\\(.)/g, '$1') : line;
+    const at = text.indexOf(OUTPUT);
+    if (at >= 0) {
+      const rest = text.slice(at + OUTPUT.length);
+      for (let i = rest.indexOf(' /'); i >= 0; i = rest.indexOf(' /', i + 1)) {
+        if (rest.endsWith('.xcstrings')) splits.push({ dir: rest.slice(0, i), catalog: rest.slice(i + 1) });
+      }
+    }
+    records.push({ line, splits });
+  }
+  return records;
+}
+
+/** The one reading of a record whose folder is in this run's DerivedData and whose catalog is a file, or undefined. */
+async function resolveRecord(record: CompileRecord, realDerived: string): Promise<{ dir: string; catalog: string } | undefined> {
+  const found: { dir: string; catalog: string }[] = [];
+  for (const split of record.splits) {
+    try {
+      const dir = await realpath(split.dir);
+      const catalog = await realpath(split.catalog);
+      if (isInside(realDerived, dir) && (await stat(dir)).isDirectory() && (await stat(catalog)).isFile()) found.push({ dir, catalog });
+    } catch {
+      // not a path on this disk: not this reading
+    }
+  }
+  return found.length === 1 ? found[0] : undefined;
+}
+
+const targetKey = (project: string, target: string) => `${project}\n${target}`;
+
+/** Each target's dependencies inside its own project, as the log's "Target dependency graph" lists them. */
+function addDependencies(graph: Map<string, Set<string>>, log: string): void {
+  let from: { project: string; target: string } | undefined;
+  for (const line of log.split('\n')) {
+    const target = /^\s+Target '(.+)' in project '(.+)'(?: \(no dependencies\))?\s*$/.exec(line);
+    if (target !== null) {
+      from = { target: target[1]!, project: target[2]! };
+      continue;
+    }
+    const on = /^\s+➜ Explicit dependency on target '(.+)' in project '(.+)'\s*$/.exec(line);
+    if (on === null || from === undefined || on[2] !== from.project) continue;
+    const key = targetKey(from.project, from.target);
+    graph.set(key, (graph.get(key) ?? new Set()).add(on[1]!));
+  }
+}
+
+const BUNDLE_DIR = /^(.+)-b\.build$/;
 
 /**
- * The catalogs a build log shows Xcode compiling, each with the target folders it compiles them into, as the log spells
- * the paths. Xcode doesn't escape spaces in these lines, so a line is split where the folder (`….build`) ends and the
- * catalog (`/….xcstrings`) begins; a line that splits in more than one place is skipped, and its catalog then has no
- * owner, which the gate reports.
+ * The folder of the code target that extracts a local package's strings, for the folder of the resource bundle that
+ * compiles its catalog: the bundle is `<project>_<target>`, the graph shows that target depending on it, and the two
+ * folders are siblings. Undefined when the build doesn't show all three.
  */
-export function catalogOwners(log: string): Map<string, string[]> {
-  const owners = new Map<string, string[]>();
-  for (const line of log.split('\n')) {
-    const at = line.indexOf(COMPILE);
-    if (at < 0) continue;
-    const rest = line.slice(at + COMPILE.length).trimEnd();
-    if (!rest.endsWith('.xcstrings')) continue;
-    const splits: number[] = [];
-    for (let i = rest.indexOf('.build /'); i >= 0; i = rest.indexOf('.build /', i + 1)) splits.push(i + '.build'.length);
-    if (splits.length !== 1) continue;
-    const dir = rest.slice(0, splits[0]);
-    const catalog = rest.slice(splits[0]! + 1);
-    const dirs = owners.get(catalog) ?? [];
-    if (!dirs.includes(dir)) dirs.push(dir);
-    owners.set(catalog, dirs);
-  }
-  return owners;
+async function codeFolderOf(bundleDir: string, graph: Map<string, Set<string>>): Promise<string | undefined> {
+  const bundle = BUNDLE_DIR.exec(path.basename(bundleDir))![1]!;
+  const project = path.basename(path.dirname(path.dirname(bundleDir))).replace(/\.build$/, '');
+  if (!bundle.startsWith(`${project}_`)) return undefined;
+  const target = bundle.slice(project.length + 1);
+  if (graph.get(targetKey(project, target))?.has(bundle) !== true) return undefined;
+  const dir = path.join(path.dirname(bundleDir), `${target}-t.build`);
+  return (await stat(dir).then((s) => s.isDirectory(), () => false)) ? dir : undefined;
 }
 
 // ---- the catalogs ----
@@ -373,7 +435,8 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
     const derivedData = path.join(runAbs, 'DerivedData');
     const minutes = options.timeouts.buildMinutes;
     const xcodebuild = path.join(developerDir, 'usr/bin/xcodebuild');
-    const logged = new Map<string, string[]>();
+    const records: CompileRecord[] = [];
+    const graph = new Map<string, Set<string>>();
     let buildMs = 0;
     for (const b of options.catalogBuilds) {
       const args = [
@@ -389,26 +452,37 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
         await writeTimings(root, buildMs);
         return [errorUnit(buildFailure(`xcodebuild build of scheme ${b.scheme} for ${b.destination}`, r, minutes))];
       }
-      for (const [catalog, dirs] of catalogOwners(r.stdout)) logged.set(catalog, [...(logged.get(catalog) ?? []), ...dirs]);
+      for (const record of compileRecords(r.stdout)) records.push(record);
+      addDependencies(graph, r.stdout);
     }
     await writeTimings(root, buildMs);
 
-    // 3. Each catalog's owner targets, from the log, as real folders inside the run's DerivedData (I02).
+    // 3. Each catalog's owner targets, from the log, as real folders inside the run's DerivedData (I02). A line the gate
+    //    can't read could be any catalog's owner, so no catalog is judged on the others.
     const realDerived = await realpath(derivedData).catch(() => derivedData);
     const owners = new Map<string, Set<string>>();
-    for (const [catalog, dirs] of logged) {
-      const real = await realpath(catalog).catch(() => undefined);
-      if (real === undefined) continue;
-      for (const d of dirs) {
-        const dir = await realpath(d).catch(() => undefined);
-        if (dir === undefined || !isInside(realDerived, dir)) continue; // a package checkout's or another build's: not ours
-        owners.set(real, (owners.get(real) ?? new Set()).add(dir));
+    const unjudged = new Map<string, string>(); // a local package's catalog → the resource bundle with no code target
+    for (const record of records) {
+      const read = await resolveRecord(record, realDerived);
+      if (read === undefined) {
+        const line = record.line.length > LINE_CHARS ? `${record.line.slice(0, LINE_CHARS)}…` : record.line;
+        return [errorUnit(`the build log of Xcode names "xcstringstool compile" on a line the gate can't read as a folder of its own build and a catalog, so it can't tell which targets own each catalog (it knows the lines of Xcode ${PINNED_XCODE}):\n${line}`)];
       }
+      let dir: string | undefined = read.dir;
+      if (BUNDLE_DIR.test(path.basename(dir))) {
+        dir = await codeFolderOf(read.dir, graph);
+        if (dir === undefined) unjudged.set(read.catalog, BUNDLE_DIR.exec(path.basename(read.dir))![1]!);
+      }
+      if (dir !== undefined) owners.set(read.catalog, (owners.get(read.catalog) ?? new Set()).add(dir));
     }
     const ownedBy = new Map<string, string[]>();
     for (const rel of committed.keys()) {
-      const dirs = [...(owners.get(await resolveInside(root, rel)) ?? [])].sort();
-      if (dirs.length === 0) {
+      const abs = await resolveInside(root, rel);
+      const bundle = unjudged.get(abs);
+      const dirs = [...(owners.get(abs) ?? [])].sort();
+      if (bundle !== undefined) {
+        results.set(rel, errorUnit(`${rel} is a catalog of a local Swift package, which this version can't judge here: the build doesn't show which target's strings belong to its resource bundle ${bundle}`, catalogUnit(rel)));
+      } else if (dirs.length === 0) {
         results.set(rel, errorUnit(`no build in catalogBuilds compiles ${rel}: Xcode ${PINNED_XCODE}'s build log has no "xcstringstool compile" line for it, so the gate can't tell which target's strings belong in it`, catalogUnit(rel)));
       } else {
         ownedBy.set(rel, dirs);

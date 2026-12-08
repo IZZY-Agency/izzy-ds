@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  CATALOG_GATE_DIR, CATALOG_SOURCE_PACKAGES, buildFailure, catalogOwners, runCatalogGate,
+  CATALOG_GATE_DIR, CATALOG_SOURCE_PACKAGES, buildFailure, compileRecords, runCatalogGate,
 } from '../../../../src/adapters/ios/catalog/gate.js';
 import type { IosDeps } from '../../../../src/adapters/ios/deps.js';
 import type { Exec, ExecResult } from '../../../../src/adapters/ios/exec.js';
@@ -47,13 +47,14 @@ interface Target { name: string; catalogs: string[]; stringsdata: Record<string,
 const real = () => JSON.parse(readFileSync(path.join(FIXTURES, 'App.stringsdata'), 'utf8')) as Record<string, unknown>;
 
 /** The fake tools. `sync` edits the temp catalog copies xcstringstool was given. */
-function tools(root: string, opts: { build?: ExecResult; sync?: (catalog: Record<string, unknown>, copy: string) => void; targets?: Target[]; log?: boolean } = {}) {
+function tools(root: string, opts: { build?: ExecResult; sync?: (catalog: Record<string, unknown>, copy: string) => void; targets?: Target[]; log?: boolean; replay?: (derivedData: string) => string } = {}) {
   const calls: Call[] = [];
   const targets = opts.targets ?? [{ name: 'App', catalogs: [CATALOG], stringsdata: { App: 'ios/App/App.swift', Gone: 'ios/App/Gone.swift' } }];
   const exec: Exec = async (file, args, o) => {
     calls.push({ file, args, cwd: o.cwd, env: o.env, timeoutMs: o.timeoutMs });
     if (path.basename(file) === 'xcodebuild') {
       const dd = args[args.indexOf('-derivedDataPath') + 1]!;
+      if (opts.replay !== undefined) return ok(opts.replay(dd));
       const lines: string[] = [];
       for (const t of targets) {
         const dir = path.join(dd, 'Build/Intermediates.noindex/App.build/Debug-iphonesimulator', `${t.name}.build`);
@@ -371,14 +372,187 @@ describe('ownership (I02)', () => {
     expect(syncs(calls)).toEqual([]);
   });
 
-  it('catalogOwners reads the real Xcode 27.0 log lines, with unescaped spaces', () => {
-    const log = readFileSync(path.join(FIXTURES, 'build-log.txt'), 'utf8');
-    const owners = catalogOwners(log);
-    expect([...owners.keys()].map((c) => c.split('/').slice(-2).join('/')).sort()).toEqual(['App/Localizable.xcstrings', 'Kit/Localizable.xcstrings']);
-    for (const [catalog, dirs] of owners) {
-      expect(catalog).toContain('probe space/');
-      expect(dirs.map((d) => path.basename(d))).toEqual([`${catalog.split('/').at(-2)}.build`]);
+  it('compileRecords reads the real Xcode 27.0 log lines, with unescaped spaces', () => {
+    const records = compileRecords(readFileSync(path.join(FIXTURES, 'build-log.txt'), 'utf8'));
+    expect(records.map((r) => r.splits.map((x) => `${path.basename(x.dir)} ${x.catalog.split('/').slice(-3).join('/')}`).join('|')).sort()).toEqual([
+      'App.build probe space/App/Localizable.xcstrings', 'Kit.build probe space/Kit/Localizable.xcstrings',
+    ]);
+  });
+});
+
+// The real lines of one gate run on the probe (build-log-packages.txt), replayed on a temp repo: its paths become the
+// repo's and the run's own DerivedData, and the extraction files are the real ones' shape in the folders Xcode used.
+const ODD = 'Odd/It\'s (odd) & $x [1] "q".build /Odd.xcstrings';
+const PROBE = {
+  app: 'App/Localizable.xcstrings', errors: 'App/Errors.xcstrings', kit: 'Kit/Localizable.xcstrings', shared: 'Shared/Shared.xcstrings',
+  odd: ODD, screens: 'Modules/Sources/Screens/Resources/Localizable.xcstrings',
+  settings: 'Modules/Sources/Settings-UI/Resources/Localizable.xcstrings', core: 'Core Folder/Sources/Core_UI/Resources/Localizable.xcstrings',
+};
+const FOLDERS = {
+  App: 'Probe.build/Debug-iphonesimulator/App.build', Kit: 'Probe.build/Debug-iphonesimulator/Kit.build',
+  Screens: 'Modules.build/Debug-iphonesimulator/Screens-t.build', ScreensBundle: 'Modules.build/Debug-iphonesimulator/Modules_Screens-b.build',
+  Settings: 'Modules.build/Debug-iphonesimulator/Settings-UI-t.build', SettingsBundle: 'Modules.build/Debug-iphonesimulator/Modules_Settings-UI-b.build',
+  Core: 'Core-Kit.build/Debug-iphonesimulator/Core_UI-t.build', CoreBundle: 'Core-Kit.build/Debug-iphonesimulator/Core-Kit_Core_UI-b.build',
+};
+const unitsByCatalog = (units: { unit: string; outcome: string }[]) => Object.fromEntries(units.map((u) => [u.unit.slice('ios:source:catalog:'.length), u.outcome]));
+
+function probeRepo(): string {
+  const root = repo(false);
+  for (const rel of Object.values(PROBE)) {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), readFileSync(path.join(FIXTURES, 'synced.xcstrings')));
+  }
+  return root;
+}
+
+function probeCtx(root: string): AdapterContext<IosOptions> {
+  const c = ctx(root);
+  c.config.platforms.ios!.translations = ['**/*.xcstrings'];
+  return c;
+}
+
+/** Replays the real log. `extracted` names the folders that get a .stringsdata (named after the folder's key). */
+function replayProbe(root: string, opts: { edit?: (log: string) => string; extracted?: (keyof typeof FOLDERS)[] } = {}) {
+  const extracted = opts.extracted ?? ['App', 'Kit', 'Screens', 'Settings', 'Core'];
+  const escaped = (p: string) => p.replaceAll(' ', '\\ ');
+  return (derivedData: string): string => {
+    const intermediates = path.join(derivedData, 'Build/Intermediates.noindex');
+    for (const key of Object.keys(FOLDERS) as (keyof typeof FOLDERS)[]) {
+      mkdirSync(path.join(intermediates, FOLDERS[key], 'Objects-normal/arm64'), { recursive: true });
+      if (extracted.includes(key)) {
+        writeFileSync(path.join(intermediates, FOLDERS[key], 'Objects-normal/arm64', `${key}.stringsdata`), JSON.stringify({ ...real(), source: path.join(root, 'ios/App/App.swift') }));
+      }
     }
+    const log = readFileSync(path.join(FIXTURES, 'build-log-packages.txt'), 'utf8');
+    const fixtureDD = '/tmp/probe space/.izzy-ds/cache/ios/catalog-gate/run-00000000-1-00000000/DerivedData';
+    const replaced = log.replaceAll(fixtureDD, derivedData).replaceAll(escaped(fixtureDD), escaped(derivedData))
+      .replaceAll('/tmp/probe space/', `${root}/`).replaceAll(escaped('/tmp/probe space/'), escaped(`${root}/`));
+    return opts.edit?.(replaced) ?? replaced;
+  };
+}
+const syncedFor = (calls: Call[]) => Object.fromEntries(syncs(calls).map((c) => [path.basename(path.dirname(c.args[2]!)), syncedData(c)]));
+const indexOfCopy = (rel: string) => String(Object.values(PROBE).sort().indexOf(rel));
+
+describe('compile lines (J04)', () => {
+  it('reads every owner of the real log: options before --output-directory, both line forms, a path holding ".build /"', async () => {
+    const root = probeRepo();
+    const { exec, calls } = tools(root, { replay: replayProbe(root) });
+    const units = await runCatalogGate(probeCtx(root), deps(exec));
+    expect(unitsByCatalog(units)).toEqual(Object.fromEntries(Object.values(PROBE).map((rel) => [rel, 'pass'])));
+    const data = syncedFor(calls);
+    expect(data[indexOfCopy(PROBE.kit)]).toEqual(['Kit.stringsdata']);
+    expect(data[indexOfCopy(PROBE.shared)]).toEqual(['App.stringsdata', 'Kit.stringsdata']);
+    expect(data[indexOfCopy(PROBE.odd)]).toEqual(['App.stringsdata']);
+  });
+
+  it.each([
+    ['cut short', (log: string) => log.replace(/^(ExecuteExternalTool .*Kit\.build .*\/Shared\/Shared\.xc)strings$/m, '$1').replace(/^ +\S+xcstringstool compile .*Shared\.xcstrings$/m, ''), 'Shared/Shared.xc'],
+    ['into a folder outside the run', (log: string) => log.replace(/(--force-build-all-strings --output-directory )[^\n]*Kit\.build (?=[^\n]*Shared\.xcstrings)/, '$1/tmp/elsewhere/Kit.build '), '/tmp/elsewhere/Kit.build'],
+    ['with no --output-directory', (log: string) => `${log}\n+ xcrun xcstringstool compile --help\n`, 'xcstringstool compile --help'],
+  ])('a line naming the compiler that is %s is an error naming it, never a pass on the other owners', async (_, edit, named) => {
+    const root = probeRepo();
+    const { exec, calls } = tools(root, { replay: replayProbe(root, { edit }) });
+    const units = await runCatalogGate(probeCtx(root), deps(exec));
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: BUILD_UNIT, outcome: 'error' });
+    expect(units[0]!.detail).toContain(named);
+    expect(syncs(calls)).toEqual([]);
+    expect(runFolders(root)).toEqual([]);
+  });
+
+  it('bounds an unreadable line, whatever its length', async () => {
+    const root = probeRepo();
+    const edit = (log: string) => `${log}\nxcstringstool compile ${'/x'.repeat(100_000)}\n`;
+    const units = await runCatalogGate(probeCtx(root), deps(tools(root, { replay: replayProbe(root, { edit }) }).exec));
+    expect(units[0]).toMatchObject({ unit: BUILD_UNIT, outcome: 'error' });
+    expect(units[0]!.detail!.length).toBeLessThan(3000);
+  });
+
+  it('a compiled catalog the translations globs leave out (a remote package\'s) takes no part and is no error', async () => {
+    const root = probeRepo();
+    const c = probeCtx(root);
+    c.config.platforms.ios!.translations = ['App/*.xcstrings'];
+    const units = await runCatalogGate(c, deps(tools(root, { replay: replayProbe(root) }).exec));
+    expect(unitsByCatalog(units)).toEqual({ [PROBE.errors]: 'pass', [PROBE.app]: 'pass' });
+  });
+});
+
+describe('local Swift packages (J01)', () => {
+  it('judges a package catalog by the code target the dependency graph shows depending on its resource bundle', async () => {
+    const root = probeRepo();
+    const { exec, calls } = tools(root, {
+      replay: replayProbe(root),
+      sync: (doc, copy) => { if (copy.includes(`${path.sep}${indexOfCopy(PROBE.screens)}${path.sep}`)) (doc.strings as Record<string, unknown>)['screens.new'] = {}; },
+    });
+    const units = await runCatalogGate(probeCtx(root), deps(exec));
+    const screens = units.find((u) => u.unit.endsWith(PROBE.screens))!;
+    expect(screens.outcome).toBe('fail');
+    expect(screens.findings.map((f) => [f.rule, f.symbol])).toEqual([['ios/catalog-out-of-date', 'screens.new']]);
+    const data = syncedFor(calls);
+    expect(data[indexOfCopy(PROBE.screens)]).toEqual(['Screens.stringsdata']); // not Settings-UI's, which Screens depends on
+    expect(data[indexOfCopy(PROBE.settings)]).toEqual(['Settings.stringsdata']);
+    expect(data[indexOfCopy(PROBE.core)]).toEqual(['Core.stringsdata']);
+  });
+
+  // The package's own committed catalog and its real extraction files. This sync adds each key of the files it is given,
+  // as xcstringstool did on the real run.
+  it.each([['Screens', 'pass', []], ['Screens-new-key', 'fail', [['ios/catalog-out-of-date', 'screens.new.key']]]])('with the real %s.stringsdata the package catalog gives %s', async (file, outcome, findings) => {
+    const root = probeRepo();
+    writeFileSync(path.join(root, PROBE.screens), JSON.stringify({ sourceLanguage: 'en', strings: { 'screens.subtitle': {}, 'screens.title': {} }, version: '1.0' }));
+    mkdirSync(path.join(root, 'Modules/Sources/Screens'), { recursive: true });
+    writeFileSync(path.join(root, 'Modules/Sources/Screens/Screens.swift'), '// test input\n');
+    const replay = replayProbe(root, { extracted: ['App', 'Kit', 'Settings', 'Core'] });
+    const { exec, calls } = tools(root, {
+      replay: (dd) => {
+        const log = replay(dd);
+        const objects = path.join(dd, 'Build/Intermediates.noindex', FOLDERS.Screens, 'Objects-normal');
+        const data = readFileSync(path.join(FIXTURES, `${file}.stringsdata`), 'utf8').replace('/tmp/probe space/', `${root}/`);
+        writeFileSync(path.join(objects, 'arm64/Screens.stringsdata'), data);
+        mkdirSync(path.join(objects, 'x86_64'), { recursive: true });
+        writeFileSync(path.join(objects, 'x86_64/ExtractedAppShortcutsMetadata.stringsdata'), readFileSync(path.join(FIXTURES, 'ExtractedAppShortcutsMetadata.stringsdata')));
+        return log;
+      },
+    });
+    const withKeys: Exec = async (cmd, args, o) => {
+      if (args[0] === 'xcstringstool') {
+        const doc = JSON.parse(readFileSync(args[2]!, 'utf8')) as { strings: Record<string, unknown> };
+        for (const f of args.slice(args.indexOf('--stringsdata') + 1)) {
+          const { tables } = JSON.parse(readFileSync(f, 'utf8')) as { tables?: { Localizable?: { key: string }[] } };
+          if (f.includes('Screens')) for (const { key } of tables?.Localizable ?? []) doc.strings[key] ??= {};
+        }
+        writeFileSync(args[2]!, JSON.stringify(doc));
+      }
+      return exec(cmd, args, o);
+    };
+    const units = await runCatalogGate(probeCtx(root), deps(withKeys));
+    const screens = units.find((u) => u.unit.endsWith(PROBE.screens))!;
+    expect(screens.outcome).toBe(outcome);
+    expect(screens.findings.map((f) => [f.rule, f.symbol])).toEqual(findings);
+    // App Intents' file has a source that is no path: it is never handed to the sync
+    expect(syncedFor(calls)[indexOfCopy(PROBE.screens)]).toEqual(['Screens.stringsdata']);
+  });
+
+  it.each([
+    ['the graph shows no code target for the bundle', (log: string) => log.replace(/Target 'Screens' in project 'Modules'\n( +➜ .*\n)+/, "Target 'Screens' in project 'Modules' (no dependencies)\n"), undefined],
+    ['the code target left no folder', undefined, 'Screens'],
+  ])('when %s, the package catalog is an error saying this version can\'t judge it', async (_, edit, drop) => {
+    const root = probeRepo();
+    const replay = replayProbe(root, edit === undefined ? {} : { edit });
+    const { exec, calls } = tools(root, {
+      replay: (dd) => {
+        const log = replay(dd);
+        if (drop !== undefined) renameSync(path.join(dd, 'Build/Intermediates.noindex', FOLDERS.Screens), path.join(dd, 'Build/Intermediates.noindex/elsewhere'));
+        return log;
+      },
+    });
+    const units = await runCatalogGate(probeCtx(root), deps(exec));
+    const screens = units.find((u) => u.unit.endsWith(PROBE.screens))!;
+    expect(screens.outcome).toBe('error');
+    expect(screens.detail).toContain(PROBE.screens);
+    expect(screens.detail).toContain('local Swift package');
+    expect(screens.detail).not.toContain('.stringsdata');
+    expect(syncedFor(calls)[indexOfCopy(PROBE.screens)]).toBeUndefined();
+    expect(units.find((u) => u.unit.endsWith(PROBE.settings))!.outcome).toBe('pass');
   });
 });
 
