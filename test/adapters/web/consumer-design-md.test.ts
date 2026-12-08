@@ -1,8 +1,12 @@
 // Issue #97 finding 1, end to end: a web consumer set up from a real local home passes its own `izzy-ds check` at the
 // level its setup gives it, and at baseline. `init --scaffold --role consumer`, `adopt --home` and `sync` write a copy of
-// the home's DESIGN.md and sidecar at the consumer's root, where impeccable's lookup finds them (consumerCopies); the web
-// check judges drift against that copy and accepts it, and core:freshness:home-artifact fails a copy that differs from
-// the pinned artifact by one byte, naming it and the sync to run.
+// the home's DESIGN.md and sidecar at the consumer's root (and beside a package folder), where impeccable's lookup finds
+// them (consumerCopies); the web check judges drift against that copy (a colour its palette lacks is a finding), and
+// accepts a copy only when the same run verified it against the pinned artifact: a copy edited by one byte is an error
+// unit in every selection (core:freshness:home-artifact when it runs, else web:source:design-md:<file>), naming the file
+// and the steps that restore it, and adopt --baseline refuses to plan over it.
+// This is an integration test with the tools preinstalled: it does not prove package installation, a lockfile change,
+// the launcher resolving from a clean checkout, or the consumer resolving its dependencies on its own.
 // The commands are the real ones (initCommand, adoptCommand, applyCommand, checkCommand) with the real registered
 // adapters; the apply's `run` steps (the package manager's install) go to a fake runner, and the project links the kit's
 // node_modules, so the web tools resolve as they do in the repo and nothing reaches the network. Test inputs: the home is
@@ -56,12 +60,16 @@ beforeAll(async () => {
 }, 120_000);
 beforeEach(() => isolateGit());
 
-function consumer(): Consumer {
+// `app`: the folder the React app sits in ('.' at the root; 'app' for a monorepo-like layout whose root holds only the
+// home's copy and the app folder, review codex-1 F12's nested copies)
+function consumer(app = '.'): Consumer {
   const root = realpathSync(tempDir('izzy-ds-consumer-check-'));
-  cpSync(fixture('web-install-react'), root, { recursive: true });
-  appendFileSync(path.join(root, '.gitignore'), `${HOME_URL}/\n`);
+  const appDir = path.join(root, app);
+  cpSync(fixture('web-install-react'), appDir, { recursive: true });
+  if (app !== '.') rmSync(path.join(appDir, '.gitignore'), { force: true });
+  appendFileSync(path.join(root, '.gitignore'), `${app === '.' ? '' : 'node_modules/\n'}${HOME_URL}/\n`);
   cpSync(homeSrc, path.join(root, HOME_URL), { recursive: true });
-  symlinkSync(realpathSync(path.join(packageRoot(), 'node_modules')), path.join(root, 'node_modules'), 'dir');
+  symlinkSync(realpathSync(path.join(packageRoot(), 'node_modules')), path.join(appDir, 'node_modules'), 'dir');
   git(root, 'init', '-q', '-b', 'main');
   return { root, env: { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') } };
 }
@@ -133,6 +141,27 @@ describe('a web consumer set up by init --scaffold --role consumer', { timeout: 
     expect(r.code, r.out).toBe(0);
   });
 
+  // review codex-1 F12: the drift check demonstrably runs on the synced copy: a colour the copy's palette holds passes,
+  // one it doesn't is a design-system-color finding, which impeccable reports only from a DESIGN.md it loaded
+  it('reports a colour the synced DESIGN.md does not hold, and not one it holds', async () => {
+    const doc = readFileSync(path.join(c.root, 'DESIGN.md'), 'utf8');
+    const held = /#[0-9a-fA-F]{6}\b/.exec(doc)![0];
+    const off = '#ff00ff'; // test input: magenta, far from every colour of the basic fixture's palette
+    expect(doc.toLowerCase()).not.toContain(off);
+    const file = 'src/drift.css';
+    try {
+      writeFileSync(path.join(c.root, file), `/* Test input */\n.held {\n  color: ${held};\n}\n`);
+      const ok = await checked(c, { tier: 'pr', stage: ['source'] });
+      expect(ok.out).toContain(`web/registry-only  ${file}:3`); // the source stage read the file
+      expect(ok.out).not.toContain('design-system-color'); // the raw hex still fails registry-only and stylelint
+      writeFileSync(path.join(c.root, file), `/* Test input */\n.drift {\n  color: ${off};\n}\n`);
+      const r = await checked(c, { tier: 'pr', stage: ['source'] });
+      expect(r.out).toContain(`web/impeccable/design-system-color  ${file}:3  Color outside DESIGN.md: Undocumented color ${off} is outside DESIGN.md colors`);
+    } finally {
+      rmSync(path.join(c.root, file), { force: true });
+    }
+  });
+
   it('restores an edited copy by the steps its error prints: delete it, sync, apply; the next check passes', async () => {
     const copy = 'DESIGN.md';
     const original = bytes(c, copy);
@@ -168,5 +197,31 @@ describe('a web consumer set up by adopt --home', { timeout: SLOW }, () => {
     const atBaseline = await checked(c);
     expect(atBaseline.code, atBaseline.out).toBe(0);
     expect(atBaseline.out).not.toContain('design-md');
+  });
+});
+
+// Review codex-1 F12: the copies beside a package folder (`app/DESIGN.md` and its sidecar, which impeccable's lookup finds
+// before the root's) are verified like the root's: a tampered one is an error in a source-only check, and adopt
+// --baseline refuses to plan over it.
+describe('a web consumer whose app is in a package folder, set up by adopt --home --package-dir app', { timeout: SLOW }, () => {
+  it.each(COPIES)('fails check --stage source and refuses adopt --baseline on the nested copy app/%s edited by one byte', async (copy) => {
+    isolateGit();
+    const c = consumer('app');
+    await planned(c, (io) => adoptCommand({ ...SETUP, packageDir: 'app' }, io));
+    await applied(c);
+    const nested = `app/${copy}`;
+    expect(bytes(c, nested)).toEqual(bytes(c, `${HOME_DIR}/${copy}`));
+    const clean = await checked(c, { tier: 'pr', stage: ['source'] });
+    expect(clean.code, clean.out).toBe(0);
+    const edited = Buffer.from(bytes(c, nested));
+    edited[edited.length - 2] ^= 0x01; // test input: one bit of one byte flipped
+    writeFileSync(path.join(c.root, nested), edited);
+    const r = await checked(c, { tier: 'pr', stage: ['source'] });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain(`web:source:design-md:${nested}  ${nested} is a copy of the home's ${path.posix.basename(copy)} that this run can't vouch for: it doesn't match the pinned home's artifact`);
+    const io = fakeIO(c.root, c.env);
+    expect(await adoptCommand({ baseline: true, reason: 'Ana: test input' }, io), said(io)).toBe(2);
+    expect(said(io)).toContain("the baseline can't be recorded while checks error: core:freshness:home-artifact");
+    expect(readFileSync(path.join(c.root, '.izzy-ds/config.json'), 'utf8')).not.toContain('"baseline"');
   });
 });
