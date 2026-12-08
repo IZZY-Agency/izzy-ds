@@ -23,6 +23,66 @@ export const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 export const ATF_CHECK = /^[A-Za-z][A-Za-z0-9_]*$/;
 
 const MAX_FILE = 4 * 1024 * 1024;
+
+/** The caps of one run's reads, over every folder it reads and every screenshot it checks. */
+export interface ReadLimits {
+  entries: number; // files and folders walked
+  bytes: number; // bytes read: result, plan and gallery JSON, and screenshots
+  diagnostics: number; // problem texts kept
+}
+/**
+ * Sized from the largest run Plan 6 foresees: its largest worked matrix is 42 configurations (plan, Task 7), and a run
+ * of a large design system is taken as 500 component states, so 21,000 units per engine. Both engines write a result
+ * and a PNG per unit: 84,000 files, plus their folders, under 100,000 entries. A result is a few KiB and a capture of a
+ * phone screen well under 40 KiB on average: 84,000 × 48 KiB ≈ 3.9 GiB, under 4 GiB. One problem per walked file is
+ * possible, but past 1,000 kept texts more say nothing new.
+ */
+export const RUN_LIMITS: ReadLimits = { entries: 100_000, bytes: 4 * 1024 ** 3, diagnostics: 1_000 };
+
+/** What a run has read so far; past a cap, nothing more is read and `exceeded()` names the cap. */
+export class ReadBudget {
+  private entries = 0;
+  private bytes = 0;
+  private notes = 0;
+  private over: 'entries' | 'bytes' | null = null;
+  dropped = 0; // problem texts not kept
+  readonly limits: ReadLimits;
+  constructor(limits: ReadLimits = RUN_LIMITS) {
+    this.limits = limits;
+  }
+  /** One more file or folder walked; false once the cap is passed. */
+  entry(): boolean {
+    if (this.over !== null) return false;
+    this.entries += 1;
+    if (this.entries > this.limits.entries) this.over = 'entries';
+    return this.over === null;
+  }
+  /** The most a read may take now (0: none); a read past it is too large for the run. */
+  allowance(): number {
+    if (this.over !== null) return 0;
+    return Math.max(0, this.limits.bytes - this.bytes);
+  }
+  /** `n` bytes read; `pastIt`: the read wanted more than the allowance gave. */
+  spend(n: number, pastIt = false): void {
+    this.bytes += n;
+    if (pastIt || this.bytes > this.limits.bytes) this.over ??= 'bytes';
+  }
+  /** Whether one more problem text may be kept. */
+  note(): boolean {
+    this.notes += 1;
+    if (this.notes > this.limits.diagnostics) this.dropped += 1;
+    return this.notes <= this.limits.diagnostics;
+  }
+  /** Which caps were passed, as the run's error text; null when none was. */
+  exceeded(): string | null {
+    const out: string[] = [];
+    if (this.over === 'entries') out.push(`more than ${this.limits.entries} files and folders`);
+    if (this.over === 'bytes') out.push(`more than ${this.limits.bytes} bytes`);
+    if (this.dropped > 0) out.push(`more than ${this.limits.diagnostics} problems (${this.dropped} not kept)`);
+    return out.length === 0 ? null : `the run's files passed izzy-ds's read budget: ${out.join('; ')}; what was not read is an error for its units`;
+  }
+}
+const BUDGET_NOTE = 'one of more problems than izzy-ds keeps for a run';
 const MAX_DEPTH = 8;
 const text = z.string().min(1);
 // a part of a unit's identity: no NUL, the separator of resultFile's hash input
@@ -165,6 +225,7 @@ export async function readRunFolder(
   dir: string,
   runId: string,
   engine: 'jvm' | 'emulator',
+  budget: ReadBudget = new ReadBudget(),
 ): Promise<RunFolderRead> {
   const read = emptyRead();
   let top: string;
@@ -188,17 +249,18 @@ export async function readRunFolder(
     try {
       entries = await readdir(path.join(top, ...relDir.split('/').filter(Boolean)), { withFileTypes: true });
     } catch (err) {
-      read.problems.push(`${relDir || '.'}: can't be listed (${errCode(err) ?? (err as Error).message})`);
+      problem('run', null, `${relDir || '.'}: can't be listed (${errCode(err) ?? (err as Error).message})`);
       return;
     }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (!budget.entry()) return;
       const rel = relDir === '' ? e.name : `${relDir}/${e.name}`;
       if (e.isSymbolicLink()) {
-        read.problems.push(`${rel}: a link in the run folder; the kit writes files, never links, so it is not read`);
+        problem('run', null, `${rel}: a link in the run folder; the kit writes files, never links, so it is not read`);
         continue;
       }
       if (e.isDirectory()) {
-        if (depth >= MAX_DEPTH) read.problems.push(`${rel}: deeper than ${MAX_DEPTH} folders; not read`);
+        if (depth >= MAX_DEPTH) problem('run', null, `${rel}: deeper than ${MAX_DEPTH} folders; not read`);
         else await visit(rel, depth + 1);
         continue;
       }
@@ -212,8 +274,11 @@ export async function readRunFolder(
     const where = `${dir}/${rel}`;
     let value: unknown;
     try {
-      const { text: body, tooLarge } = await readTextCapped(root, where, MAX_FILE);
-      if (tooLarge) return problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
+      const cap = Math.min(MAX_FILE, budget.allowance());
+      if (cap === 0) return budget.spend(0, true);
+      const { text: body, tooLarge } = await readTextCapped(root, where, cap);
+      budget.spend(tooLarge ? cap + 1 : Buffer.byteLength(body), tooLarge && cap < MAX_FILE);
+      if (tooLarge) return cap < MAX_FILE ? undefined : problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
       value = JSON.parse(body) as unknown;
     } catch (err) {
       return problem(kind, null, `${rel}: not valid JSON or not readable (${(err as Error).message})`);
@@ -254,9 +319,11 @@ export async function readRunFolder(
     }
   };
 
+  // past the diagnostics cap a unit still gets its error (a short shared text); a run problem is only counted
   const problem = (kind: string, unit: string | null, why: string): void => {
-    if (kind === 'result' && unit !== null) addTo(read.unitProblems, unit, why);
-    else read.problems.push(why);
+    const keep = budget.note();
+    if (kind === 'result' && unit !== null) addTo(read.unitProblems, unit, keep ? why : BUDGET_NOTE);
+    else if (keep) read.problems.push(why);
   };
 
   await visit('', 0);
@@ -331,7 +398,7 @@ export async function readModuleRecord(root: string, dir: string, runId: string,
 export type Checked = { ok: true; file: string } | { ok: false; detail: string; missing?: true };
 
 /** A screenshot path from a result: a PNG file inside the run folder `dir`; `file` is relative to that folder. */
-export async function screenshotFile(root: string, dir: string, reported: string): Promise<Checked> {
+export async function screenshotFile(root: string, dir: string, reported: string, budget: ReadBudget = new ReadBudget()): Promise<Checked> {
   const top = await resolveInside(root, dir);
   const abs = reportedToAbsolute(reported, top);
   if (abs.kind === 'unresolvable') return { ok: false, detail: `the screenshot path ${abs.detail}` };
@@ -340,7 +407,15 @@ export async function screenshotFile(root: string, dir: string, reported: string
   if (found.kind === 'missing') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is missing` };
   if (found.kind === 'unresolvable') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} can't be resolved: ${found.detail}` };
   if (!/\.png$/i.test(found.file)) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a .png file` };
-  const png = await readBytesCapped(root, `${dir}/${found.file}`, MAX_PNG);
+  const cap = Math.min(MAX_PNG, budget.allowance());
+  const overBudget = { ok: false as const, detail: `the screenshot ${JSON.stringify(reported)} was not read: the run's read budget is spent` };
+  if (cap === 0) {
+    budget.spend(0, true);
+    return overBudget;
+  }
+  const png = await readBytesCapped(root, `${dir}/${found.file}`, cap);
+  budget.spend(png.tooLarge ? cap + 1 : png.bytes.length, png.tooLarge && cap < MAX_PNG);
+  if (png.tooLarge && cap < MAX_PNG) return overBudget;
   if (png.tooLarge) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is larger than ${MAX_PNG} bytes; not read` };
   const why = notPng(png.bytes);
   if (why !== null) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a PNG image (${why})` };

@@ -11,8 +11,8 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { EMULATOR_UNIT, JVM_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { RUN_ID, RUN_LIMITS, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
@@ -177,6 +177,17 @@ describe('runAndroidRendered', () => {
     expect(out.get(shot.replace(/#screenshot$/, '#a11y'))).toMatchObject({ outcome: 'pass', requires: 'ci-environment' });
     expect(out.size).toBe(units.length * 2);
     expect([...out.values()].every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  it('past the run budget, one error unit names the cap and no unit it cut short passes (R17)', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+    const limits = { ...RUN_LIMITS, entries: units.length }; // test input: a cap the JVM folder alone exceeds
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', limits }));
+    expect(out.get(BUDGET_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(`more than ${units.length} files and folders`)) });
+    expect([...out.values()].some((u) => u.outcome === 'error' && u.unit !== BUDGET_UNIT)).toBe(true);
+    expect([...out.values()].filter((u) => u.outcome === 'pass').length).toBeLessThan(units.length * 2);
   });
 
   it('passes every argument as its own entry, and the run id as a fresh folder under the cache', async () => {

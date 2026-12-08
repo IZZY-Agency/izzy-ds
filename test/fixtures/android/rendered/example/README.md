@@ -28,6 +28,13 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
   folder's device and inode are taken when it is made and checked before it is read and before it is removed; a folder
   replaced or made a link is not read, and one that can't be removed is an `android:rendered:run-folder` error.
 
+## Read budget
+
+One budget covers a run: both engines' folders and every screenshot checked. Past 100,000 files and folders walked,
+4 GiB read or 1,000 problem texts kept, nothing more is read, the units left unread are errors, and one
+`android:rendered:budget` error names the cap (`RUN_LIMITS` in `render-results.ts` says how the numbers were chosen).
+The kit writes one result and one PNG per unit and nothing else in the run's folder.
+
 ## File name rule (both engines)
 
 A result's file is `results/<h>.json`, where `<h>` is the first 16 lowercase hex digits of the SHA-256 of the UTF-8

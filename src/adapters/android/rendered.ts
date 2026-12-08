@@ -21,7 +21,9 @@ import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
   MODULE_RECORD,
+  ReadBudget,
   RUN_ID,
+  type ReadLimits,
   readModuleRecord,
   type RecordRead,
   type Checked,
@@ -46,6 +48,8 @@ export const JVM_UNIT = 'android:rendered:jvm';
 export const EMULATOR_UNIT = 'android:rendered:emulator';
 /** The run folder's own unit: a folder this run made and could not remove, or that was replaced while it ran. */
 export const RUN_FOLDER_UNIT = 'android:rendered:run-folder';
+/** The run's read budget (render-results.ts, RUN_LIMITS): a run whose files passed a cap. */
+export const BUDGET_UNIT = 'android:rendered:budget';
 /** The kit's emulator test class (Task 24). */
 export const GALLERY_A11Y_TEST = 'agency.izzy.ds.kit.IzzyDsGalleryA11yTest';
 /** The Gradle plugin id that applies the kit's gallery and preview tester (Task 17). */
@@ -56,6 +60,7 @@ export interface RenderedDeps {
   env: NodeJS.ProcessEnv;
   runId?: string; // default newRunId()
   platform?: NodeJS.Platform;
+  limits?: ReadLimits; // default RUN_LIMITS
 }
 
 const MODULE = /^(?::[A-Za-z0-9_][A-Za-z0-9_-]*)+$/;
@@ -311,6 +316,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     const timeoutMs = minutes * 60_000;
     const brands = appBrands.join(',');
     const variant = capitalized(options.variant);
+    const budget = new ReadBudget(deps.limits); // one for the run: both engines' folders and every screenshot
 
     let choice: EmulatorChoice | null = null;
     if (inCi) choice = await chooseEmulator(deps.run, deps.env, gradleDir);
@@ -343,7 +349,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       else {
         record = await readModuleRecord(root, runDir, runId, options.module);
         if (!record.ok) jvmFailure = record.missing ? noRecord : withHint(record.detail, 'update the kit (izzy-ds adopt proposes it) and run the check again');
-        else jvm = await readRunFolder(root, runDir, runId, 'jvm');
+        else jvm = await readRunFolder(root, runDir, runId, 'jvm', budget);
       }
       if (jvmFailure !== null) {
         // the folder can't be trusted: nothing of it is read
@@ -385,7 +391,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         else if (again.projectDir !== jvmRecord.projectDir || again.buildDir !== jvmRecord.buildDir) {
           emuFailure = `the two runs of ${options.module} named different folders (${jvmRecord.projectDir}, ${jvmRecord.buildDir} then ${again.projectDir}, ${again.buildDir}); run the check again`;
         } else {
-          emu = await collectEmulatorResults(root, again.buildDir, options.variant, runId);
+          emu = await collectEmulatorResults(root, again.buildDir, options.variant, runId, budget);
           const out = `${again.buildDir}/${ADDITIONAL_OUTPUT}/${options.variant}AndroidTest/connected`;
           if (emu.folder === null && emu.problems.length > 0) emuFailure = emu.problems.join('; ');
           else if (emu.planned === null) {
@@ -503,7 +509,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         if (r.screenshot === null) return err('the JVM run wrote no screenshot');
         const verdict = r.screenshot.roborazzi;
         if (verdict === null) return err("the JVM run wrote no Roborazzi verdict for the screenshot (the kit's capture result reporter did not run)");
-        const shot = await screenshotFile(root, runDir, r.screenshot.path);
+        const shot = await screenshotFile(root, runDir, r.screenshot.path, budget);
         if (!shot.ok) return err(shot.detail);
         if (verdict.type === 'recorded') return err('Roborazzi recorded a golden instead of comparing; the stage runs compareRoborazzi, which never records: check the kit and roborazzi.* Gradle properties');
         // every path Roborazzi reported must lie in the repository; unchanged needs its golden to exist (Roborazzi 1.77.0's
@@ -566,7 +572,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
         const folder = emu.folder!;
-        const shot = await screenshotFile(root, folder, r.screenshot.path);
+        const shot = await screenshotFile(root, folder, r.screenshot.path, budget);
         return shot.ok ? pass() : err(shot.detail);
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
@@ -596,6 +602,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     runUnit(JVM_UNIT, 'JVM', jvmFailure, engineProblems.jvm);
     if (choice?.kind === 'none') out.push(errorUnit(EMULATOR_UNIT, choice.detail, requires));
     runUnit(EMULATOR_UNIT, 'emulator', emuStarted ? emuFailure : null, engineProblems.emulator);
+    const over = budget.exceeded();
+    if (over !== null) out.push(errorUnit(BUDGET_UNIT, withHint(over, 'remove what does not belong to the run from the module (the kit writes one result and one PNG per unit)'), requires));
     return out;
   } finally {
     // removed only while it is still the folder this run made; a failure is reported, never swallowed

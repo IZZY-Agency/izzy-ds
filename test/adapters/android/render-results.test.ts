@@ -3,6 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   RUN_ID,
+  RUN_LIMITS,
+  ReadBudget,
   entryKey,
   galleryListSchema,
   plannedRunSchema,
@@ -163,6 +165,62 @@ describe('readRunFolder', () => {
     const read = await readRunFolder(root, 'run', 'r1', 'jvm');
     expect(read.written).toBe(false);
     expect(read.results.size).toBe(0);
+  });
+});
+
+describe('one budget for a run (R17)', () => {
+  // test inputs: n results of this run, one per state
+  const many = (root: string, n: number) => {
+    for (let i = 0; i < n; i += 1) put(root, at(`s${i}`), result({ state: `s${i}` }));
+  };
+
+  it('the default caps', () => {
+    expect(RUN_LIMITS).toEqual({ entries: 100_000, bytes: 4 * 1024 ** 3, diagnostics: 1_000 });
+  });
+
+  it('past the entry cap the walk stops and the budget names the cap', async () => {
+    const root = tempDir('izzy-rr-');
+    many(root, 6);
+    const budget = new ReadBudget({ ...RUN_LIMITS, entries: 4 });
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm', budget);
+    expect(read.results.size).toBeLessThan(6);
+    expect(budget.exceeded()).toMatch(/more than 4 files and folders/);
+  });
+
+  it('past the byte cap no more is read, and the budget spans every folder of the run', async () => {
+    const root = tempDir('izzy-rr-');
+    many(root, 3);
+    const size = Buffer.byteLength(JSON.stringify(result({ state: 's0' })));
+    const budget = new ReadBudget({ ...RUN_LIMITS, bytes: size * 4 });
+    expect((await readRunFolder(root, 'run', 'r1', 'jvm', budget)).results.size).toBe(3);
+    expect(budget.exceeded()).toBeNull();
+    const second = await readRunFolder(root, 'run', 'r1', 'jvm', budget);
+    expect(second.results.size).toBeLessThan(3);
+    expect(budget.exceeded()).toMatch(new RegExp(`more than ${size * 4} bytes`));
+  });
+
+  it('a screenshot read counts against the same bytes, and one past them is not believed', async () => {
+    const root = tempDir('izzy-rr-');
+    const png = readFileSync(path.join(FIXTURE, 'capture.png'));
+    mkdirSync(path.join(root, 'run/shots'), { recursive: true });
+    writeFileSync(path.join(root, 'run/shots/a.png'), png);
+    const budget = new ReadBudget({ ...RUN_LIMITS, bytes: png.length + 10 });
+    expect(await screenshotFile(root, 'run', 'shots/a.png', budget)).toEqual({ ok: true, file: 'shots/a.png' });
+    expect(await screenshotFile(root, 'run', 'shots/a.png', budget)).toMatchObject({ ok: false, detail: expect.stringMatching(/budget/) });
+    expect(budget.exceeded()).toMatch(/bytes/);
+  });
+
+  it('past the diagnostics cap a unit still keeps its error, and the text kept stops at the cap', async () => {
+    const root = tempDir('izzy-rr-');
+    for (let i = 0; i < 5; i += 1) put(root, at(`s${i}`), result({ state: `s${i}`, run: 'r0' }));
+    for (let i = 0; i < 5; i += 1) put(root, `run/results/b${i}.json`, '{');
+    const budget = new ReadBudget({ ...RUN_LIMITS, diagnostics: 3 });
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm', budget);
+    expect(read.unitProblems.size).toBe(5); // every unit is an error
+    expect(read.results.size).toBe(0);
+    const kept = [...read.unitProblems.values()].flat().filter((t) => t.includes('run "r0"')).length + read.problems.length;
+    expect(kept).toBe(3);
+    expect(budget.exceeded()).toMatch(/more than 3 problems/);
   });
 });
 

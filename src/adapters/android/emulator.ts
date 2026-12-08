@@ -16,7 +16,7 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveInside } from '../../core/safe-fs.js';
 import type { Runner } from './exec.js';
-import { emptyRead, readRunFolder, type RunFolderRead } from './render-results.js';
+import { ReadBudget, emptyRead, readRunFolder, type RunFolderRead } from './render-results.js';
 
 /** Where AGP puts the files a connected test wrote through TestStorage, under the module's build folder. */
 export const ADDITIONAL_OUTPUT = 'outputs/connected_android_test_additional_output';
@@ -102,7 +102,13 @@ export interface EmulatorRead extends RunFolderRead {
  * and the run id is fresh. More than one folder holding it is a problem for the run, and none of them is read.
  * `buildDir` is repo-relative, taken from the kit's run record (module.json).
  */
-export async function collectEmulatorResults(root: string, buildDir: string, variant: string, runId: string): Promise<EmulatorRead> {
+export async function collectEmulatorResults(
+  root: string,
+  buildDir: string,
+  variant: string,
+  runId: string,
+  budget: ReadBudget = new ReadBudget(),
+): Promise<EmulatorRead> {
   const base = path.posix.join(buildDir, ADDITIONAL_OUTPUT, `${variant}AndroidTest`, 'connected');
   const none: EmulatorRead = { ...emptyRead(), folder: null };
   let devices: Dirent[];
@@ -128,5 +134,5 @@ export async function collectEmulatorResults(root: string, buildDir: string, var
     return { ...none, problems: [`${holding.length} device folders hold run "${runId}" (${holding.join(', ')}); the connected run must use the one device the stage chose (ANDROID_SERIAL), so none is read`] };
   }
   const folder = holding[0]!;
-  return { ...(await readRunFolder(root, folder, runId, 'emulator')), folder };
+  return { ...(await readRunFolder(root, folder, runId, 'emulator', budget)), folder };
 }
