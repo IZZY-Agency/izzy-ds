@@ -19,7 +19,7 @@ import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
 import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
-import type { PlanStep } from '../core/seams.js';
+import type { PlanStep, UncoveredUnit } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { RESOLVER_PATH } from '../tokens/resolver.js';
 import { loadExpectedCases } from '../tokens/expected-output.js';
@@ -122,7 +122,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
 // were generated with, which only the token registry records; setup never derives another for it, since every
 // generated name (a web custom property above all) would change under the team's aliases. Only a project with no
 // tokens yet gets `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
-async function defaultPrefix(root: string, packageDir: string): Promise<string> {
+export async function defaultPrefix(root: string, packageDir: string): Promise<string> {
   let recorded: string | undefined;
   try {
     recorded = (await loadRegistry(root)).prefix;
@@ -473,11 +473,23 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
       ? `keep the pin (to move it, run ${cli} sync --ref <tag>)`
       : flag === '--package-dir'
         ? packageDirWayOut(given)
-        : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
+        : flag === '--role' && current === 'consumer'
+          ? consumerWayOut(opts, home)
+          : REQUIRED_FLAGS.has(flag)
+          ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}${flag === '--role' && current !== 'consumer' && opts.home !== undefined ? ' and drop --home' : ''}`
+          : `drop ${flag}`;
   throw new PlanError(
     'invalid',
-    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; ${opts.mode} plans from the config it finds, so ${wayOut}, then run ${setupRetry(cli, opts.mode, withConfigured(opts, flag, current))}`, // D07: the whole retry
+    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; ${opts.mode} plans from the config it finds, so ${wayOut}, then run ${setupRetry(cli, opts.mode, withConfigured(opts, flag, current, home === '' ? undefined : home))}`, // D07: the whole retry
   );
+}
+
+// The way back to a consumer's configured role (review codex-2 H13): its pin, never --import or --outputs.
+function consumerWayOut(opts: SetupOptions, pin: string): string {
+  const outputs = opts.outputs !== undefined ? ' and drop --outputs' : '';
+  return opts.mode === 'adopt'
+    ? `set it up as the consumer it is, with --home ${pin} in place of --import and --role${outputs}`
+    : `pass --role consumer --home ${pin}${outputs}`;
 }
 
 // The config a first setup creates (a re-run plans from the one on disk and builds none): the chosen platforms' proposed
@@ -508,24 +520,52 @@ async function draftConfigOf(
 }
 
 /**
- * The refusal of a home or `both` scaffold without PRODUCT.md (design §9.1 step 3: impeccable's init writes it before the
- * scaffold). Example finding 7: true for an agent and for a person at a terminal alike, as /impeccable init is a skill
- * typed in the agent's chat, which the wire's apply installed, never a shell command.
+ * The plan's note for a platform whose install can't run some unit, which a config this plan creates lists as a gap
+ * (excusePlatformUnits): one function for `init` and `adopt` (issue #97 finding 4). A platform at strict, which refuses
+ * gaps and would block the first check, is set up at the level it can meet (design §7.1): init's at baseline; adopt's
+ * stays at observe, and `adopt --baseline` keeps the gap. The note names the command that sets the project up again and
+ * the raise that removes the gap.
  */
-export const PRODUCT_MISSING =
+function uncoveredNote(platform: Platform, uncovered: readonly UncoveredUnit[], opts: SetupOptions, cli: string): string {
+  const { mode } = opts;
+  // the setup command again with the real options, as given (review codex-1 F10)
+  const retry = setupRetry(cli, mode, opts);
+  const units = uncovered.map((u) => u.unit).join(', ');
+  const notes = uncovered.map((u) => u.note).join(' ');
+  const raise = `run ${cli} adopt --level ${platform}=strict --reason "<who>: <why>" to plan the raise; applying that plan removes the gap from platforms.${platform}.gaps and sets platforms.${platform}.level to "strict".`;
+  if (mode === 'init') {
+    return `${platform} is set up at level baseline, not strict, with a gap for ${units}. ${notes} Then run ${retry} again and apply its plan. Then run ${cli} check over the whole repository, and ${raise}`;
+  }
+  return (
+    `${platform} is set up at level observe with a gap for ${units}, which ${cli} adopt --baseline --reason "<who>: <why>" keeps. ${notes} ` +
+    `Then run ${retry} again and apply its plan. ` +
+    `Once ${platform} is at level baseline, run ${cli} check over the whole repository, and ${raise}`
+  );
+}
+
+/**
+ * The refusal of a home or `both` setup without PRODUCT.md (design §9.1 step 3: impeccable's init writes it before the
+ * scaffold). Example finding 7: true for an agent and for a person at a terminal alike, as /impeccable init is a skill
+ * typed in the agent's chat, which the wire's apply installed, never a shell command. `retry` is the command the reader
+ * ran, with its flags (setupRetry: `init --scaffold …` or `adopt --import …`; issue #97 finding 2).
+ */
+export const productMissing = (retry: string): string =>
   `${PRODUCT_PATH} is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), ` +
-  `answer its questions about the product, its platforms, locales and accessibility level, then run init --scaffold again`;
+  `answer its questions about the product, its platforms, locales and accessibility level, then run ${retry} again`;
 
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
+  // D09: --home is refused for itself (parseHomeSpec never quotes a refused value) and for its role before any message quotes
+  // it, so the retry below never echoes a URL's credentials nor recommends a combination setup refuses (review codex-1 F08)
+  if (opts.home !== undefined) parseHomeSpec(opts.home);
+  if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {
-    throw new PlanError('invalid', PRODUCT_MISSING);
+    throw new PlanError('invalid', productMissing(setupRetry(await cliCommand(root, opts.packageDir ?? '.', pkgRoot), opts.mode, opts)));
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
-  if (opts.home !== undefined) parseHomeSpec(opts.home); // D09: refused for itself before it is compared or quoted
   let onDisk = await configOnDisk(root);
   // example finding 2: a config with no packageDir key holds the default, not a decision, so --package-dir plans the
   // edit that sets the key (a surgical edit of the config, journaled and shown in the diff like any other)
@@ -550,7 +590,6 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
   const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
   if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
-  if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
   const homeSpec = consumer ? parseHomeSpec(homeOption!) : null;
   const cli = await cliCommand(root, packageDir, pkgRoot);
   // a re-run mirrors the home the config pins, as sync does (PR #21 review): the pinned commit, and the pinned artifact;
@@ -654,12 +693,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       }
       try {
         configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
-        // a platform with a unit its install can't run is set up at the level it can meet (design §7.1), not at strict,
-        // which would block the first check on it and refuses gaps. Only a config created now at strict is lowered.
-        if (uncovered !== undefined && uncovered.length > 0 && level === 'strict') {
+        if (uncovered !== undefined && uncovered.length > 0) {
           configStep.contents = excusePlatformUnits(configStep.contents, s.platform, uncovered);
-          const raise = `Then run ${cli} init --scaffold again with the flags you gave it and apply its plan. Then run ${cli} check over the whole repository, and run ${cli} adopt --level ${s.platform}=strict --reason "<who>: <why>" to plan the raise; applying that plan removes the gap from platforms.${s.platform}.gaps and sets platforms.${s.platform}.level to "strict".`;
-          notes.push(`${s.platform} is set up at level baseline, not strict, with a gap for ${uncovered.map((u) => u.unit).join(', ')}. ${uncovered.map((u) => u.note).join(' ')} ${raise}`);
+          notes.push(uncoveredNote(s.platform, uncovered, opts, cli));
         }
       } catch (e) {
         if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);
@@ -721,12 +757,21 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     // a consumer's checks read specs from its mirror of the home (homeLayout), never its own specs/ (PR #29 review F12); a
     // home that builds web checks a draft spec's implementation (src/spec/integrity.ts), and the consumer builds Button only
     // after the sync plan is approved and applied (PR #96 review P10)
-    consumer
-      ? `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec, which lives in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/button.md and ` +
-        'fill it in with the developer; if the home builds web itself, its check also needs the component at the path the spec names, so write it there first. ' +
-        'Then rebuild and check the home with its own izzy-ds (its build, then its check), commit, and have the developer tag the release izzy-ds-home@<version> and push the tag. ' +
-        `Then, here, run ${cli} sync --ref izzy-ds-home@<version>, and after the developer approves its plan diff, run the apply line it prints; build Button here only after that apply: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
-      : `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
+    // an adopted project drafts specs for the components it already has (design §9.2 step 4; issue #97 finding 6), a new
+    // one starts from Button; a consumer's order is the one Button's line gives (PR #96 review P10)
+    opts.mode === 'adopt'
+      ? consumer
+        ? `Draft a spec for each component this project already has, from its code, and review it with the developer. The specs live in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/<component>.md for each one and ` +
+          'fill it in; if the home builds web itself, its check also needs each component at the path its spec names. ' +
+          'Then rebuild and check the home with its own izzy-ds (its build, then its check), commit, and have the developer tag the release izzy-ds-home@<version> and push the tag. ' +
+          `Then, here, run ${cli} sync --ref izzy-ds-home@<version>, and after the developer approves its plan diff, run the apply line it prints: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
+        : `Draft a spec for each component this project already has, from its code, and review it with the developer: copy ${TEMPLATES_AT}/component.md to specs/components/<component>.md for each one and fill it in.`
+      : consumer
+        ? `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec, which lives in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/button.md and ` +
+          'fill it in with the developer; if the home builds web itself, its check also needs the component at the path the spec names, so write it there first. ' +
+          'Then rebuild and check the home with its own izzy-ds (its build, then its check), commit, and have the developer tag the release izzy-ds-home@<version> and push the tag. ' +
+          `Then, here, run ${cli} sync --ref izzy-ds-home@<version>, and after the developer approves its plan diff, run the apply line it prints; build Button here only after that apply: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
+        : `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
   ];
   // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step
   await assertPlanBudget(root, steps);

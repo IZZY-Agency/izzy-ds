@@ -113,18 +113,25 @@ async function renderedFor(g: WebGalleryKind, project: WebProject): Promise<Rend
 }
 
 /**
- * What `init` tells setup when a web app has nothing to render component states with: no Storybook, no states route
- * and no rendered options of its own. The rendered stage then has one not-run unit, and setup sets the platform up at
- * the level that can meet it (baseline, this unit as a gap) instead of leaving a first `check` blocked.
+ * What setup is told when a web app has nothing to render component states with: no Storybook, no states route and no
+ * rendered options of its own. The rendered stage then has one not-run unit, and setup gives the platform a gap for it
+ * instead of leaving a check blocked: `init` sets it up at baseline, `adopt` keeps observe, and `adopt --baseline`
+ * keeps the gap (issue #97 finding 4). The reason, stored in the config, names the command that set the project up.
  */
-function nothingToRender(): UncoveredUnit {
+function nothingToRender(ctx: Pick<InstallContext, 'mode' | 'config'>): UncoveredUnit {
+  const cannot = 'no Storybook and no platforms.web.options.rendered, so this app has nothing to render component states with; the rendered checks cannot run. ';
+  const raise =
+    'run the check subcommand over the whole repository and plan the raise with the adopt subcommand ' +
+    '(--level web=strict --reason "<who>: <why>"); applying that plan removes this gap and sets platforms.web.level to "strict"';
+  const setUp = ctx.config.role === 'consumer' ? '--home' : '--import';
   return {
     unit: RENDERED_SETUP_UNIT,
     reason:
-      'no Storybook and no platforms.web.options.rendered, so this app has nothing to render component states with; the rendered checks cannot run. ' +
-      'init set web up at baseline for it. The way up: add Storybook (or write your own platforms.web.options.rendered), run the init subcommand again ' +
-      'with --scaffold and the flags you gave it, apply its plan, then run the check subcommand over the whole repository and plan the raise with the adopt subcommand ' +
-      '(--level web=strict --reason "<who>: <why>"); applying that plan removes this gap and sets platforms.web.level to "strict"',
+      ctx.mode === 'init'
+        ? `${cannot}init set web up at baseline for it. The way up: add Storybook (or write your own platforms.web.options.rendered), run the init subcommand again ` +
+          `with --scaffold and the flags you gave it, apply its plan, then ${raise}`
+        : `${cannot}adopt set web up with this gap, which its baseline keeps. The way up: add Storybook (or write your own platforms.web.options.rendered), ` +
+          `run the adopt subcommand again with ${setUp} and the flags you gave it, apply its plan, then, once web is at level baseline, ${raise}`,
     note:
       'Rendered checks are not covered. This app has no Storybook and no platforms.web.options.rendered, so it has nothing to render component states with. ' +
       "The source checks run (stylelint, impeccable and, where the project has it, ESLint); nothing is rendered in a browser: no axe, no screenshots, no pseudo-locale pass. " +
@@ -394,7 +401,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   }
 
   // 6. the config patch; 7. the web CI job
-  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender()] } : {}), ...(next.length > 0 ? { next } : {}) });
+  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender(ctx)] } : {}), ...(next.length > 0 ? { next } : {}) });
   const image = compat.tools['playwright-image'];
   if (image === undefined) throw new Error('compat.json has no playwright-image');
   steps.push({ kind: 'create', path: WEB_WORKFLOW_PATH, contents: renderWebWorkflow(ctx.packageManager, packageDir, image), owner: 'kit' });
