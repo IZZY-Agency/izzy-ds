@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { IosDeps } from '../../../src/adapters/ios/deps.js';
@@ -332,6 +332,40 @@ describe('execFileExec', () => {
     expect(r.code).not.toBe(0); // null on POSIX (a signal); Windows' taskkill can leave a number
     expect(r.stdout.length).toBeLessThanOrEqual(1 << 20);
   });
+
+  // Real processes, as the Android runner's test has them (A14): a node child that starts a grandchild holding the
+  // inherited output open, then hangs. The grandchild writes its pid to a file; the child prints its own. A child that
+  // ends on SIGTERM takes its group with it through the process guard's exit hook; one that ignores SIGTERM is ended
+  // only by the runner's own group kill.
+  it.each([['ends on SIGTERM', ''], ['ignores SIGTERM', 'process.on("SIGTERM", () => {});']])('on a timeout, ends the child and everything it started, in a tree that %s', async (_, onTerm) => {
+    const pidFile = path.join(tempDir('izzy-ds-ios-tree-'), 'grandchild.pid');
+    const grandchild = `${onTerm} require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000);`;
+    const child = `${onTerm} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}, ${JSON.stringify(pidFile)}], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write(String(process.pid) + "\\n"); setInterval(() => {}, 1000);`;
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === 'EPERM';
+      }
+    };
+    const gone = async (pid: number, withinMs: number): Promise<boolean> => {
+      const until = Date.now() + withinMs;
+      while (alive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+      return !alive(pid);
+    };
+    const r = await execFileExec(process.execPath, ['-e', child], { ...opts, timeoutMs: 3_000 });
+    const pids = [Number(r.stdout.trim()), Number(readFileSync(pidFile, 'utf8'))];
+    try {
+      expect(r.timedOut).toBe(true);
+      for (const pid of pids) {
+        expect(pid).toBeGreaterThan(0);
+        expect(await gone(pid, 3_000), `process ${pid} is still alive`).toBe(true);
+      }
+    } finally {
+      for (const pid of pids) if (pid > 0 && alive(pid)) process.kill(pid, 'SIGKILL'); // the test's own processes
+    }
+  }, 30_000);
 
   // I18: a helper in another process group keeps the pipes open after the leader exits; the run still settles.
   it('settles after the kill grace period when a helper keeps the pipes open', async () => {
