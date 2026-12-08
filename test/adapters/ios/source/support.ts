@@ -39,8 +39,9 @@ export function fakePkg(): string {
 }
 
 /** A repo holding `files` and a (fake) resolved SwiftLint at SWIFTLINT_BIN. */
+export const FAKE_SWIFTLINT = 'test input: not a real swiftlint';
 export function repo(files: Record<string, string>): Promise<string> {
-  return makeRepo({ [SWIFTLINT_BIN]: 'test input: not a real swiftlint', ...files });
+  return makeRepo({ [SWIFTLINT_BIN]: FAKE_SWIFTLINT, ...files });
 }
 
 export const OPTIONS: IosOptions = iosOptionsSchema.parse({
@@ -110,7 +111,7 @@ export function tools(script: { lint?: Script; checker?: Script; version?: Scrip
 }
 
 export function deps(exec: Exec, over: Partial<IosDeps> = {}): IosDeps {
-  return { exec, env: { DEVELOPER_DIR: fakeXcode(), PATH: '/usr/bin' }, os: 'darwin', pkgRoot: fakePkg(), defaultDeveloperDir: '/nonexistent', ...over };
+  return { exec, env: { DEVELOPER_DIR: fakeXcode(), PATH: '/usr/bin' }, os: 'darwin', pkgRoot: fakePkg(), defaultDeveloperDir: '/nonexistent', swiftlintSha256: sha256(FAKE_SWIFTLINT).slice('sha256:'.length), ...over };
 }
 
 /** A SwiftLint 0.65.1 JSON violation, in the shape a real run printed (evidence/sl-findings.stdout). */

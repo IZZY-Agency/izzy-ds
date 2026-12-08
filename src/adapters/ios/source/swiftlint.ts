@@ -19,7 +19,7 @@ import { readTextCapped, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
-import { IosToolError, resolveDeveloperDir, resolveSwiftLint, SWIFTLINT_BIN, toolEnv } from '../toolchain.js';
+import { IosToolError, resolveDeveloperDir, resolveSwiftLint, SWIFTLINT_BIN, toolEnv, verifySwiftLint } from '../toolchain.js';
 import { howItEnded, SOURCE_TOOL_TIMEOUT_MS } from './checker.js';
 import { CHANGED_DURING_CHECK, fileIdentity, sameIdentity, type FileIdentity } from './inputs.js';
 import { IZZY_SWIFTLINT_RULES, lintRule, swiftlintConfigYaml } from './swiftlint-config.js';
@@ -99,6 +99,7 @@ export async function lintFiles(
     const asked = new Set(chunk);
     let foreign = false;
     const args = ['lint', '--strict', '--no-cache', '--quiet', '--reporter', 'json', '--config', SWIFTLINT_CONFIG, ...only, '--', ...chunk];
+    await verifySwiftLint(ctx.root, deps); // the executable is the pinned one at every spawn, not only at the probe
     const r = await deps.exec(tool.path, args, { cwd: ctx.root, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS });
     const ended = r.code === 0 || r.code === 2;
     if (!ended || r.timedOut || r.overflowed) {

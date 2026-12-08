@@ -4,6 +4,7 @@ import { chmodSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runIosSource, SWIFTLINT_PATHS_UNIT } from '../../../../src/adapters/ios/source/run-source.js';
+import { SWIFTLINT_BIN } from '../../../../src/adapters/ios/toolchain.js';
 import { checkerAnswer, ctx, deps, isSwiftLint, lintFiles, repo, tools, violation } from './support.js';
 
 const SWIFT = { 'ios/App/A.swift': '// test input\nlet a = 1\n', 'ios/App/B.swift': '// test input\nlet b = 1\n' };
@@ -95,6 +96,22 @@ describe("SwiftLint's report is accepted only for the chunk that produced it (V0
     expect(byUnit.get('ios:source:ios/App/F000.swift')?.outcome).toBe('error');
     expect(byUnit.get('ios:source:ios/App/F199.swift')?.outcome).toBe('error');
     expect(byUnit.get('ios:source:ios/App/F200.swift')).toMatchObject({ outcome: 'pass', findings: [] });
+  });
+});
+
+describe('SwiftLint is the pinned executable before every lint run (V08)', () => {
+  it('a binary replaced after the version probe is refused before the lint spawn', async () => {
+    const root = await repo(SWIFT);
+    const { exec, calls } = tools({
+      version: () => {
+        writeFileSync(path.join(root, SWIFTLINT_BIN), 'test input: a replaced binary');
+        return { stdout: '0.65.1\n' };
+      },
+    });
+    const units = await runIosSource(ctx(root), deps(exec));
+    expect(outcomes(units)).toEqual([['ios:source:swiftlint', 'error']]);
+    expect(units[0]!.detail).toContain('is not the SwiftLint 0.65.1 izzy-ds pinned');
+    expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint')).toHaveLength(0);
   });
 });
 

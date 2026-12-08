@@ -5,7 +5,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { NativeIntegrityError, verifiedNativePath } from '../../core/native.js';
-import { UnsafePathError, readTextSafe, resolveInside } from '../../core/safe-fs.js';
+import { UnsafePathError, readBytesStable, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
 import type { IosDeps } from './deps.js';
 import type { IosOptions } from './options.js';
 
@@ -88,6 +88,31 @@ export async function xcodeVersion(developerDir: string): Promise<string> {
 export const SWIFTLINT_BIN = '.izzy-ds/ios/tools/.build/artifacts/swiftlintplugins/SwiftLintBinary/SwiftLintBinary.artifactbundle/macos/swiftlint';
 const TOOLS_PACKAGE = '.izzy-ds/ios/tools';
 const VERSION_TIMEOUT_MS = 30_000;
+// The sha256 of SwiftLint 0.65.1's macOS executable (universal x86_64 + arm64, 37 396 744 bytes), taken on 2026-12-08
+// from the real artifact: `swift package resolve` of the tools package (SwiftLintPlugins exact 0.65.1) downloaded
+// realm/SwiftLint's SwiftLintBinary.artifactbundle.zip, whose sha256 c3a1d77647ca18c1b7e9be7dbc6cd4490d26422f28814b76370244ff61970869
+// equals the checksum SwiftLintPlugins' Package.swift declares; the zip unpacked by hand and the resolved
+// SWIFTLINT_BIN both hash to this value (evidence/codex-1/V08-digest.txt in the ios-source ledger). Hashing it costs
+// about 15 ms. A new SwiftLint pin changes both.
+export const SWIFTLINT_SHA256 = '52112ece2dfa99c2442a1367f9a365d43784714cf224c3675bf8bc2f18ebd7c8';
+const MAX_SWIFTLINT_BYTES = 256 * 1024 * 1024;
+
+/**
+ * IosToolError('swiftlint', …) unless the file at SWIFTLINT_BIN (repo-contained, read once without following a link,
+ * unchanged while it was read) has the pinned digest. Called before every run of the executable.
+ */
+export async function verifySwiftLint(root: string, deps: Pick<IosDeps, 'swiftlintSha256'>): Promise<void> {
+  const expected = deps.swiftlintSha256 ?? SWIFTLINT_SHA256;
+  let read: { bytes: Uint8Array; tooLarge: boolean };
+  try {
+    read = await readBytesStable(root, SWIFTLINT_BIN, MAX_SWIFTLINT_BYTES);
+  } catch (err) {
+    throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} could not be read to verify it (${(err as Error).message}): run swift package --package-path ${TOOLS_PACKAGE} resolve`);
+  }
+  if (read.tooLarge || sha256(read.bytes) !== `sha256:${expected}`) {
+    throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} is not the SwiftLint 0.65.1 izzy-ds pinned (its sha256 differs), so it is not run: delete ${TOOLS_PACKAGE}/.build and run swift package --package-path ${TOOLS_PACKAGE} resolve`);
+  }
+}
 
 function outcome(r: { code: number | null; signal: string | null; timedOut: boolean; overflowed: boolean }): string {
   if (r.timedOut) return 'timed out';
@@ -112,6 +137,7 @@ export async function resolveSwiftLint(root: string, developerDir: string, deps:
   if (!isFile) {
     throw new IosToolError('swiftlint', `SwiftLint is not resolved (${SWIFTLINT_BIN}): run swift package --package-path ${TOOLS_PACKAGE} resolve`);
   }
+  await verifySwiftLint(root, deps);
   const r = await deps.exec(bin, ['version'], { cwd: root, env: toolEnv(developerDir, deps.env), timeoutMs: VERSION_TIMEOUT_MS });
   const version = r.stdout.trim();
   if (r.code !== 0 || r.timedOut || version === '') {
