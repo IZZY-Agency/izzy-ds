@@ -88,7 +88,12 @@ tasks.test {
     systemProperty("izzyds.kitTest.fixtures", layout.projectDirectory.dir("src/test/fixtures").asFile.absolutePath)
     systemProperty("izzyds.kitTest.work", layout.buildDirectory.dir("fixture-runs").get().asFile.absolutePath)
     systemProperty("izzyds.kitTest.testKitDir", layout.buildDirectory.dir("testkit").get().asFile.absolutePath)
-    environment("ANDROID_HOME", System.getenv("ANDROID_HOME") ?: "")
+    // Whether there is an SDK and which one decides whether the fixtures run or are skipped, and what they build against:
+    // both are inputs, so a result without an SDK, or with another one, is never reused (`environment` is no input).
+    val androidSdk = providers.environmentVariable("ANDROID_HOME").orElse("")
+    inputs.property("androidSdkLocation", androidSdk)
+    inputs.property("androidSdkPresent", androidSdk.map { it.isNotEmpty() && File(it).isDirectory })
+    environment("ANDROID_HOME", androidSdk.get())
     inputs.dir("src/test/fixtures")
     maxParallelForks = 1
     testLogging {
