@@ -35,7 +35,11 @@ val fixturePlugins = configurations.create("fixturePlugins") {
 
 dependencies {
     compileOnly(libs.android.gradle.plugin.api)
-    implementation(libs.roborazzi.gradle.plugin)
+    // Preferred, not required: a project that declares Roborazzi itself keeps its version in every build (P04); a run
+    // checks that version (RunModes.kt).
+    implementation(libs.roborazzi.gradle.plugin.get().module.toString()) {
+        version { prefer(libs.versions.roborazzi.get()) }
+    }
 
     testImplementation(libs.junit)
     testImplementation(libs.android.gradle.plugin.api)
