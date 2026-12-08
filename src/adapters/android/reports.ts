@@ -184,6 +184,10 @@ export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promi
   return out;
 }
 
+// The report format the parser is proven on: what AGP 9.4.1's Lint writes (test/fixtures/android/reports/real). Pinned,
+// not "any integer": another number is another report shape, and a shape nobody has read is an error, never a clean run.
+const LINT_FORMAT = '6';
+
 /**
  * `lintBaseline`: the messages of Lint's own `LintBaseline` issues, as Lint wrote them. They say a baseline file was
  * read (and how many issues it filtered or no longer matches); whether a baseline was enabled is the invocation's to
@@ -197,11 +201,17 @@ export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Par
   }
   const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false });
   const doc: unknown = parser.parse(xml);
-  // What Lint's XML reporter writes (format 6): one <issues format="…"> root, and each <issue> with an id and at least
-  // one <location file="…">. Anything else is not a Lint report, and an issue that breaks the shape is not a finding.
+  // What Lint's XML reporter writes: one <issues format="6" by="lint <version>"> root holding only <issue> elements,
+  // each with an id and at least one <location file="…">. Anything else is not a Lint report, and an issue that breaks
+  // the shape is not a finding.
   const roots = isRecord(doc) ? Object.keys(doc).filter((k) => k !== '?xml') : [];
   if (!isRecord(doc) || roots.length !== 1 || roots[0] !== 'issues' || Array.isArray(doc.issues)) throw new Error('Lint XML report is not one <issues> element');
   if (!isRecord(doc.issues) || typeof doc.issues['@_format'] !== 'string') throw new Error('Lint XML report\'s <issues> has no format attribute');
+  const { '@_format': format, '@_by': by } = doc.issues;
+  if (format !== LINT_FORMAT) throw new Error(`Lint XML report is of format ${JSON.stringify(format)}; izzy-ds reads format "${LINT_FORMAT}"`);
+  if (typeof by !== 'string' || !by.startsWith('lint ')) throw new Error(`Lint XML report was not written by Lint (its by attribute is ${JSON.stringify(by) ?? 'missing'})`);
+  const other = Object.keys(doc.issues).filter((k) => !k.startsWith('@_') && k !== 'issue');
+  if (other.length > 0) throw new Error(`Lint XML report's <issues> holds ${other.map((k) => (k === '#text' ? 'text' : `<${k}>`)).join(', ')}, which is not an <issue>`);
   const issues = asArray(doc.issues.issue);
   const out: Parsed & { lintBaseline: string[]; lintErrors: string[] } = { findings: [], outsideRoot: [], unresolved: [], lintBaseline: [], lintErrors: [] };
   for (const [n, issue] of issues.entries()) {

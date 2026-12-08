@@ -665,6 +665,24 @@ describe('runAndroidSource: Lint', () => {
     expect(units.some((u) => u.unit.startsWith('android:source:lint:') && u.outcome === 'pass')).toBe(false);
   });
 
+  it('T05: a LintError or a baseline errors the invocation and keeps the findings and unplaced paths of the same report', async () => {
+    withGradle();
+    const at = path.join(root, 'app/src/main/res/layout/a.xml');
+    const found = `<issue id="HardcodedText" message="Hardcoded string"><location file="${at}" line="1"/></issue>`;
+    const gone = `<issue id="HardcodedText" message="m"><location file="${path.join(root, 'app/src/main/res/layout/gone.xml')}"/></issue>`;
+    const causes: [string, RegExp][] = [
+      [`<issue id="LintError" message="Unexpected failure"><location file="${at}"/></issue>`, /LintError[^]*Unexpected failure/],
+      ['<issue id="LintBaseline" message="baseline file, lint-baseline.xml"><location file="lint-baseline.xml"/></issue>', /applied a baseline/],
+    ];
+    for (const [cause, why] of causes) {
+      const { run } = fake({ gradle: () => ({ xml: lintXml(cause + found + gone) }) });
+      const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+      expect(byUnit(units, 'android:source:lint::app:debug'), cause).toMatchObject({ outcome: 'error', detail: expect.stringMatching(why) });
+      expect(byUnit(units, 'android:source:lint:app/src/main/res/layout/a.xml'), cause).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/lint.HardcodedText' }] });
+      expect(byUnit(units, 'android:source:paths'), cause).toMatchObject({ outcome: 'error', detail: expect.stringContaining('gone.xml') });
+    }
+  });
+
   it('a non-zero exit, a missing report, or a report an earlier run left → error', async () => {
     withGradle();
     for (const reply of [{ code: 1, stderr: 'BUILD FAILED' }, { xml: null }]) {

@@ -532,7 +532,7 @@ const engineVersion = (stage: { tools: readonly ExternalTool[] }, engine: Engine
  * Lint judges a module and variant, not a list of files (S05, S06). Units: `android:source:lint:<module>:<variant>`, the
  * invocation, `error` when Lint could not run or its report proves nothing, else `pass` with no findings; and
  * `android:source:lint:<file>`, `fail`, for every finding in a repository file of that invocation, whether or not the
- * file was in the requested list. No file is `pass` on its own. Lint writes its XML report where the kit's Gradle plugin
+ * file was in the requested list and whether or not the invocation is an `error`. No file is `pass` on its own. Lint writes its XML report where the kit's Gradle plugin
  * is told to (`-Pizzyds.lintOut`, an absolute path in this run's folder), so only this run's report is ever read.
  */
 async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
@@ -583,16 +583,18 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   } catch (err) {
     return fail(`the Lint report ${report} can't be read: ${errorText(err)}`);
   }
-  if (parsed.lintErrors.length > 0) return fail(`Lint could not analyse everything (LintError):\n${parsed.lintErrors.join('\n')}`);
+  // What the report does hold is reported whatever it lacks (T05): its findings and the paths it could not place.
+  const incomplete: string[] = [];
+  if (parsed.lintErrors.length > 0) incomplete.push(`Lint could not analyse everything (LintError):\n${parsed.lintErrors.join('\n')}`);
   if (parsed.lintBaseline.length > 0) {
-    return fail(
+    incomplete.push(
       `Lint applied a baseline (${parsed.lintBaseline.join('; ')}). izzy-ds runs Lint with -Pizzyds.lint=true and ` +
         'defaultBaselineConvention=false, so the module\'s own lint configuration sets one; remove its lint.baseline so every issue is reported',
     );
   }
   stage.collectPaths('Lint', parsed);
   const files = [...byFile(parsed.findings)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
-  return [unit(invocation, 'pass'), ...files];
+  return [incomplete.length > 0 ? errorUnit(invocation, incomplete.join('\n')) : unit(invocation, 'pass'), ...files];
 }
 
 /** The source stage (see the header). */
