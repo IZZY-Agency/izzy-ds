@@ -73,4 +73,33 @@ class RuleHandOverTest {
 
         assertEquals(listOf(RuleIds.RAW_VALUE to "50"), found)
     }
+
+    @Test
+    fun `N14 leaves a raw alias at a numeric site to the raw rule whatever else the file names so`() {
+        // test input: the alias, and an unrelated var of the same name in another function
+        val found = combined(
+            """
+            fun shape(): Shape { val percent = 50; return RoundedCornerShape(percent) }
+            fun other(): Int { var percent = 30; percent += 1; return percent }
+            """,
+        )
+
+        assertEquals(listOf(RuleIds.RAW_VALUE to "50"), found)
+    }
+
+    @Test
+    fun `N15 traces a raw number through remember at a numeric site and reports it once`() {
+        // test input
+        val found = combined(
+            """
+            import androidx.compose.runtime.remember
+
+            @Composable fun a(): Shape { val percent = remember { 50 }; return RoundedCornerShape(percent) }
+            @Composable fun b(): Shape = RoundedCornerShape(remember { 40 })
+            @Composable fun c(): Shape = RoundedCornerShape(remember { 0 })
+            """,
+        )
+
+        assertEquals(listOf(RuleIds.RAW_VALUE to "50", RuleIds.RAW_VALUE to "40"), found)
+    }
 }

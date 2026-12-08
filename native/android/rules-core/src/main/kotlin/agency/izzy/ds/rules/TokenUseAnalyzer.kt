@@ -31,6 +31,8 @@ import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtThrowExpression
+import org.jetbrains.kotlin.psi.KtValueArgument
+import org.jetbrains.kotlin.psi.KtValueArgumentList
 import org.jetbrains.kotlin.psi.KtWhenExpression
 
 /** The names `DsTokenUse` accepts, without backticks: the registry's (Task 8) and the Material role aliases. */
@@ -72,6 +74,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private val foreignColorImported = RawValueAnalyzer.foreignColorImported(file)
     private val names = Names(file)
     private val imports: Map<String, String> = names.imports
+    private val numericAliases = NumericAliases(names)
 
     private val declarations: Map<String, List<KtNamedDeclaration>> by lazy {
         val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
@@ -147,11 +150,31 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
                 .takeIf { it == KtTokens.ELVIS || it == KtTokens.PLUS || it == KtTokens.MINUS }
                 ?.let { listOf(value.left to null, value.right to null) }
             value is KtNameReferenceExpression -> emptyList<Pair<KtExpression?, String?>>()
-                .takeIf { isAllowedName(value.getReferencedName(), lookup) }
+                .takeIf { isRawAlias(value) || isAllowedName(value.getReferencedName(), lookup) }
             value is KtQualifiedExpression -> judgeQualified(value, lookup)
             value is KtCallExpression -> valueCallArguments(value)
             else -> null
         }
+
+    /**
+     * True when [name] is a whole argument of a numeric site (`RoundedCornerShape(percent)`) and `DsRawValue` traces
+     * it to a raw number: that rule reports it at the literal, so this one asks it first and says nothing.
+     */
+    private fun isRawAlias(name: KtNameReferenceExpression): Boolean {
+        var argument: PsiElement = name
+        while (true) {
+            val parent = argument.parent
+            if (parent is KtParenthesizedExpression || (parent is KtPrefixExpression &&
+                    (parent.operationToken == KtTokens.MINUS || parent.operationToken == KtTokens.PLUS))) {
+                argument = parent
+            } else {
+                break
+            }
+        }
+        val holder = argument.parent as? KtValueArgument ?: return false
+        val call = (holder.parent as? KtValueArgumentList)?.parent as? KtCallExpression ?: return false
+        return calleeName(call) in LITERAL_ARGUMENT_CALLS && numericAliases.rawNumberAt(holder.getArgumentExpression()) != null
+    }
 
     private fun judgeQualified(value: KtQualifiedExpression, lookup: (String) -> Boolean):
         List<Pair<KtExpression?, String?>>? {
@@ -165,7 +188,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             // `animateDpAsState(<target>).value`, `remember { derivedStateOf { … } }.value`
             val call = callOf(unwrap(receiver))
             animationTarget(call)?.let { return listOf(it to null) }
-            return rememberedResult(call)?.let { listOf(it to null) }
+            return names.rememberedResult(call)?.let { listOf(it to null) }
         }
         val call = selector as? KtCallExpression ?: return null
         val name = calleeName(call) ?: return null
@@ -276,36 +299,13 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     /** The arguments of a value call, a `Brush` gradient or `SolidColor(…)` to judge in its place; null for others. */
     private fun valueCallArguments(call: KtCallExpression): List<Pair<KtExpression?, String?>>? {
         val callee = names.callee(call) ?: return null
-        if (isRemembered(callee)) return listOf(lambdaResult(call) to null)
+        // A calculation that cannot be read leaves the call opaque, so it is reported as an unknown value.
+        if (names.isRemembering(call)) return names.rememberedResult(call)?.let { listOf(it to null) }
         if (isValueCall(callee) || isSolidColor(callee)) {
             return call.valueArguments.map { it.getArgumentExpression() to it.getArgumentName()?.asName?.asString() }
         }
         if (isGradient(callee)) return gradientColors(call)
         return null
-    }
-
-    /**
-     * Compose's `remember { … }` / `remember(keys) { … }` or `derivedStateOf { … }` (bare, aliased or fully
-     * qualified, not on a receiver): its value is its lambda's result. `mutableStateOf(…)` is not one: its value can
-     * be set to anything.
-     */
-    private fun isRemembered(callee: Callee): Boolean {
-        val receiver = callee.receiver
-        if (receiver != null && !(receiver is Path.Static && receiver.isPackage)) return false
-        return REMEMBERING_CALLS.any { callee.names(COMPOSE_RUNTIME, it) }
-    }
-
-    /** The result of [call]'s remembering lambda, for `.value` and `by`; null for any other call. */
-    private fun rememberedResult(call: KtCallExpression?): KtExpression? {
-        val callee = call?.let(names::callee) ?: return null
-        return if (isRemembered(callee)) lambdaResult(call) else null
-    }
-
-    /** The last expression of [call]'s lambda argument (trailing or in parentheses); null when it has none. */
-    private fun lambdaResult(call: KtCallExpression): KtExpression? {
-        val lambda = call.lambdaArguments.lastOrNull()?.getLambdaExpression()
-            ?: call.valueArguments.lastOrNull()?.getArgumentExpression()?.let(::unwrap) as? KtLambdaExpression
-        return lambda?.bodyExpression?.statements?.lastOrNull()
     }
 
     private fun isGradient(callee: Callee): Boolean =
@@ -522,7 +522,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         val getter = declaration.getter?.takeIf { !it.hasBlockBody() }?.bodyExpression
         return when {
             declaration.hasDelegate() -> callOf(unwrap(declaration.delegateExpression))
-                .let { animationTarget(it) ?: rememberedResult(it) }
+                .let { animationTarget(it) ?: names.rememberedResult(it) }
                 ?.let { badValues(it, "", lookup).isEmpty() } == true
             declaration.initializer != null -> badValues(declaration.initializer, "", lookup).isEmpty()
             getter != null -> badValues(getter, "", lookup).isEmpty()

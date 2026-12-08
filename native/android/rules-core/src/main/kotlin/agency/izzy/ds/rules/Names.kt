@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -205,6 +206,42 @@ internal class Names(file: KtFile) {
         val receiver = path((call.parent as KtQualifiedExpression).receiverExpression, name.first().isUpperCase())
         if (receiver is Path.Static && receiver.isPackage) return Callee("${receiver.name}.$name", true, receiver)
         return imports[name]?.let { Callee(it, true, receiver) } ?: Callee(name, false, receiver)
+    }
+
+    /**
+     * True when [call] is Compose's `remember` or `derivedStateOf` (bare, aliased or fully qualified, not on a value):
+     * its value is its calculation's result ([rememberedResult]).
+     */
+    fun isRemembering(call: KtCallExpression?): Boolean {
+        val callee = call?.let(::callee) ?: return false
+        val receiver = callee.receiver
+        if (receiver != null && !(receiver is Path.Static && receiver.isPackage)) return false
+        return REMEMBERING_CALLS.any { callee.names(COMPOSE_RUNTIME, it) }
+    }
+
+    /**
+     * The last expression of a remembering [call]'s calculation: the argument named `calculation`, else the trailing
+     * lambda, else the last positional lambda. Null when [call] is not remembering or its calculation cannot be read
+     * (a function value, an empty lambda): the value is then opaque. Shared by `DsTokenUse` and `DsRawValue`.
+     */
+    fun rememberedResult(call: KtCallExpression?): KtExpression? {
+        if (call == null || !isRemembering(call)) return null
+        val arguments = call.valueArguments
+        val named = arguments.firstOrNull { it.getArgumentName()?.asName?.asString() == CALCULATION_PARAMETER }
+        val lambda = if (named != null) {
+            lambdaIn(named.getArgumentExpression())
+        } else {
+            call.lambdaArguments.lastOrNull()?.getLambdaExpression()
+                ?: arguments.lastOrNull { it.getArgumentName() == null && lambdaIn(it.getArgumentExpression()) != null }
+                    ?.let { lambdaIn(it.getArgumentExpression()) }
+        }
+        return lambda?.bodyExpression?.statements?.lastOrNull()
+    }
+
+    private fun lambdaIn(expression: KtExpression?): KtLambdaExpression? {
+        var current = expression
+        while (current is KtParenthesizedExpression) current = current.expression
+        return current as? KtLambdaExpression
     }
 
     /** The callee of the call [expression] is, bare or qualified (`a.b.f(…)`); null for anything else. */

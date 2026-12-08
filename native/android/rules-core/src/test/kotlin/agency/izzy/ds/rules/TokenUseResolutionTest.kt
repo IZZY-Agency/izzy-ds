@@ -335,4 +335,26 @@ class TokenUseResolutionTest {
 
         assertEquals(listOf("Debug.gap", "Bad.edge"), found)
     }
+
+    @Test
+    fun `N17 reads the calculation of remember and derivedStateOf by name, trailing or positional, else flags the call`() {
+        // test input
+        val found = flagged(
+            """
+            import androidx.compose.runtime.derivedStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.structuralEqualityPolicy
+
+            @Composable
+            fun A(key: Int, calc: () -> Dp) {
+                Box(Modifier.padding(derivedStateOf(calculation = { DsSpace.inlineMd }, policy = structuralEqualityPolicy()).value))
+                Box(Modifier.padding(remember(calculation = { loadGap() }, key1 = key)))
+                Box(Modifier.padding(remember(key, { DsSpace.inlineMd })).padding(remember(key) { DsSpace.inlineMd }))
+                Box(Modifier.padding(remember(key, calc)))
+            }
+            """,
+        )
+
+        assertEquals(listOf("loadGap()", "remember(key, calc)"), found)
+    }
 }

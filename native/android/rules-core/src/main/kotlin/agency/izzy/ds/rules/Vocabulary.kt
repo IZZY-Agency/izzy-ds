@@ -200,6 +200,9 @@ const val COMPOSE_RUNTIME = "androidx.compose.runtime"
 /** Runtime calls whose value is their lambda's result: `remember { RoundedCornerShape(DsRadius.md) }`. */
 val REMEMBERING_CALLS = setOf("remember", "derivedStateOf")
 
+/** The parameter of [REMEMBERING_CALLS] that holds the calculation, when it is passed by name. */
+const val CALCULATION_PARAMETER = "calculation"
+
 /** The package prefix of Compose's own declarations: an import from elsewhere makes a modifier name another one. */
 const val COMPOSE_PREFIX = "androidx.compose."
 

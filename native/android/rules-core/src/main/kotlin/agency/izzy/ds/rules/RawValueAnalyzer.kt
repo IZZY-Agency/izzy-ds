@@ -258,8 +258,22 @@ internal class NumericAliases(private val names: Names) {
     /** The raw (non-zero) number [site] is, as written: [site] itself, or the literal its alias chain ends at. */
     fun rawNumberAt(site: KtExpression?): KtExpression? {
         if (isRawNumber(site)) return site
-        val reference = unwrapAmount(site) as? KtNameReferenceExpression ?: return null
+        val value = throughRemember(site)
+        if (value !== site && isNumericLiteral(value)) return value?.takeIf(::isRawNumber)
+        val reference = value as? KtNameReferenceExpression ?: return null
         return literalOf(reference)?.takeIf(::isRawNumber)
+    }
+
+    /**
+     * [expression] without parentheses and signs, read through Compose's `remember { … }` and `derivedStateOf { … }`
+     * to their calculation's result as `DsTokenUse` reads it ([Names.rememberedResult]); nested ones in a loop.
+     */
+    private fun throughRemember(expression: KtExpression?): KtExpression? {
+        var current = unwrapAmount(expression)
+        while (current is KtCallExpression && names.isRemembering(current)) {
+            current = unwrapAmount(names.rememberedResult(current) ?: return null)
+        }
+        return current
     }
 
     private fun literalOf(start: KtNameReferenceExpression): KtExpression? {
@@ -276,12 +290,12 @@ internal class NumericAliases(private val names: Names) {
             if (declaration in inChain || declaration.isVar || declaration.hasDelegate() || declaration.getter != null) break
             chain += declaration
             inChain += declaration
-            val initializer = declaration.initializer
+            val initializer = throughRemember(declaration.initializer)
             if (isNumericLiteral(initializer)) {
                 result = initializer
                 break
             }
-            reference = unwrapAmount(initializer) as? KtNameReferenceExpression ?: break
+            reference = initializer as? KtNameReferenceExpression ?: break
         }
         chain.forEach { literals[it] = result }
         return result
