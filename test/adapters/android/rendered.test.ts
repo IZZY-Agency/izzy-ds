@@ -12,7 +12,7 @@ import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { RUN_ID, RUN_LIMITS, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
@@ -949,6 +949,44 @@ describe('runAndroidRendered', () => {
     const f = fakeRunner(real, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
     const out = byId(await runAndroidRendered(ctx(linked), { run: f.run, env: CI, runId: 'r1' }));
     expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/screenshot-missing-golden' }] });
+  });
+
+  describe('a bad file or identity costs its own answer, never every unit (Q11, Q12)', () => {
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a capture that cannot be read is that screenshot\'s error', async () => {
+      const root = project();
+      const units = fullUnits('pr');
+      const extra = (dir: string) => chmodSync(path.join(dir, `shots/Button/disabled/${PR_KEY}.png`), 0o000);
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf(), extra }, emu: { units } });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      expect(out.filter((u) => u.outcome !== 'pass')).toEqual([expect.objectContaining({ unit: id('Button', 'disabled', PR_KEY, 'screenshot'), outcome: 'error', detail: expect.stringMatching(/EACCES/) })]);
+    });
+
+    it.each([['a lone surrogate', '\uD800'], ['NUL', 'a\u0000b']])('%s in a gallery state, a planned state or a result is an error, not a throw', async (_name, state) => {
+      const root = project();
+      const odd = { component: 'Home', state, key: PR_KEY }; // test input: a screen without a spec
+      for (const jvm of [
+        { units: fullUnits('pr'), gallery: [...galleryOf(), ['Home', state] as [string, string]] },
+        { units: fullUnits('pr'), planned: [...fullUnits('pr'), odd], gallery: galleryOf() },
+        // the odd state is only in the result's JSON: the capture's own file path can't hold NUL
+        { units: [...fullUnits('pr'), { component: 'Button', state: 'odd', key: PR_KEY, over: { state } }], planned: fullUnits('pr'), gallery: galleryOf() },
+      ]) {
+        const f = fakeRunner(root, { jvm });
+        const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL });
+        expect(out.find((u) => u.unit === JVM_UNIT)).toMatchObject({ outcome: 'error' });
+      }
+    });
+
+    it.each([['a lone surrogate', '\uD800'], ['NUL', 'a\u0000b']])('%s in a matrix key or brand is one matrix error', async (_name, bad) => {
+      // a locale the key names too, so the matrix loader takes it: only the identity rule refuses it
+      const named = (c: MatrixConfig) => ({ ...c, key: `${c.key}${bad}`, config: { ...c.config, locale: `${c.config.locale}${bad}` } });
+      for (const over of [named, (c: MatrixConfig) => ({ ...c, key: `${c.key}${bad}` }), (c: MatrixConfig) => ({ ...c, config: { ...c.config, brand: `izzy${bad}` } })]) {
+        const root = project({ matrix: { ...MATRIX, configs: MATRIX.configs.map((c) => (c.key === PR_KEY ? over(c) : c)) } });
+        const f = fakeRunner(root, {});
+        const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+        expect(out).toEqual([expect.objectContaining({ unit: MATRIX_UNIT, outcome: 'error' })]);
+        expect(f.calls).toEqual([]);
+      }
+    });
   });
 
   describe('whose files these are (R12, R07)', () => {

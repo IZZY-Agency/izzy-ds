@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -304,5 +304,58 @@ describe('notPng: a capture cut short or without its image is caught (Q02)', () 
     ['a chunk type that is not four letters', Buffer.concat([ihdr, Buffer.alloc(12), idat, iend]), /chunk/],
   ])('%s', (_name, bytes, why) => {
     expect(notPng(bytes)).toMatch(why);
+  });
+});
+
+// file modes do not stop root, and Windows has none
+const MODES = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+describe('a file the user may not read is that file\'s error, never a throw (Q11)', () => {
+  it.skipIf(!MODES)('a capture of mode 000', async () => {
+    const root = tempDir('izzy-rr-');
+    mkdirSync(path.join(root, 'run'));
+    writeFileSync(path.join(root, 'run/a.png'), readFileSync(path.join(FIXTURE, 'capture.png')), { mode: 0o000 });
+    expect(await screenshotFile(root, 'run', 'a.png')).toMatchObject({ ok: false, detail: expect.stringMatching(/"a\.png" can't be read.*EACCES/s) });
+  });
+
+  it.skipIf(!MODES)('a golden in a folder that cannot be listed', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, 'app/shots/a.png', 'png');
+    chmodSync(path.join(root, 'app/shots'), 0o300);
+    try {
+      const found = await reportedRepoFile(root, path.join(root, 'app'), 'shots/a.png');
+      expect(found).toMatchObject({ ok: false, detail: expect.stringMatching(/"shots\/a\.png".*EACCES/s) });
+      expect(found).not.toHaveProperty('missing');
+    } finally {
+      chmodSync(path.join(root, 'app/shots'), 0o700);
+    }
+  });
+});
+
+describe('an identity is well-formed Unicode without NUL (Q12)', () => {
+  const bad = ['a\uD800', '\uDC00', 'a\u0000b']; // test inputs: two lone surrogates and NUL
+
+  it('the schemas of the result, the plan and the gallery refuse it', () => {
+    for (const value of bad) {
+      for (const field of ['component', 'state', 'matrixKey'] as const) {
+        expect(renderUnitResultSchema.safeParse(result({ [field]: value })).success).toBe(false);
+        const planned = { component: 'Button', state: 'default', matrixKey: 'k', [field]: value };
+        expect(plannedRunSchema.safeParse({ version: 1, run: 'r1', engine: 'jvm', planned: [planned] }).success).toBe(false);
+        if (field !== 'matrixKey') expect(galleryListSchema.safeParse({ version: 1, run: 'r1', entries: [{ component: 'Button', state: 'default', [field]: value }] }).success).toBe(false);
+      }
+    }
+    expect(renderUnitResultSchema.safeParse(result({ state: 'a\uD83D\uDE00' })).success).toBe(true); // a surrogate pair is text
+  });
+
+  it('a file that holds one is an error of that file, tied to no unit', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, 'run/results/0123456789abcdef.json', result({ state: 'a\uD800' }));
+    put(root, 'run/gallery-a.json', { version: 1, run: 'r1', entries: [{ component: 'Button', state: '\uDC00' }] });
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.unitProblems.size).toBe(0);
+    expect(read.results.size).toBe(0);
+    expect(read.gallery).toBeNull();
+    expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*state/);
+    expect(read.problems.join('\n')).toMatch(/gallery-a\.json.*entries\.0\.state/);
   });
 });

@@ -85,8 +85,12 @@ export class ReadBudget {
 const BUDGET_NOTE = 'one of more problems than izzy-ds keeps for a run';
 const MAX_DEPTH = 8;
 const text = z.string().min(1);
-// a part of a unit's identity: no NUL, the separator of resultFile's hash input
-const identity = text.regex(/^[^\u0000]*$/, 'contains NUL');
+/**
+ * Whether `s` can be a part of a unit's identity: well-formed Unicode (a lone surrogate can't be in a unit id, and two
+ * of them hash to the same UTF-8) without NUL, the separator of resultFile's hash input.
+ */
+export const identityText = (s: string): boolean => s.isWellFormed() && !s.includes('\u0000');
+const identity = text.refine(identityText, 'contains NUL or a lone surrogate');
 
 /**
  * Where a result goes below its run folder, the same on both engines: `results/<h>.json`, where `<h>` is the first 16
@@ -180,13 +184,13 @@ export const plannedRunSchema = z.strictObject({
   version: z.literal(1),
   run: runSchema,
   engine: engineSchema,
-  planned: z.array(z.strictObject({ component: text, state: text, matrixKey: text })),
+  planned: z.array(z.strictObject({ component: identity, state: identity, matrixKey: identity })),
 }) satisfies z.ZodType<PlannedRun>;
 
 export const galleryListSchema = z.strictObject({
   version: z.literal(1),
   run: runSchema,
-  entries: z.array(z.strictObject({ component: text, state: text })),
+  entries: z.array(z.strictObject({ component: identity, state: identity })),
 }) satisfies z.ZodType<GalleryList>;
 
 /** The identity of one rendered unit (without its check), as a map key. */
@@ -208,11 +212,13 @@ export const emptyRead = (): RunFolderRead => ({ written: false, results: new Ma
 const addTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => m.set(k, [...(m.get(k) ?? []), v]);
 const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
 
-// The unit a file names, when it names one (even a file the schema refuses), so its problem lands on that unit.
+// The unit a file names, when it names one (even a file the schema refuses), so its problem lands on that unit. A name
+// that can't be an identity names none: the problem is then the file's alone, and no id is built from it.
 function namedUnit(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
-  return typeof v.component === 'string' && typeof v.state === 'string' && typeof v.matrixKey === 'string' ? unitKey(v.component, v.state, v.matrixKey) : null;
+  const part = (x: unknown): x is string => typeof x === 'string' && identityText(x);
+  return part(v.component) && part(v.state) && part(v.matrixKey) ? unitKey(v.component, v.state, v.matrixKey) : null;
 }
 
 /**
@@ -306,7 +312,10 @@ export async function readRunFolder(
       return;
     }
     const parsed = (kind === 'planned' ? plannedRunSchema : galleryListSchema).safeParse(value);
-    if (!parsed.success) return problem(kind, null, `${rel}: not an izzy-ds ${kind} file of version 1`);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]!;
+      return problem(kind, null, `${rel}: not an izzy-ds ${kind} file of version 1 (${issue.path.join('.') || '(root)'}: ${issue.message})`);
+    }
     const data = parsed.data;
     if (data.run !== runId) return problem(kind, null, `${rel}: written by run "${data.run}", not this run "${runId}"`);
     if ('planned' in data) {
@@ -397,8 +406,17 @@ export async function readModuleRecord(root: string, dir: string, runId: string,
 
 export type Checked = { ok: true; file: string } | { ok: false; detail: string; missing?: true };
 
-/** A screenshot path from a result: a PNG file inside the run folder `dir`; `file` is relative to that folder. */
+/** A screenshot path from a result: a PNG file inside the run folder `dir`; `file` is relative to that folder. A file
+ * or folder the system refuses (EACCES, say) is this screenshot's failure, never a throw. */
 export async function screenshotFile(root: string, dir: string, reported: string, budget: ReadBudget = new ReadBudget()): Promise<Checked> {
+  try {
+    return await checkScreenshot(root, dir, reported, budget);
+  } catch (err) {
+    return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} can't be read (${(err as Error).message})` };
+  }
+}
+
+async function checkScreenshot(root: string, dir: string, reported: string, budget: ReadBudget): Promise<Checked> {
   const top = await resolveInside(root, dir);
   const abs = reportedToAbsolute(reported, top);
   if (abs.kind === 'unresolvable') return { ok: false, detail: `the screenshot path ${abs.detail}` };
@@ -478,8 +496,17 @@ async function missingElsewhere(root: string, abs: string): Promise<string | nul
   }
 }
 
-/** A path Roborazzi reported (absolute, or relative to the module folder `moduleAbs`): a file in the repository. */
+/** A path Roborazzi reported (absolute, or relative to the module folder `moduleAbs`): a file in the repository. A
+ * folder the system refuses to list is this path's failure, never a throw. */
 export async function reportedRepoFile(root: string, moduleAbs: string, reported: string): Promise<Checked> {
+  try {
+    return await checkReported(root, moduleAbs, reported);
+  } catch (err) {
+    return { ok: false, detail: `${JSON.stringify(reported)} can't be read (${(err as Error).message})` };
+  }
+}
+
+async function checkReported(root: string, moduleAbs: string, reported: string): Promise<Checked> {
   const abs = reportedToAbsolute(reported, moduleAbs);
   if (abs.kind === 'unresolvable') return { ok: false, detail: abs.detail };
   const found = await resolveToolPath(root, abs.path);

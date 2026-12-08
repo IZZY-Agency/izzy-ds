@@ -29,6 +29,7 @@ import {
   type Checked,
   emptyRead,
   entryKey,
+  identityText,
   readRunFolder,
   reportedRepoFile,
   screenshotFile,
@@ -239,6 +240,11 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   const matrixFile = path.posix.join(androidDistDir(config), RENDER_MATRIX_FILE);
   if (matrix === null) {
     return [errorUnit(MATRIX_UNIT, `no render matrix at ${matrixFile}; restore it with the home's ${homeFilesCommand(config)} command (it writes the Android token output), then run the check again`)];
+  }
+  // a key names all five parts of its configuration, so it stands for them (the loader holds it to that)
+  const oddKeys = [...matrix.brands, ...matrix.configs.map((c) => c.key)].filter((k) => !identityText(k));
+  if (oddKeys.length > 0) {
+    return [errorUnit(MATRIX_UNIT, `the render matrix ${matrixFile} holds ${oddKeys.slice(0, 5).map((k) => JSON.stringify(k)).join(', ')}, with NUL or a lone surrogate, which no unit can be named with; fix the token set and regenerate the Android token output in the home`)];
   }
   const appBrands = options.brands ?? matrix.brands;
   const unknown = appBrands.filter((b) => !matrix.brands.includes(b));
