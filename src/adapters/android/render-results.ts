@@ -205,9 +205,10 @@ export interface RunFolderRead {
   problems: string[]; // what can't be tied to a unit
   planned: Set<string> | null; // unitKeys; null when no planned file of this run was found
   gallery: Set<string> | null; // entryKeys; null when no gallery file of this run was found
+  cut: boolean; // the read budget stopped the scan: a file for any unit may be unseen, so none of these answers passes
 }
 
-export const emptyRead = (): RunFolderRead => ({ written: false, results: new Map(), unitProblems: new Map(), problems: [], planned: null, gallery: null });
+export const emptyRead = (): RunFolderRead => ({ written: false, results: new Map(), unitProblems: new Map(), problems: [], planned: null, gallery: null, cut: false });
 
 const addTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => m.set(k, [...(m.get(k) ?? []), v]);
 const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
@@ -259,7 +260,10 @@ export async function readRunFolder(
       return;
     }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-      if (!budget.entry()) return;
+      if (!budget.entry()) {
+        read.cut = true;
+        return;
+      }
       const rel = relDir === '' ? e.name : `${relDir}/${e.name}`;
       if (e.isSymbolicLink()) {
         problem('run', null, `${rel}: a link in the run folder; the kit writes files, never links, so it is not read`);
@@ -281,10 +285,17 @@ export async function readRunFolder(
     let value: unknown;
     try {
       const cap = Math.min(MAX_FILE, budget.allowance());
-      if (cap === 0) return budget.spend(0, true);
+      if (cap === 0) {
+        read.cut = true;
+        return budget.spend(0, true);
+      }
       const { text: body, tooLarge } = await readTextCapped(root, where, cap);
       budget.spend(tooLarge ? cap + 1 : Buffer.byteLength(body), tooLarge && cap < MAX_FILE);
-      if (tooLarge) return cap < MAX_FILE ? undefined : problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
+      if (tooLarge && cap < MAX_FILE) {
+        read.cut = true;
+        return;
+      }
+      if (tooLarge) return problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
       value = JSON.parse(body) as unknown;
     } catch (err) {
       return problem(kind, null, `${rel}: not valid JSON or not readable (${(err as Error).message})`);

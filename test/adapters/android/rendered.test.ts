@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -40,6 +40,7 @@ interface Scenario {
   jvmTimedOut?: boolean;
   emu?: { units: Unit[]; planned?: Unit[] };
   emuExtra?: (dir: string, run: string) => void;
+  onConnected?: (runDir: string) => void; // runs during the connected invocation, also one that then fails
   // the kit's run record (module.json) each run writes; null: not written. Folders are relative to the project root.
   record?: { module?: string; projectDir?: string; buildDir?: string } | null;
   emuRecord?: { module?: string; projectDir?: string; buildDir?: string } | null;
@@ -109,6 +110,7 @@ function fakeRunner(root: string, s: Scenario) {
       return ok('BUILD SUCCESSFUL');
     }
     if (args.some((a) => a.includes(':connected'))) {
+      s.onConnected?.(path.join(arg(args, '-Pizzyds.out')!, runId));
       if (s.emuExit !== undefined || s.emuTimedOut) return { code: s.emuExit ?? null, stdout: 'tests failed', stderr: '', timedOut: s.emuTimedOut ?? false };
       const record = s.emuRecord === undefined ? s.record : s.emuRecord;
       const out = path.join(arg(args, '-Pizzyds.out')!, runId);
@@ -224,6 +226,47 @@ describe('runAndroidRendered', () => {
     expect(out.get(BUDGET_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(`more than ${units.length} files and folders`)) });
     expect([...out.values()].some((u) => u.outcome === 'error' && u.unit !== BUDGET_UNIT)).toBe(true);
     expect([...out.values()].filter((u) => u.outcome === 'pass').length).toBeLessThan(units.length * 2);
+  });
+
+  describe('a scan the budget cut short passes nothing; a complete one keeps its answers (Q06)', () => {
+    // the bytes of every JSON file a scan of `dir` reads (module.json is not charged to the budget)
+    const jsonBytes = (dir: string) =>
+      readdirSync(dir, { recursive: true, encoding: 'utf8' })
+        .filter((f) => f.endsWith('.json') && f !== 'module.json')
+        .reduce((n, f) => n + statSync(path.join(dir, f)).size, 0);
+    // test input: a second result for one unit, sorted after every real one
+    const duplicate = (dir: string) => {
+      const first = readFileSync(path.join(dir, resultFile('Button', 'disabled', PR_KEY)));
+      writeFileSync(path.join(dir, 'results/zzzzzzzzzzzzzzzz.json'), first);
+    };
+
+    it('the cap stops the scan before a second result for a unit: no emulator unit passes', async () => {
+      const root = project();
+      const units = fullUnits('pr');
+      const limits = { ...RUN_LIMITS };
+      const emuExtra = (dir: string) => {
+        duplicate(dir);
+        limits.bytes = jsonBytes(path.join(root, RENDERED_CACHE, 'r1')) + jsonBytes(dir) - 1; // all but the duplicate's end
+      };
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, emuExtra });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', limits });
+      expect(out.find((u) => u.unit === BUDGET_UNIT)).toMatchObject({ outcome: 'error' });
+      expect(out.filter((u) => u.outcome === 'pass')).toEqual([]);
+      expect(byId(out).get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/read budget stopped the scan of the emulator run/) });
+    });
+
+    it('both scans complete and only later screenshot reads run out: the a11y units keep their pass', async () => {
+      const root = project();
+      const units = fullUnits('pr');
+      const limits = { ...RUN_LIMITS };
+      const emuExtra = (dir: string) => {
+        limits.bytes = jsonBytes(path.join(root, RENDERED_CACHE, 'r1')) + jsonBytes(dir) + PNG.length; // one capture
+      };
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, emuExtra });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', limits });
+      const of = (check: string, outcome: string) => out.filter((u) => u.unit.endsWith(`#${check}`) && u.outcome === outcome).length;
+      expect([of('a11y', 'pass'), of('screenshot', 'pass'), of('screenshot', 'error')]).toEqual([units.length, 1, units.length - 1]);
+    });
   });
 
   it('passes every argument as its own entry, and the run id as a fresh folder under the cache', async () => {
@@ -1036,6 +1079,20 @@ describe('runAndroidRendered', () => {
       expect(out.find((u) => u.unit === id('Button', 'default', PR_KEY, 'screenshot'))?.detail).toMatch(/no longer the folder this run made/);
       expect(out).toContainEqual(expect.objectContaining({ unit: RUN_FOLDER_UNIT, outcome: 'error', detail: expect.stringMatching(/left in place/) }));
       expect(lstatSync(path.join(root, RENDERED_CACHE, 'r1')).isSymbolicLink()).toBe(true);
+    });
+
+    it.each([['succeeds', {}], ['fails', { emuExit: 1 }]])('a run folder replaced during an emulator run that %s: no JVM file is used (Q07)', async (_name, scenario) => {
+      const root = project();
+      const units = fullUnits('pr');
+      const onConnected = (runDir: string) => {
+        renameSync(runDir, `${runDir}-before`);
+        cpSync(`${runDir}-before`, runDir, { recursive: true }); // test input: another folder with the same files
+      };
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, onConnected, ...scenario });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      expect(out.filter((u) => u.outcome === 'pass')).toEqual([]);
+      expect(byId(out).get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/no longer the folder this run made/) });
+      expect(byId(out).get(RUN_FOLDER_UNIT)).toMatchObject({ outcome: 'error' });
     });
 
     it.skipIf(process.platform === 'win32')('a run folder that cannot be removed is an error unit beside the run\'s units', async () => {

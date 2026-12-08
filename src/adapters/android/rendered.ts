@@ -406,9 +406,12 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       // the record is written again by this run; the JVM run's copy goes first, so what is read after is this run's
       await removeFileSafe(root, `${runDir}/${MODULE_RECORD}`);
       const emuRun = await deps.run(gradle.command, emuArgs, { cwd: gradleDir, timeoutMs, env: { ...env, ANDROID_SERIAL: choice.serial } });
+      // checked again however the run ended, before any JVM file is used: its captures are read from this folder below
+      const intact = await trusted();
+      if (!intact) jvmFailure = replaced;
       if (emuRun.code !== 0 || emuRun.timedOut) {
         emuFailure = gradleFailure('the emulator accessibility run', gradle.command, emuArgs, emuRun, minutes);
-      } else if (!(await trusted())) {
+      } else if (!intact) {
         emuFailure = replaced;
       } else {
         const again = await readModuleRecord(root, runDir, runId, options.module);
@@ -493,6 +496,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       const resultFrom = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
         const problems = read.unitProblems.get(key);
         if (problems !== undefined) return problems.join('; ');
+        if (read.cut) return `the read budget stopped the scan of the ${engine} run's files, so a second result for this unit may be unseen`;
         const r = read.results.get(key);
         const planned = read.planned?.has(key) ?? false;
         if (r === undefined) return planned ? `the ${engine} run planned it, but this run wrote no result for it` : `the ${engine} run neither planned it nor wrote a result for it`;
