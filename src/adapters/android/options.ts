@@ -106,7 +106,8 @@ export const androidOutputOptionsSchema = z.strictObject({
   appearanceMode: z
     .record(z.string().min(1), z.enum(['light', 'dark']))
     .default({ light: 'light', dark: 'dark', 'high-contrast': 'light', 'dark-high-contrast': 'dark' }),
-  spGroups: z.array(z.string().min(1)).default(['font']),
+  // Compose takes letter spacing only as a TextUnit, so `letter-spacing.*` dimensions are sp too (ruling 2026-12-08).
+  spGroups: z.array(z.string().min(1)).default(['font', 'letter-spacing']),
 }) satisfies ZodType<AndroidOutputOptions>;
 
 const positiveInt = z.number().int().positive();

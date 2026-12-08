@@ -58,7 +58,8 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - Supported DTCG types are `color`, `dimension`, `number`, `duration`, `cubicBezier`, `fontFamily`, `fontWeight` and `typography`. Any other type on a UI token is a build error that names the token.
 - Units:
   - `dimension` `px` → `dp` 1:1, and `rem` → `dp` × 16.
-  - Dimensions in `outputOptions.android.spGroups` (default `["font"]`), and the `fontSize`/`letterSpacing` of `typography` tokens, become `sp` by the same rule.
+  - Dimensions in `outputOptions.android.spGroups` (default `["font", "letter-spacing"]`), and the `fontSize`/`letterSpacing` of `typography` tokens, become `sp` by the same rule.
+    > **2026-12-08:** the default gained `letter-spacing`. Compose takes letter spacing only as a `TextUnit`, so a `Dp` constant in a group of that name has no use, and the IZZY example set must come out usable with no configuration. An explicit `spGroups` is kept as written.
   - `lineHeight` → `.em`.
   - `duration` → integer milliseconds; a non-integral value is an error.
 - **Fonts come from the app.** The home's output never imports an app's `R` class or names a font resource.
@@ -311,7 +312,7 @@ export interface AndroidOutputOptions {   // outputOptions.android — token gen
   brands?: string[];                  // brands the generated theme contains; min 1, unique; default = every resolver brand
   prAppearances: string[];            // default ['light', 'dark']
   appearanceMode: Record<string, 'light' | 'dark'>;  // default { light:'light', dark:'dark', 'high-contrast':'light', 'dark-high-contrast':'dark' }
-  spGroups: string[];                 // default ['font']
+  spGroups: string[];                 // default ['font', 'letter-spacing'] (2026-12-08: Compose letter spacing is a TextUnit)
 }
 export interface AndroidOptions {         // platforms.android.options — per-app settings
   gradleRoot: string;                 // repo-relative dir holding gradlew; default '.'
@@ -478,8 +479,9 @@ Expected: FAIL.
 - [ ] **Step 3: Implement**
 
 - The name transform is `kotlinName` of the part of `platformNames(...).android` after the first `.`.
-- sp applies when the first segment is in `spGroups` (from `outputOptions.android`).
+- sp applies when the first segment is in `spGroups` (from `outputOptions.android`; default `['font', 'letter-spacing']` since 2026-12-08, because Compose takes letter spacing only as a `TextUnit`).
 - Every thrown error is a `TokenValueError` naming the token.
+- **2026-12-08 (review K02):** a number Compose holds as a Float is refused only when `Math.fround` gives 0 (a non-zero input) or infinity: `1e-45` is emitted (it is `Float.MIN_VALUE`), `1e-46` is refused, and so is `3.4028235677973366e38`, the first value that rounds to infinity.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -542,12 +544,17 @@ export function renderThemeBridgeKt(model: AndroidModel): string;   // package a
 
 The typography group is the one exception to items 1–4: `renderThemeKt` skips the `themed` group whose object is `DsTypography`. Its `TextStyle`s need the app's `DsFonts`, so Task 4's `DsMaterialTheme.kt` emits its values class, accessors and per-permutation builders, and `DsValues` has no typography field.
 5. `enum class DsBrand(val id: String)` and `enum class DsAppearance(val id: String)`, each with `companion object { fun fromId(id: String): <Enum> }`, which throws `IllegalArgumentException` naming the id.
+   > **2026-12-08 (review K05):** `fromId` throws through `requireNotNull(…) { … }`, so it names no class an entry could shadow. An id whose entry would be `Companion` (the enum's own companion object) is refused, asking for a rename; the other enum members (`entries`, `values`, `valueOf`, `name`, `ordinal`) start lowercase, which an UpperCamel entry never does.
 6. `class DsRenderOverride(val brand: DsBrand?, val appearance: DsAppearance?)` and `val LocalDsRenderOverride = staticCompositionLocalOf<DsRenderOverride?> { null }`.
 7. `fun dsSystemAppearance(): DsAppearance`, which returns:
    - the `dark`-mode appearance named `dark` when the system is dark, and the one named `light` otherwise, when both exist;
    - the default permutation's appearance otherwise.
 
    High-contrast appearances are never chosen automatically. They are selected through `DsTheme(appearance = …)` or the bridge.
+
+   > **2026-12-08 (review K07): system appearance selection follows `appearanceMode`.** `systemAppearances(appearances, defaultAppearance, appearanceMode)` (model.ts) picks, for each system mode, the default appearance when its mode is that mode, else the canonical id (`light` or `dark`) whose configured mode is that mode, else none. `dsSystemAppearance()` follows the system only when both modes have a pick; otherwise it returns the default appearance. No other appearance (high contrast, a second dark one) is picked automatically. The render matrix's `night` flag uses the same modes, so in system dark the theme picks an appearance the matrix renders at night (tested on a set whose ids and modes are swapped).
+
+> **2026-12-08 (review K03-K06, K08, K13): names the generator declares.** `src/adapters/android/tokens/names.ts` holds every generated name: the pair suffix `pairSuffix(brand, appearance)` = UpperCamel(brand) + UpperCamel(appearance), used by every per-permutation declaration and reference (`DsValues<S>`, `DsColorScheme<S>`, `<group><S>` builders). Two pairs with one suffix (`acme` + `dark-high-contrast`, `acme-dark` + `high-contrast`) are refused before any Kotlin, naming both pairs; refusing keeps every ordinary set's names unchanged. `declaredNames(model)` lists every top-level name of the token package (the fixed names, the per-pair names, each group's object, values class, local, dispatch and builders); `buildAndroidModel` checks it once and a clash names the token and asks to rename its group. `DsTheme`'s locals end in `_` (`values_`, `typography_`), which no token group (`^[a-z][a-z0-9-]*$`) can produce, and `content` is passed on unchanged. `buildAndroidModel` also refuses a token whose type or tier differs between permutations (naming both), and a name that gives no Kotlin property (e.g. `space.-`) with the token's path and how to rename it.
 
 **`renderThemeBridgeKt`** emits `object IzzyDsThemeBridge { @Composable fun Provide(brand: String, appearance: String, content: @Composable () -> Unit) }`. It provides `LocalDsRenderOverride` from `fromId` lookups. It is the only generated symbol the kit references, which is why it lives in the fixed package `agency.izzy.ds.generated`.
 
@@ -644,12 +651,17 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
 export interface MatrixConfig {
   key: string;            // `${brand}.${appearance}.${direction}.${textSize}.${locale}`; preview name and file stem
   config: RenderConfig; qualifier: string; fontScale: 1 | 2; night: boolean;
+  note?: string;                                              // 2026-12-08: what the rendering leaves out of the locale
   tiers: Tier[]; screenshotEngine: 'jvm' | 'emulator';
 }
 export interface RenderMatrix { version: 1; defaultBrand: string; brands: string[]; appearances: string[]; configs: MatrixConfig[] }
 export const PSEUDO_LOCALE_ENGINE: 'jvm' | 'emulator';       // 'jvm' unless Task 19 decides otherwise
-export const RTL_LANGUAGES: readonly string[];               // ['ar','dv','fa','he','iw','ku','ps','sd','ug','ur','yi']
-export function androidQualifier(bcp47: string): string;     // 'fr' → 'fr', 'fr-CA' → 'fr-rCA', 'ar-XB' → 'ar-rXB', 'zh-Hant-TW' → 'b+zh+Hant+TW'
+export const RTL_LANGUAGES: readonly string[];               // 2026-12-08: the 285 codes whose ICU likely script is in RTL_SCRIPTS ('ar', 'ckb', 'dv', 'fa', 'he', 'iw', 'ji', 'ks', 'ps', 'sd', 'syr', 'ug', 'ur', 'yi', …; not 'ku', which is Latin)
+export const RTL_LANGUAGES_ICU: string;                      // 2026-12-08 (M06): process.versions.icu of the generator; the sweep against ICU runs on that version only
+export const RTL_SCRIPTS: readonly string[];                 // 2026-12-08: ICU's right-to-left scripts ('Arab', 'Hebr', 'Thaa', …)
+export function canonicalLocale(bcp47: string): string;      // 2026-12-08: 'EN-xa' → 'en-XA'
+export function directionOf(locale: string): 'ltr' | 'rtl';  // 2026-12-08: the script subtag when present, else RTL_LANGUAGES
+export function androidQualifier(bcp47: string): string;     // 'fr' → 'fr', 'fr-CA' → 'fr-rCA', 'ar-XB' → 'ar-rXB', 'zh-Hant-TW' → 'b+zh+Hant+TW', 'es-419' → 'b+es+419'
 export function buildRenderMatrix(set: ResolvedSet, config: Config, options: AndroidOutputOptions): RenderMatrix;
 export function renderMatrixKt(matrix: RenderMatrix, packageName: string): string;   // annotation class DsMatrix: one @Preview per jvm config
 // output.ts
@@ -708,6 +720,11 @@ Tests:
 
 `matrix.test.ts`:
 - `androidQualifier` vectors.
+  > **2026-12-08 (review K10-K12): qualifier, direction and locale rules.** The legacy form (`fr`, `fr-rCA`) only for a two-letter language with an optional two-letter region (developer.android.com, "Providing resources"); everything else is `b+`: `es-419` → `b+es+419`, `fil-PH` → `b+fil+PH`, `az-Arab` → `b+az+Arab`. Direction comes from the script subtag when the locale names one (`az-Arab` rtl, `uz-Latn` ltr; `RTL_SCRIPTS`, checked against ICU), else from `RTL_LANGUAGES`. That list is generated from ICU (the source of Android's layout direction): every two- and three-letter code whose `Intl.Locale(code).maximize().script` is in `RTL_SCRIPTS`, kept static in the source with the Node/ICU/CLDR versions it came from, and a test sweeps the same codes against the running ICU; so `ku` (Latin) is ltr and `ckb`, `syr`, `ks` are rtl. Locale ids are canonicalised (`canonicalLocale`) and compared without regard to case; a pseudo-locale named among `locales` is not rendered as a real locale (the base rows hold it). Negative line height and a font size of 0 or less are `TokenValueError`s (Compose's `ParagraphStyle` and Android's `Paint.setTextSize`); a negative letter spacing passes. A Material shape role on a negative radius is refused, naming the role, token and permutation (K01, K09).
+
+  > **2026-12-08 (second review, M04): subtag positions.** A script or a region is one only right after the language; the subtags of an extension or private use stay lower case (`ar-EG-u-nu-latn` is rtl). `Intl.Locale` is not used to read them: it replaces subtags from CLDR's alias data (`sh` → `sr-Latn`).
+  >
+  > **The qualifier takes no extension.** aapt2 reads a language, script, region and one variant, at most four `b+` subtags (AOSP `libs/androidfw/Locale.cpp`, `LocaleValue::InitFromBcp47TagImpl`). So `ar-EG-u-nu-latn` gives `b+ar+EG`: the key and direction come from the whole tag, and the row's `note` (also a comment in `DsMatrix.kt`) says that the extension is not rendered.
 - Brand `izzy`, appearances `['dark','light']`, `sourceLocale 'en'`, `locales ['en','fr']`:
   - PR keys (sorted) are `['izzy.dark.ltr.default.en','izzy.dark.ltr.default.en-XA','izzy.dark.ltr.largest.en','izzy.dark.rtl.default.ar-XB','izzy.dark.rtl.largest.ar-XB','izzy.light.ltr.default.en','izzy.light.ltr.largest.en','izzy.light.rtl.default.ar-XB','izzy.light.rtl.largest.ar-XB']`.
   - Nightly-only keys are the 4 `fr` keys plus `izzy.light.ltr.default.en-XA`, for 14 configs in total (1 × 2 × 7).

@@ -30,12 +30,17 @@ describe('android options', () => {
       colorScheme: 'auto', typography: 'auto', shapes: 'auto',
       prAppearances: ['light', 'dark'],
       appearanceMode: { light: 'light', dark: 'dark', 'high-contrast': 'light', 'dark-high-contrast': 'dark' },
-      spGroups: ['font'],
+      spGroups: ['font', 'letter-spacing'],
     });
     expect(androidOptionsSchema.parse({})).toEqual({
       gradleRoot: '.', module: ':app', variant: 'debug', composeRules: false, composeLints: false, a11yFailOn: 'warning',
       timeouts: { detektSeconds: 120, gradleMinutes: 45 },
     });
+  });
+
+  it('an explicit spGroups is kept as written', () => {
+    expect(androidOutputOptionsSchema.parse({ spGroups: ['font'] }).spGroups).toEqual(['font']);
+    expect(androidOutputOptionsSchema.parse({ spGroups: [] }).spGroups).toEqual([]);
   });
 
   it('names the field of each error', () => {
