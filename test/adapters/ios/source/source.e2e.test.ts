@@ -158,6 +158,23 @@ describe.runIf(ready)('the iOS source stage with the real SwiftLint and checker 
     ]);
   }, 120_000);
 
+  it('a violation in a file whose on-disk name is decomposed is placed on that file (W04)', async () => {
+    const file = write('probe/E\u0301cran Probe.swift', '// test input\nimport SwiftUI\nlet t = Text(verbatim: "x")\n');
+    expect(readdirSync(path.join(root, 'probe'))).toContain('E\u0301cran Probe.swift'); // APFS keeps the form it was given
+    const reported: string[] = [];
+    const exec: IosDeps['exec'] = async (bin, args, opts) => {
+      const r = await deps.exec(bin, args, opts);
+      if (args[0] === 'lint') reported.push(...(JSON.parse(r.stdout) as { file: string }[]).map((v) => v.file));
+      return r;
+    };
+    const linted = await lintFiles({ root }, [file], tool, { ...deps, exec }, realRoot);
+    expect(linted.unplaced).toEqual([]);
+    expect(linted.findings.map((f) => [f.file, f.line, f.rule])).toEqual([[file, 3, 'ios/lint-text-verbatim']]);
+    const form = (s: string) => (s === s.normalize('NFC') ? 'NFC' : s === s.normalize('NFD') ? 'NFD' : 'mixed');
+    // SwiftLint 0.65.1 reports the file in the form it was given and lies on disk (NFD here); realpath places it
+    expect(reported.map((f) => form(path.basename(f)))).toEqual(['NFD']);
+  }, 120_000);
+
   it('a long line with no closing parenthesis is linted in linear time (V14)', async () => {
     const file = write('probe/Long.swift', `// test input: one 520 kB line\nlet s = "${'.frame(width .custom(size '.repeat(20_000)}"\nlet f = Text("x").frame(width: 12)\n`);
     const started = Date.now();

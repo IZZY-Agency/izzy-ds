@@ -1,5 +1,5 @@
 // Scope names and discovered files compared as the files they are (review codex-1 V06), and linked Swift sources
-// (V07). File names are written with escapes: É is precomposed É (NFC), É the same letter decomposed (NFD).
+// (V07). File names are written with escapes: \u00C9 is the precomposed letter (NFC), E\u0301 the same letter decomposed (NFD).
 import { mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -7,10 +7,10 @@ import { iosCopyUnits } from '../../../../src/adapters/ios/source/copy.js';
 import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js';
 import { ctx, deps, isSwiftLint, lintFiles, repo, tools } from './support.js';
 
-const NFC = 'ios/App/Écran.swift';
-const NFD = 'ios/App/Écran.swift';
-const CAT_NFC = 'ios/App/Écran.xcstrings';
-const CAT_NFD = 'ios/App/Écran.xcstrings';
+const NFC = 'ios/App/\u00C9cran.swift';
+const NFD = 'ios/App/E\u0301cran.swift';
+const CAT_NFC = 'ios/App/\u00C9cran.xcstrings';
+const CAT_NFD = 'ios/App/E\u0301cran.xcstrings';
 const SWIFT = '// test input\nlet a = 1\n';
 const CATALOG = '{"sourceLanguage":"en","strings":{"Hello":{}},"version":"1.0"}';
 const outcomes = (units: { unit: string; outcome: string }[]) => units.map((u) => [u.unit, u.outcome]);
