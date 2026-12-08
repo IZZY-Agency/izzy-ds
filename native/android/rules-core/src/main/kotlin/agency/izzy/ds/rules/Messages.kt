@@ -1,0 +1,34 @@
+package agency.izzy.ds.rules
+
+private const val UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-"
+private const val HEX = "0123456789ABCDEF"
+private val WHITESPACE = Regex("\\s+")
+
+/**
+ * [text] plus the suffix the TypeScript adapter decodes: `<text> [izzy-ds:symbol=<pct>;snippet=<pct>]`.
+ * Values are UTF-8 with every byte outside `[A-Za-z0-9._~-]` percent-encoded (upper-case hex). A null [symbol]
+ * (file level) leaves its field out: `<text> [izzy-ds:snippet=<pct>]`.
+ */
+fun izzyMessage(text: String, symbol: String?, snippet: String): String {
+    val fields = listOfNotNull(symbol?.let { "symbol=" + percentEncode(it) }, "snippet=" + percentEncode(snippet))
+    return "$text [izzy-ds:${fields.joinToString(";")}]"
+}
+
+private fun percentEncode(value: String): String = buildString {
+    for (byte in value.encodeToByteArray()) {
+        val code = byte.toInt() and 0xFF
+        if (code < 0x80 && code.toChar() in UNRESERVED) {
+            append(code.toChar())
+        } else {
+            append('%').append(HEX[code shr 4]).append(HEX[code and 0xF])
+        }
+    }
+}
+
+/** `DsRawValue`: [text] is the offending source, shown on one line. */
+fun rawValueMessage(text: String): String =
+    "Use a registry token instead of the raw value '${text.trim().replace(WHITESPACE, " ")}'"
+
+/** `DsUnparsableSource`: [errorDescription] is the parser's own message. */
+fun unparsableMessage(errorDescription: String): String =
+    "This detekt engine's Kotlin parser cannot read this file ($errorDescription), so its rules did not run"
