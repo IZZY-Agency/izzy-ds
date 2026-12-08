@@ -1080,6 +1080,7 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
    - otherwise `pass`.
 7. Lint runs only when `tier !== 'edit'`, and only if XML files are in scope or `composeLints` is on.
    - Command: `<gradleRoot>/gradlew <module>:lint<Variant> -Pizzyds.lint=true -Pizzyds.lintChecks=<csv> -Pandroid.experimental.lint.defaultBaselineConvention=false --console=plain`, where `<csv>` is `HardcodedText`, plus every `COMPOSE_LINTS_IDS` entry when `composeLints` is on. The kit's `lint.checkOnly` reads it (Task 17), so the id list lives only in Task 6.
+     > **2026-12-08 (Task 8, as built):** the stage passes four Lint properties: `izzyds.lint=true`, `izzyds.lintChecks=<csv>`, `izzyds.lintOut=<absolute path of this run's lint-results.xml>` (the only report the stage reads) and, only with `composeLints` on, `izzyds.composeLints=true`. The launch is `gradleLaunch` (`src/adapters/android/gradle.ts`): `--no-daemon --console=plain` come first, and Windows is refused before anything is spawned.
    - Parse `<module dir>/build/reports/lint-results-<variant>.xml` into units `android:source:lint:<file>`.
    - `baselineApplied`, a non-zero exit or a missing report → `error` unit `android:source:lint`.
 8. Any `outsideRoot` path → `error` unit `android:source:paths`.
@@ -1948,6 +1949,7 @@ enum class DsInteractionState { Pressed, Focused, Hovered }
   - `testOptions.unitTests.isIncludeAndroidResources = true`;
   - `defaultConfig.testInstrumentationRunnerArguments["useTestStorageService"] = "true"`;
   - when the Gradle property `izzyds.lint` is `true`: `lint.baseline = null`, `lint.checkOnly` = the comma-separated ids in the Gradle property `izzyds.lintChecks` (default `HardcodedText`; Task 8 passes the compose-lints ids when that pack is on), and `lint.abortOnError = false`.
+    > **2026-12-08 (Task 8):** the stage passes four Lint properties. Besides `izzyds.lint` and `izzyds.lintChecks`, the plugin must (a) make the selected variant's Lint task write its XML report to `izzyds.lintOut`, creating the parent folder, keeping Lint's absolute paths and not failing on findings; (b) when `izzyds.composeLints` is `true`, put the compose-lint-checks artifact on Lint's classpath. Without (b) Lint ignores the requested ids and every file looks clean.
 - **Dependencies** (versions from the kit catalog):
   - `testImplementation`: roborazzi, roborazzi-compose, roborazzi-compose-preview-scanner-support, ComposablePreviewScanner `android`, robolectric, junit, ATF, plus Compose `ui-test-junit4` with no version (it comes from the app's Compose BOM);
   - `androidTestImplementation`: `ui-test-junit4`, `ui-test-junit4-accessibility`, androidx.test `runner` and `ext:junit`;

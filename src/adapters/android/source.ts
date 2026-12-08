@@ -28,6 +28,7 @@ import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
 import { copyUnits } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
+import { gradleLaunch } from './gradle.js';
 import { locateJava, probeJava, type JavaCandidate } from './java.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import { findingRuleId, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
@@ -44,6 +45,8 @@ export interface SourceDeps {
   trusted: (candidate: JavaCandidate) => Promise<boolean>;
   /** The pinned tool list (tests pass small stand-ins); ANDROID_EXTERNAL_TOOLS by default. */
   tools?: readonly ExternalTool[];
+  /** The platform Gradle is started on (tests pass another one); the process's own by default. */
+  platform?: NodeJS.Platform;
 }
 
 export const CHUNK_SIZE = 400;
@@ -537,7 +540,8 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   const { gradleRoot, module, variant, composeLints, timeouts } = ctx.options;
   const invocation = `android:source:lint:${module}:${variant}`;
   const fail = (detail: string) => [errorUnit(invocation, detail)];
-  if (process.platform === 'win32') return fail('Lint runs through the Gradle wrapper script, which izzy-ds starts without a shell; on Windows that is not supported in this version');
+  const gradle = gradleLaunch(path.join(stage.realRoot, gradleRoot), deps.platform);
+  if (!gradle.ok) return fail(gradle.problem);
   const gradlew = path.posix.join(gradleRoot, 'gradlew');
   const st = await lstat(path.join(ctx.root, gradlew)).catch(() => null);
   if (st === null || !st.isFile()) return fail(`${gradlew} not found: Lint runs through the project's Gradle wrapper (platforms.android.options.gradleRoot is ${JSON.stringify(gradleRoot)})`);
@@ -548,16 +552,18 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   const checks = ['HardcodedText', ...(composeLints ? COMPOSE_LINTS_IDS : [])].join(',');
   const task = `${module}:lint${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
   const args = [
+    ...gradle.args,
     task,
     '-Pizzyds.lint=true',
     `-Pizzyds.lintChecks=${checks}`,
     `-Pizzyds.lintOut=${path.join(stage.realRoot, report)}`,
     '-Pandroid.experimental.lint.defaultBaselineConvention=false',
-    '--console=plain',
+    // the plugin adds compose-lint-checks to Lint's classpath for this; without it Lint ignores the ids asked for
+    ...(composeLints ? ['-Pizzyds.composeLints=true'] : []),
   ];
   const launch = await stage.javaLaunchable();
   if (launch !== null) return fail(launch);
-  const r = await deps.run(path.join(stage.realRoot, gradlew), args, {
+  const r = await deps.run(gradle.command, args, {
     cwd: path.join(stage.realRoot, gradleRoot),
     timeoutMs: timeouts.gradleMinutes * 60_000,
     env: { ...deps.env, JAVA_HOME: java.home },

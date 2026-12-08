@@ -12,6 +12,7 @@ import { parse as parseYaml } from 'yaml';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import type { JavaCandidate } from '../../../src/adapters/android/java.js';
 import { javaLauncherName } from '../../../src/adapters/android/java.js';
+import { gradleLaunch } from '../../../src/adapters/android/gradle.js';
 import { androidOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { renderDetektYaml } from '../../../src/adapters/android/detekt-config.js';
 import { COMMAND_CHARS_WIN32, detektArgs, detektChunks, INPUT_BYTES_POSIX, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
@@ -604,13 +605,15 @@ describe('runAndroidSource: Lint', () => {
     const out = g.args.find((a) => a.startsWith('-Pizzyds.lintOut='))!.slice('-Pizzyds.lintOut='.length);
     expect(out).toMatch(new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.izzy-ds/cache/android/runs/[0-9a-f]{8}-${process.pid}-[0-9a-f]{8}/lint-results\\.xml$`));
     expect(g.args).toEqual([
+      '--no-daemon',
+      '--console=plain',
       ':app:lintDebug',
       '-Pizzyds.lint=true',
       '-Pizzyds.lintChecks=HardcodedText',
       `-Pizzyds.lintOut=${out}`,
       '-Pandroid.experimental.lint.defaultBaselineConvention=false',
-      '--console=plain',
     ]);
+    expect(g.args.some((a) => a.startsWith('-Pizzyds.composeLints'))).toBe(false);
     expect(g.env?.['JAVA_HOME']).toBe(path.dirname(path.dirname(realpathSync(path.join(jdk, 'bin', javaLauncherName())))));
     expect(g.timeoutMs).toBe(45 * 60_000);
     expect(byUnit(units, 'android:source:lint::app:debug')).toMatchObject({ outcome: 'pass', findings: [] });
@@ -625,6 +628,18 @@ describe('runAndroidSource: Lint', () => {
     const csv = g.args.find((a) => a.startsWith('-Pizzyds.lintChecks='))!.slice('-Pizzyds.lintChecks='.length).split(',');
     expect(COMPOSE_LINTS_IDS).toHaveLength(24);
     expect(csv).toEqual(['HardcodedText', ...COMPOSE_LINTS_IDS]);
+    expect(g.args.filter((a) => a.startsWith('-Pizzyds.composeLints'))).toEqual(['-Pizzyds.composeLints=true']);
+  });
+
+  it('S12: on Windows Lint is the launcher\'s refusal and nothing is spawned', async () => {
+    withGradle();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx({ tier: 'pr', scope: { all: false, files: ['app/src/main/res/layout/a.xml'], components: [] } }), deps(run, { platform: 'win32' }));
+    const refusal = gradleLaunch(root, 'win32');
+    expect(refusal.ok).toBe(false);
+    expect(byUnit(units, 'android:source:lint::app:debug')).toMatchObject({ outcome: 'error' });
+    expect(JSON.stringify(byUnit(units, 'android:source:lint::app:debug'))).toContain(JSON.stringify(refusal.ok ? '' : refusal.problem).slice(1, -1));
+    expect(calls).toEqual([]);
   });
 
   it('maps a Lint issue to a fail unit', async () => {
