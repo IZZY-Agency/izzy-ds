@@ -224,14 +224,17 @@ function readColorset(file: string, name: string, text: string): Found {
   const universal: number[] = [];
   const variants: string[] = [];
   let light = false;
+  let malformed = false;
   for (const [i, raw] of colors.entries()) {
     if (!isObject(raw)) {
       variants.push(skip(at(i), name, `an entry that isn't an object; ${NOT_IMPORTED}`));
+      malformed = true;
       continue;
     }
     const parsed = entrySchema.safeParse(raw);
     if (!parsed.success) {
       variants.push(skip(at(i), name, `an entry whose fields aren't the types Xcode writes (${where(parsed.error.issues[0]!)}); ${NOT_IMPORTED}`));
+      malformed = true;
       continue;
     }
     const entry = parsed.data;
@@ -254,6 +257,12 @@ function readColorset(file: string, name: string, text: string): Found {
       variants.push(skip(at(i), `${name} (${labels.map(([, t]) => t).join(', ')})`, `${kind}; the adoption proposal carries one value per colour, the Any Appearance entry; ${NOT_IMPORTED}`));
     }
   }
+  // An entry that can't be read may be the one iOS shows (a light override, say): the set is withheld whole
+  // (review codex-2, M06).
+  if (malformed) {
+    variants.push(skip(undefined, name, `an entry can't be read, so the colour in use can't be established; ${NOT_IMPORTED}`));
+    return { values: [], unsupported: variants };
+  }
   if (light) {
     variants.push(skip(undefined, name, `it has a light-appearance entry, which iOS shows in light mode instead of the Any Appearance entry; ${NOT_IMPORTED}`));
     return { values: [], unsupported: variants };
@@ -272,6 +281,17 @@ function readColorset(file: string, name: string, text: string): Found {
   return { values: [{ type: 'color', value: read.hex, name, file, ...(line === undefined ? {} : { line }) }], unsupported: variants };
 }
 
+/** undefined when nothing is at `file`; otherwise why it isn't read (it isn't a regular file, or can't be checked). */
+async function nonFileKind(root: string, file: string): Promise<string | undefined> {
+  let regular: boolean;
+  try {
+    regular = (await lstat(path.join(root, ...file.split('/')))).isFile();
+  } catch (err) {
+    return errorCode(err) === 'ENOENT' ? undefined : `can't be checked (${errorCode(err)})`;
+  }
+  return regular ? 'appeared during the scan' : 'is not a regular file';
+}
+
 /**
  * Every colour set under an `.xcassets` folder, named through the folders that provide a namespace. `colorsets` are the
  * `*.colorset` folders found on disk, whatever they hold (review codex-1, N12); `files` and `links` are the walk's.
@@ -285,7 +305,11 @@ async function scanColorsets(root: string, colorsets: string[], files: string[],
     if (!namespace.has(folder)) {
       const file = `${folder}/Contents.json`;
       let result: boolean | string = false;
+      // Not walked as a file or a link: absent, or there as something else (a folder, a pipe), which is never read and
+      // makes the names below unknown (review codex-2, M05).
+      const kind = linked.has(file) || present.has(file) ? undefined : await nonFileKind(root, file);
       if (linked.has(file)) result = `${file} is a symbolic link`;
+      else if (kind !== undefined) result = `${file} ${kind}`;
       else if (present.has(file)) {
         const read = await readAsset(root, file);
         if ('reason' in read) result = `${file} ${read.reason}`;
