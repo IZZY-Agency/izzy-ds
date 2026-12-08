@@ -7,7 +7,8 @@ import { permutationLiterals } from '../../../src/adapters/android/tokens/sd.js'
 import { TokenValueError } from '../../../src/adapters/android/tokens/transforms.js';
 import { GENERIC_FAMILIES, fontFamiliesFor, fontFamilyProperty, textStyleLiteral } from '../../../src/adapters/android/tokens/typography.js';
 import type { ResolvedToken } from '../../../src/core/seams.js';
-import { fixtureRoles, fixtureSet, px, tok, typographyTokens, type FixtureOptions } from './fixtures.js';
+import { M3_COLOR_ROLES } from '../../../src/adapters/android/m3-roles.js';
+import { fixtureRoles, fixtureSet, px, srgbHex, tok, typographyTokens, type FixtureOptions } from './fixtures.js';
 
 const PREFIX = 'ds';
 const options = (over: Record<string, unknown> = {}): AndroidOutputOptions => androidOutputOptionsSchema.parse(over);
@@ -110,6 +111,28 @@ describe('renderMaterialKt', () => {
     expect(kt).toContain('MaterialTheme(colorScheme = ');
     expect(kt).toContain('extraSmall = RoundedCornerShape(DsRadius.control)');
     expect(kt).toContain('displayLarge = typography.bodyMd');
+  });
+
+  it('each Material colour role lands in its own parameter, read from its own token, in a light and a dark scheme (K14)', async () => {
+    // test input: one colour token per role (IZZY's text colour as the value), so a swapped or merged role fails
+    const kebab = (role: string) => role.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    const roleTokens = () => M3_COLOR_ROLES.map((r) => tok(`color.role.${kebab(r)}`, 'color', srgbHex('#dddacf')));
+    const set = fixtureSet({ extra: () => [...typographyTokens(), ...roleTokens()] });
+    const opts = options();
+    const base = buildAndroidModel(set, await permutationLiterals(set, opts, PREFIX), opts, PREFIX);
+    const roles = { ...fixtureRoles(), colorScheme: Object.fromEntries(M3_COLOR_ROLES.map((r) => [r, `color.role.${kebab(r)}`])) as ReturnType<typeof fixtureRoles>['colorScheme'] };
+    const kt = renderMaterialKt({ ...base, fontFamilies: fontFamiliesFor(set, base.brands) }, opts, roles);
+    const scheme = (name: string) => {
+      const start = kt.indexOf(`internal val ${name} = `);
+      return kt.slice(start, kt.indexOf('\n)\n', start)).split('\n').slice(1);
+    };
+    const cap = (r: string) => r[0]!.toUpperCase() + r.slice(1);
+    for (const [name, fn, values] of [['DsColorSchemeIzzyDark', 'darkColorScheme', 'DsValuesIzzyDark'], ['DsColorSchemeIzzyLight', 'lightColorScheme', 'DsValuesIzzyLight']] as const) {
+      expect(kt).toContain(`internal val ${name} = ${fn}(`);
+      expect(scheme(name)).toEqual(M3_COLOR_ROLES.map((r) => `    ${r} = ${values}.color.role${cap(r)},`));
+    }
+    expect(M3_COLOR_ROLES).toHaveLength(48);
+    expect(new Set(M3_COLOR_ROLES).size).toBe(48);
   });
 
   it('never names an app resource', async () => {
