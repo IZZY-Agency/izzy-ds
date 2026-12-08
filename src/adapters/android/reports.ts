@@ -1,5 +1,5 @@
-import { XMLParser } from 'fast-xml-parser';
-import { toolPathToRepo } from './paths.js';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { reportedToAbsolute, resolveToolPath } from './paths.js';
 
 export interface ToolFinding {
   tool: 'detekt' | 'lint';
@@ -51,7 +51,80 @@ const asPositiveInt = (v: unknown): number | undefined => {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 };
 
-export function parseDetektSarif(sarif: string, root: string, realRoot: string): Parsed {
+/**
+ * `realRoot`: the repository root. `analysisBase`: the absolute folder the tool resolved relative paths against (the
+ * `--base-path` given to detekt, Lint's project folder), used only for a relative path whose base the report itself
+ * does not declare (detekt 2.0.0-alpha.6 writes `uriBaseId: "%SRCROOT%"` and never declares it).
+ */
+export interface ReportContext {
+  realRoot: string;
+  analysisBase?: string;
+}
+
+/** A location that gives no repo file: its file is missing, it can't be resolved, its base is unknown, or it has none. */
+export interface Unresolved {
+  ruleId: string;
+  reason: 'missing' | 'unresolvable' | 'unresolved-base' | 'no-location';
+  detail: string;
+}
+
+export interface Parsed {
+  findings: ToolFinding[];
+  /** The reported locations that resolve to a file outside the repo root, as the tool wrote them. */
+  outsideRoot: string[];
+  unresolved: Unresolved[];
+}
+
+type Place = { kind: 'file'; file: string } | { kind: 'outside-root'; reported: string } | { kind: 'unresolved'; reason: Unresolved['reason']; detail: string };
+
+async function place(reported: string, base: string | undefined, ctx: ReportContext): Promise<Place> {
+  const abs = reportedToAbsolute(reported, base);
+  if (abs.kind === 'unresolvable') return { kind: 'unresolved', reason: abs.needsBase ? 'unresolved-base' : 'unresolvable', detail: abs.detail };
+  const resolved = await resolveToolPath(ctx.realRoot, abs.path);
+  if (resolved.kind === 'file') return { kind: 'file', file: resolved.file };
+  if (resolved.kind === 'outside-root') return { kind: 'outside-root', reported };
+  if (resolved.kind === 'missing') return { kind: 'unresolved', reason: 'missing', detail: `${reported}: no such file (${resolved.path})` };
+  return { kind: 'unresolved', reason: 'unresolvable', detail: resolved.detail };
+}
+
+const isRelativeRef = (uri: string): boolean => !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(uri) && !uri.startsWith('/') && !uri.startsWith('\\\\');
+
+// The base a run declares for `id` (SARIF 3.4.4: originalUriBaseIds, an artifactLocation that may itself name a base),
+// as an absolute path; undefined when the run does not declare it.
+function declaredBase(run: Record<string, unknown>, id: string, depth = 0): { path: string } | { problem: string } | undefined {
+  const bases = isRecord(run.originalUriBaseIds) ? run.originalUriBaseIds : undefined;
+  const entry = bases?.[id];
+  if (!isRecord(entry)) return undefined;
+  if (depth > 8) return { problem: `uriBaseId ${id} is part of a cycle` };
+  const uri = typeof entry.uri === 'string' ? entry.uri : undefined;
+  if (uri === undefined) return { problem: `uriBaseId ${id} is declared without a uri` };
+  if (isRelativeRef(uri)) {
+    const parentId = typeof entry.uriBaseId === 'string' ? entry.uriBaseId : undefined;
+    const parent = parentId === undefined ? undefined : declaredBase(run, parentId, depth + 1);
+    if (parent === undefined || 'problem' in parent) return parent ?? { problem: `uriBaseId ${id} is relative (${uri}) with no base` };
+    const abs = reportedToAbsolute(uri, parent.path);
+    return abs.kind === 'absolute' ? { path: abs.path } : { problem: abs.detail };
+  }
+  const abs = reportedToAbsolute(uri, undefined);
+  return abs.kind === 'absolute' ? { path: abs.path } : { problem: `uriBaseId ${id}: ${abs.detail}` };
+}
+
+async function sarifPlace(run: Record<string, unknown>, artifact: Record<string, unknown>, ctx: ReportContext): Promise<Place> {
+  const uri = artifact.uri as string;
+  if (!isRelativeRef(uri)) return place(uri, undefined, ctx);
+  const id = typeof artifact.uriBaseId === 'string' ? artifact.uriBaseId : undefined;
+  const declared = id === undefined ? undefined : declaredBase(run, id);
+  if (declared !== undefined && 'problem' in declared) return { kind: 'unresolved', reason: 'unresolved-base', detail: `${uri}: ${declared.problem}` };
+  const base = declared?.path ?? ctx.analysisBase;
+  if (base === undefined) {
+    const why = id === undefined ? 'has no uriBaseId' : `names uriBaseId ${id}, which the run does not declare`;
+    return { kind: 'unresolved', reason: 'unresolved-base', detail: `${uri} ${why}, and no analysis base was given` };
+  }
+  return place(uri, base, ctx);
+}
+
+/** Every result of every run with where it is, whatever its rule; parseDetektSarif keeps the kit's rules only. */
+export async function locateSarifResults(sarif: string, ctx: ReportContext): Promise<{ ruleId: string; text: string; result: Record<string, unknown>; place: Place }[]> {
   let doc: unknown;
   try {
     doc = JSON.parse(sarif);
@@ -61,77 +134,87 @@ export function parseDetektSarif(sarif: string, root: string, realRoot: string):
   if (!isRecord(doc) || !Array.isArray(doc.runs)) {
     throw new Error('detekt SARIF report has no runs[] array');
   }
-  const out: Parsed = { findings: [], outsideRoot: [] };
+  const out: { ruleId: string; text: string; result: Record<string, unknown>; place: Place }[] = [];
   for (const run of doc.runs) {
     if (!isRecord(run)) continue;
     for (const result of asArray(run.results)) {
       if (!isRecord(result) || typeof result.ruleId !== 'string') continue;
       const ruleId = result.ruleId.replace(/^detekt\./, '');
-      // Rules that are not ours (a stray detekt rule) are dropped, so they can't abort mapping.
-      if (!ruleId.startsWith('IzzyDs.') && !ruleId.startsWith('Compose.')) continue;
+      const text = isRecord(result.message) && typeof result.message.text === 'string' ? result.message.text : '';
       const physical = asArray(result.locations).map((l) => (isRecord(l) ? l.physicalLocation : undefined)).find(isRecord);
       const artifact = physical && isRecord(physical.artifactLocation) ? physical.artifactLocation : undefined;
-      const uri = artifact && typeof artifact.uri === 'string' ? artifact.uri : undefined;
-      const text = isRecord(result.message) && typeof result.message.text === 'string' ? result.message.text : '';
-      if (uri === undefined) {
-        out.outsideRoot.push(`${ruleId}: ${text} (no location)`);
-        continue;
-      }
-      const file = toolPathToRepo(root, realRoot, uri, { uri: true });
-      if (file === null) {
-        out.outsideRoot.push(uri);
-        continue;
-      }
-      const region = physical && isRecord(physical.region) ? physical.region : undefined;
-      const finding: ToolFinding = {
-        tool: 'detekt',
-        ruleId,
-        file,
-        ...decodeIzzySuffix(text),
-      };
-      const line = asPositiveInt(region?.startLine);
-      const column = asPositiveInt(region?.startColumn);
-      if (line !== undefined) finding.line = line;
-      if (column !== undefined) finding.column = column;
-      out.findings.push(finding);
+      const where: Place =
+        artifact && typeof artifact.uri === 'string'
+          ? await sarifPlace(run, artifact, ctx)
+          : { kind: 'unresolved', reason: 'no-location', detail: `${ruleId}: ${text} (no location)` };
+      out.push({ ruleId, text, result, place: where });
     }
   }
   return out;
 }
 
-export function parseLintXml(xml: string, root: string, realRoot: string): Parsed & { baselineApplied: boolean } {
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false });
-  let doc: unknown;
-  try {
-    doc = parser.parse(xml);
-  } catch (e) {
-    throw new Error(`Lint XML report is not valid XML: ${(e as Error).message}`);
+function record(out: Parsed, ruleId: string, where: Place): string | null {
+  if (where.kind === 'file') return where.file;
+  if (where.kind === 'outside-root') out.outsideRoot.push(where.reported);
+  else out.unresolved.push({ ruleId, reason: where.reason, detail: where.detail });
+  return null;
+}
+
+export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promise<Parsed> {
+  const out: Parsed = { findings: [], outsideRoot: [], unresolved: [] };
+  for (const { ruleId, text, result, place: where } of await locateSarifResults(sarif, ctx)) {
+    // Rules that are not ours (a stray detekt rule) are dropped, so they can't abort mapping.
+    if (!ruleId.startsWith('IzzyDs.') && !ruleId.startsWith('Compose.')) continue;
+    const file = record(out, ruleId, where);
+    if (file === null) continue;
+    const physical = asArray(result.locations).map((l) => (isRecord(l) ? l.physicalLocation : undefined)).find(isRecord);
+    const region = physical && isRecord(physical.region) ? physical.region : undefined;
+    const finding: ToolFinding = { tool: 'detekt', ruleId, file, ...decodeIzzySuffix(text) };
+    const line = asPositiveInt(region?.startLine);
+    const column = asPositiveInt(region?.startColumn);
+    if (line !== undefined) finding.line = line;
+    if (column !== undefined) finding.column = column;
+    out.findings.push(finding);
   }
+  return out;
+}
+
+/**
+ * `lintBaseline`: the messages of Lint's own `LintBaseline` issues, as Lint wrote them. They say a baseline file was
+ * read (and how many issues it filtered or no longer matches); whether a baseline was enabled is the invocation's to
+ * say (Task 8), never this report's.
+ */
+export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Parsed & { lintBaseline: string[] }> {
+  const valid = XMLValidator.validate(xml);
+  if (valid !== true) {
+    throw new Error(`Lint XML report is not well-formed XML (${valid.err.code} at ${valid.err.line}:${valid.err.col}: ${valid.err.msg})`);
+  }
+  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false });
+  const doc: unknown = parser.parse(xml);
   if (!isRecord(doc) || doc.issues === undefined) throw new Error('Lint XML report has no <issues> element');
   const issues = isRecord(doc.issues) ? asArray(doc.issues.issue) : [];
-  const out: Parsed & { baselineApplied: boolean } = { findings: [], outsideRoot: [], baselineApplied: false };
+  const out: Parsed & { lintBaseline: string[] } = { findings: [], outsideRoot: [], unresolved: [], lintBaseline: [] };
   for (const issue of issues) {
     if (!isRecord(issue)) continue;
     const id = issue['@_id'];
-    if (typeof id !== 'string') continue;
+    const message = typeof issue['@_message'] === 'string' ? issue['@_message'] : '';
+    if (typeof id !== 'string' || id === '') {
+      out.unresolved.push({ ruleId: '(none)', reason: 'no-location', detail: `an issue with no id: ${message}` });
+      continue;
+    }
     if (id === 'LintBaseline') {
-      out.baselineApplied = true;
+      out.lintBaseline.push(message);
       continue;
     }
     const location = asArray(issue.location).find(isRecord);
     const reported = location?.['@_file'];
-    if (typeof reported !== 'string') continue;
-    const file = toolPathToRepo(root, realRoot, reported);
-    if (file === null) {
-      out.outsideRoot.push(reported);
+    if (typeof reported !== 'string' || reported === '') {
+      out.unresolved.push({ ruleId: id, reason: 'no-location', detail: `${id}: ${message} (no location file)` });
       continue;
     }
-    const finding: ToolFinding = {
-      tool: 'lint',
-      ruleId: id,
-      file,
-      message: typeof issue['@_message'] === 'string' ? issue['@_message'] : '',
-    };
+    const file = record(out, id, await place(reported, ctx.analysisBase, ctx));
+    if (file === null) continue;
+    const finding: ToolFinding = { tool: 'lint', ruleId: id, file, message };
     const line = asPositiveInt(location?.['@_line']);
     const column = asPositiveInt(location?.['@_column']);
     if (line !== undefined) finding.line = line;

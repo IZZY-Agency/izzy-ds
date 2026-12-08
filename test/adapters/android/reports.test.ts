@@ -1,62 +1,74 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { toolPathToRepo } from '../../../src/adapters/android/paths.js';
+import { reportedToAbsolute, resolveToolPath } from '../../../src/adapters/android/paths.js';
 import {
   decodeIzzySuffix,
   findingRuleId,
+  locateSarifResults,
   parseDetektSarif,
   parseLintXml,
 } from '../../../src/adapters/android/reports.js';
+import { tempDir } from '../../helpers/temp.js';
 
-// The report fixtures are test inputs shaped like the tools' documented formats
-// (SARIF 2.1.0 for detekt, Android Lint XML format 6); they are not captured runs.
-const fixture = (name: string): string =>
-  readFileSync(new URL(`../../fixtures/android/reports/${name}`, import.meta.url), 'utf8');
+// Real reports: written by detekt-cli 1.23.8 and 2.0.0-alpha.6 on real/repo (real/README.md: the commands, and the one
+// substitution, the scratch repository's path written as /REPO). lint-results.xml is still shaped like Lint's published
+// format 6 until Tasks 22 and 24 capture a real one.
+const FIXTURES = fileURLToPath(new URL('../../fixtures/android/reports/', import.meta.url));
+const REPO = realpathSync(path.join(FIXTURES, 'real/repo'));
+const real = (name: string): string => readFileSync(path.join(FIXTURES, 'real', name), 'utf8').replaceAll('/REPO', REPO);
+const fixture = (name: string): string => readFileSync(path.join(FIXTURES, name), 'utf8');
+const KT = 'android/app/src/main/kotlin/demo';
+const FINDING_FILES = [`${KT}/Screen#1.kt`, `${KT}/Screen%20A.kt`, `${KT}/Screen A.kt`, `${KT}/Screen.kt`, `${KT}/ui/sub/Nested.kt`].sort();
 
-const ROOT = '/var/folders/x/repo';
-const REAL = '/private/var/folders/x/repo';
+describe('reportedToAbsolute', () => {
+  it('decodes file: URIs as URIs and keeps raw paths literally', () => {
+    expect(reportedToAbsolute('file:///r/a/Screen%231.kt', undefined, 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen#1.kt' });
+    expect(reportedToAbsolute('file:///r/a/Screen%2520A.kt', undefined, 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen%20A.kt' });
+    expect(reportedToAbsolute('a/Screen%20A.kt', '/r', 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen%20A.kt' });
+    expect(reportedToAbsolute('a/Screen#1.kt?x', '/r/', 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen#1.kt?x' });
+  });
+  it('needs a base for a relative path, never guesses one', () => {
+    expect(reportedToAbsolute('a/A.kt', undefined, 'linux').kind).toBe('unresolvable');
+  });
+  it('refuses foreign hosts and other schemes', () => {
+    expect(reportedToAbsolute('file://host/r/A.kt', undefined, 'linux').kind).toBe('unresolvable');
+    expect(reportedToAbsolute('jar:file:///x.jar!/A.kt', undefined, 'linux').kind).toBe('unresolvable');
+    expect(reportedToAbsolute('file://localhost/r/A.kt', undefined, 'linux')).toEqual({ kind: 'absolute', path: '/r/A.kt' });
+  });
+  it('reads Windows drive and UNC forms on Windows only', () => {
+    expect(reportedToAbsolute('file:///C:/repo/app/A.kt', undefined, 'win32')).toEqual({ kind: 'absolute', path: 'C:\\repo\\app\\A.kt' });
+    expect(reportedToAbsolute('file://srv/share/A.kt', undefined, 'win32')).toEqual({ kind: 'absolute', path: '\\\\srv\\share\\A.kt' });
+    expect(reportedToAbsolute('C:\\repo\\A.kt', undefined, 'win32')).toEqual({ kind: 'absolute', path: 'C:\\repo\\A.kt' });
+    expect(reportedToAbsolute('app\\A.kt', 'C:\\repo', 'win32')).toEqual({ kind: 'absolute', path: 'C:\\repo\\app\\A.kt' });
+    expect(reportedToAbsolute('C:\\repo\\A.kt', undefined, 'linux').kind).toBe('unresolvable');
+  });
+});
 
-describe('toolPathToRepo', () => {
-  it('maps file URIs under the realpath root', () => {
-    expect(toolPathToRepo(ROOT, REAL, 'file:///private/var/folders/x/repo/app/src/A.kt')).toBe('app/src/A.kt');
+describe('resolveToolPath (real file system)', () => {
+  it('gives a repo identity only to a real file inside the real root', async () => {
+    expect(await resolveToolPath(REPO, `${REPO}/${KT}/Screen#1.kt`)).toEqual({ kind: 'file', file: `${KT}/Screen#1.kt` });
+    expect((await resolveToolPath(REPO, `${REPO}/${KT}/Gone.kt`)).kind).toBe('missing');
+    expect((await resolveToolPath(REPO, FIXTURES + 'lint-results.xml')).kind).toBe('outside-root');
+    expect((await resolveToolPath(REPO, `${REPO}/${KT}`)).kind).toBe('unresolvable'); // a folder
   });
-  it('maps absolute paths under either root form', () => {
-    expect(toolPathToRepo(ROOT, REAL, `${ROOT}/app/A.kt`)).toBe('app/A.kt');
-    expect(toolPathToRepo(ROOT, REAL, `${REAL}/app/A.kt`)).toBe('app/A.kt');
-  });
-  it('keeps relative paths', () => {
-    expect(toolPathToRepo(ROOT, REAL, 'app/src/A.kt')).toBe('app/src/A.kt');
-    expect(toolPathToRepo(ROOT, REAL, './app/src/A.kt')).toBe('app/src/A.kt');
-  });
-  it('handles Windows paths', () => {
-    expect(toolPathToRepo('C:\\repo', 'C:\\repo', 'C:\\repo\\app\\A.kt')).toBe('app/A.kt');
-    expect(toolPathToRepo('C:\\repo', 'C:\\repo', 'file:///C:/repo/app/A.kt')).toBe('app/A.kt');
-  });
-  it('decodes percent-encoded URIs', () => {
-    expect(toolPathToRepo(ROOT, REAL, `file://${REAL}/app/My%20File.kt`)).toBe('app/My File.kt');
-  });
-  it('returns null outside the root', () => {
-    expect(toolPathToRepo(ROOT, REAL, '/etc/x.kt')).toBeNull();
-    expect(toolPathToRepo(ROOT, REAL, '../x.kt')).toBeNull();
-    expect(toolPathToRepo(ROOT, REAL, `${ROOT}-other/x.kt`)).toBeNull();
-    expect(toolPathToRepo(ROOT, REAL, 'file:///etc/x.kt')).toBeNull();
-  });
-  it('rejects file: URIs with a foreign authority', () => {
-    expect(toolPathToRepo(ROOT, REAL, `file://host${REAL}/app/A.kt`)).toBeNull();
-    expect(toolPathToRepo(ROOT, REAL, `file://localhostfoo${REAL}/app/A.kt`)).toBeNull();
-    expect(toolPathToRepo(ROOT, REAL, `file://localhost${REAL}/app/A.kt`)).toBe('app/A.kt');
-    // the authority is REAL's first segment, so the path alone would land inside the root
-    expect(toolPathToRepo(ROOT, REAL, `file:/${REAL}/app/A.kt`)).toBeNull();
-    expect(toolPathToRepo(ROOT, REAL, `file:${REAL}/app/A.kt`)).toBe('app/A.kt');
-  });
-  it('strips fragments and queries from URIs', () => {
-    expect(toolPathToRepo(ROOT, REAL, `file://${REAL}/app/A.kt#L3`)).toBe('app/A.kt');
-    expect(toolPathToRepo(ROOT, REAL, `file://${REAL}/app/A.kt?x=1`)).toBe('app/A.kt');
-  });
-  it('decodes relative values only as URIs', () => {
-    expect(toolPathToRepo(ROOT, REAL, 'app/My%20File.kt', { uri: true })).toBe('app/My File.kt');
-    expect(toolPathToRepo(ROOT, REAL, 'app/My%20File.kt')).toBe('app/My%20File.kt');
-    expect(toolPathToRepo(ROOT, REAL, 'app/A#1.kt')).toBe('app/A#1.kt');
+  it('follows links and .. the way the file system does', async () => {
+    const tmp = realpathSync(tempDir('izzy-android-paths-'));
+    const repo = path.join(tmp, 'repo');
+    const other = path.join(tmp, 'other');
+    mkdirSync(path.join(repo, 'app'), { recursive: true });
+    mkdirSync(path.join(other, 'deep'), { recursive: true });
+    writeFileSync(path.join(repo, 'app/A.kt'), 'x');
+    writeFileSync(path.join(other, 'A.kt'), 'x');
+    writeFileSync(path.join(other, 'deep/B.kt'), 'x');
+    symlinkSync(other, path.join(repo, 'checkout'));
+    symlinkSync(path.join(other, 'deep'), path.join(repo, 'app/link'));
+    // an internal-looking path under a link to another checkout is outside
+    expect((await resolveToolPath(repo, path.join(repo, 'checkout/A.kt'))).kind).toBe('outside-root');
+    // lexically app/A.kt, really other/A.kt
+    expect((await resolveToolPath(repo, `${repo}/app/link/../A.kt`)).kind).toBe('outside-root');
+    expect(await resolveToolPath(repo, `${repo}/app/./A.kt`)).toEqual({ kind: 'file', file: 'app/A.kt' });
   });
 });
 
@@ -79,69 +91,93 @@ describe('decodeIzzySuffix', () => {
   });
 });
 
-describe('parseDetektSarif', () => {
-  for (const name of ['detekt-v1.sarif', 'detekt-v2.sarif']) {
-    it(`parses ${name}`, () => {
-      const parsed = parseDetektSarif(fixture(name), ROOT, REAL);
-      expect(parsed.findings.map(findingRuleId)).toEqual([
-        'android/ds-token-use',
-        'android/compose-rules.ModifierMissing',
-      ]);
-      expect(parsed.outsideRoot).toHaveLength(1);
-      expect(parsed.findings[0]).toMatchObject({
-        tool: 'detekt',
-        ruleId: 'IzzyDs.DsTokenUse',
-        file: 'app/src/A.kt',
-        line: 14,
-        column: 9,
-        message: 'Use a registry token',
-        symbol: 'ServicesScreen',
-        snippet: 'Modifier.padding(13.dp)',
-      });
+describe('parseDetektSarif on real reports', () => {
+  const runs: [string, string | undefined][] = [
+    ['detekt-v1-root-basepath.sarif', undefined], // relative uri, %SRCROOT% declared in originalUriBaseIds
+    ['detekt-v1-sub-basepath.sarif', undefined], // declared base is <R>/android/
+    ['detekt-v1-root-nobasepath.sarif', undefined], // absolute file: URIs, percent-encoded
+    ['detekt-v1-sub-nobasepath.sarif', undefined],
+    ['detekt-v2-root-basepath.sarif', REPO], // %SRCROOT% never declared: the caller's analysis base
+    ['detekt-v2-root-nobasepath.sarif', REPO],
+    ['detekt-v2-sub-basepath.sarif', `${REPO}/android`],
+    ['detekt-v2-sub-nobasepath.sarif', `${REPO}/android`],
+  ];
+  for (const [name, analysisBase] of runs) {
+    it(`locates every result of ${name} on the real file`, async () => {
+      const located = await locateSarifResults(real(name), { realRoot: REPO, ...(analysisBase ? { analysisBase } : {}) });
+      expect(located.length).toBeGreaterThan(0);
+      expect(located.filter((l) => l.place.kind !== 'file')).toEqual([]);
+      const files = [...new Set(located.map((l) => (l.place.kind === 'file' ? l.place.file : '')))].sort();
+      expect(files).toEqual(FINDING_FILES); // Clean.kt has none; #, % and spaces kept
     });
   }
 
-  it('returns DsUnparsableSource like any result, and findingRuleId throws for it', () => {
-    const parsed = parseDetektSarif(fixture('detekt-v1-unparsable.sarif'), ROOT, REAL);
+  it('reports an undeclared base as unresolved, never guessing the root (v2)', async () => {
+    const parsed = await parseDetektSarif(real('detekt-v2-sub-basepath.sarif'), { realRoot: REPO });
+    expect(parsed.findings).toEqual([]);
+    expect(parsed.unresolved.length).toBeGreaterThan(0);
+    expect(parsed.unresolved.every((u) => u.reason === 'unresolved-base' && u.detail.includes('%SRCROOT%'))).toBe(true);
+  });
+
+  it('a wrong analysis base gives missing files, not findings', async () => {
+    const parsed = await parseDetektSarif(real('detekt-v2-sub-basepath.sarif'), { realRoot: REPO, analysisBase: REPO });
+    expect(parsed.findings).toEqual([]);
+    expect(parsed.unresolved.every((u) => u.reason === 'missing')).toBe(true);
+  });
+
+  it('keeps the compose-rules findings of the real v2 run with their real files and regions', async () => {
+    const parsed = await parseDetektSarif(real('detekt-v2-root-basepath.sarif'), { realRoot: REPO, analysisBase: REPO });
+    expect(parsed.outsideRoot).toEqual([]);
+    expect(parsed.unresolved).toEqual([]);
+    expect(parsed.findings.length).toBeGreaterThan(0);
+    expect(new Set(parsed.findings.map(findingRuleId))).toEqual(new Set(['android/compose-rules.ModifierMissing']));
+    expect(parsed.findings.map((f) => f.file)).toContain(`${KT}/Screen#1.kt`);
+    expect(parsed.findings.every((f) => f.line !== undefined && f.column !== undefined)).toBe(true);
+  });
+
+  it('drops the stray detekt rules of the real v1 run', async () => {
+    expect(await parseDetektSarif(real('detekt-v1-root-basepath.sarif'), { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [] });
+  });
+
+  it('reads an empty run inside a merged report', async () => {
+    const doc = JSON.parse(real('detekt-v2-root-basepath.sarif')) as { runs: Record<string, unknown>[] };
+    const merged = JSON.stringify({ ...doc, runs: [{ ...doc.runs[0], results: [] }, doc.runs[0], { tool: doc.runs[0]!.tool }] });
+    const parsed = await parseDetektSarif(merged, { realRoot: REPO, analysisBase: REPO });
+    const single = await parseDetektSarif(real('detekt-v2-root-basepath.sarif'), { realRoot: REPO, analysisBase: REPO });
+    expect(parsed).toEqual(single);
+  });
+
+  // The kit's own rules ship in Tasks 15 and 16; until then a real result is the carrier, with its ruleId and message
+  // set to what those rules write (test input, said so).
+  const carrier = (ruleId: string, text: string): string => {
+    const doc = JSON.parse(real('detekt-v1-root-basepath.sarif')) as { runs: { results: Record<string, unknown>[] }[] };
+    const result = doc.runs[0]!.results[0]!;
+    doc.runs[0]!.results = [{ ...result, ruleId, message: { text } }];
+    return JSON.stringify(doc);
+  };
+
+  it('decodes the izzy-ds suffix on a kit rule (test input on a real result)', async () => {
+    const parsed = await parseDetektSarif(
+      carrier('detekt.IzzyDs.DsTokenUse', 'Use a registry token [izzy-ds:symbol=ServicesScreen;snippet=Modifier.padding%2813.dp%29]'),
+      { realRoot: REPO },
+    );
     expect(parsed.findings).toHaveLength(1);
+    expect(parsed.findings[0]).toMatchObject({ ruleId: 'IzzyDs.DsTokenUse', message: 'Use a registry token', symbol: 'ServicesScreen', snippet: 'Modifier.padding(13.dp)' });
+    expect(findingRuleId(parsed.findings[0]!)).toBe('android/ds-token-use');
+  });
+
+  it('returns DsUnparsableSource like any result, and findingRuleId throws for it (test input on a real result)', async () => {
+    const parsed = await parseDetektSarif(carrier('detekt.IzzyDs.DsUnparsableSource', 'cannot parse'), { realRoot: REPO });
     expect(parsed.findings[0]?.ruleId).toBe('IzzyDs.DsUnparsableSource');
-    expect(parsed.findings[0]?.file).toBe('app/src/Modern.kt');
     expect(() => findingRuleId(parsed.findings[0]!)).toThrow();
   });
 
-  it('decodes a relative percent-encoded uri (v2 form)', () => {
-    const sarif = fixture('detekt-v2.sarif').replace('app/src/A.kt', 'app/src/My%20A.kt#L3');
-    expect(parseDetektSarif(sarif, ROOT, REAL).findings[0]?.file).toBe('app/src/My A.kt');
-  });
-
-  it('reports a result without a location instead of skipping it', () => {
+  it('reports a result without a location instead of skipping it', async () => {
     // test input
-    const sarif = JSON.stringify({
-      version: '2.1.0',
-      runs: [{ results: [{ ruleId: 'detekt.IzzyDs.DsRawValue', message: { text: 'no place' } }] }],
-    });
-    const parsed = parseDetektSarif(sarif, ROOT, REAL);
+    const sarif = JSON.stringify({ version: '2.1.0', runs: [{ results: [{ ruleId: 'detekt.IzzyDs.DsRawValue', message: { text: 'no place' } }] }] });
+    const parsed = await parseDetektSarif(sarif, { realRoot: REPO });
     expect(parsed.findings).toEqual([]);
-    expect(parsed.outsideRoot).toEqual(['IzzyDs.DsRawValue: no place (no location)']);
-  });
-
-  it('drops stray non-izzy rules', () => {
-    // test input
-    const sarif = JSON.stringify({
-      version: '2.1.0',
-      runs: [
-        {
-          results: [
-            {
-              ruleId: 'detekt.style.MagicNumber',
-              message: { text: 'x' },
-              locations: [{ physicalLocation: { artifactLocation: { uri: 'app/A.kt' } } }],
-            },
-          ],
-        },
-      ],
-    });
-    expect(parseDetektSarif(sarif, ROOT, REAL)).toEqual({ findings: [], outsideRoot: [] });
+    expect(parsed.unresolved).toEqual([{ ruleId: 'IzzyDs.DsRawValue', reason: 'no-location', detail: 'IzzyDs.DsRawValue: no place (no location)' }]);
   });
 
   it('maps the other IzzyDs rules', () => {
@@ -150,34 +186,57 @@ describe('parseDetektSarif', () => {
     expect(findingRuleId(f('IzzyDs.DsHardcodedText'))).toBe('android/ds-hardcoded-text');
   });
 
-  it('rejects invalid JSON and non-SARIF documents', () => {
-    expect(() => parseDetektSarif('not json', ROOT, REAL)).toThrow();
-    expect(() => parseDetektSarif('{"version":"2.1.0"}', ROOT, REAL)).toThrow();
+  it('rejects invalid JSON and non-SARIF documents', async () => {
+    await expect(parseDetektSarif('not json', { realRoot: REPO })).rejects.toThrow();
+    await expect(parseDetektSarif('{"version":"2.1.0"}', { realRoot: REPO })).rejects.toThrow();
   });
 });
 
-describe('parseLintXml', () => {
-  it('parses issues and flags an applied baseline', () => {
-    const parsed = parseLintXml(fixture('lint-results.xml'), ROOT, REAL);
+describe('parseLintXml (published format 6)', () => {
+  const lintRepo = (): string => {
+    const repo = realpathSync(tempDir('izzy-android-lint-'));
+    mkdirSync(path.join(repo, 'app/src/main/res/layout'), { recursive: true });
+    writeFileSync(path.join(repo, 'app/src/main/res/layout/a.xml'), '<x/>');
+    return repo;
+  };
+  const OUTSIDE = path.join(FIXTURES, 'lint-results.xml'); // a real file outside the repo
+  const report = (repo: string): string => fixture('lint-results.xml').replace('/private/var/folders/x/repo', repo).replace('/etc/other/strings.xml', OUTSIDE);
+
+  it('parses issues and returns the LintBaseline diagnostic as Lint wrote it', async () => {
+    const repo = lintRepo();
+    const parsed = await parseLintXml(report(repo), { realRoot: repo });
     expect(parsed.findings.map(findingRuleId)).toEqual(['android/lint.HardcodedText']);
-    expect(parsed.findings[0]).toMatchObject({
-      tool: 'lint',
-      file: 'app/src/main/res/layout/a.xml',
-      line: 12,
-      column: 9,
-    });
-    expect(parsed.baselineApplied).toBe(true);
-    expect(parsed.outsideRoot).toHaveLength(1);
+    expect(parsed.findings[0]).toMatchObject({ tool: 'lint', file: 'app/src/main/res/layout/a.xml', line: 12, column: 9 });
+    expect(parsed.lintBaseline).toEqual(['1 warning was filtered out because it is listed in the baseline file, lint-baseline.xml']);
+    expect(parsed.outsideRoot).toEqual([OUTSIDE]);
+    expect('baselineApplied' in parsed).toBe(false);
   });
 
-  it('reports no baseline when none was applied', () => {
+  it('an empty valid report is clean', async () => {
     const xml = '<issues format="6" by="lint 9.4.1"></issues>';
-    expect(parseLintXml(xml, ROOT, REAL)).toEqual({ findings: [], outsideRoot: [], baselineApplied: false });
+    expect(await parseLintXml(xml, { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [], lintBaseline: [] });
   });
 
-  it('handles a single issue with a single location', () => {
-    const xml = `<issues format="6"><issue id="X" severity="Error" message="m"><location file="app/a.xml" line="1"/></issue></issues>`;
-    const parsed = parseLintXml(xml, ROOT, REAL);
+  it('a truncated or malformed report is an error, never a clean report', async () => {
+    const repo = lintRepo();
+    const full = report(repo);
+    await expect(parseLintXml(full.slice(0, full.indexOf('<issue') + 1), { realRoot: repo })).rejects.toThrow(/not well-formed/);
+    await expect(parseLintXml('<?xml version="1.0"?>\n<issues format="6">\n', { realRoot: repo })).rejects.toThrow(/not well-formed/);
+    await expect(parseLintXml('<issues><issue id="X"></issues>', { realRoot: repo })).rejects.toThrow(/not well-formed/);
+  });
+
+  it('keeps an issue with no usable file as a report-level diagnostic', async () => {
+    const xml = '<issues format="6"><issue id="NoLoc" message="m"/><issue id="Empty" message="e"><location file=""/></issue></issues>';
+    const parsed = await parseLintXml(xml, { realRoot: REPO });
+    expect(parsed.findings).toEqual([]);
+    expect(parsed.unresolved.map((u) => [u.ruleId, u.reason])).toEqual([['NoLoc', 'no-location'], ['Empty', 'no-location']]);
+  });
+
+  it('a relative file needs the analysis base', async () => {
+    const repo = lintRepo();
+    const xml = '<issues format="6"><issue id="X" severity="Error" message="m"><location file="app/src/main/res/layout/a.xml" line="1"/></issue></issues>';
+    expect((await parseLintXml(xml, { realRoot: repo })).unresolved[0]?.reason).toBe('unresolved-base');
+    const parsed = await parseLintXml(xml, { realRoot: repo, analysisBase: repo });
     expect(parsed.findings).toHaveLength(1);
     expect(parsed.findings[0]?.column).toBeUndefined();
   });
