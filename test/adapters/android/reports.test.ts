@@ -10,6 +10,8 @@ import {
   parseDetektSarif,
   parseLintXml,
 } from '../../../src/adapters/android/reports.js';
+import { fingerprintAll } from '../../../src/check/baseline.js';
+import type { Finding } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // Real reports: written by detekt-cli 1.23.8 and 2.0.0-alpha.6 on real/repo (real/README.md: the commands, and the one
@@ -88,6 +90,27 @@ describe('decodeIzzySuffix', () => {
   });
   it('leaves messages without a suffix alone', () => {
     expect(decodeIzzySuffix('plain')).toEqual({ message: 'plain' });
+  });
+});
+
+describe('decodeIzzySuffix: signature symbols (contract with PR #93)', () => {
+  it.each([
+    ['T [izzy-ds:symbol=%28Map%3CString%2CList%3CDp%3F%3E%3E%29.pad%28Int%2CList%3C%2A%3E%29;snippet=12.dp]', '(Map<String,List<Dp?>>).pad(Int,List<*>)', '12.dp'],
+    ['T [izzy-ds:symbol=B.%3Cinit%3E%28Dp%2CInt%29.e;snippet=2.dp]', 'B.<init>(Dp,Int).e', '2.dp'],
+    ['T [izzy-ds:symbol=Map%3CString%2CList%3CDp%3F%3E%3E.pad%28Int%2C%2A%29;snippet=12.dp]', 'Map<String,List<Dp?>>.pad(Int,*)', '12.dp'],
+  ])('%s', (text, symbol, snippet) => {
+    expect(decodeIzzySuffix(text)).toEqual({ message: 'T', symbol, snippet });
+  });
+
+  it('overloads that differ only in the signature get different baseline identities', () => {
+    const finding = (symbol: string): Finding => ({
+      rule: 'android/ds-raw-value', scope: 'android', stage: 'source', message: 'T', file: 'app/src/A.kt', symbol, snippet: '12.dp',
+    });
+    const a = finding(decodeIzzySuffix('T [izzy-ds:symbol=%28Int%29.pad%28%29;snippet=12.dp]').symbol!);
+    const b = finding(decodeIzzySuffix('T [izzy-ds:symbol=%28String%29.pad%28%29;snippet=12.dp]').symbol!);
+    expect([a.symbol, b.symbol]).toEqual(['(Int).pad()', '(String).pad()']);
+    const ids = fingerprintAll([a, b]);
+    expect(ids.get(a)!.id).not.toBe(ids.get(b)!.id);
   });
 });
 
