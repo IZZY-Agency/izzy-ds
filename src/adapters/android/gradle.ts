@@ -4,7 +4,16 @@
 // Gradle still forks a single-use build process when the JVM settings ask for one (they usually do), and that process
 // leads its own process group, so ending the client's process tree does not reach it; it stops by itself once its client
 // is gone. The limit: for up to about 2 s after a deadline or Ctrl-C a Gradle build process started by the check is
-// still alive; it holds no izzy-ds result that is read (test/adapters/android/gradle.test.ts runs real builds).
+// still alive; it holds no izzy-ds result that is read.
+//
+// Kotlin: the compiler's default execution strategy is `daemon`, a process of its own that Gradle's `--no-daemon`
+// does not change (kotlinlang.org, "Compiler execution strategy"); it stops with the Gradle process that uses it, after
+// `shutdownDelayMilliseconds` (default 1 s) once its clients are gone (kotlinlang.org, "Kotlin daemon", Lifetime). So
+// the strategy is left as the project sets it: forcing `in-process` would move compilation into the build process's
+// heap, which a project sized for a separate compiler may not have. The limit: up to about 10 s after the build ends,
+// completed or at its deadline, a Kotlin compiler daemon it started is still alive (measured 1.3-1.8 s after a
+// completed build and 3.2-3.4 s after a deadline, compiling the kit's detekt-v1 module with Kotlin 2.4.21).
+// test/adapters/android/gradle.slow.test.ts runs these real builds (IZZY_DS_SLOW_TESTS=1) and asserts both limits.
 import { constants } from 'node:fs';
 import { access, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
