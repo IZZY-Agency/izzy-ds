@@ -22,6 +22,24 @@ object NotAGallery {
     }
 }
 
+/** The superclass [WithoutClass] takes away from [LostSuperclassGallery]. */
+open class MissingBase
+
+object LostSuperclassGallery : MissingBase()
+
+/**
+ * The class loader of an app that lacks [missing], as after a compileOnly dependency: it defines [defined] itself, so
+ * the JVM asks it for the superclass and raises its own NoClassDefFoundError.
+ */
+class WithoutClass(parent: ClassLoader, private val defined: String, private val missing: String) : ClassLoader(parent) {
+    override fun loadClass(name: String, resolve: Boolean): Class<*> {
+        if (name == missing) throw ClassNotFoundException(name)
+        if (name != defined) return super.loadClass(name, resolve)
+        val bytes = parent.getResourceAsStream(name.replace('.', '/') + ".class")!!.use { it.readBytes() }
+        return defineClass(name, bytes, 0, bytes.size)
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class GalleryActivityTest {
@@ -59,5 +77,17 @@ class GalleryActivityTest {
         assertNull(gallery)
         assertEquals("izzyds.gallery names agency.izzy.ds.fixture.NotAGallery, which does not implement DsGallery", error)
         assertNull(System.getProperty("izzyds.fixture.initialised"))
+    }
+
+    @Test
+    fun aClassWhoseSuperclassIsMissingIsAnErrorNotACrash() {
+        val name = "agency.izzy.ds.fixture.LostSuperclassGallery"
+        val loader = WithoutClass(javaClass.classLoader!!, name, "agency.izzy.ds.fixture.MissingBase")
+        val (gallery, error) = IzzyDsGalleryActivity.galleryFrom(name, loader)
+        assertNull(gallery)
+        assertEquals(
+            "izzyds.gallery names $name, which can't be loaded: java.lang.NoClassDefFoundError: agency/izzy/ds/fixture/MissingBase",
+            error,
+        )
     }
 }

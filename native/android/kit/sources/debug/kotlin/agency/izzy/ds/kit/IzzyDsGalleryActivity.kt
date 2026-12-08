@@ -40,14 +40,16 @@ class IzzyDsGalleryActivity : ComponentActivity() {
          * implement [DsGallery] before its `INSTANCE` is read, so a wrong name runs none of its code (P17).
          */
         internal fun galleryFrom(className: String, loader: ClassLoader): Pair<DsGallery?, String?> {
-            val type = try {
-                Class.forName(className, false, loader)
+            val (type, isGallery) = try {
+                val loaded = Class.forName(className, false, loader)
+                loaded to DsGallery::class.java.isAssignableFrom(loaded)
             } catch (e: ClassNotFoundException) {
                 return null to "izzyds.gallery names $className, which is not a class of this app"
+            } catch (e: LinkageError) {
+                // its superclass or an interface is not in the app, as after a compileOnly dependency
+                return null to "izzyds.gallery names $className, which can't be loaded: $e"
             }
-            if (!DsGallery::class.java.isAssignableFrom(type)) {
-                return null to "izzyds.gallery names $className, which does not implement DsGallery"
-            }
+            if (!isGallery) return null to "izzyds.gallery names $className, which does not implement DsGallery"
             val instance = runCatching { type.getField("INSTANCE").get(null) }.getOrNull() as? DsGallery
                 ?: return null to "izzyds.gallery names $className, which is not a Kotlin object"
             return instance to null

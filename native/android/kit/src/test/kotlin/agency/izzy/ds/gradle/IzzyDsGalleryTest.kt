@@ -16,6 +16,6 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         val result = build(app, test, "--tests", "agency.izzy.ds.fixture.GalleryActivityTest", "-Pizzyds.run=g1")
         assertEquals(TaskOutcome.SUCCESS, result.task(test)?.outcome)
         val xml = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.GalleryActivityTest.xml").readText()
-        assertEquals("tests=\"7\"", Regex("tests=\"\\d+\"").find(xml)?.value)
+        assertEquals("tests=\"8\"", Regex("tests=\"\\d+\"").find(xml)?.value)
     }
 }
