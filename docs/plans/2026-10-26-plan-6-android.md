@@ -1159,6 +1159,13 @@ git commit -m "feat(android): run detekt v1 with v2 fallback and Lint, unsuppres
 
 ### Task 9: Rendered stage
 
+> **2026-12-08 (Task 9 as built, coordinator rulings):**
+> - **Freshness.** The JVM run reads only `.izzy-ds/cache/android/rendered/<run>/`. The stage makes that folder fresh before Gradle starts (an existing one is an error) and removes it once read. Any file in it that names another run, another engine, or is older than the run, fails the schema or is a link is an `error` for the unit it names. If it names no unit, it is an error for `android:rendered:jvm`.
+> - **Screenshot verdict.** It comes from the result file, not from `results-summary.json`. In Roborazzi 1.77.0 that summary and its results folder are fixed under the module's build dir, and the plugin overwrites `roborazzi.result.dir`. The summary is also a cacheable test output, so an UP-TO-DATE or FROM-CACHE task returns an earlier run's file. `screenshot` is therefore `{ path, roborazzi: { type, diffPercentage, golden, actual, compare } | null }`, and `roborazziSummarySchema` is not built.
+> - **Emulator layout.** Emulator files go under `izzy-ds/<run>/`, not flat `izzy-ds/`, so an earlier run's files are never read.
+> - **Errors.** A Gradle failure or timeout gives an `error` for every unit the engine was to produce, with the last 40 lines of output and what to do, instead of one unit. If Gradle succeeds but writes no `planned-*.json`, every unit is an error saying "the test task did not run for this run id". In CI, the device is chosen with `adb devices` (exactly one online, after ANDROID_SERIAL narrows the list) and `getprop ro.build.version.sdk` = 35, and it is passed to the connected run as `ANDROID_SERIAL`. izzy-ds never starts a device.
+> - **Format.** The result format and an example run are in `test/fixtures/android/rendered/example/` (README).
+
 **Files:**
 - Create: `src/adapters/android/render-results.ts`, `src/adapters/android/emulator.ts`, `src/adapters/android/rendered.ts`
 - Test: `test/adapters/android/rendered.test.ts`, fixtures `test/fixtures/android/rendered/`
@@ -1891,6 +1898,8 @@ git commit -m "feat(native-android): add the detekt 2.0 engine for files 1.23.8 
 
 ### Task 17: Kit Gradle plugin and gallery sources
 
+> **2026-12-08 (from Task 9):** On the variant's unit-test task, the plugin must declare `inputs.property(...)` for `izzyds.run`, `izzyds.out`, `izzyds.tier`, `izzyds.components`, `izzyds.brands` and `izzyds.a11y`, each read from the Gradle property of the same name (`-Pizzyds.run=…`). It must pass each to the test JVM as a system property of the same name. With `izzyds.run` as an input, a new run id always runs the tests, and the build cache never answers for it.
+
 **Files:**
 - Create: `native/android/kit/{settings.gradle.kts,build.gradle.kts,gradle/libs.versions.toml,kit-files.json}`
   - `kit-files.json` is `["settings.gradle.kts","build.gradle.kts","kit-files.json","src/main/**","sources/**"]`.
@@ -2284,6 +2293,11 @@ git commit -m "feat(example-android): add the five components, their previews an
 
 ### Task 22: Kit JVM preview tester
 
+> **2026-12-08 (from Task 9; the format is `test/fixtures/android/rendered/example/README.md`):**
+> - **Where the files go.** The tester writes everything under `<izzyds.out>/<izzyds.run>/`: `planned-<uuid>.json` when the test task starts, `gallery-<uuid>.json`, one result per unit, and a PNG copy of this run's capture, referenced by `screenshot.path` relative to that folder. The golden stays wherever the kit keeps goldens, never in the run folder.
+> - **The verdict.** It comes from Roborazzi through `RoborazziOptions(reportOptions = RoborazziOptions.ReportOptions(captureResultReporter = …))`. The reporter is `@ExperimentalRoborazziApi`. It delegates to `RoborazziOptions.CaptureResultReporter.DefaultCaptureResultReporter()`, so Roborazzi's own files stay, and it copies from the `CaptureResult` (`Added`, `Changed`, `Unchanged`, `Recorded`): `type`, `Changed.diffPercentage`, `goldenFile`, `actualFile` and `compareFile` into `screenshot.roborazzi`.
+> - **Guard test.** Add a self-test that names each of these Roborazzi symbols. It must fail to compile, or fail with a message naming Roborazzi, when an upgrade renames or removes one.
+
 **Files:**
 - Create: `native/android/kit/sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt`
 - Create: `native/android/kit/sources/shared/kotlin/agency/izzy/ds/kit/{RenderModel.kt,ResultWriter.kt,RenderMatrixReader.kt}`. They are in `sources/shared` because Task 17 adds that set to both unit tests and androidTest, so Task 24 can use them.
@@ -2405,6 +2419,8 @@ git commit -m "test(android): prove two brands and high contrast render through 
 ```
 
 ### Task 24: Kit emulator gallery accessibility test
+
+> **2026-12-08 (from Task 9):** Files go under `izzy-ds/<izzyds.run>/` (results, `planned-<uuid>.json`, and PNGs for emulator-engine configs), not flat under `izzy-ds/`. `screenshot.roborazzi` is `null` on the emulator.
 
 **Files:**
 - Create: `native/android/kit/sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt`

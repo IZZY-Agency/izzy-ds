@@ -1,0 +1,270 @@
+// The files the kit writes for one rendered run (Plan 6 Task 9; written by Tasks 22 and 24), and the one reader for
+// them. The format is defined here and nowhere else; test/fixtures/android/rendered/example/ holds one of each file,
+// for the kit's Kotlin to be tested against.
+//
+// A run's folder holds only what that run wrote:
+// - the JVM run: `<izzyds.out>/<izzyds.run>/`, a folder the rendered stage makes fresh before Gradle starts;
+// - the emulator run: `…/connected_android_test_additional_output/**/izzy-ds/<izzyds.run>/`, as AGP pulls it.
+// In it: `planned-<anything>.json` and `gallery-<anything>.json` at the top, and one result `.json` per unit anywhere
+// else in the tree. A result is believed only when it parses, matches the strict schema and names this run and this
+// engine; anything else is an error for the unit it names (or for the run, when it names none). Paths in a result are
+// untrusted text, used only once they resolve inside the folder they must be in (screenshotFile, reportedRepoFile).
+import type { Dirent } from 'node:fs';
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { readTextCapped, resolveInside } from '../../core/safe-fs.js';
+import { reportedToAbsolute, resolveToolPath } from './paths.js';
+
+/** A run id: what -Pizzyds.run carries and the run folder's name. */
+export const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+/** An ATF check's class name: the last part of the rule id `android/a11y.<check>`. */
+export const ATF_CHECK = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+const MAX_FILE = 4 * 1024 * 1024;
+const MAX_DEPTH = 8;
+const text = z.string().min(1);
+
+export interface AtfResult {
+  check: string;
+  type: 'ERROR' | 'WARNING' | 'INFO' | 'NOT_RUN' | 'RESOLVED' | 'SUPPRESSED';
+  element: string;
+  message: string;
+}
+/** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
+export interface RoborazziVerdict {
+  type: 'added' | 'changed' | 'unchanged' | 'recorded';
+  diffPercentage: number | null; // CaptureResult.Changed.diffPercentage; null otherwise
+  golden: string | null; // goldenFile, actualFile, compareFile as Roborazzi reports them (absolute, or relative to the module)
+  actual: string | null;
+  compare: string | null;
+}
+export interface RenderUnitResult {
+  version: 1;
+  run: string;
+  engine: 'jvm' | 'emulator';
+  component: string;
+  state: string;
+  // always MatrixConfig.key (`<brand>.<appearance>.<direction>.<textSize>.<locale>`), never Plan 2's comma-separated configKey
+  matrixKey: string;
+  // `path`: this run's capture, relative to the run folder; `roborazzi`: the JVM run's verdict, null on the emulator
+  screenshot: { path: string; roborazzi: RoborazziVerdict | null } | null;
+  a11y: AtfResult[] | null; // null: ATF did not run (izzyds.a11y=off, or unavailable)
+  pseudoApplied: boolean | null; // for en-XA / ar-XB configs: whether the pseudo-locale canary resolved; null otherwise
+  error: string | null; // the throwable's text when rendering this unit failed
+}
+export interface PlannedRun {
+  version: 1;
+  run: string;
+  engine: 'jvm' | 'emulator';
+  planned: { component: string; state: string; matrixKey: string }[];
+}
+export interface GalleryList {
+  version: 1;
+  run: string;
+  entries: { component: string; state: string }[];
+}
+
+export const atfResultSchema = z.strictObject({
+  check: z.string().regex(ATF_CHECK),
+  type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
+  element: text,
+  message: z.string(),
+}) satisfies z.ZodType<AtfResult>;
+
+const verdictSchema = z.strictObject({
+  type: z.enum(['added', 'changed', 'unchanged', 'recorded']),
+  diffPercentage: z.number().finite().min(0).max(100).nullable(),
+  golden: text.nullable(),
+  actual: text.nullable(),
+  compare: text.nullable(),
+}) satisfies z.ZodType<RoborazziVerdict>;
+
+const engineSchema = z.enum(['jvm', 'emulator']);
+const runSchema = z.string().regex(RUN_ID);
+
+export const renderUnitResultSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  engine: engineSchema,
+  component: text,
+  state: text,
+  matrixKey: text,
+  screenshot: z.strictObject({ path: text, roborazzi: verdictSchema.nullable() }).nullable(),
+  a11y: z.array(atfResultSchema).nullable(),
+  pseudoApplied: z.boolean().nullable(),
+  error: z.string().nullable(),
+}) satisfies z.ZodType<RenderUnitResult>;
+
+export const plannedRunSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  engine: engineSchema,
+  planned: z.array(z.strictObject({ component: text, state: text, matrixKey: text })),
+}) satisfies z.ZodType<PlannedRun>;
+
+export const galleryListSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  entries: z.array(z.strictObject({ component: text, state: text })),
+}) satisfies z.ZodType<GalleryList>;
+
+/** The identity of one rendered unit (without its check), as a map key. */
+export const unitKey = (component: string, state: string, matrixKey: string): string => JSON.stringify([component, state, matrixKey]);
+/** The identity of one gallery entry, as a map key. */
+export const entryKey = (component: string, state: string): string => JSON.stringify([component, state]);
+
+export interface RunFolderRead {
+  written: boolean; // the folder exists
+  results: Map<string, RenderUnitResult>; // unitKey → the one result this run wrote for it
+  unitProblems: Map<string, string[]>; // unitKey → why what was found for it is not believed
+  problems: string[]; // what can't be tied to a unit
+  planned: Set<string> | null; // unitKeys; null when no planned file of this run was found
+  gallery: Set<string> | null; // entryKeys; null when no gallery file of this run was found
+}
+
+export const emptyRead = (): RunFolderRead => ({ written: false, results: new Map(), unitProblems: new Map(), problems: [], planned: null, gallery: null });
+
+const addTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => m.set(k, [...(m.get(k) ?? []), v]);
+const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
+
+// The unit a file names, when it names one (even a file the schema refuses), so its problem lands on that unit.
+function namedUnit(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  return typeof v.component === 'string' && typeof v.state === 'string' && typeof v.matrixKey === 'string' ? unitKey(v.component, v.state, v.matrixKey) : null;
+}
+
+/**
+ * Reads the run folder `dir` (repo-relative to `root`). `notBefore` (epoch ms): a file last modified before it is not
+ * this run's.
+ */
+export async function readRunFolder(
+  root: string,
+  dir: string,
+  runId: string,
+  engine: 'jvm' | 'emulator',
+  opts: { notBefore?: number } = {},
+): Promise<RunFolderRead> {
+  const read = emptyRead();
+  let top: string;
+  try {
+    top = await resolveInside(root, dir);
+    await readdir(top);
+  } catch (err) {
+    if (errCode(err) === 'ENOENT' || errCode(err) === 'ENOTDIR') return read;
+    throw err;
+  }
+  read.written = true;
+  const seen = new Map<string, string>(); // unitKey → the file that answered it
+  const twice = new Set<string>();
+
+  const visit = async (relDir: string, depth: number): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(path.join(top, ...relDir.split('/').filter(Boolean)), { withFileTypes: true });
+    } catch (err) {
+      read.problems.push(`${relDir || '.'}: can't be listed (${errCode(err) ?? (err as Error).message})`);
+      return;
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const rel = relDir === '' ? e.name : `${relDir}/${e.name}`;
+      if (e.isSymbolicLink()) {
+        read.problems.push(`${rel}: a link in the run folder; the kit writes files, never links, so it is not read`);
+        continue;
+      }
+      if (e.isDirectory()) {
+        if (depth >= MAX_DEPTH) read.problems.push(`${rel}: deeper than ${MAX_DEPTH} folders; not read`);
+        else await visit(rel, depth + 1);
+        continue;
+      }
+      if (!e.isFile() || !e.name.endsWith('.json')) continue;
+      await readOne(rel, depth === 0);
+    }
+  };
+
+  const readOne = async (rel: string, atTop: boolean): Promise<void> => {
+    const kind = atTop && /^planned-.*\.json$/.test(path.posix.basename(rel)) ? 'planned' : atTop && /^gallery-.*\.json$/.test(path.posix.basename(rel)) ? 'gallery' : 'result';
+    const where = `${dir}/${rel}`;
+    let value: unknown;
+    let modified: number;
+    try {
+      modified = (await lstat(path.join(top, ...rel.split('/')))).mtimeMs;
+      const { text: body, tooLarge } = await readTextCapped(root, where, MAX_FILE);
+      if (tooLarge) return problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
+      value = JSON.parse(body) as unknown;
+    } catch (err) {
+      return problem(kind, null, `${rel}: not valid JSON or not readable (${(err as Error).message})`);
+    }
+    const unit = namedUnit(value);
+    if (opts.notBefore !== undefined && modified < opts.notBefore) {
+      return problem(kind, unit, `${rel}: older than this run (modified ${new Date(modified).toISOString()}), so not written by it`);
+    }
+    if (kind === 'result') {
+      const parsed = renderUnitResultSchema.safeParse(value);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0]!;
+        return problem(kind, unit, `${rel}: not an izzy-ds render result of version 1 (${issue.path.join('.') || '(root)'}: ${issue.message})`);
+      }
+      const r = parsed.data;
+      if (r.run !== runId) return problem(kind, unit, `${rel}: written by run "${r.run}", not this run "${runId}"`);
+      if (r.engine !== engine) return problem(kind, unit, `${rel}: written by engine "${r.engine}", not "${engine}"`);
+      const key = unitKey(r.component, r.state, r.matrixKey);
+      const first = seen.get(key);
+      if (first !== undefined) {
+        twice.add(key);
+        return problem(kind, key, `two results for one unit: ${first} and ${rel}`);
+      }
+      seen.set(key, rel);
+      read.results.set(key, r);
+      return;
+    }
+    const parsed = (kind === 'planned' ? plannedRunSchema : galleryListSchema).safeParse(value);
+    if (!parsed.success) return problem(kind, null, `${rel}: not an izzy-ds ${kind} file of version 1`);
+    const data = parsed.data;
+    if (data.run !== runId) return problem(kind, null, `${rel}: written by run "${data.run}", not this run "${runId}"`);
+    if ('planned' in data) {
+      if (data.engine !== engine) return problem(kind, null, `${rel}: written by engine "${data.engine}", not "${engine}"`);
+      read.planned ??= new Set();
+      for (const p of data.planned) read.planned.add(unitKey(p.component, p.state, p.matrixKey));
+    } else {
+      read.gallery ??= new Set();
+      for (const g of data.entries) read.gallery.add(entryKey(g.component, g.state));
+    }
+  };
+
+  const problem = (kind: string, unit: string | null, why: string): void => {
+    if (kind === 'result' && unit !== null) addTo(read.unitProblems, unit, why);
+    else read.problems.push(why);
+  };
+
+  await visit('', 0);
+  for (const key of twice) read.results.delete(key);
+  return read;
+}
+
+export type Checked = { ok: true; file: string } | { ok: false; detail: string };
+
+/** A screenshot path from a result: a PNG file inside the run folder `dir`; `file` is relative to that folder. */
+export async function screenshotFile(root: string, dir: string, reported: string): Promise<Checked> {
+  const top = await resolveInside(root, dir);
+  const abs = reportedToAbsolute(reported, top);
+  if (abs.kind === 'unresolvable') return { ok: false, detail: `the screenshot path ${abs.detail}` };
+  const found = await resolveToolPath(top, abs.path);
+  if (found.kind === 'outside-root') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is outside the run folder ${dir}` };
+  if (found.kind === 'missing') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is missing` };
+  if (found.kind === 'unresolvable') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} can't be resolved: ${found.detail}` };
+  if (!/\.png$/i.test(found.file)) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a .png file` };
+  return { ok: true, file: found.file };
+}
+
+/** A path Roborazzi reported (absolute, or relative to the module folder `moduleAbs`): a file in the repository. */
+export async function reportedRepoFile(root: string, moduleAbs: string, reported: string): Promise<Checked> {
+  const abs = reportedToAbsolute(reported, moduleAbs);
+  if (abs.kind === 'unresolvable') return { ok: false, detail: abs.detail };
+  const found = await resolveToolPath(root, abs.path);
+  if (found.kind === 'file') return { ok: true, file: found.file };
+  if (found.kind === 'outside-root') return { ok: false, detail: `${JSON.stringify(reported)} is outside the repository` };
+  if (found.kind === 'missing') return { ok: false, detail: `${JSON.stringify(reported)} is missing` };
+  return { ok: false, detail: found.detail };
+}

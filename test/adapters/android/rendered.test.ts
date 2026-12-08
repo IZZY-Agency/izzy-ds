@@ -1,0 +1,549 @@
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { AdapterContext } from '../../../src/core/adapter.js';
+import type { Config } from '../../../src/core/config.js';
+import type { Registry } from '../../../src/core/registry.js';
+import type { CheckScope, Spec } from '../../../src/core/seams.js';
+import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
+import { renderedUnitId } from '../../../src/check/units.js';
+import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
+import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
+import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
+import type { RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { RENDERED_CACHE, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
+import { tempDir } from '../../helpers/temp.js';
+import { androidConfig, fixtureSet } from './fixtures.js';
+
+// test input: two specs
+const spec = (name: string, states: string[]): Spec => ({
+  kind: 'component', name, status: 'stable', platforms: ['android'], builtFrom: [], tokens: {}, states,
+  implementations: {}, fixtures: [], file: `specs/${name}.md`,
+});
+const BUTTON = spec('Button', ['default', 'disabled']);
+const CARD = spec('Card', ['default']);
+
+const MATRIX = buildRenderMatrix(fixtureSet(), androidConfig(), androidOutputOptionsSchema.parse({})); // 42 configs, brands izzy and beta
+const PSEUDO = new Set(['en-XA', 'ar-XB']);
+
+function selected(m: RenderMatrix, tier: Tier, brands = m.brands): MatrixConfig[] {
+  return m.configs.filter((c) => c.tiers.includes(tier) && (c.tiers.includes('pr') || brands.includes(c.config.brand)));
+}
+const cfg = (m: RenderMatrix, key: string) => m.configs.find((c) => c.key === key)!;
+
+interface Unit { component: string; state: string; key: string; over?: Partial<RenderUnitResult> }
+interface Scenario {
+  jvm?: { units: Unit[]; gallery: [string, string][]; planned?: Unit[]; skipPlanned?: boolean; extra?: (dir: string, run: string) => void };
+  jvmExit?: number | null;
+  jvmTimedOut?: boolean;
+  emu?: { units: Unit[]; planned?: Unit[] };
+  emuExit?: number;
+  devices?: string;
+}
+
+const writeJson = (file: string, value: unknown) => {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(value));
+};
+
+function writeRun(dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][]) {
+  const p = planned ?? units;
+  writeJson(path.join(dir, 'planned-0001.json'), { version: 1, run, engine, planned: p.map((u) => ({ component: u.component, state: u.state, matrixKey: u.key })) });
+  if (gallery !== undefined) writeJson(path.join(dir, 'gallery-0001.json'), { version: 1, run, entries: gallery.map(([component, state]) => ({ component, state })) });
+  for (const u of units) {
+    const shot = `shots/${u.component}/${u.state}/${u.key}.png`;
+    mkdirSync(path.dirname(path.join(dir, shot)), { recursive: true });
+    writeFileSync(path.join(dir, shot), 'png'); // test input: not a real image; the stage checks only where it is
+    const result: RenderUnitResult = {
+      version: 1, run, engine, component: u.component, state: u.state, matrixKey: u.key,
+      screenshot: { path: shot, roborazzi: engine === 'jvm' ? robo('unchanged') : null },
+      a11y: [], pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
+      ...u.over,
+    };
+    writeJson(path.join(dir, 'results', u.component, u.state, `${u.key}.json`), result);
+  }
+}
+
+// test input: Roborazzi's verdict as the kit copies it from a CaptureResult
+const robo = (type: 'added' | 'changed' | 'unchanged' | 'recorded', diffPercentage: number | null = null, files: { golden: string; actual: string; compare: string } | null = null) =>
+  ({ type, diffPercentage, golden: files?.golden ?? null, actual: files?.actual ?? null, compare: files?.compare ?? null });
+const GOLDEN = { golden: 'build/outputs/roborazzi/Button.disabled.png', actual: 'build/outputs/roborazzi/Button.disabled_actual.png', compare: 'build/outputs/roborazzi/Button.disabled_compare.png' };
+
+const arg = (args: string[], name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+const ok = (stdout = ''): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false });
+
+function fakeRunner(root: string, s: Scenario) {
+  const calls: { cmd: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }[] = [];
+  const run: Runner = async (cmd, args, opts) => {
+    calls.push({ cmd, args, cwd: opts.cwd, env: opts.env });
+    if (args[0] === 'devices') return ok(s.devices ?? 'List of devices attached\nemulator-5554\tdevice\n\n'); // adb's short listing format
+    if (args.includes('getprop')) return ok('35\n');
+    const runId = arg(args, '-Pizzyds.run') ?? arg(args, '-Pandroid.testInstrumentationRunnerArguments.izzyds.run')!;
+    if (args.some((a) => a.includes(':compareRoborazzi'))) {
+      if (s.jvmExit !== undefined || s.jvmTimedOut) return { code: s.jvmExit ?? null, stdout: Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'), stderr: 'FAILURE: Build failed', timedOut: s.jvmTimedOut ?? false };
+      const dir = path.join(arg(args, '-Pizzyds.out')!, runId);
+      if (s.jvm !== undefined && !s.jvm.skipPlanned) writeRun(dir, runId, 'jvm', s.jvm.units, s.jvm.planned, s.jvm.gallery);
+      s.jvm?.extra?.(dir, runId);
+      return ok('BUILD SUCCESSFUL');
+    }
+    if (args.some((a) => a.includes(':connected'))) {
+      if (s.emuExit !== undefined) return { code: s.emuExit, stdout: 'tests failed', stderr: '', timedOut: false };
+      if (s.emu !== undefined) writeRun(path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId), runId, 'emulator', s.emu.units, s.emu.planned);
+      return ok('BUILD SUCCESSFUL');
+    }
+    throw new Error(`unexpected call ${cmd} ${args.join(' ')}`);
+  };
+  return { run, calls };
+}
+
+function project(opts: { matrix?: RenderMatrix | null; gallery?: boolean; consumer?: boolean } = {}): string {
+  const root = tempDir('izzy-android-rendered-');
+  const matrix = opts.matrix === undefined ? MATRIX : opts.matrix;
+  const dist = opts.consumer ? '.izzy-ds/home/tokens-dist/android' : 'tokens-dist/android';
+  if (matrix !== null) writeJson(path.join(root, dist, 'izzy-ds-render-matrix.json'), matrix);
+  if (opts.gallery !== false) {
+    mkdirSync(path.join(root, '.izzy-ds/android'), { recursive: true });
+    writeFileSync(path.join(root, '.izzy-ds/android/settings.gradle.kts'), '// test input\n');
+    mkdirSync(path.join(root, 'app'), { recursive: true });
+    writeFileSync(path.join(root, 'app/build.gradle.kts'), 'plugins {\n  id("com.android.application")\n  id("agency.izzy.ds.android")\n}\n'); // test input
+  }
+  return root;
+}
+
+function ctx(root: string, over: { tier?: Tier; scope?: CheckScope; specs?: Spec[]; options?: Record<string, unknown>; config?: Config } = {}): AdapterContext<AndroidOptions> {
+  return {
+    root,
+    config: over.config ?? androidConfig(),
+    options: androidOptionsSchema.parse(over.options ?? {}),
+    registry: {} as Registry, // not read by the rendered stage
+    specs: over.specs ?? [BUTTON],
+    tier: over.tier ?? 'pr',
+    scope: over.scope ?? { all: true },
+  };
+}
+
+const CI = { CI: 'true' };
+const LOCAL = {};
+const byId = (units: CheckUnitResult[]) => new Map(units.map((u) => [u.unit, u]));
+const id = (c: string, s: string, key: string, check: 'screenshot' | 'a11y') => renderedUnitId('android', c, s, cfg(MATRIX, key).config, check);
+const PR_KEY = 'izzy.dark.rtl.largest.ar-XB';
+
+/** Every unit Button's states need over the selected configs (all jvm-engine with the default PSEUDO_LOCALE_ENGINE). */
+function fullUnits(tier: Tier, components: Spec[] = [BUTTON], brands?: string[]): Unit[] {
+  return components.flatMap((c) => c.states.flatMap((state) => selected(MATRIX, tier, brands).map((m) => ({ component: c.name, state, key: m.key }))));
+}
+const galleryOf = (components: Spec[] = [BUTTON]): [string, string][] => components.flatMap((c) => c.states.map((s): [string, string] => [c.name, s]));
+
+describe('runAndroidRendered', () => {
+  it('edit tier returns [] and runs nothing', async () => {
+    const root = project();
+    const f = fakeRunner(root, {});
+    expect(await runAndroidRendered(ctx(root, { tier: 'edit' }), { run: f.run, env: CI })).toEqual([]);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('in CI, a screenshot and an a11y unit exist per config, all requiring the CI environment', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+    const shot = renderedUnitId('android', 'Button', 'disabled', { brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: 'ar-XB' }, 'screenshot');
+    expect(out.get(shot)).toMatchObject({ outcome: 'pass', requires: 'ci-environment', scope: 'android', stage: 'rendered' });
+    expect(out.get(shot.replace(/#screenshot$/, '#a11y'))).toMatchObject({ outcome: 'pass', requires: 'ci-environment' });
+    expect(out.size).toBe(units.length * 2);
+    expect([...out.values()].every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  it('passes every argument as its own entry, and the run id as a fresh folder under the cache', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+    await runAndroidRendered(ctx(root, { scope: { all: false, files: [], components: ['Button'] } }), { run: f.run, env: { ...CI, ANDROID_HOME: '/sdk' }, runId: 'r1' });
+    const gradle = f.calls.filter((c) => c.cmd.endsWith('gradlew'));
+    expect(gradle[0]!.cmd).toBe(path.join(root, 'gradlew'));
+    expect(gradle[0]!.cwd).toBe(root);
+    expect(gradle[0]!.args).toEqual([
+      ':app:compareRoborazziDebug',
+      '--console=plain',
+      '-Pizzyds.tier=pr',
+      '-Pizzyds.components=Button',
+      '-Pizzyds.brands=izzy,beta',
+      '-Pizzyds.a11y=off',
+      '-Pizzyds.run=r1',
+      `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
+    ]);
+    expect(gradle[1]!.args).toEqual([
+      ':app:connectedDebugAndroidTest',
+      '--console=plain',
+      '-Pandroid.testInstrumentationRunnerArguments.class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest',
+      '-Pandroid.testInstrumentationRunnerArguments.izzyds.tier=pr',
+      '-Pandroid.testInstrumentationRunnerArguments.izzyds.components=Button',
+      '-Pandroid.testInstrumentationRunnerArguments.izzyds.brands=izzy,beta',
+      '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=r1',
+    ]);
+    expect(gradle[1]!.env?.['ANDROID_SERIAL']).toBe('emulator-5554');
+    expect(existsSync(path.join(root, RENDERED_CACHE, 'r1'))).toBe(false); // the run folder is removed once read
+  });
+
+  it('outside CI both units are not-run with requires, with the local results, and no emulator call', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) =>
+      u.state === 'disabled' && u.key === PR_KEY
+        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, element: 'ds.topbar.lang', message: 'test input' }] } }
+        : u,
+    );
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+    expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: 'local preview: unchanged' });
+    expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: 'local JVM ATF: 1 ERROR TouchTargetSizeCheck at ds.topbar.lang' });
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: no issues');
+    expect(f.calls[0]!.args).toContain('-Pizzyds.a11y=jvm');
+    expect(f.calls.some((c) => c.args.some((a) => a.includes('connected')) || c.args[0] === 'devices')).toBe(false);
+  });
+
+  it('local details: changed, no golden, and ATF unavailable', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) =>
+      u.key !== PR_KEY ? u
+        : u.state === 'default'
+          ? { ...u, over: { screenshot: { path: `shots/Button/default/${PR_KEY}.png`, roborazzi: robo('changed', 1.25) }, a11y: null } }
+          : { ...u, over: { screenshot: { path: `shots/Button/disabled/${PR_KEY}.png`, roborazzi: robo('added') } } },
+    );
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+    expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))?.detail).toBe('local preview: changed 1.25%');
+    expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.detail).toBe('local preview: no golden');
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable');
+  });
+
+  it('a missing preview is not-run without requires, both in and outside CI', async () => {
+    for (const env of [CI, LOCAL]) {
+      const root = project();
+      const units = fullUnits('pr').filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+      expect(u).toEqual({ unit: u.unit, scope: 'android', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no @Preview with @DsState("Button","disabled") and @DsMatrix' });
+    }
+  });
+
+  it('a state missing from the gallery: its a11y unit is not-run without requires', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: [['Button', 'default']] }, emu: { units } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'a11y'))!;
+    expect(u.outcome).toBe('not-run');
+    expect(u.requires).toBeUndefined();
+    expect(u.detail).toBe('no gallery entry for Button/disabled');
+  });
+
+  it('a WARNING fails at a11yFailOn warning and passes at error (CI); an ERROR always fails', async () => {
+    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, element: 'ds.button', message: 'test input: low contrast' };
+    for (const [failOn, outcome] of [['warning', 'fail'], ['error', 'pass']] as const) {
+      const root = project();
+      const units = fullUnits('pr');
+      const emu = units.map((u) => (u.state === 'disabled' && u.key === PR_KEY ? { ...u, over: { a11y: [warn] } } : u));
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: emu } });
+      const u = byId(await runAndroidRendered(ctx(root, { options: { a11yFailOn: failOn } }), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'a11y'))!;
+      expect(u.outcome).toBe(outcome);
+      if (outcome === 'fail') {
+        expect(u.findings).toEqual([
+          {
+            rule: 'android/a11y.TextContrastCheck', scope: 'android', stage: 'rendered',
+            message: expect.stringContaining('TextContrastCheck WARNING at ds.button: test input: low contrast'),
+            render: { component: 'Button', state: 'disabled', config: cfg(MATRIX, PR_KEY).config, element: 'ds.button', check: 'a11y' },
+          },
+        ]);
+      }
+    }
+  });
+
+  it('NOT_RUN for a unit that should have been checked is an error, not a pass (CI)', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const emu = units.map((u) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'NOT_RUN' as const, element: 'ds.button', message: 'test input' }] } } : u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: emu } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+    expect(u.outcome).toBe('error');
+    expect(u.detail).toMatch(/NOT_RUN.*TouchTargetSizeCheck/);
+  });
+
+  it('changed → android/screenshot-changed with render.check screenshot and the full RenderConfig (CI)', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY
+      ? { ...u, over: { screenshot: { path: `shots/Button/disabled/${PR_KEY}.png`, roborazzi: robo('changed', 3.5, GOLDEN) } } }
+      : u));
+    for (const file of Object.values(GOLDEN)) {
+      mkdirSync(path.dirname(path.join(root, 'app', file)), { recursive: true });
+      writeFileSync(path.join(root, 'app', file), 'png'); // test input
+    }
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+    const u = out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+    expect(u).toMatchObject({ outcome: 'fail', requires: 'ci-environment' });
+    expect(u.findings).toHaveLength(1);
+    expect(u.findings[0]).toMatchObject({
+      rule: 'android/screenshot-changed',
+      render: { component: 'Button', state: 'disabled', config: { brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: 'ar-XB' }, check: 'screenshot' },
+    });
+    expect(u.findings[0]!.message).toMatch(/3\.5%.*app\/build\/outputs\/roborazzi\/Button\.disabled\.png.*Button\.disabled_actual\.png.*Button\.disabled_compare\.png/s);
+    expect(u.findings[0]!.file).toBe('app/build/outputs/roborazzi/Button.disabled.png');
+  });
+
+  it('added → android/screenshot-missing-golden (CI)', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY
+      ? { ...u, over: { screenshot: { path: `shots/Button/disabled/${PR_KEY}.png`, roborazzi: robo('added') } } }
+      : u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+    expect(u.outcome).toBe('fail');
+    expect(u.findings[0]!.rule).toBe('android/screenshot-missing-golden');
+  });
+
+  it('Gradle exit 1 → an error for every unit it was to produce, with the last lines and what to do; no pass', async () => {
+    const root = project();
+    const f = fakeRunner(root, { jvmExit: 1 });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
+    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.every((u) => u.outcome === 'error')).toBe(true);
+    expect(out[0]!.detail).toMatch(/exited with 1/);
+    expect(out[0]!.detail).toMatch(/line 59/);
+    expect(out[0]!.detail).not.toMatch(/line 19\n/);
+    expect(out[0]!.detail).toMatch(/fix the build/);
+  });
+
+  it('a Gradle timeout names the option to raise', async () => {
+    const root = project();
+    const f = fakeRunner(root, { jvmTimedOut: true });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
+    expect(out.every((u) => u.outcome === 'error')).toBe(true);
+    expect(out[0]!.detail).toMatch(/timed out after 45 minutes.*platforms\.android\.options\.timeouts\.gradleMinutes/s);
+  });
+
+  it('the test task ran nothing for this run id: every unit is an error that says so', async () => {
+    const root = project();
+    const f = fakeRunner(root, { jvm: { units: [], gallery: [], skipPlanned: true } });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
+    expect(out.every((u) => u.outcome === 'error')).toBe(true);
+    expect(out[0]!.detail).toMatch(/did not run for this run id/);
+  });
+
+  it("a stale result of an earlier run in the same place is never this run's answer", async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    // an earlier run r0 left a full set in the cache; the emulator output folder keeps r0's results too
+    writeRun(path.join(root, RENDERED_CACHE, 'r0'), 'r0', 'jvm', units, undefined, galleryOf());
+    writeRun(path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds/r0'), 'r0', 'emulator', units, undefined);
+    const missing = units.filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
+    const f = fakeRunner(root, {
+      jvm: {
+        units: missing, planned: units, gallery: galleryOf(),
+        // and a copy of r0's result for the one unit this run did not write, in this run's own folder
+        extra: (dir) => writeRun(path.join(dir, 'copied'), 'r0', 'jvm', [{ component: 'Button', state: 'disabled', key: PR_KEY }], []),
+      },
+      emu: { units: missing, planned: units },
+    });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+    const shot = out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+    expect(shot.outcome).toBe('error');
+    expect(shot.detail).toMatch(/run "r0", not this run "r1"/);
+    const a11y = out.get(id('Button', 'disabled', PR_KEY, 'a11y'))!;
+    expect(a11y.outcome).toBe('error');
+    expect(a11y.detail).toMatch(/planned.*no result/);
+    expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))?.outcome).toBe('pass');
+  });
+
+  it('a result for a unit the matrix does not hold is an error, not dropped', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const extra: Unit[] = [{ component: 'Button', state: 'pressed', key: PR_KEY }, { component: 'Button', state: 'default', key: 'izzy.dark.ltr.default.xx' }];
+    const f = fakeRunner(root, { jvm: { units: [...units, ...extra], gallery: galleryOf() }, emu: { units } });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    const m = byId(out);
+    expect(m.get(id('Button', 'pressed', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/not a state of the Button spec/) });
+    expect(out.find((u) => u.unit === 'android:rendered:jvm')).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/izzy\.dark\.ltr\.default\.xx.*not in the render matrix/) });
+  });
+
+  it('a screenshot path outside the run folder is an error', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY
+      ? { ...u, over: { screenshot: { path: '../../../../../outside.png', roborazzi: robo('unchanged') } } }
+      : u));
+    writeFileSync(path.join(root, 'outside.png'), 'png');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+    expect(u.outcome).toBe('error');
+    expect(u.detail).toMatch(/outside the run folder/);
+  });
+
+  it('CI with no device → an error unit, and every a11y unit an error', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, devices: 'List of devices attached\n\n' });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    expect(out.find((u) => u.unit === 'android:rendered:emulator')).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/no device is online/) });
+    expect(out.filter((u) => u.unit.endsWith('#a11y')).every((u) => u.outcome === 'error')).toBe(true);
+    expect(f.calls.some((c) => c.args.some((a) => a.includes('connected')))).toBe(false);
+  });
+
+  it('pseudoApplied false → error', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY ? { ...u, over: { pseudoApplied: false } } : u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+    expect(u.outcome).toBe('error');
+    expect(u.detail).toMatch(/pseudo-locale ar-XB was not applied/);
+  });
+
+  it('a result that carries an error is an error with its text', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY ? { ...u, over: { error: 'test input: IllegalStateException: DsFonts' } } : u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+    expect(u).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/IllegalStateException: DsFonts/) });
+  });
+
+  it('nightly with two brands and high-contrast yields units for beta and high-contrast', async () => {
+    const root = project();
+    const units = fullUnits('nightly');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+    const out = await runAndroidRendered(ctx(root, { tier: 'nightly' }), { run: f.run, env: CI, runId: 'r1' });
+    expect(out.length).toBe(42 * 2 * 2);
+    expect(out.some((u) => u.unit.includes('@beta,high-contrast,'))).toBe(true);
+    expect(out.every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  it("app brands ['izzy'] at nightly: no beta units, the PR units unchanged, and -Pizzyds.brands=izzy", async () => {
+    const root = project();
+    const units = fullUnits('nightly', [BUTTON], ['izzy']);
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+    const out = await runAndroidRendered(ctx(root, { tier: 'nightly', options: { brands: ['izzy'] } }), { run: f.run, env: CI, runId: 'r1' });
+    expect(out.some((u) => u.unit.includes('@beta,'))).toBe(false);
+    for (const c of selected(MATRIX, 'pr')) expect(out.some((u) => u.unit === id('Button', 'default', c.key, 'screenshot'))).toBe(true);
+    expect(f.calls.find((c) => c.cmd.endsWith('gradlew'))!.args).toContain('-Pizzyds.brands=izzy');
+  });
+
+  it("app brands ['gamma'] → one error unit naming gamma and the option", async () => {
+    const root = project();
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root, { options: { brands: ['gamma'] } }), { run: f.run, env: CI, runId: 'r1' });
+    expect(out).toEqual([{ unit: 'android:rendered:matrix', scope: 'android', stage: 'rendered', outcome: 'error', findings: [], detail: expect.stringMatching(/platforms\.android\.options\.brands names "gamma"/) }]);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('a missing matrix is one error unit', async () => {
+    const root = project({ matrix: null });
+    const out = await runAndroidRendered(ctx(root), { run: fakeRunner(root, {}).run, env: CI, runId: 'r1' });
+    expect(out).toEqual([{ unit: 'android:rendered:matrix', scope: 'android', stage: 'rendered', outcome: 'error', findings: [], detail: expect.stringMatching(/tokens-dist\/android\/izzy-ds-render-matrix\.json/) }]);
+  });
+
+  it('a consumer config reads the matrix from .izzy-ds/home/tokens-dist/android/', async () => {
+    const root = project({ consumer: true });
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
+    const config = { ...androidConfig(), role: 'consumer' } as Config;
+    const out = await runAndroidRendered(ctx(root, { config }), { run: f.run, env: LOCAL, runId: 'r1' });
+    expect(out.length).toBe(units.length * 2);
+    expect(out.every((u) => u.outcome === 'not-run' && u.requires === 'ci-environment')).toBe(true);
+  });
+
+  it('no gallery: every unit is not-run without requires, and nothing runs', async () => {
+    const root = project({ gallery: false });
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.every((u) => u.outcome === 'not-run' && u.requires === undefined && /apply the agency\.izzy\.ds\.android plugin/.test(u.detail ?? ''))).toBe(true);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('a spec-less planned entry ServicesList/default gets both units per selected config at scope.all, none for a Button-only scope', async () => {
+    const root = project();
+    const screens = fullUnits('pr', [spec('ServicesList', ['default'])]);
+    const units = [...fullUnits('pr'), ...screens];
+    const f = fakeRunner(root, { jvm: { units, gallery: [...galleryOf(), ['ServicesList', 'default']] }, emu: { units } });
+    const all = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+    for (const c of selected(MATRIX, 'pr')) {
+      expect(all.get(id('ServicesList', 'default', c.key, 'screenshot'))?.outcome).toBe('pass');
+      expect(all.get(id('ServicesList', 'default', c.key, 'a11y'))?.outcome).toBe('pass');
+    }
+    const root2 = project();
+    const f2 = fakeRunner(root2, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+    const some = await runAndroidRendered(ctx(root2, { scope: { all: false, files: [], components: ['Button'] } }), { run: f2.run, env: CI, runId: 'r1' });
+    expect(some.some((u) => u.unit.includes('ServicesList'))).toBe(false);
+  });
+
+  it('scope.components is honoured and passed as -Pizzyds.components=Button', async () => {
+    const root = project();
+    const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+    const out = await runAndroidRendered(ctx(root, { specs: [BUTTON, CARD], scope: { all: false, files: [], components: ['Button'] } }), { run: f.run, env: LOCAL, runId: 'r1' });
+    expect(out.some((u) => u.unit.includes(':rendered:Card/'))).toBe(false);
+    expect(f.calls[0]!.args).toContain('-Pizzyds.components=Button');
+  });
+
+  it('a scope with no android component runs nothing', async () => {
+    const root = project();
+    const f = fakeRunner(root, {});
+    expect(await runAndroidRendered(ctx(root, { scope: { all: false, files: ['a.kt'], components: [] } }), { run: f.run, env: CI, runId: 'r1' })).toEqual([]);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('a module, variant, brand or run id with unusual characters is refused before anything runs', async () => {
+    for (const [options, runId, pattern] of [
+      [{ module: ':app;rm' }, 'r1', /platforms\.android\.options\.module/],
+      [{ variant: 'debug x' }, 'r1', /platforms\.android\.options\.variant/],
+      [{}, '../x', /run id/],
+    ] as const) {
+      const root = project();
+      const f = fakeRunner(root, {});
+      const out = await runAndroidRendered(ctx(root, { options }), { run: f.run, env: CI, runId });
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatchObject({ outcome: 'error', detail: expect.stringMatching(pattern) });
+      expect(f.calls).toEqual([]);
+    }
+    const odd = { ...MATRIX, brands: ['izzy', 'be,ta'], configs: MATRIX.configs.map((c) => (c.config.brand === 'beta' ? { ...c, config: { ...c.config, brand: 'be,ta' } } : c)) };
+    const root = project({ matrix: odd });
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root, { tier: 'nightly' }), { run: f.run, env: CI, runId: 'r1' });
+    expect(out).toEqual([expect.objectContaining({ unit: 'android:rendered:matrix', outcome: 'error', detail: expect.stringMatching(/be,ta/) })]);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('a run id whose folder already exists is refused', async () => {
+    const root = project();
+    mkdirSync(path.join(root, RENDERED_CACHE, 'r1'), { recursive: true });
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
+    expect(out.every((u) => u.outcome === 'error' && /already exists/.test(u.detail ?? ''))).toBe(true);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('the default run id is fresh and valid', async () => {
+    const root = project();
+    const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+    await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL });
+    expect(arg(f.calls[0]!.args, '-Pizzyds.run')).toMatch(/^\d+-[0-9a-f]{4}$/);
+    expect(readdirSync(path.join(root, RENDERED_CACHE))).toEqual([]);
+  });
+
+  describe('emulator-engine configs', () => {
+    const EMU = { ...MATRIX, configs: MATRIX.configs.map((c) => (PSEUDO.has(c.config.locale) ? { ...c, screenshotEngine: 'emulator' as const } : c)) };
+    const jvmUnits = () => fullUnits('pr').filter((u) => !PSEUDO.has(u.key.split('.')[4]!));
+
+    it('outside CI their screenshot units are not-run with requires, never the no-preview gap', async () => {
+      const root = project({ matrix: EMU });
+      const f = fakeRunner(root, { jvm: { units: jvmUnits(), gallery: galleryOf() } });
+      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+      expect(u).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: 'emulator-only configuration' });
+    });
+
+    it('in CI: pass with a PNG from the emulator, error when it planned one and wrote no result', async () => {
+      const root = project({ matrix: EMU });
+      const emu = fullUnits('pr').filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
+      const f = fakeRunner(root, { jvm: { units: jvmUnits(), gallery: galleryOf() }, emu: { units: emu, planned: fullUnits('pr') } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'pass', requires: 'ci-environment' });
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/planned.*no result/) });
+    });
+  });
+});

@@ -1,0 +1,443 @@
+// The Android rendered stage (Plan 6 Task 9). It asks the project's Gradle build to render each component state in each
+// selected configuration of the render matrix: on the JVM through the kit's preview tester (Roborazzi's compare task;
+// Task 22), and, in CI only, on the booted API 35 emulator through the kit's gallery accessibility test (Task 24). It
+// reads only the files this run wrote (render-results.ts) and turns them into one `screenshot` and one `a11y` unit per
+// (component, state, configuration). Every unit the matrix asks for gets an answer; nothing is ever a pass by default.
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import type { AdapterContext } from '../../core/adapter.js';
+import { isCI } from '../../core/env.js';
+import { homeFilesCommand } from '../../core/layout.js';
+import { mkdirSafe, readTextSafe, removeTreeSafe } from '../../core/safe-fs.js';
+import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/types.js';
+import { renderedUnitId } from '../../check/units.js';
+import { withHint } from '../../check/hints.js';
+import { SPEC_NAME } from '../../spec/parse.js';
+import { chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
+import type { ProcessResult, Runner } from './exec.js';
+import { androidDistDir, type AndroidOptions } from './options.js';
+import {
+  RUN_ID,
+  emptyRead,
+  entryKey,
+  readRunFolder,
+  reportedRepoFile,
+  screenshotFile,
+  unitKey,
+  type AtfResult,
+  type RenderUnitResult,
+  type RunFolderRead,
+} from './render-results.js';
+import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
+import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
+import { KIT_DIR } from './versions.js';
+
+/** Where the JVM run's folders live: `<RENDERED_CACHE>/<run id>/`, made fresh for each run and removed once read. */
+export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
+export const MATRIX_UNIT = 'android:rendered:matrix';
+export const JVM_UNIT = 'android:rendered:jvm';
+export const EMULATOR_UNIT = 'android:rendered:emulator';
+/** The kit's emulator test class (Task 24). */
+export const GALLERY_A11Y_TEST = 'agency.izzy.ds.kit.IzzyDsGalleryA11yTest';
+/** The Gradle plugin id that applies the kit's gallery and preview tester (Task 17). */
+export const KIT_PLUGIN_ID = 'agency.izzy.ds.android';
+
+export interface RenderedDeps {
+  run: Runner;
+  env: NodeJS.ProcessEnv;
+  runId?: string; // default `<Date.now()>-<4 random hex>`
+  platform?: NodeJS.Platform;
+}
+
+const MODULE = /^(?::[A-Za-z0-9_][A-Za-z0-9_-]*)+$/;
+const VARIANT = /^[a-z][A-Za-z0-9]*$/;
+const BRAND_ARG = /^[A-Za-z0-9_.-]+$/; // one entry of -Pizzyds.brands: no comma, no space, nothing a property parser reads
+const PSEUDO_LOCALES = new Set(['en-XA', 'ar-XB']);
+const TAIL_LINES = 40;
+const MTIME_SLACK_MS = 2000; // file systems with coarse timestamps round a file written right after the start down
+
+type Check = 'screenshot' | 'a11y';
+interface Expected {
+  component: string;
+  state: string;
+  config: MatrixConfig;
+}
+
+const base = (unit: string) => ({ unit, scope: 'android' as const, stage: 'rendered' as const });
+const errorUnit = (unit: string, detail: string, requires?: 'ci-environment'): CheckUnitResult => ({
+  ...base(unit), outcome: 'error', findings: [], detail, ...(requires === undefined ? {} : { requires }),
+});
+
+const capitalized = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+const outputTail = (r: ProcessResult) => `${r.stdout}\n${r.stderr}`.trim().split(/\r?\n/).slice(-TAIL_LINES).join('\n');
+
+function selectConfigs(matrix: RenderMatrix, tier: Tier, appBrands: readonly string[]): MatrixConfig[] {
+  return matrix.configs.filter((c) => c.tiers.includes(tier) && (c.tiers.includes('pr') || appBrands.includes(c.config.brand)));
+}
+
+async function readOrNull(root: string, rel: string): Promise<string | null> {
+  try {
+    return await readTextSafe(root, rel);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+const stripComments = (kts: string) => kts.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+
+/** The installed kit (`.izzy-ds/android/settings.gradle.kts`) and the module build file applying its plugin. */
+async function galleryInstalled(root: string, moduleDir: string): Promise<boolean> {
+  if ((await readOrNull(root, `${KIT_DIR}/settings.gradle.kts`)) === null) return false;
+  for (const name of ['build.gradle.kts', 'build.gradle']) {
+    const text = await readOrNull(root, path.posix.join(moduleDir, name));
+    if (text !== null) return stripComments(text).includes(KIT_PLUGIN_ID);
+  }
+  return false;
+}
+
+function gradleEnv(env: NodeJS.ProcessEnv, options: AndroidOptions): NodeJS.ProcessEnv {
+  const javaHome = options.javaHome ?? env['IZZY_DS_JAVA_HOME'];
+  return javaHome === undefined || javaHome === '' ? { ...env } : { ...env, JAVA_HOME: javaHome };
+}
+
+const newRunId = () => `${Date.now()}-${randomBytes(2).toString('hex')}`;
+
+async function makeRunFolder(root: string, runDir: string): Promise<string | null> {
+  const parts = runDir.split('/');
+  for (let i = 1; i < parts.length; i += 1) {
+    try {
+      await mkdirSafe(root, parts.slice(0, i).join('/'));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+  }
+  try {
+    await mkdirSafe(root, runDir);
+    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      return `the run folder ${runDir} already exists, so this run could read files it did not write; run ids must be fresh (leave runId unset)`;
+    }
+    throw err;
+  }
+}
+
+function gradleFailure(what: string, cmd: string, args: string[], r: ProcessResult, minutes: number): string {
+  const how = r.timedOut ? `timed out after ${minutes} minutes` : r.code === null ? 'could not start' : `exited with ${r.code}`;
+  const message = `${what} failed: ${cmd} ${args.join(' ')} ${how}. Last lines of its output:\n${outputTail(r)}\n`;
+  const hint = r.timedOut
+    ? 'raise platforms.android.options.timeouts.gradleMinutes, or find the step that hangs in the output above'
+    : r.code === null
+      ? 'check that the Gradle wrapper exists at platforms.android.options.gradleRoot and is executable'
+      : 'fix the build error the output above names, then run the check again';
+  return withHint(message, hint);
+}
+
+function localAtf(r: RenderUnitResult | undefined): string {
+  if (r === undefined || r.a11y === null || r.error !== null) return 'local JVM ATF: unavailable';
+  const counts = new Map<string, number>();
+  for (const a of r.a11y) {
+    if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
+    const k = `${a.type} ${a.check} at ${a.element}`;
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  if (counts.size === 0) return 'local JVM ATF: no issues';
+  const items = [...counts].map(([k, n]) => `${n} ${k}`);
+  if (items.length > 5) items.splice(5, items.length - 5, `${items.length - 5} more`);
+  return `local JVM ATF: ${items.join('; ')}`;
+}
+
+function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn']): Finding[] {
+  const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && a.type === 'WARNING');
+  return (r.a11y ?? []).filter(failing).map((a) => ({
+    rule: `android/a11y.${a.check}`,
+    scope: 'android',
+    stage: 'rendered',
+    message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${a.type} at ${a.element}: ${a.message}`,
+    render: { component: e.component, state: e.state, config: e.config.config, element: a.element, check: 'a11y' },
+  }));
+}
+
+export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, deps: RenderedDeps): Promise<CheckUnitResult[]> {
+  if (ctx.tier === 'edit') return [];
+  const { root, config, options, tier, scope } = ctx;
+
+  // ---- the matrix and what it asks for ----
+  let matrix: RenderMatrix | null;
+  try {
+    matrix = await loadRenderMatrix(root, config);
+  } catch (err) {
+    return [errorUnit(MATRIX_UNIT, (err as Error).message)];
+  }
+  const matrixFile = path.posix.join(androidDistDir(config), RENDER_MATRIX_FILE);
+  if (matrix === null) {
+    return [errorUnit(MATRIX_UNIT, `no render matrix at ${matrixFile}; restore it with the home's ${homeFilesCommand(config)} command (it writes the Android token output), then run the check again`)];
+  }
+  const appBrands = options.brands ?? matrix.brands;
+  const unknown = appBrands.filter((b) => !matrix.brands.includes(b));
+  if (unknown.length > 0) {
+    return [errorUnit(MATRIX_UNIT, `platforms.android.options.brands names ${unknown.map((b) => JSON.stringify(b)).join(', ')}, which the render matrix ${matrixFile} does not hold (its brands: ${matrix.brands.join(', ')}); name only brands of the generated theme`)];
+  }
+  const configs = selectConfigs(matrix, tier, appBrands);
+  const oddBrands = [...new Set([...appBrands, ...configs.map((c) => c.config.brand)])].filter((b) => !BRAND_ARG.test(b));
+  if (oddBrands.length > 0) {
+    return [errorUnit(MATRIX_UNIT, `the brand ${oddBrands.map((b) => JSON.stringify(b)).join(', ')} can't be passed to Gradle as one entry of -Pizzyds.brands (letters, digits, ".", "_" and "-" only); rename it in the token set`)];
+  }
+
+  if (!MODULE.test(options.module)) {
+    return [errorUnit(JVM_UNIT, `platforms.android.options.module ${JSON.stringify(options.module)} is not a Gradle project path such as ":app" (":" then letters, digits, "_" or "-", per level)`)];
+  }
+  if (!VARIANT.test(options.variant)) {
+    return [errorUnit(JVM_UNIT, `platforms.android.options.variant ${JSON.stringify(options.variant)} is not a build variant name such as "debug" (a lowercase letter, then letters and digits)`)];
+  }
+  const runId = deps.runId ?? newRunId();
+  if (!RUN_ID.test(runId)) return [errorUnit(JVM_UNIT, `the run id ${JSON.stringify(runId)} is not letters, digits and "-" (at most 64)`)];
+
+  const specs = ctx.specs.filter((s) => s.platforms.includes('android') && (scope.all || scope.components.includes(s.name)));
+  if (!scope.all && specs.length === 0) return [];
+  const specByName = new Map(ctx.specs.map((s) => [s.name, s]));
+  const components = scope.all ? '' : specs.map((s) => s.name).filter((n) => SPEC_NAME.test(n)).join(',');
+
+  const expected = new Map<string, Expected>(); // unitKey → unit
+  const add = (component: string, state: string) => {
+    for (const c of configs) expected.set(unitKey(component, state, c.key), { component, state, config: c });
+  };
+  for (const s of specs) for (const state of s.states) add(s.name, state);
+  const expectedOfSpecs = new Set(expected.keys());
+
+  const moduleDir = path.posix.join(options.gradleRoot, ...options.module.split(':').filter(Boolean));
+  const allUnits = (make: (e: Expected, check: Check) => CheckUnitResult) =>
+    [...expected.values()].flatMap((e) => (['screenshot', 'a11y'] as const).map((check) => make(e, check)));
+  const id = (e: { component: string; state: string; config: RenderConfig }, check: Check) => renderedUnitId('android', e.component, e.state, e.config, check);
+
+  if (!(await galleryInstalled(root, moduleDir))) {
+    return allUnits((e, check) => ({
+      ...base(id({ ...e, config: e.config.config }, check)), outcome: 'not-run', findings: [],
+      detail: `no Android gallery: apply the ${KIT_PLUGIN_ID} plugin (izzy-ds adopt proposes it)`,
+    }));
+  }
+
+  // ---- the runs ----
+  const inCi = isCI(deps.env);
+  const requires = inCi ? ('ci-environment' as const) : undefined;
+  const runDir = `${RENDERED_CACHE}/${runId}`;
+  let folderProblem: string | null;
+  try {
+    folderProblem = await makeRunFolder(root, runDir);
+  } catch (err) {
+    folderProblem = `the run folder ${runDir} can't be made: ${(err as Error).message}`;
+  }
+  if (folderProblem !== null) return allUnits((e, check) => errorUnit(id({ ...e, config: e.config.config }, check), folderProblem, requires));
+
+  try {
+    const platform = deps.platform ?? process.platform;
+    const gradleDir = path.join(root, options.gradleRoot);
+    const gradlew = path.join(gradleDir, platform === 'win32' ? 'gradlew.bat' : 'gradlew');
+    const env = gradleEnv(deps.env, options);
+    const minutes = options.timeouts.gradleMinutes;
+    const timeoutMs = minutes * 60_000;
+    const brands = appBrands.join(',');
+    const variant = capitalized(options.variant);
+
+    let choice: EmulatorChoice | null = null;
+    if (inCi) choice = await chooseEmulator(deps.run, deps.env, gradleDir);
+
+    const jvmArgs = [
+      `${options.module}:compareRoborazzi${variant}`,
+      '--console=plain',
+      `-Pizzyds.tier=${tier}`,
+      `-Pizzyds.components=${components}`,
+      `-Pizzyds.brands=${brands}`,
+      `-Pizzyds.a11y=${inCi ? 'off' : 'jvm'}`,
+      `-Pizzyds.run=${runId}`,
+      `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
+    ];
+    const started = Date.now();
+    const jvmRun = await deps.run(gradlew, jvmArgs, { cwd: gradleDir, timeoutMs, env });
+    let jvmFailure: string | null = null;
+    let jvm: RunFolderRead = emptyRead();
+    if (jvmRun.code !== 0 || jvmRun.timedOut) {
+      jvmFailure = gradleFailure('the JVM render run', gradlew, jvmArgs, jvmRun, minutes);
+    } else {
+      jvm = await readRunFolder(root, runDir, runId, 'jvm', { notBefore: started - MTIME_SLACK_MS });
+      if (jvm.planned === null) {
+        jvmFailure = `the test task did not run for this run id: Gradle succeeded, but ${runDir} holds no planned-*.json of run "${runId}" (a test task that was UP-TO-DATE or FROM-CACHE, or a kit that does not take izzyds.run as a task input); update the kit (izzy-ds adopt proposes it) and run the check again`;
+      }
+    }
+
+    let emuFailure: string | null = null;
+    let emu: EmulatorRead = { ...emptyRead(), folders: [], origin: new Map() };
+    if (inCi && choice?.kind === 'device' && jvmFailure === null) {
+      const p = '-Pandroid.testInstrumentationRunnerArguments.';
+      const emuArgs = [
+        `${options.module}:connected${variant}AndroidTest`,
+        '--console=plain',
+        `${p}class=${GALLERY_A11Y_TEST}`,
+        `${p}izzyds.tier=${tier}`,
+        `${p}izzyds.components=${components}`,
+        `${p}izzyds.brands=${brands}`,
+        `${p}izzyds.run=${runId}`,
+      ];
+      const emuRun = await deps.run(gradlew, emuArgs, { cwd: gradleDir, timeoutMs, env: { ...env, ANDROID_SERIAL: choice.serial } });
+      if (emuRun.code !== 0 || emuRun.timedOut) {
+        emuFailure = gradleFailure('the emulator accessibility run', gradlew, emuArgs, emuRun, minutes);
+      } else {
+        emu = await collectEmulatorResults(moduleDir, root, runId);
+        if (emu.planned === null) {
+          emuFailure = `the connected test did not run for this run id: Gradle succeeded, but no izzy-ds/${runId}/planned-*.json reached ${moduleDir}/build/outputs/connected_android_test_additional_output; update the kit (izzy-ds adopt proposes it) and run the check again`;
+        }
+      }
+    } else if (inCi && jvmFailure !== null) {
+      emuFailure = 'not run, because the JVM render run failed and the gallery list comes from it';
+    }
+
+    // ---- spec-less gallery entries (screens) and what the runs answered without being asked ----
+    if (scope.all && jvmFailure === null) {
+      const named = new Set<string>([...(jvm.planned ?? []), ...jvm.results.keys(), ...jvm.unitProblems.keys()].map((k) => (JSON.parse(k) as string[]).slice(0, 2).join('\u0000')));
+      for (const g of jvm.gallery ?? []) named.add((JSON.parse(g) as string[]).join('\u0000'));
+      for (const n of named) {
+        const [component, state] = n.split('\u0000') as [string, string];
+        if (!specByName.has(component)) add(component, state);
+      }
+    }
+    const extraUnits = new Map<string, CheckUnitResult>();
+    const engineProblems = { jvm: [...jvm.problems], emulator: [...emu.problems] };
+    const unasked = (read: RunFolderRead, engine: 'jvm' | 'emulator') => {
+      const check: Check = engine === 'jvm' ? 'screenshot' : 'a11y';
+      for (const k of new Set([...(read.planned ?? []), ...read.results.keys(), ...read.unitProblems.keys()])) {
+        if (expected.has(k)) continue;
+        const [component, state, key] = JSON.parse(k) as [string, string, string];
+        const c = matrix.configs.find((m) => m.key === key);
+        if (c === undefined) {
+          engineProblems[engine].push(`${component}/${state} at ${key}: the run rendered a configuration that is not in the render matrix ${matrixFile}`);
+          continue;
+        }
+        const spec = specByName.get(component);
+        let why: string;
+        if (spec !== undefined && !spec.states.includes(state)) why = `"${state}" is not a state of the ${component} spec (${spec.file}: ${spec.states.join(', ')}), but the ${engine} run rendered it; add the state to the spec or remove its preview`;
+        else if (!configs.includes(c)) why = `the ${engine} run rendered ${key}, which tier ${tier} and the app brands (${brands}) do not select; update the kit (izzy-ds adopt proposes it)`;
+        else why = `the ${engine} run rendered ${component}/${state}, which this check did not ask for (scope or spec platforms)`;
+        const u = id({ component, state, config: c.config }, check);
+        if (!SPEC_NAME.test(component) && spec === undefined) {
+          engineProblems[engine].push(`${component}/${state} at ${key}: ${why}`);
+          continue;
+        }
+        extraUnits.set(u, errorUnit(u, why, requires));
+      }
+    };
+    if (jvmFailure === null) unasked(jvm, 'jvm');
+    if (emuFailure === null && inCi) unasked(emu, 'emulator');
+
+    // ---- one answer per expected unit ----
+    const moduleAbs = path.join(root, moduleDir);
+    const answer = async (e: Expected, check: Check): Promise<CheckUnitResult> => {
+      const unit = id({ ...e, config: e.config.config }, check);
+      const err = (detail: string) => errorUnit(unit, `${e.component}/${e.state} at ${e.config.key}: ${detail}`, requires);
+      const gap = (detail: string): CheckUnitResult => ({ ...base(unit), outcome: 'not-run', findings: [], detail });
+      const notRun = (detail: string): CheckUnitResult => ({ ...base(unit), outcome: 'not-run', findings: [], detail, requires: 'ci-environment' });
+      const pass = (): CheckUnitResult => ({ ...base(unit), outcome: 'pass', findings: [], requires: 'ci-environment' });
+      const key = unitKey(e.component, e.state, e.config.key);
+      const pseudo = PSEUDO_LOCALES.has(e.config.config.locale);
+
+      // the result of one engine for this unit, or why there is none to believe
+      const resultFrom = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
+        const problems = read.unitProblems.get(key);
+        if (problems !== undefined) return problems.join('; ');
+        const r = read.results.get(key);
+        const planned = read.planned?.has(key) ?? false;
+        if (r === undefined) return planned ? `the ${engine} run planned it, but this run wrote no result for it` : `the ${engine} run neither planned it nor wrote a result for it`;
+        if (!planned) return `the ${engine} run wrote a result for it without planning it`;
+        if (r.error !== null) return `rendering failed: ${r.error}`;
+        if (pseudo && r.pseudoApplied !== true) {
+          return `the pseudo-locale ${e.config.config.locale} was not applied (its canary string did not resolve), so the capture shows the source text; check that pseudoLocalesEnabled is on for the ${options.variant} build type`;
+        }
+        return r;
+      };
+      const inGallery = () => (jvm.gallery === null ? null : jvm.gallery.has(entryKey(e.component, e.state)));
+
+      if (jvmFailure !== null) return err(jvmFailure);
+      if (check === 'screenshot' && e.config.screenshotEngine === 'jvm') {
+        if (expectedOfSpecs.has(key) && !(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key)) {
+          return gap(`no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix`);
+        }
+        if (!expectedOfSpecs.has(key) && !(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key)) {
+          return gap(`no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix for ${e.config.key}`);
+        }
+        const r = resultFrom(jvm, 'JVM');
+        if (typeof r === 'string') return err(r);
+        if (r.screenshot === null) return err('the JVM run wrote no screenshot');
+        const verdict = r.screenshot.roborazzi;
+        if (verdict === null) return err("the JVM run wrote no Roborazzi verdict for the screenshot (the kit's capture result reporter did not run)");
+        const shot = await screenshotFile(root, runDir, r.screenshot.path);
+        if (!shot.ok) return err(shot.detail);
+        if (verdict.type === 'recorded') return err('Roborazzi recorded a golden instead of comparing; the stage runs compareRoborazzi, which never records: check the kit and roborazzi.* Gradle properties');
+        if (!inCi) {
+          const local = verdict.type === 'unchanged' ? 'unchanged' : verdict.type === 'changed' ? `changed ${verdict.diffPercentage ?? '?'}%` : 'no golden';
+          return notRun(`local preview: ${local}`);
+        }
+        if (verdict.type === 'unchanged') return pass();
+        const render = { component: e.component, state: e.state, config: e.config.config, check: 'screenshot' };
+        if (verdict.type === 'added') {
+          return {
+            ...base(unit), outcome: 'fail', requires: 'ci-environment',
+            findings: [{
+              rule: 'android/screenshot-missing-golden', scope: 'android', stage: 'rendered', render,
+              message: `${e.component}/${e.state} at ${e.config.key} has no golden screenshot to compare with; record the goldens on the pinned Linux CI image and commit them`,
+            }],
+          };
+        }
+        const shown = async (label: string, p: string | null) => {
+          if (p === null) return { text: `${label}: not reported`, file: undefined };
+          const f = await reportedRepoFile(root, moduleAbs, p);
+          return f.ok ? { text: `${label}: ${f.file}`, file: f.file } : { text: `${label}: ${JSON.stringify(p)} (not confirmed: ${f.detail})`, file: undefined };
+        };
+        const golden = await shown('golden', verdict.golden);
+        const actual = await shown('this run', verdict.actual);
+        const compare = await shown('side by side', verdict.compare);
+        return {
+          ...base(unit), outcome: 'fail', requires: 'ci-environment',
+          findings: [{
+            rule: 'android/screenshot-changed', scope: 'android', stage: 'rendered', render,
+            ...(golden.file === undefined ? {} : { file: golden.file }),
+            message:
+              `${e.component}/${e.state} at ${e.config.key}: the capture differs from its golden by ${verdict.diffPercentage ?? 'an unreported'}% of its pixels ` +
+              `(Roborazzi's compare). ${golden.text}; ${actual.text}; ${compare.text}. If the change is intended, record the golden again on the pinned Linux CI image and commit it; otherwise fix the regression`,
+          }],
+        };
+      }
+
+      // the gallery decides a11y units and emulator-engine screenshots
+      const listed = inGallery();
+      if (listed === null) return err(`the JVM run wrote no gallery-*.json for run "${runId}", so the gallery entries are unknown; update the kit (izzy-ds adopt proposes it)`);
+      if (!listed) return gap(`no gallery entry for ${e.component}/${e.state}`);
+      if (!inCi) return notRun(check === 'a11y' ? localAtf(jvm.results.get(key)) : 'emulator-only configuration');
+      if (choice?.kind === 'none') return err(choice.detail);
+      if (emuFailure !== null) return err(emuFailure);
+      const r = resultFrom(emu, 'emulator');
+      if (typeof r === 'string') return err(r);
+      if (check === 'screenshot') {
+        if (r.screenshot === null) return err('the emulator run wrote no screenshot');
+        const folder = emu.origin.get(key)!;
+        const shot = await screenshotFile(root, folder, r.screenshot.path);
+        return shot.ok ? pass() : err(shot.detail);
+      }
+      if (r.a11y === null) return err('the emulator run wrote no ATF results (a11y is null), so nothing was checked');
+      const notRunChecks = [...new Set(r.a11y.filter((a) => a.type === 'NOT_RUN').map((a) => a.check))];
+      if (notRunChecks.length > 0) return err(`ATF reported NOT_RUN for ${notRunChecks.join(', ')}: a check that should have run did not, so this unit is not verified`);
+      const findings = atfFindings(r, e, options.a11yFailOn);
+      return findings.length > 0 ? { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment' } : pass();
+    };
+
+    const out: CheckUnitResult[] = [];
+    for (const e of expected.values()) for (const check of ['screenshot', 'a11y'] as const) out.push(await answer(e, check));
+    out.push(...extraUnits.values());
+    if (engineProblems.jvm.length > 0) out.push(errorUnit(JVM_UNIT, `the JVM run left files izzy-ds does not believe: ${engineProblems.jvm.join('; ')}`, requires));
+    if (choice?.kind === 'none') out.push(errorUnit(EMULATOR_UNIT, choice.detail, requires));
+    if (engineProblems.emulator.length > 0) out.push(errorUnit(EMULATOR_UNIT, `the emulator run left files izzy-ds does not believe: ${engineProblems.emulator.join('; ')}`, requires));
+    return out;
+  } finally {
+    await removeTreeSafe(root, runDir).catch(() => undefined); // a folder left here belongs to a stopped run; it is never read again
+  }
+}

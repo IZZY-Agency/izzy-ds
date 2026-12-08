@@ -1,0 +1,118 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  ADDITIONAL_OUTPUT,
+  adbCommand,
+  chooseEmulator,
+  collectEmulatorResults,
+  hasOnlineDevice,
+  parseAdbDevices,
+} from '../../../src/adapters/android/emulator.js';
+import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
+import { unitKey } from '../../../src/adapters/android/render-results.js';
+import { tempDir } from '../../helpers/temp.js';
+
+const ADB = path.resolve(import.meta.dirname, '../../fixtures/android/rendered/adb');
+const stdout = (name: string) => readFileSync(path.join(ADB, name), 'utf8');
+const ok = (out: string): ProcessResult => ({ code: 0, stdout: out, stderr: '', timedOut: false });
+
+function fakeAdb(devices: string, sdk: Record<string, string> = {}) {
+  const calls: { cmd: string; args: string[]; env?: NodeJS.ProcessEnv }[] = [];
+  const run: Runner = async (cmd, args, opts) => {
+    calls.push({ cmd, args, env: opts.env });
+    if (args[0] === 'devices') return ok(devices);
+    if (args[0] === '-s' && args[2] === 'shell') return ok(`${sdk[args[1]!] ?? '35'}\n`); // test input: getprop prints the value and a newline
+    throw new Error(`unexpected call ${cmd} ${args.join(' ')}`);
+  };
+  return { run, calls };
+}
+
+describe('adb', () => {
+  it('parses the short listing', () => {
+    expect(parseAdbDevices(stdout('devices-none.stdout'))).toEqual([]);
+    expect(parseAdbDevices(stdout('devices-offline.stdout'))).toEqual([
+      { serial: 'emulator-5554', state: 'offline' },
+      { serial: 'R58M123ABC', state: 'unauthorized' },
+    ]);
+  });
+
+  it('finds adb in the SDK the environment names, else on PATH', () => {
+    expect(adbCommand({ ANDROID_HOME: '/sdk' }, 'darwin')).toBe('/sdk/platform-tools/adb');
+    expect(adbCommand({ ANDROID_SDK_ROOT: '/sdk' }, 'linux')).toBe('/sdk/platform-tools/adb');
+    expect(adbCommand({ ANDROID_HOME: 'C:\\sdk' }, 'win32')).toBe('C:\\sdk\\platform-tools\\adb.exe');
+    expect(adbCommand({}, 'linux')).toBe('adb');
+  });
+
+  it('hasOnlineDevice: a line in state device', async () => {
+    expect(await hasOnlineDevice(fakeAdb(stdout('devices-emulator.stdout')).run, {}, '.')).toBe(true);
+    expect(await hasOnlineDevice(fakeAdb(stdout('devices-offline.stdout')).run, {}, '.')).toBe(false);
+    expect(await hasOnlineDevice(fakeAdb(stdout('devices-none.stdout')).run, {}, '.')).toBe(false);
+  });
+
+  it('chooses the one online API 35 emulator and never starts one', async () => {
+    const adb = fakeAdb(stdout('devices-emulator.stdout'));
+    expect(await chooseEmulator(adb.run, { ANDROID_HOME: '/sdk' }, '.', 1000)).toEqual({ kind: 'device', serial: 'emulator-5554' });
+    expect(adb.calls.map((c) => [c.cmd, ...c.args])).toEqual([
+      ['/sdk/platform-tools/adb', 'devices'],
+      ['/sdk/platform-tools/adb', '-s', 'emulator-5554', 'shell', 'getprop', 'ro.build.version.sdk'],
+    ]);
+  });
+
+  it('no device, two devices, or the wrong API level: none, with what to do', async () => {
+    const none = await chooseEmulator(fakeAdb(stdout('devices-offline.stdout')).run, {}, '.', 1000);
+    expect(none).toMatchObject({ kind: 'none', detail: expect.stringMatching(/no device is online.*emulator-5554 offline.*boot the API 35 emulator/s) });
+    const two = await chooseEmulator(fakeAdb(stdout('devices-two.stdout')).run, {}, '.', 1000);
+    expect(two).toMatchObject({ kind: 'none', detail: expect.stringMatching(/emulator-5554, emulator-5556.*ANDROID_SERIAL/) });
+    const picked = await chooseEmulator(fakeAdb(stdout('devices-two.stdout')).run, { ANDROID_SERIAL: 'emulator-5556' }, '.', 1000);
+    expect(picked).toEqual({ kind: 'device', serial: 'emulator-5556' });
+    const old = await chooseEmulator(fakeAdb(stdout('devices-emulator.stdout'), { 'emulator-5554': '34' }).run, {}, '.', 1000);
+    expect(old).toMatchObject({ kind: 'none', detail: expect.stringMatching(/API 34.*API 35/) });
+  });
+
+  it('adb failing is none, with its output', async () => {
+    const run: Runner = async () => ({ code: null, stdout: '', stderr: 'spawn adb ENOENT', timedOut: false });
+    expect(await chooseEmulator(run, {}, '.', 1000)).toMatchObject({ kind: 'none', detail: expect.stringMatching(/ENOENT/) });
+  });
+});
+
+describe('collectEmulatorResults', () => {
+  const put = (root: string, rel: string, value: unknown) => {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), JSON.stringify(value));
+  };
+  const device = `app/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected/emulator-5554`;
+  // test input
+  const res = (run: string) => ({
+    version: 1, run, engine: 'emulator', component: 'Button', state: 'default', matrixKey: 'izzy.dark.ltr.default.en',
+    screenshot: null, a11y: [], pseudoApplied: null, error: null,
+  });
+
+  it("reads only this run's folder; an earlier run's folder beside it is never read", async () => {
+    const root = tempDir('izzy-emu-');
+    put(root, `${device}/izzy-ds/e1/Button.default.izzy.dark.ltr.default.en.json`, res('e1'));
+    put(root, `${device}/izzy-ds/e1/planned-u.json`, { version: 1, run: 'e1', engine: 'emulator', planned: [{ component: 'Button', state: 'default', matrixKey: 'izzy.dark.ltr.default.en' }] });
+    put(root, `${device}/izzy-ds/e2/Button.default.izzy.dark.ltr.default.en.json`, res('e2'));
+    const got = await collectEmulatorResults('app', root, 'e2');
+    expect(got.results.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.run).toBe('e2');
+    expect(got.planned).toBeNull();
+    expect(got.folders).toEqual([`${device}/izzy-ds/e2`]);
+  });
+
+  it('no folder for this run: nothing written', async () => {
+    const root = tempDir('izzy-emu-');
+    put(root, `${device}/izzy-ds/e1/x.json`, res('e1'));
+    const got = await collectEmulatorResults('app', root, 'e2');
+    expect(got.written).toBe(false);
+    expect(got.results.size).toBe(0);
+  });
+
+  it('the same unit from two devices is an error for it', async () => {
+    const root = tempDir('izzy-emu-');
+    put(root, `${device}/izzy-ds/e1/a.json`, res('e1'));
+    put(root, `app/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected/emulator-5556/izzy-ds/e1/a.json`, res('e1'));
+    const got = await collectEmulatorResults('app', root, 'e1');
+    expect(got.results.size).toBe(0);
+    expect(got.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.join()).toMatch(/two results/);
+  });
+});
