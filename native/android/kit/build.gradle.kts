@@ -1,0 +1,97 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+// The plugin is compiled against the Android Gradle plugin's public API only (an app brings AGP itself) and carries the
+// Roborazzi Gradle plugin, which it applies to the app. Versions come from gradle/libs.versions.toml.
+plugins {
+    `kotlin-dsl`
+}
+
+group = "agency.izzy.ds"
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
+    }
+}
+
+gradlePlugin {
+    plugins {
+        create("izzyDsAndroid") {
+            id = "agency.izzy.ds.android"
+            implementationClass = "agency.izzy.ds.gradle.IzzyDsAndroidPlugin"
+        }
+    }
+}
+
+// The plugins the test fixtures apply without a version: they share the plugin's class loader through TestKit's
+// plugin classpath, so the kit's compileOnly AGP API and the AGP the fixtures run are the same classes.
+val fixturePlugins = configurations.create("fixturePlugins") {
+    isCanBeConsumed = false
+}
+
+dependencies {
+    compileOnly(libs.android.gradle.plugin.api)
+    implementation(libs.roborazzi.gradle.plugin)
+
+    testImplementation(libs.junit)
+    fixturePlugins("com.android.tools.build:gradle:${libs.versions.android.gradle.plugin.api.get()}")
+    fixturePlugins("org.jetbrains.kotlin:kotlin-gradle-plugin:${libs.versions.kotlin.get()}")
+    fixturePlugins("org.jetbrains.kotlin:compose-compiler-gradle-plugin:${libs.versions.kotlin.get()}")
+    // The detekt Gradle plugins of both engines (Global Constraints, detekt engines); they reach into AGP and KGP classes.
+    fixturePlugins("io.gitlab.arturbosch.detekt:detekt-gradle-plugin:1.23.8")
+    fixturePlugins("dev.detekt:detekt-gradle-plugin:2.0.0-alpha.6")
+}
+
+tasks.pluginUnderTestMetadata {
+    pluginClasspath.from(fixturePlugins)
+}
+
+// What the plugin adds to an app, read at run time from a resource: each library's coordinates, and where the kit's
+// injected sources are (this folder, which the app includes as a build).
+abstract class WriteKitProperties : DefaultTask() {
+    @get:Input abstract val entries: MapProperty<String, String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val file = outputDir.file("agency/izzy/ds/gradle/izzy-ds-kit.properties").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(entries.get().toSortedMap().entries.joinToString("") { (k, v) -> "$k=${v.replace("\\", "\\\\")}\n" })
+    }
+}
+
+val kitProperties = tasks.register<WriteKitProperties>("writeKitProperties") {
+    val catalog = versionCatalogs.named("libs")
+    for (key in listOf(
+        "roborazzi", "roborazzi-compose", "roborazzi-compose-preview-scanner-support", "composable-preview-scanner",
+        "robolectric", "accessibility-test-framework", "junit", "androidx-test-ext-junit", "androidx-test-runner",
+        "androidx-test-services",
+    )) {
+        val lib = catalog.findLibrary(key).get()
+        entries.put("lib.$key", lib.map { "${it.module.group}:${it.module.name}:${it.versionConstraint.requiredVersion}" })
+    }
+    entries.put("kitDir", layout.projectDirectory.asFile.absolutePath)
+    outputDir = layout.buildDirectory.dir("generated/izzy-ds-kit")
+}
+sourceSets.main {
+    resources.srcDir(kitProperties)
+}
+
+tasks.test {
+    // Each fixture build runs in a TestKit Gradle of its own under build/; it needs the Android SDK (ANDROID_HOME).
+    systemProperty("izzyds.kitTest.fixtures", layout.projectDirectory.dir("src/test/fixtures").asFile.absolutePath)
+    systemProperty("izzyds.kitTest.work", layout.buildDirectory.dir("fixture-runs").get().asFile.absolutePath)
+    systemProperty("izzyds.kitTest.testKitDir", layout.buildDirectory.dir("testkit").get().asFile.absolutePath)
+    environment("ANDROID_HOME", System.getenv("ANDROID_HOME") ?: "")
+    inputs.dir("src/test/fixtures")
+    maxParallelForks = 1
+    testLogging {
+        events("passed", "skipped", "failed")
+        showStandardStreams = false
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}

@@ -1,0 +1,42 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { kitFiles, renderKitCatalog } from '../../src/adapters/android/kit-catalog.js';
+import { loadCompat } from '../../src/core/compat.js';
+import { writeFileSafe } from '../../src/core/safe-fs.js';
+
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const KIT = 'native/android/kit';
+const CATALOG = `${KIT}/gradle/libs.versions.toml`;
+
+describe('the Android kit catalog', () => {
+  // The committed catalog is renderKitCatalog's output, never edited by hand: UPDATE_KIT_CATALOG=1 rewrites it.
+  it('native/android/kit/gradle/libs.versions.toml equals renderKitCatalog(compat.json)', async () => {
+    const expected = renderKitCatalog(await loadCompat());
+    if (process.env.UPDATE_KIT_CATALOG === '1') {
+      await writeFileSafe(ROOT, CATALOG, expected);
+      return;
+    }
+    expect(readFileSync(`${ROOT}${CATALOG}`, 'utf8')).toBe(expected);
+  });
+
+  it('kit-files.json ships the plugin and the injected sources, and nothing of its tests or build output', async () => {
+    const files = await kitFiles(`${ROOT}${KIT}`);
+    expect(files).toContain('settings.gradle.kts');
+    expect(files).toContain('build.gradle.kts');
+    expect(files).toContain('kit-files.json');
+    expect(files).toContain('src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt');
+    expect(files).toContain('sources/debug/kotlin/agency/izzy/ds/kit/IzzyDsGalleryActivity.kt');
+    expect(files).toContain('sources/debug/res/values/izzy_ds_canary.xml');
+    // the catalog is rendered at install, not copied
+    expect(files).not.toContain('gradle/libs.versions.toml');
+    for (const f of files) expect(f).not.toMatch(/^(build|\.gradle|\.kotlin|src\/test)\//);
+  });
+
+  it('no shipped kit file holds a machine path or a user name', async () => {
+    for (const f of await kitFiles(`${ROOT}${KIT}`)) {
+      const text = readFileSync(`${ROOT}${KIT}/${f}`, 'utf8');
+      expect(text, f).not.toMatch(/\/Users\/|\/home\/[a-z]|[A-Z]:\\\\|\/private\/tmp|\.gradle\/caches/);
+    }
+  });
+});

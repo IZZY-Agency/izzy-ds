@@ -1,0 +1,14 @@
+# Test inputs for IzzyDsAndroidPluginTest
+
+These folders are test inputs, not real projects. Each test copies the fixture it builds, plus `tokens/`, into
+`build/fixture-runs/` and runs Gradle there through TestKit, so no build output lands here.
+
+- `tokens/` stands in for an app's `tokens-dist/android`: `IzzyDsThemeBridge.kt` has the signature `izzy-ds build`
+  generates (Plan 6 Task 3) and an empty body; `izzy-ds-render-matrix.json` only has to exist for the kit.
+- `minimal-app` is an app as izzy-ds's install leaves it: the plugin applied, `izzyDs { }` set, the debug manifest's
+  gallery activity and an empty `AppGallery`.
+- The fixtures apply AGP, Kotlin and the detekt Gradle plugins without a version: the kit's build puts them on
+  TestKit's plugin classpath, so they share one class loader with the kit (a versioned `plugins { }` entry would load
+  a second copy that can't see AGP's classes).
+- `detekt-app` applies the detekt 1.23.8 Gradle plugin, which needs AGP's built-in Kotlin off and the Kotlin Android
+  plugin on: a fixture-only exception. `detekt2-app` applies detekt 2.0.0-alpha.6.

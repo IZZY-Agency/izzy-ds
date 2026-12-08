@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="agency.izzy.ds.kit.IzzyDsGalleryActivity" android:exported="false">
+            <meta-data android:name="izzyds.gallery" android:value="agency.izzy.ds.fixture.izzyds.AppGallery" />
+        </activity>
+    </application>
+</manifest>

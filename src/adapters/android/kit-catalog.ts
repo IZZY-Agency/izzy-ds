@@ -45,6 +45,10 @@ const LIBRARIES: readonly (readonly [string, string, VersionKey])[] = [
   ['androidx-test-services', 'androidx.test.services:test-services', 'androidx-test-services'],
 ];
 
+// What a Gradle run leaves in the kit folder (in the package's source tree): never shipped, never walked (build/ holds
+// the kit tests' own Gradle home, hundreds of thousands of files).
+const KIT_BUILD_OUTPUT = ['build/**', '.gradle/**', '.kotlin/**'];
+
 const PLAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
 
 /** The kit's `gradle/libs.versions.toml`, from compat.json plus the fixed constants. Deterministic, LF line ends. */
@@ -97,7 +101,7 @@ export async function kitFiles(kitDir: string): Promise<string[]> {
   }
   const all = new Set<string>();
   for (const g of globs) {
-    const matched = await expandRepoGlobs(kitDir, [g]);
+    const matched = await expandRepoGlobs(kitDir, [g], KIT_BUILD_OUTPUT);
     if (matched.length === 0) throw new Error(`the Android kit's kit-files.json glob ${g} matches no file`);
     for (const m of matched) all.add(m);
   }

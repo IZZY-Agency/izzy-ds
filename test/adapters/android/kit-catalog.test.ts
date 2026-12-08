@@ -104,6 +104,13 @@ describe('kitFiles', () => {
     ]);
   });
 
+  it("never walks or ships the kit's own Gradle output (build/, .gradle/, .kotlin/)", async () => {
+    // test inputs: what a Gradle run of the kit's tests leaves in the kit folder
+    const files = { 'build/libs/kit.jar': '', '.gradle/9.7.1/x.jar': '', '.kotlin/s/x.jar': '', 'src/main/a.kt': '' };
+    await expect(kitFiles(kit({ ...files, 'kit-files.json': '["**/*.jar"]' }))).rejects.toThrow(/\*\*\/\*\.jar matches no file/);
+    expect(await kitFiles(kit({ ...files, 'kit-files.json': '["**/*.kt"]' }))).toEqual(['src/main/a.kt']);
+  });
+
   it('a missing kit-files.json is an error naming the file', async () => {
     const dir = kit({ 'settings.gradle.kts': '' });
     await expect(kitFiles(dir)).rejects.toThrow(/kit-files\.json/);
