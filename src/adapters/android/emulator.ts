@@ -119,7 +119,10 @@ export interface EmulatorRead extends RunFolderRead {
 
 /**
  * The emulator run's files: `<buildDir>/ADDITIONAL_OUTPUT/<variant>AndroidTest/connected/<device>/izzy-ds/<runId>/`,
- * for the selected variant only. AGP names the `<device>` folder after the device, not its serial, so the device the
+ * for the selected variant only. AGP names the `<device>` folder after the device, not its serial (AGP 9.4.1, read from
+ * its classes: UtpTestRunner makes it `FileUtils.sanitizeFileName(DeviceConnector.getName())`, "device" when that is
+ * blank; ConnectedDevice.getName() is `<avd name>(AVD) - <ro.build.version.release>` for an emulator, its serial only
+ * when the AVD name is unknown, and `<ro.product.model> - <release>` for a device), so the device the
  * stage chose is found as the one folder that holds this run: ANDROID_SERIAL limits the connected run to that device,
  * and the run id is fresh. More than one folder holding it is a problem for the run, and none of them is read.
  * `buildDir` is repo-relative, taken from the kit's run record (module.json).
