@@ -13,8 +13,66 @@ export type Runner = (
   opts: { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv },
 ) => Promise<ProcessResult>;
 
-const MAX_OUTPUT = 16 * 1024 * 1024; // bytes kept per stream; the rest is dropped, so a runaway tool can't exhaust memory
+export const MAX_OUTPUT = 16 * 1024 * 1024; // bytes kept per stream, so a runaway tool can't exhaust memory
 const GRACE_MS = 1000;
+
+const isContinuation = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
+
+/**
+ * One stream's output, held as bytes and decoded once as UTF-8 (a character split across two chunks stays whole).
+ * Over `max` bytes it keeps the first half and a rolling last half, both cut on character boundaries, with a marker
+ * between that says how many bytes were dropped: a tool's last lines, where it states why it failed, are always there.
+ */
+export class OutputCapture {
+  private readonly half: number;
+  private head: Buffer[] = [];
+  private headBytes = 0;
+  private tail: Buffer[] = [];
+  private tailBytes = 0;
+  private dropped = 0;
+
+  constructor(max: number) {
+    this.half = Math.floor(max / 2);
+  }
+
+  push(chunk: Buffer): void {
+    let rest = chunk;
+    if (this.headBytes < this.half) {
+      const take = rest.subarray(0, this.half - this.headBytes);
+      this.head.push(take);
+      this.headBytes += take.length;
+      rest = rest.subarray(take.length);
+    }
+    if (rest.length === 0) return;
+    this.tail.push(rest);
+    this.tailBytes += rest.length;
+    while (this.tailBytes > this.half) {
+      const first = this.tail[0]!;
+      const over = this.tailBytes - this.half;
+      if (first.length <= over) {
+        this.tail.shift();
+        this.tailBytes -= first.length;
+        this.dropped += first.length;
+      } else {
+        this.tail[0] = first.subarray(over);
+        this.tailBytes -= over;
+        this.dropped += over;
+      }
+    }
+  }
+
+  text(): string {
+    const head = Buffer.concat(this.head);
+    const tail = Buffer.concat(this.tail);
+    if (this.dropped === 0) return Buffer.concat([head, tail]).toString('utf8');
+    let end = head.length; // back off a character the cut split
+    while (end > 0 && isContinuation(head[end])) end--;
+    let start = 0;
+    while (start < tail.length && isContinuation(tail[start])) start++;
+    const dropped = this.dropped + (head.length - end) + start;
+    return `${head.subarray(0, end).toString('utf8')}\n[izzy-ds: ${dropped} bytes of this output were dropped here]\n${tail.subarray(start).toString('utf8')}`;
+  }
+}
 
 // Spawns without a shell (the arguments are never parsed by one). The child leads its own process group and is tracked
 // by the process guard (src/core/process-guard.ts), so its whole tree ends with it, on a timeout, and when
@@ -32,21 +90,17 @@ export const runProcess: Runner = (cmd, args, opts) =>
       return;
     }
     track(child);
-    let stdout = '';
-    let stderr = '';
+    const stdout = new OutputCapture(MAX_OUTPUT);
+    const stderr = new OutputCapture(MAX_OUTPUT);
     let timedOut = false;
     let settled = false;
-    const collect = (kind: 'out' | 'err') => (chunk: Buffer) => {
-      if (kind === 'out') stdout = stdout.length < MAX_OUTPUT ? stdout + chunk.toString('utf8') : stdout;
-      else stderr = stderr.length < MAX_OUTPUT ? stderr + chunk.toString('utf8') : stderr;
-    };
-    child.stdout!.on('data', collect('out'));
-    child.stderr!.on('data', collect('err'));
+    child.stdout!.on('data', (chunk: Buffer) => stdout.push(chunk));
+    child.stderr!.on('data', (chunk: Buffer) => stderr.push(chunk));
     const done = (code: number | null, extra = '') => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: timedOut ? null : code, stdout, stderr: stderr + extra, timedOut });
+      resolve({ code: timedOut ? null : code, stdout: stdout.text(), stderr: stderr.text() + extra, timedOut });
     };
     const timer = setTimeout(() => {
       timedOut = true;

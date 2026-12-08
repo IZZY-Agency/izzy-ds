@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runProcess } from '../../../src/adapters/android/exec.js';
+import { MAX_OUTPUT, OutputCapture, runProcess } from '../../../src/adapters/android/exec.js';
 
 // Real processes (node itself): a parent that starts a grandchild holding the inherited stdout open, then either hangs or
 // exits. The grandchild's pid is the parent's first line of output.
@@ -66,5 +66,43 @@ describe.skipIf(process.platform === 'win32')('runProcess (A14)', () => {
     expect(r.code).toBeNull();
     expect(r.timedOut).toBe(false);
     expect(r.stderr).toMatch(/ENOENT/);
+  });
+});
+
+describe('OutputCapture (S19, issue #107)', () => {
+  it('keeps everything under the cap, decoded once', () => {
+    const c = new OutputCapture(64);
+    const e = Buffer.from('é'); // two bytes, split across two chunks
+    c.push(Buffer.from('a'));
+    c.push(e.subarray(0, 1));
+    c.push(e.subarray(1));
+    expect(c.text()).toBe('aé');
+  });
+  it('over the cap keeps its head and its tail, with a marker between, cut on character boundaries', () => {
+    const c = new OutputCapture(32);
+    c.push(Buffer.from('HEAD-é-'));
+    for (let i = 0; i < 100; i++) c.push(Buffer.from('middle '));
+    c.push(Buffer.from('-é-THE END'));
+    const t = c.text();
+    expect(t.startsWith('HEAD-é')).toBe(true);
+    expect(t.endsWith('-é-THE END')).toBe(true);
+    expect(t).toMatch(/\[izzy-ds: \d+ bytes of this output were dropped here\]/);
+    expect(t).not.toContain('�');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('runProcess output (S19, issue #107)', () => {
+  it('keeps the last line of a stderr far over the cap', async () => {
+    // 17 MiB of noise, then the cause on the last line; exitCode, not exit(), so a pipe write is never cut short
+    const noisy = "const line = 'x'.repeat(1023) + '\\n'; for (let i = 0; i < 17 * 1024; i++) process.stderr.write(line); process.stderr.write('THE REAL CAUSE\\n'); process.exitCode = 1;";
+    const r = await runProcess(process.execPath, ['-e', noisy], { cwd: process.cwd(), timeoutMs: 60_000 });
+    expect(r.code).toBe(1);
+    expect(r.stderr.endsWith('THE REAL CAUSE\n')).toBe(true);
+    expect(Buffer.byteLength(r.stderr)).toBeLessThan(MAX_OUTPUT + 200);
+  }, 60_000);
+  it('a character split across two writes is not corrupted', async () => {
+    const split = "process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9, 0x0a])), 100);";
+    const r = await runProcess(process.execPath, ['-e', split], { cwd: process.cwd(), timeoutMs: 10_000 });
+    expect(r.stdout).toBe('é\n');
   });
 });
