@@ -224,5 +224,13 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
         assertTrue(File(out, "r1/module.json").readText().contains("\"module\":\":app\""))
         val again = gradle(":app:testDebugUnitTest", "--tests", SEEN_TEST, "-Pizzyds.run=r1", "-Pizzyds.out=${out.absolutePath}")
         assertTrue(again.output, again.output.contains("Reusing configuration cache."))
+
+        // a Lint audit's build service and the action it adds to AGP's report task, stored and reused
+        val report = File(root, "lint/lint.xml")
+        val audit = arrayOf(":app:lintDebug", "-Pizzyds.lint=true", "-Pizzyds.lintOut=${report.absolutePath}")
+        gradle(*audit)
+        val reused = gradle(*audit)
+        assertTrue(reused.output, reused.output.contains("Reusing configuration cache."))
+        assertTrue(report.isFile && File(report.path + ".run.json").isFile)
     }
 }

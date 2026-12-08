@@ -4,8 +4,6 @@ import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.variant.AndroidComponentsExtension
 import java.io.File
 import java.nio.file.Path
-import javax.inject.Inject
-import org.gradle.build.event.BuildEventsListenerRegistry
 import java.util.Properties
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
@@ -18,7 +16,7 @@ import org.gradle.api.Project
  * `-Pandroid.testInstrumentationRunnerArguments.izzyds.run`) adds what the debug unit test or the debug androidTest
  * needs (RunModes.kt); `-Pizzyds.lint=true` is the Lint audit. Nothing of the gallery reaches a release build.
  */
-abstract class IzzyDsAndroidPlugin @Inject constructor(private val events: BuildEventsListenerRegistry) : Plugin<Project> {
+abstract class IzzyDsAndroidPlugin : Plugin<Project> {
     override fun apply(project: Project) {
         val ext = project.extensions.create("izzyDs", IzzyDsExtension::class.java)
         ext.screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))
@@ -57,7 +55,7 @@ abstract class IzzyDsAndroidPlugin @Inject constructor(private val events: Build
         project.dependencies.add("debugImplementation", kit.library("androidx-activity-compose"))
         if (runs.jvmRun != null) configureJvmRun(project, ext, kit, components, runs)
         if (runs.emulatorRun != null) configureEmulatorRun(project, ext, kit, components, runs)
-        if (audit != null) configureLintAudit(project, audit, kit, components, events)
+        if (audit != null) configureLintAudit(project, audit, kit, components)
 
         val diagnostics = project.tasks.register("izzyDsDiagnostics", IzzyDsDiagnosticsTask::class.java) {
             group = "verification"

@@ -5,6 +5,7 @@ import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -35,12 +36,68 @@ class IzzyDsLintAuditTest : KitFixtureTest() {
             record(out).readText().trim(),
         )
 
-        // a verified up-to-date report is this invocation's too
-        val second = File(app, "../run-2/lint.xml")
-        val again = build(app, *audit(app, second))
-        assertEquals(TaskOutcome.UP_TO_DATE, again.task(":lintReportDebug")?.outcome)
+    }
+
+    // K08: an audit's report is produced by this invocation, warm or not, from neither an up-to-date check nor the
+    // build cache; outside an audit the module's Lint report task is as Gradle and AGP leave it.
+    @Test
+    fun aWarmAuditProducesItsReportAgain() {
+        val app = fixture("minimal-app", "audit-warm") { withoutLintBlock(it) }
+        val out = File(app, "../warm/lint.xml")
+        val args = audit(app, out, "--build-cache", "--configuration-cache")
+        build(app, *args)
+        val again = build(app, *args)
+        assertTrue(again.output, again.output.contains("Reusing configuration cache."))
+        assertEquals(TaskOutcome.SUCCESS, again.task(":lintReportDebug")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, again.task(":izzyDsLintReportDebug")?.outcome)
-        assertEquals(setOf("HardcodedText"), ids(second))
+        assertEquals(setOf("HardcodedText"), ids(out))
+        assertTrue(record(out).isFile)
+
+        build(app, ":lintDebug")
+        assertEquals(TaskOutcome.UP_TO_DATE, build(app, ":lintDebug").task(":lintReportDebug")?.outcome)
+    }
+
+    // K03: an audit that fails in Lint leaves no export of an earlier one at its destination.
+    @Test
+    fun aFailedLintLeavesNoEarlierExportBehind() {
+        val app = fixture("minimal-app", "audit-failed") {
+            it + "\n// test input: the named task fails on request\nproviders.gradleProperty(\"izzyFixtureFail\").orNull?.let { failing ->\n" +
+                "    tasks.matching { it.name == failing }.configureEach { doFirst { throw GradleException(\"test input: \$name fails\") } }\n}\n"
+        }
+        val out = File(app, "../failed/lint.xml")
+        for (failing in listOf("lintReportDebug", "lintAnalyzeDebug", "compileDebugKotlin")) {
+            build(app, *audit(app, out))
+            assertTrue(out.isFile && record(out).isFile)
+            val result = fail(app, *audit(app, out, "-PizzyFixtureFail=$failing"))
+            assertTrue(result.output, result.output.contains("test input: $failing fails"))
+            assertFalse("the report of the audit before $failing failed", out.exists())
+            assertFalse("the record of the audit before $failing failed", record(out).exists())
+        }
+
+        // a destination that can't be removed stops the build before Lint runs
+        val blocked = File(app, "../blocked/lint.xml")
+        File(blocked, "kept").apply { parentFile.mkdirs() }.writeText("test input: lintOut is a folder that is not empty\n")
+        val refused = fail(app, *audit(app, blocked))
+        assertEquals(TaskOutcome.FAILED, refused.task(":izzyDsLintCleanDebug")?.outcome)
+        assertTrue(refused.output, refused.output.contains("izzy-ds could not remove an earlier Lint export"))
+        assertEquals(null, refused.task(":lintReportDebug"))
+    }
+
+    // K08: the export's signal is set by the report task itself, so no run of a series fails. It takes minutes: it runs
+    // only with -Pizzyds.kitTest.keep=true.
+    @Test
+    fun twentyConsecutiveAuditsExport() {
+        assumeTrue("runs only with -Pizzyds.kitTest.keep=true", System.getProperty("izzyds.kitTest.keep") == "true")
+        val app = fixture("minimal-app", "audit-twenty")
+        val out = File(app, "../twenty/lint.xml")
+        val started = System.nanoTime()
+        repeat(20) { n ->
+            val result = build(app, *audit(app, out, "--configuration-cache"))
+            assertEquals("audit ${n + 1}", TaskOutcome.SUCCESS, result.task(":izzyDsLintReportDebug")?.outcome)
+            assertEquals("audit ${n + 1}", setOf("HardcodedText"), ids(out))
+            assertTrue("audit ${n + 1}", record(out).isFile)
+        }
+        println("TWENTY-AUDITS ${(System.nanoTime() - started) / 1_000_000} ms")
     }
 
     // P06: with warm outputs, a producer excluded with -x or disabled must not let an older report through.

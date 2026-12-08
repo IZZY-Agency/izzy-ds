@@ -110,6 +110,8 @@ tasks.test {
     systemProperty("izzyds.kitTest.fixtures", layout.projectDirectory.dir("src/test/fixtures").asFile.absolutePath)
     systemProperty("izzyds.kitTest.work", layout.buildDirectory.dir("fixture-runs").get().asFile.absolutePath)
     systemProperty("izzyds.kitTest.testKitDir", layout.buildDirectory.dir("testkit").get().asFile.absolutePath)
+    // The same property switches on the long tests (twenty consecutive Lint audits).
+    systemProperty("izzyds.kitTest.keep", keepFixtureRuns.get())
     // Whether there is an SDK and which one decides whether the fixtures run or are skipped, and what they build against:
     // both are inputs, so a result without an SDK, or with another one, is never reused (`environment` is no input).
     val androidSdk = providers.environmentVariable("ANDROID_HOME").orElse("")

@@ -2,6 +2,8 @@ package agency.izzy.ds.gradle
 
 import com.android.build.api.artifact.SingleArtifact
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.api.DefaultTask
@@ -18,17 +20,14 @@ import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
-import org.gradle.build.event.BuildEventsListenerRegistry
-import org.gradle.tooling.events.FinishEvent
-import org.gradle.tooling.events.OperationCompletionListener
-import org.gradle.tooling.events.task.TaskFinishEvent
-import org.gradle.tooling.events.task.TaskSuccessResult
 import org.gradle.work.DisableCachingByDefault
 
 /**
  * Lint audit mode, `-Pizzyds.lint=true` (the source stage). The four properties: `izzyds.lint`, `izzyds.lintChecks`
  * (the ids Lint is restricted to; default HardcodedText), `izzyds.lintOut` (where the variant's XML report is exported,
  * with `<lintOut>.run.json` beside it) and `izzyds.composeLints` (compose-lint-checks on Lint's classpath).
+ * The caller passes `-Pandroid.experimental.lint.defaultBaselineConvention=false` too, so no baseline applies by
+ * AGP's convention.
  */
 internal class LintAudit(val checks: List<String>, val out: File?, val composeLints: Boolean) {
     companion object {
@@ -58,7 +57,7 @@ internal class LintAudit(val checks: List<String>, val out: File?, val composeLi
     }
 }
 
-internal fun configureLintAudit(project: Project, audit: LintAudit, kit: KitProperties, components: Components, events: BuildEventsListenerRegistry) {
+internal fun configureLintAudit(project: Project, audit: LintAudit, kit: KitProperties, components: Components) {
     if (audit.composeLints) project.dependencies.add("lintChecks", kit.library("compose-lint-checks"))
     components.finalizeDsl { android ->
         val lint = android.lint
@@ -78,11 +77,30 @@ internal fun configureLintAudit(project: Project, audit: LintAudit, kit: KitProp
         lint.enable.addAll(audit.checks)
         refuseSilencingLintXml(project, lint.lintConfig, audit.checks)
     }
-    val out = audit.out ?: return
     val runs = project.gradle.sharedServices.registerIfAbsent("izzyDsLintRuns", IzzyDsLintRuns::class.java) {}
-    events.onTaskCompletion(runs)
     components.onVariants(components.selector().all()) { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
+        val reportTasks = project.tasks.matching { it.name == "lintReport$name" }
+        // An audit's report is this invocation's own: AGP's report task always runs (it is not cacheable).
+        reportTasks.configureEach { outputs.upToDateWhen { false } }
+        val out = audit.out ?: return@onVariants
+        // K03: whatever fails after it, no earlier export is left at the destination. preBuild is the variant's first
+        // task, so a compile failure comes after it too.
+        val clean = project.tasks.register("izzyDsLintClean$name", IzzyDsLintCleanTask::class.java) {
+            description = "Removes an earlier export at izzyds.lintOut before the $name Lint run."
+            destination.set(out.absolutePath)
+        }
+        val afterClean = setOf(
+            "pre${name}Build", "lintAnalyze$name", "lintAnalyze${name}AndroidTest", "lintAnalyze${name}UnitTest",
+            "lintAnalyze${name}TestFixtures", "lintReport$name",
+        )
+        project.tasks.matching { it.name in afterClean }.configureEach { dependsOn(clean) }
+        // K08: the report task's last action marks it, before any task that depends on it can start. A task that is
+        // excluded, disabled, skipped or failing never gets there.
+        reportTasks.configureEach {
+            usesService(runs)
+            doLast { runs.get().markReported(path) }
+        }
         val copy = project.tasks.register("izzyDsLintReport$name", IzzyDsLintReportTask::class.java) {
             description = "Exports the $name Lint XML report to izzyds.lintOut, with its run record."
             report.set(variant.artifacts.get(SingleArtifact.LINT_XML_REPORT))
@@ -130,26 +148,43 @@ private fun refuseSilencingLintXml(project: Project, lintConfig: File?, checks: 
     }
 }
 
-/** Which tasks of this invocation finished with a result (ran, up to date or from the cache), and the claimed lintOuts. */
-abstract class IzzyDsLintRuns : BuildService<BuildServiceParameters.None>, OperationCompletionListener {
-    private val succeeded = ConcurrentHashMap.newKeySet<String>()
+/** The Lint report tasks that ran to their end in this invocation, and the claimed lintOuts. */
+abstract class IzzyDsLintRuns : BuildService<BuildServiceParameters.None> {
+    private val reported = ConcurrentHashMap.newKeySet<String>()
     private val claims = ConcurrentHashMap<String, String>()
 
-    override fun onFinish(event: FinishEvent) {
-        if (event is TaskFinishEvent && event.result is TaskSuccessResult) succeeded.add(event.descriptor.taskPath)
+    fun markReported(path: String) {
+        reported.add(path)
     }
 
-    fun succeeded(path: String) = path in succeeded
+    fun reported(path: String) = path in reported
 
     /** The task that already claimed [destination] in this invocation, or null when [task] is the first. */
     fun claim(destination: String, task: String): String? = claims.putIfAbsent(destination, task)?.takeIf { it != task }
 }
 
+/** `izzyDsLintClean<Variant>`: removes the export and the record of an earlier audit, or fails the build (K03). */
+@DisableCachingByDefault(because = "It removes files; there is nothing to reuse.")
+abstract class IzzyDsLintCleanTask : DefaultTask() {
+    @get:Internal abstract val destination: Property<String>
+
+    @TaskAction
+    fun clean() {
+        for (file in listOf(File(destination.get()), File(destination.get() + ".run.json"))) {
+            try {
+                Files.deleteIfExists(file.toPath())
+            } catch (e: IOException) {
+                throw GradleException("izzy-ds could not remove an earlier Lint export at ${file.path}: $e", e)
+            }
+        }
+    }
+}
+
 /**
  * `izzyDsLintReport<Variant>`: after `lint<Variant>`, exports the variant's Lint XML report (AGP's
  * `SingleArtifact.LINT_XML_REPORT`) to `izzyds.lintOut` and writes `<lintOut>.run.json`, the record of what the kit
- * applied. Only a report this invocation produced or verified is exported (P06); one lintOut serves one module and one
- * variant (P10); the report's own file is refused (P11).
+ * applied. Only a report this invocation produced is exported (P06); one lintOut serves one module and one variant
+ * (P10); the report's own file is refused (P11).
  */
 @DisableCachingByDefault(because = "It exports this invocation's report; izzy-ds removes it between runs.")
 abstract class IzzyDsLintReportTask : DefaultTask() {
@@ -180,10 +215,10 @@ abstract class IzzyDsLintReportTask : DefaultTask() {
         out.delete()
         record.delete()
         val runs = lintRuns.get()
-        if (!runs.succeeded(producer.get())) {
+        if (!runs.reported(producer.get())) {
             throw GradleException(
                 "${producer.get()} did not run in this invocation (excluded, disabled or skipped), so its report may be an " +
-                    "older one: izzy-ds exports only a Lint report this invocation produced or verified up to date.",
+                    "older one: izzy-ds exports only a Lint report this invocation produced.",
             )
         }
         runs.claim(out.canonicalPath, path)?.let { other ->
