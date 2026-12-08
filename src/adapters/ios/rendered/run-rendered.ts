@@ -8,6 +8,7 @@
 // that host. What a developer needs afterwards is published to the fixed PUBLISHED_DIR at the end; two runs at once
 // publish to the same folder and the last one wins (accepted). After a runner timeout nothing in the run folder is read.
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -44,7 +45,6 @@ export const PUBLISHED_DIR = '.izzy-ds/cache/ios/run';
 const DERIVED_DATA = '.izzy-ds/cache/ios/DerivedData';
 const RUNNER_DERIVED_DATA = '.izzy-ds/cache/ios/RunnerDerivedData';
 const TOKENS_DERIVED_DATA = '.izzy-ds/cache/ios/TokensDerivedData';
-const PRODUCTS = `${DERIVED_DATA}/Build/Products/Debug-iphonesimulator`;
 const RUNNER_PROJECT = 'Runner/IzzyDSRunner.xcodeproj';
 const RECORD_ENV = 'IZZY_DS_IOS_RECORD_SNAPSHOTS';
 const PLAN_ENV = 'TEST_RUNNER_IZZY_DS_RUN_PLAN'; // xcodebuild hands it to the runner as IZZY_DS_RUN_PLAN
@@ -358,17 +358,19 @@ async function onDevice(
 
   // ---- the app ----
   const t0 = Date.now();
-  const build = await deps.exec(xcodebuild, [
-    'build', ...(options.workspace !== undefined ? ['-workspace', options.workspace] : ['-project', options.project]), '-scheme', options.scheme,
+  // the same scheme, destination and derived data for the build and for the settings that name its products
+  const appArgs = [
+    ...(options.workspace !== undefined ? ['-workspace', options.workspace] : ['-project', options.project]), '-scheme', options.scheme,
     '-configuration', 'Debug', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, DERIVED_DATA), '-skipPackagePluginValidation',
     '-onlyUsePackageVersionsFromResolvedFile', 'CODE_SIGNING_ALLOWED=NO',
-  ], { cwd: root, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
+  ];
+  const build = await deps.exec(xcodebuild, ['build', ...appArgs], { cwd: root, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
   let buildMs = Date.now() - t0;
   if (!succeeded(build)) {
     const detail = buildFailure(`xcodebuild build of ${options.scheme}`, build, buildMinutes);
     return [...all('not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.build, detail)];
   }
-  const app = await builtApp(root, i, deps, options.bundleId);
+  const app = await builtApp(root, i, deps, { xcodebuild, appArgs, bundleId: options.bundleId, scheme: options.scheme });
   if ('error' in app) return [...all('not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.build, app.error)];
   const install = await deps.exec(XCRUN, ['simctl', 'install', udid, app.path], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
   if (!succeeded(install)) {
@@ -499,23 +501,51 @@ async function readReport(root: string, runRel: string, nonce: string): Promise<
   return { report: { ...parsed.data, units: parsed.data.units.map((u) => ({ ...u, id: u.id.slice(0, -suffix.length) })) } };
 }
 
-/** The one built `.app` whose CFBundleIdentifier is the app's bundle id. */
-async function builtApp(root: string, i: RunInput, deps: IosDeps, bundleId: string): Promise<{ path: string } | { error: string }> {
-  let names: string[];
+// `xcodebuild -showBuildSettings -json` (recorded on Xcode 27.0): one entry per target the scheme builds. It prints
+// /private/tmp as /tmp, so the product's folder is compared by its real path.
+const settingsSchema = z.array(z.object({
+  target: z.string(),
+  buildSettings: z.object({ TARGET_BUILD_DIR: z.string(), FULL_PRODUCT_NAME: z.string(), PRODUCT_BUNDLE_IDENTIFIER: z.string().optional() }),
+}));
+
+/**
+ * The app this build made (review D06): named by the build's own settings for the same scheme, destination and derived
+ * data, inside this run's DerivedData, and with the configured bundle id in its Info.plist. Nothing is found by scanning
+ * the shared DerivedData, so an older app left there is never installed.
+ */
+async function builtApp(
+  root: string, i: RunInput, deps: IosDeps, a: { xcodebuild: string; appArgs: string[]; bundleId: string; scheme: string },
+): Promise<{ path: string } | { error: string }> {
+  const r = await deps.exec(a.xcodebuild, ['-showBuildSettings', '-json', ...a.appArgs], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
+  if (!succeeded(r)) return { error: buildFailure(`xcodebuild -showBuildSettings of ${a.scheme}`, r, 10) };
+  let entries: z.infer<typeof settingsSchema>;
   try {
-    names = (await readdir(await resolveInside(root, PRODUCTS))).filter((n) => n.endsWith('.app')).sort();
+    entries = settingsSchema.parse(JSON.parse(r.stdout));
+  } catch {
+    return { error: `xcodebuild -showBuildSettings -json of ${a.scheme} printed something izzy-ds can't read as build settings` };
+  }
+  const apps = entries.filter((e) => e.buildSettings.FULL_PRODUCT_NAME.endsWith('.app'));
+  const matches = apps.filter((e) => e.buildSettings.PRODUCT_BUNDLE_IDENTIFIER === a.bundleId);
+  if (matches.length !== 1) {
+    const what = apps.length === 0 ? 'no app' : apps.map((e) => `${e.buildSettings.FULL_PRODUCT_NAME} (${e.buildSettings.PRODUCT_BUNDLE_IDENTIFIER ?? 'no bundle id'})`).join(', ');
+    return { error: matches.length === 0
+      ? `the scheme ${a.scheme} builds no app with the bundle id ${a.bundleId} (platforms.ios.options.bundleId); its products: ${what}`
+      : `the scheme ${a.scheme} builds ${matches.length} apps with the bundle id ${a.bundleId}: ${what}` };
+  }
+  const s = matches[0]!.buildSettings;
+  const products = path.join(i.realRoot, DERIVED_DATA);
+  let app: string;
+  try {
+    app = await realpath(path.join(s.TARGET_BUILD_DIR, s.FULL_PRODUCT_NAME));
   } catch (err) {
-    return { error: `the build left no ${PRODUCTS} to install from: ${errorText(err)}` };
+    return { error: `the build's product ${s.FULL_PRODUCT_NAME} is not where its settings say (${s.TARGET_BUILD_DIR}): ${errorText(err)}` };
   }
-  const matches: string[] = [];
-  for (const name of names) {
-    const app = path.join(i.realRoot, PRODUCTS, name);
-    const r = await deps.exec(PLUTIL, ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')], { cwd: root, env: i.env, timeoutMs: SHORT_MS });
-    if (succeeded(r) && r.stdout.trim() === bundleId) matches.push(app);
+  if (!app.startsWith(`${products}/`)) return { error: `the build's product ${app} is not in ${DERIVED_DATA}, where this run built it` };
+  const id = await deps.exec(PLUTIL, ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')], { cwd: root, env: i.env, timeoutMs: SHORT_MS });
+  if (!succeeded(id) || id.stdout.trim() !== a.bundleId) {
+    return { error: `the Info.plist of ${s.FULL_PRODUCT_NAME} does not say the bundle id ${a.bundleId}${succeeded(id) ? ` (it says ${id.stdout.trim()})` : ` (plutil ${how(id, 2)})`}` };
   }
-  if (matches.length === 1) return { path: matches[0]! };
-  if (matches.length === 0) return { error: `no app in ${PRODUCTS} has the bundle id ${bundleId} (platforms.ios.options.bundleId); it holds ${names.length === 0 ? 'no app' : names.join(', ')}` };
-  return { error: `${matches.length} apps in ${PRODUCTS} have the bundle id ${bundleId}: ${matches.map((m) => path.basename(m)).join(', ')}` };
+  return { path: app };
 }
 
 /**
