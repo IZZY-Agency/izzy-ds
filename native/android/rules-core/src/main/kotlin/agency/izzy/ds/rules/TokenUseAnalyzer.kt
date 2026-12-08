@@ -210,8 +210,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (found != null) {
             if (segments == listOf(COMPOSITION_LOCAL_VALUE) && found.all(::isCompositionLocal)) return true
             if (found.all { it is KtClassOrObject }) {
-                val member = members(found, segments.first())
-                if (member != null) return lookup(member)
+                val members = memberRead(found, segments)
+                if (members != null) return members.all { lookup(memberKey(it)) }
             }
             return lookup(name)
         }
@@ -227,20 +227,33 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         return (owner as? KtCallableDeclaration)?.receiverTypeReference != null
     }
 
-    /** [member]'s name when a property of that name is declared in one of [classes] (or their companion), else null. */
-    private fun members(classes: List<KtNamedDeclaration>, member: String): String? {
-        val owners: Set<Any> = classes.toSet()
-        val declared = declarations[member].orEmpty().any { declaration ->
-            val holder = (declaration.parent as? KtClassBody)?.parent as? KtClassOrObject
-            val outer = if (holder is KtObjectDeclaration && holder.isCompanion()) {
-                (holder.parent as? KtClassBody)?.parent as? KtClassOrObject
-            } else {
-                null
-            }
-            declaration is KtProperty && ((holder != null && holder in owners) || (outer != null && outer in owners))
+    /**
+     * The property a qualified read names, walked from the same-file classes or objects [owners] through nested
+     * classes and objects (`Outer.Inner.gap`); a class's companion members are its own (`Theme.edge`). Null when no
+     * segment is a property of the owner it is read on.
+     */
+    private fun memberRead(owners: List<KtNamedDeclaration>, segments: List<String>): List<KtProperty>? {
+        var current: List<KtClassOrObject> = owners.filterIsInstance<KtClassOrObject>()
+        for (segment in segments) {
+            val scopes = current.flatMap { owner -> listOf(owner) + owner.companionObjects }
+            val properties = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtProperty>()
+            if (properties.isNotEmpty()) return properties
+            current = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtClassOrObject>()
+            if (current.isEmpty()) return null
         }
-        return member.takeIf { declared }
+        return null
     }
+
+    private val memberIndexes = HashMap<KtClassOrObject, Map<String, List<KtNamedDeclaration>>>()
+
+    /** [owner]'s own properties, classes and objects by name, indexed once per class. */
+    private fun memberIndex(owner: KtClassOrObject): Map<String, List<KtNamedDeclaration>> =
+        memberIndexes.getOrPut(owner) {
+            owner.declarations.filter { it is KtProperty || it is KtClassOrObject }
+                .filterIsInstance<KtNamedDeclaration>()
+                .filter { it.name != null }
+                .groupBy { it.name!! }
+        }
 
     /** A `val` initialised by Compose's `compositionLocalOf { }` or `staticCompositionLocalOf { }`. */
     private fun isCompositionLocal(declaration: KtNamedDeclaration): Boolean {
@@ -470,6 +483,16 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             reads.forEach { dependents.getOrPut(it) { mutableListOf() } += name }
             if (reads.isEmpty()) ready.addLast(name)
         }
+        // A class member is also proven on its own, for a read through its owner (`Card.gap`).
+        for (member in declarations.values.flatten()) {
+            if (member !is KtProperty || member.parent !is KtClassBody) continue
+            val reads = HashSet<String>()
+            if (!isAllowedDeclaration(member) { read -> reads.add(read); true }) continue
+            val key = memberKey(member)
+            unresolved[key] = reads.size
+            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
+            if (reads.isEmpty()) ready.addLast(key)
+        }
         val proven = HashSet<String>()
         while (ready.isNotEmpty()) {
             val name = ready.removeFirst()
@@ -482,6 +505,9 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         }
         return proven
     }
+
+    /** The proof key of one class member, apart from every other declaration of its name. */
+    private fun memberKey(member: KtProperty): String = "\u0000${member.textRange.startOffset}"
 
     private fun isAllowedDeclaration(declaration: KtNamedDeclaration, lookup: (String) -> Boolean): Boolean {
         if (declaration is KtParameter) return true

@@ -313,4 +313,26 @@ class TokenUseResolutionTest {
 
         assertEquals(listOf("loadedTop"), found)
     }
+
+    @Test
+    fun `N10 judges a qualified property by its owner's declaration, through nested objects and companions`() {
+        // test input: two objects with a property of one name, a nested object, a companion
+        val found = flagged(
+            """
+            object Card { val gap get() = DsSpace.inlineMd }
+            object Debug { val gap get() = loadGap() }
+            object Outer { object Inner { val gap = DsSpace.inlineMd } }
+            class Theme { companion object { val edge = DsSpace.inlineMd } }
+            object Bad { val edge = loadEdge() }
+
+            fun a() = Modifier.padding(Card.gap)
+            fun b() = Modifier.padding(Outer.Inner.gap)
+            fun c() = Modifier.padding(Debug.gap)
+            fun d() = Modifier.padding(Theme.edge)
+            fun e() = Modifier.padding(Bad.edge)
+            """,
+        )
+
+        assertEquals(listOf("Debug.gap", "Bad.edge"), found)
+    }
 }
