@@ -62,8 +62,10 @@ export function mergePlatformPatch(configText: string, platform: Platform, patch
 }
 
 /**
- * Sets the platform up at `baseline` with one gap per unit its install can't run (design §7.1): baseline excuses a
- * not-run unit that a gap names, strict refuses gaps. Only for a config this plan is creating; the caller decides that.
+ * Gives the platform one gap per unit its install can't run (design §7.1): baseline excuses a not-run unit that a gap
+ * names, strict refuses gaps, so a platform at `strict` (init's) is set up at `baseline`; one at `observe` (adopt's) stays
+ * there, and `adopt --baseline` keeps its gaps (issue #97 finding 4). Only for a config this plan is creating; the caller
+ * decides that.
  */
 export function excusePlatformUnits(configText: string, platform: Platform, uncovered: readonly UncoveredUnit[]): string {
   const parsed = JSON.parse(configText) as { platforms: Record<string, Record<string, unknown>> };
@@ -71,6 +73,6 @@ export function excusePlatformUnits(configText: string, platform: Platform, unco
   if (current === undefined) throw new PlatformPatchError(platform, 'platform is not configured');
   const gaps = [...((current.gaps as { unit: string; reason: string }[] | undefined) ?? [])];
   for (const u of uncovered) if (!gaps.some((g) => g.unit === u.unit)) gaps.push({ unit: u.unit, reason: u.reason });
-  parsed.platforms[platform] = { ...current, level: 'baseline', gaps };
+  parsed.platforms[platform] = { ...current, level: current.level === 'strict' ? 'baseline' : current.level, gaps };
   return JSON.stringify(parsed, null, 2) + '\n';
 }

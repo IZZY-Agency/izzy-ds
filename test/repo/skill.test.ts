@@ -242,6 +242,20 @@ describe('the skill folder', () => {
     }
   });
 
+  // a section that goes (the issue #97 workaround) takes its links with it: every `#anchor` names a heading of its file,
+  // slugged as GitHub does (lower case, punctuation dropped, spaces to hyphens)
+  it('links only headings that exist', () => {
+    const slug = (h: string) => h.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+    const md = files.filter((x) => x.endsWith('.md'));
+    const anchors = new Map(md.map((f) => [f, new Set([...readFileSync(f, 'utf8').matchAll(/^#{1,6} (.+)$/gm)].map((m) => slug(m[1]!)))]));
+    for (const f of md) {
+      for (const [, file, anchor] of readFileSync(f, 'utf8').matchAll(/\]\(((?!https?:|mailto:)[^)\s#]*)#([^)\s]+)\)/g)) {
+        const target = file === '' ? f : path.resolve(path.dirname(f), file!);
+        expect(anchors.get(target)?.has(anchor!), `${path.relative(SKILL, f)} links ${file}#${anchor}`).toBe(true);
+      }
+    }
+  });
+
   it('reads a command in every form of the notation', () => {
     // test inputs: each form a playbook may write
     const text = [

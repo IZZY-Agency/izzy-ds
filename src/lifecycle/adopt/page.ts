@@ -109,7 +109,7 @@ function filesOf(members: readonly ProposalMember[]): string {
 }
 
 function clusterRow(c: ProposalCluster): string {
-  const status = c.skip ? 'skipped' : c.approved ? 'approved' : 'not approved yet';
+  const status = (c.skip ? 'skipped' : c.approved ? 'approved' : 'not approved yet') + (c.origin === 'hand' ? ' · added by hand' : '');
   const names = [...new Set(c.members.flatMap((m) => (m.name === undefined ? [] : [m.name])))];
   const lines = [
     `<li class="cluster">`,
@@ -185,12 +185,20 @@ const STYLE = [
   '.members{font-size:13px;margin-top:0.25rem}',
 ].join('\n');
 
-/** The approval page for a proposal; `platforms` are the scanned platforms. */
-export function renderApprovalPage(p: Proposal, platforms: readonly Platform[]): string {
+/** The heading of what adopt --propose asks the developer to decide (review codex-1 F07), on the terminal and the page. */
+export const REVIEW_HEADING = 'Review before adopt --import';
+
+function reviewSection(review: readonly string[]): string {
+  if (review.length === 0) return '';
+  return `<section><h2>${REVIEW_HEADING}</h2><ul>${review.map((r) => `<li>${t(r)}</li>`).join('')}</ul></section>`;
+}
+
+/** The approval page for a proposal; `platforms` are the scanned platforms, `review` what proposeAgain reported. */
+export function renderApprovalPage(p: Proposal, platforms: readonly Platform[], review: readonly string[] = []): string {
   const title = p.name === null ? 'Token proposal' : `Token proposal: ${p.name}`;
   const intro = [
     `<p>Brand: ${p.brand === null ? 'not set yet' : `<code>${t(p.brand)}</code>`}. Platforms: ${platforms.length === 0 ? 'none' : t(platforms.join(', '))}.</p>`,
-    `<p>Every value below was read from the project. Name, tier and approve each cluster, or skip it, in the proposal file; map semantic colours to palette slots per appearance there too.</p>`,
+    `<p>Every value below was read from the project, except in a cluster marked "added by hand". Name, tier and approve each cluster, or skip it, in the proposal file; map semantic colours to palette slots per appearance there too.</p>`,
   ].join('');
   return [
     '<!doctype html>',
@@ -204,6 +212,7 @@ export function renderApprovalPage(p: Proposal, platforms: readonly Platform[]):
     '<body>',
     `<h1>${t(title)}</h1>`,
     intro,
+    reviewSection(review),
     ...PROPOSAL_SECTIONS.map((s) => section(p, s)),
     appearancesSection(p),
     unparsedSection(p),

@@ -18,6 +18,8 @@ import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
 import { byCodePoint } from '../../core/order.js';
+import { shellWord } from '../shell.js';
+import { ADOPT_PHASES, flagOf } from './phases.js';
 
 export const REPORT_PATH = '.izzy-ds/adoption-report.md';
 
@@ -239,13 +241,34 @@ function codeSpan(s: string): string {
 }
 
 /**
+ * The prefix every custom property the scan found shares, `izzy` for `--izzy-color-ink` and `--izzy-space-2`, or null:
+ * when there is none, when one has no prefix of its own (`--izzy`), or when two differ. Only a prefix a config takes
+ * (a lowercase letter, then letters and digits) counts.
+ */
+export function sharedCustomPropertyPrefix(scan: Pick<ScanResult, 'sections'>): string | null {
+  const names = scan.sections.flatMap((s) => s.values).flatMap((v) => (v.name?.startsWith('--') === true ? [v.name] : []));
+  const prefixes = new Set(names.map((n) => /^--([a-z][a-z0-9]*)-./.exec(n)?.[1] ?? null));
+  const [only] = prefixes;
+  return prefixes.size === 1 && only !== undefined ? only : null;
+}
+
+/**
  * The adoption report (spec §9.2 step 1), in this order: the title and the line that says what ran, platforms, product
  * and design files, the raw values per file, one section per scanned platform holding its adapter's markdown verbatim
  * (where tokens live today, the i18n setup and existing accessibility tests are that markdown's contract, Plans 4–6),
  * what isn't checked (spec §7.1a) and the next step. Every path and value from the repo is escaped as inline markdown.
- * `cli` is the pinned izzy-ds prefix (Task 2's cliCommand).
+ * `cli` is the pinned izzy-ds prefix (Task 2's cliCommand). `defaultPrefix` is the token prefix `adopt --import` takes
+ * with no --prefix (setup's defaultPrefix; null when it can't derive one): when the scanned custom properties all share
+ * another prefix, the next steps say so and name --prefix (issue #97 finding 5).
  */
-export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string): string {
+/** The prefix `adopt --import` takes with no --prefix for one package (null: it can't derive one); `packageDir` when the
+ * advice names it with --package-dir (review codex-1 F09: a monorepo's app, before a config records it). */
+export interface PrefixAdvice {
+  packageDir?: string;
+  prefix: string | null;
+}
+
+export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string, defaultPrefix?: string | null | readonly PrefixAdvice[]): string {
   const md = markdownText;
   const out: string[] = [];
   // A version or date is mid-sentence, so markdownInline's line-start escapes (`0\.1.0`) would only show; one with
@@ -321,6 +344,27 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   else out.push(...unsupported);
   out.push('');
 
-  out.push('## Next steps', '', `- Run ${codeSpan(`${cli} adopt --propose`)} to propose tokens from these values.`, '');
+  out.push('## Next steps', '', `- Run ${codeSpan(`${cli} adopt --propose`)} to propose tokens from these values.`);
+  const shared = sharedCustomPropertyPrefix(scan);
+  const advice: readonly PrefixAdvice[] = defaultPrefix === undefined ? [] : typeof defaultPrefix === 'string' || defaultPrefix === null ? [{ prefix: defaultPrefix }] : defaultPrefix;
+  const differing = shared === null ? [] : advice.filter((a) => a.prefix !== shared).sort((a, b) => byCodePoint(a.packageDir ?? '', b.packageDir ?? ''));
+  if (shared !== null && differing.length > 0) {
+    // --package-dir and --prefix are options of the import setup the developer runs next, with its required options
+    // (review codex-2 H15): never printed as a command of their own, which the CLI would refuse
+    const now = differing
+      .map((a, i) => {
+        const where = a.packageDir === undefined ? '' : ` for the package in ${codeSpan(a.packageDir)} (${codeSpan(`--package-dir ${shellWord(a.packageDir)}`)})`;
+        if (a.prefix === null) return `${i === 0 ? 'The' : 'the'} import setup can't derive a token prefix${where}`;
+        return i === 0 ? `By default, the import setup names the generated ones ${codeSpan(`--${a.prefix}-…`)}${where}` : `${codeSpan(`--${a.prefix}-…`)}${where}`;
+      })
+      .join('; ');
+    const required = ADOPT_PHASES.import.required!.map((o) => codeSpan(flagOf(o)));
+    const takes = `${required.slice(0, -1).join(', ')} and ${required.at(-1)}`;
+    out.push(
+      `- The custom properties this scan found all start with ${codeSpan(`--${shared}-`)}. ${now}: to keep ${codeSpan(`--${shared}-…`)}, ` +
+        `add the option ${codeSpan(`--prefix ${shared}`)} to ${codeSpan('adopt --import')} when you set the design system up (with ${takes}).`,
+    );
+  }
+  out.push('');
   return out.join('\n');
 }

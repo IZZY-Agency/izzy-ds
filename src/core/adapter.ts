@@ -13,6 +13,9 @@ export interface AdapterContext<O> {
   specs: Spec[];
   tier: Tier;
   scope: CheckScope;
+  // the check run this context belongs to (checkRun's own object): what one run verifies once is keyed on it, and a
+  // context without it shares nothing (review codex-1 F01)
+  run?: object;
 }
 
 export interface Adapter<O = unknown> {
