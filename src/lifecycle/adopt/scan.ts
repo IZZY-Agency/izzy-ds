@@ -19,6 +19,7 @@ import type { Platform } from '../../core/types.js';
 import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
 import { byCodePoint } from '../../core/order.js';
 import { shellWord } from '../shell.js';
+import { ADOPT_PHASES, flagOf } from './phases.js';
 
 export const REPORT_PATH = '.izzy-ds/adoption-report.md';
 
@@ -348,14 +349,21 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   const advice: readonly PrefixAdvice[] = defaultPrefix === undefined ? [] : typeof defaultPrefix === 'string' || defaultPrefix === null ? [{ prefix: defaultPrefix }] : defaultPrefix;
   const differing = shared === null ? [] : advice.filter((a) => a.prefix !== shared).sort((a, b) => byCodePoint(a.packageDir ?? '', b.packageDir ?? ''));
   if (shared !== null && differing.length > 0) {
+    // --package-dir and --prefix are options of the import setup the developer runs next, with its required options
+    // (review codex-2 H15): never printed as a command of their own, which the CLI would refuse
     const now = differing
       .map((a, i) => {
-        const command = codeSpan(`${cli} adopt --import${a.packageDir === undefined ? '' : ` --package-dir ${shellWord(a.packageDir)}`}`);
-        if (a.prefix === null) return `${command} can't derive a token prefix here`;
-        return i === 0 ? `By default, ${command} names the generated ones ${codeSpan(`--${a.prefix}-…`)}` : `${command} names them ${codeSpan(`--${a.prefix}-…`)}`;
+        const where = a.packageDir === undefined ? '' : ` for the package in ${codeSpan(a.packageDir)} (${codeSpan(`--package-dir ${shellWord(a.packageDir)}`)})`;
+        if (a.prefix === null) return `${i === 0 ? 'The' : 'the'} import setup can't derive a token prefix${where}`;
+        return i === 0 ? `By default, the import setup names the generated ones ${codeSpan(`--${a.prefix}-…`)}${where}` : `${codeSpan(`--${a.prefix}-…`)}${where}`;
       })
       .join('; ');
-    out.push(`- The custom properties this scan found all start with ${codeSpan(`--${shared}-`)}. ${now}: to keep ${codeSpan(`--${shared}-…`)}, give it ${codeSpan(`--prefix ${shared}`)}.`);
+    const required = ADOPT_PHASES.import.required!.map((o) => codeSpan(flagOf(o)));
+    const takes = `${required.slice(0, -1).join(', ')} and ${required.at(-1)}`;
+    out.push(
+      `- The custom properties this scan found all start with ${codeSpan(`--${shared}-`)}. ${now}: to keep ${codeSpan(`--${shared}-…`)}, ` +
+        `add the option ${codeSpan(`--prefix ${shared}`)} to ${codeSpan('adopt --import')} when you set the design system up (with ${takes}).`,
+    );
   }
   out.push('');
   return out.join('\n');

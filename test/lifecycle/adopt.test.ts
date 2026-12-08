@@ -127,9 +127,14 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
       expect(await adoptCommand({}, o, { adapters: [stub('web', { detect: true, scan: { values } })] })).toBe(0);
       return read(r.root, REPORT_PATH);
     };
-    const line = (rest: string) => `- The custom properties this scan found all start with \`--izzy-\`. ${rest}: to keep \`--izzy-…\`, give it \`--prefix izzy\`.`;
-    expect(await report(['--izzy-color-ink', '--izzy-space-2'])).toContain(line(`By default, \`npx izzy-ds@${VERSION} adopt --import\` names the generated ones \`--adoptfixture-…\``));
-    expect(await report(['--izzy-color-ink'], JSON.stringify({ private: true }))).toContain(line(`\`npx izzy-ds@${VERSION} adopt --import\` can't derive a token prefix here`));
+    // review codex-2 H15: --prefix (and --package-dir) are options of the import setup, with its required options named;
+    // the text prints no command of its own, so it holds no `<cli> adopt` the CLI would refuse
+    const keep = 'to keep `--izzy-…`, add the option `--prefix izzy` to `adopt --import` when you set the design system up (with `--role`, `--locales`, `--source-locale` and `--a11y`).';
+    const line = (rest: string) => `- The custom properties this scan found all start with \`--izzy-\`. ${rest}: ${keep}`;
+    const shared = await report(['--izzy-color-ink', '--izzy-space-2']);
+    expect(shared).toContain(line('By default, the import setup names the generated ones `--adoptfixture-…`'));
+    expect(shared).not.toContain(`izzy-ds@${VERSION} adopt --import`);
+    expect(await report(['--izzy-color-ink'], JSON.stringify({ private: true }))).toContain(line("The import setup can't derive a token prefix"));
     for (const names of [['--izzy-color-ink', '--brand-space-2'], ['--adoptfixture-color-ink'], ['--izzy'], ['$izzy-color'], []]) {
       expect(await report(names), names.join(' ')).not.toContain('--prefix');
     }
@@ -146,13 +151,14 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
       expect(await adoptCommand({}, o, { adapters: [stub('web', { detect: true, scan: { values } })] })).toBe(0);
       return read(r.root, REPORT_PATH);
     };
-    const cli = `npx izzy-ds@${VERSION} adopt --import`;
-    const keep = ': to keep `--workspace-…`, give it `--prefix workspace`.';
-    expect(await report({ 'apps/web/package.json': app('storefront') })).toContain(
-      `- The custom properties this scan found all start with \`--workspace-\`. By default, \`${cli} --package-dir apps/web\` names the generated ones \`--storefront-…\`${keep}`,
+    const keep = ': to keep `--workspace-…`, add the option `--prefix workspace` to `adopt --import` when you set the design system up (with `--role`, `--locales`, `--source-locale` and `--a11y`).';
+    const one = await report({ 'apps/web/package.json': app('storefront') });
+    expect(one).toContain(
+      `- The custom properties this scan found all start with \`--workspace-\`. By default, the import setup names the generated ones \`--storefront-…\` for the package in \`apps/web\` (\`--package-dir apps/web\`)${keep}`,
     );
+    expect(one).not.toContain(`izzy-ds@${VERSION} adopt --import`); // review codex-2 H15: no command that can't run by itself
     expect(await report({ 'apps/web/package.json': app('storefront'), 'apps/admin/package.json': app('backoffice') })).toContain(
-      `- The custom properties this scan found all start with \`--workspace-\`. By default, \`${cli} --package-dir apps/admin\` names the generated ones \`--backoffice-…\`; \`${cli} --package-dir apps/web\` names them \`--storefront-…\`${keep}`,
+      `- The custom properties this scan found all start with \`--workspace-\`. By default, the import setup names the generated ones \`--backoffice-…\` for the package in \`apps/admin\` (\`--package-dir apps/admin\`); \`--storefront-…\` for the package in \`apps/web\` (\`--package-dir apps/web\`)${keep}`,
     );
     // an app whose own name gives the shared prefix needs no advice
     expect(await report({ 'apps/web/package.json': app('workspace') })).not.toContain('--prefix');
