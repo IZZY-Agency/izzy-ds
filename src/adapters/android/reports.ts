@@ -1,6 +1,7 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
+import { decodeXmlText } from './res-xml.js';
 
 export interface ToolFinding {
   tool: 'detekt' | 'lint';
@@ -200,29 +201,36 @@ export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Par
   if (valid !== true) {
     throw new Error(`Lint XML report is not well-formed XML (${valid.err.code} at ${valid.err.line}:${valid.err.col}: ${valid.err.msg})`);
   }
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false });
+  // The parser's own entity processing leaves numeric references as written (Lint writes a newline as &#xA;), so it is
+  // off and every value read here is decoded once by decodeXmlText, as the copy rules do.
+  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false, processEntities: false });
   const doc: unknown = parser.parse(xml);
+  const attr = (node: Record<string, unknown> | undefined, name: string): string | undefined => {
+    const raw = node?.[`@_${name}`];
+    return typeof raw === 'string' ? decodeXmlText(raw) : undefined;
+  };
   // What Lint's XML reporter writes: one <issues format="6" by="lint <version>"> root holding only <issue> elements,
   // each with an id and at least one <location file="…">. Anything else is not a Lint report, and an issue that breaks
   // the shape is not a finding.
   const roots = isRecord(doc) ? Object.keys(doc).filter((k) => k !== '?xml') : [];
   if (!isRecord(doc) || roots.length !== 1 || roots[0] !== 'issues' || Array.isArray(doc.issues)) throw new Error('Lint XML report is not one <issues> element');
   if (!isRecord(doc.issues) || typeof doc.issues['@_format'] !== 'string') throw new Error('Lint XML report\'s <issues> has no format attribute');
-  const { '@_format': format, '@_by': by } = doc.issues;
+  const format = attr(doc.issues, 'format');
+  const by = attr(doc.issues, 'by');
   if (format !== LINT_FORMAT) throw new Error(`Lint XML report is of format ${JSON.stringify(format)}; izzy-ds reads format "${LINT_FORMAT}"`);
-  if (typeof by !== 'string' || !by.startsWith('lint ')) throw new Error(`Lint XML report was not written by Lint (its by attribute is ${JSON.stringify(by) ?? 'missing'})`);
+  if (by === undefined || !by.startsWith('lint ')) throw new Error(`Lint XML report was not written by Lint (its by attribute is ${JSON.stringify(by) ?? 'missing'})`);
   const other = Object.keys(doc.issues).filter((k) => !k.startsWith('@_') && k !== 'issue');
   if (other.length > 0) throw new Error(`Lint XML report's <issues> holds ${other.map((k) => (k === '#text' ? 'text' : `<${k}>`)).join(', ')}, which is not an <issue>`);
   const issues = asArray(doc.issues.issue);
   const out: Parsed & { lintBaseline: string[]; lintErrors: string[] } = { findings: [], outsideRoot: [], unresolved: [], lintBaseline: [], lintErrors: [] };
   for (const [n, issue] of issues.entries()) {
-    const id = isRecord(issue) ? issue['@_id'] : undefined;
+    const id = isRecord(issue) ? attr(issue, 'id') : undefined;
     const location = isRecord(issue) ? asArray(issue.location).find(isRecord) : undefined;
-    const reported = location?.['@_file'];
-    if (!isRecord(issue) || typeof id !== 'string' || id === '' || typeof reported !== 'string' || reported === '') {
+    const reported = attr(location, 'file');
+    if (!isRecord(issue) || id === undefined || id === '' || reported === undefined || reported === '') {
       throw new Error(`Lint XML report's issue ${n + 1} has no id or no location file, so it is not one Lint writes`);
     }
-    const message = typeof issue['@_message'] === 'string' ? issue['@_message'] : '';
+    const message = attr(issue, 'message') ?? '';
     if (id === 'LintError') {
       out.lintErrors.push(`${reported}: ${message}`); // Lint's own failure to analyse, never a rule finding
       continue;
@@ -234,8 +242,8 @@ export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Par
     const file = record(out, id, await place(reported, ctx.analysisBase, ctx));
     if (file === null) continue;
     const finding: ToolFinding = { tool: 'lint', ruleId: id, file, message };
-    const line = asPositiveInt(location?.['@_line']);
-    const column = asPositiveInt(location?.['@_column']);
+    const line = asPositiveInt(attr(location, 'line'));
+    const column = asPositiveInt(attr(location, 'column'));
     if (line !== undefined) finding.line = line;
     if (column !== undefined) finding.column = column;
     out.findings.push(finding);

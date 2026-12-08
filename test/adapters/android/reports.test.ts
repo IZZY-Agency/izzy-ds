@@ -267,6 +267,34 @@ describe('parseLintXml (format 6)', () => {
     for (const [xml, why] of cases) await expect(parseLintXml(xml, { realRoot: REPO }), xml).rejects.toThrow(why);
   });
 
+  // test inputs in the shape of the real sample's issue: references as Lint writes them (a newline is &#xA;)
+  const oneIssue = (id: string, message: string, file: string) =>
+    `<issues format="6" by="lint 9.4.1"><issue id="${id}" message="${message}"><location file="${file}" line="1"/></issue></issues>`;
+
+  it('decodes the id, the message and the file once, numeric references included', async () => {
+    const repo = lintRepo();
+    writeFileSync(path.join(repo, 'app/src/main/res/layout/a&b c.xml'), '<x/>'); // test input
+    const xml = oneIssue('Hardcoded&#x54;ext', 'Hardcoded string &quot;Hi&quot;&#xA;second&#33; line', `${repo}/app/src/main/res/layout/a&amp;b&#32;c.xml`);
+    const parsed = await parseLintXml(xml, { realRoot: repo });
+    expect(parsed.unresolved).toEqual([]);
+    expect(parsed.findings).toMatchObject([{ ruleId: 'HardcodedText', message: 'Hardcoded string "Hi"\nsecond! line', file: 'app/src/main/res/layout/a&b c.xml' }]);
+  });
+
+  it('never decodes twice, in a finding, a LintError or a baseline', async () => {
+    const repo = lintRepo();
+    const at = `${repo}/app/src/main/res/layout/a.xml`;
+    const written = '&amp;#xA; &amp;amp;';
+    expect((await parseLintXml(oneIssue('X', written, at), { realRoot: repo })).findings[0]?.message).toBe('&#xA; &amp;');
+    expect((await parseLintXml(oneIssue('LintError', written, at), { realRoot: repo })).lintErrors).toEqual([`${at}: &#xA; &amp;`]);
+    expect((await parseLintXml(oneIssue('LintBaseline', written, at), { realRoot: repo })).lintBaseline).toEqual(['&#xA; &amp;']);
+  });
+
+  it('an undefined entity or a bare & in a value that is read refuses the report', async () => {
+    for (const [message, why] of [['a&nbsp;b', /undefined entity/], ['a&constructor;b', /undefined entity/], ['a & b', /bare "&"/]] as const) {
+      await expect(parseLintXml(oneIssue('X', message, '/a.xml'), { realRoot: REPO }), message).rejects.toThrow(why);
+    }
+  });
+
   it('an empty valid report is clean', async () => {
     const xml = '<issues format="6" by="lint 9.4.1"></issues>';
     expect(await parseLintXml(xml, { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [], lintBaseline: [], lintErrors: [] });
