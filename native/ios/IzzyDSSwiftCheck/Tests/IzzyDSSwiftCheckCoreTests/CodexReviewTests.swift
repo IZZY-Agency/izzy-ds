@@ -39,4 +39,16 @@ import IzzyDSSwiftCheckCore
             "21 ios/registry-only faded",
         ])
     }
+
+    @Test func s04PositionalOffsetsAreJudgedByTheirComponents() throws {
+        // `CGSize` / `CGPoint` / `.init` built from tokens, zero and runtime values pass (12–17), written in
+        // place, in a branch or held by a name. A raw component is reported (18–20), or the value around it.
+        #expect(try found("Offsets.swift") == [
+            "18 ios/registry-only 13",
+            "19 ios/registry-only 7",
+            "20 ios/registry-only 5",
+            "21 ios/registry-only rawShift",
+            "22 ios/registry-only open ? CGSize(width: 9, height: 0) : .zero",
+        ])
+    }
 }

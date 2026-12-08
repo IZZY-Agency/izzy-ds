@@ -79,7 +79,7 @@ struct RuleConfig: Decodable {
 /// What an argument or declaration is checked against.
 struct ValueContext {
     /// Identifies the context in the name-resolution cache.
-    let key: String
+    var key: String
     let literals: Set<String>
     /// Colour arguments skip an expression rooted in a call to a non-raw capitalised type (acceptance rule 5).
     let skipsShapeRoots: Bool
@@ -94,6 +94,15 @@ struct ValueContext {
     var implicitOwners: Set<String> = []
     /// A position that holds a colour, where a token-only chain on a colour is one too (R4, R6).
     var acceptsColorChains: Bool = false
+    /// The labels of a `CGSize` / `CGPoint` / `.init` the position takes, each judged on its own.
+    var components: Set<String> = []
+
+    func judging(components: [String]) -> ValueContext {
+        var context = self
+        context.key += ":" + components.joined(separator: ",")
+        context.components = Set(components)
+        return context
+    }
 }
 
 /// The types an implicit member in a category's position is looked up on (L6): `.foregroundStyle(.status(on))`

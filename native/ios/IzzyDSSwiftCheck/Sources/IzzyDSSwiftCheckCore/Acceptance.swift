@@ -78,6 +78,12 @@ final class Acceptance {
         if let array = expr.as(ArrayExprSyntax.self) {
             return array.elements.allSatisfy { accepts($0.expression, context, path: path) }
         }
+        // A branch or name holding `CGSize(…)` / `CGPoint(…)` in a position that judges its components.
+        if !context.components.isEmpty, let call = expr.as(FunctionCallExprSyntax.self), isGeometryConstructor(call) {
+            return call.arguments.allSatisfy {
+                context.components.contains($0.label?.text ?? "") && accepts($0.expression, context, path: path)
+            }
+        }
         // Length positions: `EdgeInsets(…)` / `.init(…)` built from accepted values.
         if context.acceptsInsets, let call = expr.as(FunctionCallExprSyntax.self), isInsetsConstructor(call) {
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
@@ -817,6 +823,12 @@ func initializedType(_ call: FunctionCallExprSyntax) -> String? {
 }
 
 /// `EdgeInsets(…)`, `EdgeInsets.init(…)` or, in a length position, `.init(…)`.
+func isGeometryConstructor(_ call: FunctionCallExprSyntax) -> Bool {
+    if ["CGSize", "CGPoint"].contains(constructedType(call)) { return true }
+    guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
+    return member.base == nil && member.declName.baseName.text == "init"
+}
+
 func isInsetsConstructor(_ call: FunctionCallExprSyntax) -> Bool {
     if ["EdgeInsets", "UIEdgeInsets", "NSDirectionalEdgeInsets"].contains(constructedType(call)) { return true }
     guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }

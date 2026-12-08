@@ -39,7 +39,7 @@
     { "kind": "modifier", "names": ["offset"], "arguments": [
       { "label": "x", "category": "spacing" },
       { "label": "y", "category": "spacing" },
-      { "unlabeled": "first", "category": "spacing" }
+      { "unlabeled": "first", "category": "spacing", "components": ["width", "height", "x", "y"] }
     ] },
     { "kind": "modifier", "names": ["font"], "arguments": [
       { "unlabeled": "first", "category": "typography" }

@@ -170,7 +170,8 @@ private final class UseRuleVisitor: SyntaxVisitor {
 
     /// What a rule finds unaccepted in a call: arguments, array elements, or elements' `label:` arguments.
     private func violations(_ rule: RuleConfig.ArgumentRule, in call: FunctionCallExprSyntax) -> [ExprSyntax] {
-        let valueContext = rules.context(for: rule.category, label: rule.label)
+        let plain = rules.context(for: rule.category, label: rule.label)
+        let valueContext = rule.components.map(plain.judging) ?? plain
         let ignored = Set(rule.ignore ?? [])
         return selectedArguments(rule, in: call).filter { !isIgnored($0.expression, ignored) }.flatMap { argument -> [ExprSyntax] in
             let value = argument.expression
@@ -178,9 +179,9 @@ private final class UseRuleVisitor: SyntaxVisitor {
             if rule.enumLike == true {
                 return branchLeaves(value).filter { !isEnumLike($0) && !acceptance.accepts($0, valueContext) }
             }
-            // `CGSize(width:height:)`: each component is judged (`RectangleCornerInsets`).
+            // `CGSize(width:height:)`: each component is judged (`RectangleCornerInsets`, positional offsets).
             if let components = rule.components, let size = unwrapped(value).as(FunctionCallExprSyntax.self),
-               constructedType(size) == "CGSize" || size.calledExpression.as(MemberAccessExprSyntax.self).map({ $0.base == nil && $0.declName.baseName.text == "init" }) == true {
+               isGeometryConstructor(size) {
                 return size.arguments.filter { components.contains($0.label?.text ?? "") }.map(\.expression)
                     .filter { !acceptance.accepts($0, valueContext) }
             }
