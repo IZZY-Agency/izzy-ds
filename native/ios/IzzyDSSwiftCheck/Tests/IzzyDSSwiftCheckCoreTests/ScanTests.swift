@@ -350,6 +350,31 @@ private func skipLines(_ file: ScanFile) -> [Int] { file.skipped.map(\.line) }
         #expect(try !scanOne("import UIKit\nclass Model: Codable {}\n").uikitView)
     }
 
+    @Test func aLongModifierChainScansInLinearTime() throws { // N21
+        // test input: one chain of `.padding(…)` calls. Filtering a syntax collection rebuilt the tree from the call to the
+        // root, as deep as the chain, so the walk was quadratic (release build: 2,000 calls 0.45 s, 20,000 calls 45.7 s).
+        // Four times the calls must take well under 16 times as long (quadratic); linear is about 4.
+        @Sendable func seconds(_ calls: Int) throws -> Double {
+            let chain = (0..<calls).map { ".padding(\($0 % 50))" }.joined()
+            let started = Date()
+            let file = try scanOne("import SwiftUI\nlet v = Text(\"a\")\(chain)\n")
+            #expect(file.values.count == calls)
+            return Date().timeIntervalSince(started)
+        }
+        // Swift Testing's threads have small stacks and a deep tree needs a deep one, as on the binary's main thread.
+        nonisolated(unsafe) var times: Result<(Double, Double), Error>?
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            times = Result { _ = try seconds(200); return (try seconds(1_500), try seconds(6_000)) }
+            done.signal()
+        }
+        thread.stackSize = 64 << 20
+        thread.start()
+        done.wait()
+        let (small, large) = try #require(times).get()
+        #expect(large < 8 * small, "1,500 calls: \(small) s; 6,000 calls: \(large) s")
+    }
+
     // MARK: the request
 
     @Test func malformedRequestsAreRefused() throws {

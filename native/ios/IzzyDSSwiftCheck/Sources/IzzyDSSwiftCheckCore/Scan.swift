@@ -413,7 +413,9 @@ private final class LiteralScanner: SyntaxVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let arguments = node.arguments
-        let unlabeled = arguments.filter { $0.label == nil }
+        // An array, not `arguments.filter`: filtering a syntax collection builds a new tree from the call to the root,
+        // as deep as a modifier chain, which made the walk quadratic in the chain's length (review codex-1, N21).
+        let unlabeled = Array(arguments).filter { $0.label == nil }
         if let name = frameworkName(node.calledExpression) {
             switch name {
             case "Color", "UIColor": colorCall(node, uikit: name == "UIColor")
