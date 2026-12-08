@@ -5,9 +5,12 @@
 import { yamlScalar } from '../../../core/escape.js';
 import type { Level } from '../../../core/types.js';
 
-// A number literal that is not zero (`12`, `0.5`, `-8`, `1_000`), and never `0`, `0.0` or `-0`: the checker accepts zero
-// in every numeric position (Acceptance.swift `isZero`, ruling R3), so these rules must not flag it (review codex-1, V11).
-const NON_ZERO = String.raw`-?0*(?:[1-9]|\.0*[1-9])`;
+// A number literal that is not zero (`12`, `0.5`, `-8`), and never `0`, `0.0` or `-0`: the checker accepts zero in every
+// numeric position (Acceptance.swift `isZero`, ruling R3), so these rules must not flag it (review codex-1, V11). It is
+// the whole argument: a standalone literal followed (spaces and line breaks allowed) by `,` or `)`. An expression
+// (`0.5 * geometry.size.width`, which the checker accepts) and a spelling this pattern does not know (`1e3`, `0x10`,
+// `1_000`) are the checker's to judge (review codex-2, W06).
+const NON_ZERO = String.raw`-?(?=[0-9.]*[1-9])[0-9]+(?:\.[0-9]+)?(?=\s*[,)])`;
 // The argument list before a label, inside the call the rule is about: at most 300 characters and no parenthesis, so
 // the regex engine never scans further than that from one place (linear on a long line with no closing parenthesis,
 // V14), and a label inside a nested call or a parenthesised argument is not counted (the checker still sees it).

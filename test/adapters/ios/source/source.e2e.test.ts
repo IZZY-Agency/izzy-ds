@@ -134,6 +134,30 @@ describe.runIf(ready)('the iOS source stage with the real SwiftLint and checker 
     ]);
   }, 120_000);
 
+  it('a number counts only as the whole argument: an expression or another spelling is the checker\'s (W06)', async () => {
+    const file = write('probe/Standalone.swift', [
+      '// test input: probes for the standalone-literal rule',
+      'import SwiftUI',
+      'let a = Text("x").frame(width: 0.5 * geometry.size.width)',
+      'let b = Text("x").frame(width: geometry.size.width * 0.5)',
+      'let c = Text("x").frame(width: 12)',
+      'let d = Text("x").frame(width: 12, height: 8)',
+      'let e = Text("x").frame(',
+      '    width: 12',
+      ')',
+      'let f = Text("x").frame(width: 1e3).padding(0x10).padding(1_000)',
+      'let g = Text("x").padding(8 + inset).cornerRadius(4 * scale)',
+      'let h = Text("x").padding(.horizontal, 8).cornerRadius(4)',
+      'let i = VStack(spacing: 2 * gap) { Text("x") }',
+      '',
+    ].join('\n'));
+    const { swiftlint } = await judge([file]);
+    expect(at(swiftlint)).toEqual([
+      [5, 'ios/lint-raw-frame'], [6, 'ios/lint-raw-frame'], [6, 'ios/lint-raw-frame'], [8, 'ios/lint-raw-frame'],
+      [12, 'ios/lint-raw-padding'], [12, 'ios/lint-raw-radius'],
+    ]);
+  }, 120_000);
+
   it('a long line with no closing parenthesis is linted in linear time (V14)', async () => {
     const file = write('probe/Long.swift', `// test input: one 520 kB line\nlet s = "${'.frame(width .custom(size '.repeat(20_000)}"\nlet f = Text("x").frame(width: 12)\n`);
     const started = Date.now();

@@ -41,7 +41,7 @@ describe('swiftlintConfigYaml', () => {
   // with the real SwiftLint is in source.e2e.test.ts.
   it('keeps each regex byte for byte', () => {
     const byId = Object.fromEntries(IZZY_SWIFTLINT_RULES.map((r) => [r.id, r.regex]));
-    const num = String.raw`-?0*(?:[1-9]|\.0*[1-9])`;
+    const num = String.raw`-?(?=[0-9.]*[1-9])[0-9]+(?:\.[0-9]+)?(?=\s*[,)])`;
     expect(byId).toEqual({
       izzy_ds_color_literal: String.raw`\b(UI)?Color\(\s*(red|hue|white|hex|displayP3Red|\.sRGB|\.displayP3)\b|#colorLiteral`,
       izzy_ds_font_size: String.raw`\b(?:size)(?<=\.font\(\s{0,20}(?:Font)?\.(?:system|custom)\([^()]{0,300}(?:size))\s*:\s*` + num,
@@ -53,10 +53,13 @@ describe('swiftlintConfigYaml', () => {
     });
   });
 
-  it('never matches zero, and matches every other number literal (JavaScript regex, same syntax for these parts)', () => {
-    const num = new RegExp(String.raw`^-?0*(?:[1-9]|\.0*[1-9])`);
-    for (const zero of ['0', '0.0', '-0', '00', '0.00']) expect(num.test(zero)).toBe(false);
-    for (const n of ['1', '12', '0.5', '-8', '1_000', '10', '0.05']) expect(num.test(n)).toBe(true);
+  // Review codex-2, W06: a number counts only as the whole argument, a standalone literal followed by `,` or `)`; an
+  // expression or a spelling the pattern does not know is the checker's (JavaScript regex, same syntax for these parts).
+  it('matches a standalone non-zero literal only: never zero, an expression or another spelling', () => {
+    const num = new RegExp(String.raw`^(?:-?(?=[0-9.]*[1-9])[0-9]+(?:\.[0-9]+)?(?=\s*[,)]))`);
+    for (const zero of ['0)', '0.0)', '-0,', '00)', '0.00 )']) expect(num.test(zero)).toBe(false);
+    for (const n of ['1)', '12,', '0.5)', '-8)', '10 )', '0.05,', '12\n)']) expect(num.test(n)).toBe(true);
+    for (const other of ['0.5 * w)', '12 + x,', '1e3)', '0x10)', '1_000)', '12.)', '3.width)', '12']) expect(num.test(other)).toBe(false);
   });
 });
 
