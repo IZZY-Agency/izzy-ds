@@ -12,8 +12,8 @@
 // - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
 //   Kotlin file whose detekt run didn't complete), `fail` only.
 // - android:source:copy:<file>: copy.ts.
-// A check that could not run is an `error`, never a `pass`. Reports go to a fresh folder per run, which is removed
-// afterwards, so a report is never one an earlier run left; Lint is told to write its report there too.
+// A check that could not run is an `error`, never a `pass`. Reports go to a fresh folder per run, made by the run itself
+// and removed afterwards, so a report is never one an earlier run left; Lint is told to write its report there too.
 import { randomBytes } from 'node:crypto';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -21,7 +21,7 @@ import path from 'node:path';
 import type { AdapterContext } from '../../core/adapter.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
-import { readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { mkdirSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
@@ -31,7 +31,7 @@ import type { Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
 import { locateJava, probeJava, type JavaCandidate } from './java.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
-import { findingRuleId, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
+import { findingRuleId, lintRecordProblem, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
 import { COMPOSE_LINTS_IDS, findKotlinSuppressions, findXmlSuppressions, suppressionIds } from './suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type Engine, type ExternalTool } from './tools.js';
 import { loadMaterialRoles, MATERIAL_ROLES_FILE } from './tokens/output.js';
@@ -52,6 +52,7 @@ export interface SourceDeps {
 export const CHUNK_SIZE = 400;
 export const RUNS_DIR = '.izzy-ds/cache/android/runs';
 const UNPARSABLE = 'IzzyDs.DsUnparsableSource';
+const LINT_REPORT = 'lint-results.xml';
 const STDERR_LINES = 40;
 
 const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding[] = [], detail?: string): CheckUnitResult => ({
@@ -156,6 +157,23 @@ const processGone = (pid: number) => {
   }
 };
 
+/**
+ * Makes the run folder `rel` and returns its real path (T06). Its parents may be there already; the folder itself must
+ * not (EEXIST): a run never takes over a folder it did not make.
+ */
+export async function makeRunDir(root: string, rel: string): Promise<string> {
+  const parts = rel.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const parent = parts.slice(0, i).join('/');
+    if ((await stat(path.join(root, parent)).catch(() => null))?.isDirectory()) continue; // mkdirSafe below keeps it contained
+    await mkdirSafe(root, parent).catch((err: unknown) => {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; // another run made it just now
+    });
+  }
+  await mkdirSafe(root, rel);
+  return realpath(path.join(root, rel));
+}
+
 export async function sweepRuns(root: string): Promise<void> {
   let names: string[];
   try {
@@ -258,6 +276,7 @@ class Stage {
   private trustedJava: { candidate: JavaCandidate; id: string } | undefined;
   private javaRefused: string | undefined;
   private ymls = new Map<Engine, string>();
+  private folder: Promise<string> | undefined;
 
   constructor(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps, cli: string, realRoot: string) {
     this.ctx = ctx;
@@ -345,9 +364,35 @@ class Stage {
     return { cli, plugins: [rules, ...packs] };
   }
 
+  /** This run's folder, made once, by this run (makeRunDir); its real path. */
+  runFolder(): Promise<string> {
+    this.folder ??= makeRunDir(this.ctx.root, this.runDir);
+    return this.folder;
+  }
+
+  /**
+   * Removes the folder this run made, if it made one. A clean-up that fails (the folder was replaced) never replaces
+   * what the run found; a later run sweeps what is left (T06).
+   */
+  async removeRunFolder(): Promise<void> {
+    await this.folder?.then(() => removeTreeSafe(this.ctx.root, this.runDir)).catch(() => undefined);
+  }
+
+  /** A file a tool left in the run folder, read only as a regular file, not a link, that really is in that folder (T06). */
+  async readRunFile(name: string): Promise<string> {
+    const rel = `${this.runDir}/${name}`;
+    const abs = path.join(this.realRoot, rel);
+    const st = await lstat(abs);
+    if (!st.isFile()) throw new Error(`${rel} is ${st.isSymbolicLink() ? 'a link' : 'not a regular file'}, so it was not read`);
+    const real = await realpath(abs);
+    if (real !== path.join(await this.runFolder(), name)) throw new Error(`${rel} resolves to ${real}, outside the run folder, so it was not read`);
+    return readTextSafe(this.ctx.root, rel);
+  }
+
   async yml(engine: Engine, text: string): Promise<string> {
     const rel = `${this.runDir}/detekt-${engine}.yml`;
     if (!this.ymls.has(engine)) {
+      await this.runFolder();
       await writeFileSafe(this.ctx.root, rel, text);
       this.ymls.set(engine, rel);
     }
@@ -533,7 +578,9 @@ const engineVersion = (stage: { tools: readonly ExternalTool[] }, engine: Engine
  * invocation, `error` when Lint could not run or its report proves nothing, else `pass` with no findings; and
  * `android:source:lint:<file>`, `fail`, for every finding in a repository file of that invocation, whether or not the
  * file was in the requested list and whether or not the invocation is an `error`. No file is `pass` on its own. Lint writes its XML report where the kit's Gradle plugin
- * is told to (`-Pizzyds.lintOut`, an absolute path in this run's folder), so only this run's report is ever read.
+ * is told to (`-Pizzyds.lintOut`, an absolute path in this run's folder, made before Gradle starts), so only this run's
+ * report is ever read. The plugin then records beside it what it applied (lintRecordProblem); without a record of exactly
+ * what was asked the report proves nothing and gives nothing.
  */
 async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   const { ctx, deps } = stage;
@@ -548,19 +595,25 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   if (module.split(':').every((s) => s === '')) return fail(`platforms.android.options.module is ${JSON.stringify(module)}; name the app module, such as ":app"`);
   const java = await stage.javaFor();
   if ('problem' in java) return fail(java.problem);
-  const report = `${stage.runDir}/lint-results.xml`;
-  const checks = ['HardcodedText', ...(composeLints ? COMPOSE_LINTS_IDS : [])].join(',');
+  const report = `${stage.runDir}/${LINT_REPORT}`;
+  const record = `${report}.run.json`;
+  const checks = ['HardcodedText', ...(composeLints ? COMPOSE_LINTS_IDS : [])];
   const task = `${module}:lint${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
   const args = [
     ...gradle.args,
     task,
     '-Pizzyds.lint=true',
-    `-Pizzyds.lintChecks=${checks}`,
+    `-Pizzyds.lintChecks=${checks.join(',')}`,
     `-Pizzyds.lintOut=${path.join(stage.realRoot, report)}`,
     '-Pandroid.experimental.lint.defaultBaselineConvention=false',
     // the plugin adds compose-lint-checks to Lint's classpath for this; without it Lint ignores the ids asked for
     ...(composeLints ? ['-Pizzyds.composeLints=true'] : []),
   ];
+  try {
+    await stage.runFolder();
+  } catch (err) {
+    return fail(`can't make this run's folder ${stage.runDir}: ${errorText(err)}`);
+  }
   const launch = await stage.javaLaunchable();
   if (launch !== null) return fail(launch);
   const r = await deps.run(gradle.command, args, {
@@ -570,11 +623,24 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   });
   if (r.timedOut) return fail(`${gradlew} ${task} timed out after ${timeouts.gradleMinutes} min; raise platforms.android.options.timeouts.gradleMinutes`);
   if (r.code !== 0) return fail(`${gradlew} ${task} exited with ${r.code ?? 'no code'}:\n${lastLines(r.stderr)}`);
+  let ran: string;
+  try {
+    ran = await stage.readRunFile(`${LINT_REPORT}.run.json`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return fail(`can't read the record of the Lint run: ${errorText(err)}`);
+    return fail(
+      `the izzy-ds Android kit in .izzy-ds/android is older than the running izzy-ds: ${gradlew} ${task} succeeded but ` +
+        `wrote no record of what Lint ran at ${record}; run ${stage.cli} update`,
+    );
+  }
+  const asked = { module: module.startsWith(':') ? module : `:${module}`, variant, checks, composeLints };
+  const differs = lintRecordProblem(ran, asked);
+  if (differs !== null) return fail(`the record of the Lint run, ${record}, ${differs}`);
   let text: string;
   try {
-    text = await readTextSafe(ctx.root, report);
+    text = await stage.readRunFile(LINT_REPORT);
   } catch (err) {
-    return fail(`${gradlew} ${task} succeeded but wrote no report at ${report} (${errorText(err)}); the izzy-ds Gradle plugin writes it where -Pizzyds.lintOut says`);
+    return fail(`${gradlew} ${task} succeeded but wrote no readable report at ${report} (${errorText(err)}); the izzy-ds Gradle plugin writes it where -Pizzyds.lintOut says`);
   }
   let parsed;
   try {
@@ -617,7 +683,6 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
 
   await sweepRuns(ctx.root);
   const stage = new Stage(ctx, deps, await cliCommand(ctx.root, ctx.config.packageDir), await realpath(ctx.root));
-  if (await lstat(path.join(ctx.root, stage.runDir)).catch(() => null)) throw new Error(`${stage.runDir} already exists; a run folder is never reused`);
   let done = new Set<string>();
   try {
     if (kotlin.length > 0) {
@@ -627,7 +692,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
     }
     if (ctx.tier !== 'edit' && (xml.length > 0 || (ctx.options.composeLints && kotlin.length > 0))) units.push(...(await lintUnits(stage)));
   } finally {
-    await removeTreeSafe(ctx.root, stage.runDir);
+    await stage.removeRunFolder();
   }
 
   for (const [f, found] of suppressions) {

@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
 
 export interface ToolFinding {
@@ -240,6 +241,43 @@ export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Par
     out.findings.push(finding);
   }
   return out;
+}
+
+/**
+ * The record the kit's Gradle plugin writes beside the Lint report, after it (`<lintOut>.run.json`): what the plugin
+ * applied in that invocation. Without it an empty report can't be told from one for another module or variant, or from a
+ * kit that ignored what it was asked (T03).
+ */
+const lintRecordSchema = z.strictObject({
+  version: z.literal(1),
+  module: z.string(),
+  variant: z.string(),
+  checks: z.array(z.string()),
+  composeLints: z.boolean(),
+});
+export type LintRun = Omit<z.infer<typeof lintRecordSchema>, 'version'>;
+
+/** Why the record `text` doesn't say Lint ran what was `asked` (the checks as a set), or null. */
+export function lintRecordProblem(text: string, asked: LintRun): string | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch (err) {
+    return `is not JSON (${(err as Error).message})`;
+  }
+  const parsed = lintRecordSchema.safeParse(doc);
+  if (!parsed.success) {
+    return `is not the record the izzy-ds Gradle plugin writes (${parsed.error.issues.map((i) => `${i.path.join('.') || 'record'}: ${i.message}`).join('; ')})`;
+  }
+  const ran = parsed.data;
+  const differs = (['module', 'variant', 'composeLints'] as const)
+    .filter((k) => ran[k] !== asked[k])
+    .map((k) => `${k} is ${JSON.stringify(ran[k])}, not ${JSON.stringify(asked[k])}`);
+  const lacking = asked.checks.filter((c) => !ran.checks.includes(c));
+  const added = ran.checks.filter((c) => !asked.checks.includes(c));
+  if (lacking.length > 0) differs.push(`checks lack ${lacking.join(', ')}`);
+  if (added.length > 0) differs.push(`checks add ${added.join(', ')}`);
+  return differs.length === 0 ? null : `says Lint did not run what was asked: ${differs.join('; ')}`;
 }
 
 const IZZY_RULES: Record<string, string> = {

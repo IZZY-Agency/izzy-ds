@@ -3,7 +3,7 @@
 // cached tools are small files pinned by their own digests (a test seam, `SourceDeps.tools`), so verifiedToolPath runs
 // for real. The real-engine run is test/adapters/android/source.real.test.ts.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,7 +15,7 @@ import { javaLauncherName } from '../../../src/adapters/android/java.js';
 import { gradleLaunch } from '../../../src/adapters/android/gradle.js';
 import { androidOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { renderDetektYaml } from '../../../src/adapters/android/detekt-config.js';
-import { COMMAND_CHARS_WIN32, detektArgs, detektChunks, INPUT_BYTES_POSIX, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
+import { COMMAND_CHARS_WIN32, detektArgs, detektChunks, INPUT_BYTES_POSIX, makeRunDir, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
 import { COMPOSE_LINTS_IDS } from '../../../src/adapters/android/suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, type Engine, type ExternalTool } from '../../../src/adapters/android/tools.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -109,7 +109,21 @@ interface DetektReply { code?: number; sarif?: string | null; stderr?: string; t
 interface FakeOptions {
   javaBanner?: string;
   detekt?: (engine: Engine, files: string[]) => DetektReply;
-  gradle?: (args: string[]) => { code?: number; xml?: string | null; stderr?: string };
+  gradle?: (args: string[]) => { code?: number; xml?: string | null; stderr?: string; record?: ((applied: LintRecord) => unknown) | null };
+}
+// What the kit's Gradle plugin records beside the report, after it: what it applied. The fake records what it was asked,
+// unless a test changes it (test input).
+interface LintRecord { version: number; module: string; variant: string; checks: string[]; composeLints: boolean }
+function askedOf(args: string[]): LintRecord {
+  const prop = (name: string) => args.find((a) => a.startsWith(`-P${name}=`))?.slice(name.length + 3);
+  const [, module, variant] = /^(.*):lint([A-Z].*)$/.exec(args.find((a) => /:lint[A-Z]/.test(a))!)!;
+  return {
+    version: 1,
+    module: module!.startsWith(':') ? module! : `:${module!}`,
+    variant: variant!.charAt(0).toLowerCase() + variant!.slice(1),
+    checks: prop('izzyds.lintChecks')!.split(','),
+    composeLints: prop('izzyds.composeLints') === 'true',
+  };
 }
 const engineOf = (cli: string): Engine => (cli.includes('2.0.0-alpha.6') ? 'v2' : 'v1');
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1]!;
@@ -139,9 +153,11 @@ function fake(o: FakeOptions = {}): { run: Runner; calls: Call[] } {
     if (path.basename(cmd) === 'gradlew') {
       const reply = o.gradle?.(args) ?? {};
       const out = args.find((a) => a.startsWith('-Pizzyds.lintOut='))?.slice('-Pizzyds.lintOut='.length);
-      if (reply.xml !== null && out !== undefined) {
-        mkdirSync(path.dirname(out), { recursive: true });
-        writeFileSync(out, reply.xml ?? '<?xml version="1.0" encoding="UTF-8"?>\n<issues format="6" by="lint 9.4.1">\n</issues>\n');
+      // no mkdir: the stage makes the run folder before Gradle starts
+      if (reply.xml !== null && out !== undefined) writeFileSync(out, reply.xml ?? '<?xml version="1.0" encoding="UTF-8"?>\n<issues format="6" by="lint 9.4.1">\n</issues>\n');
+      if (reply.record !== null && out !== undefined) {
+        const record = (reply.record ?? ((applied: LintRecord) => applied))(askedOf(args));
+        writeFileSync(`${out}.run.json`, typeof record === 'string' ? record : JSON.stringify(record));
       }
       return ok({ code: reply.code ?? 0, stderr: reply.stderr ?? '' });
     }
@@ -767,6 +783,111 @@ describe('runAndroidSource: Lint', () => {
     const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
     expect(byUnit(units, 'android:source:lint:app/src/main/res/layout/a.xml')).toBeUndefined();
     expect(byUnit(units, 'android:source:paths')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('src/main/res/layout/a.xml') });
+  });
+
+  const INVOCATION = 'android:source:lint::app:debug';
+  const A_XML = 'app/src/main/res/layout/a.xml';
+  const hardcoded = () => lintXml(`<issue id="HardcodedText" message="Hardcoded string"><location file="${path.join(root, A_XML)}" line="1"/></issue>`); // test input
+  const outOf = (args: string[]) => args.find((a) => a.startsWith('-Pizzyds.lintOut='))!.slice('-Pizzyds.lintOut='.length);
+  const lintRun = async (gradle: NonNullable<FakeOptions['gradle']>, options: Record<string, unknown> = {}) =>
+    runAndroidSource(ctx({ tier: 'pr', options }), deps(fake({ gradle }).run));
+
+  it('T03: a record of what was asked passes, in any order of checks and for a module written without its colon', async () => {
+    withGradle();
+    const reversed = await lintRun(() => ({ record: (r) => ({ ...r, checks: [...r.checks].reverse() }) }), { composeLints: true });
+    expect(byUnit(reversed, INVOCATION)).toMatchObject({ outcome: 'pass' });
+    const bare = await lintRun(() => ({}), { module: 'app' });
+    expect(byUnit(bare, 'android:source:lint:app:debug')).toMatchObject({ outcome: 'pass' });
+  });
+
+  it('T03: no record after a successful run means the installed kit is older: update it', async () => {
+    withGradle();
+    const units = await lintRun(() => ({ xml: hardcoded(), record: null }));
+    expect(byUnit(units, INVOCATION)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/\.izzy-ds\/android[^]*older than the running izzy-ds[^]*run .*izzy-ds\S* update/) });
+    expect(byUnit(units, `android:source:lint:${A_XML}`)).toBeUndefined(); // a report nobody vouches for routes nothing
+  });
+
+  it('T03: a record that differs from what was asked is an error naming the difference', async () => {
+    withGradle();
+    const cases: [string, (r: LintRecord) => unknown, RegExp][] = [
+      ['module', (r) => ({ ...r, module: ':lib' }), /module is ":lib", not ":app"/],
+      ['variant', (r) => ({ ...r, variant: 'release' }), /variant is "release", not "debug"/],
+      ['a check short', (r) => ({ ...r, checks: r.checks.slice(1) }), /checks lack HardcodedText/],
+      ['a check more', (r) => ({ ...r, checks: [...r.checks, 'UnusedResources'] }), /checks add UnusedResources/],
+      ['composeLints', (r) => ({ ...r, composeLints: true }), /composeLints is true, not false/],
+    ];
+    for (const [name, change, why] of cases) {
+      const units = await lintRun(() => ({ xml: hardcoded(), record: change }));
+      expect(byUnit(units, INVOCATION), name).toMatchObject({ outcome: 'error', detail: expect.stringMatching(why) });
+      expect(byUnit(units, `android:source:lint:${A_XML}`), name).toBeUndefined();
+    }
+  });
+
+  it('T03: a record that is not the record the kit writes is an error', async () => {
+    withGradle();
+    const bad: ((r: LintRecord) => unknown)[] = [
+      () => 'not JSON',
+      (r) => ({ ...r, version: 2 }),
+      (r) => ({ ...r, extra: true }),
+      (r) => ({ ...r, checks: 'HardcodedText' }),
+      ({ composeLints: _, ...r }) => r,
+    ];
+    for (const record of bad) {
+      const units = await lintRun(() => ({ record }));
+      expect(byUnit(units, INVOCATION), String(record)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/lint-results\.xml\.run\.json/) });
+    }
+  });
+
+  it('T06: the run folder is there, empty, before Gradle starts; a folder that exists is never taken over', async () => {
+    withGradle();
+    let atLaunch: string[] | undefined;
+    const gradle = (args: string[]) => {
+      atLaunch = readdirSync(path.dirname(outOf(args)));
+      return {};
+    };
+    // only XML in scope, so no detekt run has put anything there first
+    const units = await runAndroidSource(ctx({ tier: 'pr', scope: { all: false, files: [A_XML], components: [] } }), deps(fake({ gradle }).run));
+    expect(atLaunch).toEqual([]);
+    expect(byUnit(units, INVOCATION)).toMatchObject({ outcome: 'pass' });
+    const taken = '.izzy-ds/cache/android/runs/taken';
+    mkdirSync(path.join(root, taken), { recursive: true });
+    await expect(makeRunDir(root, taken)).rejects.toMatchObject({ code: 'EEXIST' });
+    await expect(makeRunDir(root, '.izzy-ds/cache/android/runs/fresh')).resolves.toBe(path.join(root, '.izzy-ds/cache/android/runs/fresh'));
+  });
+
+  it.skipIf(process.platform === 'win32')('T06: a report or a record that is a link or not a file is not read', async () => {
+    withGradle();
+    const kept = 'kept.xml';
+    write(kept, hardcoded()); // a report and a record that would pass, elsewhere in the repository (test input)
+    const record = { version: 1, module: ':app', variant: 'debug', checks: ['HardcodedText'], composeLints: false };
+    write(`${kept}.run.json`, JSON.stringify(record));
+    const plants: [string, (out: string) => void][] = [
+      ['report link', (out) => (writeFileSync(`${out}.run.json`, JSON.stringify(record)), symlinkSync(path.join(root, kept), out))],
+      ['record link', (out) => (writeFileSync(out, hardcoded()), symlinkSync(path.join(root, `${kept}.run.json`), `${out}.run.json`))],
+      ['report folder', (out) => (writeFileSync(`${out}.run.json`, JSON.stringify(record)), mkdirSync(out))],
+    ];
+    for (const [name, plant] of plants) {
+      const units = await lintRun((args) => (plant(outOf(args)), { xml: null, record: null }));
+      expect(byUnit(units, INVOCATION), name).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/a link|not a regular file/) });
+      expect(byUnit(units, `android:source:lint:${A_XML}`), name).toBeUndefined();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('T06: a run folder swapped for a link is not read, and the failed clean-up keeps that diagnostic', async () => {
+    withGradle();
+    const record = { version: 1, module: ':app', variant: 'debug', checks: ['HardcodedText'], composeLints: false };
+    write('elsewhere/lint-results.xml', hardcoded()); // test input
+    write('elsewhere/lint-results.xml.run.json', JSON.stringify(record));
+    let folder = '';
+    const units = await lintRun((args) => {
+      folder = path.dirname(outOf(args));
+      renameSync(folder, `${folder}.moved`);
+      symlinkSync(path.join(root, 'elsewhere'), folder);
+      return { xml: null, record: null };
+    });
+    expect(byUnit(units, INVOCATION)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/outside the run folder/) });
+    expect(byUnit(units, `android:source:lint:${A_XML}`)).toBeUndefined();
+    expect(existsSync(path.join(root, 'elsewhere/lint-results.xml'))).toBe(true);
   });
 
   it('Lint does not run without XML in scope and composeLints off', async () => {
