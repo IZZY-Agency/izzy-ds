@@ -139,3 +139,11 @@ describe('M07: a refusal inside one permutation names it', () => {
     expect(err!.token).toBe(err!.message.slice(0, err!.message.indexOf(':')));
   });
 });
+
+describe('M09: a square corner is valid', () => {
+  it('a zero radius on a Material shape role generates', async () => {
+    const model = await modelOf(fixtureSet({ extra: typographyTokens, radius: () => 0 })); // test input
+    expect(model.values[0]!.literals.get('radius.control')).toBe('0.dp');
+    expect(renderMaterialKt(model, options(), fixtureRoles())).toContain('extraSmall = RoundedCornerShape(DsRadius.control)');
+  });
+});

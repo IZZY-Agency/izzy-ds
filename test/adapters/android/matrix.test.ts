@@ -278,3 +278,17 @@ describe('M04: script and region are read from their BCP 47 positions, never fro
     expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain('@Preview(name = "izzy.dark.rtl.default.ar-EG-u-nu-latn", group = "izzy/dark", locale = "b+ar+EG+u+nu+latn"');
   });
 });
+
+describe('M08: a right-to-left source locale', () => {
+  it('both source rows are rtl, with the qualifier in the JSON and the Kotlin', () => {
+    const config = androidConfig({ sourceLocale: 'ar-EG', locales: ['ar-EG'] }); // test input
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), config, options());
+    const source = m.configs.filter((c) => c.config.locale === 'ar-EG');
+    expect(source.map((c) => [c.key, c.config.direction, c.qualifier])).toEqual([
+      ['izzy.dark.rtl.default.ar-EG', 'rtl', 'ar-rEG'],
+      ['izzy.dark.rtl.largest.ar-EG', 'rtl', 'ar-rEG'],
+    ]);
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens');
+    for (const c of source) expect(kt).toContain(`@Preview(name = "${c.key}", group = "izzy/dark", locale = "ar-rEG"`);
+  });
+});
