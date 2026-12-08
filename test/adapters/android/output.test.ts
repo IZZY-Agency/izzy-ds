@@ -149,4 +149,29 @@ describe('loadMaterialRoles and loadRenderMatrix', () => {
     await expect(loadRenderMatrix(root, config())).rejects.toThrow(RENDER_MATRIX_FILE);
     await expect(loadMaterialRoles(root, config())).rejects.toThrow(MATERIAL_ROLES_FILE);
   });
+
+  describe('a render matrix that cannot establish the units it asks for throws naming the file and the reason', () => {
+    // test inputs: the generated matrix, broken one way each
+    const cases: [string, (m: Record<string, unknown> & { configs: Record<string, unknown>[] }) => void, RegExp][] = [
+      ['a null row', (m) => { m.configs = [null as never]; }, /configs\.0/],
+      ['no configuration', (m) => { m.configs = []; }, /at least one configuration/],
+      ['an unknown tier', (m) => { m.configs[0]!.tiers = ['weekly']; }, /tiers/],
+      ['no tier', (m) => { m.configs[0]!.tiers = []; }, /tiers/],
+      ['an unknown engine', (m) => { m.configs[0]!.screenshotEngine = 'device'; }, /screenshotEngine/],
+      ['two rows with one key', (m) => { m.configs[1]!.key = m.configs[0]!.key; }, /twice/],
+      ['a key that does not name its configuration', (m) => { m.configs[0]!.key = 'izzy.light.ltr.default.fr'; }, /does not name/],
+      ['a brand the matrix does not list', (m) => { (m.configs[0]!.config as Record<string, unknown>).brand = 'gamma'; }, /gamma/],
+    ];
+    for (const [name, breakIt, why] of cases) {
+      it(name, async () => {
+        const { root, files } = await home('both');
+        const m = JSON.parse(text(files, `${ANDROID_DIST}/${RENDER_MATRIX_FILE}`)) as Record<string, unknown> & { configs: Record<string, unknown>[] };
+        breakIt(m);
+        writeFileSync(path.join(root, ANDROID_DIST, RENDER_MATRIX_FILE), JSON.stringify(m));
+        const load = loadRenderMatrix(root, config(fixtureRoles(), { role: 'both' }));
+        await expect(load).rejects.toThrow(RENDER_MATRIX_FILE);
+        await expect(load).rejects.toThrow(why);
+      });
+    }
+  });
 });

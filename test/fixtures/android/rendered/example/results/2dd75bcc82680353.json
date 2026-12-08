@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "run": "1765200000000-a1b2",
+  "engine": "jvm",
+  "component": "Button",
+  "state": "disabled",
+  "matrixKey": "izzy.dark.rtl.largest.ar-XB",
+  "screenshot": {
+    "path": "screenshots/2dd75bcc82680353.png",
+    "roborazzi": {
+      "type": "changed",
+      "diffPercentage": 0.42,
+      "golden": "src/test/screenshots/Button/disabled/izzy.dark.rtl.largest.ar-XB.png",
+      "actual": "build/outputs/roborazzi/Button/disabled/izzy.dark.rtl.largest.ar-XB_actual.png",
+      "compare": "build/outputs/roborazzi/Button/disabled/izzy.dark.rtl.largest.ar-XB_compare.png"
+    }
+  },
+  "a11y": [
+    {
+      "check": "TouchTargetSizeCheck",
+      "type": "ERROR",
+      "element": "ds.topbar.lang",
+      "message": "test input: this item's height is 30dp; consider making it at least 48dp"
+    }
+  ],
+  "a11yCompleted": true,
+  "a11yChecksRun": 14,
+  "pseudoApplied": true,
+  "error": null
+}

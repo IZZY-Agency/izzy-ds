@@ -587,11 +587,10 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   const { gradleRoot, module, variant, composeLints, timeouts } = ctx.options;
   const invocation = `android:source:lint:${module}:${variant}`;
   const fail = (detail: string) => [errorUnit(invocation, detail)];
-  const gradle = gradleLaunch(path.join(stage.realRoot, gradleRoot), deps.platform);
+  // the launcher proves the wrapper (a regular, executable file in a Gradle root inside the repository) before anything runs
+  const gradle = await gradleLaunch(path.join(stage.realRoot, gradleRoot), deps.platform, stage.realRoot);
   if (!gradle.ok) return fail(gradle.problem);
-  const gradlew = path.posix.join(gradleRoot, 'gradlew');
-  const st = await lstat(path.join(ctx.root, gradlew)).catch(() => null);
-  if (st === null || !st.isFile()) return fail(`${gradlew} not found: Lint runs through the project's Gradle wrapper (platforms.android.options.gradleRoot is ${JSON.stringify(gradleRoot)})`);
+  const gradlew = path.posix.join(gradleRoot, 'gradlew'); // the repository-relative name the messages below use
   if (module.split(':').every((s) => s === '')) return fail(`platforms.android.options.module is ${JSON.stringify(module)}; name the app module, such as ":app"`);
   const java = await stage.javaFor();
   if ('problem' in java) return fail(java.problem);
