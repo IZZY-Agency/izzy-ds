@@ -24,6 +24,8 @@
         "normal",
         "-izzy-ds-text-size",
         "largest",
+        "-izzy-ds-direction",
+        "rtl",
         "-NSShowNonLocalizedStrings",
         "YES",
         "-AppleLanguages",
@@ -35,7 +37,7 @@
         "-AppleTextDirection",
         "YES"
       ],
-      "expectedCanvas": "izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok",
+      "expectedCanvas": "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok",
       "minTarget": 44
     }
   ]

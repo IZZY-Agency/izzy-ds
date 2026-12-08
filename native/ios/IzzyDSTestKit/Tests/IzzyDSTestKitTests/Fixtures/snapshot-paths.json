@@ -1,0 +1,47 @@
+{
+  "rule": "test input for the shared path rule: <directory>/<enc(component)>/<enc(state)>.<enc(configKey)>.png, where enc writes every UTF-8 byte outside A-Z a-z 0-9 _ , - as % and two upper-case hex digits. It is not encodeURIComponent, which leaves . ! ~ * ' ( ) alone. Two units whose paths are equal ignoring case are a plan error (sameFile).",
+  "examples": [
+    {
+      "component": "Button",
+      "state": "disabled",
+      "configKey": "izzy,dark,rtl,largest,pseudo-rtl",
+      "path": "Button/disabled.izzy,dark,rtl,largest,pseudo-rtl.png"
+    },
+    {
+      "component": "Button",
+      "state": "focus--visible",
+      "configKey": "izzy,light,ltr,default,en",
+      "path": "Button/focus--visible.izzy,light,ltr,default,en.png"
+    },
+    {
+      "component": "Price Tag",
+      "state": "v2.0",
+      "configKey": "izzy,light,ltr,default,en",
+      "path": "Price%20Tag/v2%2E0.izzy,light,ltr,default,en.png"
+    },
+    {
+      "component": "Button",
+      "state": "état",
+      "configKey": "izzy,light,ltr,default,fr",
+      "path": "Button/%C3%A9tat.izzy,light,ltr,default,fr.png"
+    },
+    {
+      "component": "..",
+      "state": ".",
+      "configKey": "izzy,light,ltr,default,en",
+      "path": "%2E%2E/%2E.izzy,light,ltr,default,en.png"
+    }
+  ],
+  "sameFile": [
+    {
+      "component": "TextField",
+      "state": "default",
+      "configKey": "izzy,light,ltr,default,en"
+    },
+    {
+      "component": "Textfield",
+      "state": "default",
+      "configKey": "izzy,light,ltr,default,en"
+    }
+  ]
+}

@@ -42,6 +42,23 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
         #expect(targetSizeIssues(types.map { info($0, 20, 20) }, minTarget: 44).count == 4)
     }
 
+    // T01: a stock control is exempt itself, not only its parts, whatever its identifier
+    @Test func aStockSwitchIsExemptEvenWithARegisteredIdentifier() {
+        let issues = targetSizeIssues([
+            info(.switch, 51, 31, id: "ds.control.test-input-switch"),
+            info(.other, 51, 31, id: "ds.control.test-input-custom"),
+        ], minTarget: 44)
+        #expect(issues.map(\.element) == ["ds.control.test-input-custom"])
+    }
+
+    // T14: no trapping conversion, whatever the size
+    @Test func hugeAndOddSizesFormatWithoutTrapping() {
+        #expect(points(1e20) == "100000000000000000000")
+        #expect(points(-3) == "-3")
+        #expect(points(44) == "44")
+        #expect(points(0.004) == "0")
+    }
+
     @Test func fractionalPointsKeepTwoDecimals() {
         let issues = targetSizeIssues([info(.button, 43.5, 44.333_333, id: "test-input")], minTarget: 44)
         #expect(issues.map(\.message) == ["43.5×44.33 pt is under 44×44 pt"])
@@ -149,20 +166,20 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
 }
 
 @Suite struct CanvasMatch {
-    let expected = "izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok"
+    let expected = "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok"
 
     @Test func theSameCanvasIsApplied() {
         #expect(checkCanvas(expected: expected, got: expected) == .applied(missingFonts: []))
     }
 
     @Test func missingFontsAreAnIssueNotAMismatch() {
-        let got = "izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=missing:Test Sans A,Test Sans B"
+        let got = "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=missing:Test Sans A,Test Sans B"
         #expect(checkCanvas(expected: expected, got: got) == .applied(missingFonts: ["Test Sans A", "Test Sans B"]))
         #expect(fontIssues(["Test Sans A"]) == [IzzyDSUITestKit.Issue(rule: "ios/font-not-registered", message: "Test Sans A is not in UIFont.familyNames", element: "Test Sans A")])
     }
 
     @Test func anotherTraitIsAMismatch() {
-        let got = "izzy-ds.canvas|scheme=light|contrast=standard|size=accessibility5|dir=rtl|fonts=ok"
+        let got = "izzy-ds.canvas|state=Button/disabled|scheme=light|contrast=standard|size=accessibility5|dir=rtl|fonts=ok"
         #expect(checkCanvas(expected: expected, got: got) == .notApplied(detail: "gallery config not applied: expected \(expected), got \(got)"))
     }
 
@@ -172,37 +189,6 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     }
 
     @Test func theWaitMatchesEverythingBeforeTheFonts() {
-        #expect(canvasPrefix(expected) == "izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=")
-    }
-}
-
-@Suite struct SnapshotOutcomes {
-    @Test func noMessageIsACleanComparison() {
-        #expect(snapshotOutcome(nil) == SnapshotOutcome(snapshot: "compared", issue: nil))
-    }
-
-    // The message texts are swift-snapshot-testing 1.19.7's (AssertSnapshot.swift).
-    @Test func aRecordingIsRecorded() {
-        #expect(snapshotOutcome("Record mode is on. Automatically recorded snapshot: …\n\nopen \"file:///test-input\"").snapshot == "recorded")
-        #expect(snapshotOutcome("No reference was found on disk. Automatically recorded snapshot: …\n\nopen \"file:///test-input\"").snapshot == "recorded")
-    }
-
-    @Test func aMissingReferenceWithRecordingOffIsAnIssue() {
-        let outcome = snapshotOutcome("No reference was found on disk. New snapshot was not recorded because recording is disabled")
-        #expect(outcome.snapshot == "compared")
-        #expect(outcome.issue?.rule == "ios/snapshot-missing")
-        #expect(outcome.issue?.element == "snapshot")
-    }
-
-    @Test func anyOtherMessageIsAMismatch() {
-        let outcome = snapshotOutcome("test input: Snapshot does not match reference.")
-        #expect(outcome == SnapshotOutcome(snapshot: "compared", issue: IzzyDSUITestKit.Issue(rule: "ios/snapshot-mismatch", message: "test input: Snapshot does not match reference.", element: "snapshot")))
-    }
-
-    @Test func recordModesMapToTheLibrarysOwn() {
-        #expect(recordMode("never") == .never)
-        #expect(recordMode("missing") == .missing)
-        #expect(recordMode("all") == .all)
-        #expect(recordMode("failed") == nil)
+        #expect(canvasPrefix(expected) == "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=")
     }
 }

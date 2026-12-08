@@ -28,10 +28,10 @@ private func fixture(_ name: String) throws -> Data {
         #expect(unit.configKey == "izzy,dark,rtl,largest,pseudo-rtl")
         #expect(unit.launchArguments == [
             "-izzy-ds-gallery", "Button/disabled", "-izzy-ds-style", "dark", "-izzy-ds-contrast", "normal",
-            "-izzy-ds-text-size", "largest", "-NSShowNonLocalizedStrings", "YES", "-AppleLanguages", "(en)",
+            "-izzy-ds-text-size", "largest", "-izzy-ds-direction", "rtl", "-NSShowNonLocalizedStrings", "YES", "-AppleLanguages", "(en)",
             "-AppleLocale", "en", "-NSForceRightToLeftWritingDirection", "YES", "-AppleTextDirection", "YES",
         ])
-        #expect(unit.expectedCanvas == "izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok")
+        #expect(unit.expectedCanvas == "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok")
         #expect(unit.minTarget == 44)
     }
 
@@ -51,7 +51,7 @@ private func fixture(_ name: String) throws -> Data {
             UnitReport(
                 id: "ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl",
                 status: "error",
-                detail: "gallery config not applied: expected izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok, got izzy-ds.canvas|unknown-state",
+                detail: "gallery config not applied: expected izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok, got izzy-ds.canvas|unknown-state",
                 audits: [],
                 issues: [],
                 snapshot: "skipped"
@@ -71,9 +71,18 @@ private func fixture(_ name: String) throws -> Data {
         var second = first
         second.units.append(UnitReport(id: "b", status: "error", detail: "test input", audits: [], issues: [], snapshot: "skipped"))
         try second.write(to: path)
+        let replacedInode = try inode(path)
+        try second.write(to: path)
+        // T16: an atomic write replaces the file (a new inode); an in-place write would keep the old one
+        #expect(try inode(path) != replacedInode)
         let back = try JSONDecoder().decode(RunReport.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         #expect(back.units.map(\.id) == ["a", "b"])
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("run").path)
         #expect(leftovers == ["report.json"])
     }
+}
+
+private func inode(_ path: String) throws -> UInt64 {
+    let attributes = try FileManager.default.attributesOfItem(atPath: path)
+    return try #require((attributes[.systemFileNumber] as? NSNumber)?.uint64Value)
 }

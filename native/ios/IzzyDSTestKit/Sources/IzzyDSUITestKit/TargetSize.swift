@@ -8,7 +8,8 @@ let actionableTypes: Set<XCUIElement.ElementType> = [.button, .link, .textField,
 /// Elements inside a stock system control are exempt: the system manages their hit region.
 public func targetSizeIssues(_ elements: [ElementInfo], minTarget: Double) -> [Issue] {
     elements.compactMap { element in
-        guard !element.inSystemControl else { return nil }
+        // A stock system control is exempt itself, whatever its identifier, and so are its parts.
+        guard !element.inSystemControl, !systemControlTypes.contains(element.elementType) else { return nil }
         guard actionableTypes.contains(element.elementType) || element.identifier.hasPrefix("ds.control.") else { return nil }
         let width = Double(element.frame.width)
         let height = Double(element.frame.height)
@@ -22,11 +23,11 @@ public func targetSizeIssues(_ elements: [ElementInfo], minTarget: Double) -> [I
     }
 }
 
-/// Points rounded to two decimals, without trailing zeros: `44`, `43.5`, `44.33`.
+/// Points rounded to two decimals, without trailing zeros: `44`, `43.5`, `44.33`. No integer conversion,
+/// so no size can trap.
 func points(_ value: Double) -> String {
-    let rounded = (value * 100).rounded() / 100
-    if rounded == rounded.rounded() { return String(Int(rounded)) }
-    var text = String(format: "%.2f", rounded)
+    var text = String(format: "%.2f", value)
     while text.hasSuffix("0") { text.removeLast() }
-    return text
+    if text.hasSuffix(".") { text.removeLast() }
+    return text == "-0" ? "0" : text
 }

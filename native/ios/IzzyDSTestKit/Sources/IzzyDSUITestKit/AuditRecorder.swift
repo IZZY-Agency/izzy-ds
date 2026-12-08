@@ -32,19 +32,44 @@ public func auditTypes(expectedCanvas: String) -> XCUIAccessibilityAuditType {
     expectedCanvas.contains("|size=large|") ? .all : XCUIAccessibilityAuditType.all.subtracting(.dynamicType)
 }
 
-/// Collects every audit issue. The audit's handler returns `true` for each, so XCTest records
-/// none of them as a failure: `check` applies the one izzy-ds baseline instead.
+/// What one unit's audit gave: its issues, the type names it completed (`audits`), and why it stopped, if it did.
+public struct AuditOutcome: Equatable, Sendable {
+    public let issues: [Issue]
+    /// Empty when the audit did not complete: a cut-short audit judged no type in full.
+    public let audits: [String]
+    public let failure: String?
+
+    public init(issues: [Issue], audits: [String], failure: String?) {
+        self.issues = issues
+        self.audits = audits
+        self.failure = failure
+    }
+}
+
+/// Runs an audit through `perform`, which hands each issue to `deliver`. Issues delivered before the audit
+/// throws are kept: the handler already took them from XCTest, so the report is the only place they show.
 @MainActor
-public final class AuditRecorder {
-    public private(set) var issues: [Issue] = []
+public func runAudit(types: XCUIAccessibilityAuditType, _ perform: (_ deliver: @escaping (Issue) -> Void) throws -> Void) -> AuditOutcome {
+    final class Collected { var issues: [Issue] = [] }
+    let collected = Collected()
+    var issues: [Issue] { collected.issues }
+    do {
+        try perform { collected.issues.append($0) }
+    } catch {
+        let count = issues.count == 1 ? "1 issue" : "\(issues.count) issues"
+        return AuditOutcome(issues: issues, audits: [], failure: "accessibility audit failed after \(count): \(error.localizedDescription)")
+    }
+    return AuditOutcome(issues: issues, audits: auditNames(types), failure: nil)
+}
 
-    public init() {}
-
-    public func add(_ issue: XCUIAccessibilityAuditIssue) {
-        issues.append(Issue(rule: auditRuleName(issue.auditType), message: issue.compactDescription, element: name(issue.element)))
+/// Turns XCTest's audit issues into report issues.
+@MainActor
+enum AuditRecorder {
+    static func issue(_ issue: XCUIAccessibilityAuditIssue) -> Issue {
+        Issue(rule: auditRuleName(issue.auditType), message: issue.compactDescription, element: name(issue.element))
     }
 
-    private func name(_ element: XCUIElement?) -> String {
+    private static func name(_ element: XCUIElement?) -> String {
         // snapshot() throws instead of failing the test when the element is gone
         guard let element, let snapshot = try? element.snapshot() else { return "" }
         return elementName(identifier: snapshot.identifier, type: snapshot.elementType, label: snapshot.label)

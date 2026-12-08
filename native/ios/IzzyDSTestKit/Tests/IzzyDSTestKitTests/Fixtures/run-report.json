@@ -30,7 +30,7 @@
       "audits" : [
 
       ],
-      "detail" : "gallery config not applied: expected izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok, got izzy-ds.canvas|unknown-state",
+      "detail" : "gallery config not applied: expected izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok, got izzy-ds.canvas|unknown-state",
       "id" : "ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl",
       "issues" : [
 
