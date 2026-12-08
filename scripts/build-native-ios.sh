@@ -6,8 +6,12 @@
 # and then records every native file's digest in native-dist/manifest.json.
 #
 #   scripts/build-native-ios.sh                 build and write the manifest
-#   scripts/build-native-ios.sh --no-manifest   write only under native-dist/ios/ (CI's native jobs; the release's pack
-#                                               job writes the manifest)
+#   scripts/build-native-ios.sh --no-manifest   leave the manifest alone (CI's native jobs; the release's pack job writes
+#                                               it)
+#
+# In the repository a --no-manifest run writes under native-dist/ios/, and SwiftPM's build state under
+# native/ios/IzzyDSSwiftCheck/.build-arm64/ and .build-x86_64/ (git ignores both; kept, so the next build is not a cold
+# one). A run without the flag also writes native-dist/manifest.json. A run that fails leaves no native-dist/ios/.
 #
 # macOS with Xcode only; DEVELOPER_DIR picks the Xcode. It DELETES native-dist/ios first, so that a file removed from
 # the kit does not linger. That folder is always the one of the repository this script is in, never one named by the
@@ -28,7 +32,9 @@ manifest=yes
 if [ "$#" -eq 1 ] && [ "$1" = '--no-manifest' ]; then
   manifest=no
 elif [ "$#" -ne 0 ]; then
-  die 'usage: scripts/build-native-ios.sh [--no-manifest]' 2
+  die 'usage: scripts/build-native-ios.sh [--no-manifest]
+  writes native-dist/ios/ (deleted first), build state in native/ios/IzzyDSSwiftCheck/.build-arm64/ and .build-x86_64/,
+  and, without --no-manifest, native-dist/manifest.json' 2
 fi
 
 [ "$(uname -s)" = 'Darwin' ] || die 'building the iOS checker needs macOS with Xcode; nothing was changed'
