@@ -3,6 +3,7 @@ package agency.izzy.ds.gradle
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.variant.AndroidComponentsExtension
 import java.io.File
+import java.nio.file.Path
 import javax.inject.Inject
 import org.gradle.build.event.BuildEventsListenerRegistry
 import java.util.Properties
@@ -147,10 +148,15 @@ abstract class IzzyDsAndroidPlugin @Inject constructor(private val events: Build
         const val DEFAULT_ROBOLECTRIC_SDK = 35
         private val ANDROID_PLUGINS = listOf("com.android.application", "com.android.library")
 
-        internal fun relativePath(project: Project, file: File): String =
-            file.toPath().toAbsolutePath().normalize().let { abs ->
-                project.projectDir.toPath().toAbsolutePath().normalize().relativize(abs).toString().replace(File.separatorChar, '/')
-            }
+        internal fun relativePath(project: Project, file: File): String = pathFrom(project.projectDir.toPath(), file.toPath())
+
+        /** [file] from [base], with `/`. Another file-system root (a second drive) has no relative form: absolute (P16). */
+        internal fun pathFrom(base: Path, file: Path): String {
+            val from = base.toAbsolutePath().normalize()
+            val to = file.toAbsolutePath().normalize()
+            val path = if (from.root == to.root) from.relativize(to) else to
+            return path.toString().replace(File.separatorChar, '/')
+        }
     }
 }
 
