@@ -21,7 +21,7 @@ import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
 import { consumerCopies } from '../consumer-copies.js';
-import { kitVersion } from '../package.js';
+import { cliCommand, kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
 import { fold } from '../../check/files.js';
@@ -509,14 +509,19 @@ async function enumeratedExactly(root: string, rel: string, listings: Listings):
   return true;
 }
 
+// The way out each refusal names: sync in cliCommand's form, which the check's output prints as the reader's launcher
+// (issue #97 finding 1: a consumer's copies, which the web check accepts, are judged here).
+const syncCommand = async (root: string, config: Config) => `${await cliCommand(root, config.packageDir)} sync`;
+
 async function verify(root: string, config: Config, pinned: string): Promise<CheckUnitResult[]> {
   const mounted = `${HOME_DIR}/${ARTIFACT_PATH}`;
+  const sync = await syncCommand(root, config);
   // The artifact's own digest is checked here and nowhere else: it can't list itself.
   const seen = await inspect(root, mounted, 'file');
-  if (seen.kind === 'missing') return refuse(`${mounted} is missing; run sync`);
-  if (seen.kind !== 'plain') return refuse(`${seen.at} is ${seen.kind === 'link' ? 'a symlink' : 'not a plain file or folder'}; ${mounted} must be a plain file under a plain folder; run sync`);
+  if (seen.kind === 'missing') return refuse(`${mounted} is missing; run ${sync}`);
+  if (seen.kind !== 'plain') return refuse(`${seen.at} is ${seen.kind === 'link' ? 'a symlink' : 'not a plain file or folder'}; ${mounted} must be a plain file under a plain folder; run ${sync}`);
   const bytes = await readBytesSafe(root, mounted);
-  if (sha256(bytes) !== pinned) return refuse(`${mounted} differs from the digest pinned in config.home.digest; run sync again`);
+  if (sha256(bytes) !== pinned) return refuse(`${mounted} differs from the digest pinned in config.home.digest; run ${sync} again`);
   let artifact: HomeArtifact;
   try {
     artifact = parseArtifact(Buffer.from(bytes).toString('utf8'));
@@ -560,7 +565,7 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
   const sorted = [...problems].sort(byCodePoint);
   const named = sorted.slice(0, MAX_NAMED).join(', ');
   const more = sorted.length > MAX_NAMED ? `, and ${sorted.length - MAX_NAMED} more` : '';
-  return [{ ...verdict('error', `${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run sync to restore them (never edit them by hand)`), findings }];
+  return [{ ...verdict('error', `${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run ${sync} to restore them (never edit them by hand)`), findings }];
 }
 
 export const homeArtifactCheck: CoreCheck = {
@@ -575,7 +580,7 @@ export const homeArtifactCheck: CoreCheck = {
     } catch (err) {
       // Whatever the file system refuses (a folder that can't be listed, a loop, a name too long) keeps this unit's name.
       const why = codeOf(err);
-      return refuse(`the mounted home can't be checked${why !== '' ? ` (${why})` : ''}; make ${HOME_DIR} readable plain files, then run sync`);
+      return refuse(`the mounted home can't be checked${why !== '' ? ` (${why})` : ''}; make ${HOME_DIR} readable plain files, then run ${await syncCommand(root, config)}`);
     }
   },
 };

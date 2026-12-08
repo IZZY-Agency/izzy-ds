@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { cpSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -257,25 +258,61 @@ describe('runSource on changed copies of the fixture', () => {
     expect(unit(units, 'web:source:impeccable:app/src/notes.ts').findings.map((f) => f.rule)).toContain('web/impeccable/design-system-font');
   }, 60_000);
 
-  it("reports a design-md not-run in a consumer: impeccable can't read the home's DESIGN.md", async () => {
-    const root = copyOf((r) => {
+  // Issue #97 finding 1. A consumer holds the home's DESIGN.md and sidecar in its mirror (.izzy-ds/home/), and sync writes
+  // a copy of each at the root, where impeccable's lookup finds them (consumerCopies). The copies are judged against the
+  // pinned artifact by core:freshness:home-artifact (test/adapters/web/consumer-design-md.test.ts runs the whole check).
+  // test input: a consumer's home pin (not a real repository), and the sidecar's text
+  const SIDECAR = '{ "schemaVersion": 1, "note": "test input sidecar" }\n';
+  const consumerOf = (copies: boolean, edit: (root: string) => void = () => {}) =>
+    copyOf((r) => {
       const config = JSON.parse(readFileSync(path.join(r, '.izzy-ds/config.json'), 'utf8')) as Record<string, unknown>;
-      mkdirSync(path.join(r, '.izzy-ds/home'), { recursive: true });
+      mkdirSync(path.join(r, '.izzy-ds/home/.impeccable'), { recursive: true });
       renameSync(path.join(r, 'tokens-dist'), path.join(r, '.izzy-ds/home/tokens-dist'));
       renameSync(path.join(r, 'DESIGN.md'), path.join(r, '.izzy-ds/home/DESIGN.md'));
-      // test input: a consumer's home pin (not a real repository)
+      write(r, '.izzy-ds/home/.impeccable/design.json', SIDECAR);
+      if (copies) {
+        cpSync(path.join(r, '.izzy-ds/home/DESIGN.md'), path.join(r, 'DESIGN.md'));
+        write(r, '.impeccable/design.json', SIDECAR);
+      }
       config.role = 'consumer';
       config.outputs = []; // a consumer builds no token outputs
       config.home = {
         url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}`,
       };
       write(r, '.izzy-ds/config.json', JSON.stringify(config));
+      edit(r);
+      // a real work tree: the DESIGN.md units also list the design-system documents git sees
+      rmSync(path.join(r, '.git'), { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: r });
     });
+  const designMdUnits = (units: CheckUnitResult[]) => units.filter((u) => u.unit.startsWith('web:source:design-md'));
+
+  it("in a consumer, judges drift against sync's root copy of the home's DESIGN.md, which is no stray copy", async () => {
+    const root = consumerOf(true);
+    const units = await runSource(await ctxOf(root, { all: false, files: ['src/a.css', 'DESIGN.md', '.impeccable/design.json'], components: [] }));
+    expect(designMdUnits(units)).toEqual([]);
+  }, 60_000);
+
+  it("in a consumer without sync's root copy, says impeccable's lookup finds no DESIGN.md, as in a home", async () => {
+    const root = consumerOf(false);
     const units = await runSource(await ctxOf(root, { all: false, files: ['src/a.css'], components: [] }));
     expect(unit(units, 'web:source:design-md')).toMatchObject({
       outcome: 'not-run',
-      detail: "impeccable can't read the home's DESIGN.md (.izzy-ds/home/DESIGN.md); design-system drift rules did not run",
+      detail: 'impeccable looks for DESIGN.md from src/a.css up to . and finds none; design-system drift rules did not run there',
     });
+  }, 60_000);
+
+  it('in a consumer, reports a stray DESIGN.md on the lookup path and the sidecar beside it', async () => {
+    const root = consumerOf(true, (r) => {
+      cpSync(path.join(r, 'DESIGN.md'), path.join(r, 'src/kit/DESIGN.md'));
+      write(r, 'src/kit/.impeccable/design.json', SIDECAR);
+      write(r, 'src/kit/x.css', '/* Test input */\n.x {\n  color: var(--izzy-color-text);\n}\n');
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: ['src/kit/x.css'], components: [] }));
+    expect(designMdUnits(units).map((u) => [u.unit, u.outcome])).toEqual([
+      ['web:source:design-md:src/kit/.impeccable/design.json', 'fail'],
+      ['web:source:design-md:src/kit/DESIGN.md', 'fail'],
+    ]);
   }, 60_000);
 
   it('gives a unit to an impeccable config file a finding lands on', async () => {

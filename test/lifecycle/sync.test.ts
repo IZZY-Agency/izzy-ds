@@ -221,6 +221,30 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([expect.objectContaining({ unit: 'core:freshness:home-artifact', outcome: 'pass' })]);
   });
 
+  // Issue #97 finding 1: the web check accepts sync's root copies (they are what impeccable reads), because this check
+  // fails one that differs from the pinned artifact by a single byte, naming it and the sync to run (stored form, which
+  // the terminal prints as the reader's launcher)
+  it.each(['DESIGN.md', '.impeccable/design.json'])('fails the root copy %s edited by one byte, naming it and sync', async (copy) => {
+    const c = consumer();
+    await synced(c);
+    const config = await loadConfig(c.root);
+    const original = bytes(c.root, copy);
+    const edited = Buffer.from(original);
+    edited[edited.length - 2] ^= 0x01; // test input: one bit of one byte flipped
+    fs.writeFileSync(path.join(c.root, copy), edited);
+    const sync = `${await cliCommand(c.root, '.')} sync`;
+    expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([
+      expect.objectContaining({ unit: 'core:freshness:home-artifact', outcome: 'error', detail: `1 file(s) of the mounted home don't match its artifact: ${copy}; run ${sync} to restore them (never edit them by hand)` }),
+    ]);
+    fs.writeFileSync(path.join(c.root, copy), original);
+    expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([expect.objectContaining({ outcome: 'pass' })]);
+    // the mounted artifact itself gone: the same way out
+    fs.rmSync(path.join(c.root, HOME_DIR, ARTIFACT_PATH));
+    expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([
+      expect.objectContaining({ outcome: 'error', detail: `${HOME_DIR}/${ARTIFACT_PATH} is missing; run ${sync}` }),
+    ]);
+  });
+
   // PR #21 review, area 4 (ruling 3, progress.md's monorepo ruling): with packageDir below the root, the consumer gets
   // DESIGN.md and the sidecar again beside packageDir (mirrorHomes' layout), where impeccable looks from the web app;
   // sync writes and replaces them, the home check verifies them, and a team file there is left with a note

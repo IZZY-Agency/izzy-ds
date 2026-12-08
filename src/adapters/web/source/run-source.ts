@@ -10,7 +10,8 @@
 //   an `error` for a file impeccable would read a stylesheet or DESIGN.md outside the repo for, which it isn't given;
 // - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
 // - web:source:design-md:<path>: `fail` (web/design-md-copy) when a DESIGN.md impeccable loads for some file, or a
-//   design-system DESIGN.md elsewhere in the git work tree, isn't the home's or its current mirror and differs from it;
+//   design-system DESIGN.md elsewhere in the git work tree, isn't the home's, its current mirror or a consumer's copy
+//   that sync writes;
 // - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates;
 // - web:source:copy:<catalog>: `fail` for each emoji and exclamation mark in a real-locale catalog's strings (copy.ts).
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
@@ -46,6 +47,7 @@ import { checkSites } from './templates/index.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
 import { cliCommand } from '../../../lifecycle/package.js';
+import { consumerCopies } from '../../../lifecycle/consumer-copies.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
 const EXCLUDE_IT = 'exclude it from platforms.web.source';
@@ -262,13 +264,11 @@ async function eslintUnits(ctx: AdapterContext<WebOptions>, p: WebProject, scrip
 /**
  * Why impeccable's design-system rules can't run for some target, or null when they run for all: the targets whose
  * DESIGN.md lookup (impeccable-design.ts, the engine's own walk) ends without one, by the folder it ends at. A target
- * whose lookup would leave the repo isn't passed to impeccable, and its unit says so. A consumer's DESIGN.md is the
- * home's (`.izzy-ds/home/DESIGN.md`), which that walk never reaches, and impeccable 4.7.0 has no option to name it.
+ * whose lookup would leave the repo isn't passed to impeccable, and its unit says so. The same walk in a consumer
+ * (issue #97 finding 1): its DESIGN.md is the home's, and sync writes a copy of it where the walk finds it, at the root
+ * and beside packageDir (consumerCopies), so the unit says only where a copy is missing.
  */
-async function designMdGap(root: string, config: Config, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<string | null> {
-  if (config.role === 'consumer') {
-    return `impeccable can't read the home's DESIGN.md (${homeLayout(config).design}); design-system drift rules did not run`;
-  }
+async function designMdGap(root: string, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<string | null> {
   // The files whose walk finds none, by the folder their walk stops at: each named with the first few and the count.
   const missed = new Map<string, string[]>();
   for (const file of targets) {
@@ -289,10 +289,14 @@ async function designMdGap(root: string, config: Config, targets: readonly strin
 const DESIGN_MD_NAMED = 3;
 
 const LENIENT_UTF8 = new TextDecoder('utf-8');
+// DESIGN.md and the sidecar as impeccable finds them in a folder: the paths a home holds them at, from its root
+const { design: ROOT_DESIGN, sidecar: ROOT_SIDECAR } = homeLayout({ role: 'both' });
 
 /**
- * One unit `web:source:design-md:<path>` per DESIGN.md that isn't the home's (`homeLayout(config).design`) or the
- * build's current mirror in packageDir (which freshness covers): every one impeccable's lookup loads for a target,
+ * One unit `web:source:design-md:<path>` per DESIGN.md that isn't the home's (`homeLayout(config).design`), the
+ * build's current mirror in packageDir or, in a consumer, a copy sync writes of the home's (consumerCopies; issue #97
+ * finding 1): freshness covers each of those, a consumer's copies through core:freshness:home-artifact, which fails one
+ * that differs from the pinned artifact and names sync. It judges every one impeccable's lookup loads for a target,
  * whatever it holds, and every design-system document (isDesignMdDocument: the kit's frontmatter) in the git work tree
  * (tracked, or untracked and not ignored, outside node_modules), so a mirror left behind when packageDir moves counts
  * too (W1 Next.js run, M3). Each `fail`s (web/design-md-copy) whatever it holds, a copy identical to the home's
@@ -307,7 +311,8 @@ async function designMdCopies(
   const { root, config, scope } = ctx;
   const layout = homeLayout(config);
   const mirror = designMdMirror(config);
-  const accepted = new Set([layout.design, mirror?.design, layout.sidecar, mirror?.sidecar]);
+  const copies = config.role === 'consumer' ? consumerCopies(config).filter((c) => c.from === ROOT_DESIGN || c.from === ROOT_SIDECAR).map((c) => c.at) : [];
+  const accepted = new Set([layout.design, mirror?.design, layout.sidecar, mirror?.sidecar, ...copies]);
   const candidates = new Set<string>();
   const onLookup = new Set<string>(); // impeccable loads these: judged whatever they hold
   for (const file of targets) {
@@ -340,7 +345,7 @@ async function designMdCopies(
     // off the lookup path, only a design-system document counts: many repos keep an architecture doc as DESIGN.md
     if (!onLookup.has(md) && !isDesignMdDocument(LENIENT_UTF8.decode(bytes))) continue;
     units.push(copy(md));
-    const sidecar = path.posix.join(path.posix.dirname(md), layout.sidecar);
+    const sidecar = path.posix.join(path.posix.dirname(md), ROOT_SIDECAR); // beside it, in a consumer too
     if (!accepted.has(sidecar) && existsSync(path.join(root, sidecar))) units.push(copy(sidecar));
   }
   return units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
@@ -352,7 +357,7 @@ async function impeccableUnits(
   if (targets.length === 0) return []; // impeccable with no target would scan its working directory
   const units: CheckUnitResult[] = [];
   const design = designLookups(p.root);
-  const gap = await designMdGap(ctx.root, ctx.config, targets, design);
+  const gap = await designMdGap(ctx.root, targets, design);
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
   units.push(...(await designMdCopies(ctx, targets, design)));
   try {
