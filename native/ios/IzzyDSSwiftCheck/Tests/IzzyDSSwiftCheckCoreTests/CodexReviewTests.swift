@@ -63,4 +63,14 @@ import IzzyDSSwiftCheckCore
             "19 ios/registry-only 82",
         ])
     }
+
+    @Test func s07AccessibilityBranchesAreHandedToTheTextRule() throws {
+        // Branches that are `Text` calls are the Text rule's: localised ones pass (11, 12); `verbatim:` and a
+        // plain `String` are reported once, at their own call (13, 14). A `String` branch stays reported (15).
+        #expect(try found("Labels.swift") == [
+            "13 ios/text-verbatim Text(verbatim: name)",
+            "14 ios/text-unlocalized Text(name)",
+            "15 ios/a11y-unlocalized muted ? name : \"Mute\"",
+        ])
+    }
 }

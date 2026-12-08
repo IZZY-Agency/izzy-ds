@@ -33,10 +33,8 @@ private final class StringRuleVisitor: SyntaxVisitor {
                 })
             }
         } else if let name, accessibilityStrings.contains(name), let argument = node.firstUnlabeled?.expression {
-            // A SwiftUI literal resolves to the `LocalizedStringKey` overload, so it passes. A `Text`
-            // argument is checked once, by the Text rule, where it stands.
-            let isText = unwrapped(argument).as(FunctionCallExprSyntax.self)?.calleeName == "Text"
-            if !isText, !isLocalized(argument) { findings.append(accessibilityFinding(argument)) }
+            // A SwiftUI literal resolves to the `LocalizedStringKey` overload, so it passes.
+            if !isLocalizedOrText(argument) { findings.append(accessibilityFinding(argument)) }
         }
         return .visitChildren
     }
@@ -57,6 +55,16 @@ private final class StringRuleVisitor: SyntaxVisitor {
         context.source.finding("ios/a11y-unlocalized", at: node) { snippet in
             "\"\(snippet)\" is an accessibility string that bypasses the String Catalog; use a literal key or String(localized:) (spec §7.3)"
         }
+    }
+
+    /// Whether an accessibility argument is localised or, branch by branch, a `Text` call, which the Text rule
+    /// checks once where it stands.
+    private func isLocalizedOrText(_ expr: ExprSyntax) -> Bool {
+        let expr = unwrapped(expr)
+        if let branches = branchExpressions(expr) {
+            return branches.allSatisfy { $0.map(isLocalizedOrText) ?? false }
+        }
+        return expr.as(FunctionCallExprSyntax.self)?.calleeName == "Text" || isLocalized(expr)
     }
 
     /// Whether `Text(expr)` shows a localised string.
