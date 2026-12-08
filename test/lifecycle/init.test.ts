@@ -1578,6 +1578,8 @@ const noManifest = (): Repo => {
   return r;
 };
 const readerTexts = (plan: Plan): string[] => [...plan.next, ...plan.notes, ...plan.conflicts.map((c) => c.reason)];
+// the Button line tells the agent to follow the skill's new-component playbook, on the web (review 1 P25)
+const BUTTON_INSTRUCTION = /^Build Button by following the izzy-ds skill's playbooks\/new-component\.md \(new-component playbook\) on the web\b/;
 function deadPointers(texts: readonly string[]): string[] {
   const bad: string[] = [];
   for (const t of texts) {
@@ -1591,7 +1593,7 @@ function deadPointers(texts: readonly string[]): string[] {
 describe("a plan's texts for the reader", { timeout: SLOW }, () => {
   it('the check finds an unbuilt command and a playbook that is not written', () => {
     // `hook` stays a stub until Task 21, whatever NOT_BUILT holds
-    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} hook in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
+    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} hook in a terminal.`, 'Build Button (design-review playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
   });
 
   // Plan 3 Task 17: trust is built, so a setup plan that installs an izzy-ds hook names it again, for the developer to run in
@@ -1630,8 +1632,16 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
     expect(button[0]).toContain('in the home repository');
     expect(button[0]).toMatch(/sync --ref '?izzy-ds-home@<version>'?/);
     expect(button[0]).toContain(layout.specs);
+    expect(button[0]).toMatch(BUTTON_INSTRUCTION); // Task 18: the playbook is written
     expect(button[0]).not.toMatch(/copy \S+ to specs\/components\/button\.md and fill it in with the developer\.$/);
     expect(deadPointers(button)).toEqual([]);
+    // review 1 P10: the order a real home and consumer can follow. A home that builds web checks a draft spec's
+    // implementation (src/spec/integrity.ts), so the home gets it before its check; the consumer builds Button only after
+    // the developer approved the sync plan and its apply ran.
+    const order = ['in the home repository', 'if the home builds web itself', 'its build, then its check', 'tag the release izzy-ds-home@<version>', 'sync --ref', 'after the developer approves', 'build Button here'];
+    const at = order.map((o) => button[0]!.indexOf(o));
+    expect(at, button[0]).not.toContain(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
   // issue #97 finding 6: an adopted project drafts specs for the components it already has (design §9.2 step 4), never
@@ -1651,15 +1661,23 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
       expect(specs[0]).toContain('in the home repository');
       expect(specs[0]).toMatch(/sync --ref '?izzy-ds-home@<version>'?/);
       expect(specs[0]).toContain('.izzy-ds/home/specs');
+      // the order PR #96 review P10 gave Button's line: the home's check, the developer's tag, the approved sync apply
+      const order = ['in the home repository', 'if the home builds web itself', 'its build, then its check', 'tag the release izzy-ds-home@<version>', 'sync --ref', 'after the developer approves', 'run the apply line it prints'];
+      const at = order.map((o) => specs[0]!.indexOf(o));
+      expect(at, specs[0]).not.toContain(-1);
+      expect([...at].sort((x, y) => x - y)).toEqual(at);
     }
     expect(deadPointers(specs)).toEqual([]);
     const init = await setup(consumer ? consumerRepo() : await fixtureRepo(), consumer ? consumerOpts() : {});
-    expect(init.next.filter((n) => n.startsWith('Build Button through the full loop on every platform'))).toHaveLength(1);
+    expect(init.next.filter((n) => BUTTON_INSTRUCTION.test(n))).toHaveLength(1);
   });
 
-  it("the setup plan's Button line points at the component spec template it writes", async () => {
+  it("the setup plan's Button line points at the new-component playbook and the component spec template it writes", async () => {
     const plan = await setup(await fixtureRepo());
     const button = plan.next.find((n) => n.includes('Button'));
+    expect(button).toMatch(BUTTON_INSTRUCTION); // Task 18: the playbook is written
+    expect(button).not.toMatch(/\b(?:skip|don't|do not|never|without|instead of)\b/i);
+    expect(deadPointers([button!])).toEqual([]);
     expect(button).toContain('.izzy-ds/templates/specs/component.md');
     expect(stepPaths(plan)).toContain('.izzy-ds/templates/specs/component.md');
   });
@@ -1735,6 +1753,16 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     const plan = await setup(await fixtureRepo(), { mode: 'init' }, [webStub(), iosStub()]);
     expect(createdConfig(plan).platforms.web).toMatchObject({ level: 'strict', gaps: [] });
     expect(plan.notes.some((n) => /not strict/.test(n))).toBe(false);
+  });
+
+  // review 1 P07: what the adapter's install leaves to do by hand (the Storybook decorator's registration) comes before
+  // Button, whose rendered checks need it
+  it("prints the adapter's own next steps before the Button line", async () => {
+    const manual = 'In Storybook, register the izzy-ds decorator (test input).';
+    const plan = await setup(await fixtureRepo(), { mode: 'init' }, [webStub(() => [STUB_STEP, { kind: 'set-platform-config', platform: 'web', patch: { galleries: [] }, next: [manual] }])]);
+    const decorator = plan.next.indexOf(manual);
+    expect(decorator).toBeGreaterThanOrEqual(0);
+    expect(decorator).toBeLessThan(plan.next.findIndex((n) => n.includes('Button')));
   });
 
   it("leaves a re-run's config alone: the level on disk is the project's", async () => {
