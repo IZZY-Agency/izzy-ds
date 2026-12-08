@@ -13,7 +13,6 @@ export interface ReportContext {
   record: 'never' | 'missing' | 'all'; // the plan's snapshot.record
   xcode: string; // this machine's Xcode version
   simulator: { device: string; runtime: string };
-  message?: (text: string) => string; // rewrites an issue's text (the published failed-snapshot path)
 }
 
 export const REPORT_UNIT = 'ios:rendered:report';
@@ -41,11 +40,11 @@ export function snapshotUnitId(u: PlannedUnit): string {
   return renderedUnitId('ios', u.component, u.state, u.config, SNAPSHOT);
 }
 
-function finding(u: PlannedUnit, i: Issue, snapshot: boolean, rewrite: (s: string) => string): Finding {
+function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
   const render: NonNullable<Finding['render']> = snapshot
     ? { component: u.component, state: u.state, config: u.config, element: SNAPSHOT, check: SNAPSHOT }
     : { component: u.component, state: u.state, config: u.config, element: i.element };
-  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: rewrite(i.message), render };
+  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render };
 }
 
 function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitResult[] {
@@ -53,10 +52,9 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
   if (bad !== undefined) return bothError(u, `the runner reported an issue with rule ${JSON.stringify(bad.rule)}, which is not an ios/ rule`);
   const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
   if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
-  const rewrite = ctx.message ?? ((s: string) => s);
   const isSnap = (i: Issue) => i.rule.startsWith('ios/snapshot-');
-  const component = r.issues.filter((i) => !isSnap(i)).map((i) => finding(u, i, false, rewrite));
-  const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true, rewrite));
+  const component = r.issues.filter((i) => !isSnap(i)).map((i) => finding(u, i, false));
+  const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true));
   const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component);
   const id = snapshotUnitId(u);
   let snap: CheckUnitResult;

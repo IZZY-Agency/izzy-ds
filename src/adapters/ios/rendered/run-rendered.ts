@@ -35,7 +35,7 @@ import { readySwiftFiles } from '../source/inputs.js';
 import { configKey, expectedCanvas, launchArguments, parseMinTarget, renderMatrix, snapshotRelativePath } from './matrix.js';
 import { bothError, renderedError, reportToResults, snapshotUnitId, type PlannedUnit } from './report.js';
 import { readSummary, summaryProblem, withResultBundle } from './result-bundle.js';
-import { linkedSegment, regularFile } from './paths.js';
+import { linkedSegment, regularFile, replacePath, snapshotRootProblem } from './paths.js';
 import { encodeRunPlan, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan, type RunReport, type RunUnit } from './run-plan.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator, XCRUN } from './simulator.js';
 import { succeeded } from './tool.js';
@@ -287,6 +287,14 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
     const compare = xcode === PINNED_XCODE;
     if (!compare && ci) return blocked(UNIT.snapshots, `CI must run Xcode ${PINNED_XCODE}`);
     if (!compare && record !== 'never') return blocked(UNIT.snapshots, `snapshot recording needs Xcode ${PINNED_XCODE}`);
+    const snapshotRoot = await snapshotRootProblem(root, options.snapshots);
+    if (snapshotRoot !== null) return blocked(UNIT.snapshots, snapshotRoot);
+    // Before anything is swept, spawned or published: the folders the stage deletes in and writes to are real folders
+    // all the way down from the repository root, never links (review D10). PUBLISHED_DIR/FAILED covers every parent.
+    for (const rel of [RUNS_DIR, `${PUBLISHED_DIR}/${FAILED}`]) {
+      const bad = await linkedSegment(root, rel);
+      if (bad !== null) return blocked(UNIT.run, `${bad}: izzy-ds deletes and writes in ${rel}, so each folder on the way must be a real folder`);
+    }
 
     // ---- run ----
     const realRoot = await realpath(root);
@@ -441,13 +449,11 @@ async function onDevice(
   });
   const testMs = Date.now() - t2;
 
-  const failedAbs = `${path.join(runAbsOf(i), FAILED)}/`;
-  const publishedFailed = `${PUBLISHED_DIR}/${FAILED}/`;
   const infra = known.infra;
   let results = got.unreadable !== null
     ? all(got.unreadable)
     : reportToResults(i.plan.map((p) => p.unit), got.report, got.crash, {
-      compare: i.compare, record: i.record, xcode: i.xcode, simulator: options.simulator, message: (m) => m.split(failedAbs).join(publishedFailed),
+      compare: i.compare, record: i.record, xcode: i.xcode, simulator: options.simulator,
     });
   if (got.runnerFailed !== null) {
     results = demotePasses(results, withHint(got.runnerFailed, 'a pass needs the runner to end by itself with exit 0'));
@@ -587,8 +593,15 @@ async function publish(root: string, i: RunInput, results: CheckUnitResult[], in
     }
     const rel = snapshotRelativePath(p.run.component, p.run.state, p.run.configKey);
     try {
-      await writeFileSafe(root, `${PUBLISHED_DIR}/${FAILED}/${rel}`, await readBytesSafe(root, `${i.runRel}/${FAILED}/${rel}`));
-      out.push(r);
+      // read as a regular file of this run's folder, no link followed on the way (review D10)
+      const src = `${i.runRel}/${FAILED}/${rel}`;
+      const kind = await regularFile(root, src);
+      const bad = (await linkedSegment(root, path.posix.dirname(src))) ?? (kind === 'file' ? null : kind === 'missing' ? `${src} is missing` : kind);
+      if (bad !== null) throw new Error(bad);
+      await writeFileSafe(root, `${PUBLISHED_DIR}/${FAILED}/${rel}`, await readBytesSafe(root, src));
+      // only now, and only this unit's own image path, is the message pointed at the published copy (review D16)
+      const from = path.join(runAbsOf(i), FAILED, rel);
+      out.push({ ...r, findings: r.findings.map((f) => ({ ...f, message: replacePath(f.message, from, `${PUBLISHED_DIR}/${FAILED}/${rel}`) })) });
     } catch (err) {
       out.push({ ...renderedError(r.unit, `the snapshot differs, but its actual image could not be published to ${PUBLISHED_DIR}/${FAILED}/${rel}: ${errorText(err)}`), ...(r.requires ? { requires: r.requires } : {}) });
     }

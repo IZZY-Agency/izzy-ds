@@ -361,6 +361,85 @@ describe('runIosRendered', () => {
     for (const u of r) expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(/not this run's/)]);
   });
 
+  // ---- review D10, D11, D16: paths ----
+  it.each([RUNS_DIR, PUBLISHED_DIR, `${PUBLISHED_DIR}/failed-snapshots`, '.izzy-ds/cache'])('%s as a link: one ios:rendered:run error, every planned unit error, nothing deleted or spawned (D10)', async (linked) => {
+    const t = await setup();
+    const target = path.join(t.root, 'elsewhere');
+    const tag = 'deadbeef';
+    mkdirSync(path.join(target, `${tag}-4194305-0000abcd`), { recursive: true }); // looks like a dead run (test input)
+    mkdirSync(path.join(target, 'failed-snapshots'), { recursive: true });
+    writeFileSync(path.join(target, 'result-summary.json'), 'test input: keep');
+    mkdirSync(path.dirname(path.join(t.root, linked)), { recursive: true });
+    symlinkSync(target, path.join(t.root, linked));
+    const r = await t.run();
+    expect(renderedIds(r)).toEqual(PLANNED);
+    expect(r.filter((u) => renderedIds([u]).length > 0).every((u) => u.outcome === 'error')).toBe(true);
+    expect(outcome(r, 'ios:rendered:run')!.detail).toMatch(/is a link/);
+    expect(kinds(t.calls)).toEqual(['checker check']);
+    expect(readdirSync(target).sort()).toEqual([`${tag}-4194305-0000abcd`, 'failed-snapshots', 'result-summary.json']);
+  });
+
+  it('a failed snapshot whose image is a link to a file elsewhere in the checkout is not published (D10)', async () => {
+    const t = await setup({ runner: (plan) => {
+      const u = plan.units[0]!;
+      const actual = path.join(path.dirname(plan.reportPath), 'failed-snapshots', snapshotRelativePath(u.component, u.state, u.configKey));
+      mkdirSync(path.dirname(actual), { recursive: true });
+      const secret = path.join(path.dirname(path.dirname(path.dirname(path.dirname(path.dirname(path.dirname(plan.reportPath)))))), 'secret.txt');
+      writeFileSync(secret, 'test input: not an image');
+      symlinkSync(secret, actual);
+      writeReport(plan, plan.units.map((x) => (x === u ? { ...ranClean(x), issues: [{ rule: 'ios/snapshot-mismatch', message: `test input: differs; actual image at ${actual}`, element: 'snapshot' }] } : ranClean(x))));
+      return done(0);
+    } });
+    const r = await t.run();
+    const snap = r.find((u) => u.unit === 'ios:rendered:Button/default@izzy,light,ltr,default,en#snapshot')!;
+    expect([snap.outcome, snap.detail]).toEqual(['error', expect.stringMatching(/could not be published.*is a link/)]);
+    expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots'))).toBe(false);
+  });
+
+  it.each([
+    ['inside .izzy-ds/', '.izzy-ds/cache/ios/run/failed-snapshots', false],
+    ['the .izzy-ds folder itself', '.izzy-ds', false],
+    ['a link out of the repository', 'ios/Snapshots', true],
+  ] as const)('a snapshot root %s: ios:rendered:snapshots and every planned unit error, nothing run (D11)', async (_name, snapshots, link) => {
+    const t = await setup({ options: { snapshots } });
+    if (link) {
+      mkdirSync(path.join(t.root, 'ios'), { recursive: true });
+      symlinkSync(tempDirOutside(), path.join(t.root, snapshots));
+    }
+    const r = await t.run();
+    expect(renderedIds(r)).toEqual(PLANNED);
+    expect(r.filter((u) => renderedIds([u]).length > 0).every((u) => u.outcome === 'error')).toBe(true);
+    expect(outcome(r, 'ios:rendered:snapshots')!.outcome).toBe('error');
+    expect(kinds(t.calls)).toEqual(['checker check']);
+  });
+
+  it('a missing snapshot root inside the repository is fine (recording makes it)', async () => {
+    const t = await setup({ options: { snapshots: 'ios/NotYet/Snapshots' } });
+    const r = await t.run();
+    expect(r.filter((u) => renderedIds([u]).length > 0).every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  it('only the planned image’s exact path is rewritten, at path boundaries, after its copy (D16)', async () => {
+    let msg = '';
+    let other = '';
+    const t = await setup({ runner: (plan) => {
+      const u = plan.units[0]!;
+      const runDir = path.dirname(plan.reportPath);
+      const actual = path.join(runDir, 'failed-snapshots', snapshotRelativePath(u.component, u.state, u.configKey));
+      mkdirSync(path.dirname(actual), { recursive: true });
+      writeFileSync(actual, 'test input: png bytes');
+      other = path.join(runDir, 'failed-snapshots', 'Other/x.png');
+      msg = `test input: ${actual} differs; again ${actual}; not /copy${actual}; not ${actual}.bak; not ${other}`;
+      writeReport(plan, plan.units.map((x) => (x === u ? { ...ranClean(x), issues: [{ rule: 'ios/snapshot-mismatch', message: msg, element: 'snapshot' }] } : ranClean(x))));
+      return done(0);
+    } });
+    const r = await t.run();
+    const snap = r.find((u) => u.outcome === 'fail')!;
+    const actual = msg.slice('test input: '.length, msg.indexOf(' differs'));
+    const pub = `${PUBLISHED_DIR}/failed-snapshots/${snapshotRelativePath('Button', 'default', configKey({ brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' }))}`;
+    expect(snap.findings[0]!.message).toBe(`test input: ${pub} differs; again ${pub}; not /copy${actual}; not ${actual}.bak; not ${other}`);
+  });
+
   it('a report that does not parse: every unit error saying so', async () => {
     const t = await setup({ runner: (plan) => { writeFileSync(plan.reportPath, '{"version":1,"units":[{"id":1}]}'); return done(0); } });
     const r = await t.run();

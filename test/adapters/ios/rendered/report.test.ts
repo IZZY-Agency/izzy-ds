@@ -40,12 +40,12 @@ describe('reportToResults', () => {
 
   it('a snapshot issue fails only the #snapshot unit, with element and check "snapshot"', () => {
     const issue = { rule: 'ios/snapshot-mismatch', message: 'test input: differs; actual image at /run/failed-snapshots/Button/x.png', element: 'snapshot' };
-    const r = byId(reportToResults([u], report(ran(u, { issues: [issue] })), null, { ...CTX, message: (m) => m.replace('/run/', '.izzy-ds/cache/ios/run/') }));
+    const r = byId(reportToResults([u], report(ran(u, { issues: [issue] })), null, CTX)); // the published path is the stage's (review D16)
     expect(r.get(u.id)!.outcome).toBe('pass');
     expect(r.get(snap)!.outcome).toBe('fail');
     expect(r.get(snap)!.findings[0]).toEqual({
       rule: 'ios/snapshot-mismatch', scope: 'ios', stage: 'rendered',
-      message: 'test input: differs; actual image at .izzy-ds/cache/ios/run/failed-snapshots/Button/x.png',
+      message: 'test input: differs; actual image at /run/failed-snapshots/Button/x.png',
       render: { component: 'Button', state: 'default', config: DEFAULT, element: 'snapshot', check: 'snapshot' },
     });
   });
