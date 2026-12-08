@@ -13,6 +13,7 @@ enum GalleryHost {
 struct GalleryScreen<R: IzzyGalleryRegistry>: View {
     let input: GalleryInput
     @State private var applied = false
+    @Environment(\.layoutDirection) private var inheritedDirection
 
     var body: some View {
         Group {
@@ -24,6 +25,8 @@ struct GalleryScreen<R: IzzyGalleryRegistry>: View {
         }
         // The runner screenshots the whole canvas, so the status bar's clock must not be in it.
         .statusBarHidden(true)
+        // Applied for both values, so a right-to-left locale can't turn a left-to-right unit around.
+        .environment(\.layoutDirection, input.direction.map(Traits.swiftUIDirection) ?? inheritedDirection)
         .onAppear {
             Traits.apply(input)
             applied = true
@@ -54,9 +57,10 @@ struct GalleryCanvas<R: IzzyGalleryRegistry>: View {
     }
 
     private var identifier: String {
-        guard state != nil else { return CanvasIdentifier.unknownState }
+        guard let state else { return CanvasIdentifier.unknownState }
         let installed = Set(UIFont.familyNames)
         return CanvasIdentifier.make(
+            key: "\(state.component)/\(state.state)",
             scheme: scheme,
             contrast: contrast,
             size: size,

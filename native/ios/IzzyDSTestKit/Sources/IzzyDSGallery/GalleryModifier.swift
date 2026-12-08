@@ -7,7 +7,7 @@ extension View {
     /// The gallery is compiled only in debug builds: in a release build this returns the view itself.
     public func izzyDSGallery<R: IzzyGalleryRegistry>(_ registry: R.Type) -> some View {
         #if DEBUG
-        modifier(GalleryModifier<R>(input: GalleryInput(defaults: .standard)))
+        modifier(GalleryModifier<R>(input: GalleryInput.fromLaunchArguments()))
         #else
         self
         #endif

@@ -2,11 +2,12 @@
 import SwiftUI
 
 /// The canvas's accessibility identifier:
-/// `izzy-ds.canvas|scheme=<light|dark>|contrast=<standard|increased>|size=<large|accessibility5|…>|dir=<ltr|rtl>|fonts=<ok|missing:<sorted, comma-joined>>`.
+/// `izzy-ds.canvas|state=<component>/<state>|scheme=<light|dark>|contrast=<standard|increased>|size=<large|accessibility5|…>|dir=<ltr|rtl>|fonts=<ok|missing:<sorted, comma-joined>>`.
 public enum CanvasIdentifier {
     public static let unknownState = "izzy-ds.canvas|unknown-state"
 
     public static func make(
+        key: String,
         scheme: ColorScheme,
         contrast: ColorSchemeContrast,
         size: DynamicTypeSize,
@@ -14,7 +15,7 @@ public enum CanvasIdentifier {
         missingFonts: [String]
     ) -> String {
         let fonts = missingFonts.isEmpty ? "ok" : "missing:" + missingFonts.sorted().joined(separator: ",")
-        return "izzy-ds.canvas|scheme=\(name(scheme))|contrast=\(name(contrast))|size=\(name(size))|dir=\(name(direction))|fonts=\(fonts)"
+        return "izzy-ds.canvas|state=\(key)|scheme=\(name(scheme))|contrast=\(name(contrast))|size=\(name(size))|dir=\(name(direction))|fonts=\(fonts)"
     }
 
     private static func name(_ scheme: ColorScheme) -> String {
