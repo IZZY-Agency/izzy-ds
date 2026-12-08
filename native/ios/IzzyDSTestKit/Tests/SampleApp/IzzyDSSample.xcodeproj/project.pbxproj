@@ -9,10 +9,13 @@
 /* Begin PBXBuildFile section */
 		029B8F95364A1DFDCE71FCF1 /* IzzyDSSampleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86367C0AD069C3D610CE19F8 /* IzzyDSSampleApp.swift */; };
 		2A18A0DDD3D2790537164DAE /* IzzyDSGallery in Frameworks */ = {isa = PBXBuildFile; productRef = 318EEE1AEBDD0FFF45999AE2 /* IzzyDSGallery */; };
+		FABF100C122193D6EDD63CF5 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0F6409020468BD0EBA655695 /* Localizable.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		2C3ECAEEFA202F86A957E098 /* ar */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ar; path = ar.lproj/Localizable.strings; sourceTree = "<group>"; };
 		86367C0AD069C3D610CE19F8 /* IzzyDSSampleApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IzzyDSSampleApp.swift; sourceTree = "<group>"; };
+		898DC9371EC9EF4AE7EC5BF3 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		CD24B5C7E41007F388128831 /* IzzyDSSample.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IzzyDSSample.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -32,6 +35,7 @@
 			isa = PBXGroup;
 			children = (
 				86367C0AD069C3D610CE19F8 /* IzzyDSSampleApp.swift */,
+				0F6409020468BD0EBA655695 /* Localizable.strings */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -96,6 +100,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				ar,
 				Base,
 			);
 			mainGroup = 7FFB2708AB25CDE463874774;
@@ -116,6 +121,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FABF100C122193D6EDD63CF5 /* Localizable.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -131,6 +137,18 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		0F6409020468BD0EBA655695 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				898DC9371EC9EF4AE7EC5BF3 /* en */,
+				2C3ECAEEFA202F86A957E098 /* ar */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		106852A9501A88BA9B3852D8 /* Release */ = {
