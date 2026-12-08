@@ -38,6 +38,7 @@ dependencies {
     implementation(libs.roborazzi.gradle.plugin)
 
     testImplementation(libs.junit)
+    testImplementation(libs.android.gradle.plugin.api)
     fixturePlugins("com.android.tools.build:gradle:${libs.versions.android.gradle.plugin.api.get()}")
     fixturePlugins("org.jetbrains.kotlin:kotlin-gradle-plugin:${libs.versions.kotlin.get()}")
     fixturePlugins("org.jetbrains.kotlin:compose-compiler-gradle-plugin:${libs.versions.kotlin.get()}")

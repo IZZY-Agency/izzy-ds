@@ -47,9 +47,11 @@ abstract class IzzyDsAndroidPlugin @Inject constructor(private val events: Build
     }
 
     private fun configureAndroid(project: Project, ext: IzzyDsExtension, runs: RunProperties, audit: LintAudit?) {
-        val kit = KitProperties.load()
         @Suppress("UNCHECKED_CAST")
         val components = project.extensions.getByType(AndroidComponentsExtension::class.java) as Components
+        // Before any API that differs between Android Gradle plugin versions (P14).
+        checkAgpVersion(project.path, components.pluginVersion)
+        val kit = KitProperties.load()
         // The gallery activity's setContent (P02); debug only, like the gallery.
         project.dependencies.add("debugImplementation", kit.library("androidx-activity-compose"))
         if (runs.jvmRun != null) configureJvmRun(project, ext, kit, components, runs)

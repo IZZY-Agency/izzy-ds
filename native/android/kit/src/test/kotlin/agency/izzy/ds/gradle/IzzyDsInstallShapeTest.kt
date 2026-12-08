@@ -31,14 +31,14 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
         File(kitDir, "gradle/libs.versions.toml").copyTo(File(target, "gradle/libs.versions.toml"))
     }
 
-    private fun module(project: File, name: String, library: Boolean) {
+    private fun module(project: File, name: String, library: Boolean, agp: String = "9.4.1") {
         val dir = File(project, name)
         File(fixtures, "minimal-app").copyRecursively(dir)
         File(dir, "settings.gradle.kts").delete()
         File(dir, "gradle.properties").delete()
         val build = File(dir, "build.gradle.kts")
         var text = build.readText()
-            .replace("id(\"com.android.application\")", "id(\"com.android.${if (library) "library" else "application"}\") version \"9.4.1\"")
+            .replace("id(\"com.android.application\")", "id(\"com.android.${if (library) "library" else "application"}\") version \"$agp\"")
             .replace("id(\"org.jetbrains.kotlin.plugin.compose\")", "id(\"org.jetbrains.kotlin.plugin.compose\") version \"2.4.21\"")
         if (library) {
             text = text.replace(Regex("\\n\\s*applicationId = [^\\n]*"), "").replace(Regex("\\n\\s*targetSdk = [^\\n]*"), "")
@@ -47,14 +47,12 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
         build.writeText(text)
     }
 
-    @Test
-    fun theInstalledKitBuildsAnAppAndALibraryWithTheirOwnVersionedPlugins() {
-        val root = File(work, "install-École").apply { deleteRecursively() }
+    // A consumer as the install leaves it: the kit under .izzy-ds/android/, the tokens, and a module per name.
+    private fun consumer(root: File, vararg modules: Pair<String, Boolean>, agp: String = "9.4.1"): File {
         val project = File(root, "consumer")
         installKit(project)
         File(fixtures, "tokens").copyRecursively(File(project, "tokens"))
-        module(project, "app", library = false)
-        module(project, "lib", library = true)
+        for ((name, library) in modules) module(project, name, library, agp)
         File(fixtures, "minimal-app/gradle.properties").copyTo(File(project, "gradle.properties"))
         File(project, "settings.gradle.kts").writeText(
             """
@@ -74,9 +72,33 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
                 }
             }
             rootProject.name = "consumer"
-            include(":app", ":lib")
+            include(${modules.joinToString { "\":${it.first}\"" }})
             """.trimIndent() + "\n",
         )
+        return project
+    }
+
+    /** P14: the kit names an Android Gradle plugin it cannot work with, before it uses any of its APIs. */
+    @Test
+    fun anAndroidGradlePluginBelowTheKitsLowestFailsWithBothVersions() {
+        val root = File(work, "install-old-agp").apply { deleteRecursively() }
+        val project = consumer(root, "lib" to true, agp = "9.1.1")
+        val result = GradleRunner.create()
+            .withProjectDir(project)
+            .withTestKitDir(testKitDir)
+            .withArguments("help", "--console=plain", "--stacktrace")
+            .forwardOutput()
+            .buildAndFail()
+        assertTrue(
+            result.output,
+            result.output.contains("izzy-ds needs the Android Gradle plugin 9.2.0 or a later 9.x; :lib applies 9.1.1."),
+        )
+    }
+
+    @Test
+    fun theInstalledKitBuildsAnAppAndALibraryWithTheirOwnVersionedPlugins() {
+        val root = File(work, "install-École").apply { deleteRecursively() }
+        val project = consumer(root, "app" to false, "lib" to true)
         fun gradle(vararg args: String) = GradleRunner.create()
             .withProjectDir(project)
             .withTestKitDir(testKitDir)
