@@ -69,9 +69,15 @@ export function toSrgb(c: DtcgColor): Srgb {
   return { r: onGrid(num(r)), g: onGrid(num(g)), b: onGrid(num(b)), alpha: onGrid(num(mapped.alpha ?? 1)) };
 }
 
-/** True when the colour lies inside the sRGB gamut, so toSrgb's gamut mapping leaves it as it is. */
+/**
+ * True when the colour lies inside the sRGB gamut, so toSrgb's gamut mapping leaves it as it is. No tolerance beyond the
+ * conversion's floating-point noise (review codex-1, N07): Color.js's default epsilon (7.5e-5) would let a Display P3
+ * colour whose sRGB red is -3.7e-5 through. `epsilon: 0` is too strict: Display P3 white converts to sRGB
+ * [0.9999999999999999, 0.9999999999999999, 1.0000000000000002] (measured, colorjs.io 0.7.1). 1e-12 is the value
+ * Color.js's v0.7.0 release notes give for 64-bit values ("`1e-12` gives better resolution for 64 bit values").
+ */
 export function inSrgbGamut(c: DtcgColor): boolean {
-  return toColor(c).inGamut('srgb');
+  return toColor(c).inGamut('srgb', { epsilon: 1e-12 });
 }
 
 const isDtcg = (c: DtcgColor | Srgb): c is DtcgColor => 'colorSpace' in c;
