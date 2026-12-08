@@ -1634,6 +1634,29 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
     expect(deadPointers(button)).toEqual([]);
   });
 
+  // issue #97 finding 6: an adopted project drafts specs for the components it already has (design §9.2 step 4), never
+  // Button on every platform; init, in a new project, keeps its Button line
+  it.each([
+    ['adopt --import', false],
+    ['adopt --home', true],
+  ])('%s names drafting specs for the components the project has, not Button', async (_name, consumer) => {
+    const r = consumer ? consumerRepo() : await fixtureRepo();
+    const plan = await setup(r, consumer ? consumerOpts({ mode: 'adopt' }) : { mode: 'adopt' });
+    expect(plan.next.filter((n) => n.includes('Button'))).toEqual([]);
+    const specs = plan.next.filter((n) => n.includes('component.md'));
+    expect(specs).toHaveLength(1);
+    expect(specs[0]).toContain('Draft a spec for each component this project already has, from its code, and review it with the developer');
+    expect(specs[0]).toContain('.izzy-ds/templates/specs/component.md to specs/components/<component>.md');
+    if (consumer) {
+      expect(specs[0]).toContain('in the home repository');
+      expect(specs[0]).toMatch(/sync --ref '?izzy-ds-home@<version>'?/);
+      expect(specs[0]).toContain('.izzy-ds/home/specs');
+    }
+    expect(deadPointers(specs)).toEqual([]);
+    const init = await setup(consumer ? consumerRepo() : await fixtureRepo(), consumer ? consumerOpts() : {});
+    expect(init.next.filter((n) => n.startsWith('Build Button through the full loop on every platform'))).toHaveLength(1);
+  });
+
   it("the setup plan's Button line points at the component spec template it writes", async () => {
     const plan = await setup(await fixtureRepo());
     const button = plan.next.find((n) => n.includes('Button'));
