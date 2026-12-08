@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { withHint } from '../../../check/hints.js';
 import type { Exec, ExecResult } from '../exec.js';
 import { IosToolError } from '../toolchain.js';
+import { succeeded } from './tool.js';
 
 export interface Simulator { udid: string; state: string } // state as simctl reports it, e.g. 'Booted', 'Shutdown'
 
@@ -28,7 +29,7 @@ const said = (r: ExecResult) => (r.stderr.trim() === '' ? '' : `: ${r.stderr.tri
 /** The one available `device` on `runtime`, from `xcrun simctl list devices available --json`. */
 export async function findSimulator(device: string, runtime: string, env: Record<string, string>, exec: Exec): Promise<Simulator> {
   const r = await exec(XCRUN, ['simctl', 'list', 'devices', 'available', '--json'], { cwd: '/', env, timeoutMs: LIST_TIMEOUT_MS });
-  if (r.code !== 0 || r.timedOut || r.overflowed) throw new IosToolError('simulator', `xcrun simctl list ${ended(r)}${said(r)}`);
+  if (!succeeded(r)) throw new IosToolError('simulator', `xcrun simctl list ${ended(r)}${said(r)}`);
   let doc: z.infer<typeof listSchema>;
   try {
     doc = listSchema.parse(JSON.parse(r.stdout));
@@ -46,7 +47,7 @@ export async function findSimulator(device: string, runtime: string, env: Record
 /** Shuts `udid` down; null when done, else what went wrong. */
 export async function shutdownSimulator(udid: string, env: Record<string, string>, exec: Exec): Promise<string | null> {
   const r = await exec(XCRUN, ['simctl', 'shutdown', udid], { cwd: '/', env, timeoutMs: BOOT_TIMEOUT_MS });
-  return r.code === 0 && !r.timedOut ? null : `xcrun simctl shutdown ${ended(r)}${said(r)}`;
+  return succeeded(r) ? null : `xcrun simctl shutdown ${ended(r)}${said(r)}`;
 }
 
 /**
@@ -57,15 +58,15 @@ export async function shutdownSimulator(udid: string, env: Record<string, string
 export async function bootIfNeeded(sim: Simulator, env: Record<string, string>, exec: Exec): Promise<boolean> {
   if (sim.state === 'Booted') return false;
   const boot = await exec(XCRUN, ['simctl', 'boot', sim.udid], { cwd: '/', env, timeoutMs: BOOT_TIMEOUT_MS });
-  const booted = boot.code === 0 && !boot.timedOut && !boot.overflowed;
+  const booted = succeeded(boot);
   // Only simctl's own "already booted" refusal means another process booted it; any other failure is reported in
   // simctl's words (the device shutting down, a missing runtime, …), never guessed at.
-  if (!booted && !(boot.code === BOOT_REFUSED && ALREADY_BOOTED.test(boot.stderr))) throw new IosToolError('run', `xcrun simctl boot ${ended(boot)}${said(boot)}`);
+  if (!booted && !(boot.code === BOOT_REFUSED && !boot.overflowed && !boot.timedOut && ALREADY_BOOTED.test(boot.stderr))) throw new IosToolError('run', `xcrun simctl boot ${ended(boot)}${said(boot)}`);
   // From here a device this run booted is shut down on every path: a failed or timed-out wait, or a thrown error.
   let problem: string;
   try {
     const wait = await exec(XCRUN, ['simctl', 'bootstatus', sim.udid], { cwd: '/', env, timeoutMs: BOOT_TIMEOUT_MS });
-    if (wait.code === 0 && !wait.timedOut && !wait.overflowed) return booted;
+    if (succeeded(wait)) return booted;
     problem = `xcrun simctl bootstatus ${ended(wait)}${said(wait)}`;
   } catch (err) {
     problem = `xcrun simctl bootstatus could not run: ${err instanceof Error ? err.message : String(err)}`;

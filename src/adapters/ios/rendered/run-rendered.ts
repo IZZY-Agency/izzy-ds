@@ -36,6 +36,7 @@ import { bothError, renderedError, reportToResults, snapshotUnitId, type Planned
 import { withResultBundle, resultFailures } from './result-bundle.js';
 import { encodeRunPlan, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan, type RunReport, type RunUnit } from './run-plan.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator, XCRUN } from './simulator.js';
+import { succeeded } from './tool.js';
 
 export const RUNS_DIR = '.izzy-ds/cache/ios/runs';
 export const PUBLISHED_DIR = '.izzy-ds/cache/ios/run';
@@ -358,14 +359,14 @@ async function onDevice(
     '-onlyUsePackageVersionsFromResolvedFile', 'CODE_SIGNING_ALLOWED=NO',
   ], { cwd: root, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
   let buildMs = Date.now() - t0;
-  if (build.code !== 0 || build.timedOut || build.overflowed) {
+  if (!succeeded(build)) {
     const detail = buildFailure(`xcodebuild build of ${options.scheme}`, build, buildMinutes);
     return [...all('not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.build, detail)];
   }
   const app = await builtApp(root, i, deps, options.bundleId);
   if ('error' in app) return [...all('not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.build, app.error)];
   const install = await deps.exec(XCRUN, ['simctl', 'install', udid, app.path], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
-  if (install.code !== 0 || install.timedOut) {
+  if (!succeeded(install)) {
     const why = 'not run: the app could not be installed (see ios:rendered:install)';
     return [...all(why), renderedError(UNIT.tokensTest, why), renderedError(UNIT.install, buildFailure('xcrun simctl install', install, 10))];
   }
@@ -377,7 +378,7 @@ async function onDevice(
     cwd: tokensDir, env: i.env, timeoutMs: buildMinutes * MINUTE_MS,
   });
   buildMs += Date.now() - t1;
-  const tokensUnit = tokens.code === 0 && !tokens.timedOut && !tokens.overflowed
+  const tokensUnit = succeeded(tokens)
     ? pass(UNIT.tokensTest)
     : renderedError(UNIT.tokensTest, firstAssertion(tokens) ?? buildFailure('xcodebuild test of DSTokens', tokens, buildMinutes));
 
@@ -469,7 +470,7 @@ async function builtApp(root: string, i: RunInput, deps: IosDeps, bundleId: stri
   for (const name of names) {
     const app = path.join(i.realRoot, PRODUCTS, name);
     const r = await deps.exec(PLUTIL, ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')], { cwd: root, env: i.env, timeoutMs: SHORT_MS });
-    if (r.code === 0 && r.stdout.trim() === bundleId) matches.push(app);
+    if (succeeded(r) && r.stdout.trim() === bundleId) matches.push(app);
   }
   if (matches.length === 1) return { path: matches[0]! };
   if (matches.length === 0) return { error: `no app in ${PRODUCTS} has the bundle id ${bundleId} (platforms.ios.options.bundleId); it holds ${names.length === 0 ? 'no app' : names.join(', ')}` };

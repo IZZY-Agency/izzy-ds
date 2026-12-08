@@ -442,6 +442,27 @@ describe('runIosRendered', () => {
     expect(t.calls.some((c) => c.args.includes('ui'))).toBe(false);
   });
 
+  it('a capped install, plutil or shutdown is a failure of that step, even with exit 0 (review D18)', async () => {
+    const capped = { ...done(0), overflowed: true };
+    const t1 = await setup();
+    const e1 = t1.deps.exec;
+    t1.deps.exec = async (file, args, opts) => (args[1] === 'install' ? capped : e1(file, args, opts));
+    const r1 = await t1.run();
+    expect(outcome(r1, 'ios:rendered:install')!.outcome).toBe('error');
+    expect(kinds(t1.calls)).not.toContain('runner test');
+    const t2 = await setup();
+    const e2 = t2.deps.exec;
+    t2.deps.exec = async (file, args, opts) => (file === '/usr/bin/plutil' ? { ...(await e2(file, args, opts)), overflowed: true } : e2(file, args, opts));
+    const r2 = await t2.run();
+    expect(outcome(r2, 'ios:rendered:build')!.outcome).toBe('error');
+    expect(kinds(t2.calls)).not.toContain('xcrun simctl install');
+    const t3 = await setup();
+    const e3 = t3.deps.exec;
+    t3.deps.exec = async (file, args, opts) => (args[1] === 'shutdown' ? capped : e3(file, args, opts));
+    const r3 = await t3.run();
+    expect(outcome(r3, 'ios:rendered:simulator')!.detail).toMatch(/could not shut it down/);
+  });
+
   it('a failed app build: every planned unit and the tokens test say not run, the build unit says why', async () => {
     const t = await setup();
     const exec = t.deps.exec;

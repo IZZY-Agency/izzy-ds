@@ -7,6 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Exec } from '../exec.js';
 import { XCRUN } from './simulator.js';
+import { succeeded } from './tool.js';
 
 const SUMMARY_TIMEOUT_MS = 120_000;
 
@@ -25,7 +26,7 @@ const summarySchema = z.object({ result: z.string(), testFailures: z.array(z.obj
 /** The bundle's summary as xcresulttool prints it, and its failure texts; null when it fails or prints another shape. */
 export async function resultFailures(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<{ json: string; failures: string[] } | null> {
   const r = await exec(XCRUN, ['xcresulttool', 'get', 'test-results', 'summary', '--path', bundlePath, '--compact'], { cwd: '/', env, timeoutMs: SUMMARY_TIMEOUT_MS });
-  if (r.code !== 0 || r.timedOut || r.overflowed) return null;
+  if (!succeeded(r)) return null;
   try {
     const parsed = summarySchema.parse(JSON.parse(r.stdout));
     return { json: r.stdout, failures: parsed.testFailures.map((f) => f.failureText) };
