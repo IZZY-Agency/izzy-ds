@@ -1,0 +1,56 @@
+---
+spec: izzy-ds/component@1
+name: TextField
+status: stable
+platforms: [web]
+built-from: []
+tokens:
+  web: [border.width.default, color.border.control, color.focus.ring, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.control, size.control.height, space.inset.field, space.stack.xs, typography.body, typography.label]
+states: [default, focus]
+a11y:
+  role: textbox
+  min-target: { web: 24px }
+i18n:
+  expansion: 40%
+  rtl: none
+implementations:
+  web: web/src/components/TextField.astro
+fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
+---
+
+## Purpose
+
+A labelled single-line input, as on izzy.agency's contact form (`.form-group`, src/styles/components.css:646-689 at b078e5c): the name and email fields. Use it for one short value; a message body needs a multi-line field this example doesn't have.
+
+## Anatomy
+
+A `<label>` above an `<input>`, joined by `for`/`id`, `space.stack.xs` apart.
+
+- Label: `typography.label` at normal weight, upper case, `letter-spacing.nav`, in `color.text.link` (the site's amber label).
+- Input: the full width, at least `size.control.height` (40px) tall (a floor, so larger text grows it), `space.inset.field` on each inline side, a `border.width.default` border of `color.border.control`, square corners (`radius.control`), `typography.body` in `color.text.default`. The placeholder is `color.text.muted`.
+
+## Variants and states
+
+- `default`: as in Anatomy.
+- `focus`: the border and a `focus.ring.width` outline turn `color.focus.ring`, `focus.ring.offset` outside. The gallery forces it with `data-state="focus"`, which mirrors `:focus-visible`.
+
+The border colour change takes `motion.duration.color` with `motion.easing.standard`; with Reduce Motion it is instant.
+
+## Accessibility
+
+Role `textbox`. The accessible name is the label text; the placeholder is a hint, never the name. The field takes focus in document order and shows the focus ring. The control border is `color.border.control`, at least 3:1 against the page in both appearances (WCAG 1.4.11; the site's own field border `#2e3148` was 1.54:1, owner decision 2026-10-26). The input is at least 40px tall (`a11y.min-target` 24px). The email field sets `type="email"` and `autocomplete="email"`; the name field `autocomplete="name"`. The email field is `dir="ltr"`: an address reads left to right in every locale.
+
+## Internationalisation
+
+The label and placeholder come from `src/i18n/{locale}.json` (`contactPage.formName`, `contactPage.formNamePlaceholder`, `contactPage.formEmail`, `contactPage.formEmailPlaceholder`). The label wraps rather than truncates. In right-to-left the label and the text start on the right; nothing else flips (no icon), and the padding is inline-start and inline-end.
+
+## Platform mapping
+
+Web: a native `<label>` and `<input>`.
+
+## Do's and don'ts
+
+- Do give every field a visible label from the catalog.
+- Do set `type` and `autocomplete` for the value the field asks for.
+- Don't use the placeholder as the label: it disappears as soon as someone types.
+- Don't use `color.border.divider` for the input border: at 1.54:1 it fails WCAG 1.4.11.

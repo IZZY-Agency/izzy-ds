@@ -1,0 +1,15 @@
+---
+// Test input (Plan 4 Task 15): one component, so the source stage has a markup file to check. Its label comes from the
+// catalog of the page's locale (izzy-ds generates the pseudo-locale's beside en.json), and from en.json on a page that
+// has no catalog of its own.
+const catalogs = import.meta.glob('../i18n/*.json', { eager: true });
+const t = (catalogs[`../i18n/${Astro.currentLocale}.json`] ?? catalogs['../i18n/en.json']).default;
+---
+<a class="skip" href="#main">{t['nav.skipToMain']}</a>
+
+<style>
+  .skip {
+    position: absolute;
+    inset-inline-start: 0;
+  }
+</style>

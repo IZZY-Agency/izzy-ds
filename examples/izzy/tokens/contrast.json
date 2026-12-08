@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "pairs": [
+    {
+      "foreground": "color.text.default",
+      "background": "color.surface.page",
+      "use": "body"
+    },
+    {
+      "foreground": "color.text.default",
+      "background": "color.surface.raised",
+      "use": "body"
+    },
+    {
+      "foreground": "color.text.body",
+      "background": "color.surface.page",
+      "use": "body"
+    },
+    {
+      "foreground": "color.text.muted",
+      "background": "color.surface.page",
+      "use": "body"
+    },
+    {
+      "foreground": "color.text.muted",
+      "background": "color.surface.raised",
+      "use": "body"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.page",
+      "use": "body"
+    },
+    {
+      "foreground": "color.text.on-action",
+      "background": "color.action.primary",
+      "use": "body"
+    },
+    {
+      "foreground": "color.action.primary",
+      "background": "color.surface.page",
+      "use": "ui"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.raised",
+      "use": "ui"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.page",
+      "use": "ui"
+    },
+    {
+      "foreground": "color.focus.ring",
+      "background": "color.surface.page",
+      "use": "ui"
+    },
+    {
+      "foreground": "color.status.success",
+      "background": "color.surface.page",
+      "use": "body"
+    },
+    {
+      "foreground": "color.status.error",
+      "background": "color.surface.page",
+      "use": "body"
+    }
+  ]
+}

@@ -7,7 +7,9 @@
     "noEmit": true,
     "resolveJsonModule": true,
     "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "*.ts"]
+  "include": ["src", "test", "*.ts"],
+  "exclude": ["test/fixtures"]
 }

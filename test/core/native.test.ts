@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import fs, { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256, UnsafePathError } from '../../src/core/safe-fs.js';
 import { loadNativeManifest, NativeIntegrityError, verifiedNativePath } from '../../src/core/native.js';
+import { tempDir } from '../helpers/temp.js';
 
 const MANIFEST = 'native-dist/manifest.json';
 const REL = 'native-dist/tool.bin';
@@ -18,7 +18,7 @@ const noNoFollow = fs.constants.O_NOFOLLOW === undefined;
 let tmp: string;
 let pkg: string;
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), 'izzy-native-'));
+  tmp = tempDir('izzy-native-');
   pkg = join(tmp, 'pkg');
   mkdirSync(join(pkg, 'native-dist'), { recursive: true });
 });

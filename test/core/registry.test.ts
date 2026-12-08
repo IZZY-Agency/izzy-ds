@@ -1,10 +1,10 @@
 // The registry below is a test input.
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { REGISTRY_PATH, RegistryError, indexRegistry, loadRegistry, type Registry } from '../../src/core/registry.js';
 import { writeFileSafe } from '../../src/core/safe-fs.js';
+import { tempDir } from '../helpers/temp.js';
 
 const registry: Registry = {
   version: 1,
@@ -16,12 +16,12 @@ const registry: Registry = {
       aliases: ['--app-text'],
     },
   ],
-  generated: { web: ['dist/web/tokens.css'], ios: ['dist/ios/Tokens.swift'], android: ['dist/android/Tokens.kt'] },
+  generated: { web: ['tokens-dist/web/tokens.css'], ios: ['tokens-dist/ios/Tokens.swift'], android: ['tokens-dist/android/Tokens.kt'] },
 };
 
 let root: string;
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'izzy-registry-'));
+  root = tempDir('izzy-registry-');
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -69,8 +69,8 @@ describe('loadRegistry', () => {
     }
   });
   it('rejects a generated path that is not repo-relative POSIX, naming the entry', async () => {
-    for (const bad of ['../x.css', '/abs/x.css', 'dist\\x.css', 'dist//x.css', './x.css', 'C:/x.css', '']) {
-      const err = await rejection({ ...registry, generated: { ...registry.generated, ios: ['dist/ios/Tokens.swift', bad] } });
+    for (const bad of ['../x.css', '/abs/x.css', 'tokens-dist\\x.css', 'tokens-dist//x.css', './x.css', 'C:/x.css', '']) {
+      const err = await rejection({ ...registry, generated: { ...registry.generated, ios: ['tokens-dist/ios/Tokens.swift', bad] } });
       expect(err.message, bad).toContain('generated.ios.1');
       expect(err.message, bad).toContain(JSON.stringify(bad));
     }

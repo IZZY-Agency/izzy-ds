@@ -50,6 +50,18 @@ export interface PlatformTokenOutput {
 
 // Install plans (Plan 3 applies; adapters contribute steps)
 export type Owner = 'project' | 'generated' | 'kit';
+/**
+ * A check unit the adapter finds, while it plans the install, that this project can't run (a web app with nothing to
+ * render component states with). Setup owns the level: for a config it creates it sets the platform to `baseline` with
+ * this gap (design §7.1), so the first `check` passes and says what is not covered; `strict` refuses gaps.
+ * `unit` and `reason` become the gap in the config; `note` is the plan's text for the reader (what is and isn't checked,
+ * and what to change in the config to cover it).
+ */
+export interface UncoveredUnit {
+  unit: string;
+  reason: string;
+  note: string;
+}
 export type PlanStep =
   // source = package-relative path the contents were copied from (kit files), so integrity checks can compare
   | { kind: 'create'; path: string; contents: string; owner: Owner; source?: string }
@@ -64,6 +76,11 @@ export type PlanStep =
       kind: 'set-platform-config';
       platform: Platform;
       patch: Partial<Pick<PlatformConfig, 'source' | 'generated' | 'components' | 'galleries' | 'translations' | 'options'>>;
+      // units this install can't cover (see UncoveredUnit); setup consumes it and never writes it into the plan
+      uncovered?: UncoveredUnit[];
+      // changes the developer makes by hand after the apply (one the install can't make safely); setup moves them into
+      // the plan's `next` and never writes them into the plan's steps
+      next?: string[];
     };
 export type PackageManager = 'npm' | 'pnpm' | 'yarn-classic' | 'yarn-berry'; // Plan 3 detects it
 export interface InstallContext {

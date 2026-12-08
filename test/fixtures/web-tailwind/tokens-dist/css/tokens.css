@@ -1,0 +1,142 @@
+:root {
+  --fx-breakpoint-md: 768px;
+  --fx-button-primary-background: #0066cc;
+  --fx-button-primary-focus-ring: #0066cc;
+  --fx-button-primary-radius: 4px;
+  --fx-color-action-primary: #0066cc;
+  --fx-color-surface-default: #ffffff;
+  --fx-color-text-default: #333333;
+  --fx-color-text-on-action: #ffffff;
+  --fx-font-weight-bold: 700;
+  --fx-font-weight-medium: 500;
+  --fx-letter-spacing-caps: 1.6px;
+  --fx-letter-spacing-label: 0.8px;
+  --fx-line-height-body: 1.5;
+  --fx-line-height-heading: 1.2;
+  --fx-motion-duration-fast: 150ms;
+  --fx-radius-control: 4px;
+  --fx-shadow-raised: 0 2px 4px 0 #333333;
+  --fx-space-inline-md: 12px;
+  --fx-space-stack-lg: 16px;
+  --fx-space-stack-sm: 8px;
+  --fx-typography-body: 400 16px/1.5 system-ui, sans-serif;
+}
+[data-theme="dark"] {
+  --fx-breakpoint-md: 768px;
+  --fx-button-primary-background: #0066cc;
+  --fx-button-primary-focus-ring: #0066cc;
+  --fx-button-primary-radius: 4px;
+  --fx-color-action-primary: #0066cc;
+  --fx-color-surface-default: #333333;
+  --fx-color-text-default: #ffffff;
+  --fx-color-text-on-action: #ffffff;
+  --fx-font-weight-bold: 700;
+  --fx-font-weight-medium: 500;
+  --fx-letter-spacing-caps: 1.6px;
+  --fx-letter-spacing-label: 0.8px;
+  --fx-line-height-body: 1.5;
+  --fx-line-height-heading: 1.2;
+  --fx-motion-duration-fast: 150ms;
+  --fx-radius-control: 4px;
+  --fx-shadow-raised: 0 2px 4px 0 #333333;
+  --fx-space-inline-md: 12px;
+  --fx-space-stack-lg: 16px;
+  --fx-space-stack-sm: 8px;
+  --fx-typography-body: 400 16px/1.5 system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --fx-breakpoint-md: 768px;
+    --fx-button-primary-background: #0066cc;
+    --fx-button-primary-focus-ring: #0066cc;
+    --fx-button-primary-radius: 4px;
+    --fx-color-action-primary: #0066cc;
+    --fx-color-surface-default: #333333;
+    --fx-color-text-default: #ffffff;
+    --fx-color-text-on-action: #ffffff;
+    --fx-font-weight-bold: 700;
+    --fx-font-weight-medium: 500;
+    --fx-letter-spacing-caps: 1.6px;
+    --fx-letter-spacing-label: 0.8px;
+    --fx-line-height-body: 1.5;
+    --fx-line-height-heading: 1.2;
+    --fx-motion-duration-fast: 150ms;
+    --fx-radius-control: 4px;
+    --fx-shadow-raised: 0 2px 4px 0 #333333;
+    --fx-space-inline-md: 12px;
+    --fx-space-stack-lg: 16px;
+    --fx-space-stack-sm: 8px;
+    --fx-typography-body: 400 16px/1.5 system-ui, sans-serif;
+  }
+}
+[data-brand="fixture-b"] {
+  --fx-breakpoint-md: 768px;
+  --fx-button-primary-background: #990000;
+  --fx-button-primary-focus-ring: #990000;
+  --fx-button-primary-radius: 4px;
+  --fx-color-action-primary: #990000;
+  --fx-color-surface-default: #ffffcc;
+  --fx-color-text-default: #000033;
+  --fx-color-text-on-action: #ffffcc;
+  --fx-font-weight-bold: 700;
+  --fx-font-weight-medium: 500;
+  --fx-letter-spacing-caps: 1.6px;
+  --fx-letter-spacing-label: 0.8px;
+  --fx-line-height-body: 1.5;
+  --fx-line-height-heading: 1.2;
+  --fx-motion-duration-fast: 150ms;
+  --fx-radius-control: 4px;
+  --fx-shadow-raised: 0 2px 4px 0 #000033;
+  --fx-space-inline-md: 12px;
+  --fx-space-stack-lg: 16px;
+  --fx-space-stack-sm: 8px;
+  --fx-typography-body: 400 16px/1.5 serif;
+}
+[data-brand="fixture-b"][data-theme="dark"] {
+  --fx-breakpoint-md: 768px;
+  --fx-button-primary-background: #660000;
+  --fx-button-primary-focus-ring: #660000;
+  --fx-button-primary-radius: 4px;
+  --fx-color-action-primary: #660000;
+  --fx-color-surface-default: #000033;
+  --fx-color-text-default: #ffffcc;
+  --fx-color-text-on-action: #ffffcc;
+  --fx-font-weight-bold: 700;
+  --fx-font-weight-medium: 500;
+  --fx-letter-spacing-caps: 1.6px;
+  --fx-letter-spacing-label: 0.8px;
+  --fx-line-height-body: 1.5;
+  --fx-line-height-heading: 1.2;
+  --fx-motion-duration-fast: 150ms;
+  --fx-radius-control: 4px;
+  --fx-shadow-raised: 0 2px 4px 0 #000033;
+  --fx-space-inline-md: 12px;
+  --fx-space-stack-lg: 16px;
+  --fx-space-stack-sm: 8px;
+  --fx-typography-body: 400 16px/1.5 serif;
+}
+@media (prefers-color-scheme: dark) {
+  [data-brand="fixture-b"]:not([data-theme]) {
+    --fx-breakpoint-md: 768px;
+    --fx-button-primary-background: #660000;
+    --fx-button-primary-focus-ring: #660000;
+    --fx-button-primary-radius: 4px;
+    --fx-color-action-primary: #660000;
+    --fx-color-surface-default: #000033;
+    --fx-color-text-default: #ffffcc;
+    --fx-color-text-on-action: #ffffcc;
+    --fx-font-weight-bold: 700;
+    --fx-font-weight-medium: 500;
+    --fx-letter-spacing-caps: 1.6px;
+    --fx-letter-spacing-label: 0.8px;
+    --fx-line-height-body: 1.5;
+    --fx-line-height-heading: 1.2;
+    --fx-motion-duration-fast: 150ms;
+    --fx-radius-control: 4px;
+    --fx-shadow-raised: 0 2px 4px 0 #000033;
+    --fx-space-inline-md: 12px;
+    --fx-space-stack-lg: 16px;
+    --fx-space-stack-sm: 8px;
+    --fx-typography-body: 400 16px/1.5 serif;
+  }
+}

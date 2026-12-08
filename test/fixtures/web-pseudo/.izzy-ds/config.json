@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "role": "consumer",
+  "prefix": "izzy",
+  "sourceLocale": "en",
+  "locales": ["en", "fr"],
+  "a11yLevel": "AA",
+  "core": { "level": "observe" },
+  "platforms": {
+    "web": {
+      "level": "observe",
+      "options": {
+        "i18n": {
+          "catalogs": [
+            { "path": "src/i18n/{locale}.json" },
+            { "path": "src/content/items/{locale}.json", "keep": ["slug"] }
+          ]
+        }
+      }
+    }
+  },
+  "home": {
+    "url": "https://example.com/home.git",
+    "ref": "main",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}

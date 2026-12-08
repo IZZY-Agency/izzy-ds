@@ -1,0 +1,36 @@
+@theme {
+  --font-*: initial;
+  --color-*: initial;
+  --spacing-*: initial;
+  --text-*: initial;
+  --font-weight-*: initial;
+  --tracking-*: initial;
+  --leading-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --inset-shadow-*: initial;
+  --text-shadow-*: initial;
+  --ease-*: initial;
+  --animate-*: initial;
+  --default-transition-*: initial;
+  --max-width-*: initial;
+}
+@theme inline {
+  --color-button-primary-background: var(--fx-button-primary-background);
+  --color-button-primary-focus-ring: var(--fx-button-primary-focus-ring);
+  --color-action-primary: var(--fx-color-action-primary);
+  --color-surface-default: var(--fx-color-surface-default);
+  --color-text-default: var(--fx-color-text-default);
+  --color-text-on-action: var(--fx-color-text-on-action);
+  --font-weight-bold: var(--fx-font-weight-bold);
+  --font-weight-medium: var(--fx-font-weight-medium);
+  --tracking-caps: var(--fx-letter-spacing-caps);
+  --tracking-label: var(--fx-letter-spacing-label);
+  --leading-body: var(--fx-line-height-body);
+  --leading-heading: var(--fx-line-height-heading);
+  --radius-control: var(--fx-radius-control);
+  --shadow-raised: var(--fx-shadow-raised);
+  --spacing-inline-md: var(--fx-space-inline-md);
+  --spacing-stack-lg: var(--fx-space-stack-lg);
+  --spacing-stack-sm: var(--fx-space-stack-sm);
+}

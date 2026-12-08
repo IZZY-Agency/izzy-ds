@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 2,
+  "title": "Design System: IZZY",
+  "extensions": {
+    "colorMeta": {},
+    "shadows": [],
+    "motion": [
+      {
+        "name": "duration-color",
+        "value": "200ms"
+      },
+      {
+        "name": "easing-standard",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)"
+      }
+    ],
+    "breakpoints": [],
+    "nameMap": {
+      "color.action.primary": "colors.action-primary",
+      "color.border.control": "colors.border-control",
+      "color.border.divider": "colors.border-divider",
+      "color.focus.ring": "colors.focus-ring",
+      "color.status.error": "colors.status-error",
+      "color.status.success": "colors.status-success",
+      "color.surface.page": "colors.surface-page",
+      "color.surface.raised": "colors.surface-raised",
+      "color.text.body": "colors.text-body",
+      "color.text.default": "colors.text-default",
+      "color.text.link": "colors.text-link",
+      "color.text.muted": "colors.text-muted",
+      "color.text.on-action": "colors.text-on-action",
+      "motion.duration.color": "extensions.motion.duration-color",
+      "motion.easing.standard": "extensions.motion.easing-standard",
+      "radius.control": "rounded.control",
+      "radius.surface": "rounded.surface",
+      "space.inline.lg": "spacing.inline-lg",
+      "space.inline.md": "spacing.inline-md",
+      "space.inline.sm": "spacing.inline-sm",
+      "space.inline.xs": "spacing.inline-xs",
+      "space.inset.field": "spacing.inset-field",
+      "space.page.gutter": "spacing.page-gutter",
+      "space.stack.lg": "spacing.stack-lg",
+      "space.stack.md": "spacing.stack-md",
+      "space.stack.xl": "spacing.stack-xl",
+      "space.stack.xs": "spacing.stack-xs",
+      "typography.body": "typography.body",
+      "typography.eyebrow": "typography.eyebrow",
+      "typography.label": "typography.label",
+      "typography.title": "typography.title"
+    },
+    "notProjected": [
+      {
+        "name": "border.width.default",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "focus.ring.offset",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "focus.ring.width",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "letter-spacing.eyebrow",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "letter-spacing.label",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "letter-spacing.nav",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "size.control.height",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "size.nav.height",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "size.target.android",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "size.target.ios",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "size.target.web",
+        "reason": "type-not-projected"
+      }
+    ],
+    "permutations": [
+      {
+        "brand": "izzy",
+        "appearance": "dark",
+        "values": {
+          "color.action.primary": "#f5c542",
+          "color.border.control": "#626a8a",
+          "color.border.divider": "#2e3148",
+          "color.focus.ring": "#f5c542",
+          "color.status.error": "#f87171",
+          "color.status.success": "#4ade80",
+          "color.surface.page": "#0a0b10",
+          "color.surface.raised": "#101219",
+          "color.text.body": "#bcc1cb",
+          "color.text.default": "#dddacf",
+          "color.text.link": "#f5c542",
+          "color.text.muted": "#8b92a5",
+          "color.text.on-action": "#0a0b10"
+        }
+      }
+    ]
+  },
+  "components": []
+}

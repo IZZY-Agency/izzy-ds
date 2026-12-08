@@ -1,0 +1,14 @@
+---
+// Navigation's gallery: the header as the services page shows it.
+import Navigation from '../../components/Navigation.astro';
+import GalleryFrame from '../GalleryFrame.astro';
+
+interface Props {
+  state?: 'focus';
+}
+
+const { state } = Astro.props;
+---
+<GalleryFrame>
+  <Navigation path="services/" active="services" {state} />
+</GalleryFrame>

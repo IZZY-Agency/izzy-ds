@@ -1,0 +1,6 @@
+/* Test input for izzy-ds tests (Plan 4 Task 22): @apply in a CSS module. */
+@reference "../app/globals.css";
+
+.btn {
+  @apply rounded-full p-inline-md;
+}

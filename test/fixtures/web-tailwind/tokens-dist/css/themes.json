@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "prefix": "fx",
+  "brands": [
+    "fixture-a",
+    "fixture-b"
+  ],
+  "appearances": [
+    "light",
+    "dark"
+  ],
+  "default": {
+    "brand": "fixture-a",
+    "appearance": "light"
+  },
+  "projection": {
+    "brand": "fixture-a",
+    "appearance": "light"
+  },
+  "tailwind": {
+    "--color-action-primary": "color.action.primary",
+    "--color-button-primary-background": "button.primary.background",
+    "--color-button-primary-focus-ring": "button.primary.focus-ring",
+    "--color-surface-default": "color.surface.default",
+    "--color-text-default": "color.text.default",
+    "--color-text-on-action": "color.text.on-action",
+    "--font-weight-bold": "font-weight.bold",
+    "--font-weight-medium": "font-weight.medium",
+    "--leading-body": "line-height.body",
+    "--leading-heading": "line-height.heading",
+    "--radius-control": "radius.control",
+    "--shadow-raised": "shadow.raised",
+    "--spacing-inline-md": "space.inline.md",
+    "--spacing-stack-lg": "space.stack.lg",
+    "--spacing-stack-sm": "space.stack.sm",
+    "--tracking-caps": "letter-spacing.caps",
+    "--tracking-label": "letter-spacing.label"
+  }
+}

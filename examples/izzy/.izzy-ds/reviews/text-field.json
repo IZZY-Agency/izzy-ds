@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "spec": "TextField",
+  "date": "2026-12-04",
+  "impeccable": "4.8.0",
+  "commands": [
+    "harden",
+    "audit",
+    "unslop",
+    "polish",
+    "audit"
+  ],
+  "findings": {
+    "p0": 0,
+    "p1": 0
+  },
+  "context": {
+    "digest": "sha256:70c7609da5656f3b0e1283e4cbe91dffc2ccc03e8f5809b0c550d702d61ba85f",
+    "files": {
+      "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
+      "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
+      "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
+      "specs/components/text-field.md": "sha256:ae5ed25eb100a6f8388691b4d687513380ac3eba25df30c772bb8831f22fd00c",
+      "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
+      "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
+      "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
+      "specs/foundations/i18n.md": "sha256:6756e662e3c031e9f581f55555cc06f413c2a9c6e059827755c2860d416f4ba5",
+      "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
+      "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
+      "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
+      "web/src/components/TextField.astro": "sha256:a9eea413a3f6b328ac3fce06cff768b5fa172c86573d6b55f162e8741199bf49",
+      "web/src/i18n/t.ts": "sha256:f48e0d0da1dd2020cadd7b68223c00299d9842fd11db277e2e6efa3d296a4f4d",
+      "web/src/izzy-ds/GalleryFrame.astro": "sha256:1eb5e873ab205b2aa341d845978f61f2f08af701355a2b7f468bd22ee4f18b68",
+      "web/src/izzy-ds/gallery/TextField.astro": "sha256:94eab3afc6686598d9df8da473803221fff72c015569022269750a9be9c5f149",
+      "web/src/izzy-ds/gallery/TextField.states.ts": "sha256:b1ceaa32d66b9e900a55c448a3c8811f4b8a684dc4b22790d0acff9f0f0cf021",
+      "web/src/layouts/Stylesheets.astro": "sha256:df87070951ca1f2fbaa2695ccae581bb9ad40c72c40c02db100b5a29d8abef71",
+      "web/src/styles/global.css": "sha256:fe111d51f7a7c6ee774242d29d09cbd3319c4404f888ff24f2bbb30292a84f37"
+    },
+    "tokens": {
+      "border.width.default": "sha256:4164886017ed0a1a73d26282f7e2a697ec12c9f43bf6110dfe0a3d3817771830",
+      "color.border.control": "sha256:95cb052fc385a8e28700ec8bb867a3005dc3841289fd6f7c953d3b9879ab631e",
+      "color.focus.ring": "sha256:a1f923601cb3bf8d5338fd2c1debbdbd9900e356eee02919c5086298886b4836",
+      "color.text.default": "sha256:16ceb9d9edc2eba9bd32516ea6c1ece2178acc63d617e654ce3edb59d95a9fd8",
+      "color.text.link": "sha256:694a9680bfbb883cace16f438e4078f05e338ab60d0e8c08129d94ab7a1c4c4e",
+      "color.text.muted": "sha256:e16543a9ece1a3f25c3a40e2d3479fd2072c50ddd5fb17c058c3744b98463ecc",
+      "focus.ring.offset": "sha256:fd0078f38b782aa90e80a65b0915d02c2abc9d962dfbf0a9c9a68e1ceaa30f77",
+      "focus.ring.width": "sha256:fd0078f38b782aa90e80a65b0915d02c2abc9d962dfbf0a9c9a68e1ceaa30f77",
+      "letter-spacing.nav": "sha256:5daef225a2a027436a3c47e601f70b44995c4b8470d8ba68167d32469b0870ee",
+      "motion.duration.color": "sha256:9f00bb1bcdf86cd75bcfad387e96e2680798b14e3bc7f7b108fe3039cc58e5e2",
+      "motion.easing.standard": "sha256:0cb7517249a00c0421018fea5c7d06d6f59a3f51185fa333fbca97be52af9edc",
+      "radius.control": "sha256:c2b56679a6dd162d3ebfa68fc8b14925dff65816e433c7fc3f435efa0662ca55",
+      "size.control.height": "sha256:64b71571da91637f21cd8eea8c299a827ca50d6e819d82005f4eb0b396e212a8",
+      "space.inset.field": "sha256:b1af2897fad0cbbd639dc7a74f5967a0afdb52dc6f58679ac001aa95f9313464",
+      "space.stack.xs": "sha256:d85d7fb823bd425b12f594e551d0034bf1ab39053d02a7b768d4a4cd2d27c0b9",
+      "typography.body": "sha256:67d7d8e465a5c5d43c0907a9915a9f6be085c31bb3af1cae19ed29128ba8f8e0",
+      "typography.label": "sha256:7fe21aaaa6b2d2dea606334ee95705c9ec6a85248fb5e3199e679784b86380d7"
+    },
+    "children": {}
+  }
+}

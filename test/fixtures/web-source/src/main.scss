@@ -1,0 +1,8 @@
+// Test input: the @each list's raw value reaches padding only in the compiled CSS.
+@use 'spacing';
+
+@each $s in spacing.$steps {
+  .gap {
+    padding: $s;
+  }
+}

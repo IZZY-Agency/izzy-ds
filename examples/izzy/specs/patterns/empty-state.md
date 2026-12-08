@@ -1,0 +1,52 @@
+---
+spec: izzy-ds/pattern@1
+name: EmptyState
+status: stable
+platforms: [web]
+built-from: [Button]
+tokens:
+  web: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.inline.md, space.page.gutter, space.stack.md, space.stack.xl, typography.eyebrow]
+states: [default]
+a11y:
+  min-target: { web: 24px }
+i18n:
+  expansion: 40%
+  rtl: none
+implementations:
+  web: web/src/components/EmptyState.astro
+fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
+---
+
+## Purpose
+
+What a page says when there is nothing to show, and where to go next. It is built from izzy.agency's 404 page (`.error-title`, `.error-sub` and `.error-btns`, src/pages/404.astro and src/styles/pages.css at b078e5c).
+
+## Anatomy
+
+A centred column, `space.stack.md` between its parts, `space.stack.xl` above and below and `space.page.gutter` on each inline side:
+
+- the label, a heading (`h2`, or `h1` when the empty state is the page), in `color.text.muted`, `typography.eyebrow` in upper case with `letter-spacing.eyebrow`;
+- the description in `color.text.body`, at most 60 characters wide;
+- the actions: a primary Button and, when given, a secondary Button, stacked `space.inline.md` apart.
+
+## Variants and states
+
+- `default`: as in Anatomy; with or without the secondary action.
+
+## Accessibility
+
+The label is a heading, so the message is found by heading navigation. The actions are Buttons, with their own focus, names and target sizes (specs/components/button.md); the secondary is at least 24px in each direction (`a11y.min-target`). Every text pair passes AA in both appearances (tokens/contrast.json).
+
+## Internationalisation
+
+The texts come from `src/i18n/{locale}.json` (`error.404.label`, `error.404.desc`, `error.404.goHome`, `error.404.contactUs`). The column wraps; nothing truncates. The text is centred, so it reads the same in right-to-left; nothing flips.
+
+## Platform mapping
+
+Web: a `<section>` with a heading, a paragraph and the Buttons' native links.
+
+## Do's and don'ts
+
+- Do say what happened and offer the next step: the 404 offers home and contact.
+- Do keep one primary action.
+- Don't show an empty state where content is still loading.

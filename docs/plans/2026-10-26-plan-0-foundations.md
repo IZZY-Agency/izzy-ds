@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- Package name `izzy-ds`, binary `izzy-ds`, `"type": "module"`, `"engines": { "node": ">=22.20" }`, licence MIT.
+- Package name `izzy-ds`, binary `izzy-ds`, `"type": "module"`, `"engines": { "node": ">=22.20" }`, licence `MIT AND CC-BY-4.0` (spec §13).
 - Dependency versions are pinned exactly (no `^`/`~`) in `package.json`. Task 2's hygiene test enforces it.
 - Every file write in `src/` goes through `src/core/safe-fs.ts` (spec §9.6). No `fs.writeFile` elsewhere. Task 2's hygiene test enforces it; the only exceptions are the entries of its `WRITE_ALLOWLIST`, each with a reason.
 - Error classes are constructed only with the signatures in their task's Interfaces, and each sets `name` to its class name.
@@ -79,19 +79,19 @@ Expected: FAIL, cannot resolve `src/cli/program.js`, and the build in `beforeAll
 - [ ] **Step 3: Implement the scaffold**
 
 - `package.json`:
-  - `name` `izzy-ds`, `version` `0.0.0`, `type` `module`, `bin` `{ "izzy-ds": "dist/cli/index.js" }`, `files` `["dist", "skills", "templates", "native-dist", "compat.json"]`, `engines.node` `>=22.20`, `license` `MIT`.
+  - `name` `izzy-ds`, `version` `0.0.0`, `type` `module`, `bin` `{ "izzy-ds": "dist/cli/index.js" }`, `files` `["dist", "skills", "templates", "native-dist", "compat.json"]`, `engines.node` `>=22.20`, `license` `MIT AND CC-BY-4.0` (SPDX: `skills/izzy-ds/unslop.md` is CC BY 4.0, from the unslop plan).
   - Dependencies pinned exactly: commander 15.0.0, zod 4.6.7, yaml 2.9.1.
   - Dev dependencies pinned exactly: typescript 7.0.2, tsdown 0.23.2, vitest 5.0.5, @types/node 26.6.5.
   - `scripts`: `build` `tsdown`, `typecheck` `tsc --noEmit`, `test` `vitest run`.
 - `tsconfig.json`: `strict`, `module`/`moduleResolution` `nodenext`, `target` `es2024`, `noEmit`, `resolveJsonModule`, `verbatimModuleSyntax`.
 - `tsdown.config.ts`: entry `src/cli/index.ts`, format `esm`, platform `node`, `dts: false`, out `dist/cli`.
 - `vitest.config.ts`: `test.include` `['test/**/*.test.ts']`, `test.environment` `'node'`.
-- `src/cli/program.ts`: `buildProgram()` creates a commander `Command` named `izzy-ds`, with `.version()` read from `package.json`, and calls `exitOverride()` so commander throws a `CommanderError` instead of calling `process.exit`.
+- `src/cli/program.ts`: `buildProgram()` creates a commander `Command` named `izzy-ds`, with `.version()` read from `package.json`, and calls `exitOverride()` so commander throws a `CommanderError` instead of calling `process.exit`. It also declares the one global option, `--root <dir>` (W1 guide final check): the project root for every command, which otherwise finds it by walking up from the current folder to the nearest `.izzy-ds/config.json` within the git work tree (Plan 2's `projectRoot`, `src/cli/project-root.ts`). Commands read it with `command.optsWithGlobals().root`.
 - `src/cli/index.ts`: `#!/usr/bin/env node`, then `await buildProgram().parseAsync(process.argv)` inside `try`/`catch`:
   - A `CommanderError` has already printed its own message. Its `exitCode` `0` (`--help`, `--version`) stays `0`; any other value becomes `process.exitCode = 2`.
   - Any other error prints `error: <message>` to stderr, with no stack, and sets `process.exitCode = 2`.
 - `.nvmrc`: `24`.
-- `.gitignore`: `node_modules`, `/dist`, `/native-dist`, `coverage`, `**/.izzy-ds/cache/`, `native/**/build/`, `examples/**/build/`, `.izzy-ds/**/build/`, `**/.gradle/`, `**/DerivedData/`, `**/.astro/`, `examples/izzy/web/dist/`. The `dist` entries are anchored to the repo root (`/dist`), so the example's generated `examples/izzy/dist/**` is committed, as the freshness check requires. Caches (`.izzy-ds/cache`, `.gradle`, `DerivedData`, `.astro`) are ignored everywhere, including under `examples/izzy/`. Native `build/` output is ignored only under `native/`, `examples/` and `.izzy-ds/`: a bare `**/build/` would also ignore the source folders `src/build/` and `test/build/`.
+- `.gitignore`: `node_modules`, `/dist`, `/native-dist`, `coverage`, `**/.izzy-ds/cache/`, `native/**/build/`, `examples/**/build/`, `.izzy-ds/**/build/`, `**/.gradle/`, `**/DerivedData/`, `**/.astro/`, `examples/izzy/web/dist/`. The `dist` entries are anchored to the repo root (`/dist`, the kit's own build). The example's generated `examples/izzy/tokens-dist/**` is committed, as the freshness check requires. Caches (`.izzy-ds/cache`, `.gradle`, `DerivedData`, `.astro`) are ignored everywhere, including under `examples/izzy/`. Native `build/` output is ignored only under `native/`, `examples/` and `.izzy-ds/`: a bare `**/build/` would also ignore the source folders `src/build/` and `test/build/`.
 
 - [ ] **Step 4: Run the tests and the type check**
 
@@ -1007,7 +1007,8 @@ Every rejection asserts `err instanceof ConfigError`, `err.name === 'ConfigError
 - `rejects prefix 'Izzy-1'`, field `prefix`.
 - `checks levelChanges dates`: `2026-10-27` parses; `2026-13-01`, `2026-02-30` and `27/10/2026` are rejected with field `levelChanges.0.date`.
 - `policiesOf maps core and each platform to {level, gaps}`: core strict and `platforms.web` at baseline with gap `{ unit: 'web:rendered', reason: 'r' }` give exactly `{ core: { level: 'strict', gaps: [] }, web: { level: 'baseline', gaps: [{ unit: 'web:rendered', reason: 'r' }] } }`.
-- `loadConfig reads .izzy-ds/config.json from a temp root`: the minimal config written there loads deep-equal to the first test's object; with no file, `loadConfig` rejects with `ConfigError` and field `(file)`.
+- `refuses gaps at level strict` (W1 Next.js run, L4): a non-empty `core.gaps` with `core.level` `strict` → field `core.gaps`, message `gaps are allowed at levels observe and baseline, not at strict (design §7.1)`; the same for `platforms.<p>.gaps`. `baseline` and `observe` keep their gaps (Plan 3 records them at `observe` before the move to `baseline`).
+- `loadConfig reads .izzy-ds/config.json from a temp root`: the minimal config written there loads deep-equal to the first test's object; with no file, `loadConfig` rejects with `ConfigError`, field `(file)` and message `.izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (<SETUP_GUIDE_URL>)` (W1 Next.js run, M1; `src/core/setup-guide.ts` holds the guide URL and `SET_UP_BY_HAND`).
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -1018,7 +1019,7 @@ Expected: FAIL.
 
 - Use zod `strictObject`, so unknown keys fail.
 - `ConfigError.field` is the first zod issue's `path.join('.')`. For an `unrecognized_keys` issue it is `[...path, keys[0]].join('.')`. An empty field becomes `(root)`, and so does a JSON parse error.
-- `loadConfig` maps a missing file (`ENOENT` from `readTextSafe`) to `ConfigError('(file)', …)`; other read errors propagate unchanged.
+- `loadConfig` maps a missing file (`ENOENT` from `readTextSafe`) to `ConfigError('(file)', …)`; other read errors propagate unchanged. A ConfigError's message is `<field>: <message>`, except a file-level one (field `(file)`, `FILE_FIELD`), which is its message alone: the message names the file, and every command prints it as is (PR #15: `izzy-ds build: (file): .izzy-ds/config.json not found …`).
 - `options` is `z.unknown()`.
 - `sourceLocale` and each `locales` entry are BCP 47, meaning `Intl.getCanonicalLocales(value)` does not throw.
 - `home.url` is accepted when it starts with `https://`, or when it is a local path, absolute or relative. A local path contains no `://`, is not of the scp form `user@host:path` (e.g. `git@…`), and `..` is allowed because the kit only reads from it. Any value starting with `-` is rejected (it would reach git as an option).
@@ -1067,8 +1068,9 @@ export class UnsafePathError extends Error {           // name = 'UnsafePathErro
 export function resolveInside(root: string, rel: string): Promise<string>;      // absolute real path; throws UnsafePathError; '.' → the real root, '' is refused
 export function readTextSafe(root: string, rel: string): Promise<string>;       // UTF-8; same containment; a missing file rejects with the raw ENOENT error
 export function readBytesSafe(root: string, rel: string): Promise<Uint8Array>;  // raw bytes; same resolve + O_RDONLY|O_NOFOLLOW open path as readTextSafe (one shared helper); use for anything hashed or non-text
-export function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void>;
+export function writeFileSafe(root: string, rel: string, data: string | Uint8Array, opts?: { temp?: string }): Promise<void>; // opts.temp (added by Plan 3 Task 3, round 7): a `.izzy-tmp-<16 hex>` temp name the caller derives, so it can sweep exactly it; a regular file already there is removed first, anything else refused
 export function removeFileSafe(root: string, rel: string): Promise<void>;          // same containment and symlink rules; missing file is not an error
+export function mkdirSafe(root: string, rel: string, place?: { temp: string; placing: (made: FolderIdentity) => Promise<void> }): Promise<FolderIdentity>; // FolderIdentity = { dev, ino, birth } (bigint; birth 0 where the file system has none). (Added by Plan 3 Task 3, round 5) one folder level whose parent exists; writeFileSafe's containment and link rules, a link at `rel` refused, EEXIST/ENOENT raw, the parent re-checked after mkdir; its lstat identity. With `place` (rounds 6 and 7): made under the caller's `.izzy-tmp-<16 hex>` name beside it, handed to `placing`, then renamed into place; an entry the last lstat finds is never replaced (EEXIST). Known limit: Node has no no-replace rename, so an empty folder made between that lstat and the rename is replaced; a folder holding anything, a file or a link makes the rename fail (ENOTEMPTY, ENOTDIR), so no content is lost. The temp folder is removed on failure
 export function toRepoPath(root: string, abs: string, pathImpl: path.PlatformPath = path): string;   // result always satisfies isRepoPath, else UnsafePathError
 export function isRepoPath(p: string): boolean;                                  // repo-relative POSIX: the only form stored in findings, baselines, journals, reports
 export function sha256(data: string | Uint8Array): string;                      // 'sha256:<64 hex>'
@@ -1155,8 +1157,8 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
   - Every prefix segment must be a real directory with exactly that name: its parent is listed and the entry looked up, so no symlink is ever walked through.
   - Each distinct start directory is walked once per call, and a start inside another start isn't walked again. The start's ancestors are listed only to find it.
   - `resolveInside` runs once per start directory. It doesn't run per file, because below a start the walk never follows a link.
-- **Pruning.** A directory that an exclude names as `<literal>/**` (`dist/**`) is never entered, and neither are `node_modules` and the root's `.git`. Other excludes are matched per file.
-  - Such an exclude removes that whole directory, dot entries included: `dist/**` also removes `dist/.cache/x`, which `path.posix.matchesGlob('dist/.cache/x', 'dist/**')` alone would keep. Excluding a folder means the folder.
+- **Pruning.** A directory that an exclude names as `<literal>/**` (`tokens-dist/**`) is never entered, and neither are `node_modules` and the root's `.git`. Other excludes are matched per file.
+  - Such an exclude removes that whole directory, dot entries included: `tokens-dist/**` also removes `tokens-dist/.cache/x`, which `path.posix.matchesGlob('tokens-dist/.cache/x', 'tokens-dist/**')` alone would keep. Excluding a folder means the folder.
   - Excludes win over includes.
 - **Errors.** A start directory that can't be read throws, and so do the directories on the way to it. That holds however the walk reaches it: with `src/**` and `src/locked/**`, an unreadable `src/locked` throws `EACCES`, though the walk from `src` reaches it first. Any other directory that can't be read (`EACCES`, `EPERM`), or is gone, is skipped. A missing `root` gives `[]`.
 - **It doesn't use `fs.glob`.** On Node 22.20, the engines floor, `fs.glob`'s `**/.*` and `**/.*/**` match nothing, so a fixed `fs.glob` walk would miss every dot path there. `readdir` sees dot entries on every version.
@@ -1174,14 +1176,14 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
 - A symlinked directory pointing outside, and one pointing inside, are never entered. The recorded reads are the root and `real` only, and the result is `['real/a.txt']`.
 - Only regular files are returned: no directories, no symlinks.
 - The result is sorted: `['B.css', 'a.css', 'b/0.css', 'b/a.css', 'z.css']`.
-- `node_modules` at any depth (`node_modules/.bin` included) and the root's `.git` are never returned and never read. An `exclude` glob (`dist/**`) removes its matches, and `src/.git/kept.js` is still found.
+- `node_modules` at any depth (`node_modules/.bin` included) and the root's `.git` are never returned and never read. An `exclude` glob (`tokens-dist/**`) removes its matches, and `src/.git/kept.js` is still found.
 - A root `.git` that is a file isn't returned (`.git`, `.*` and `**/.git` give `.env` and `src/.git`).
 - `src/components/**/*.tsx` reads exactly the root, `src` (both listed to find the start), `src/components` and `src/components/A`. Three globs under `src` read each directory once. `SRC/**/*.tsx` gives `[]`.
-- `**/*.ts` with the excludes `dist/**`, `src/gen/**` and `**/*.test.ts` reads only the root and `src`, and gives `['src/a.ts']`.
+- `**/*.ts` with the excludes `tokens-dist/**`, `src/gen/**` and `**/*.test.ts` reads only the root and `src`, and gives `['src/a.ts']`.
 - 50 files under one start cost at most 2 `fs.promises.realpath` calls.
 - An unreadable `src/locked` is skipped under `src/**/*.ts`. `src/locked/**` rejects with `EACCES`, and so do `src/**` and `src/locked/**` together.
 - For `a{b}`, `x.{ts}`, `x.{ts,tsx}`, `x\{a,b}`, `x{a,b}` and `x.{t{s,sx}}`, over files with literal braces in their names, the result equals the files `path.posix.matchesGlob` matches.
-- 10 globs over 20,040 files (a web-app-shaped tree, with `dist/**` excluded) finish in under 2 s locally and under 6 s when `isCI()` (shared runners are slower). On this Mac it takes about 140 ms on Node 22.20 and later.
+- 10 globs over 20,040 files (a web-app-shaped tree, with `tokens-dist/**` excluded) finish in under 2 s locally and under 6 s when `isCI()` (shared runners are slower). On this Mac it takes about 140 ms on Node 22.20 and later.
 - A missing root gives `[]`.
 - The hygiene test (Task 2) pins that `glob.ts` imports no write API.
 
@@ -1300,8 +1302,9 @@ export interface Registry {
   version: 1; prefix: string;
   tokens: RegistryToken[];
   generated: Record<Platform, string[]>;   // repo-relative POSIX paths of generated files per platform
+  orphans?: string[];                       // listed outputs izzy-ds build kept and reported (Plan 1 Task 9; PR #14 Codex round 3), repo-relative POSIX
 }
-export const REGISTRY_PATH = 'dist/registry.json';
+export const REGISTRY_PATH = 'tokens-dist/registry.json';
 export class RegistryError extends Error {             // name = 'RegistryError'
   constructor(message: string);
 }
@@ -1585,7 +1588,7 @@ export interface NativeManifest { version: 1; files: Record<string, string> }  /
 // adapter.ts
 import type { ZodType } from 'zod';
 import type { CheckScope, InstallContext, PlanStep, PlatformTokenOutput, ScanSection, Spec } from './seams.js';
-// one-way: seams.ts never imports adapter.ts. Config, Registry, Tier, CheckUnitResult and Platform come from their own modules.
+// one-way: seams.ts never imports adapter.ts. Config, Registry, Tier, Stage, CheckUnitResult and Platform come from their own modules.
 export interface AdapterContext<O> {
   root: string; config: Config; options: O; registry: Registry; specs: Spec[];
   tier: Tier; scope: CheckScope;
@@ -1598,7 +1601,10 @@ export interface Adapter<O = unknown> {
                                                  // elsewhere runCheck reports its units as not-run with requires 'ci-environment'
   tokenOutput: PlatformTokenOutput;
   detect(root: string): Promise<boolean>;                                        // read-only
-  toolVersions(root: string): Promise<Record<string, string | null>>;            // a key for EVERY tool it drives; null = not installed
+  toolVersions(root: string, stages?: readonly Stage[]): Promise<Record<string, string | null>>;  // a key for EVERY tool it drives; null = not installed
+                                                 // stages: the adapter stages the run selects (runCheck passes them); a tool only one stage
+                                                 // drives is asked for only when that stage runs; undefined = every stage, the contract before
+                                                 // the parameter (controller waiver, W1 Next.js run L5)
   run(ctx: AdapterContext<O>, stage: 'source' | 'rendered'): Promise<CheckUnitResult[]>;
   tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>;  // file → registry token names referenced
   dependencies(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]> | null>; // file → import closure; null = can't resolve (spec §7.1)
@@ -1706,7 +1712,7 @@ export const trustExecutables: TrustExecutableResolver[] = [];
 - `homeLayout`:
   - Roles `home` and `both`: `{ specs: 'specs', foundations: 'specs/foundations', product: 'PRODUCT.md', design: 'DESIGN.md', registryRoot: '.', tokens: 'tokens', sidecar: '.impeccable/design.json' }`.
   - Role `consumer`: `{ specs: '.izzy-ds/home/specs', foundations: '.izzy-ds/home/specs/foundations', product: '.izzy-ds/home/PRODUCT.md', design: '.izzy-ds/home/DESIGN.md', registryRoot: '.izzy-ds/home', tokens: '.izzy-ds/home/tokens', sidecar: '.izzy-ds/home/.impeccable/design.json' }`.
-  - Platform token outputs live under `<registryRoot>/dist/` (each adapter documents its own subpath).
+  - Platform token outputs live under `<registryRoot>/tokens-dist/` (each adapter documents its own subpath).
   - `loadRegistry` (Task 7) takes `join(repoRoot, homeLayout(config).registryRoot)`.
 - `trustExecutables` is the fifth registry (Task 8's rule applies). Plan 0 has no emptiness test for it, or for any registry.
 - `loadNativeManifest` validates the file with zod: `{ version: 1, files: Record<string, 'sha256:<64 hex>'> }`. It first `lstat`s `native-dist/manifest.json`. That refuses any symlinked manifest, even one pointing inside the package, and anything that isn't a regular file (a FIFO would block the read). `readTextSafe(pkgRoot, 'native-dist/manifest.json')` then reads it contained, so a manifest reached through a `native-dist` symlink that leaves the package is refused too. A symlink, a non-regular file, an escape, a read failure, invalid JSON or a schema mismatch throws `NativeIntegrityError` with path `native-dist/manifest.json`.

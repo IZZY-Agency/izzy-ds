@@ -1,0 +1,489 @@
+{
+  "version": 1,
+  "prefix": "izzy",
+  "tokens": [
+    {
+      "name": "border.width.default",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-border-width-default",
+        "ios": "DS.Border.widthDefault",
+        "android": "DsBorder.widthDefault"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.action.primary",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-action-primary",
+        "ios": "Color.ds.actionPrimary",
+        "android": "DsColor.actionPrimary"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.border.control",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-border-control",
+        "ios": "Color.ds.borderControl",
+        "android": "DsColor.borderControl"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.border.divider",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-border-divider",
+        "ios": "Color.ds.borderDivider",
+        "android": "DsColor.borderDivider"
+      },
+      "aliases": [
+        "--border"
+      ]
+    },
+    {
+      "name": "color.focus.ring",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-focus-ring",
+        "ios": "Color.ds.focusRing",
+        "android": "DsColor.focusRing"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.status.error",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-status-error",
+        "ios": "Color.ds.statusError",
+        "android": "DsColor.statusError"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.status.success",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-status-success",
+        "ios": "Color.ds.statusSuccess",
+        "android": "DsColor.statusSuccess"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.surface.page",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-surface-page",
+        "ios": "Color.ds.surfacePage",
+        "android": "DsColor.surfacePage"
+      },
+      "aliases": [
+        "--bg"
+      ]
+    },
+    {
+      "name": "color.surface.raised",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-surface-raised",
+        "ios": "Color.ds.surfaceRaised",
+        "android": "DsColor.surfaceRaised"
+      },
+      "aliases": [
+        "--card"
+      ]
+    },
+    {
+      "name": "color.text.body",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-text-body",
+        "ios": "Color.ds.textBody",
+        "android": "DsColor.textBody"
+      },
+      "aliases": [
+        "--fg-body"
+      ]
+    },
+    {
+      "name": "color.text.default",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-text-default",
+        "ios": "Color.ds.textDefault",
+        "android": "DsColor.textDefault"
+      },
+      "aliases": [
+        "--fg"
+      ]
+    },
+    {
+      "name": "color.text.link",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-text-link",
+        "ios": "Color.ds.textLink",
+        "android": "DsColor.textLink"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.text.muted",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-text-muted",
+        "ios": "Color.ds.textMuted",
+        "android": "DsColor.textMuted"
+      },
+      "aliases": [
+        "--muted"
+      ]
+    },
+    {
+      "name": "color.text.on-action",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-color-text-on-action",
+        "ios": "Color.ds.textOnAction",
+        "android": "DsColor.textOnAction"
+      },
+      "aliases": []
+    },
+    {
+      "name": "focus.ring.offset",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-focus-ring-offset",
+        "ios": "DS.Focus.ringOffset",
+        "android": "DsFocus.ringOffset"
+      },
+      "aliases": []
+    },
+    {
+      "name": "focus.ring.width",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-focus-ring-width",
+        "ios": "DS.Focus.ringWidth",
+        "android": "DsFocus.ringWidth"
+      },
+      "aliases": []
+    },
+    {
+      "name": "letter-spacing.eyebrow",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-letter-spacing-eyebrow",
+        "ios": "DS.LetterSpacing.eyebrow",
+        "android": "DsLetterSpacing.eyebrow"
+      },
+      "aliases": []
+    },
+    {
+      "name": "letter-spacing.label",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-letter-spacing-label",
+        "ios": "DS.LetterSpacing.label",
+        "android": "DsLetterSpacing.label"
+      },
+      "aliases": []
+    },
+    {
+      "name": "letter-spacing.nav",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-letter-spacing-nav",
+        "ios": "DS.LetterSpacing.nav",
+        "android": "DsLetterSpacing.nav"
+      },
+      "aliases": []
+    },
+    {
+      "name": "motion.duration.color",
+      "type": "duration",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-motion-duration-color",
+        "ios": "DS.Motion.durationColor",
+        "android": "DsMotion.durationColor"
+      },
+      "aliases": []
+    },
+    {
+      "name": "motion.easing.standard",
+      "type": "cubicBezier",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-motion-easing-standard",
+        "ios": "DS.Motion.easingStandard",
+        "android": "DsMotion.easingStandard"
+      },
+      "aliases": []
+    },
+    {
+      "name": "radius.control",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-radius-control",
+        "ios": "DS.Radius.control",
+        "android": "DsRadius.control"
+      },
+      "aliases": []
+    },
+    {
+      "name": "radius.surface",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-radius-surface",
+        "ios": "DS.Radius.surface",
+        "android": "DsRadius.surface"
+      },
+      "aliases": []
+    },
+    {
+      "name": "size.control.height",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-size-control-height",
+        "ios": "DS.Size.controlHeight",
+        "android": "DsSize.controlHeight"
+      },
+      "aliases": []
+    },
+    {
+      "name": "size.nav.height",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-size-nav-height",
+        "ios": "DS.Size.navHeight",
+        "android": "DsSize.navHeight"
+      },
+      "aliases": []
+    },
+    {
+      "name": "size.target.android",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-size-target-android",
+        "ios": "DS.Size.targetAndroid",
+        "android": "DsSize.targetAndroid"
+      },
+      "aliases": []
+    },
+    {
+      "name": "size.target.ios",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-size-target-ios",
+        "ios": "DS.Size.targetIos",
+        "android": "DsSize.targetIos"
+      },
+      "aliases": []
+    },
+    {
+      "name": "size.target.web",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-size-target-web",
+        "ios": "DS.Size.targetWeb",
+        "android": "DsSize.targetWeb"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.lg",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-inline-lg",
+        "ios": "DS.Space.inlineLg",
+        "android": "DsSpace.inlineLg"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.md",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-inline-md",
+        "ios": "DS.Space.inlineMd",
+        "android": "DsSpace.inlineMd"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.sm",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-inline-sm",
+        "ios": "DS.Space.inlineSm",
+        "android": "DsSpace.inlineSm"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.xs",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-inline-xs",
+        "ios": "DS.Space.inlineXs",
+        "android": "DsSpace.inlineXs"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.inset.field",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-inset-field",
+        "ios": "DS.Space.insetField",
+        "android": "DsSpace.insetField"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.page.gutter",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-page-gutter",
+        "ios": "DS.Space.pageGutter",
+        "android": "DsSpace.pageGutter"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.stack.lg",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-stack-lg",
+        "ios": "DS.Space.stackLg",
+        "android": "DsSpace.stackLg"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.stack.md",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-stack-md",
+        "ios": "DS.Space.stackMd",
+        "android": "DsSpace.stackMd"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.stack.xl",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-stack-xl",
+        "ios": "DS.Space.stackXl",
+        "android": "DsSpace.stackXl"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.stack.xs",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-space-stack-xs",
+        "ios": "DS.Space.stackXs",
+        "android": "DsSpace.stackXs"
+      },
+      "aliases": []
+    },
+    {
+      "name": "typography.body",
+      "type": "typography",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-typography-body",
+        "ios": "Font.ds.body",
+        "android": "DsTypography.body"
+      },
+      "aliases": []
+    },
+    {
+      "name": "typography.eyebrow",
+      "type": "typography",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-typography-eyebrow",
+        "ios": "Font.ds.eyebrow",
+        "android": "DsTypography.eyebrow"
+      },
+      "aliases": []
+    },
+    {
+      "name": "typography.label",
+      "type": "typography",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-typography-label",
+        "ios": "Font.ds.label",
+        "android": "DsTypography.label"
+      },
+      "aliases": []
+    },
+    {
+      "name": "typography.title",
+      "type": "typography",
+      "tier": "semantic",
+      "names": {
+        "web": "--izzy-typography-title",
+        "ios": "Font.ds.title",
+        "android": "DsTypography.title"
+      },
+      "aliases": []
+    }
+  ],
+  "generated": {
+    "web": [
+      "tokens-dist/css/aliases.css",
+      "tokens-dist/css/themes.json",
+      "tokens-dist/css/tokens.css"
+    ],
+    "ios": [],
+    "android": []
+  }
+}

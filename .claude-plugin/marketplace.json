@@ -1,0 +1,7 @@
+{
+  "name": "izzy-ds",
+  "description": "izzy-ds: make your own design system enforceable for AI coding agents",
+  "owner": { "name": "IZZY Agency" },
+  "allowCrossMarketplaceDependenciesOn": ["impeccable"],
+  "plugins": [{ "name": "izzy-ds", "source": "./plugins/izzy-ds", "description": "The izzy-ds skill" }]
+}

@@ -1,0 +1,7 @@
+/* Test input: stands in for the generated token output. Raw values here are exempt because the file is generated. */
+:root {
+  --izzy-color-surface-page: #ffffff;
+  --izzy-color-surface-raised: #f4f4f4;
+  --izzy-color-text-default: #1a1a1a;
+  --izzy-space-inline-md: 16px;
+}

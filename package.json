@@ -1,26 +1,97 @@
 {
   "name": "izzy-ds",
   "version": "0.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IZZY-Agency/izzy-ds.git"
+  },
   "type": "module",
-  "license": "MIT",
-  "bin": { "izzy-ds": "dist/cli/index.js" },
-  "files": ["dist", "skills", "templates", "native-dist", "compat.json"],
-  "engines": { "node": ">=22.20" },
+  "license": "MIT AND CC-BY-4.0",
+  "bin": {
+    "izzy-ds": "dist/cli/index.js"
+  },
+  "exports": {
+    "./eslint/editor": "./dist/web/eslint-editor.js",
+    "./stylelint": "./dist/web/stylelint-plugin.js",
+    "./stylelint/editor": "./dist/web/stylelint-editor.js",
+    "./web/appearance": "./dist/web/appearance.js",
+    "./web/rendered": "./dist/web/rendered.js",
+    "./web/storybook": "./dist/web/storybook.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "templates",
+    "native-dist",
+    "compat.json"
+  ],
+  "engines": {
+    "node": ">=22.20"
+  },
   "scripts": {
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:leaks": "node test/leak-check/check.mjs",
+    "sync:plugin-skill": "node scripts/sync-plugin-skill.mjs"
   },
   "dependencies": {
+    "@csstools/css-tokenizer": "4.0.2",
+    "@google/design.md": "0.4.0",
+    "colorjs.io": "0.7.1",
     "commander": "15.0.0",
+    "cross-spawn": "7.0.6",
+    "culori": "4.0.2",
+    "diff": "9.0.0",
+    "htmlparser2": "12.0.0",
+    "oxc-parser": "0.155.0",
+    "oxc-resolver": "11.24.2",
+    "postcss": "8.5.31",
+    "postcss-less": "6.0.0",
+    "postcss-scss": "4.0.9",
+    "postcss-value-parser": "4.2.0",
+    "semver": "7.8.5",
+    "style-dictionary": "5.7.1",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
+  "peerDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@playwright/test": "1.64.1",
+    "stylelint": "17.16.0"
+  },
+  "peerDependenciesMeta": {
+    "@axe-core/playwright": {
+      "optional": true
+    },
+    "@playwright/test": {
+      "optional": true
+    },
+    "stylelint": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@astrojs/compiler-rs": "0.5.2",
+    "@axe-core/playwright": "4.14.0",
+    "@playwright/test": "1.64.1",
+    "@types/cross-spawn": "6.0.6",
+    "@types/culori": "4.0.1",
     "@types/node": "26.6.5",
+    "@types/semver": "7.8.0",
+    "impeccable": "4.7.0",
+    "less": "4.9.1",
+    "postcss-html": "2.0.0",
     "rolldown": "1.2.15",
+    "sass": "1.106.1",
+    "stylelint": "17.16.0",
+    "stylelint-declaration-strict-value": "1.12.1",
+    "svelte": "5.57.2",
+    "tailwindcss": "4.3.3",
     "tsdown": "0.23.2",
     "typescript": "7.0.2",
-    "vitest": "5.0.5"
+    "vitest": "5.0.5",
+    "vue": "3.5.44"
   }
 }

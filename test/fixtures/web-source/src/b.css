@@ -1,0 +1,4 @@
+/* Test input: uses --gap, declared raw in src/gap.css. */
+.b {
+  padding: var(--gap);
+}

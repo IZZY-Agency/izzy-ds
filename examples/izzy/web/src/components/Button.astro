@@ -1,0 +1,119 @@
+---
+// Button, after izzy.agency's .btn-primary and .btn-secondary (src/styles/components.css:8-82 at b078e5c).
+// `primary` is the filled action, `secondary` the underlined text action. With `href` it is a link; without, a button.
+// `disabled` and `loading` exist on the native button only (button.ts refuses them on a link). `loading` mirrors the site's contact form (contact-form.ts): the submit is disabled and reads "SENDING…" while it sends.
+// `state` forces a gallery state (hover, focus, pressed) that mirrors the matching pseudo-class.
+import { localeOf, useTranslations } from '../i18n/t';
+import { buttonElement } from './button';
+
+interface Common {
+  label: string;
+  variant?: 'primary' | 'secondary';
+  state?: 'hover' | 'focus' | 'pressed';
+}
+/** A link: it goes somewhere, so it is never disabled or loading. */
+interface LinkProps extends Common {
+  href: string;
+  disabled?: never;
+  loading?: never;
+  type?: never;
+}
+/** A native button: the only form that can be disabled or loading. */
+interface ButtonProps extends Common {
+  href?: undefined;
+  type?: 'button' | 'submit';
+  disabled?: boolean;
+  loading?: boolean;
+}
+type Props = LinkProps | ButtonProps;
+
+const { label, variant = 'primary', href, type = 'button', disabled = false, loading = false, state } = Astro.props;
+const element = buttonElement({ href, disabled, loading }); // refuses a disabled or loading link at build time
+const t = useTranslations(localeOf(Astro.currentLocale));
+const text = loading ? t('contactPage.formSending') : label;
+---
+{
+  element === 'a' ? (
+    <a class:list={['button', variant]} {href} data-state={state}>{text}</a>
+  ) : (
+    <button class:list={['button', variant]} {type} disabled={disabled || loading} aria-busy={loading ? 'true' : undefined} data-state={state}>
+      {text}
+    </button>
+  )
+}
+
+<style>
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--izzy-space-inline-sm);
+    /* transparent, so forced-colours mode, which drops the fill, still draws the control's edge */
+    border: var(--izzy-border-width-default) solid transparent;
+    border-radius: var(--izzy-radius-control);
+    font: var(--izzy-typography-label);
+    letter-spacing: var(--izzy-letter-spacing-label);
+    text-transform: uppercase;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .primary {
+    min-block-size: var(--izzy-size-control-height);
+    /* a label that wraps (a longer translation, a narrow screen) stays centred and off the edges */
+    padding-block: var(--izzy-space-inline-xs);
+    padding-inline: var(--izzy-space-inline-md);
+    text-align: center;
+    background: var(--izzy-color-action-primary);
+    color: var(--izzy-color-text-on-action);
+    transition:
+      opacity var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard),
+      transform var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  .primary:hover,
+  .primary[data-state='hover'] {
+    opacity: 0.88;
+  }
+
+  .primary:active,
+  .primary[data-state='pressed'] {
+    transform: scale(0.97);
+  }
+
+  .secondary {
+    position: relative;
+    min-block-size: var(--izzy-size-target-web);
+    min-inline-size: var(--izzy-size-target-web);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-weight: normal;
+    transition: color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  .secondary::after {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline: 0;
+    border-block-end: var(--izzy-border-width-default) solid currentcolor;
+    content: '';
+  }
+
+  .secondary:hover,
+  .secondary[data-state='hover'] {
+    color: var(--izzy-color-text-link);
+  }
+
+  .button[data-state='focus'] {
+    outline: var(--izzy-focus-ring-width) solid var(--izzy-color-focus-ring);
+    outline-offset: var(--izzy-focus-ring-offset);
+  }
+
+  .button:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+    transform: none;
+  }
+</style>

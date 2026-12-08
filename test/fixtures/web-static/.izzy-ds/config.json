@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "role": "both",
+  "prefix": "fx",
+  "sourceLocale": "en",
+  "locales": [
+    "en"
+  ],
+  "a11yLevel": "AA",
+  "core": {
+    "level": "strict",
+    "gaps": []
+  },
+  "platforms": {
+    "web": {
+      "level": "strict",
+      "gaps": [],
+      "source": [
+        "src/**/*"
+      ],
+      "generated": [
+        "tokens-dist/**"
+      ],
+      "options": {
+        "rendered": {
+          "build": null,
+          "serve": [
+            "node",
+            "serve.mjs",
+            "4391"
+          ],
+          "baseUrl": "http://127.0.0.1:4391",
+          "gallery": {
+            "kind": "states-route",
+            "index": "/izzy-ds/states/index.json",
+            "page": "/{locale}/izzy-ds/states/{component}/{state}/?brand={brand}&theme={appearance}&dir={direction}"
+          },
+          "routes": [
+            "/{locale}/list/",
+            "/{locale}/unwired/"
+          ]
+        }
+      }
+    }
+  },
+  "outputs": [
+    "web"
+  ],
+  "outputOptions": {},
+  "packageDir": ".",
+  "globalStyles": [],
+  "levelChanges": []
+}

@@ -1,16 +1,16 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { packageRoot } from '../../src/core/package-root.js';
+import { tempDir } from '../helpers/temp.js';
 
 let tmp: string | undefined;
 afterEach(() => {
   if (tmp) rmSync(tmp, { recursive: true, force: true });
   tmp = undefined;
 });
-const mk = (): string => (tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'izzy-pr-'))));
+const mk = (): string => (tmp = realpathSync.native(tempDir('izzy-pr-')));
 
 describe('packageRoot', () => {
   it('finds this repo from the default location', () => {

@@ -1,0 +1,36 @@
+---
+// The page frame of the example's routes: <html lang>, the stylesheets, the skip link and the navigation.
+import Navigation from '../components/Navigation.astro';
+import { localeOf, useTranslations } from '../i18n/t';
+import PseudoQuery from './PseudoQuery.astro';
+import Stylesheets from './Stylesheets.astro';
+
+interface Props {
+  title: string;
+  /** The locale-free path of this page, e.g. `services/`, for the language switch. */
+  path: string;
+  active?: 'services';
+}
+
+const { title, path, active } = Astro.props;
+const locale = localeOf(Astro.currentLocale);
+const t = useTranslations(locale);
+const pseudo = process.env.IZZY_DS_PSEUDO === '1';
+---
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <Stylesheets />
+    {pseudo && <PseudoQuery />}
+  </head>
+  <body>
+    <a href="#main" class="skip-link">{t('nav.skipToMain')}</a>
+    <Navigation {path} {active} />
+    <main id="main">
+      <slot />
+    </main>
+    <slot name="footer" />
+  </body>
+</html>

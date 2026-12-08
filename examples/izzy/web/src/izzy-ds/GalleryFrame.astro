@@ -1,0 +1,19 @@
+---
+// The frame every gallery state renders in: the example's stylesheets and a padded page, so a state looks as it does
+// on a page. The kit's states route renders src/izzy-ds/gallery/<Component>.astro with the state's props.
+import Stylesheets from '../layouts/Stylesheets.astro';
+---
+<Stylesheets />
+<div class="frame">
+  <slot />
+</div>
+
+<style>
+  .frame {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--izzy-space-stack-md);
+    padding: var(--izzy-space-stack-md);
+  }
+</style>
