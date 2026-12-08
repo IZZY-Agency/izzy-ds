@@ -681,9 +681,9 @@ describe('runAndroidSource: copy tells in string resources', () => {
   }
   const copyCfg = () => config({}, { sourceLocale: 'en', locales: ['en', 'fr'] }, { source: ['app/src/main/kotlin/**/*.kt'] });
 
-  it('reads <string>, <plurals> and <string-array> items with their locale, at every tier', async () => {
+  it.each(['edit', 'pr', 'nightly'] as const)('reads <string>, <plurals> and <string-array> items with their locale, at every tier (%s, S20)', async (tier) => {
     strings();
-    const units = await runAndroidSource(ctx({ cfg: copyCfg() }), deps(fake().run));
+    const units = await runAndroidSource(ctx({ cfg: copyCfg(), tier }), deps(fake().run));
     const en = byUnit(units, `android:source:copy:${RES}/values/strings.xml`)!;
     expect(en.outcome).toBe('fail');
     expect(en.findings).toEqual([
@@ -708,6 +708,40 @@ describe('runAndroidSource: copy tells in string resources', () => {
     const units = await runAndroidSource(ctx({ cfg: copyCfg() }), deps(fake().run));
     const copy = units.filter((u) => u.unit.startsWith('android:source:copy'));
     expect(copy).toEqual([{ unit: `android:source:copy:${RES}/values/strings.xml`, scope: 'android', stage: 'source', outcome: 'error', findings: [], detail: expect.stringContaining('not well-formed XML') }]);
+  });
+
+  const one = (rel: string, body: string, crlf = false) => write(`${RES}/${rel}`, crlf ? body.replaceAll('\n', '\r\n') : body); // test input
+  const copyOf = async (cfg = copyCfg()) => (await runAndroidSource(ctx({ cfg }), deps(fake().run))).filter((u) => u.unit.startsWith('android:source:copy:'));
+
+  it('S15: numeric character references are decoded in text, kept literal in CDATA, and never decoded twice', async () => {
+    one('values/strings.xml', '<resources>\n<string name="dec">Saved&#33;</string>\n<string name="hex">Go &#x1F680;</string>\n<string name="cdata"><![CDATA[Saved&#33;]]></string>\n<string name="twice">Saved&amp;#33;</string>\n</resources>\n');
+    const [u] = await copyOf();
+    expect(u!.findings.map((f) => [f.symbol, f.rule, f.snippet])).toEqual([
+      ['dec', 'android/copy-exclamation', 'Saved!'],
+      ['hex', 'android/copy-emoji', 'Go \u{1F680}'],
+    ]);
+  });
+
+  it('S16: a second root element, an undefined entity or a parser failure is a per-file error', async () => {
+    for (const body of ['<resources/><extra/>', '<resources><string name="a">Hi &undefined;!</string></resources>', '<extra><string name="a">Hi!</string></extra>', '<resources>\n<string name="a">Hi</string>\n</resources>\n<resources/>']) {
+      one('values/strings.xml', body);
+      const copy = await copyOf();
+      expect(copy, body).toEqual([{ unit: `android:source:copy:${RES}/values/strings.xml`, scope: 'android', stage: 'source', outcome: 'error', findings: [], detail: expect.any(String) }]);
+    }
+  });
+
+  it('S17: lines are counted on the text as parsed, CRLF included', async () => {
+    one('values/strings.xml', '<resources>\n<string name="a">Hi!</string>\n\n<string name="b">Yo!</string>\n</resources>\n', true);
+    const [u] = await copyOf();
+    expect(u!.findings.map((f) => [f.symbol, f.line])).toEqual([['a', 2], ['b', 4]]);
+  });
+
+  it('S18: the folder language is read as aapt2 reads it, and matched through canonicalLocale', async () => {
+    const cfg = config({}, { sourceLocale: 'en', locales: ['en', 'fil', 'sr-RS', 'sr-Latn'] }, { source: ['app/src/main/kotlin/**/*.kt'] });
+    for (const folder of ['values-fil', 'values-car', 'values-b+fil', 'values-sr-rRS', 'values-b+sr+Latn']) one(`${folder}/strings.xml`, '<resources><string name="s">Hi!</string></resources>');
+    const label = (folder: string, copy: CheckUnitResult[]) => /"s" \(([^)]*)\)/.exec(byUnit(copy, `android:source:copy:${RES}/${folder}/strings.xml`)!.findings[0]!.message)![1];
+    const copy = await copyOf(cfg);
+    expect(['values-fil', 'values-car', 'values-b+fil', 'values-sr-rRS', 'values-b+sr+Latn'].map((f) => label(f, copy))).toEqual(['fil', 'en', 'fil', 'sr-RS', 'sr-Latn']);
   });
 
   it('a full run reads a translations file no source glob matches; a scoped run reads only its files', async () => {

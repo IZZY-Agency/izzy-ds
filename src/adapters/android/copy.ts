@@ -15,28 +15,29 @@ import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { lineAt, lineStartsOf } from './kotlin-text.js';
 import type { AndroidOptions } from './options.js';
-import { attrsOf, childrenOf, deepTextOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
-import { androidQualifier } from './tokens/matrix.js';
+import { attrsOf, childrenOf, decodedTextOf, decodeXmlText, RES_TEXT_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
+import { canonicalLocale } from './tokens/matrix.js';
 
-const PSEUDO = new Set(['en-rXA', 'ar-rXB']);
+const PSEUDO = new Set(['en-XA', 'ar-XB']);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /**
- * The language and region qualifiers of a `values…` folder, as Android writes them (`fr`, `fr-rCA`, `b+zh+Hant+TW`), or
- * null when it has none (`values`, `values-night`, `values-sw600dp`). Android orders qualifiers with MCC and MNC first,
- * then the language; the legacy form is a two-letter language with an optional `r` + two-letter region, which is the
- * form androidQualifier writes for such a tag.
+ * The locale a `values…` folder names, as a canonical BCP 47 tag (`fr`, `fr-CA`, `fil`, `zh-Hant-TW`), or null when it
+ * names none (`values`, `values-night`, `values-car`). Read as aapt2 reads it (AOSP `libs/androidfw/Locale.cpp`,
+ * `LocaleValue::InitFromParts`): after MCC and MNC, a part `b+…` is a BCP 47 tag with `+` for `-`; otherwise a part of
+ * two or three letters is the language, except `car` (the car UI mode), and a next part of `r` and two more
+ * characters is its region.
  */
-export function localeQualifier(folder: string): string | null {
+export function folderLocale(folder: string): string | null {
   const parts = folder.split('-').slice(1);
   let i = 0;
-  while (i < parts.length && /^(?:mcc|mnc)\d+$/.test(parts[i]!)) i++;
+  while (i < parts.length && /^(?:mcc|mnc)\d+$/i.test(parts[i]!)) i++;
   const lang = parts[i];
   if (lang === undefined) return null;
-  if (lang.startsWith('b+')) return lang;
-  if (!/^[a-z]{2}$/.test(lang)) return null;
+  if (lang.startsWith('b+')) return lang.length > 2 ? canonicalLocale(lang.slice(2).replaceAll('+', '-')) : null;
+  if (!/^[A-Za-z]{2,3}$/.test(lang) || lang === 'car') return null;
   const region = parts[i + 1];
-  return region !== undefined && /^r[A-Z]{2}$/.test(region) ? `${lang}-${region}` : lang;
+  return canonicalLocale(region !== undefined && region.length === 3 && region.startsWith('r') ? `${lang}-${region.slice(1)}` : lang);
 }
 
 /** Android's string-resource escapes, decoded: `\'`, `\"`, `\\`, `\n`, `\t`, `\uXXXX`, `\@`, `\?`. */
@@ -52,18 +53,28 @@ export function decodeAndroidString(raw: string): string {
 
 interface Str { name: string; text: string; offset: number }
 
+// Throws when the file is not one `resources` document element, or when a reference in it is undefined.
 function stringsOf(src: string): Str[] {
-  const root = (RES_PARSER.parse(src) as XmlNode[]).find((n) => tagOf(n) === 'resources');
+  const top = (RES_TEXT_PARSER.parse(src) as XmlNode[]).filter((n) => {
+    const tag = tagOf(n);
+    if (tag !== undefined) return !tag.startsWith('?'); // the XML declaration
+    return typeof n['#text'] !== 'string' || n['#text'].trim() !== '';
+  });
+  const root = top[0];
+  if (top.length !== 1 || root === undefined || tagOf(root) !== 'resources') {
+    throw new Error(`a resource file is one <resources> element; this one has ${top.map((n) => (tagOf(n) === undefined ? 'text' : `<${tagOf(n)}>`)).join(', ') || 'none'} at its top level`);
+  }
   const out: Str[] = [];
   const translatable = (n: XmlNode) => attrsOf(n)['translatable'] !== 'false';
-  for (const node of root === undefined ? [] : childrenOf(root, 'resources')) {
+  for (const node of childrenOf(root, 'resources')) {
     const tag = tagOf(node);
+    if (tag === undefined) continue;
     if (!translatable(node)) continue;
-    const name = attrsOf(node)['name'] ?? '';
-    if (tag === 'string') out.push({ name, text: deepTextOf(childrenOf(node, tag)), offset: startOf(node) });
+    const name = decodeXmlText(attrsOf(node)['name'] ?? '');
+    if (tag === 'string') out.push({ name, text: decodedTextOf(childrenOf(node, tag)), offset: startOf(node) });
     else if (tag === 'plurals' || tag === 'string-array') {
       for (const item of childrenOf(node, tag)) {
-        if (tagOf(item) === 'item') out.push({ name, text: deepTextOf(childrenOf(item, 'item')), offset: startOf(item) });
+        if (tagOf(item) === 'item') out.push({ name, text: decodedTextOf(childrenOf(item, 'item')), offset: startOf(item) });
       }
     }
   }
@@ -104,14 +115,14 @@ export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<Ch
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
   const units: CheckUnitResult[] = [];
   for (const file of files) {
-    const qualifier = localeQualifier(path.posix.basename(path.posix.dirname(file)));
-    if (qualifier !== null && PSEUDO.has(qualifier)) continue;
-    const locale = qualifier === null ? ctx.config.sourceLocale : (configured.find((l) => androidQualifier(l) === qualifier) ?? qualifier);
+    const named = folderLocale(path.posix.basename(path.posix.dirname(file)));
+    if (named !== null && PSEUDO.has(named)) continue;
+    const locale = named === null ? ctx.config.sourceLocale : (configured.find((l) => canonicalLocale(l) === named) ?? named);
     const unit = `android:source:copy:${file}`;
     const error = (detail: string): CheckUnitResult => ({ unit, scope: 'android', stage: 'source', outcome: 'error', findings: [], detail });
     let src: string;
     try {
-      src = await readTextSafe(ctx.root, file);
+      src = (await readTextSafe(ctx.root, file)).replace(/\r\n?/g, '\n'); // as XML parsers see it (XML 1.0 §2.11), once for the parse and the lines
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue; // a scoped run may name a deleted file
       units.push(error(errorText(err)));
@@ -122,7 +133,13 @@ export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<Ch
       units.push(error(`${file}:${valid.err.line} is not well-formed XML (${valid.err.msg}); none of its strings were read`));
       continue;
     }
-    const findings = findingsOf(file, locale, src);
+    let findings: Finding[];
+    try {
+      findings = findingsOf(file, locale, src);
+    } catch (err) {
+      units.push(error(`${file} can't be read as string resources (${errorText(err)}); none of its strings were read`));
+      continue;
+    }
     units.push({ unit, scope: 'android', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
   }
   return units;
