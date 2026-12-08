@@ -1,4 +1,13 @@
-# Real detekt SARIF reports
+# Real reports
+
+## Android Lint
+
+`lint-agp-9.4.1.xml` is the XML report Android Lint (AGP 9.4.1, `by="lint 9.4.1"`) wrote for the kit's fixture build
+(`native/android/kit/build/fixture-runs/lint-out/run-1/lint.xml`, 2026-12-08), never edited by hand except for one
+substitution: the absolute path of the checkout it ran in was replaced by the placeholder `/CHECKOUT`. It occurs in the
+one `location file`. Tests put a scratch repository's absolute path in its place.
+
+## detekt SARIF
 
 Written by the pinned detekt engines on 2026-12-08 (OpenJDK 21.0.13, macOS), never edited by hand except for one
 substitution: the absolute path of the scratch repository the tools ran on was replaced by `/REPO` with

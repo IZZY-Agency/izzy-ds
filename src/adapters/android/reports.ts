@@ -1,5 +1,7 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
+import { decodeXmlText } from './res-xml.js';
 
 export interface ToolFinding {
   tool: 'detekt' | 'lint';
@@ -137,10 +139,13 @@ export async function locateSarifResults(sarif: string, ctx: ReportContext): Pro
   const out: { ruleId: string; text: string; result: Record<string, unknown>; place: Place }[] = [];
   for (const run of doc.runs) {
     if (!isRecord(run)) continue;
-    for (const result of asArray(run.results)) {
-      if (!isRecord(result) || typeof result.ruleId !== 'string') continue;
+    for (const [n, result] of asArray(run.results).entries()) {
+      // Both engines give every result a ruleId and a message text; an entry without them is never skipped (T02).
+      if (!isRecord(result) || typeof result.ruleId !== 'string' || result.ruleId === '' || !isRecord(result.message) || typeof result.message.text !== 'string') {
+        throw new Error(`detekt SARIF report's result ${n + 1} is not one detekt writes: it needs a ruleId and a message text`);
+      }
       const ruleId = result.ruleId.replace(/^detekt\./, '');
-      const text = isRecord(result.message) && typeof result.message.text === 'string' ? result.message.text : '';
+      const text = result.message.text;
       const physical = asArray(result.locations).map((l) => (isRecord(l) ? l.physicalLocation : undefined)).find(isRecord);
       const artifact = physical && isRecord(physical.artifactLocation) ? physical.artifactLocation : undefined;
       const where: Place =
@@ -160,13 +165,15 @@ function record(out: Parsed, ruleId: string, where: Place): string | null {
   return null;
 }
 
-export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promise<Parsed> {
-  const out: Parsed = { findings: [], outsideRoot: [], unresolved: [] };
+/** `named`: every repository file a result names, whatever its rule, so the caller can hold the report to what it asked. */
+export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promise<Parsed & { named: { file: string; ruleId: string }[] }> {
+  const out: Parsed & { named: { file: string; ruleId: string }[] } = { findings: [], outsideRoot: [], unresolved: [], named: [] };
   for (const { ruleId, text, result, place: where } of await locateSarifResults(sarif, ctx)) {
-    // Rules that are not ours (a stray detekt rule) are dropped, so they can't abort mapping.
-    if (!ruleId.startsWith('IzzyDs.') && !ruleId.startsWith('Compose.')) continue;
     const file = record(out, ruleId, where);
     if (file === null) continue;
+    out.named.push({ file, ruleId });
+    // Rules that are not ours (a stray detekt rule) give no finding, so they can't abort mapping.
+    if (!ruleId.startsWith('IzzyDs.') && !ruleId.startsWith('Compose.')) continue;
     const physical = asArray(result.locations).map((l) => (isRecord(l) ? l.physicalLocation : undefined)).find(isRecord);
     const region = physical && isRecord(physical.region) ? physical.region : undefined;
     const finding: ToolFinding = { tool: 'detekt', ruleId, file, ...decodeIzzySuffix(text) };
@@ -179,49 +186,106 @@ export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promi
   return out;
 }
 
+// The report format the parser is proven on: what AGP 9.4.1's Lint writes (test/fixtures/android/reports/real). Pinned,
+// not "any integer": another number is another report shape, and a shape nobody has read is an error, never a clean run.
+const LINT_FORMAT = '6';
+
 /**
  * `lintBaseline`: the messages of Lint's own `LintBaseline` issues, as Lint wrote them. They say a baseline file was
  * read (and how many issues it filtered or no longer matches); whether a baseline was enabled is the invocation's to
- * say (Task 8), never this report's.
+ * say (Task 8), never this report's. `lintErrors`: Lint's `LintError` issues (it failed to analyse a file), as
+ * `<file>: <message>`. Throws for a report or an issue that is not what Lint writes.
  */
-export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Parsed & { lintBaseline: string[] }> {
+export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Parsed & { lintBaseline: string[]; lintErrors: string[] }> {
   const valid = XMLValidator.validate(xml);
   if (valid !== true) {
     throw new Error(`Lint XML report is not well-formed XML (${valid.err.code} at ${valid.err.line}:${valid.err.col}: ${valid.err.msg})`);
   }
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false });
+  // The parser's own entity processing leaves numeric references as written (Lint writes a newline as &#xA;), so it is
+  // off and every value read here is decoded once by decodeXmlText, as the copy rules do.
+  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false, processEntities: false });
   const doc: unknown = parser.parse(xml);
-  if (!isRecord(doc) || doc.issues === undefined) throw new Error('Lint XML report has no <issues> element');
-  const issues = isRecord(doc.issues) ? asArray(doc.issues.issue) : [];
-  const out: Parsed & { lintBaseline: string[] } = { findings: [], outsideRoot: [], unresolved: [], lintBaseline: [] };
-  for (const issue of issues) {
-    if (!isRecord(issue)) continue;
-    const id = issue['@_id'];
-    const message = typeof issue['@_message'] === 'string' ? issue['@_message'] : '';
-    if (typeof id !== 'string' || id === '') {
-      out.unresolved.push({ ruleId: '(none)', reason: 'no-location', detail: `an issue with no id: ${message}` });
+  const attr = (node: Record<string, unknown> | undefined, name: string): string | undefined => {
+    const raw = node?.[`@_${name}`];
+    return typeof raw === 'string' ? decodeXmlText(raw) : undefined;
+  };
+  // What Lint's XML reporter writes: one <issues format="6" by="lint <version>"> root holding only <issue> elements,
+  // each with an id and at least one <location file="…">. Anything else is not a Lint report, and an issue that breaks
+  // the shape is not a finding.
+  const roots = isRecord(doc) ? Object.keys(doc).filter((k) => k !== '?xml') : [];
+  if (!isRecord(doc) || roots.length !== 1 || roots[0] !== 'issues' || Array.isArray(doc.issues)) throw new Error('Lint XML report is not one <issues> element');
+  if (!isRecord(doc.issues) || typeof doc.issues['@_format'] !== 'string') throw new Error('Lint XML report\'s <issues> has no format attribute');
+  const format = attr(doc.issues, 'format');
+  const by = attr(doc.issues, 'by');
+  if (format !== LINT_FORMAT) throw new Error(`Lint XML report is of format ${JSON.stringify(format)}; izzy-ds reads format "${LINT_FORMAT}"`);
+  if (by === undefined || !by.startsWith('lint ')) throw new Error(`Lint XML report was not written by Lint (its by attribute is ${JSON.stringify(by) ?? 'missing'})`);
+  const other = Object.keys(doc.issues).filter((k) => !k.startsWith('@_') && k !== 'issue');
+  if (other.length > 0) throw new Error(`Lint XML report's <issues> holds ${other.map((k) => (k === '#text' ? 'text' : `<${k}>`)).join(', ')}, which is not an <issue>`);
+  const issues = asArray(doc.issues.issue);
+  const out: Parsed & { lintBaseline: string[]; lintErrors: string[] } = { findings: [], outsideRoot: [], unresolved: [], lintBaseline: [], lintErrors: [] };
+  for (const [n, issue] of issues.entries()) {
+    const id = isRecord(issue) ? attr(issue, 'id') : undefined;
+    const location = isRecord(issue) ? asArray(issue.location).find(isRecord) : undefined;
+    const reported = attr(location, 'file');
+    if (!isRecord(issue) || id === undefined || id === '' || reported === undefined || reported === '') {
+      throw new Error(`Lint XML report's issue ${n + 1} has no id or no location file, so it is not one Lint writes`);
+    }
+    const message = attr(issue, 'message') ?? '';
+    if (id === 'LintError') {
+      out.lintErrors.push(`${reported}: ${message}`); // Lint's own failure to analyse, never a rule finding
       continue;
     }
     if (id === 'LintBaseline') {
       out.lintBaseline.push(message);
       continue;
     }
-    const location = asArray(issue.location).find(isRecord);
-    const reported = location?.['@_file'];
-    if (typeof reported !== 'string' || reported === '') {
-      out.unresolved.push({ ruleId: id, reason: 'no-location', detail: `${id}: ${message} (no location file)` });
-      continue;
-    }
     const file = record(out, id, await place(reported, ctx.analysisBase, ctx));
     if (file === null) continue;
     const finding: ToolFinding = { tool: 'lint', ruleId: id, file, message };
-    const line = asPositiveInt(location?.['@_line']);
-    const column = asPositiveInt(location?.['@_column']);
+    const line = asPositiveInt(attr(location, 'line'));
+    const column = asPositiveInt(attr(location, 'column'));
     if (line !== undefined) finding.line = line;
     if (column !== undefined) finding.column = column;
     out.findings.push(finding);
   }
   return out;
+}
+
+/**
+ * The record the kit's Gradle plugin writes beside the Lint report, after it (`<lintOut>.run.json`): what the plugin
+ * applied in that invocation. Without it an empty report can't be told from one for another module or variant, or from a
+ * kit that ignored what it was asked (T03).
+ */
+const lintRecordSchema = z.strictObject({
+  version: z.literal(1),
+  module: z.string(),
+  variant: z.string(),
+  checks: z.array(z.string()),
+  composeLints: z.boolean(),
+});
+export type LintRun = Omit<z.infer<typeof lintRecordSchema>, 'version'>;
+
+/** Why the record `text` doesn't say Lint ran what was `asked` (the checks as a set), or null. */
+export function lintRecordProblem(text: string, asked: LintRun): string | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch (err) {
+    return `is not JSON (${(err as Error).message})`;
+  }
+  const parsed = lintRecordSchema.safeParse(doc);
+  if (!parsed.success) {
+    return `is not the record the izzy-ds Gradle plugin writes (${parsed.error.issues.map((i) => `${i.path.join('.') || 'record'}: ${i.message}`).join('; ')})`;
+  }
+  const ran = parsed.data;
+  const differs = (['module', 'variant', 'composeLints'] as const)
+    .filter((k) => ran[k] !== asked[k])
+    .map((k) => `${k} is ${JSON.stringify(ran[k])}, not ${JSON.stringify(asked[k])}`);
+  const lacking = asked.checks.filter((c) => !ran.checks.includes(c));
+  const added = ran.checks.filter((c) => !asked.checks.includes(c));
+  if (lacking.length > 0) differs.push(`checks lack ${lacking.join(', ')}`);
+  if (added.length > 0) differs.push(`checks add ${added.join(', ')}`);
+  return differs.length === 0 ? null : `says Lint did not run what was asked: ${differs.join('; ')}`;
 }
 
 const IZZY_RULES: Record<string, string> = {

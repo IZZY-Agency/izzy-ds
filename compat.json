@@ -18,6 +18,7 @@
     "roborazzi": "1.77.0",
     "java": "21",
     "detekt-2": "2.0.0-alpha.6",
+    "compose-rules": "0.4.24",
     "compose-rules-2": "0.6.8",
     "gradle": "9.7.1",
     "postcss-html": "2.0.0",
