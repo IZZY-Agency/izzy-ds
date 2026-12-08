@@ -17,6 +17,7 @@ class HardcodedTextResolutionTest {
         val found = flagged(
             """
             import androidx.compose.animation.core.animateFloat
+            import androidx.compose.runtime.getValue
 
             @Composable
             fun A(state: CardState) {
@@ -25,6 +26,7 @@ class HardcodedTextResolutionTest {
             """,
             """
             import androidx.compose.animation.core.animateFloat as floatAnimation
+            import androidx.compose.runtime.getValue
 
             @Composable
             fun B(transition: Transition<Boolean>) {
@@ -147,6 +149,7 @@ class HardcodedTextResolutionTest {
             package com.example.app
 
             import androidx.compose.animation.core.animateFloat
+            import androidx.compose.runtime.getValue
 
             suspend fun a() = inheritedState.snackbarHostState.showSnackbar("Saved")
             suspend fun b() = ui?.host?.showSnackbar("Undone")

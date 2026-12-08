@@ -102,4 +102,25 @@ class RuleHandOverTest {
 
         assertEquals(listOf(RuleIds.RAW_VALUE to "50", RuleIds.RAW_VALUE to "40"), found)
     }
+
+    @Test
+    fun `N23 still judges Compose names that come in through star imports`() {
+        // test input: Compose's packages imported whole, so no explicit import names Text or padding
+        val file = parse(
+            """
+            import androidx.compose.foundation.layout.*
+            import androidx.compose.material3.*
+            import androidx.compose.runtime.Composable
+            import androidx.compose.ui.Modifier
+
+            @Composable
+            fun Greeting() {
+                Text("Hello", Modifier.padding(brandGap()))
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf("\"Hello\""), HardcodedTextAnalyzer.analyze(file).map { it.element.text })
+        assertEquals(listOf("brandGap()"), TokenUseAnalyzer.analyze(file, settings).map { it.element.text })
+    }
 }

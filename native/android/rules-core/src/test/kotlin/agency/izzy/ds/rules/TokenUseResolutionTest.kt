@@ -47,13 +47,13 @@ class TokenUseResolutionTest {
             import androidx.compose.foundation.layout.asPaddingValues
             import androidx.compose.foundation.layout.systemBars
 
-            fun a() = Modifier.padding(Insets.systemBars.asPaddingValues())
-            fun b() = Modifier.padding(androidx.compose.foundation.layout.WindowInsets.systemBars.asPaddingValues())
+            @Composable fun a() = Modifier.padding(Insets.systemBars.asPaddingValues())
+            @Composable fun b() = Modifier.padding(androidx.compose.foundation.layout.WindowInsets.systemBars.asPaddingValues())
             """,
             """
             import com.example.layout.WindowInsets
 
-            fun c() = Modifier.padding(WindowInsets.systemBars.asPaddingValues())
+            @Composable fun c() = Modifier.padding(WindowInsets.systemBars.asPaddingValues())
             """,
         )
 
@@ -73,8 +73,8 @@ class TokenUseResolutionTest {
             val LocalEdge = androidx.compose.runtime.compositionLocalOf { Dp.Hairline }
             val LocalOther = makeLocal()
 
-            fun a() = Modifier.padding(LocalGap.current).padding(LocalInset.current).padding(LocalEdge.current)
-            fun b() = Modifier.padding(LocalOther.current)
+            @Composable fun a() = Modifier.padding(LocalGap.current).padding(LocalInset.current).padding(LocalEdge.current)
+            @Composable fun b() = Modifier.padding(LocalOther.current)
             """,
         )
 
@@ -165,11 +165,12 @@ class TokenUseResolutionTest {
         val chain = (1..n).joinToString("\n") { "    val a$it = a${it - 1}" }
         val total = (1..n).joinToString(" + ") { "a$it" }
         val code = "@Composable fun f() {\n    val a0 = DsSpace.inlineMd\n$chain\n    val total = $total\n" +
-            "    Box(Modifier.padding(total))\n}\n"
+            "    Box(Modifier.padding(total))\n    Box(Modifier.padding(brandGap()))\n}\n"
 
         val found = assertTimeoutPreemptively(Duration.ofSeconds(30), ThrowingSupplier { flagged(code) })
 
-        assertEquals(emptyList(), found)
+        // N23: the bad site beside the chain proves the analysis reached the sites, not only that it finished.
+        assertEquals(listOf("brandGap()"), found)
     }
 
     @Test
