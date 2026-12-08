@@ -91,6 +91,58 @@ describe('OutputCapture (S19, issue #107)', () => {
   });
 });
 
+// Test inputs. A cap of 8 keeps a head of 4 bytes and a tail of 4; a cap of 9 gives the tail the fifth.
+describe('OutputCapture: exact output and counts (T08)', () => {
+  const marker = (dropped: number) => `\n[izzy-ds: ${dropped} bytes of this output were dropped here]\n`;
+  // whole, and one byte at a time: the same output
+  const captured = (max: number, input: string): string[] =>
+    [[Buffer.from(input)], [...Buffer.from(input)].map((b) => Buffer.from([b]))].map((chunks) => {
+      const c = new OutputCapture(max);
+      for (const chunk of chunks) c.push(chunk);
+      return c.text();
+    });
+  const expectText = (max: number, input: string, text: string) => expect(captured(max, input), JSON.stringify(input)).toEqual([text, text]);
+  const CHARS = ['é', '€', '😀']; // 2, 3 and 4 bytes of UTF-8
+
+  it('at the cap keeps every byte, odd caps too', () => {
+    expectText(8, 'abcdefgh', 'abcdefgh');
+    expectText(9, 'abcdefghi', 'abcdefghi');
+    expectText(8, 'abc€ab', 'abc€ab');
+  });
+
+  it('one byte over the cap drops one byte', () => {
+    expectText(8, 'abcdefghi', `abcd${marker(1)}fghi`);
+    expectText(9, 'abcdefghij', `abcd${marker(1)}fghij`);
+  });
+
+  it('a character the head boundary splits is left out whole and counted; one that ends on it stays', () => {
+    for (const char of CHARS) {
+      const size = Buffer.byteLength(char);
+      for (let held = 1; held < size && held <= 4; held++) {
+        const before = 'a'.repeat(4 - held);
+        const input = `${before}${char}${'x'.repeat(20)}WXYZ`;
+        expectText(8, input, `${before}${marker(Buffer.byteLength(input) - before.length - 4)}WXYZ`);
+      }
+      const whole = `${'a'.repeat(4 - size)}${char}`;
+      expectText(8, `${whole}${'x'.repeat(20)}WXYZ`, `${whole}${marker(20)}WXYZ`);
+    }
+    expectText(8, 'a😀zzzz', `a${marker(4)}zzzz`);
+  });
+
+  it('a character the tail boundary splits is left out whole and counted; one that starts on it stays', () => {
+    for (const char of CHARS) {
+      const size = Buffer.byteLength(char);
+      for (let inTail = 1; inTail < size; inTail++) {
+        const after = 'z'.repeat(4 - inTail);
+        const input = `HEAD${'x'.repeat(20)}${char}${after}`;
+        expectText(8, input, `HEAD${marker(Buffer.byteLength(input) - 4 - after.length)}${after}`);
+      }
+      const whole = `${char}${'z'.repeat(4 - size)}`;
+      expectText(8, `HEAD${'x'.repeat(20)}${whole}`, `HEAD${marker(20)}${whole}`);
+    }
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('runProcess output (S19, issue #107)', () => {
   it('keeps the last line of a stderr far over the cap', async () => {
     // 17 MiB of noise, then the cause on the last line; exitCode, not exit(), so a pipe write is never cut short
