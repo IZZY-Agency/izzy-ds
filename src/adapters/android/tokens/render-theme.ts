@@ -3,46 +3,13 @@
 // accessor objects; the DsBrand and DsAppearance enums; the render override; dsSystemAppearance(). Typography groups
 // are left to DsMaterialTheme.kt (Task 4): their TextStyles need the app's DsFonts.
 import { kotlinString } from '../../../core/escape.js';
-import { kotlinName } from '../kotlin-names.js';
 import type { AndroidModel, ModelToken } from './model.js';
+import { enumEntries, groupField, valuesClassOf, valuesInstance } from './names.js';
 
 export const GENERATED_HEADER = '// Do not edit directly, this file was auto-generated.';
 export const BRIDGE_PACKAGE = 'agency.izzy.ds.generated';
 
-/** 'high-contrast' → 'HighContrast'. */
-export function upperCamel(id: string): string {
-  return id
-    .split(/[^A-Za-z0-9]+/)
-    .filter((s) => s !== '')
-    .map((s) => s[0]!.toUpperCase() + s.slice(1))
-    .join('');
-}
-
-/** The Kotlin enum entry for a brand or appearance id; two ids with one entry, or an id with none, throw. */
-export function enumEntries(kind: 'brand' | 'appearance', ids: readonly string[]): string[] {
-  const seen = new Map<string, string>();
-  return ids.map((id) => {
-    const raw = upperCamel(id);
-    let entry: string;
-    try {
-      entry = kotlinName(raw);
-    } catch {
-      throw new Error(`the ${kind} ${JSON.stringify(id)} gives no Kotlin enum entry (${JSON.stringify(raw)}); start it with a letter`);
-    }
-    const other = seen.get(entry);
-    if (other !== undefined) throw new Error(`the ${kind}s ${JSON.stringify(other)} and ${JSON.stringify(id)} both become the Kotlin enum entry ${entry}`);
-    seen.set(entry, id);
-    return entry;
-  });
-}
-
-/** 'DsColor' → 'color', 'DsLetterSpacing' → 'letterSpacing': the group's field in DsValues. */
-export function groupField(object: string): string {
-  const bare = object.slice(2);
-  return kotlinName(bare[0]!.toLowerCase() + bare.slice(1));
-}
-
-export const valuesInstance = (brand: string, appearance: string) => kotlinName(`DsValues${upperCamel(brand)}${upperCamel(appearance)}`);
+export { enumEntries, groupField, upperCamel, valuesInstance } from './names.js';
 
 const isTypography = (g: { tokens: ModelToken[] }) => g.tokens.every((t) => t.type === 'TextStyle');
 
@@ -54,7 +21,7 @@ function enumKt(name: string, entries: string[], ids: readonly string[]): string
     '',
     '    companion object {',
     `        fun fromId(id: String): ${name} =`,
-    `            entries.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Unknown ${name} id: " + id)`,
+    `            requireNotNull(entries.firstOrNull { it.id == id }) { "Unknown ${name} id: " + id }`,
     '    }',
     '}',
   ];
@@ -85,9 +52,9 @@ export function renderThemeKt(model: AndroidModel): string {
 
   // 1. values classes
   for (const g of groups) {
-    lines.push('@Immutable', `class ${g.object}Values(`, ...g.tokens.map((t) => `    val ${t.property}: ${t.type},`), ')', '');
+    lines.push('@Immutable', `class ${valuesClassOf(g.object)}(`, ...g.tokens.map((t) => `    val ${t.property}: ${t.type},`), ')', '');
   }
-  lines.push('@Immutable', 'class DsValues(', ...groups.map((g) => `    val ${groupField(g.object)}: ${g.object}Values,`), ')', '');
+  lines.push('@Immutable', 'class DsValues(', ...groups.map((g) => `    val ${groupField(g.object)}: ${valuesClassOf(g.object)},`), ')', '');
 
   // 2. the composition local
   lines.push('internal val LocalDsValues = staticCompositionLocalOf<DsValues> { error("No DsValues provided: wrap the content in DsTheme { }") }', '');
@@ -96,7 +63,7 @@ export function renderThemeKt(model: AndroidModel): string {
   for (const v of model.values) {
     lines.push(`internal val ${valuesInstance(v.brand, v.appearance)} = DsValues(`);
     for (const g of groups) {
-      lines.push(`    ${groupField(g.object)} = ${g.object}Values(`);
+      lines.push(`    ${groupField(g.object)} = ${valuesClassOf(g.object)}(`);
       for (const t of g.tokens) lines.push(`        ${t.property} = ${v.literals.get(t.name)!},`);
       lines.push('    ),');
     }

@@ -5,11 +5,13 @@
 // differs between the theme's permutations; every other group is constant and becomes a plain `compose/object`.
 // fontFamily tokens have no Kotlin value: they appear in neither list (Task 4 makes them DsFonts properties).
 import { ConfigError } from '../../../core/config.js';
+import { EscapeError } from '../../../core/escape.js';
 import { assertNoCollisions, platformNames, type DtcgType } from '../../../core/names.js';
 import { byCodePoint } from '../../../core/order.js';
 import type { Permutation, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
 import { kotlinName } from '../kotlin-names.js';
 import type { AndroidOutputOptions } from '../options.js';
+import { assertDeclaredNamesUnique, assertPairSuffixes, declaredNames, enumEntries, FIXED_NAMES } from './names.js';
 import { TokenValueError } from './transforms.js';
 
 export type KotlinType = 'Color' | 'Dp' | 'TextUnit' | 'Float' | 'Int' | 'Easing' | 'FontWeight' | 'TextStyle';
@@ -36,10 +38,8 @@ export const REM_PX = 16;
 
 const SUPPORTED: ReadonlySet<DtcgType> = new Set<DtcgType>(['color', 'dimension', 'number', 'duration', 'cubicBezier', 'fontFamily', 'fontWeight', 'typography']);
 
-// Names the generated theme declares in the token package; a token group must not become one of them.
-const RESERVED_OBJECTS: ReadonlySet<string> = new Set([
-  'DsValues', 'DsFonts', 'DsFontWeights', 'DsBrand', 'DsAppearance', 'DsRenderOverride', 'DsTheme', 'DsMatrix', 'DsMaterialTheme',
-]);
+// Names the generated theme declares in the token package whatever the tokens; a token group must not become one of them.
+const RESERVED_OBJECTS: ReadonlySet<string> = new Set(FIXED_NAMES);
 
 export function permKey(p: Permutation): string {
   return `${p.brand}|${p.appearance}`;
@@ -52,6 +52,7 @@ const isUi = (t: ResolvedToken) => t.tier !== 'primitive';
  * TokenValueError on a type Android does not support and NameCollisionError when two tokens share a platform name.
  */
 export function uiTokensOf(set: ResolvedSet, prefix: string): ResolvedToken[] {
+  assertSameShape(set);
   const byName = new Map<string, ResolvedToken>();
   for (const p of set.permutations) for (const t of p.tokens.values()) if (isUi(t) && !byName.has(t.name)) byName.set(t.name, t);
   const tokens = [...byName.values()].sort((a, b) => byCodePoint(a.name, b.name));
@@ -59,12 +60,61 @@ export function uiTokensOf(set: ResolvedSet, prefix: string): ResolvedToken[] {
     if (!SUPPORTED.has(t.type)) {
       throw new TokenValueError(t.name, `type ${t.type} has no Android output; supported types are ${[...SUPPORTED].join(', ')}`);
     }
+    kotlinPlaceOf(t, prefix);
   }
   assertNoCollisions(
     tokens.map((t) => ({ name: t.name, type: t.type, tier: t.tier as 'semantic' | 'component' })),
     prefix,
   );
   return tokens;
+}
+
+/** A token keeps its type and tier in every permutation: the generator's own check, whatever built the set. */
+function assertSameShape(set: ResolvedSet): void {
+  const first = new Map<string, { token: ResolvedToken; at: string }>();
+  for (const p of set.permutations) {
+    const at = permKey(p.input);
+    for (const t of p.tokens.values()) {
+      const seen = first.get(t.name);
+      if (seen === undefined) {
+        first.set(t.name, { token: t, at });
+        continue;
+      }
+      for (const field of ['type', 'tier'] as const) {
+        if (seen.token[field] !== t[field]) {
+          throw new TokenValueError(
+            t.name,
+            `its ${field} is ${seen.token[field]} in the permutation ${seen.at} but ${t[field]} in ${at}; a token has one ${field} in every permutation`,
+          );
+        }
+      }
+    }
+  }
+}
+
+/** The name after the group, as platformNames builds it ('space.inline-md' → 'inlineMd'). */
+function propertyPart(name: string): string {
+  const [group, ...rest] = name.split('.');
+  let camel = rest
+    .flatMap((s) => s.split('-'))
+    .filter(Boolean)
+    .map((p, i) => (i === 0 ? p : p.charAt(0).toUpperCase() + p.slice(1)))
+    .join('');
+  if (/^[0-9]/.test(camel)) camel = group!.split('-').filter(Boolean).map((p, i) => (i === 0 ? p : p.charAt(0).toUpperCase() + p.slice(1))).join('') + camel;
+  return camel;
+}
+
+/** The token's Kotlin place; a name that gives none is a TokenValueError with the token's path and how to rename it. */
+function kotlinPlaceOf(t: ResolvedToken, prefix: string): void {
+  try {
+    platformNames(t.name, t.type, prefix);
+  } catch (err) {
+    if (!(err instanceof EscapeError)) throw err;
+    if (propertyPart(t.name) === '') {
+      throw new TokenValueError(t.name, 'gives no Kotlin property name: the segments after the group hold no letter or digit; rename it so that one of them does (e.g. space.inline-md)');
+    }
+    throw new TokenValueError(t.name, `gives no name every platform accepts (${err.message}); rename it`);
+  }
 }
 
 /** The token's `Ds<Group>` object and its property there, from platformNames(...).android. */
@@ -131,6 +181,9 @@ export function buildAndroidModel(
 ): AndroidModel {
   const ui = uiTokensOf(set, prefix);
   const axes = themeAxes(set, options);
+  enumEntries('brand', axes.brands);
+  enumEntries('appearance', axes.appearances);
+  assertPairSuffixes(axes.brands, axes.appearances);
   const tokens: ModelToken[] = [];
   for (const t of ui) {
     const type = kotlinTypeOf(t, options.spGroups);
@@ -169,6 +222,7 @@ export function buildAndroidModel(
     }
     (varies ? themed : constants).push({ object, tokens: list });
   }
+  assertDeclaredNamesUnique(declaredNames({ brands: axes.brands, appearances: axes.appearances, themed, constants }));
   return {
     packageName: options.packageName,
     defaultBrand: axes.defaultBrand,

@@ -4,18 +4,15 @@
 // Material default is left in place. The file imports no R class and names no font resource: fonts come from the app.
 import { kotlinString } from '../../../core/escape.js';
 import { TokenValueError } from './kotlin-values.js';
-import { kotlinName } from '../kotlin-names.js';
 import { M3_COLOR_ROLES, M3_SHAPE_ROLES, M3_TYPE_ROLES, type M3Mapping } from '../m3-roles.js';
 import type { AndroidOutputOptions } from '../options.js';
 import type { AndroidModel, ModelToken } from './model.js';
-import { GENERATED_HEADER, enumEntries, groupField, upperCamel, valuesInstance } from './render-theme.js';
+import { builderOf, dispatcherOf, enumEntries, groupField, localOf, schemeOf, themeLocal, valuesClassOf, valuesInstance } from './names.js';
+import { GENERATED_HEADER } from './render-theme.js';
 
 type Group = AndroidModel['themed'][number];
 const isTypography = (g: Group) => g.tokens.every((t) => t.type === 'TextStyle');
 
-const lowerFirst = (s: string) => s[0]!.toLowerCase() + s.slice(1);
-const builderOf = (object: string, brand: string, appearance: string) => kotlinName(`${lowerFirst(object)}${upperCamel(brand)}${upperCamel(appearance)}`);
-const schemeOf = (brand: string, appearance: string) => kotlinName(`DsColorScheme${upperCamel(brand)}${upperCamel(appearance)}`);
 
 const LOCAL_FONTS_MESSAGE =
   "No DsFonts: build DsFonts from your app's own font resources (dsVariableFontFamily or dsStaticFontFamily, " +
@@ -92,13 +89,13 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
 
   // Typography ---------------------------------------------------------------------------------------------------
   for (const g of typographyGroups) {
-    L.push('@Immutable', `class ${g.object}Values(`, ...g.tokens.map((t) => `    val ${t.property}: TextStyle,`), ')', '');
-    L.push(`internal val Local${g.object} = staticCompositionLocalOf<${g.object}Values> { error("No ${g.object}Values provided: wrap the content in DsTheme { }") }`, '');
+    L.push('@Immutable', `class ${valuesClassOf(g.object)}(`, ...g.tokens.map((t) => `    val ${t.property}: TextStyle,`), ')', '');
+    L.push(`internal val ${localOf(g.object)} = staticCompositionLocalOf<${valuesClassOf(g.object)}> { error("No ${valuesClassOf(g.object)} provided: wrap the content in DsTheme { }") }`, '');
     L.push(`object ${g.object} {`);
-    for (const t of g.tokens) L.push(`    val ${t.property}: TextStyle @Composable @ReadOnlyComposable get() = Local${g.object}.current.${t.property}`);
+    for (const t of g.tokens) L.push(`    val ${t.property}: TextStyle @Composable @ReadOnlyComposable get() = ${localOf(g.object)}.current.${t.property}`);
     L.push('}', '');
     for (const v of model.values) {
-      L.push(`internal fun ${builderOf(g.object, v.brand, v.appearance)}(fonts: DsFonts): ${g.object}Values = ${g.object}Values(`);
+      L.push(`internal fun ${builderOf(g.object, v.brand, v.appearance)}(fonts: DsFonts): ${valuesClassOf(g.object)} = ${valuesClassOf(g.object)}(`);
       for (const t of g.tokens) L.push(`    ${t.property} = ${v.literals.get(t.name)!},`);
       L.push(')', '');
     }
@@ -117,7 +114,7 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
   }
 
   // Material typography and shapes ------------------------------------------------------------------------------
-  const typeParams = typographyGroups.map((g) => `${groupField(g.object)}: ${g.object}Values`);
+  const typeParams = typographyGroups.map((g) => `${groupField(g.object)}: ${valuesClassOf(g.object)}`);
   L.push(`internal fun dsMaterialTypography(${typeParams.join(', ')}): Typography = Typography(`);
   for (const role of M3_TYPE_ROLES) {
     const { group, token } = lookup(`typography.${role}`, roles.typography[role]);
@@ -147,7 +144,7 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
   dispatch('internal fun dsValuesFor(brand: DsBrand, appearance: DsAppearance): DsValues', valuesInstance);
   dispatch('internal fun dsColorSchemeFor(brand: DsBrand, appearance: DsAppearance): androidx.compose.material3.ColorScheme', schemeOf);
   for (const g of typographyGroups) {
-    dispatch(`internal fun ${lowerFirst(g.object)}For(brand: DsBrand, appearance: DsAppearance, fonts: DsFonts): ${g.object}Values`, (b, a) => `${builderOf(g.object, b, a)}(fonts)`);
+    dispatch(`internal fun ${dispatcherOf(g.object)}(brand: DsBrand, appearance: DsAppearance, fonts: DsFonts): ${valuesClassOf(g.object)}`, (b, a) => `${builderOf(g.object, b, a)}(fonts)`);
   }
 
   // DsTheme ------------------------------------------------------------------------------------------------------
@@ -159,16 +156,17 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
     `    fonts: DsFonts = ${fonts.length === 0 ? 'DsFonts()' : 'LocalDsFonts.current'},`,
     '    content: @Composable () -> Unit,',
     ') {',
-    '    val values = dsValuesFor(brand, appearance)',
+    `    val ${themeLocal('values')} = dsValuesFor(brand, appearance)`,
   );
-  for (const g of typographyGroups) L.push(`    val ${groupField(g.object)} = remember(brand, appearance, fonts) { ${lowerFirst(g.object)}For(brand, appearance, fonts) }`);
+  const local = (g: Group) => themeLocal(groupField(g.object));
+  for (const g of typographyGroups) L.push(`    val ${local(g)} = remember(brand, appearance, fonts) { ${dispatcherOf(g.object)}(brand, appearance, fonts) }`);
   L.push(
     '    CompositionLocalProvider(',
-    '        LocalDsValues provides values,',
+    `        LocalDsValues provides ${themeLocal('values')},`,
     '        LocalDsFonts provides fonts,',
-    ...typographyGroups.map((g) => `        Local${g.object} provides ${groupField(g.object)},`),
+    ...typographyGroups.map((g) => `        ${localOf(g.object)} provides ${local(g)},`),
     '    ) {',
-    `        MaterialTheme(colorScheme = dsColorSchemeFor(brand, appearance), typography = dsMaterialTypography(${typographyGroups.map((g) => groupField(g.object)).join(', ')}), shapes = dsShapes(values), content = content)`,
+    `        MaterialTheme(colorScheme = dsColorSchemeFor(brand, appearance), typography = dsMaterialTypography(${typographyGroups.map(local).join(', ')}), shapes = dsShapes(${themeLocal('values')}), content = content)`,
     '    }',
     '}',
   );

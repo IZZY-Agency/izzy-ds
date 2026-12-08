@@ -140,7 +140,7 @@ describe('renderThemeKt', () => {
     expect(kt).toContain('enum class DsBrand(val id: String) {\n    Izzy("izzy"),\n    Beta("beta"),\n    ;');
     expect(kt).toContain('    HighContrast("high-contrast"),');
     expect(kt).toContain('fun fromId(id: String): DsBrand =');
-    expect(kt).toContain('throw IllegalArgumentException(');
+    expect(kt).toContain('requireNotNull(entries.firstOrNull { it.id == id }) { "Unknown DsBrand id: " + id }');
     expect(kt).toContain('class DsRenderOverride(val brand: DsBrand?, val appearance: DsAppearance?)');
     expect(kt).toContain('val LocalDsRenderOverride = staticCompositionLocalOf<DsRenderOverride?> { null }');
     expect(kt).toContain('fun dsSystemAppearance(): DsAppearance = if (isSystemInDarkTheme()) DsAppearance.Dark else DsAppearance.Light');
