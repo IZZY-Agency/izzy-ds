@@ -36,6 +36,11 @@ export const REM_PX = 16;
 
 const SUPPORTED: ReadonlySet<DtcgType> = new Set<DtcgType>(['color', 'dimension', 'number', 'duration', 'cubicBezier', 'fontFamily', 'fontWeight', 'typography']);
 
+// Names the generated theme declares in the token package; a token group must not become one of them.
+const RESERVED_OBJECTS: ReadonlySet<string> = new Set([
+  'DsValues', 'DsFonts', 'DsFontWeights', 'DsBrand', 'DsAppearance', 'DsRenderOverride', 'DsTheme', 'DsMatrix', 'DsMaterialTheme',
+]);
+
 export function permKey(p: Permutation): string {
   return `${p.brand}|${p.appearance}`;
 }
@@ -150,6 +155,9 @@ export function buildAndroidModel(
   const themed: AndroidModel['themed'] = [];
   for (const object of [...groups.keys()].sort(byCodePoint)) {
     const list = groups.get(object)!;
+    if (RESERVED_OBJECTS.has(object) || object.endsWith('Values')) {
+      throw new TokenValueError(list[0]!.name, `its group becomes ${object}, a name the generated Android theme uses itself; rename the group`);
+    }
     const varies = list.some((t) => t.type === 'Color' || t.type === 'TextStyle' || values.some((v) => v.literals.get(t.name) !== values[0]!.literals.get(t.name)));
     const typography = list.filter((t) => t.type === 'TextStyle');
     if (typography.length > 0 && typography.length !== list.length) {

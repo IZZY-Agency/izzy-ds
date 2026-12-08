@@ -4,6 +4,8 @@
 // #101219, amber #f5c542), as the IZZY example tokens hold them. Everything else is a test input, marked where it is
 // defined: the brand `beta`, the `light` and `high-contrast` values, the keyword token `color.is`, the digit-leading
 // `space.2xl` / `radius.2xl`, and the primitive `color.amber.400`'s use as a primitive here.
+import { parseConfig, type Config } from '../../../src/core/config.js';
+import { M3_COLOR_ROLES, M3_SHAPE_ROLES, M3_TYPE_ROLES, type M3Mapping } from '../../../src/adapters/android/m3-roles.js';
 import type { Permutation, ResolvedSet, ResolvedToken } from '../../../src/core/seams.js';
 
 export const srgbHex = (hex: string, alpha?: number) => ({
@@ -68,4 +70,37 @@ export function fixtureSet(opts: FixtureOptions = {}): ResolvedSet {
     defaultPermutation: def,
     permutations: brands.flatMap((brand) => appearances.map((appearance) => ({ input: { brand, appearance }, tokens: fixtureTokens({ brand, appearance }, opts) }))),
   };
+}
+
+// test input: the two typography tokens of Plan 6 Task 4 (IZZY's families, values chosen for the tests).
+export const typographyTokens = (): ResolvedToken[] => [
+  tok('typography.body.md', 'typography', { fontFamily: 'Space Grotesk', fontSize: px(16), fontWeight: 400, lineHeight: 1.5, letterSpacing: px(0) }),
+  tok('typography.code.sm', 'typography', { fontFamily: ['JetBrains Mono', 'monospace'], fontSize: rem(0.875), fontWeight: 'medium', lineHeight: 1.4, letterSpacing: px(0) }),
+];
+
+/** An explicit Material 3 mapping: every colour role → color.text.default, type role → typography.body.md, shape → radius.control. */
+export function fixtureRoles(): M3Mapping {
+  const all = <R extends string>(roles: readonly R[], token: string) => Object.fromEntries(roles.map((r) => [r, token])) as Record<R, string>;
+  return {
+    colorScheme: all(M3_COLOR_ROLES, 'color.text.default'),
+    typography: all(M3_TYPE_ROLES, 'typography.body.md'),
+    shapes: all(M3_SHAPE_ROLES, 'radius.control'),
+  };
+}
+
+/** A home config (test input): prefix `ds`, English source with French, Android output. */
+export function androidConfig(over: Record<string, unknown> = {}): Config {
+  return parseConfig(
+    JSON.stringify({
+      version: 1,
+      role: 'home',
+      prefix: 'ds',
+      sourceLocale: 'en',
+      locales: ['en', 'fr'],
+      a11yLevel: 'AA',
+      core: { level: 'observe' },
+      outputs: ['android'],
+      ...over,
+    }),
+  );
 }

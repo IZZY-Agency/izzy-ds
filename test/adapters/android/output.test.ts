@@ -1,0 +1,137 @@
+// Plan 6 Task 4: the Android token output's generate, and the readers of its JSON files.
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { NameCollisionError } from '../../../src/core/names.js';
+import type { Config } from '../../../src/core/config.js';
+import type { GeneratedFile } from '../../../src/core/seams.js';
+import { M3MappingError } from '../../../src/adapters/android/m3-roles.js';
+import { ANDROID_DIST } from '../../../src/adapters/android/options.js';
+import { MATERIAL_ROLES_FILE, RENDER_MATRIX_FILE, androidTokenOutput, loadMaterialRoles, loadRenderMatrix } from '../../../src/adapters/android/tokens/output.js';
+import { OUTPUT_DIR } from '../../../src/core/layout.js';
+import { tempDir } from '../../helpers/temp.js';
+import { androidConfig, fixtureRoles, fixtureSet, tok, typographyTokens, type FixtureOptions } from './fixtures.js';
+
+const config = (android: unknown = fixtureRoles(), over: Record<string, unknown> = {}) => androidConfig({ outputOptions: { android }, ...over });
+const set = (extra: FixtureOptions['extra'] = typographyTokens) => fixtureSet({ extra });
+const KT = `${ANDROID_DIST}/kotlin/agency/izzy/ds/tokens`;
+const text = (files: GeneratedFile[], p: string) => String(files.find((f) => f.path === p)!.contents);
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+describe('androidTokenOutput.generate', () => {
+  it('returns exactly the Android files under ANDROID_DIST', async () => {
+    const files = await androidTokenOutput.generate(set(), config());
+    expect(androidTokenOutput.platform).toBe('android');
+    expect(files.map((f) => f.path).sort()).toEqual(
+      [
+        `${KT}/DsRadius.kt`,
+        `${KT}/DsSpace.kt`,
+        `${KT}/DsTheme.kt`,
+        `${KT}/DsMaterialTheme.kt`,
+        `${KT}/DsMatrix.kt`,
+        `${ANDROID_DIST}/kotlin/agency/izzy/ds/generated/IzzyDsThemeBridge.kt`,
+        `${ANDROID_DIST}/${RENDER_MATRIX_FILE}`,
+        `${ANDROID_DIST}/${MATERIAL_ROLES_FILE}`,
+      ].sort(),
+    );
+    expect(JSON.parse(text(files, `${ANDROID_DIST}/${MATERIAL_ROLES_FILE}`))).toEqual(fixtureRoles());
+    const matrix = JSON.parse(text(files, `${ANDROID_DIST}/${RENDER_MATRIX_FILE}`));
+    expect(matrix.version).toBe(1);
+    expect(matrix.configs).toHaveLength(2 * 3 * 7);
+    for (const f of files) {
+      expect(f.path).not.toBe(`${OUTPUT_DIR}/registry.json`);
+      expect(String(f.contents)).not.toMatch(/R\.font\.|import [\w.]+\.R\b/);
+      expect(String(f.contents)).not.toContain('\r');
+      expect(String(f.contents).endsWith('\n')).toBe(true);
+    }
+  });
+
+  it('is byte-identical when run twice', async () => {
+    const a = await androidTokenOutput.generate(set(), config());
+    const b = await androidTokenOutput.generate(set(), config());
+    expect(b).toEqual(a);
+  });
+
+  it('auto roles with no standard tokens reject with one M3MappingError', async () => {
+    const err = await androidTokenOutput.generate(set(), config({})).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(M3MappingError);
+    expect((err as M3MappingError).roles).toContain('colorScheme.primary');
+  });
+
+  it('never reads platforms.android', async () => {
+    const files = await androidTokenOutput.generate(set(), config(fixtureRoles(), { platforms: { android: { level: 'observe', options: { brands: ['izzy'] } } } }));
+    expect(JSON.parse(text(files, `${ANDROID_DIST}/${RENDER_MATRIX_FILE}`)).brands).toEqual(['izzy', 'beta']);
+  });
+
+  it('a standalone fontFamily token has no Kotlin value', async () => {
+    const extra = () => [
+      ...typographyTokens(),
+      tok('font.family.display', 'fontFamily', 'Space Grotesk'), // test input
+      tok('font.family.accent', 'fontFamily', ['Inter', 'sans-serif']), // test input
+      tok('font.family.mono', 'fontFamily', ['monospace']), // test input
+    ];
+    const files = await androidTokenOutput.generate(set(extra), config());
+    const material = text(files, `${KT}/DsMaterialTheme.kt`);
+    expect(material).toContain('data class DsFonts(val inter: FontFamily, val jetBrainsMono: FontFamily, val spaceGrotesk: FontFamily)');
+    expect(material.slice(material.indexOf('object DsFontWeights'))).not.toMatch(/^ {4}val inter\b/m);
+    for (const f of files) {
+      for (const s of ['familyDisplay', 'familyAccent', 'familyMono', 'object DsFont ', 'object DsFont{']) expect(String(f.contents)).not.toContain(s);
+    }
+  });
+
+  it('a name collision fails generate', async () => {
+    const extra = () => [...typographyTokens(), tok('color.text-default', 'color', { colorSpace: 'srgb', components: [0, 0, 0] })]; // test input
+    const err = await androidTokenOutput.generate(set(extra), config()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NameCollisionError);
+    expect([...(err as NameCollisionError).names].sort()).toEqual(['color.text-default', 'color.text.default']);
+  });
+});
+
+describe('loadMaterialRoles and loadRenderMatrix', () => {
+  async function home(role: 'both' | 'consumer') {
+    const root = tempDir('izzy-ds-android-out-');
+    dirs.push(root);
+    const files = await androidTokenOutput.generate(set(), config());
+    const base = role === 'consumer' ? path.join(root, '.izzy-ds', 'home') : root;
+    for (const f of files.filter((x) => x.path.endsWith('.json'))) {
+      mkdirSync(path.dirname(path.join(base, f.path)), { recursive: true });
+      writeFileSync(path.join(base, f.path), f.contents);
+    }
+    return { root, files };
+  }
+
+  it('reads from tokens-dist/android in a home', async () => {
+    const { root, files } = await home('both');
+    const cfg = config(fixtureRoles(), { role: 'both' });
+    expect(await loadMaterialRoles(root, cfg)).toEqual(fixtureRoles());
+    expect(await loadRenderMatrix(root, cfg)).toEqual(JSON.parse(text(files, `${ANDROID_DIST}/${RENDER_MATRIX_FILE}`)));
+  });
+
+  it('reads from .izzy-ds/home/tokens-dist/android in a consumer', async () => {
+    const { root } = await home('consumer');
+    const cfg: Config = { ...androidConfig(), role: 'consumer' }; // the readers use only the role
+    expect(await loadMaterialRoles(root, cfg)).toEqual(fixtureRoles());
+    expect((await loadRenderMatrix(root, cfg))!.version).toBe(1);
+  });
+
+  it('returns null when the file is absent', async () => {
+    const root = tempDir('izzy-ds-android-out-');
+    dirs.push(root);
+    expect(await loadMaterialRoles(root, config())).toBeNull();
+    expect(await loadRenderMatrix(root, config())).toBeNull();
+  });
+
+  it('a file that is not the expected JSON throws naming it', async () => {
+    const root = tempDir('izzy-ds-android-out-');
+    dirs.push(root);
+    mkdirSync(path.join(root, ANDROID_DIST), { recursive: true });
+    writeFileSync(path.join(root, ANDROID_DIST, RENDER_MATRIX_FILE), '{"version": 2}');
+    writeFileSync(path.join(root, ANDROID_DIST, MATERIAL_ROLES_FILE), 'not json');
+    await expect(loadRenderMatrix(root, config())).rejects.toThrow(RENDER_MATRIX_FILE);
+    await expect(loadMaterialRoles(root, config())).rejects.toThrow(MATERIAL_ROLES_FILE);
+  });
+});

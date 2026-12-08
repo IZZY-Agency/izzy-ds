@@ -109,6 +109,7 @@ describe('androidHooks through runStyleDictionary', () => {
       'izzy-ds/android/easing',
       'izzy-ds/android/font-weight',
       'izzy-ds/android/float',
+      'izzy-ds/android/typography',
       'color/composeColor',
     ]);
   });

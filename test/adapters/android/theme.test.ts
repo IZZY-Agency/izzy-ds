@@ -109,6 +109,13 @@ describe('the theme model', () => {
     expect(() => buildAndroidModel(set, new Map(), options(), PREFIX)).toThrow(/shadow\.card.*shadow/);
   });
 
+  it('a group that becomes a generated type name is an error', async () => {
+    for (const name of ['fonts.size', 'values.x', 'brand.x', 'color-values.x']) {
+      const set = fixtureSet({ extra: () => [tok(name, 'dimension', px(1))] }); // test input
+      await expect(modelOf(set)).rejects.toThrow(TokenValueError);
+    }
+  });
+
   it('a token missing from one permutation is an error naming it', async () => {
     const set = fixtureSet({ extra: (p) => (p.brand === 'beta' ? [] : [tok('space.only', 'dimension', px(2))]) }); // test input
     await expect(modelOf(set)).rejects.toThrow(/space\.only.*beta\|dark/);
