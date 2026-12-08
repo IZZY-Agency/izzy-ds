@@ -17,7 +17,8 @@ class HardcodedTextAnalyzerTest {
     @Test
     fun `flags`() {
         // test input
-        val code = "fun A(ctx: Context, name: String, i: ImageVector, host: SnackbarHostState) {\n" + """
+        // `showSnackbar` suspends, so it is called from a suspend function of its own.
+        val code = "@Composable fun A(ctx: Context, name: String, i: ImageVector) {\n" + """
             Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT)
             Text("Hello")
             Text(text = "Hello ${'$'}name")
@@ -26,14 +27,13 @@ class HardcodedTextAnalyzerTest {
             Box(Modifier.clickable(onClickLabel = "Open") {})
             BasicText("Hi")
             val s = AnnotatedString("Hi")
-            host.showSnackbar("Saved")
             Text(${"\"\"\""}raw${"\"\"\""})
-        """.trimIndent() + "\n}"
+        """.trimIndent() + "\n}\nsuspend fun B(host: SnackbarHostState) = host.showSnackbar(\"Saved\")\n"
 
         assertEquals(
             listOf(
                 "\"Saved\"", "\"Hello\"", "\"Hello \$name\"", "\"Close\"", "\"Card\"", "\"Open\"", "\"Hi\"", "\"Hi\"",
-                "\"Saved\"", "\"\"\"raw\"\"\"",
+                "\"\"\"raw\"\"\"", "\"Saved\"",
             ),
             flagged(code),
         )
@@ -43,7 +43,7 @@ class HardcodedTextAnalyzerTest {
     fun `allows`() {
         // test input
         val code = """
-            fun A(name: String, count: Int, a: Int, b: Int, n: Int) {
+            @Composable fun A(name: String, count: Int, a: Int, b: Int, n: Int) {
                 Text(stringResource(R.string.x)); Text(pluralStringResource(R.plurals.x, n, n))
                 Text(name); Text("${'$'}count"); Text("${'$'}{a} / ${'$'}{b}")
                 Text("—"); Text("42"); Text("")
@@ -128,7 +128,7 @@ class HardcodedTextAnalyzerTest {
         val code = """
             import com.example.charts.Crossfade
 
-            fun A(s: Int) {
+            @Composable fun A(s: Int) {
                 Crossfade(targetState = s, label = "Revenue")
                 com.example.anim.animateFloatAsState(1f, label = "Speed")
                 Chip(label = "Filter")
@@ -142,7 +142,7 @@ class HardcodedTextAnalyzerTest {
     fun `flags literal text that reaches a sink through parentheses, branches or concatenation`() {
         // test input
         val code = """
-            fun A(on: Boolean, name: String?, n: Int) {
+            @Composable fun A(on: Boolean, name: String?, n: Int) {
                 Text(("Hello"))
                 Text(if (on) "On" else stringResource(R.string.off))
                 Text(when { on -> { "Yes" } else -> "—" })
@@ -162,19 +162,27 @@ class HardcodedTextAnalyzerTest {
             suspend fun A(host: SnackbarHostState, ctx: Context) {
                 host.showSnackbar(message = "Saved", actionLabel = "Undo")
                 host.showSnackbar("Deleted", "Restore")
-                android.widget.Toast.makeText(ctx, text = "Copied", duration = 0)
+                android.widget.Toast.makeText(ctx, "Copied", android.widget.Toast.LENGTH_SHORT)
+            }
+
+            @Composable
+            fun B(q: String, onQuery: (String) -> Unit) {
                 val t = buildAnnotatedString { withStyle(SpanStyle()) { append("Bold") }; this.append("Tail") }
                 Box(Modifier.clearAndSetSemantics { this.stateDescription = "On"; paneTitle = "Menu" })
-                OutlinedTextField(q, {}, placeholder = "Search")
+                OutlinedTextField(q, onQuery, placeholder = { Text("Search") })
+                SearchField(placeholder = "Find")
                 SettingsRow(title = "Settings", label = "Label")
                 Box(Modifier.semantics { customActions = listOf(CustomAccessibilityAction("Archive") { true }) })
             }
+
+            @Composable fun SearchField(placeholder: String) {}
+            @Composable fun SettingsRow(title: String, label: String) {}
         """.trimIndent()
 
         assertEquals(
             listOf(
                 "\"Saved\"", "\"Undo\"", "\"Deleted\"", "\"Restore\"", "\"Copied\"", "\"Bold\"", "\"Tail\"", "\"On\"",
-                "\"Menu\"", "\"Search\"", "\"Settings\"", "\"Label\"", "\"Archive\"",
+                "\"Menu\"", "\"Search\"", "\"Find\"", "\"Settings\"", "\"Label\"", "\"Archive\"",
             ),
             flagged(code),
         )
@@ -186,7 +194,7 @@ class HardcodedTextAnalyzerTest {
         val code = """
             import com.example.pdf.Text
 
-            fun A(ctx: Context, other: Factory) {
+            @Composable fun A(ctx: Context, other: Factory) {
                 Text("Heading")
                 androidx.compose.material3.Text("Hello")
                 com.example.ui.BasicText("Hi")
@@ -203,7 +211,7 @@ class HardcodedTextAnalyzerTest {
     fun `reports each violation with its rule, message and enclosing symbol`() {
         // test input
         val code = """
-            fun A() { Text("Hello") }
+            @Composable fun A() { Text("Hello") }
             fun B(t: Int) { Icon(i, contentDescription = "Close   menu") }
         """.trimIndent()
 
@@ -220,7 +228,7 @@ class HardcodedTextAnalyzerTest {
     fun `gives overloads different identities and keeps them when a function is added above`() {
         // test input
         val before = """
-            fun label(n: Int) = Text("Items")
+            @Composable fun label(n: Int) = Text("Items")
             fun label(n: String) = Text("Items")
         """.trimIndent()
         val after = "fun unrelated() = Unit\n$before"
@@ -235,9 +243,9 @@ class HardcodedTextAnalyzerTest {
     fun `leaves a file this parser cannot read to the engine that runs it again`() {
         // test input: one broken function between two that the parser recovers
         val code = """
-            fun ok() = Text("Hello")
+            @Composable fun ok() = Text("Hello")
             fun broken() { val x = }
-            fun later() = Text("World")
+            @Composable fun later() = Text("World")
         """.trimIndent()
         val file = parse(code)
 
