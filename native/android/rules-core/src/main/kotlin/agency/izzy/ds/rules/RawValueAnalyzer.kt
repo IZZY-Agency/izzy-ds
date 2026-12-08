@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPackageDirective
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrefixExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtValueArgument
@@ -42,10 +43,13 @@ object RawValueAnalyzer {
             it.importedFqName?.asString() == ANDROID_COLOR && it.aliasName == null
         }
 
-        val foreignColorImported = file.importDirectives.any {
-            val name = it.importedFqName
-            it.aliasName == null && !it.isAllUnder && name != null &&
-                name.shortName().asString() == COLOR_OWNER && name.asString() != COMPOSE_COLOR
+        val foreignColorImported = foreignColorImported(file)
+        val aliases = NumericAliases(Names(file))
+        val reported = HashSet<PsiElement>()
+        // A number reached through an alias is reported at its literal, once however many sites name it.
+        val flagNumber = { site: KtExpression ->
+            val literal = aliases.rawNumberAt(site)
+            if (literal != null && reported.add(literal)) flag(literal)
         }
 
         forEachCodeElement(file) { element ->
@@ -54,11 +58,43 @@ object RawValueAnalyzer {
                     if (isRawUnit(element) || isNamedValue(element, androidColorImported) || isRawFactoryCall(element)) {
                         flag(element)
                     }
-                is KtCallExpression -> rawArguments(element, colors, foreignColorImported, ::flag)
-                is KtBinaryExpression -> element.right?.takeIf { isKeyframesTiming(element) }?.let(::flag)
+                is KtCallExpression -> rawArguments(element, colors, foreignColorImported, aliases, ::flag, flagNumber)
+                is KtBinaryExpression -> element.right?.takeIf { isKeyframesTiming(element, aliases) }?.let(flagNumber)
             }
         }
-        return found
+        return found.sortedBy { it.element.textRange.startOffset }
+    }
+
+    /** True when [file] imports a `Color` other than Compose's, which a bare `Color(…)` then names. */
+    internal fun foreignColorImported(file: KtFile): Boolean = file.importDirectives.any {
+        val name = it.importedFqName
+        it.aliasName == null && !it.isAllUnder && name != null &&
+            name.shortName().asString() == COLOR_OWNER && name.asString() != COMPOSE_COLOR
+    }
+
+    /**
+     * True when this rule judges [expression] by itself, whether it flags it or finds it neutral: a numeric literal,
+     * `<x>.dp`/`.sp`/`.em`, a named value (`Color.Red`, `Color.Transparent`), a raw factory (`Color.hsv(…)`) or a
+     * Compose value constructor (`Dp(4f)`, `Color(0)`), through parentheses and signs. `DsTokenUse` leaves these here,
+     * so a value is never reported twice.
+     */
+    internal fun judgesValue(expression: KtExpression?, foreignColorImported: Boolean): Boolean {
+        val value = unwrapAmount(expression)
+        if (isNumericLiteral(value)) return true
+        val call = value as? KtCallExpression ?: (value as? KtDotQualifiedExpression)?.selectorExpression as? KtCallExpression
+        val constructor = calleeName(call)
+        if (call != null && constructor in RAW_VALUE_CONSTRUCTORS) {
+            return isComposeConstructor(call, constructor!!, foreignColorImported)
+        }
+        if (value is KtQualifiedExpression && isUnitRead(value)) return true
+        if (value !is KtDotQualifiedExpression) return false
+        val selector = value.selectorExpression
+        if (selector is KtNameReferenceExpression && selector.getReferencedName() != COMPANION &&
+            valueOwner(value.receiverExpression) != null
+        ) {
+            return true
+        }
+        return isRawFactoryCall(value)
     }
 
     /** What a call flags: itself for a raw-value constructor, else the raw amounts among its arguments. */
@@ -66,7 +102,9 @@ object RawValueAnalyzer {
         expression: KtCallExpression,
         colors: () -> ColorSources,
         foreignColorImported: Boolean,
+        aliases: NumericAliases,
         flag: (PsiElement) -> Unit,
+        flagNumber: (KtExpression) -> Unit,
     ) {
         val name = calleeName(expression)
         when {
@@ -79,20 +117,23 @@ object RawValueAnalyzer {
             }
             name in LITERAL_ARGUMENT_CALLS -> expression.valueArguments
                 .mapNotNull { it.getArgumentExpression() }
-                .filter(::isRawNumber)
-                .forEach(flag)
+                .forEach(flagNumber)
             name == "copy" && isMemberCall(expression) -> {
                 val receiver = (expression.parent as KtQualifiedExpression).receiverExpression
                 val colorReceiver by lazy { colors().isColor(receiver) }
                 expression.valueArguments
                     .filterIndexed { index, argument ->
                         // The receiver is resolved only for a positional argument that would be flagged.
-                        if (!isRawNumber(argument.getArgumentExpression())) return@filterIndexed false
+                        if (aliases.rawNumberAt(argument.getArgumentExpression()) == null) return@filterIndexed false
                         val parameter = argument.getArgumentName()?.asName?.asString()
                             ?: COPY_CHANNEL_PARAMETERS.getOrNull(index)?.takeIf { colorReceiver }
                         parameter in COPY_CHANNEL_PARAMETERS
                     }
-                    .forEach(flag)
+                    .forEach { argument ->
+                        // A literal channel is reported with its name (`alpha = 0.5f`); an alias at its literal.
+                        val value = argument.getArgumentExpression()!!
+                        if (isRawNumber(value)) flag(argument) else flagNumber(value)
+                    }
             }
         }
     }
@@ -107,11 +148,16 @@ object RawValueAnalyzer {
         return qualifiedName(receiver) == CONSTRUCTOR_PACKAGES[name]
     }
 
-    /** `<x>.dp`, `<x>.sp` or `<x>.em`, unless `<x>` is a zero literal (`0.dp`, `0.0F.em`). */
-    private fun isRawUnit(expression: KtQualifiedExpression): Boolean {
-        val unit = expression.selectorExpression as? KtNameReferenceExpression ?: return false
-        return unit.getReferencedName() in RAW_UNIT_PROPERTIES && !isZeroLiteral(expression.receiverExpression)
-    }
+    /** `<x>.dp`, `<x>.sp` or `<x>.em` (or `?.`), unless `<x>` is a zero literal (`0.dp`, `0.0F.em`). */
+    private fun isRawUnit(expression: KtQualifiedExpression): Boolean =
+        isUnitRead(expression) && !isZeroLiteral(expression.receiverExpression)
+
+    /**
+     * `<x>.dp`, `<x>.sp`, `<x>.em`, through `.` or `?.`: a unit read this rule judges, flagged or zero. Shared with
+     * [judgesValue], so `DsTokenUse` leaves exactly what this rule reports.
+     */
+    private fun isUnitRead(expression: KtQualifiedExpression): Boolean =
+        (expression.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() in RAW_UNIT_PROPERTIES
 
     /**
      * `Color.Red`, `FontWeight.Bold`, `FontFamily.Monospace`: a named member of a design-value owner, also through
@@ -173,10 +219,10 @@ object RawValueAnalyzer {
      * `durationMillis = <literal>` or `delayMillis = <literal>`, bare or on the builder's `this`, whose nearest
      * enclosing lambda is a `keyframes { }` lambda.
      */
-    private fun isKeyframesTiming(expression: KtBinaryExpression): Boolean {
+    private fun isKeyframesTiming(expression: KtBinaryExpression, aliases: NumericAliases): Boolean {
         if (expression.operationToken != KtTokens.EQ) return false
         val target = builderProperty(expression.left) ?: return false
-        if (target !in KEYFRAMES_TIMING_PROPERTIES || !isRawNumber(expression.right)) return false
+        if (target !in KEYFRAMES_TIMING_PROPERTIES || aliases.rawNumberAt(expression.right) == null) return false
         val lambda = generateSequence(expression.parent) { it.parent }.firstOrNull { it is KtLambdaExpression }
         return lambda is KtLambdaExpression && calleeName(lambdaOwner(lambda)) == KEYFRAMES_CALL
     }
@@ -191,12 +237,68 @@ object RawValueAnalyzer {
     }
 
     /** The call a lambda is an argument of: `keyframes { … }` or `keyframes({ … })`, parenthesised or not. */
-    private fun lambdaOwner(lambda: KtLambdaExpression): KtCallExpression? {
+    internal fun lambdaOwner(lambda: KtLambdaExpression): KtCallExpression? {
         var wrapped: PsiElement = lambda
         while (wrapped.parent is KtParenthesizedExpression) wrapped = wrapped.parent
         val argument = wrapped.parent as? KtValueArgument ?: return null
         val owner = argument.parent
         return (if (owner is KtValueArgumentList) owner.parent else owner) as? KtCallExpression
+    }
+}
+
+/**
+ * Numbers at a numeric site (a literal argument, a `keyframes` timing, a `copy` channel), read through immutable
+ * same-file aliases: `val percent = 50; RoundedCornerShape(percent)` is the raw `50`. An alias is a visible `val`
+ * without a delegate or getter whose initializer is a literal or another alias; zero stays neutral and a `var` or a
+ * cycle is no number. Each declaration is followed once per file.
+ */
+internal class NumericAliases(private val names: Names) {
+    private val literals = HashMap<KtProperty, KtExpression?>()
+
+    /** The raw (non-zero) number [site] is, as written: [site] itself, or the literal its alias chain ends at. */
+    fun rawNumberAt(site: KtExpression?): KtExpression? {
+        if (isRawNumber(site)) return site
+        val value = throughRemember(site)
+        if (value !== site && isNumericLiteral(value)) return value?.takeIf(::isRawNumber)
+        val reference = value as? KtNameReferenceExpression ?: return null
+        return literalOf(reference)?.takeIf(::isRawNumber)
+    }
+
+    /**
+     * [expression] without parentheses and signs, read through Compose's `remember { … }` and `derivedStateOf { … }`
+     * to their calculation's result as `DsTokenUse` reads it ([Names.rememberedResult]); nested ones in a loop.
+     */
+    private fun throughRemember(expression: KtExpression?): KtExpression? {
+        var current = unwrapAmount(expression)
+        while (current is KtCallExpression && names.isRemembering(current)) {
+            current = unwrapAmount(names.rememberedResult(current) ?: return null)
+        }
+        return current
+    }
+
+    private fun literalOf(start: KtNameReferenceExpression): KtExpression? {
+        val chain = ArrayList<KtProperty>() // in order, to cache the result along it
+        val inChain = HashSet<KtProperty>() // membership, so a cycle check costs the same at any length
+        var reference = start
+        var result: KtExpression? = null
+        while (true) {
+            val declaration = names.binding(reference.getReferencedName(), reference) as? KtProperty ?: break
+            if (declaration in literals) {
+                result = literals[declaration]
+                break
+            }
+            if (declaration in inChain || declaration.isVar || declaration.hasDelegate() || declaration.getter != null) break
+            chain += declaration
+            inChain += declaration
+            val initializer = throughRemember(declaration.initializer)
+            if (isNumericLiteral(initializer)) {
+                result = initializer
+                break
+            }
+            reference = initializer as? KtNameReferenceExpression ?: break
+        }
+        chain.forEach { literals[it] = result }
+        return result
     }
 }
 
@@ -259,7 +361,7 @@ private val NUMERIC_CONSTANTS = setOf(KtNodeTypes.INTEGER_CONSTANT, KtNodeTypes.
 private val SIGNS = setOf(KtTokens.MINUS, KtTokens.PLUS)
 
 /** The literal inside any parentheses and signs: `(15)` and `-((0f))` give `15` and `0f`; they change no amount. */
-private fun unwrapAmount(expression: KtExpression?): KtExpression? {
+internal fun unwrapAmount(expression: KtExpression?): KtExpression? {
     var current = expression
     while (true) {
         current = when {
