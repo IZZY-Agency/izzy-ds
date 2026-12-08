@@ -1,0 +1,99 @@
+{
+  "findings" : [
+    {
+      "file" : "contract/ContractScreen.swift",
+      "line" : 6,
+      "message" : "\"accent = Color(red: 1, green: 0.5, blue: 0)\" declares a raw constrained value; initialise it from a Color.ds / Font.ds / DS symbol (spec §5.2)",
+      "rule" : "ios/raw-declaration",
+      "scope" : "ios",
+      "snippet" : "accent = Color(red: 1, green: 0.5, blue: 0)",
+      "stage" : "source",
+      "symbol" : "ContractScreen"
+    },
+    {
+      "file" : "contract/ContractScreen.swift",
+      "line" : 12,
+      "message" : "\"13\" isn't an izzy-ds token; use a Color.ds / Font.ds / DS symbol (spec §5.2)",
+      "rule" : "ios/registry-only",
+      "scope" : "ios",
+      "snippet" : "13",
+      "stage" : "source",
+      "symbol" : "ContractScreen.body"
+    },
+    {
+      "file" : "contract/ContractScreen.swift",
+      "line" : 13,
+      "message" : "\"Text(name)\" shows a string that isn't localised; use String(localized:), a LocalizedStringKey or a LocalizedStringResource (spec §7.3)",
+      "rule" : "ios/text-unlocalized",
+      "scope" : "ios",
+      "snippet" : "Text(name)",
+      "stage" : "source",
+      "symbol" : "ContractScreen.body"
+    },
+    {
+      "file" : "contract/ContractScreen.swift",
+      "line" : 15,
+      "message" : "\"swiftlint:disable:next izzy_ds_text_verbatim\" suppresses SwiftLint inline; izzy-ds reports it, with its reason from a // izzy-ds: comment on its line or the line above (spec §7.5)",
+      "rule" : "ios/inline-suppression",
+      "scope" : "ios",
+      "snippet" : "// swiftlint:disable:next izzy_ds_text_verbatim",
+      "stage" : "source",
+      "suppression" : {
+        "marker" : "swiftlint:disable:next izzy_ds_text_verbatim",
+        "reason" : "test input: contract reason"
+      },
+      "symbol" : "ContractScreen.body"
+    },
+    {
+      "file" : "contract/ContractScreen.swift",
+      "line" : 16,
+      "message" : "Text(verbatim:) bypasses the String Catalog; pass a localised key instead (spec §7.3)",
+      "rule" : "ios/text-verbatim",
+      "scope" : "ios",
+      "snippet" : "Text(verbatim: \"contract\")",
+      "stage" : "source",
+      "symbol" : "ContractScreen.body"
+    },
+    {
+      "file" : "contract/ContractScreen.swift",
+      "line" : 18,
+      "message" : "\"name\" is an accessibility string that bypasses the String Catalog; use a literal key or String(localized:) (spec §7.3)",
+      "rule" : "ios/a11y-unlocalized",
+      "scope" : "ios",
+      "snippet" : "name",
+      "stage" : "source",
+      "symbol" : "ContractScreen.body"
+    },
+    {
+      "file" : "contract/ContractScreen.swift",
+      "line" : 25,
+      "message" : "IzzyGalleryState needs plain string literals for its component and state, so the gallery can be read from source; \"component\" isn't one (spec §6.3)",
+      "rule" : "ios/gallery-non-literal",
+      "scope" : "ios",
+      "snippet" : "component",
+      "stage" : "source",
+      "symbol" : "ContractStates.states"
+    }
+  ],
+  "gallery" : [
+    {
+      "component" : "Button",
+      "file" : "contract/ContractGallery.swift",
+      "line" : 7,
+      "state" : "default"
+    },
+    {
+      "component" : "Button",
+      "file" : "contract/ContractGallery.swift",
+      "line" : 8,
+      "state" : "disabled"
+    }
+  ],
+  "usage" : {
+    "contract/ContractScreen.swift" : [
+      "Color.ds.textDefault",
+      "DS.Space.inlineMd"
+    ]
+  },
+  "version" : 1
+}

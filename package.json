@@ -44,6 +44,7 @@
     "cross-spawn": "7.0.6",
     "culori": "4.0.2",
     "diff": "9.0.0",
+    "fast-xml-parser": "5.11.2",
     "htmlparser2": "12.0.0",
     "oxc-parser": "0.155.0",
     "oxc-resolver": "11.24.2",

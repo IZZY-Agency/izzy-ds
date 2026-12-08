@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "rawTypes": ["Color", "UIColor", "CGFloat", "Font", "UIFont", "EdgeInsets"],
+  "rawParameterTypes": ["CGFloat", "Double", "Color", "UIColor", "Font", "UIFont", "EdgeInsets", "ShapeStyle"],
+  "colorValueLiterals": [".clear", "Color.clear", "UIColor.clear"],
+  "rawImplicitMembers": [
+    ".black", ".blue", ".brown", ".cyan", ".gray", ".green", ".indigo", ".mint", ".orange", ".pink", ".purple", ".red", ".teal", ".white", ".yellow", ".accentColor",
+    ".systemRed", ".systemOrange", ".systemYellow", ".systemGreen", ".systemMint", ".systemTeal", ".systemCyan", ".systemBlue", ".systemIndigo", ".systemPurple", ".systemPink", ".systemBrown",
+    ".systemGray", ".systemGray2", ".systemGray3", ".systemGray4", ".systemGray5", ".systemGray6", ".darkGray", ".lightGray", ".magenta", ".tintColor", ".link",
+    ".label", ".secondaryLabel", ".tertiaryLabel", ".quaternaryLabel", ".placeholderText", ".separator", ".opaqueSeparator",
+    ".systemBackground", ".secondarySystemBackground", ".tertiarySystemBackground", ".systemGroupedBackground", ".secondarySystemGroupedBackground", ".tertiarySystemGroupedBackground",
+    ".systemFill", ".secondarySystemFill", ".tertiarySystemFill", ".quaternarySystemFill",
+    ".largeTitle", ".title", ".title2", ".title3", ".headline", ".subheadline", ".body", ".callout", ".footnote", ".caption", ".caption2", ".system", ".custom"
+  ],
+  "allowedLiterals": {
+    "size": ["nil", ".infinity", "CGFloat.infinity"],
+    "color": [".clear", "Color.clear", "UIColor.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar", ".primary", ".secondary", ".tertiary", ".quaternary", ".quinary"],
+    "shadow": [".clear", "Color.clear"]
+  },
+  "assignments": [
+    { "names": ["cornerRadius"], "category": "radius" },
+    { "names": ["borderWidth"], "category": "size" },
+    { "names": ["spacing", "layoutMargins", "directionalLayoutMargins", "contentInset", "constant"], "category": "spacing" }
+  ],
+  "constrained": [
+    { "kind": "modifier", "names": ["padding"], "arguments": [
+      { "unlabeled": "length", "category": "spacing" }
+    ] },
+    { "kind": "modifier", "names": ["frame"], "arguments": [
+      { "label": "width", "category": "size" },
+      { "label": "height", "category": "size" },
+      { "label": "minWidth", "category": "size" },
+      { "label": "idealWidth", "category": "size" },
+      { "label": "maxWidth", "category": "size" },
+      { "label": "minHeight", "category": "size" },
+      { "label": "idealHeight", "category": "size" },
+      { "label": "maxHeight", "category": "size" }
+    ] },
+    { "kind": "modifier", "names": ["offset"], "arguments": [
+      { "label": "x", "category": "spacing" },
+      { "label": "y", "category": "spacing" },
+      { "unlabeled": "first", "category": "spacing", "components": ["width", "height", "x", "y"] }
+    ] },
+    { "kind": "modifier", "names": ["font"], "arguments": [
+      { "unlabeled": "first", "category": "typography" }
+    ] },
+    { "kind": "modifier", "names": ["foregroundStyle"], "arguments": [
+      { "unlabeled": "all", "category": "color" }
+    ] },
+    { "kind": "modifier", "names": ["foregroundColor", "background", "tint", "fill", "listRowBackground", "overlay"], "arguments": [
+      { "unlabeled": "first", "category": "color" }
+    ] },
+    { "kind": "modifier", "names": ["toolbarBackground"], "arguments": [
+      { "unlabeled": "first", "category": "color", "ignore": [".visible", ".hidden", ".automatic", "Visibility.visible", "Visibility.hidden", "Visibility.automatic"] }
+    ] },
+    { "kind": "modifier", "names": ["border", "stroke", "strokeBorder"], "arguments": [
+      { "unlabeled": "first", "category": "color" },
+      { "label": "width", "category": "size" },
+      { "label": "lineWidth", "category": "size" }
+    ] },
+    { "kind": "modifier", "names": ["shadow"], "arguments": [
+      { "label": "color", "category": "shadow" },
+      { "label": "radius", "category": "shadow" },
+      { "label": "x", "category": "shadow" },
+      { "label": "y", "category": "shadow" }
+    ] },
+    { "kind": "modifier", "names": ["cornerRadius"], "arguments": [
+      { "unlabeled": "first", "category": "radius" }
+    ] },
+    { "kind": "modifier", "names": ["safeAreaPadding", "contentMargins"], "arguments": [
+      { "unlabeled": "length", "category": "spacing" }
+    ] },
+    { "kind": "modifier", "names": ["listRowSpacing"], "arguments": [
+      { "unlabeled": "first", "category": "spacing" }
+    ] },
+    { "kind": "modifier", "names": ["presentationCornerRadius"], "arguments": [
+      { "unlabeled": "first", "category": "radius" }
+    ] },
+    { "kind": "modifier", "names": ["lineSpacing", "tracking", "kerning"], "arguments": [
+      { "unlabeled": "first", "category": "typography" }
+    ] },
+    { "kind": "call", "names": ["VStack", "HStack", "LazyVStack", "LazyHStack", "LazyVGrid", "LazyHGrid", "GridItem"], "arguments": [
+      { "label": "spacing", "category": "spacing" }
+    ] },
+    { "kind": "call", "names": ["Grid"], "arguments": [
+      { "label": "horizontalSpacing", "category": "spacing" },
+      { "label": "verticalSpacing", "category": "spacing" }
+    ] },
+    { "kind": "call", "names": ["Spacer"], "arguments": [
+      { "label": "minLength", "category": "spacing" }
+    ] },
+    { "kind": "call", "names": ["RoundedRectangle", ".rect"], "arguments": [
+      { "label": "cornerRadius", "category": "radius" },
+      { "label": "cornerSize", "category": "radius", "components": ["width", "height"] }
+    ] },
+    { "kind": "modifier", "names": ["constraint"], "arguments": [
+      { "label": "constant", "category": "spacing" },
+      { "label": "equalToConstant", "category": "size" },
+      { "label": "greaterThanOrEqualToConstant", "category": "size" },
+      { "label": "lessThanOrEqualToConstant", "category": "size" }
+    ] },
+    { "kind": "modifier", "names": ["setCustomSpacing"], "arguments": [
+      { "unlabeled": "first", "category": "spacing" }
+    ] },
+    { "kind": "call", "names": ["UnevenRoundedRectangle", ".rect"], "arguments": [
+      { "label": "topLeadingRadius", "category": "radius" },
+      { "label": "bottomLeadingRadius", "category": "radius" },
+      { "label": "bottomTrailingRadius", "category": "radius" },
+      { "label": "topTrailingRadius", "category": "radius" }
+    ] },
+    { "kind": "call", "names": ["RectangleCornerRadii"], "arguments": [
+      { "label": "topLeading", "category": "radius" },
+      { "label": "bottomLeading", "category": "radius" },
+      { "label": "bottomTrailing", "category": "radius" },
+      { "label": "topTrailing", "category": "radius" }
+    ] },
+    { "kind": "call", "names": ["RectangleCornerInsets"], "arguments": [
+      { "label": "topLeading", "category": "radius", "components": ["width", "height"] },
+      { "label": "topTrailing", "category": "radius", "components": ["width", "height"] },
+      { "label": "bottomLeading", "category": "radius", "components": ["width", "height"] },
+      { "label": "bottomTrailing", "category": "radius", "components": ["width", "height"] }
+    ] },
+    { "kind": "call", "names": ["RoundedRectangularShapeCorners"], "arguments": [
+      { "label": "topLeading", "category": "radius", "enumLike": true },
+      { "label": "topTrailing", "category": "radius", "enumLike": true },
+      { "label": "bottomLeading", "category": "radius", "enumLike": true },
+      { "label": "bottomTrailing", "category": "radius", "enumLike": true },
+      { "label": "all", "category": "radius", "enumLike": true }
+    ] },
+    { "kind": "call", "names": [".concentric"], "arguments": [
+      { "label": "minimum", "category": "radius", "enumLike": true }
+    ] },
+    { "kind": "call", "names": ["ConcentricRectangle", ".rect"], "arguments": [
+      { "label": "corners", "category": "radius", "enumLike": true },
+      { "label": "topLeadingCorner", "category": "radius", "enumLike": true },
+      { "label": "topTrailingCorner", "category": "radius", "enumLike": true },
+      { "label": "bottomLeadingCorner", "category": "radius", "enumLike": true },
+      { "label": "bottomTrailingCorner", "category": "radius", "enumLike": true },
+      { "label": "uniformTopCorners", "category": "radius", "enumLike": true },
+      { "label": "uniformBottomCorners", "category": "radius", "enumLike": true },
+      { "label": "uniformLeadingCorners", "category": "radius", "enumLike": true },
+      { "label": "uniformTrailingCorners", "category": "radius", "enumLike": true }
+    ] },
+    { "kind": "call", "names": ["StrokeStyle"], "arguments": [
+      { "label": "lineWidth", "category": "size" }
+    ] },
+    { "kind": "call", "names": ["ListItemTint.fixed"], "arguments": [
+      { "unlabeled": "first", "category": "color" }
+    ] },
+    { "kind": "call", "names": [".fixed", ".flexible", ".adaptive"], "arguments": [
+      { "unlabeled": "first", "category": "size" },
+      { "label": "minimum", "category": "size" },
+      { "label": "maximum", "category": "size" }
+    ] },
+    { "kind": "call", "names": ["easeIn", "easeOut", "easeInOut", "linear", "spring", "bouncy", "smooth", "snappy"], "arguments": [
+      { "label": "duration", "category": "motion" }
+    ] },
+    { "kind": "call", "names": ["spring"], "arguments": [
+      { "label": "response", "category": "motion" }
+    ] },
+    { "kind": "call", "names": ["LinearGradient", "RadialGradient", "AngularGradient", "EllipticalGradient", "MeshGradient", "Gradient", ".linearGradient", ".radialGradient", ".angularGradient", ".ellipticalGradient"], "arguments": [
+      { "label": "colors", "category": "color", "elements": true },
+      { "label": "stops", "category": "color", "elementLabel": "color" }
+    ] },
+    { "kind": "call", "names": ["Stop"], "arguments": [
+      { "label": "color", "category": "color" }
+    ] }
+  ]
+}

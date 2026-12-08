@@ -180,19 +180,21 @@ export interface StateHome {
 
 // The refusals of rule 1(c) (rounds 13 to 15): a folder on the way that another uid owns, and one that changed (vanished, or
 // became another) while izzy-ds checked or made the way.
-const homeRefusal = (p: string, owner: number, uid: number) =>
-  new PlanError('user-dir', `${p} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
+// `hint`: the variables that move the folder (the state folder's by default; the tools cache passes its own).
+const STATE_HINT = 'HOME or XDG_CONFIG_HOME';
+const homeRefusal = (p: string, owner: number, uid: number, hint = STATE_HINT) =>
+  new PlanError('user-dir', `${p} belongs to uid ${owner}; run izzy-ds with ${hint} set to a folder uid ${uid} owns`);
 const homeChanged = (p: string, dir: string) =>
   new PlanError('user-dir', `${p} changed while izzy-ds was checking the way to its per-user folder ${dir}; run the command again`);
 // round 12, row 7: a folder izzy-ds can't make (a uid with no passwd entry gets HOME=/) names its way out
-const cannotCreate = (dir: string, why: string, uid: number | undefined) =>
-  new PlanError('user-dir', `izzy-ds can't create its per-user folder ${dir} (${why}); set HOME or XDG_CONFIG_HOME to a folder ${uid === undefined ? 'you' : `uid ${uid}`} can write`);
+const cannotCreate = (dir: string, why: string, uid: number | undefined, hint = STATE_HINT) =>
+  new PlanError('user-dir', `izzy-ds can't create its per-user folder ${dir} (${why}); set ${hint} to a folder ${uid === undefined ? 'you' : `uid ${uid}`} can write`);
 const isStickyPublic = (st: Stats) => st.isDirectory() && (st.mode & 0o1002) === 0o1002;
 // Round 16, row 7 (N-4): a folder every uid can write that isn't sticky lets any uid rename what it holds, so it is never on
 // the way to a per-user folder, whoever owns it, root included.
 const openToAll = (st: Stats) => st.isDirectory() && (st.mode & 0o002) !== 0 && (st.mode & 0o1000) === 0;
-const openRefusal = (p: string, uid: number) =>
-  new PlanError('user-dir', `${p} can be written by any uid and isn't sticky, so another uid could swap what it holds; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
+const openRefusal = (p: string, uid: number, hint = STATE_HINT) =>
+  new PlanError('user-dir', `${p} can be written by any uid and isn't sticky, so another uid could swap what it holds; run izzy-ds with ${hint} set to a folder uid ${uid} owns`);
 
 /**
  * Task 3, round 15, rows 1 and 2: the one decision of whether this run may use its per-user folder, which every writer
@@ -226,6 +228,21 @@ export async function mayUse(
   } catch {
     return null;
   }
+  return mayUseFolder(dir, platform, uid);
+}
+
+/**
+ * mayUse's decision for any per-user folder `dir` (absolute, POSIX), not only the state folder: the tools cache of
+ * `izzy-ds tools fetch` (Plan 6 Task 7, review codex-1 A03) is held to the same rules. `hint` names the variables that
+ * move it, in the refusals. Null on Windows or with no uid.
+ */
+export async function mayUseFolder(
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+  hint: string = STATE_HINT,
+): Promise<StateHome | null> {
+  if (platform === 'win32' || uid === undefined) return null;
   const holder = path.posix.dirname(dir);
   // as written: each part from `/` down to P, until the first one that isn't there (or can't be looked at)
   const written: { p: string; st: Stats }[] = [];
@@ -242,8 +259,8 @@ export async function mayUse(
   // the nearest part, resolved first, then as written
   const real = await realpath(nearest.p).catch(() => null);
   if (real === null) {
-    if (!mayOwnWritten(nearest.st, true)) throw homeRefusal(nearest.p, nearest.st.uid, uid);
-    throw cannotCreate(dir, `${nearest.p} is a link that leads nowhere izzy-ds can follow`, uid);
+    if (!mayOwnWritten(nearest.st, true)) throw homeRefusal(nearest.p, nearest.st.uid, uid, hint);
+    throw cannotCreate(dir, `${nearest.p} is a link that leads nowhere izzy-ds can follow`, uid, hint);
   }
   const resolved = async (p: string) => {
     const st = await stat(p).catch(() => null);
@@ -251,20 +268,20 @@ export async function mayUse(
     return st;
   };
   const top = await resolved(real);
-  if (top.uid !== uid && (exists || !(top.uid === 0 && isStickyPublic(top)))) throw homeRefusal(real, top.uid, uid);
-  if (openToAll(top)) throw openRefusal(real, uid);
-  if (!mayOwnWritten(nearest.st, true)) throw homeRefusal(nearest.p, nearest.st.uid, uid);
+  if (top.uid !== uid && (exists || !(top.uid === 0 && isStickyPublic(top)))) throw homeRefusal(real, top.uid, uid, hint);
+  if (openToAll(top)) throw openRefusal(real, uid, hint);
+  if (!mayOwnWritten(nearest.st, true)) throw homeRefusal(nearest.p, nearest.st.uid, uid, hint);
   // (the nearest part as written is that folder, or a link, which is never open to all: the check above covers it)
-  if (!top.isDirectory()) throw cannotCreate(dir, `${real} is not a folder`, uid);
+  if (!top.isDirectory()) throw cannotCreate(dir, `${real} is not a folder`, uid, hint);
   // above it: this uid's or root's, resolved, then as written; never one every uid can write that isn't sticky
   for (let p = path.posix.dirname(real), last = real; p !== last; last = p, p = path.posix.dirname(p)) {
     const st = await resolved(p);
-    if (st.uid !== uid && st.uid !== 0) throw homeRefusal(p, st.uid, uid);
-    if (openToAll(st)) throw openRefusal(p, uid);
+    if (st.uid !== uid && st.uid !== 0) throw homeRefusal(p, st.uid, uid, hint);
+    if (openToAll(st)) throw openRefusal(p, uid, hint);
   }
   for (const { p, st } of written.slice(0, -1).reverse()) {
-    if (!mayOwnWritten(st, false)) throw homeRefusal(p, st.uid, uid);
-    if (openToAll(st)) throw openRefusal(p, uid);
+    if (!mayOwnWritten(st, false)) throw homeRefusal(p, st.uid, uid, hint);
+    if (openToAll(st)) throw openRefusal(p, uid, hint);
   }
   // what is still to make, on the resolved path
   const missing = exists ? [] : holder.split('/').filter(Boolean).slice(written.length - 1);
@@ -311,8 +328,18 @@ export async function userStateDirIfAny(
   platform: NodeJS.Platform = process.platform,
   uid: number | undefined = process.getuid?.(),
 ): Promise<string | null> {
-  const dir = userStateDir(env, platform);
-  await mayUse(env, platform, uid);
+  return userFolderIfAny(userStateDir(env, platform), env, platform, uid);
+}
+
+/** userStateDirIfAny for any per-user folder `dir`: every check, nothing made; null when it isn't there. */
+export async function userFolderIfAny(
+  dir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+  hint: string = STATE_HINT,
+): Promise<string | null> {
+  await mayUseFolder(dir, platform, uid, hint);
   const st = await lstat(dir).catch((e: unknown) => {
     if (isMissing(e)) return null;
     throw e;
@@ -340,8 +367,21 @@ export async function ensureUserStateDir(
   platform: NodeJS.Platform = process.platform,
   uid: number | undefined = process.getuid?.(),
 ): Promise<string> {
-  const dir = userStateDir(env, platform);
-  const fail = (e: unknown) => cannotCreate(dir, e instanceof Error ? e.message : String(e), uid);
+  return ensureUserFolder(userStateDir(env, platform), env, platform, uid);
+}
+
+/**
+ * ensureUserStateDir for any per-user folder `dir` (absolute): every check, the same way of making it, 0700. The tools
+ * cache of `izzy-ds tools fetch` uses it (Plan 6 Task 7, review codex-1 A03); `hint` names its variables in refusals.
+ */
+export async function ensureUserFolder(
+  dir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+  hint: string = STATE_HINT,
+): Promise<string> {
+  const fail = (e: unknown) => cannotCreate(dir, e instanceof Error ? e.message : String(e), uid, hint);
   if (platform === 'win32' || uid === undefined) {
     try {
       await mkdir((platform === 'win32' ? path.win32 : path.posix).dirname(dir), { recursive: true });
@@ -359,7 +399,7 @@ export async function ensureUserStateDir(
   try {
     let checked: string | null = null;
     for (let levels = 0; ; levels++) {
-      const home = (await mayUse(env, platform, uid))!; // rounds 13 to 15, row 1(c): before each folder is made, and after
+      const home = (await mayUseFolder(dir, platform, uid, hint))!; // rounds 13 to 15, row 1(c): before each folder is made, and after
       checked ??= home.target;
       if (home.target !== checked) throw homeChanged(path.posix.dirname(dir), dir);
       const next = home.make[0];

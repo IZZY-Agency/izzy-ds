@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name='edge_single_test_input'>#FF102030</color>
+    <dimen name="edge_ref_test_input">@dimen/gap</dimen>
+    <dimen name="edge_bad_test_input">wide</dimen>
+    <item type="color" name="edge_item_test_input">#FF405060</item>
+    <style name="Edge"><item name="colorPrimary">#FF000001</item></style>
+    <color name="edge_attr_test_input">?attr/colorPrimary</color>
+</resources>
