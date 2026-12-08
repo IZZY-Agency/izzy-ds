@@ -64,8 +64,8 @@ describe('android options', () => {
   });
 
   it('androidDistDir follows the role', () => {
-    expect(androidDistDir({ role: 'home' })).toBe('dist/android');
-    expect(androidDistDir({ role: 'both' })).toBe('dist/android');
-    expect(androidDistDir({ role: 'consumer' })).toBe('.izzy-ds/home/dist/android');
+    expect(androidDistDir({ role: 'home' })).toBe('tokens-dist/android');
+    expect(androidDistDir({ role: 'both' })).toBe('tokens-dist/android');
+    expect(androidDistDir({ role: 'consumer' })).toBe('.izzy-ds/home/tokens-dist/android');
   });
 });

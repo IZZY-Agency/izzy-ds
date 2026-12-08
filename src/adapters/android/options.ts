@@ -4,7 +4,7 @@ import { posix } from 'node:path';
 import { z, type ZodType } from 'zod';
 import { ConfigError, type Config } from '../../core/config.js';
 import { kotlinIdentifier } from '../../core/escape.js';
-import { homeLayout } from '../../core/layout.js';
+import { OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import {
   M3_COLOR_ROLES,
@@ -38,7 +38,7 @@ export interface AndroidOptions {
   timeouts: { detektSeconds: number; gradleMinutes: number };
 }
 
-export const ANDROID_DIST = 'dist/android';
+export const ANDROID_DIST = posix.join(OUTPUT_DIR, 'android');
 export function androidDistDir(config: Pick<Config, 'role'>): string {
   return posix.join(homeLayout(config).registryRoot, ANDROID_DIST);
 }

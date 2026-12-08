@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tempDir } from '../../helpers/temp.js';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NativeIntegrityError } from '../../../src/core/native.js';
@@ -18,7 +18,7 @@ import { androidOptionsSchema } from '../../../src/adapters/android/options.js';
 
 let tmp: string;
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), 'izzy-tools-'));
+  tmp = tempDir('izzy-tools-');
 });
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 

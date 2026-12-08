@@ -1,5 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import { tempDir } from '../../helpers/temp.js';
 import { isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { androidOptionsSchema } from '../../../src/adapters/android/options.js';
@@ -9,7 +9,7 @@ import { resolveJava } from '../../../src/adapters/android/java.js';
 
 let tmp: string;
 beforeEach(() => {
-  tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'izzy-java-')));
+  tmp = realpathSync.native(tempDir('izzy-java-'));
 });
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 

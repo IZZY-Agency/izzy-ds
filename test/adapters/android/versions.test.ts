@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tempDir } from '../../helpers/temp.js';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner } from '../../../src/adapters/android/exec.js';
@@ -7,7 +7,7 @@ import { androidToolVersions, KIT_DIR, parseVersionCatalog } from '../../../src/
 
 let tmp: string;
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), 'izzy-versions-'));
+  tmp = tempDir('izzy-versions-');
 });
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
