@@ -351,6 +351,12 @@ function makeCluster(kind: Kind, representative: string, members: ProposalMember
   };
 }
 
+// The proposal's cluster order: by section, then the most members first, then by id.
+const rank = (s: ProposalSection) => PROPOSAL_SECTIONS.indexOf(s);
+const clusterOrder = (a: ProposalCluster, b: ProposalCluster) => rank(a.section) - rank(b.section) || b.members.length - a.members.length || byCodeUnit(a.id, b.id);
+// A member as a value the scan found: every field it has.
+const memberKey = (m: ProposalMember) => JSON.stringify([m.type, m.value, m.file, m.line ?? null, m.name ?? null, m.platform]);
+
 /** Clusters raw values into a proposal: nothing named by the developer yet, nothing approved, no appearance mapped. */
 export function clusterValues(values: ProposalMember[], opts: { colorRadius?: number } = {}): Proposal {
   const radius = opts.colorRadius ?? DEFAULT_COLOR_RADIUS;
@@ -388,13 +394,19 @@ export function clusterValues(values: ProposalMember[], opts: { colorRadius?: nu
     clusters.push(makeCluster(kindOf(members[0]!.type), list[0]!.key, members));
   }
 
-  const rank = (s: ProposalSection) => PROPOSAL_SECTIONS.indexOf(s);
-  clusters.sort((a, b) => rank(a.section) - rank(b.section) || b.members.length - a.members.length || byCodeUnit(a.id, b.id));
+  clusters.sort(clusterOrder);
   unparsed.sort((a, b) => position.get(a)! - position.get(b)!);
   return { version: 1, name: null, brand: null, clusters, unparsed, appearances: {} };
 }
 
-/** A fresh proposal with the developer's names, tiers, approvals, brand, name and appearances kept from the existing one. */
+/**
+ * A fresh proposal with the developer's names, tiers, approvals, brand, name and appearances kept from the existing one,
+ * and the clusters the developer added by hand kept as saved (issue #97 finding 3): a saved cluster whose id no fresh
+ * cluster has and none of whose members is a value the scan finds (a colour the code doesn't hold, which the init
+ * playbook writes with a `design-md` member). izzy-ds can't tell one from a scanned cluster whose every value has left
+ * the code since; that one is kept too, for the developer to skip. A saved cluster holding a value the scan still finds
+ * is the scan's, and follows it.
+ */
 export function mergeProposal(fresh: Proposal, existing: Proposal | null): Proposal {
   if (existing === null) return fresh;
   const old = new Map(existing.clusters.filter((c) => c.kind !== 'fontFamily').map((c) => [c.id, c]));
@@ -416,15 +428,19 @@ export function mergeProposal(fresh: Proposal, existing: Proposal | null): Propo
     }
   }
   for (const [id, cs] of claims) if (cs.length === 1 && cs[0]!.whole) old.set(id, cs[0]!.cluster);
+  const freshIds = new Set(fresh.clusters.map((c) => c.id));
+  const scanned = new Set([...fresh.clusters.flatMap((c) => c.members), ...fresh.unparsed].map(memberKey));
+  const byHand = existing.clusters.filter((c) => !freshIds.has(c.id) && !c.members.some((m) => scanned.has(memberKey(m))));
+  const carried = fresh.clusters.map((c) => {
+    const was = old.get(c.id);
+    return was ? { ...c, proposedName: was.proposedName, tier: was.tier, approved: was.approved, skip: was.skip } : c;
+  });
   return {
     ...fresh,
     name: existing.name ?? fresh.name,
     brand: existing.brand ?? fresh.brand,
     appearances: existing.appearances,
-    clusters: fresh.clusters.map((c) => {
-      const was = old.get(c.id);
-      return was ? { ...c, proposedName: was.proposedName, tier: was.tier, approved: was.approved, skip: was.skip } : c;
-    }),
+    clusters: [...carried, ...byHand].sort(clusterOrder),
   };
 }
 

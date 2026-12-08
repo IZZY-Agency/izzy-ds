@@ -67,6 +67,38 @@ describe('adopt on a web project, through the registered web adapter', { timeout
     expect(Object.keys(tree(root)).filter((p) => !(p in before))).toEqual(['.izzy-ds/', '.izzy-ds/adoption/', PAGE_PATH, PROPOSAL_PATH].sort());
     expect(read(root, PROPOSAL_PATH)).toContain('#b00020');
   });
+
+  // issue #97 finding 3: adopt --propose says it keeps the developer's decisions; a cluster added by hand (a colour the
+  // code doesn't hold, written as init.md's playbook says) is one of them, and so is its approval
+  it('run again, keeps a cluster added by hand, every field as written, and shows it on the page', async () => {
+    const root = copy();
+    const first = io(root);
+    expect([await adoptCommand({ propose: true }, first), first.stderr.join('')]).toEqual([0, '']);
+    const saved = JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: Record<string, unknown>[] };
+    // test input: IZZY's real primary-action colour (spec §10), which the fixture's code doesn't hold, from a brand note,
+    // approved by the developer
+    const byHand = {
+      id: 'color:#101219',
+      kind: 'color',
+      section: 'palette',
+      representative: '#101219',
+      members: [{ type: 'color', value: '#101219', file: 'docs/brand.md', platform: 'design-md' }],
+      proposedName: 'palette.night',
+      standardName: null,
+      tier: 'primitive',
+      approved: true,
+      skip: false,
+    };
+    expect(saved.clusters.map((c) => c.id)).not.toContain(byHand.id);
+    saved.clusters.push(byHand);
+    fs.writeFileSync(path.join(root, PROPOSAL_PATH), JSON.stringify(saved, null, 2) + '\n');
+    const again = io(root);
+    expect([await adoptCommand({ propose: true }, again), again.stderr.join('')]).toEqual([0, '']);
+    const kept = (JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: Record<string, unknown>[] }).clusters.filter((c) => c.id === byHand.id);
+    expect(kept).toEqual([byHand]);
+    expect(read(root, PAGE_PATH)).toContain('#101219');
+    expect(again.stdout.join('')).toContain('adopt --propose again to render the page; it keeps those decisions and the clusters added by hand.');
+  });
 });
 
 // No iOS or Android adapter is registered in this version: such a project is detected as no platform.

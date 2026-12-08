@@ -315,6 +315,35 @@ describe('mergeProposal', () => {
     expect([merged.name, merged.brand]).toEqual(['IZZY', 'izzy']);
     expect(mergeProposal(fresh, null)).toEqual(fresh);
   });
+
+  // issue #97 finding 3: a cluster the developer added by hand (its id no fresh cluster has, none of its members a value
+  // the scan finds: init.md's colour with a design-md member) is kept as it was saved, its decisions with it
+  it('keeps a cluster added by hand, every field as saved, and drops a saved one whose values the scan still finds', () => {
+    const fresh = clusterValues([web('dimension', '6px', '--radius-control'), web('color', '#f5c542', '--color-accent')]);
+    const existing = structuredClone(fresh);
+    const byHand: ProposalCluster = {
+      id: 'color:#0a0b10',
+      kind: 'color',
+      section: 'palette',
+      representative: '#0a0b10',
+      members: [{ type: 'color', value: '#0a0b10', file: 'docs/brand.md', platform: 'design-md' }],
+      proposedName: 'palette.ink',
+      standardName: null,
+      tier: 'primitive',
+      approved: true,
+      skip: false,
+    };
+    const skipped: ProposalCluster = { ...structuredClone(byHand), id: 'color:#0b0b11', representative: '#0b0b11', members: [{ ...byHand.members[0]!, value: '#0b0b11' }], proposedName: null, approved: false, skip: true };
+    // a saved cluster under an id no fresh cluster has, but holding a value the scan finds: the scan's, not the developer's
+    const regrouped: ProposalCluster = { ...structuredClone(fresh.clusters.find((c) => c.kind === 'color')!), id: 'color:#f5c543', representative: '#f5c543', approved: true };
+    existing.clusters.push(byHand, skipped, regrouped);
+    const merged = mergeProposal(fresh, existing);
+    expect(merged.clusters.find((c) => c.id === byHand.id)).toEqual(byHand);
+    expect(merged.clusters.find((c) => c.id === skipped.id)).toEqual(skipped);
+    expect(merged.clusters.map((c) => c.id)).not.toContain(regrouped.id);
+    expect(merged.clusters.map((c) => c.id).sort()).toEqual([...fresh.clusters.map((c) => c.id), byHand.id, skipped.id].sort());
+    expect(() => parseProposal(JSON.stringify(merged))).not.toThrow(); // still one cluster per id
+  });
 });
 
 describe('parseProposal', () => {

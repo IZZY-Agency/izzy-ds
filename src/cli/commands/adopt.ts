@@ -158,7 +158,7 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
       `izzy-ds adopt: open ${page} in a browser and go through it with the developer. Record their decisions in ${await readerPath(root, deps.cwd, PROPOSAL_PATH)}: "name" (the resolver name) and "brand" (the brand context, lowercase, ` +
         `such as acme); per cluster "approved": true or "skip": true, and a "proposedName" for each approved one (a colour is a palette slot, palette.*); ` +
         `and "appearances" mapping semantic colours to palette slots. Run ${cli} adopt --propose again to render the page; ` +
-        `it keeps those decisions. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
+        `it keeps those decisions and the clusters added by hand. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
     ),
   );
   return 0;
