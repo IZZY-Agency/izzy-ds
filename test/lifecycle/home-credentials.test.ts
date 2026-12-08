@@ -12,7 +12,7 @@ import { tempDir } from '../helpers/temp.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 
-const fixture = realpathSync(path.join(import.meta.dirname, '../fixtures/web-install-react'));
+const fixture = realpathSync.native(path.join(import.meta.dirname, '../fixtures/web-install-react'));
 const SETUP = { prefix: 'fx', locales: 'en', sourceLocale: 'en', a11y: 'AA' }; // test inputs
 
 // test inputs: [the --home value, the parts that must never be printed]
@@ -25,7 +25,7 @@ const HOMES: [string, string, string[]][] = [
 ];
 
 function project(): { root: string; env: NodeJS.ProcessEnv } {
-  const root = realpathSync(tempDir('izzy-ds-home-credentials-'));
+  const root = realpathSync.native(tempDir('izzy-ds-home-credentials-'));
   cpSync(fixture, root, { recursive: true });
   git(root, 'init', '-q', '-b', 'main');
   return { root, env: { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') } };
