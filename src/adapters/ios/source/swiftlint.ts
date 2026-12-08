@@ -11,7 +11,7 @@
 // Each finding's `file` is untrusted text: it becomes a unit's file only once it resolves inside the repository's real
 // root to a file this run asked about.
 import { realpath } from 'node:fs/promises';
-import { reportedToAbsolute, resolveToolPath } from '../../android/paths.js';
+import { reportedToAbsolute, resolveToolPath } from '../../../check/tool-paths.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextCapped, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
