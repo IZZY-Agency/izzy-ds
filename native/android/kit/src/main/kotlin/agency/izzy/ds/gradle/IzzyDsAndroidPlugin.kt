@@ -3,30 +3,18 @@ package agency.izzy.ds.gradle
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.variant.AndroidComponentsExtension
-import com.android.build.api.variant.HasAndroidTest
-import com.android.build.api.variant.HasUnitTest
-import com.android.build.api.variant.SourceDirectories
-import com.android.build.api.variant.Variant
-import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
-import io.github.takahirom.roborazzi.RoborazziExtension
 import java.io.File
 import java.util.Properties
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
-import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.provider.Property
-import org.gradle.api.tasks.InputFile
-import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.PathSensitive
-import org.gradle.api.tasks.PathSensitivity
-import org.gradle.api.tasks.testing.Test
-import org.gradle.process.CommandLineArgumentProvider
 
 /**
- * `agency.izzy.ds.android`: wires an Android app or library module for izzy-ds. It adds the generated tokens to every
- * variant, the kit's gallery sources to the debug variant only, the test libraries and the Roborazzi preview tests,
- * and, when izzy-ds runs Lint, the settings it needs. Nothing of the gallery reaches a release build.
+ * `agency.izzy.ds.android`: wires an Android app or library module for izzy-ds. In an ordinary build it adds only the
+ * generated tokens to every variant, the gallery (API, activity, resources and activity-compose) to the debug variant,
+ * the `izzyDs` extension, `izzyDsDiagnostics` and the detekt wiring. A run (`-Pizzyds.run`, or
+ * `-Pandroid.testInstrumentationRunnerArguments.izzyds.run`) adds what the debug unit test or the debug androidTest
+ * needs (RunModes.kt); `-Pizzyds.lint=true` is the Lint audit. Nothing of the gallery reaches a release build.
  */
 class IzzyDsAndroidPlugin : Plugin<Project> {
     override fun apply(project: Project) {
@@ -34,12 +22,13 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
         ext.screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))
         ext.robolectricSdk.convention(DEFAULT_ROBOLECTRIC_SDK)
 
+        val runs = RunProperties.read(project)
         var androidApplied = false
         for (id in ANDROID_PLUGINS) {
             project.pluginManager.withPlugin(id) {
                 if (!androidApplied) {
                     androidApplied = true
-                    configureAndroid(project, ext)
+                    configureAndroid(project, ext, runs)
                 }
             }
         }
@@ -55,43 +44,27 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
         }
     }
 
-    // generateComposePreviewRobolectricTests is Roborazzi's experimental API; its 1.77.0 shape is the one this kit pins.
-    @OptIn(ExperimentalRoborazziApi::class)
-    private fun configureAndroid(project: Project, ext: IzzyDsExtension) {
+    private fun configureAndroid(project: Project, ext: IzzyDsExtension, runs: RunProperties) {
         val kit = KitProperties.load()
         val lintOn = project.providers.gradleProperty("izzyds.lint").orNull == "true"
         val lintOut = lintOutput(project, lintOn)
-        addDependencies(project, kit)
-
-        project.pluginManager.apply("io.github.takahirom.roborazzi")
-        val roborazzi = project.extensions.getByType(RoborazziExtension::class.java)
-        roborazzi.generateComposePreviewRobolectricTests {
-            enable.set(true)
-            packages.set(ext.previewPackages)
-            includePrivatePreviews.set(true)
-            // The 1.77.0 plugin rejects a custom tester with includePrivatePreviews unless the tester applies
-            // options().scanOptions itself, which IzzyDsPreviewTester does.
-            useScanOptionParametersInTester.set(true)
-            testerQualifiedClassName.set(PREVIEW_TESTER)
-            // Roborazzi's defaults with sdk replaced. MapProperty.put would drop the convention's other entries (its
-            // default device qualifiers), and Gradle 9.7 has no insert.
-            val defaults = robolectricConfig.get()
-            robolectricConfig.set(ext.robolectricSdk.map { defaults + ("sdk" to "[$it]") })
-        }
+        @Suppress("UNCHECKED_CAST")
+        val components = project.extensions.getByType(AndroidComponentsExtension::class.java) as Components
+        // The gallery activity's setContent (P02); debug only, like the gallery.
+        project.dependencies.add("debugImplementation", kit.library("androidx-activity-compose"))
+        if (runs.jvmRun != null) configureJvmRun(project, ext, kit, components, runs)
+        if (runs.emulatorRun != null) configureEmulatorRun(project, ext, kit, components, runs)
 
         val diagnostics = project.tasks.register("izzyDsDiagnostics", IzzyDsDiagnosticsTask::class.java) {
             group = "verification"
             description = "Prints, as one JSON line, what the izzy-ds kit set in this module's Android build."
         }
 
-        @Suppress("UNCHECKED_CAST")
-        val components = project.extensions.getByType(AndroidComponentsExtension::class.java) as AndroidComponentsExtension<Any, *, Variant>
         components.finalizeDsl { dsl ->
             val android = dsl as CommonExtension
             checkConfiguration(project, ext)
-            android.buildTypes.findByName("debug")?.isPseudoLocalesEnabled = true
-            android.testOptions.unitTests.isIncludeAndroidResources = true
-            android.defaultConfig.testInstrumentationRunnerArguments["useTestStorageService"] = "true"
+            // A run renders the debug build in the pseudo-locales too; an ordinary build keeps the module's setting.
+            if (runs.run != null) android.buildTypes.findByName("debug")?.isPseudoLocalesEnabled = true
             if (lintOn) {
                 android.lint.baseline = null
                 android.lint.checkOnly.clear()
@@ -103,13 +76,14 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
             val diagnosticsLine = toJson(
                 linkedMapOf(
                     "pseudoLocales" to linkedMapOf("debug" to (android.buildTypes.findByName("debug")?.isPseudoLocalesEnabled ?: false)),
-                    "includeAndroidResources" to android.testOptions.unitTests.isIncludeAndroidResources,
+                    // what the debug unit test gets in this invocation: the kit sets it in a JVM run
+                    "includeAndroidResources" to (runs.jvmRun != null || android.testOptions.unitTests.isIncludeAndroidResources),
                     "lintBaseline" to baseline?.let { relativePath(project, it) },
                     "lintCheckOnly" to android.lint.checkOnly.toList(),
                     "tokensDir" to relativePath(project, ext.tokensDir.get().asFile),
-                    "roborazziPreviewTests" to roborazzi.generateComposePreviewRobolectricTests.enable.get(),
+                    "roborazziPreviewTests" to (runs.jvmRun != null),
                     "robolectricSdk" to ext.robolectricSdk.get(),
-                    "tester" to roborazzi.generateComposePreviewRobolectricTests.testerQualifiedClassName.get(),
+                    "tester" to PREVIEW_TESTER,
                 ),
             )
             diagnostics.configure { json.set(diagnosticsLine) }
@@ -125,67 +99,12 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
                 }
                 project.tasks.matching { it.name == "lint$name" }.configureEach { finalizedBy(copy) }
             }
-            (variant.sources.kotlin ?: variant.sources.java)?.addStaticSourceDirectory(ext.tokensDir.get().asFile.absolutePath)
+            (variant.sources.kotlin ?: variant.sources.java).addDir(ext.tokensDir.get().asFile)
             if (variant.buildType != "debug") return@onVariants
             val sources = File(kit.kitDir, "sources")
-            fun SourceDirectories?.add(dir: File) = this?.addStaticSourceDirectory(dir.absolutePath)
-            (variant.sources.kotlin ?: variant.sources.java).add(File(sources, "debug/kotlin"))
-            variant.sources.res.add(File(sources, "debug/res"))
-            (variant as? HasUnitTest)?.unitTest?.sources?.let { s ->
-                (s.kotlin ?: s.java).add(File(sources, "shared/kotlin"))
-                (s.kotlin ?: s.java).add(File(sources, "test/kotlin"))
-            }
-            (variant as? HasAndroidTest)?.androidTest?.sources?.let { s ->
-                (s.kotlin ?: s.java).add(File(sources, "shared/kotlin"))
-                (s.kotlin ?: s.java).add(File(sources, "androidTest/kotlin"))
-                s.assets.add(ext.renderMatrix.get().asFile.parentFile)
-            }
+            (variant.sources.kotlin ?: variant.sources.java).addDir(File(sources, "debug/kotlin"))
+            variant.sources.res.addDir(File(sources, "debug/res"))
         }
-
-        configureTests(project, ext)
-    }
-
-    // Each `izzyds.*` Gradle property reaches every test JVM as a system property of the same name, and is a task input,
-    // so a new run id (izzyds.run) always runs the tests again: neither UP-TO-DATE nor the build cache answers for an
-    // earlier run. An absent property is neither passed nor declared.
-    private fun configureTests(project: Project, ext: IzzyDsExtension) {
-        val props = project.providers.gradlePropertiesPrefixedBy("izzyds.")
-        project.tasks.withType(Test::class.java).configureEach {
-            val values = props.get().toSortedMap()
-            values["izzyds.run"]?.let { run ->
-                if (!RUN_ID.matches(run)) {
-                    throw GradleException("izzyds.run must match ${RUN_ID.pattern}; got ${toJson(run)}.")
-                }
-            }
-            for ((key, value) in values) {
-                inputs.property(key, value)
-                systemProperty(key, value)
-            }
-            jvmArgumentProviders.add(
-                project.objects.newInstance(KitPathsArguments::class.java).also {
-                    it.renderMatrix.set(ext.renderMatrix)
-                    it.screenshotsDir.set(ext.screenshotsDir.map { d -> d.asFile.absolutePath })
-                },
-            )
-        }
-    }
-
-    private fun addDependencies(project: Project, kit: KitProperties) {
-        val deps = project.dependencies
-        for (key in listOf(
-            "roborazzi", "roborazzi-compose", "roborazzi-compose-preview-scanner-support", "composable-preview-scanner",
-            "robolectric", "junit", "accessibility-test-framework",
-        )) {
-            deps.add("testImplementation", kit.library(key))
-        }
-        // No version: the app's Compose BOM decides it.
-        deps.add("testImplementation", "androidx.compose.ui:ui-test-junit4")
-        deps.add("androidTestImplementation", "androidx.compose.ui:ui-test-junit4")
-        deps.add("androidTestImplementation", "androidx.compose.ui:ui-test-junit4-accessibility")
-        deps.add("androidTestImplementation", kit.library("androidx-test-runner"))
-        deps.add("androidTestImplementation", kit.library("androidx-test-ext-junit"))
-        deps.add("androidTestUtil", kit.library("androidx-test-services"))
-        deps.add("debugImplementation", "androidx.compose.ui:ui-test-manifest")
     }
 
     // A detekt Gradle plugin gets the izzy-ds rules JAR of its engine: the Gradle property when set, else the JAR in
@@ -259,7 +178,6 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
         const val PREVIEW_TESTER = "agency.izzy.ds.kit.IzzyDsPreviewTester"
         const val DEFAULT_ROBOLECTRIC_SDK = 35
         private val ANDROID_PLUGINS = listOf("com.android.application", "com.android.library")
-        private val RUN_ID = Regex("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
         private val LINT_ID = Regex("^[A-Za-z][A-Za-z0-9_]*$")
 
         internal fun relativePath(project: Project, file: File): String =
@@ -267,22 +185,6 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
                 project.projectDir.toPath().toAbsolutePath().normalize().relativize(abs).toString().replace(File.separatorChar, '/')
             }
     }
-}
-
-/** The render matrix and the screenshots folder, as test JVM system properties; the matrix is a relocatable input. */
-abstract class KitPathsArguments : CommandLineArgumentProvider {
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val renderMatrix: RegularFileProperty
-
-    // Where the tester reads and writes goldens; not an input (an absolute path would tie the test task to the machine).
-    @get:Internal
-    abstract val screenshotsDir: Property<String>
-
-    override fun asArguments(): Iterable<String> = listOf(
-        "-Dizzyds.matrix=${renderMatrix.get().asFile.absolutePath}",
-        "-Dizzyds.screenshots=${screenshotsDir.get()}",
-    )
 }
 
 /** The kit build's generated resource: library coordinates from the kit catalog and the kit folder. */

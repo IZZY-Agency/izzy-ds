@@ -23,6 +23,8 @@ export const KIT_CATALOG_CONSTANTS = {
   'androidx-test-ext-junit': '1.3.0',
   'androidx-test-runner': '1.7.0',
   'androidx-test-services': '1.6.0',
+  // The gallery activity's setContent; on debugImplementation so a module without it still builds its debug variant.
+  'androidx-activity-compose': '1.13.0',
 } as const;
 
 type VersionKey = (typeof KIT_COMPAT_KEYS)[number] | keyof typeof KIT_CATALOG_CONSTANTS;
@@ -43,6 +45,7 @@ const LIBRARIES: readonly (readonly [string, string, VersionKey])[] = [
   ['androidx-test-ext-junit', 'androidx.test.ext:junit', 'androidx-test-ext-junit'],
   ['androidx-test-runner', 'androidx.test:runner', 'androidx-test-runner'],
   ['androidx-test-services', 'androidx.test.services:test-services', 'androidx-test-services'],
+  ['androidx-activity-compose', 'androidx.activity:activity-compose', 'androidx-activity-compose'],
 ];
 
 // What a Gradle run leaves in the kit folder (in the package's source tree): never shipped, never walked (build/ holds

@@ -35,12 +35,14 @@ describe('renderKitCatalog', () => {
       'androidx-test-ext-junit': '1.3.0',
       'androidx-test-runner': '1.7.0',
       'androidx-test-services': '1.6.0',
+      'androidx-activity-compose': '1.13.0',
     });
     expect(KIT_CATALOG_CONSTANTS).toEqual({
       junit: '4.13.2',
       'androidx-test-ext-junit': '1.3.0',
       'androidx-test-runner': '1.7.0',
       'androidx-test-services': '1.6.0',
+      'androidx-activity-compose': '1.13.0',
     });
   });
 

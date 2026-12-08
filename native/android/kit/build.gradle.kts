@@ -69,7 +69,7 @@ val kitProperties = tasks.register<WriteKitProperties>("writeKitProperties") {
     for (key in listOf(
         "roborazzi", "roborazzi-compose", "roborazzi-compose-preview-scanner-support", "composable-preview-scanner",
         "robolectric", "accessibility-test-framework", "junit", "androidx-test-ext-junit", "androidx-test-runner",
-        "androidx-test-services",
+        "androidx-test-services", "androidx-activity-compose", "compose-lint-checks",
     )) {
         val lib = catalog.findLibrary(key).get()
         entries.put("lib.$key", lib.map { "${it.module.group}:${it.module.name}:${it.versionConstraint.requiredVersion}" })

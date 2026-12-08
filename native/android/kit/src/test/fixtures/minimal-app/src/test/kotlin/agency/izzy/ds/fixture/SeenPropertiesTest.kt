@@ -8,6 +8,6 @@ class SeenPropertiesTest {
     @Test
     fun record() {
         val seen = System.getProperties().stringPropertyNames().filter { it.startsWith("izzyds.") }.sorted()
-        File("build/izzyds-seen.txt").writeText(seen.joinToString("") { "$it=${System.getProperty(it)}\n" })
+        File("build/izzyds-seen.txt").apply { parentFile.mkdirs() }.writeText(seen.joinToString("") { "$it=${System.getProperty(it)}\n" })
     }
 }

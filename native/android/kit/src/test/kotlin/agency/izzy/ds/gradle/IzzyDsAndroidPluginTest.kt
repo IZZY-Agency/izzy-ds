@@ -2,67 +2,22 @@ package agency.izzy.ds.gradle
 
 import java.io.File
 import java.util.zip.ZipFile
-import org.gradle.testkit.runner.BuildResult
-import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
-import org.junit.Before
 import org.junit.Test
 
-/**
- * Real Gradle builds of the fixtures under src/test/fixtures (test inputs), through TestKit with the kit on the plugin
- * classpath. They need the Android SDK; without ANDROID_HOME every test is skipped with that reason.
- */
-class IzzyDsAndroidPluginTest {
-    private val fixtures = File(System.getProperty("izzyds.kitTest.fixtures"))
-    private val work = File(System.getProperty("izzyds.kitTest.work"))
-    private val testKitDir = File(System.getProperty("izzyds.kitTest.testKitDir"))
-
-    @Before
-    fun needsAndroidSdk() {
-        val sdk = System.getenv("ANDROID_HOME")?.takeIf { it.isNotEmpty() }
-        assumeTrue("ANDROID_HOME is not set: the kit's fixture builds need the Android SDK", sdk != null && File(sdk).isDirectory)
-    }
-
-    // A fresh copy of the fixture and of tokens/ under build/fixture-runs/<case>/, so the builds write nothing here.
-    private fun fixture(name: String, case: String, edit: (String) -> String = { it }): File {
-        val root = File(work, case)
-        root.deleteRecursively()
-        File(fixtures, name).copyRecursively(File(root, name))
-        File(fixtures, "tokens").copyRecursively(File(root, "tokens"))
-        val build = File(root, "$name/build.gradle.kts")
-        build.writeText(edit(build.readText()))
-        return File(root, name)
-    }
-
-    private fun runner(dir: File, vararg args: String): GradleRunner = GradleRunner.create()
-        .withProjectDir(dir)
-        .withTestKitDir(testKitDir)
-        .withPluginClasspath()
-        .withArguments(*args, "--console=plain", "--stacktrace")
-        .forwardOutput()
-
-    private fun build(dir: File, vararg args: String): BuildResult = runner(dir, *args).build()
-
-    private fun fail(dir: File, vararg args: String): BuildResult = runner(dir, *args).buildAndFail()
-
-    private fun diagnosticsLine(result: BuildResult): String {
-        val lines = result.output.lines().filter { it.startsWith("{\"pseudoLocales\"") }
-        assertEquals("exactly one diagnostics line in:\n${result.output}", 1, lines.size)
-        return lines.single()
-    }
-
+/** The kit's wiring, checked through real Gradle builds of the fixtures (see [KitFixtureTest]). */
+class IzzyDsAndroidPluginTest : KitFixtureTest() {
     @Test
     fun diagnosticsWithIzzyDsLint() {
         val app = fixture("minimal-app", "diagnostics-lint")
         val line = diagnosticsLine(build(app, "izzyDsDiagnostics", "-Pizzyds.lint=true"))
         assertEquals(
-            "{\"pseudoLocales\":{\"debug\":true},\"includeAndroidResources\":true,\"lintBaseline\":null," +
-                "\"lintCheckOnly\":[\"HardcodedText\"],\"tokensDir\":\"../tokens/kotlin\",\"roborazziPreviewTests\":true," +
+            "{\"pseudoLocales\":{\"debug\":false},\"includeAndroidResources\":false,\"lintBaseline\":null," +
+                "\"lintCheckOnly\":[\"HardcodedText\"],\"tokensDir\":\"../tokens/kotlin\",\"roborazziPreviewTests\":false," +
                 "\"robolectricSdk\":35,\"tester\":\"agency.izzy.ds.kit.IzzyDsPreviewTester\"}",
             line,
         )
@@ -107,8 +62,10 @@ class IzzyDsAndroidPluginTest {
                 .replace(Regex("\\n\\s*targetSdk = [^\\n]*"), "")
         }
         val line = diagnosticsLine(build(lib, "izzyDsDiagnostics", "-Pizzyds.lint=true"))
-        assertTrue(line, line.startsWith("{\"pseudoLocales\":{\"debug\":true},\"includeAndroidResources\":true,\"lintBaseline\":null,"))
-        assertTrue(line, line.contains("\"roborazziPreviewTests\":true"))
+        assertTrue(line, line.startsWith("{\"pseudoLocales\":{\"debug\":false},\"includeAndroidResources\":false,\"lintBaseline\":null,"))
+        assertTrue(line, line.contains("\"roborazziPreviewTests\":false"))
+        val run = diagnosticsLine(build(lib, "izzyDsDiagnostics", "-Pizzyds.run=r1"))
+        assertTrue(run, run.contains("\"includeAndroidResources\":true") && run.contains("\"roborazziPreviewTests\":true"))
     }
 
     @Test
@@ -129,18 +86,9 @@ class IzzyDsAndroidPluginTest {
     }
 
     @Test
-    fun roborazziTasksAndConnectedTestsAreConfigured() {
-        val app = fixture("minimal-app", "tasks")
-        val out = build(app, "tasks", "--all").output
-        assertTrue(out, out.contains("compareRoborazziDebug"))
-        assertTrue(out, out.contains("connectedDebugAndroidTest"))
-        assertTrue(out, out.contains("izzyDsDiagnostics"))
-    }
-
-    @Test
     fun previewTestsUseTheKitTesterOnRobolectricSdk35() {
         val app = fixture("minimal-app", "preview-tests")
-        build(app, "generateDebugComposePreviewRobolectricTests")
+        build(app, "generateDebugComposePreviewRobolectricTests", "-Pizzyds.run=r1")
         val generated = File(app, "build/generated/roborazzi/preview-screenshot/debug").walkTopDown().filter { it.isFile }.toList()
         assertTrue("no generated test", generated.isNotEmpty())
         val text = generated.joinToString("\n") { it.readText() }
@@ -150,76 +98,12 @@ class IzzyDsAndroidPluginTest {
         assertTrue(text, text.contains("qualifiers = RobolectricDeviceQualifiers.Pixel4a"))
     }
 
-    @Test
-    fun testDependenciesResolveForUnitAndInstrumentedTests() {
-        val app = fixture("minimal-app", "deps")
-        val unit = build(app, "dependencies", "--configuration", "debugUnitTestRuntimeClasspath").output
-        for (m in listOf(
-            "io.github.takahirom.roborazzi:roborazzi:1.77.0", "io.github.takahirom.roborazzi:roborazzi-compose:1.77.0",
-            "io.github.takahirom.roborazzi:roborazzi-compose-preview-scanner-support:1.77.0",
-            "io.github.sergio-sastre.ComposablePreviewScanner:android:0.9.3", "org.robolectric:robolectric:4.17", "junit:junit:4.13.2",
-            "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework:4.1.1",
-            "androidx.compose.ui:ui-test-junit4 -> 1.12.1",
-        )) {
-            assertTrue(m, unit.contains(m))
-        }
-        assertFalse(unit, unit.contains("FAILED"))
-        val android = build(app, "dependencies", "--configuration", "debugAndroidTestRuntimeClasspath").output
-        for (m in listOf(
-            "androidx.compose.ui:ui-test-junit4 -> 1.12.1", "androidx.compose.ui:ui-test-junit4-accessibility -> 1.12.1",
-            "androidx.test:runner:1.7.0", "androidx.test.ext:junit:1.3.0",
-        )) {
-            assertTrue(m, android.contains(m))
-        }
-        assertFalse(android, android.contains("FAILED"))
-        val util = build(app, "dependencies", "--configuration", "androidTestUtil").output
-        assertTrue(util, util.contains("androidx.test.services:test-services:1.6.0"))
-        val release = build(app, "dependencies", "--configuration", "releaseRuntimeClasspath").output
-        assertFalse(release, release.contains("ui-test-manifest"))
-        val debug = build(app, "dependencies", "--configuration", "debugRuntimeClasspath").output
-        assertTrue(debug, debug.contains("androidx.compose.ui:ui-test-manifest -> 1.12.1"))
-    }
-
     // The rendered stage's properties reach the test JVM, and a new run id always runs the tests again.
-    @Test
-    fun izzyDsPropertiesReachTheTestJvmAndBindTheRun() {
-        val app = fixture("minimal-app", "run-properties")
-        val test = ":testDebugUnitTest"
-        val out = File(app, "out").absolutePath
-        fun run(id: String) = build(
-            app, test, "--tests", "agency.izzy.ds.fixture.SeenPropertiesTest", "-Pizzyds.run=$id", "-Pizzyds.out=$out",
-            "-Pizzyds.tier=pr", "-Pizzyds.components=Button", "-Pizzyds.brands=izzy", "-Pizzyds.a11y=jvm",
-        )
-        assertEquals(TaskOutcome.SUCCESS, run("r1").task(test)?.outcome)
-        val seen = File(app, "build/izzyds-seen.txt").readLines().associate { it.substringBefore('=') to it.substringAfter('=') }
-        assertEquals("r1", seen["izzyds.run"])
-        assertEquals(out, seen["izzyds.out"])
-        assertEquals("pr", seen["izzyds.tier"])
-        assertEquals("Button", seen["izzyds.components"])
-        assertEquals("izzy", seen["izzyds.brands"])
-        assertEquals("jvm", seen["izzyds.a11y"])
-        assertEquals(File(app, "../tokens/izzy-ds-render-matrix.json").canonicalPath, File(seen["izzyds.matrix"]!!).canonicalPath)
-        assertEquals(File(app, "src/test/screenshots").canonicalPath, File(seen["izzyds.screenshots"]!!).canonicalPath)
-
-        val again = run("r1").task(test)?.outcome
-        assertTrue("$again", again == TaskOutcome.UP_TO_DATE || again == TaskOutcome.SUCCESS)
-        assertEquals(TaskOutcome.SUCCESS, run("r2").task(test)?.outcome)
-        assertTrue(File(app, "build/izzyds-seen.txt").readText().contains("izzyds.run=r2\n"))
-
-        // without the properties, nothing of them reaches the test
-        build(app, test, "--tests", "agency.izzy.ds.fixture.SeenPropertiesTest")
-        val plain = File(app, "build/izzyds-seen.txt").readLines().map { it.substringBefore('=') }
-        assertEquals(listOf("izzyds.matrix", "izzyds.screenshots"), plain)
-
-        val bad = fail(app, test, "--tests", "agency.izzy.ds.fixture.SeenPropertiesTest", "-Pizzyds.run=../r3")
-        assertTrue(bad.output, bad.output.contains("izzyds.run must match"))
-    }
-
     // A release build holds nothing of the gallery; the debug build is the positive control.
     @Test
     fun releaseHoldsNothingOfTheGallery() {
         // without the fixture's lint baseline, which lintVitalRelease would create and then abort on
-        val app = fixture("minimal-app", "release-build") { it.replace(Regex("\\n\\s*lint \\{[^}]*\\}"), "") }
+        val app = fixture("minimal-app", "release-build") { withoutLintBlock(it) }
         build(app, "assembleRelease", "assembleDebug")
         val apks = File(app, "build/outputs/apk").walkTopDown().filter { it.extension == "apk" }.toList()
         val release = apks.single { it.name.contains("release") }
