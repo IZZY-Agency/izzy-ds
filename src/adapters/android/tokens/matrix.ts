@@ -33,7 +33,32 @@ export interface RenderMatrix {
 
 /** Where pseudo-locale screenshots are taken: 'jvm' unless Task 19 decides otherwise. */
 export const PSEUDO_LOCALE_ENGINE: 'jvm' | 'emulator' = 'jvm';
-export const RTL_LANGUAGES: readonly string[] = Object.freeze(['ar', 'dv', 'fa', 'he', 'iw', 'ku', 'ps', 'sd', 'ug', 'ur', 'yi']);
+/**
+ * Languages whose likely script (ICU, which Android takes layout direction from) is one of RTL_SCRIPTS. Generated once,
+ * not at build time, by maximising every code aa..zz and aaa..zzz: `new Intl.Locale(code).maximize().script`, with
+ * Node v22.23.4, ICU 78.3, CLDR 48.0. A test sweeps the same codes against the running ICU and names any code where
+ * the two disagree, so the list is updated on purpose. 285 codes, sorted. Legacy codes follow ICU: iw and ji are
+ * Hebrew script (rtl), in is Latin.
+ */
+export const RTL_LANGUAGES: readonly string[] = Object.freeze([
+  'aao', 'abh', 'abv', 'acm', 'acq', 'acw', 'acx', 'adf', 'ae', 'aeb', 'aec', 'aee', 'aeq', 'afb', 'aib', 'aii', 'aij',
+  'aiq', 'ajp', 'ajt', 'aju', 'amw', 'apc', 'apd', 'ar', 'ara', 'arb', 'arc', 'arq', 'ars', 'ary', 'arz', 'ask', 'atn',
+  'auj', 'auz', 'avd', 'ave', 'avl', 'ayh', 'ayl', 'ayn', 'ayp', 'azb', 'bal', 'bcc', 'bdz', 'bej', 'bft', 'bgn', 'bgp',
+  'bhe', 'bhm', 'bhn', 'bjf', 'bjm', 'bqi', 'brh', 'brk', 'bsh', 'bsk', 'chg', 'cja', 'ckb', 'cld', 'clh', 'czk', 'dcc',
+  'def', 'deh', 'dgl', 'div', 'dmk', 'dml', 'drw', 'dv', 'ecy', 'esh', 'fa', 'fas', 'fay', 'faz', 'fia', 'fub', 'gbz',
+  'ggg', 'gha', 'ghr', 'gig', 'gjk', 'gju', 'glh', 'glk', 'grr', 'gwc', 'gwf', 'gwt', 'gzi', 'hac', 'haz', 'hbo', 'he',
+  'heb', 'hkh', 'hnd', 'hno', 'hoh', 'hrt', 'hrz', 'hss', 'huy', 'isk', 'itk', 'iw', 'jad', 'jat', 'jbe', 'jbn', 'jdg',
+  'ji', 'jnd', 'jog', 'jpa', 'jpr', 'jrb', 'jye', 'kas', 'kbu', 'kby', 'kcy', 'kfm', 'khw', 'klj', 'kmz', 'kqd', 'ks',
+  'ktl', 'kvx', 'kxp', 'kzh', 'lad', 'lah', 'lhs', 'lki', 'lrc', 'lrk', 'lrl', 'lsa', 'lsd', 'lss', 'luv', 'luz', 'mby',
+  'mde', 'mey', 'mfa', 'mfi', 'mhj', 'mid', 'mki', 'mnj', 'mve', 'mvy', 'myz', 'mzb', 'mzn', 'nli', 'nlm', 'nqo', 'ntz',
+  'nyq', 'oar', 'obm', 'odk', 'oru', 'ota', 'otk', 'oui', 'pal', 'pbt', 'pbu', 'per', 'pes', 'pgd', 'phl', 'phn', 'phr',
+  'phv', 'plk', 'pmu', 'pnb', 'prc', 'prd', 'prs', 'prx', 'ps', 'psh', 'psi', 'pst', 'pus', 'qxq', 'rdb', 'rhg', 'rmt',
+  'sam', 'sbn', 'scl', 'sd', 'sdb', 'sdf', 'sdg', 'sdh', 'sds', 'sgl', 'sgr', 'sgy', 'shd', 'shm', 'shu', 'shv', 'siy',
+  'siz', 'skr', 'smp', 'smy', 'snd', 'sog', 'sqo', 'sqt', 'srh', 'srz', 'ssh', 'sts', 'swb', 'syc', 'syn', 'syr', 'tjo',
+  'tks', 'tmr', 'tnf', 'tov', 'tra', 'trg', 'trm', 'trw', 'ug', 'uig', 'ur', 'urd', 'ush', 'uzs', 'vaf', 'vgr', 'vmh',
+  'wbk', 'wlo', 'wne', 'wni', 'wsv', 'xco', 'xhe', 'xka', 'xkc', 'xkj', 'xkp', 'xld', 'xly', 'xmn', 'xmr', 'xna', 'xpr',
+  'xsa', 'xvi', 'ydd', 'ydg', 'yhd', 'yi', 'yid', 'yih', 'yud', 'zba', 'zdj', 'zrp', 'zum',
+]);
 
 const PSEUDO_RTL = 'ar-XB';
 const PSEUDO_LONG = 'en-XA';

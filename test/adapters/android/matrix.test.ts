@@ -31,8 +31,34 @@ describe('androidQualifier', () => {
     expect(() => androidQualifier('not a tag')).toThrow();
   });
 
-  it('knows the RTL languages', () => {
-    expect(RTL_LANGUAGES).toEqual(['ar', 'dv', 'fa', 'he', 'iw', 'ku', 'ps', 'sd', 'ug', 'ur', 'yi']);
+  it('knows the RTL languages as ICU does: ku is Latin, Sorani ckb is Arabic; the legacy codes follow ICU', () => {
+    expect(directionOf('ku')).toBe('ltr');
+    expect(directionOf('ckb')).toBe('rtl');
+    expect(directionOf('ckb-IQ')).toBe('rtl');
+    for (const c of ['ar', 'dv', 'fa', 'he', 'iw', 'ji', 'ks', 'ps', 'sd', 'syr', 'ug', 'ur', 'yi']) expect([c, RTL_LANGUAGES.includes(c)]).toEqual([c, true]);
+    expect(RTL_LANGUAGES.includes('in')).toBe(false); // legacy Indonesian: Latin
+    expect([...RTL_LANGUAGES]).toEqual([...RTL_LANGUAGES].sort());
+  });
+
+  it('RTL_LANGUAGES agrees with the running ICU over every two- and three-letter code, in both directions', () => {
+    // The same candidate set the list was generated from: aa..zz and aaa..zzz, each maximised to its likely script.
+    const letters = 'abcdefghijklmnopqrstuvwxyz';
+    const disagree: string[] = [];
+    for (const x of letters) {
+      for (const y of letters) {
+        for (const code of [x + y, ...[...letters].map((z) => x + y + z)]) {
+          let script: string | undefined;
+          try {
+            script = new Intl.Locale(code).maximize().script;
+          } catch {
+            continue;
+          }
+          const icu = script !== undefined && RTL_SCRIPTS.includes(script);
+          if (icu !== RTL_LANGUAGES.includes(code)) disagree.push(`${code}: list ${RTL_LANGUAGES.includes(code) ? 'rtl' : 'ltr'}, ICU ${process.versions.icu} ${icu ? 'rtl' : 'ltr'} (${script})`);
+        }
+      }
+    }
+    expect(disagree).toEqual([]);
   });
 });
 
