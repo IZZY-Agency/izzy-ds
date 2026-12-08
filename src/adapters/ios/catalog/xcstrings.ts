@@ -23,6 +23,30 @@ export class CatalogError extends Error {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** The deepest a catalog may nest. A real one is about a dozen levels deep (strings, key, localizations, locale,
+ * substitutions, name, variations, plural, category, stringUnit, state); the bound keeps every recursive walk below
+ * (comparison, translation check) far from the stack limit. */
+export const MAX_CATALOG_DEPTH = 64;
+
+function depthExceeds(root: unknown, max: number): boolean {
+  const stack: [unknown, number][] = [[root, 1]];
+  while (stack.length > 0) {
+    const [v, d] = stack.pop()!;
+    if (v === null || typeof v !== 'object') continue;
+    if (d > max) return true;
+    for (const child of Object.values(v)) stack.push([child, d + 1]);
+  }
+  return false;
+}
+
+/** BCP 47 tags are case-insensitive (RFC 5646 §2.1.1): `pt-br` and Xcode's `pt-BR` are the same locale. */
+export const sameLocale = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** The catalog's sourceLanguage when it is not the configured source locale, else undefined. */
+export function sourceLanguageMismatch(c: Xcstrings, sourceLocale: string): string | undefined {
+  return sameLocale(c.sourceLanguage, sourceLocale) ? undefined : c.sourceLanguage;
+}
+
 export function parseXcstrings(text: string, file: string): Xcstrings {
   let raw: unknown;
   try {
@@ -31,6 +55,7 @@ export function parseXcstrings(text: string, file: string): Xcstrings {
     throw new CatalogError(file, `not valid JSON: ${(err as Error).message}`);
   }
   if (!isRecord(raw)) throw new CatalogError(file, 'is not a JSON object');
+  if (depthExceeds(raw, MAX_CATALOG_DEPTH)) throw new CatalogError(file, `is nested deeper than ${MAX_CATALOG_DEPTH} levels`);
   if (typeof raw.sourceLanguage !== 'string') throw new CatalogError(file, 'has no sourceLanguage');
   if (!isRecord(raw.strings)) throw new CatalogError(file, 'has no strings object');
   const strings: Record<string, XcEntry> = {};
@@ -84,34 +109,75 @@ function variations(loc: unknown, kind: 'plural' | 'device'): Record<string, unk
   return isRecord(v) ? v : undefined;
 }
 
+/** Whether `node` holds a string of its own: a stringUnit, or variations that hold one. */
+function hasUnit(node: Record<string, unknown>): boolean {
+  if (node.stringUnit !== undefined) return true;
+  if (!isRecord(node.variations)) return false;
+  return Object.values(node.variations).some((kind) => isRecord(kind) && Object.values(kind).some((b) => isRecord(b) && hasUnit(b)));
+}
+
+/**
+ * Walks the source node and the target node at the same path and names every branch the target lacks: a plural source
+ * needs the target's `other` (the one category every language has), a device source needs each of its devices, a
+ * substitution needs its namesake, and a node that is a plain string in the source needs a string in the target.
+ */
+function requiredGaps(src: unknown, tgt: Record<string, unknown>, at: string, gaps: string[]): void {
+  const s = isRecord(src) ? src : {};
+  const plural = variations(s, 'plural');
+  const device = variations(s, 'device');
+  if (plural !== undefined) {
+    const other = variations(tgt, 'plural')?.other;
+    if (isRecord(other)) requiredGaps(plural.other, other, `${at}.variations.plural.other`, gaps);
+    else gaps.push(`${at}.variations.plural.other`);
+  }
+  if (device !== undefined) {
+    for (const d of Object.keys(device)) {
+      const b = variations(tgt, 'device')?.[d];
+      if (isRecord(b)) requiredGaps(device[d], b, `${at}.variations.device.${d}`, gaps);
+      else gaps.push(`${at}.variations.device.${d}`);
+    }
+  }
+  if (plural === undefined && device === undefined && !hasUnit(tgt)) gaps.push(at);
+  if (isRecord(s.substitutions)) {
+    for (const [name, sub] of Object.entries(s.substitutions)) {
+      const t = isRecord(tgt.substitutions) ? tgt.substitutions[name] : undefined;
+      if (isRecord(t)) requiredGaps(sub, t, `${at}.substitutions.${name}`, gaps);
+      else gaps.push(`${at}.substitutions.${name}`);
+    }
+  }
+}
+
+const localization = (entry: XcEntry, locale: string): unknown => {
+  const found = Object.keys(entry.localizations ?? {}).find((k) => sameLocale(k, locale));
+  return found === undefined ? undefined : entry.localizations![found];
+};
+
 /**
  * The translation gaps of every key that may be translated, in every locale but the source one. The source locale
  * counts as translated: an extracted key is its own source value, and xcstringstool gives the source unit of a key
  * extracted with a value the state "new" (verified on Xcode 27.0). In another locale a missing localization is a gap,
- * every stringUnit under it must be "translated", a plural source needs `other` and a device source needs its keys.
- * `manual` keys are not exempt.
+ * every stringUnit under it must be "translated", and every branch the source has (plural, device, substitution, at
+ * any depth) must be there; see requiredGaps. Locales match case-insensitively and are named as configured. `manual`
+ * keys are not exempt. The caller checks sourceLanguageMismatch first.
  */
 export function untranslated(c: Xcstrings, locales: string[], sourceLocale: string): { key: string; locale: string; path: string }[] {
   const out: { key: string; locale: string; path: string }[] = [];
   for (const key of Object.keys(c.strings).sort()) {
     const entry = c.strings[key]!;
     if (entry.shouldTranslate === false) continue;
-    const source = entry.localizations?.[sourceLocale];
+    const source = localization(entry, sourceLocale);
     for (const locale of locales) {
-      if (locale === sourceLocale) continue;
+      if (sameLocale(locale, sourceLocale)) continue;
       const at = `localizations.${locale}`;
-      const loc = entry.localizations?.[locale];
-      if (loc === undefined) {
+      const loc = localization(entry, locale);
+      if (!isRecord(loc)) {
         out.push({ key, locale, path: at });
         continue;
       }
       const gaps: string[] = [];
-      if (variations(source, 'plural') !== undefined && variations(loc, 'plural')?.other === undefined) gaps.push(`${at}.variations.plural.other`);
-      for (const device of Object.keys(variations(source, 'device') ?? {})) {
-        if (variations(loc, 'device')?.[device] === undefined) gaps.push(`${at}.variations.device.${device}`);
-      }
-      if (!unitGaps(loc, at, gaps) && gaps.length === 0) gaps.push(at);
-      for (const p of gaps.sort()) out.push({ key, locale, path: p });
+      requiredGaps(source, loc, at, gaps);
+      unitGaps(loc, at, gaps);
+      for (const p of [...new Set(gaps)].sort()) out.push({ key, locale, path: p });
     }
   }
   return out;
