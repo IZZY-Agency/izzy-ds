@@ -13,8 +13,6 @@
 // izzy-ds re-raises the signal only once it has reaped each child it killed (up to 1 s), so none is left a zombie where
 // PID 1 reaps nothing.
 // An exit of izzy-ds itself can't wait: it kills every tracked group at once.
-// Clean-ups registered with onInterrupt (issue #100) run once a stop signal has ended every tracked group (and waited for
-// the reaping), when the signal will end izzy-ds, before the signal is re-raised; together bounded by CLEANUP_MS.
 // On Windows, which has no process groups or signals, ending a child's group is `taskkill /T /F` of its tree
 // (treeKillCommand): the child and what it started, at once, for every tracked child (the build, the server, the scan).
 import { spawnSync, type ChildProcess } from 'node:child_process';
@@ -29,9 +27,6 @@ const live = new Map<ChildProcess, number>();
 const released = new WeakSet<ChildProcess>();
 let guarding = false;
 let stopping = false;
-// The clean-ups onInterrupt registered, each its own entry, so one function registered twice runs twice and unregisters
-// once per registration.
-const cleanups = new Set<{ run: () => void | Promise<void> }>();
 
 /** Whether anything still runs in the child's process group (the kernel doesn't reuse a live group's id). */
 function groupAlive(child: ChildProcess): boolean {
@@ -108,13 +103,6 @@ const killLive = () => {
   for (const child of live.keys()) signalGroup(child, 'SIGKILL');
 };
 
-function startGuarding() {
-  if (guarding) return;
-  guarding = true;
-  process.on('exit', killLive);
-  for (const signal of STOP_SIGNALS) process.on(signal, onStopSignal);
-}
-
 function stopGuarding() {
   if (!guarding) return;
   guarding = false;
@@ -130,18 +118,9 @@ let wait: { polite: ChildProcess[]; until: number } | null = null;
 // Set while `finish` waits for its killed children to be reaped.
 let reaping = false;
 const REAP_MS = 1000;
-/**
- * How long a stop signal waits for the clean-ups, all together, before it re-raises the signal anyway. Removing a
- * catalog gate's run folder, a whole DerivedData tree, took 108 ms for 253 MB in 2,103 files (APFS, 2026-12-08), so 3 s
- * leaves room for a much larger build while Ctrl-C still ends izzy-ds promptly.
- */
-export const CLEANUP_MS = 3000;
-// Set while the clean-ups run: a further signal then changes nothing, since they are bounded and each runs once.
-let cleaning = false;
 
 const raise = (signal: NodeJS.Signals) => {
   reaping = false;
-  cleaning = false;
   stopGuarding();
   process.kill(process.pid, signal); // with izzy-ds's listener gone: the default action, or another listener's
 };
@@ -156,9 +135,7 @@ const finish = (signal: NodeJS.Signals) => {
   killLive();
   // Another listener for the signal means the process lives on (and Node reaps the children as usual): that listener
   // gets the signal at once, as before, never after it may have gone.
-  // Its clean-ups stay registered then: the process lives on, and their owners clean up on their own paths.
-  if (process.listeners(signal).some((l) => l !== onStopSignal)) return raise(signal);
-  if (live.size === 0) return cleanUp(signal);
+  if (live.size === 0 || process.listeners(signal).some((l) => l !== onStopSignal)) return raise(signal);
   reaping = true;
   const until = Date.now() + REAP_MS;
   const poll = () => {
@@ -167,35 +144,10 @@ const finish = (signal: NodeJS.Signals) => {
       setTimeout(poll, 10);
       return;
     }
-    reaping = false;
-    cleanUp(signal);
+    raise(signal);
   };
   setTimeout(poll, 10);
 };
-
-/**
- * Runs every registered clean-up once, together, and re-raises the signal when all have settled or CLEANUP_MS has
- * passed, whichever comes first. One that throws or rejects is ignored; one that never settles is left behind.
- */
-function cleanUp(signal: NodeJS.Signals) {
-  if (cleanups.size === 0) return raise(signal);
-  const pending = [...cleanups];
-  cleanups.clear();
-  cleaning = true;
-  const runs = pending.map(async (c) => {
-    try {
-      await c.run();
-    } catch {
-      // a clean-up that fails leaves its own leftovers; the others and the re-raise go on
-    }
-  });
-  let timer: NodeJS.Timeout | undefined;
-  const bound = new Promise<void>((r) => (timer = setTimeout(r, CLEANUP_MS)));
-  void Promise.race([Promise.all(runs), bound]).then(() => {
-    clearTimeout(timer);
-    raise(signal);
-  });
-}
 
 /** A child tracked while a stop signal waits: SIGKILL at once with no grace, else SIGTERM and into the wait. */
 function joinWait(child: ChildProcess, graceMs: number) {
@@ -209,12 +161,7 @@ function joinWait(child: ChildProcess, graceMs: number) {
 }
 
 function onStopSignal(signal: NodeJS.Signals) {
-  if (cleaning) return; // the clean-ups run once and are bounded: the re-raise follows
-  if (reaping) {
-    // a further signal while the killed children are reaped: no more waiting for them; the clean-ups still run once
-    reaping = false;
-    return cleanUp(signal);
-  }
+  if (reaping) return raise(signal); // a further signal while the killed children are reaped: no more waiting at all
   if (stopping) {
     // a second signal while the children are being asked to stop: no more waiting
     finish(signal);
@@ -248,9 +195,13 @@ export function track(child: ChildProcess, graceMs = 0): void {
   live.set(child, graceMs);
   if (stopping) joinWait(child, graceMs);
   else if (reaping) signalGroup(child, 'SIGKILL'); // tracked while the stop's last step waits for its reaping
-  startGuarding();
+  if (!guarding) {
+    guarding = true;
+    process.on('exit', killLive);
+    for (const signal of STOP_SIGNALS) process.on(signal, onStopSignal);
+  }
   const untrack = () => {
-    if (live.delete(child) && live.size === 0 && cleanups.size === 0) stopGuarding();
+    if (live.delete(child) && live.size === 0) stopGuarding();
   };
   child.once('exit', () => {
     signalGroup(child, 'SIGKILL');
@@ -260,19 +211,4 @@ export function track(child: ChildProcess, graceMs = 0): void {
   child.on('error', () => {
     if (child.pid === undefined) untrack(); // it never started, so no exit follows
   });
-}
-
-/**
- * Registers a clean-up for when izzy-ds is interrupted (SIGINT, SIGTERM or SIGHUP, with no other listener for it): it
- * runs once, after every tracked group has been ended and reaped, before the signal is re-raised; all clean-ups together
- * get CLEANUP_MS. Not on izzy-ds's own exit, which can't wait. While one is registered the guard listens, tracked
- * children or not. Returns the function that unregisters it (idempotent); call it once the caller has cleaned up itself.
- */
-export function onInterrupt(cleanup: () => void | Promise<void>): () => void {
-  const entry = { run: cleanup };
-  cleanups.add(entry);
-  startGuarding();
-  return () => {
-    if (cleanups.delete(entry) && cleanups.size === 0 && live.size === 0) stopGuarding();
-  };
 }
