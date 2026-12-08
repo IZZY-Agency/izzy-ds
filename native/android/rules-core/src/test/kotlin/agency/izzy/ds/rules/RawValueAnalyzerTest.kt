@@ -528,4 +528,20 @@ class RawValueAnalyzerTest {
 
         assertEquals(listOf("0.5f", "0.6f", "0.7f"), flagged(code))
     }
+
+    @Test
+    fun `flags keyframes timings set on this or through a parenthesised lambda`() {
+        // test input
+        val code = """
+            val a = keyframes<Float> { this.durationMillis = 300 }
+            val b = keyframes<Float>(({ delayMillis = 100 }))
+            val c = keyframes<Float>(init = (({ this@keyframes.durationMillis = 200 })))
+            val d = keyframes<Float> { this.delayMillis = 0 }
+            val e = keyframes<Float> { config.durationMillis = 400 }
+            val f = keyframes<Float> { with(other) { this.durationMillis = 500 } }
+            val g = keyframes<Float> { this@Outer.durationMillis = 600 }
+        """.trimIndent()
+
+        assertEquals(listOf("300", "100", "200"), flagged(code))
+    }
 }

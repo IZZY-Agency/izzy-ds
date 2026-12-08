@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.psi.KtPackageDirective
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrefixExpression
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtValueArgumentList
 
@@ -138,20 +139,32 @@ object RawValueAnalyzer {
         return byName
     }
 
-    /** `durationMillis = <literal>` or `delayMillis = <literal>` directly inside a `keyframes { }` lambda. */
+    /**
+     * `durationMillis = <literal>` or `delayMillis = <literal>`, bare or on the builder's `this`, whose nearest
+     * enclosing lambda is a `keyframes { }` lambda.
+     */
     private fun isKeyframesTiming(expression: KtBinaryExpression): Boolean {
         if (expression.operationToken != KtTokens.EQ) return false
-        val target = expression.left as? KtNameReferenceExpression ?: return false
-        if (target.getReferencedName() !in KEYFRAMES_TIMING_PROPERTIES || !isRawNumber(expression.right)) {
-            return false
-        }
+        val target = builderProperty(expression.left) ?: return false
+        if (target !in KEYFRAMES_TIMING_PROPERTIES || !isRawNumber(expression.right)) return false
         val lambda = generateSequence(expression.parent) { it.parent }.firstOrNull { it is KtLambdaExpression }
         return lambda is KtLambdaExpression && calleeName(lambdaOwner(lambda)) == KEYFRAMES_CALL
     }
 
-    /** The call a lambda is an argument of: `keyframes { … }` or `keyframes({ … })`. */
+    /** The name assigned to: `x`, `this.x` or `this@keyframes.x`; null for another object's property. */
+    private fun builderProperty(target: KtExpression?): String? {
+        if (target !is KtDotQualifiedExpression) return (target as? KtNameReferenceExpression)?.getReferencedName()
+        val receiver = target.receiverExpression as? KtThisExpression ?: return null
+        val label = receiver.getLabelName()
+        if (label != null && label != KEYFRAMES_CALL) return null
+        return (target.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
+    }
+
+    /** The call a lambda is an argument of: `keyframes { … }` or `keyframes({ … })`, parenthesised or not. */
     private fun lambdaOwner(lambda: KtLambdaExpression): KtCallExpression? {
-        val argument = lambda.parent as? KtValueArgument ?: return null
+        var wrapped: PsiElement = lambda
+        while (wrapped.parent is KtParenthesizedExpression) wrapped = wrapped.parent
+        val argument = wrapped.parent as? KtValueArgument ?: return null
         val owner = argument.parent
         return (if (owner is KtValueArgumentList) owner.parent else owner) as? KtCallExpression
     }
