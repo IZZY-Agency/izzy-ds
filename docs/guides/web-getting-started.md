@@ -62,7 +62,7 @@ next: npx --prefix=/ izzy-ds@0.0.0 --root <your project folder> apply --plan 'sh
 
 Read `.izzy-ds/plan.diff` before you apply. It has three parts. `## Changes` is a diff of every file the plan writes. For this project it creates:
 
-- the izzy-ds skill for each agent: `.claude/skills/izzy-ds/` and `.agents/skills/izzy-ds/`, each with `SKILL.md`, `unslop.md`, `playbooks/init.md` (the init playbook) and `reference/proposal.md` (the token proposal's fields);
+- the izzy-ds skill for each agent: `.claude/skills/izzy-ds/` and `.agents/skills/izzy-ds/`, each with `SKILL.md`, `unslop.md`, the playbooks in `playbooks/` (`init.md`, `adopt.md`, `new-component.md`, `token-change.md` and `migration-wave.md`) and `reference/proposal.md` (the token proposal's fields);
 - a managed block in `AGENTS.md`, `CLAUDE.md` and `.gitignore`;
 - `"izzy-ds": "0.0.0"` in `devDependencies` in `package.json`;
 - two commands to run: impeccable's installer (`npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project`) and `npm install`.
@@ -230,7 +230,7 @@ Draft the decisions in specs/foundations/*.md (color, typography, spacing, motio
 Ask the developer to run ./node_modules/.bin/izzy-ds trust in a terminal.
 In Codex, open /hooks and approve the izzy-ds and impeccable hooks.
 Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).
-Build Button through the full loop on every platform, starting from its spec: copy .izzy-ds/templates/specs/component.md to specs/components/button.md and fill it in with the developer.
+Build Button through the full loop on every platform (new-component playbook), starting from its spec: copy .izzy-ds/templates/specs/component.md to specs/components/button.md and fill it in with the developer.
 ```
 
 What to do with the five lines:
@@ -239,7 +239,7 @@ What to do with the five lines:
 - **Trust.** The izzy-ds hook in `.claude/settings.json` and `.codex/hooks.json` runs only in a repository you trusted on this machine. Run `./node_modules/.bin/izzy-ds trust` yourself, in a terminal: it shows what it records (the config, the kit files, the installed izzy-ds and its dependencies) and asks you to type `trust`. Without a terminal it records nothing, so an agent can't trust the repository for you. In this version the hook itself checks nothing yet: it exits 0 and prints nothing.
 - **Codex hooks.** If you wired Codex, open `/hooks` in Codex and approve the two sets of hooks.
 - **Code Owners.** This is a GitHub setting on your repository: branch protection, "Require review from Code Owners". The run's plan wrote no `CODEOWNERS` file, because `--owners` wasn't passed.
-- **Build Button.** Its spec starts from the template `init --scaffold` wrote. The next two steps do the same on one real component.
+- **Build Button.** Its spec starts from the template `init --scaffold` wrote. The skill's new-component playbook (`playbooks/new-component.md`) takes your agent through it: the spec, the component, `check`, impeccable's reviews and the `attest` record. The next two steps do the same on one real component.
 
 Commit what `init` wrote before you go on. Your `.gitignore` must list `node_modules`: the run's app had no `.gitignore`, and izzy-ds's block adds only its own state files.
 

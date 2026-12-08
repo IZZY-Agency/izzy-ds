@@ -1584,7 +1584,7 @@ function deadPointers(texts: readonly string[]): string[] {
 describe("a plan's texts for the reader", { timeout: SLOW }, () => {
   it('the check finds an unbuilt command and a playbook that is not written', () => {
     // `hook` stays a stub until Task 21, whatever NOT_BUILT holds
-    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} hook in a terminal.`, 'Build Button (new-component playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
+    expect(deadPointers([`Ask the developer to run npx izzy-ds@${VERSION} hook in a terminal.`, 'Build Button (design-review playbook).', './node_modules/.bin/izzy-ds init --page'])).toHaveLength(2);
   });
 
   // Plan 3 Task 17: trust is built, so a setup plan that installs an izzy-ds hook names it again, for the developer to run in
@@ -1623,13 +1623,16 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
     expect(button[0]).toContain('in the home repository');
     expect(button[0]).toMatch(/sync --ref '?izzy-ds-home@<version>'?/);
     expect(button[0]).toContain(layout.specs);
+    expect(button[0]).toContain('(new-component playbook)'); // Task 18: the playbook is written
     expect(button[0]).not.toMatch(/copy \S+ to specs\/components\/button\.md and fill it in with the developer\.$/);
     expect(deadPointers(button)).toEqual([]);
   });
 
-  it("the setup plan's Button line points at the component spec template it writes", async () => {
+  it("the setup plan's Button line points at the new-component playbook and the component spec template it writes", async () => {
     const plan = await setup(await fixtureRepo());
     const button = plan.next.find((n) => n.includes('Button'));
+    expect(button).toContain('(new-component playbook)'); // Task 18: the playbook is written
+    expect(deadPointers([button!])).toEqual([]);
     expect(button).toContain('.izzy-ds/templates/specs/component.md');
     expect(stepPaths(plan)).toContain('.izzy-ds/templates/specs/component.md');
   });
