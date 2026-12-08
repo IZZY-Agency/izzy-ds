@@ -26,10 +26,21 @@ export const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 // A timed-out or overflowing child gets SIGTERM, then SIGKILL once this passes (xcodebuild writes its result bundle).
 export const KILL_GRACE_MS = 5_000;
 
+const SETTLE_MARGIN_MS = 1_000;
+
+// The child's environment: a copy (Node writes into the object it is given), and exactly the caller's variables. Node
+// adds the parent's NODE_V8_COVERAGE to a child env that lacks it (verified on Node 22.23.4); an own key set to
+// undefined is skipped when Node builds the child's environment, so it stays out unless the caller set it.
+function childEnv(env: Record<string, string>): Record<string, string | undefined> {
+  const copy: Record<string, string | undefined> = { ...env };
+  if (!Object.hasOwn(env, 'NODE_V8_COVERAGE')) copy.NODE_V8_COVERAGE = undefined;
+  return copy;
+}
+
 export const execFileExec: Exec = (file, args, opts) =>
   new Promise((resolve) => {
     const cap = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
-    const child = spawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { cwd: opts.cwd, env: childEnv(opts.env), shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     track(child, KILL_GRACE_MS);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -37,10 +48,19 @@ export const execFileExec: Exec = (file, args, opts) =>
     let timedOut = false;
     let overflowed = false;
     let stopping = false;
+    let exited: Pick<ExecResult, 'code' | 'signal'> | null = null;
+    let giveUp: NodeJS.Timeout | undefined;
     const stop = () => {
       if (stopping) return;
       stopping = true;
       void terminateGroup(child, KILL_GRACE_MS);
+      // A helper in another process group can hold the pipes open after the group is gone, so 'close' may never come:
+      // once the grace period has passed, the run settles with what it collected.
+      giveUp = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(exited ?? { code: null, signal: null });
+      }, KILL_GRACE_MS + SETTLE_MARGIN_MS);
     };
     const collect = (into: Buffer[], i: 0 | 1) => (d: Buffer) => {
       if (overflowed) return;
@@ -66,9 +86,11 @@ export const execFileExec: Exec = (file, args, opts) =>
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(giveUp);
       const stderr = Buffer.concat(err).toString('utf8') + extra;
       resolve({ ...r, stdout: Buffer.concat(out).toString('utf8'), stderr, timedOut, overflowed });
     };
     child.once('error', (e) => finish({ code: null, signal: null }, `${e.message}\n`));
+    child.once('exit', (code, signal) => { exited = { code, signal }; });
     child.once('close', (code, signal) => finish({ code, signal }));
   });

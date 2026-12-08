@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { detectIos } from '../../../src/adapters/ios/detect.js';
@@ -49,5 +49,69 @@ describe('detectIos', () => {
     };
     writeFileSync(path.join(root, '.izzy-ds/config.json'), JSON.stringify(config));
     expect(await detectIos(root)).toBe(true);
+  });
+
+  // I04: build settings are read structurally.
+  it("Xcode 27's Multiplatform template settings (SDKROOT = auto, iphoneos in SUPPORTED_PLATFORMS) are iOS", async () => {
+    expect(await detectIos(copy('multiplatform-app'))).toBe(true);
+  });
+
+  const IOS_PBXPROJ = path.join(FIXTURES, 'ios-app/ios/App.xcodeproj/project.pbxproj');
+  function withPbxproj(edit: (text: string) => string): string {
+    const root = tempDir('izzy-ds-ios-detect-');
+    mkdirSync(path.join(root, 'ios/App.xcodeproj'), { recursive: true });
+    writeFileSync(path.join(root, 'ios/App.xcodeproj/project.pbxproj'), edit(readFileSync(IOS_PBXPROJ, 'utf8')));
+    return root;
+  }
+
+  it.each([
+    ['quoted', 'SDKROOT = "iphoneos";'],
+    ['unspaced', 'SDKROOT=iphoneos;'],
+    ['widely spaced', 'SDKROOT   =\tiphoneos ;'],
+  ])('a %s SDKROOT = iphoneos is iOS', async (_, line) => {
+    expect(await detectIos(withPbxproj((t) => t.replaceAll('SDKROOT = iphoneos;', line)))).toBe(true);
+  });
+
+  it('SDKROOT = auto with only macosx in SUPPORTED_PLATFORMS is not', async () => {
+    expect(await detectIos(withPbxproj((t) => t.replaceAll('SDKROOT = iphoneos;', 'SDKROOT = auto;\n\t\t\t\tSUPPORTED_PLATFORMS = macosx;')))).toBe(false);
+  });
+
+  // I25: comments are not declarations; a large project file is still read.
+  it('SDKROOT = iphoneos inside a comment of a macOS project is not iOS', async () => {
+    expect(await detectIos(withPbxproj((t) => t.replaceAll('SDKROOT = iphoneos;', 'SDKROOT = macosx; /* was SDKROOT = iphoneos; */\n// SDKROOT = iphoneos;')))).toBe(false);
+  });
+
+  it('a project.pbxproj over 8 MiB is still read', async () => {
+    const pad = `/* test input padding ${'x'.repeat(9 * 1024 * 1024)} */\n`;
+    expect(await detectIos(withPbxproj((t) => t.replace('{', `${pad}{`)))).toBe(true);
+  });
+
+  function withManifest(text: string, at = 'Package.swift'): string {
+    const root = tempDir('izzy-ds-ios-detect-');
+    mkdirSync(path.dirname(path.join(root, at)), { recursive: true });
+    writeFileSync(path.join(root, at), text);
+    return root;
+  }
+  // test input: a macOS-only manifest that mentions iOS in a comment and a string
+  const MAC_MANIFEST = [
+    '// swift-tools-version: 6.0',
+    'import PackageDescription',
+    '// formerly .iOS(.v17)',
+    '/* platforms: [.iOS(.v17)] */',
+    'let note = "drop .iOS( later"',
+    'let package = Package(name: "Feature", platforms: [.macOS(.v14)], targets: [.target(name: "Feature")])',
+    '',
+  ].join('\n');
+
+  it('a manifest that names .iOS( only in comments and strings is not iOS', async () => {
+    expect(await detectIos(withManifest(MAC_MANIFEST))).toBe(false);
+    expect(await detectIos(withManifest(MAC_MANIFEST.replace('.macOS(.v14)', '.macOS(.v14), .iOS (.v17)')))).toBe(true);
+  });
+
+  // I05: the kit's own generated token package is never evidence.
+  it("the kit's generated tokens-dist/ios/<brand>/DSTokens/Package.swift is not iOS", async () => {
+    const manifest = readFileSync(path.join(FIXTURES, 'ios-package/Package.swift'), 'utf8');
+    expect(await detectIos(withManifest(manifest, 'tokens-dist/ios/izzy/DSTokens/Package.swift'))).toBe(false);
+    expect(await detectIos(withManifest(manifest, 'design/tokens-dist/ios/izzy/DSTokens/Package.swift'))).toBe(false);
   });
 });

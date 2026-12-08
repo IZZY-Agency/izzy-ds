@@ -1,8 +1,8 @@
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { IosDeps } from '../../../src/adapters/ios/deps.js';
-import { execFileExec, type Exec, type ExecResult } from '../../../src/adapters/ios/exec.js';
+import { KILL_GRACE_MS, execFileExec, type Exec, type ExecResult } from '../../../src/adapters/ios/exec.js';
 import {
   DEFAULT_DEVELOPER_DIR, IosToolError, PINNED_DEVELOPER_DIR, PINNED_XCODE, SWIFTLINT_BIN, iosToolVersions, resolveChecker,
   resolveDeveloperDir, resolveSwiftLint, toolEnv, xcodeVersion,
@@ -67,10 +67,32 @@ describe('pins', () => {
 describe('resolveDeveloperDir', () => {
   it('prefers options.developerDir, then env.DEVELOPER_DIR, then deps.defaultDeveloperDir', async () => {
     const [a, b, c] = [fakeXcode('A'), fakeXcode('B'), fakeXcode('C')];
-    expect(await resolveDeveloperDir({ developerDir: a }, deps({ env: { DEVELOPER_DIR: b }, defaultDeveloperDir: c }))).toBe(a);
-    expect(await resolveDeveloperDir({}, deps({ env: { DEVELOPER_DIR: b }, defaultDeveloperDir: c }))).toBe(b);
-    expect(await resolveDeveloperDir({}, deps({ defaultDeveloperDir: c }))).toBe(c);
-    expect(await resolveDeveloperDir({}, deps({ env: { DEVELOPER_DIR: '' }, defaultDeveloperDir: c }))).toBe(c);
+    expect(await resolveDeveloperDir({ developerDir: a }, deps({ env: { DEVELOPER_DIR: b }, defaultDeveloperDir: c }))).toBe(realpathSync(a));
+    expect(await resolveDeveloperDir({}, deps({ env: { DEVELOPER_DIR: b }, defaultDeveloperDir: c }))).toBe(realpathSync(b));
+    expect(await resolveDeveloperDir({}, deps({ defaultDeveloperDir: c }))).toBe(realpathSync(c));
+  });
+
+  // I12: a set DEVELOPER_DIR is the source even when empty; it never falls through to the default.
+  it.each([['empty', ''], ['relative', 'Xcode.app/Contents/Developer']])('refuses a set but %s DEVELOPER_DIR', async (_, value) => {
+    const err = await resolveDeveloperDir({}, deps({ env: { DEVELOPER_DIR: value }, defaultDeveloperDir: fakeXcode() })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosToolError);
+    expect((err as Error).message).toContain('DEVELOPER_DIR');
+    expect((err as Error).message).toContain('platforms.ios.options.developerDir');
+  });
+
+  it('refuses a relative options.developerDir', async () => {
+    const err = await resolveDeveloperDir({ developerDir: 'Xcode.app/Contents/Developer' }, deps({ env: { DEVELOPER_DIR: fakeXcode() } })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosToolError);
+    expect((err as Error).message).toContain('platforms.ios.options.developerDir');
+  });
+
+  it('gives the canonical path of a developer dir reached through a link, so version.plist is found beside the real one', async () => {
+    const dev = fakeXcode('Linked', { version: '27.1' });
+    const link = path.join(tempDir('izzy-ds-ios-link-'), 'Developer');
+    symlinkSync(dev, link);
+    const resolvedDir = await resolveDeveloperDir({}, deps({ env: { DEVELOPER_DIR: link } }));
+    expect(resolvedDir).toBe(realpathSync(dev));
+    expect(await xcodeVersion(resolvedDir)).toBe('27.1');
   });
 
   it('rejects CommandLineTools', async () => {
@@ -150,7 +172,7 @@ describe('resolveSwiftLint', () => {
     const dev = fakeXcode();
     const root = repoWithSwiftLint();
     const { exec, calls } = recording(() => ok('0.65.1\n'));
-    expect(await resolveSwiftLint(root, dev, deps({ exec, env: { PATH: '/usr/bin' } }))).toEqual({ path: path.join(root, SWIFTLINT_BIN), version: '0.65.1' });
+    expect(await resolveSwiftLint(root, dev, deps({ exec, env: { PATH: '/usr/bin' } }))).toEqual({ path: path.join(realpathSync(root), SWIFTLINT_BIN), version: '0.65.1' });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.args).toEqual(['version']);
     for (const c of calls) expect(c.env.DEVELOPER_DIR).toBe(dev);
@@ -162,6 +184,21 @@ describe('resolveSwiftLint', () => {
     expect(err).toBeInstanceOf(IosToolError);
     expect((err as IosToolError).tool).toBe('swiftlint');
     expect((err as Error).message).toContain('SIGTRAP');
+  });
+
+  // I10: an ancestor of the artifact that links outside the repository is refused before anything runs.
+  it('refuses a binary reached through a folder that links outside the repository, spawning nothing', async () => {
+    const root = tempDir('izzy-ds-ios-repo-');
+    const outside = tempDir('izzy-ds-ios-outside-');
+    const rest = SWIFTLINT_BIN.split('/').slice(3).join('/'); // below .izzy-ds/ios/tools/.build
+    mkdirSync(path.join(outside, path.dirname(rest)), { recursive: true });
+    writeFileSync(path.join(outside, rest), '');
+    mkdirSync(path.join(root, '.izzy-ds/ios/tools'), { recursive: true });
+    symlinkSync(outside, path.join(root, '.izzy-ds/ios/tools/.build'));
+    const err = await resolveSwiftLint(root, fakeXcode(), deps()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosToolError);
+    expect((err as IosToolError).tool).toBe('swiftlint');
+    expect((err as Error).message).toContain('outside the repository');
   });
 });
 
@@ -224,7 +261,7 @@ describe('iosToolVersions', () => {
     const { exec, calls } = recording(() => ok('0.65.1\n'));
     expect(await iosToolVersions(root, deps({ exec, env: { DEVELOPER_DIR: dev } })))
       .toEqual({ xcode: '27.0', swiftlint: '0.65.1', 'swift-snapshot-testing': '1.19.7' });
-    expect(calls.map((c) => c.file)).toEqual([path.join(root, SWIFTLINT_BIN)]);
+    expect(calls.map((c) => c.file)).toEqual([path.join(realpathSync(root), SWIFTLINT_BIN)]);
   });
 
   it('reads the pin from the given testKit', async () => {
@@ -238,6 +275,16 @@ describe('iosToolVersions', () => {
     expect(versions).toEqual({ xcode: null, swiftlint: null, 'swift-snapshot-testing': null });
     const withXcode = await iosToolVersions(tempDir('izzy-ds-ios-repo-'), deps({ env: { DEVELOPER_DIR: fakeXcode() } }));
     expect(withXcode).toEqual({ xcode: '27.0', swiftlint: null, 'swift-snapshot-testing': null });
+  });
+
+  // I06: the configured developer dir decides; the version and the SwiftLint probe use that one installation.
+  it('uses the configured developerDir for the version and the SwiftLint probe', async () => {
+    const configured = fakeXcode('Configured', { version: '27.1' });
+    const root = repoWithSwiftLint();
+    const { exec, calls } = recording(() => ok('0.65.1\n'));
+    const versions = await iosToolVersions(root, deps({ exec, env: { DEVELOPER_DIR: fakeXcode('Env', { version: '26.4' }) } }), undefined, { developerDir: configured });
+    expect(versions.xcode).toBe('27.1');
+    expect(calls.map((c) => c.env.DEVELOPER_DIR)).toEqual([realpathSync(configured)]);
   });
 
   it('every key is null off macOS, and nothing is spawned', async () => {
@@ -275,15 +322,46 @@ describe('execFileExec', () => {
     const started = Date.now();
     const r = await execFileExec(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...opts, timeoutMs: 200 });
     expect(r.timedOut).toBe(true);
-    expect(r.code).toBeNull();
+    expect(r.code).not.toBe(0); // null on POSIX (a signal); Windows' taskkill can leave a number
     expect(Date.now() - started).toBeLessThan(8_000);
   });
 
   it('stops a child whose output passes the cap', async () => {
     const r = await execFileExec(process.execPath, ['-e', 'const s = "x".repeat(1 << 16); const w = () => process.stdout.write(s, w); w()'], { ...opts, maxOutputBytes: 1 << 20 });
     expect(r.overflowed).toBe(true);
-    expect(r.code).toBeNull();
+    expect(r.code).not.toBe(0); // null on POSIX (a signal); Windows' taskkill can leave a number
     expect(r.stdout.length).toBeLessThanOrEqual(1 << 20);
+  });
+
+  // I18: a helper in another process group keeps the pipes open after the leader exits; the run still settles.
+  it('settles after the kill grace period when a helper keeps the pipes open', async () => {
+    const helper = 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write(String(c.pid) + "\\n"); c.unref();';
+    const started = Date.now();
+    const r = await execFileExec(process.execPath, ['-e', helper], { ...opts, timeoutMs: 300 });
+    const pid = Number(r.stdout.trim());
+    try {
+      expect(r.timedOut).toBe(true);
+      expect(pid).toBeGreaterThan(0);
+      expect(Date.now() - started).toBeLessThan(KILL_GRACE_MS + 3_000);
+    } finally {
+      try { process.kill(pid); } catch { /* already gone */ }
+    }
+  }, 20_000);
+
+  // I19: the caller's env object is untouched, and the child gets exactly it (no NODE_V8_COVERAGE added by Node).
+  it('passes exactly the given environment and never mutates it', async () => {
+    const before = process.env.NODE_V8_COVERAGE;
+    process.env.NODE_V8_COVERAGE = path.join(tempDir('izzy-ds-ios-cov-'), 'cov');
+    try {
+      const env = { PATH: process.env.PATH ?? '', IZZY_DS_TEST_INPUT: 'a' };
+      const r = await execFileExec(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.env))'], { ...opts, env });
+      expect(env).toEqual({ PATH: process.env.PATH ?? '', IZZY_DS_TEST_INPUT: 'a' });
+      const child = JSON.parse(r.stdout) as Record<string, string>;
+      expect(child.NODE_V8_COVERAGE).toBeUndefined();
+      expect(child.IZZY_DS_TEST_INPUT).toBe('a');
+    } finally {
+      if (before === undefined) delete process.env.NODE_V8_COVERAGE; else process.env.NODE_V8_COVERAGE = before;
+    }
   });
 
   it('a missing binary resolves with an error, not a throw', async () => {

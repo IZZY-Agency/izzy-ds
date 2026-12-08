@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CATALOG_DERIVED_DATA, runCatalogGate } from '../../../../src/adapters/ios/catalog/gate.js';
@@ -41,7 +41,7 @@ function tools(root: string, opts: { build?: ExecResult; sync?: (catalog: Record
   const calls: Call[] = [];
   const exec: Exec = async (file, args, o) => {
     calls.push({ file, args, cwd: o.cwd, env: o.env, timeoutMs: o.timeoutMs });
-    if (file.endsWith('/xcodebuild')) {
+    if (path.basename(file) === 'xcodebuild') {
       if (opts.stringsdata !== false) {
         const real = JSON.parse(readFileSync(path.join(FIXTURES, 'App.stringsdata'), 'utf8')) as Record<string, unknown>;
         mkdirSync(path.join(root, INTERMEDIATES), { recursive: true });
@@ -116,21 +116,21 @@ describe('runCatalogGate', () => {
     const { exec, calls } = tools(root);
     const d = deps(exec);
     await runCatalogGate(ctx(root), d);
-    const build = calls.find((c) => c.file.endsWith('/xcodebuild'))!;
-    expect(build.file).toBe(path.join(d.env.DEVELOPER_DIR!, 'usr/bin/xcodebuild'));
+    const build = calls.find((c) => path.basename(c.file) === 'xcodebuild')!;
+    expect(build.file).toBe(path.join(realpathSync(d.env.DEVELOPER_DIR!), 'usr/bin/xcodebuild'));
     expect(build.args).toEqual([
       'build', '-project', 'ios/App.xcodeproj', '-scheme', 'App', '-destination', 'generic/platform=iOS Simulator',
       '-derivedDataPath', '.izzy-ds/cache/ios/CatalogDerivedData', '-skipPackagePluginValidation', '-onlyUsePackageVersionsFromResolvedFile',
       'SWIFT_EMIT_LOC_STRINGS=YES', 'CODE_SIGNING_ALLOWED=NO',
     ]);
     expect(build.cwd).toBe(root);
-    expect(build.env.DEVELOPER_DIR).toBe(d.env.DEVELOPER_DIR);
+    expect(build.env.DEVELOPER_DIR).toBe(realpathSync(d.env.DEVELOPER_DIR!));
     expect(build.timeoutMs).toBe(20 * 60_000);
     const sync = calls.find((c) => c.args[0] === 'xcstringstool')!;
     expect(sync.file).toBe('/usr/bin/xcrun');
     expect(sync.args.slice(0, 3)).toEqual(['xcstringstool', 'sync', path.join(root, '.izzy-ds/cache/ios/catalog-gate/0/Localizable.xcstrings')]);
     expect(sync.args.join(' ')).not.toContain(path.join(root, CATALOG));
-    expect(sync.env.DEVELOPER_DIR).toBe(d.env.DEVELOPER_DIR);
+    expect(sync.env.DEVELOPER_DIR).toBe(realpathSync(d.env.DEVELOPER_DIR!));
   });
 
   it('(d) builds a workspace when one is set', async () => {
