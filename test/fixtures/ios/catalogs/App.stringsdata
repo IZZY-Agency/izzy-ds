@@ -1,0 +1,25 @@
+{
+  "source": "App.swift",
+  "tables": {
+    "Localizable": [
+      {
+        "comment": "",
+        "key": "services.title",
+        "location": {
+          "startingColumn": 27,
+          "startingLine": 2
+        },
+        "value": "Services"
+      },
+      {
+        "comment": "",
+        "key": "items.count %lld",
+        "location": {
+          "startingColumn": 48,
+          "startingLine": 3
+        }
+      }
+    ]
+  },
+  "version": 1
+}
