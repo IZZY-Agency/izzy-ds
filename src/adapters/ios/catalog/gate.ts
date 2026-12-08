@@ -3,8 +3,8 @@
 // builds every configured scheme with Swift string extraction into the run's own fresh DerivedData, reads from Xcode's
 // build log which targets compile each catalog, syncs each copy with only those targets' .stringsdata, and reports each
 // key the sync changed, each stale key and each translation gap. The committed catalogs are only read, so the gate
-// can't pass by repairing them; the run folder is removed when the gate ends. Wired into the source stage by
-// run-source.ts once Task 5 lands.
+// can't pass by repairing them; the run folder is removed when the gate ends, and when izzy-ds is interrupted (the
+// stop-signal guard's onInterrupt, issue #100). Wired into the source stage by run-source.ts once Task 5 lands.
 //
 // The gate builds the project, so the project's own build phases run, and write what they write, as in any build of it.
 //
@@ -22,6 +22,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { expandRepoGlobs } from '../../../core/glob.js';
+import { onInterrupt } from '../../../core/process-guard.js';
 import {
   mkdirSafe, readBytesCapped, readTextCapped, readTextHeadSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
 } from '../../../core/safe-fs.js';
@@ -190,7 +191,7 @@ async function gateFolderIsPlain(root: string): Promise<boolean> {
   }
 }
 
-/** Removes the run folders of this host's stopped runs (a signal or a crash ends izzy-ds before its `finally`). */
+/** Removes the run folders of this host's stopped runs (a crash, SIGKILL or a clean-up past its bound left them). */
 async function sweepRuns(root: string): Promise<void> {
   if (!(await gateFolderIsPlain(root))) return;
   let names: string[];
@@ -205,6 +206,16 @@ async function sweepRuns(root: string): Promise<void> {
     if (m === null || m[1] !== host || !processGone(Number(m[2]))) continue;
     await removeTreeSafe(root, `${CATALOG_GATE_DIR}/${name}`).catch(() => undefined); // another run swept it: left
   }
+}
+
+/**
+ * Removes one run folder of the gate's own, never through a link: the gate's folder is checked plain first, and
+ * removeTreeSafe refuses a run folder that is a link or not a folder. Left only if it can't be: the next run's sweep
+ * takes it.
+ */
+async function removeRun(root: string, run: string): Promise<void> {
+  if (!(await gateFolderIsPlain(root).catch(() => false))) return;
+  await removeTreeSafe(root, run).catch(() => undefined);
 }
 
 /** Makes each missing folder of `rel`, one at a time, through mkdirSafe. */
@@ -420,6 +431,9 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   const run = `${CATALOG_GATE_DIR}/run-${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`;
   await mkdirs(root, CATALOG_GATE_DIR);
   await mkdirSafe(root, run);
+  // Ctrl-C during the build: the stop-signal guard ends the build, then removes the run folder before izzy-ds exits
+  // (issue #100), instead of leaving its DerivedData for the next run's sweep.
+  const offInterrupt = onInterrupt(() => removeRun(root, run));
   try {
     const runAbs = await resolveInside(root, run);
     if (!isInside(path.join(realRoot, CATALOG_GATE_DIR), runAbs)) return [errorUnit(`the gate's run folder ${run} does not resolve inside ${CATALOG_GATE_DIR}`)];
@@ -532,7 +546,8 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
     }
     return ordered();
   } finally {
-    await removeTreeSafe(root, run).catch(() => undefined); // left only if it can't be: the next run's sweep takes it
+    offInterrupt();
+    await removeRun(root, run);
   }
 }
 
