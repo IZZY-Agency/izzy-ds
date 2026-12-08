@@ -1,9 +1,10 @@
 package agency.izzy.ds.gradle
 
-import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.variant.AndroidComponentsExtension
 import java.io.File
+import javax.inject.Inject
+import org.gradle.build.event.BuildEventsListenerRegistry
 import java.util.Properties
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
@@ -16,19 +17,20 @@ import org.gradle.api.Project
  * `-Pandroid.testInstrumentationRunnerArguments.izzyds.run`) adds what the debug unit test or the debug androidTest
  * needs (RunModes.kt); `-Pizzyds.lint=true` is the Lint audit. Nothing of the gallery reaches a release build.
  */
-class IzzyDsAndroidPlugin : Plugin<Project> {
+abstract class IzzyDsAndroidPlugin @Inject constructor(private val events: BuildEventsListenerRegistry) : Plugin<Project> {
     override fun apply(project: Project) {
         val ext = project.extensions.create("izzyDs", IzzyDsExtension::class.java)
         ext.screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))
         ext.robolectricSdk.convention(DEFAULT_ROBOLECTRIC_SDK)
 
         val runs = RunProperties.read(project)
+        val audit = LintAudit.read(project)
         var androidApplied = false
         for (id in ANDROID_PLUGINS) {
             project.pluginManager.withPlugin(id) {
                 if (!androidApplied) {
                     androidApplied = true
-                    configureAndroid(project, ext, runs)
+                    configureAndroid(project, ext, runs, audit)
                 }
             }
         }
@@ -44,16 +46,15 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
         }
     }
 
-    private fun configureAndroid(project: Project, ext: IzzyDsExtension, runs: RunProperties) {
+    private fun configureAndroid(project: Project, ext: IzzyDsExtension, runs: RunProperties, audit: LintAudit?) {
         val kit = KitProperties.load()
-        val lintOn = project.providers.gradleProperty("izzyds.lint").orNull == "true"
-        val lintOut = lintOutput(project, lintOn)
         @Suppress("UNCHECKED_CAST")
         val components = project.extensions.getByType(AndroidComponentsExtension::class.java) as Components
         // The gallery activity's setContent (P02); debug only, like the gallery.
         project.dependencies.add("debugImplementation", kit.library("androidx-activity-compose"))
         if (runs.jvmRun != null) configureJvmRun(project, ext, kit, components, runs)
         if (runs.emulatorRun != null) configureEmulatorRun(project, ext, kit, components, runs)
+        if (audit != null) configureLintAudit(project, audit, kit, components, events)
 
         val diagnostics = project.tasks.register("izzyDsDiagnostics", IzzyDsDiagnosticsTask::class.java) {
             group = "verification"
@@ -65,13 +66,6 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
             checkConfiguration(project, ext)
             // A run renders the debug build in the pseudo-locales too; an ordinary build keeps the module's setting.
             if (runs.run != null) android.buildTypes.findByName("debug")?.isPseudoLocalesEnabled = true
-            if (lintOn) {
-                android.lint.baseline = null
-                android.lint.checkOnly.clear()
-                android.lint.checkOnly.addAll(lintChecks(project))
-                android.lint.abortOnError = false
-                android.lint.absolutePaths = true
-            }
             val baseline = android.lint.baseline
             val diagnosticsLine = toJson(
                 linkedMapOf(
@@ -90,15 +84,6 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
         }
 
         components.onVariants(components.selector().all()) { variant ->
-            if (lintOut != null) {
-                val name = variant.name.replaceFirstChar { it.uppercase() }
-                val copy = project.tasks.register("izzyDsLintReport$name", IzzyDsLintReportTask::class.java) {
-                    description = "Copies the $name Lint XML report to izzyds.lintOut."
-                    report.set(variant.artifacts.get(SingleArtifact.LINT_XML_REPORT))
-                    destination.set(lintOut)
-                }
-                project.tasks.matching { it.name == "lint$name" }.configureEach { finalizedBy(copy) }
-            }
             (variant.sources.kotlin ?: variant.sources.java).addDir(ext.tokensDir.get().asFile)
             if (variant.buildType != "debug") return@onVariants
             val sources = File(kit.kitDir, "sources")
@@ -125,25 +110,6 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
                 }
             }
         }
-    }
-
-    // -Pizzyds.lintOut: the absolute path izzy-ds reads the Lint XML report from; only with -Pizzyds.lint=true.
-    private fun lintOutput(project: Project, lintOn: Boolean): File? {
-        val value = project.providers.gradleProperty("izzyds.lintOut").orNull ?: return null
-        if (!lintOn) throw GradleException("izzyds.lintOut is given without -Pizzyds.lint=true; it only applies to an izzy-ds Lint run.")
-        val file = File(value)
-        if (!file.isAbsolute) throw GradleException("izzyds.lintOut must be an absolute path; got ${toJson(value)}.")
-        return file
-    }
-
-    private fun lintChecks(project: Project): List<String> {
-        val csv = project.providers.gradleProperty("izzyds.lintChecks").orNull ?: "HardcodedText"
-        val ids = csv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        val bad = ids.filterNot { LINT_ID.matches(it) }
-        if (ids.isEmpty() || bad.isNotEmpty()) {
-            throw GradleException("izzyds.lintChecks must be a comma-separated list of Lint issue ids; got ${toJson(csv)}.")
-        }
-        return ids
     }
 
     // A missing or wrong path in izzyDs { } is a configuration error naming the property and the command that makes
@@ -178,7 +144,6 @@ class IzzyDsAndroidPlugin : Plugin<Project> {
         const val PREVIEW_TESTER = "agency.izzy.ds.kit.IzzyDsPreviewTester"
         const val DEFAULT_ROBOLECTRIC_SDK = 35
         private val ANDROID_PLUGINS = listOf("com.android.application", "com.android.library")
-        private val LINT_ID = Regex("^[A-Za-z][A-Za-z0-9_]*$")
 
         internal fun relativePath(project: Project, file: File): String =
             file.toPath().toAbsolutePath().normalize().let { abs ->
