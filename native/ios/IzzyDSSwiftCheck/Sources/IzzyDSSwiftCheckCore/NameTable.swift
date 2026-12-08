@@ -407,8 +407,10 @@ struct NameTable {
 
     /// Locals and parameters visible at the use, then the enclosing type's members, then globals.
     private func bareCandidates(_ name: String, _ site: UseSite) -> (declarations: [Declaration], key: String) {
-        let locals = site.ancestors.flatMap { localsByScope[$0]?[name] ?? [] }
-        if !locals.isEmpty { return (locals, "local:" + locals.map { String($0.id) }.joined(separator: ",")) }
+        // The nearest scope that declares the name shadows the ones around it.
+        if let locals = site.ancestors.lazy.compactMap({ self.localsByScope[$0]?[name] }).first {
+            return (locals, "local:" + locals.map { String($0.id) }.joined(separator: ","))
+        }
         if let type = site.enclosingType {
             let members = inheritedMembers(of: type, named: name)
             if !members.isEmpty { return (members, "member:\(type)") }
@@ -548,10 +550,12 @@ private final class UseSite {
 
     init(_ node: Syntax) {
         var ancestors: [SyntaxIdentifier] = []
-        var current = node.parent
-        while let ancestor = current {
-            ancestors.append(ancestor.id)
-            current = ancestor.parent
+        var child = node
+        while let ancestor = child.parent {
+            // An `if let` binding isn't visible in the `else` of its `if`.
+            let isElse = ancestor.as(IfExprSyntax.self)?.elseBody.map { Syntax($0).id == child.id } ?? false
+            if !isElse { ancestors.append(ancestor.id) }
+            child = ancestor
         }
         self.ancestors = ancestors
         self.node = node

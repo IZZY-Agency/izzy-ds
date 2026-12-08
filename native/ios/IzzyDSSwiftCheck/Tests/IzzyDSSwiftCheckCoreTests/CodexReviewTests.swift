@@ -18,4 +18,15 @@ import IzzyDSSwiftCheckCore
             "20 ios/registry-only compact ? 24 : proxy.size.width / 2",
         ])
     }
+
+    @Test func s02TheNearestScopeShadowsAnOuterLocal() throws {
+        // The inner token (13), the closure parameter (22) and the `if let` binding (25) shadow the raw outer
+        // locals; the `else` branch (27) and the use after (29) still read the raw outer `inset`.
+        #expect(try found("Shadow.swift") == [
+            "10 ios/raw-declaration gap: CGFloat = 13",
+            "19 ios/raw-declaration inset: CGFloat = 11",
+            "27 ios/registry-only inset",
+            "29 ios/registry-only inset",
+        ])
+    }
 }
