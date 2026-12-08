@@ -1449,7 +1449,7 @@ git commit -m "feat(android): add install steps, the trusted-executables resolve
 
 **Files:**
 - Create: `native/android/{settings.gradle.kts,build.gradle.kts,gradle.properties,gradle/libs.versions.toml}`, plus the wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/*`)
-- Create: `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/{Violation.kt,Vocabulary.kt,Messages.kt,RawValueAnalyzer.kt,ParseHealthAnalyzer.kt}`
+- Create: `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/{Violation.kt,Symbols.kt,Vocabulary.kt,Messages.kt,RawValueAnalyzer.kt,ColorSources.kt,ParseHealthAnalyzer.kt}`
 - Create: `native/android/rules-core/psi-embeddable/agency/izzy/ds/rules/psi/Psi.kt`
 - Create: `native/android/detekt-v1/build.gradle.kts`, `native/android/detekt-v1/src/test/kotlin/agency/izzy/ds/rules/TestPsi.kt`
 - Test: `native/android/rules-core/src/test/kotlin/agency/izzy/ds/rules/{RawValueAnalyzerTest.kt,ParseHealthAnalyzerTest.kt,MessagesTest.kt}`, `test/native/rules-core-boundary.test.ts`
@@ -1465,8 +1465,8 @@ fun firstErrorElement(file: KtFile): PsiErrorElement?
 
 object RuleIds { const val TOKEN_USE = "DsTokenUse"; const val RAW_VALUE = "DsRawValue"; const val HARDCODED_TEXT = "DsHardcodedText"; const val UNPARSABLE = "DsUnparsableSource" }
 data class Violation(val ruleId: String, val element: PsiElement, val message: String, val symbol: String?, val snippet: String)
-fun enclosingSymbol(element: PsiElement): String?                        // 'Outer.inner' from named declarations; null at file level
-fun izzyMessage(text: String, symbol: String?, snippet: String): String  // "<text> [izzy-ds:symbol=<pct>;snippet=<pct>]"
+fun enclosingSymbol(element: PsiElement, objects: ObjectLabels = ObjectLabels()): String?  // 'Outer.inner()' from the enclosing declarations (lambdas and the primary constructor add nothing: `class A(val d: Dp = 1.dp)` → 'A.d'); null at file level
+fun izzyMessage(text: String, symbol: String?, snippet: String): String  // "<text> [izzy-ds:symbol=<pct>;snippet=<pct>]"; a null symbol leaves its field out: "<text> [izzy-ds:snippet=<pct>]"
 object RawValueAnalyzer { fun analyze(file: KtFile): List<Violation> }
 object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // one violation at firstErrorElement
 ```
@@ -1483,13 +1483,56 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
   - `kotlin-stdlib` and `kotlin-test-junit5` `2.0.21`;
   - JUnit Jupiter `5.10.2` and `junit-platform-launcher` `1.10.2`.
 - Wrapper: `gradle wrapper --gradle-version 9.7.1 --distribution-type bin --gradle-distribution-sha256-sum acd53f1edaf02f1a8ff99879f8a34b302661a057d9b063ae9e35b552f804d20a`.
+- Dependency verification: `native/android/gradle/verification-metadata.xml` pins the sha256 of every dependency and plugin (`mavenCentral()` is the only repository), and Gradle fails on any unlisted or changed artifact. Any task that adds or bumps a dependency (Tasks 13–16) regenerates it with `native/android/gradlew -p native/android --write-verification-metadata sha256 help build` and commits it.
 
-**`DsRawValue` flags**, outside generated files (the adapter excludes those from `--input`):
-- `.dp`, `.sp` and `.em` on anything except a `0`, `0f` or `0.0` receiver;
-- the `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors;
-- `Color.<Named>` except `Transparent`/`Unspecified`, `FontWeight.<Named>` and `FontFamily.<Named>`;
-- numeric-literal arguments of `RoundedCornerShape`, `CutCornerShape`, `tween`, `spring` and `snap`, and inside a `keyframes { }` lambda a numeric literal assigned to `durationMillis` or `delayMillis`;
-- `.copy(alpha|red|green|blue = <numeric literal>)`.
+**Symbol, the "where" of a finding's baseline identity** (ruling of 2026-12-08: declarations that can coexist in a file never share it). The enclosing declarations, outermost first, joined with `.`:
+- a class, object or local variable: its name, unquoted;
+- a function: `(Receiver).name<TypeParameters>(Types)where(Constraints)`, with only the parts it has (`pad(Int,String?)`, `(Int).pad()`); a `vararg` parameter is `vararg:Type`; an extension property is `(Receiver).name`; a `context(…)` list comes first;
+- a property accessor adds `<get>` or `<set>`;
+- a secondary constructor adds `<init>(Types)`, for the same reason (two overloads must not share an occurrence group); the primary constructor adds nothing;
+- an anonymous object adds `<object:Supertypes>` (or `<object>`), and a later one with the same label in the same declaration gets `#1`, `#2`, …;
+- lambdas, anonymous functions and scripts add nothing.
+
+Types are as written, without whitespace or comments. The suffix and its decoder carry the symbol as an opaque percent-encoded string.
+
+**`DsRawValue` flags**, outside generated files (the adapter excludes those from `--input`) and never in the package directive or imports (rulings from Task 12's review are folded in):
+- **Nothing in a file with a syntax error** (2026-12-08): `DsUnparsableSource` reports it and Task 8 runs it again on the other engine, whose findings replace this one's. The other source analyzers do the same.
+- **Constructors are Compose's** (2026-12-08): a qualified one must be in its Compose package (`java.awt.Color(…)` isn't), and a bare `Color(…)` in a file that imports another `Color` is that one.
+- **Parentheses change no amount** (2026-12-08): `(-0f).dp` is zero and `copy(alpha = (0.5f))` is flagged.
+- **Fully qualified factory** (2026-12-08): `androidx.compose.animation.animateColorAsState(…)` is a colour source like the imported form.
+- **`keyframes` timings** (2026-12-08) also count on the builder's `this` and in a parenthesised lambda.
+- **Zero is neutral** in every numeric form, `0`, `0f`, `0F`, `0.0`, `0.00`, `0.0f`, `0x0`, `0e5` and `-0f` alike. This holds wherever a literal is judged: unit receivers, constructors, the literal arguments below, `keyframes` timings and `copy` channels (as iOS R3).
+- `.dp`, `.sp` and `.em` on any receiver except a zero literal.
+- The `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors, bare or qualified (`androidx.compose.ui.graphics.Color(…)`), unless they build a zero value.
+  - A construction is zero when it has at least one argument and every amount argument is a zero literal. `TextUnit`'s `type` and `Color`'s `colorSpace` carry no amount and may be anything.
+  - A `Color` with several arguments must also set `alpha`, because the channel forms default it to opaque.
+  - So `Dp(0f)`, `Dp(0)`, `TextUnit(0f, TextUnitType.Sp)`, `Color(0)`, `Color(0x00000000)` and `Color(0f, 0f, 0f, 0f)` pass.
+  - `Dp(13f)`, `Dp(gap)`, `Color(0f, 0f, 0f)` (opaque black), `Color(0f, 0f, 0f, level)` and `TextStyle()` stay flagged.
+- `Color.hsv(…)` and `Color.hsl(…)`, which are raw colours.
+- `Color.<Named>` except `Transparent`/`Unspecified`, plus `FontWeight.<Named>` and `FontFamily.<Named>`.
+  - The owner may be written bare or fully qualified in its own package: `androidx.compose.ui.graphics.Color`, `androidx.compose.ui.text.font.FontWeight`/`FontFamily`. An owner under any other qualifier (`other.Color.Red`) isn't one.
+  - `<Owner>.Companion` reads as `<Owner>`, so `Color.Companion.Red` is flagged as `Color.Red`. `Companion` alone is never flagged.
+  - `android.graphics.Color` (ARGB ints) is a `Color` owner too. This applies when it's fully qualified, and to a bare `Color` in a file that imports `android.graphics.Color` without an alias.
+    - Its only neutral member is `TRANSPARENT` (ARGB 0, the zero ruling), so the standard `enableEdgeToEdge(SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT))` passes.
+    - Its other constants (`BLACK`, `WHITE`, `RED`, …) are raw colours and are flagged, `android.graphics.Color.BLACK` included.
+    - Without that import, a bare `Color` is Compose's, so `Color.TRANSPARENT` is flagged.
+- Non-zero numeric-literal arguments of `RoundedCornerShape`, `CutCornerShape`, `tween`, `spring` and `snap`. Inside a `keyframes { }` lambda (the nearest enclosing lambda), a non-zero numeric literal assigned to `durationMillis` or `delayMillis`.
+- `.copy(…)` colour channels set to a non-zero numeric literal:
+  - **Named** `alpha =`, `red =`, `green =` or `blue =`: flagged on any receiver, because these names are colour-specific.
+  - **Positional:** mapped by index to `alpha`, `red`, `green`, `blue` (`Color.copy`'s order). Flagged only when the receiver is syntactically a colour source. The colour sources are:
+    - a `Color(…)` constructor or `Color.*` member, bare, through `Companion` or fully qualified;
+    - a `Ds…Color.*` token (`DsColor.textDefault`, `DsBrandColor.accent`);
+    - `MaterialTheme.colorScheme.*`;
+    - `LocalContentColor.current`;
+    - `<state>.value` of a `State<Color>`: `animateColorAsState(…).value`, or a name declared `: State<Color>`/`MutableState<Color>` or initialised with `animateColorAsState(…)`;
+    - a name whose every same-file declaration (cycle-safe) is one of:
+      - a parameter or property declared `: Color`, including `Color?` and `androidx.compose.ui.graphics.Color`;
+      - a property delegated `by animateColorAsState(…)`;
+      - a property initialised with one of these sources.
+    - An unlabelled `this.<name>` reads as `<name>`, so `this.accent.copy(0.5f)` on an `accent: Color` property is flagged. `this@Label.<name>` is not resolved.
+
+    So `fun A(tint: Color) { tint.copy(0.5f) }` is flagged. Anything else isn't, for example `Offset.copy(4f)`, an `offset: Offset` parameter's `offset.copy(4f)`, or a name that also has a non-colour declaration in the file.
+  - A token or runtime value passes: `copy(DsAlpha.disabled)`, `copy(alpha = DsAlpha.disabled)`.
 
 - [ ] **Step 1: Write the failing tests** (snippets are `// test input`; `analyze` returns each violation's `element.text`)
 
