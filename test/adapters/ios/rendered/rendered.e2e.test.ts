@@ -36,7 +36,7 @@ const sizeOf = (dir: string): number => (existsSync(dir) ? readdirSync(dir, { wi
 describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => {
   let root: string;
   let deps: IosDeps;
-  const spawns: { file: string; args: string[] }[] = [];
+  const spawns: { file: string; args: string[]; code?: number | null; signal?: string | null }[] = [];
   let units: CheckUnitResult[];
   let bootedBefore: boolean;
   let udid: string;
@@ -56,9 +56,14 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
     const digest = (rel: string) => sha256(readFileSync(path.join(pkg, rel)));
     writeFileSync(path.join(pkg, 'native-dist/manifest.json'), JSON.stringify({ version: 1, files: { [CHECKER]: digest(CHECKER), [RULES]: digest(RULES) } }));
     const base = defaultIosDeps();
-    const exec: Exec = (file, args, opts) => {
-      spawns.push({ file, args: [...args] });
-      return base.exec(file, args, opts);
+    // each spawn's exit is recorded too: what a tool really ends with is what a pass is judged on (review D01)
+    const exec: Exec = async (file, args, opts) => {
+      const s: (typeof spawns)[number] = { file, args: [...args] };
+      spawns.push(s);
+      const r = await base.exec(file, args, opts);
+      s.code = r.code;
+      s.signal = r.signal;
+      return r;
     };
     deps = { ...base, exec, pkgRoot: pkg };
     const env = toolEnv(deps.env.DEVELOPER_DIR ?? deps.defaultDeveloperDir, deps.env);
@@ -74,7 +79,7 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
     });
     units = await runIosRendered(c, deps);
     const cacheMiB = Object.fromEntries(['DerivedData', 'RunnerDerivedData', 'TokensDerivedData'].map((d) => [d, Math.round(sizeOf(path.join(root, '.izzy-ds/cache/ios', d)) / 2 ** 20)]));
-    if (process.env.IZZY_DS_IOS_E2E_OUT) writeFileSync(process.env.IZZY_DS_IOS_E2E_OUT, `${JSON.stringify({ cacheMiB, units, spawns: spawns.map((s) => [path.basename(s.file), ...s.args.slice(0, 3)]) }, null, 2)}\n`);
+    if (process.env.IZZY_DS_IOS_E2E_OUT) writeFileSync(process.env.IZZY_DS_IOS_E2E_OUT, `${JSON.stringify({ cacheMiB, units, spawns: spawns.map((s) => [path.basename(s.file), ...s.args.slice(0, 3), `exit ${s.code} ${s.signal}`]) }, null, 2)}\n`);
   }, 120 * MINUTES);
   // the DerivedData folders hold gigabytes: removing them takes longer than the shared afterAll's 10 s
   afterAll(() => removeFileTemps(), 10 * MINUTES);
