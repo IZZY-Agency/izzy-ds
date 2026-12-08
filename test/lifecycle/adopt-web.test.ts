@@ -104,6 +104,28 @@ describe('adopt on a web project, through the registered web adapter', { timeout
 
   // review codex-1 F07: a hand-added cluster naming the token a scanned one proposes is reported when the page is
   // rendered, on the terminal and on the page, not first by adopt --import
+  // Review codex-2 H11: the first proposal is checked for name clashes too: two scanned colours under one custom
+  // property name (test inputs) suggest one name, and stdout and the page name both clusters.
+  it('reports a name two scanned clusters share on the first proposal, on stdout and on the page', async () => {
+    const root = copy();
+    fs.writeFileSync(path.join(root, 'src/zz-clash.css'), '/* Test input */\n:root {\n  --zz-clash: #0d1e2f;\n}\n.alt {\n  --zz-clash: #f1e2d3;\n}\n');
+    const first = io(root);
+    expect([await adoptCommand({ propose: true }, first), first.stderr.join('')]).toEqual([0, '']);
+    const saved = JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: { id: string; proposedName: string | null; members: { name?: string }[] }[] };
+    const clashing = saved.clusters.filter((c) => c.members.some((m) => m.name === '--zz-clash'));
+    expect(clashing).toHaveLength(2);
+    expect(clashing[0]!.proposedName).not.toBeNull();
+    expect(clashing[1]!.proposedName).toBe(clashing[0]!.proposedName);
+    const clash = `the name ${JSON.stringify(clashing[0]!.proposedName)} is proposed by`;
+    const out = first.stdout.join('');
+    const page = read(root, PAGE_PATH);
+    for (const text of [out, page]) {
+      expect(text).toContain('Review before adopt --import');
+      expect(text).toContain(clash);
+      for (const c of clashing) expect(text).toContain(c.id);
+    }
+  });
+
   it('reports a name a hand-added cluster shares with a scanned one, on stdout and on the page', async () => {
     const root = copy();
     const first = io(root);

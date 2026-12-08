@@ -423,12 +423,15 @@ const q = (s: string) => JSON.stringify(s);
  *   value the code doesn't hold.
  * - none (a version-1 file from before the key): read conservatively. Nothing is dropped: a fresh cluster with its id
  *   takes its decisions and keeps its saved members beside the scanned ones; with none, it is kept as saved, approval
- *   included, and reported, since it may be one the developer added or one whose values left the code.
+ *   included, and reported, since it may be one the developer added or one whose values left the code. When its
+ *   decisions don't carry over and the scan gives its id to a cluster of other values (a font stack under its pre-A4-15
+ *   id), it is kept under `<id> (saved)` (` (saved 2)`, … while taken) and the review names both (review codex-2 H09).
  * A scanned cluster the developer deleted from the file comes back as a fresh cluster, undecided ("not approved yet" on
- * the page). Two clusters, not skipped, whose names are the same, or one a group holding the other, are reported.
+ * the page). Two clusters, not skipped, whose names are the same, or one a group holding the other, are reported, on the
+ * first proposal too (review codex-2 H11).
  */
 export function proposeAgain(fresh: Proposal, existing: Proposal | null): { proposal: Proposal; review: string[] } {
-  if (existing === null) return { proposal: fresh, review: [] };
+  if (existing === null) return { proposal: fresh, review: nameClashes(fresh.clusters) }; // review codex-2 H11
   const review: string[] = [];
   const hand = new Map(existing.clusters.filter((c) => c.origin === 'hand').map((c) => [c.id, c]));
   const saved = existing.clusters.filter((c) => c.origin !== 'hand');
@@ -468,14 +471,33 @@ export function proposeAgain(fresh: Proposal, existing: Proposal | null): { prop
   const freshIds = new Set(fresh.clusters.map((c) => c.id));
   const scanned = new Set([...fresh.clusters.flatMap((c) => c.members), ...fresh.unparsed].map(memberKey));
   const kept: ProposalCluster[] = [];
+  // review codex-2 H09: a saved cluster of unknown origin whose id the scan now gives a cluster of other values (a font
+  // stack under its pre-A4-15 id) is kept under `<id> (saved)`, or ` (saved 2)`, … while that is taken too
+  const taken = new Set([...fresh.clusters.map((c) => c.id), ...hand.keys(), ...saved.map((c) => c.id)]);
+  const distinctId = (id: string): string => {
+    let n = 1;
+    let next = `${id} (saved)`;
+    while (taken.has(next)) next = `${id} (saved ${++n})`;
+    taken.add(next);
+    return next;
+  };
   for (const c of saved) {
-    if (matched.has(c) || freshIds.has(c.id)) continue;
-    const found = c.members.some((m) => scanned.has(memberKey(m)));
+    if (matched.has(c)) continue;
     if (c.origin === 'scan') {
+      if (freshIds.has(c.id)) continue;
+      const found = c.members.some((m) => scanned.has(memberKey(m)));
       if (found || !c.approved) continue;
       kept.push({ ...c, approved: false });
       review.push(`cluster ${q(c.id)} was approved, but the scan no longer finds its value; it is not approved now: skip it, or approve it again if the brand keeps the value`);
+    } else if (freshIds.has(c.id)) {
+      const id = distinctId(c.id);
+      kept.push({ ...c, id });
+      review.push(
+        `cluster ${q(c.id)} has no "origin" (an older proposal), and the scan now gives its id to cluster ${q(c.id)}, which holds other values; ` +
+          `it is kept as saved as cluster ${q(id)}, with its name and approval: if you added it by hand, set "origin": "hand"; if izzy-ds proposed it, skip it or delete it`,
+      );
     } else {
+      const found = c.members.some((m) => scanned.has(memberKey(m)));
       kept.push(c);
       review.push(
         `cluster ${q(c.id)} has no "origin" (an older proposal) and the scan ${found ? 'finds its values under another cluster' : 'no longer finds its value'}; ` +

@@ -598,3 +598,18 @@ describe('renderApprovalPage', () => {
     expect(html.match(/<\/style>/g)).toHaveLength(1);
   });
 });
+
+// Review codex-2 H11: name clashes are found on the final cluster list of every proposal, the first one included.
+describe('proposeAgain on a first proposal (H11)', () => {
+  it('reports two fresh clusters that suggest one name', () => {
+    // test inputs: one custom property name holding two colours in two files
+    const fresh = clusterValues([
+      { ...web('color', '#3366ff', '--brand', 1), file: 'src/a.css' },
+      { ...web('color', '#ff3366', '--brand', 1), file: 'src/b.css' },
+    ]);
+    const named = fresh.clusters.filter((c) => c.proposedName !== null);
+    expect(named.map((c) => c.proposedName)).toEqual([named[0]!.proposedName, named[0]!.proposedName]);
+    const { review } = proposeAgain(fresh, null);
+    expect(review).toEqual([`the name ${JSON.stringify(named[0]!.proposedName)} is proposed by ${named.map((c) => `cluster ${JSON.stringify(c.id)}`).join(' and ')}; rename or skip one`]);
+  });
+});

@@ -35,7 +35,7 @@ One candidate token: a value, the places it came from, and the decision about it
 | `tier` | `primitive` or `semantic` | A colour is always `primitive`. Other kinds are `semantic` by default. |
 | `approved` | `true` or `false` | The developer's yes for this cluster. Set it only after they have said it. |
 | `skip` | `true` or `false` | The developer's no: leave this cluster out. A cluster is never both approved and skipped, and `init --scaffold` refuses one that is neither. |
-| `origin` | `scan` or `hand`, optional | Where the cluster came from: `scan` when `adopt --propose` wrote it, `hand` when the developer or you added it. Write `hand` on every cluster you add. A later `adopt --propose` keeps a `hand` cluster exactly as saved. A cluster without `origin` (a file from an older izzy-ds) is read as unknown: kept as saved, never dropped, and listed for review when the scan no longer finds its value. The page marks a `hand` cluster "added by hand". |
+| `origin` | `scan` or `hand`, optional | Where the cluster came from: `scan` when `adopt --propose` wrote it, `hand` when the developer or you added it. Write `hand` on every cluster you add. A later `adopt --propose` keeps a `hand` cluster exactly as saved. A cluster without `origin` (a file from an older izzy-ds) is read as unknown: kept as saved, never dropped, and listed for review when the scan no longer finds its value; when the scan now gives its id to a cluster of other values (a font stack saved under an id an older izzy-ds gave two stacks), it is kept under the id `<its id> (saved)` (`(saved 2)`, and so on, while that is taken), with its name and approval, and the review names both clusters. The page marks a `hand` cluster "added by hand". |
 
 ## ProposalMember
 
