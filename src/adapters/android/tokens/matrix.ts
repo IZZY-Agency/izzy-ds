@@ -18,6 +18,7 @@ export interface MatrixConfig {
   key: string; // `${brand}.${appearance}.${direction}.${textSize}.${locale}`: the preview name and file stem
   config: RenderConfig;
   qualifier: string;
+  note?: string; // what the rendering leaves out of the locale; absent when nothing
   fontScale: 1 | 2;
   night: boolean;
   tiers: Tier[];
@@ -105,16 +106,37 @@ export function canonicalLocale(bcp47: string): string {
   return [language, ...rest].join('-');
 }
 
+const VARIANT = /^(?:[A-Za-z0-9]{5,8}|\d[A-Za-z0-9]{3})$/;
+
 /**
- * A BCP 47 tag as an Android resource qualifier. The legacy form (`fr`, `fr-rCA`) takes a two-letter language and an
- * optional two-letter region only; everything else (a three-letter language, a numeric region, a script, a variant)
- * is `b+` (developer.android.com, "Providing resources"): 'es-419' → 'b+es+419', 'zh-Hant-TW' → 'b+zh+Hant+TW'.
+ * The canonical tag split into what an Android qualifier can hold (a language, script, region and one variant) and the
+ * rest. aapt2 reads at most those four (AOSP libs/androidfw/Locale.cpp, InitFromBcp47TagImpl): an extension, private
+ * use or a second variant would fail the parse or be read as one of them.
+ */
+function qualifierSubtags(bcp47: string): { held: string[]; rest: string[] } {
+  const parts = canonicalLocale(bcp47).split('-');
+  let n = 1;
+  for (const position of [SCRIPT, REGION, VARIANT]) if (position.test(parts[n] ?? '')) n += 1;
+  return { held: parts.slice(0, n), rest: parts.slice(n) };
+}
+
+/**
+ * A BCP 47 tag as an Android resource qualifier. The legacy form (`fr`, `fr-rCA`) takes a tag that is a two-letter
+ * language and an optional two-letter region only; everything else (a three-letter language, a numeric region, a
+ * script, a variant, an extension) is `b+` (developer.android.com, "Providing resources"): 'es-419' → 'b+es+419',
+ * 'zh-Hant-TW' → 'b+zh+Hant+TW', 'ar-EG-u-nu-latn' → 'b+ar+EG'.
  */
 export function androidQualifier(bcp47: string): string {
-  const parts = canonicalLocale(bcp47).split('-');
-  const legacy = /^[a-z]{2}$/.test(parts[0]!) && (parts.length === 1 || (parts.length === 2 && /^[A-Z]{2}$/.test(parts[1]!)));
-  if (!legacy) return `b+${parts.join('+')}`;
-  return parts.length === 1 ? parts[0]! : `${parts[0]}-r${parts[1]}`;
+  const { held, rest } = qualifierSubtags(bcp47);
+  const [language, region] = held;
+  const legacy = rest.length === 0 && /^[a-z]{2}$/.test(language!) && (held.length === 1 || (held.length === 2 && /^[A-Z]{2}$/.test(region!)));
+  if (!legacy) return `b+${held.join('+')}`;
+  return held.length === 1 ? language! : `${language}-r${region}`;
+}
+
+function renderingNote(bcp47: string): string | undefined {
+  const { rest } = qualifierSubtags(bcp47);
+  return rest.length === 0 ? undefined : `the rendering does not apply -${rest.join('-')}: an Android qualifier holds a language, script, region and one variant`;
 }
 
 /** Layout direction: from the script when the tag names one ('az-Arab' rtl, 'uz-Latn' ltr), else from the language. */
@@ -149,10 +171,12 @@ export function buildRenderMatrix(set: ResolvedSet, config: Config, options: And
         const pr =
           brand === defaultBrand &&
           (locale === PSEUDO_LONG ? appearance === defaultAppearance :prAppearances.includes(appearance) && (locale === source || locale === PSEUDO_RTL));
+        const note = renderingNote(locale);
         configs.push({
           key: `${brand}.${appearance}.${direction}.${textSize}.${locale}`,
           config: { brand, appearance, direction, textSize, locale },
           qualifier: androidQualifier(locale),
+          ...(note === undefined ? {} : { note }),
           fontScale: textSize === 'largest' ? 2 : 1,
           night: options.appearanceMode[appearance] === 'dark',
           tiers: pr ? ['pr', 'nightly'] : ['nightly'],
@@ -171,6 +195,7 @@ export function renderMatrixKt(matrix: RenderMatrix, packageName: string): strin
     .map((c) => {
       const night = c.night ? 'Configuration.UI_MODE_NIGHT_YES' : 'Configuration.UI_MODE_NIGHT_NO';
       return (
+        (c.note === undefined ? '' : `// ${c.key.replace(/[\r\n]/g, ' ')}: ${c.note}\n`) +
         `@Preview(name = ${kotlinString(c.key)}, group = ${kotlinString(`${c.config.brand}/${c.config.appearance}`)}, ` +
         `locale = ${kotlinString(c.qualifier)}, fontScale = ${c.fontScale}f, uiMode = ${night} or Configuration.UI_MODE_TYPE_NORMAL)`
       );

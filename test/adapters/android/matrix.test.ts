@@ -253,15 +253,22 @@ describe('K12: locale ids without regard to case', () => {
 });
 
 // The second review of PR #101 (M04, M08).
+//
+// The qualifier's grammar is aapt2's: AOSP frameworks/base libs/androidfw/Locale.cpp, LocaleValue::InitFromBcp47TagImpl.
+// A b+ qualifier is a language, then a script, a region and one variant, at most four subtags; a fifth fails the parse,
+// and a shorter extension would be read into those fields. So no extension or private-use subtag reaches it.
 describe('M04: script and region are read from their BCP 47 positions, never from an extension', () => {
   it.each([
     // [test input, canonical, qualifier, direction]
-    ['ar-EG-u-nu-latn', 'ar-EG-u-nu-latn', 'b+ar+EG+u+nu+latn', 'rtl'], // Arabic with Latin digits
-    ['AR-eg-U-NU-LATN', 'ar-EG-u-nu-latn', 'b+ar+EG+u+nu+latn', 'rtl'],
-    ['sr-Latn-RS-u-ca-gregory', 'sr-Latn-RS-u-ca-gregory', 'b+sr+Latn+RS+u+ca+gregory', 'ltr'],
-    ['ar-x-latn', 'ar-x-latn', 'b+ar+x+latn', 'rtl'], // private use
-    ['en-x-Arab-GB', 'en-x-arab-gb', 'b+en+x+arab+gb', 'ltr'],
-    ['az-Arab-t-ru-cyrl', 'az-Arab-t-ru-cyrl', 'b+az+Arab+t+ru+cyrl', 'rtl'],
+    ['ar-EG-u-nu-latn', 'ar-EG-u-nu-latn', 'b+ar+EG', 'rtl'], // Arabic with Latin digits
+    ['AR-eg-U-NU-LATN', 'ar-EG-u-nu-latn', 'b+ar+EG', 'rtl'],
+    ['sr-Latn-RS-u-ca-gregory', 'sr-Latn-RS-u-ca-gregory', 'b+sr+Latn+RS', 'ltr'],
+    ['ar-x-latn', 'ar-x-latn', 'b+ar', 'rtl'], // private use
+    ['en-x-Arab-GB', 'en-x-arab-gb', 'b+en', 'ltr'],
+    ['az-Arab-t-ru-cyrl', 'az-Arab-t-ru-cyrl', 'b+az+Arab', 'rtl'],
+    ['ca-ES-valencia-u-nu-latn', 'ca-ES-valencia-u-nu-latn', 'b+ca+ES+valencia', 'ltr'],
+    ['sl-rozaj-biske', 'sl-rozaj-biske', 'b+sl+rozaj', 'ltr'], // aapt2 holds one variant
+    ['de-1901', 'de-1901', 'b+de+1901', 'ltr'],
   ])('%s', (tag, canonical, qualifier, direction) => {
     expect([canonicalLocale(tag), androidQualifier(tag), directionOf(tag)]).toEqual([canonical, qualifier, direction]);
   });
@@ -271,11 +278,15 @@ describe('M04: script and region are read from their BCP 47 positions, never fro
     expect(canonicalLocale('sh')).toBe('sh');
   });
 
-  it('reaches the matrix keys, the JSON qualifier and the Kotlin preview', () => {
+  it('the row keeps the whole tag in its key and says what the rendering does not apply, in the JSON and the Kotlin', () => {
     const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), androidConfig({ locales: ['en', 'ar-EG-u-nu-latn'] }), options()); // test input
     const row = m.configs.find((c) => c.key === 'izzy.dark.rtl.default.ar-EG-u-nu-latn')!;
-    expect(row.qualifier).toBe('b+ar+EG+u+nu+latn');
-    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain('@Preview(name = "izzy.dark.rtl.default.ar-EG-u-nu-latn", group = "izzy/dark", locale = "b+ar+EG+u+nu+latn"');
+    expect(row.config.locale).toBe('ar-EG-u-nu-latn');
+    expect(row.qualifier).toBe('b+ar+EG');
+    const note = 'the rendering does not apply -u-nu-latn: an Android qualifier holds a language, script, region and one variant';
+    expect(row.note).toBe(note);
+    expect(m.configs.filter((c) => c.config.locale !== 'ar-EG-u-nu-latn').every((c) => !('note' in c))).toBe(true);
+    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain(`// ${row.key}: ${note}\n@Preview(name = "${row.key}", group = "izzy/dark", locale = "b+ar+EG",`);
   });
 });
 
