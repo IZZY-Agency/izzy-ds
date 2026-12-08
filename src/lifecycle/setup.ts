@@ -473,13 +473,23 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
       ? `keep the pin (to move it, run ${cli} sync --ref <tag>)`
       : flag === '--package-dir'
         ? packageDirWayOut(given)
-        : REQUIRED_FLAGS.has(flag)
+        : flag === '--role' && current === 'consumer'
+          ? consumerWayOut(opts, home)
+          : REQUIRED_FLAGS.has(flag)
           ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}${flag === '--role' && current !== 'consumer' && opts.home !== undefined ? ' and drop --home' : ''}`
           : `drop ${flag}`;
   throw new PlanError(
     'invalid',
-    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; ${opts.mode} plans from the config it finds, so ${wayOut}, then run ${setupRetry(cli, opts.mode, withConfigured(opts, flag, current))}`, // D07: the whole retry
+    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; ${opts.mode} plans from the config it finds, so ${wayOut}, then run ${setupRetry(cli, opts.mode, withConfigured(opts, flag, current, home === '' ? undefined : home))}`, // D07: the whole retry
   );
+}
+
+// The way back to a consumer's configured role (review codex-2 H13): its pin, never --import or --outputs.
+function consumerWayOut(opts: SetupOptions, pin: string): string {
+  const outputs = opts.outputs !== undefined ? ' and drop --outputs' : '';
+  return opts.mode === 'adopt'
+    ? `set it up as the consumer it is, with --home ${pin} in place of --import and --role${outputs}`
+    : `pass --role consumer --home ${pin}${outputs}`;
 }
 
 // The config a first setup creates (a re-run plans from the one on disk and builds none): the chosen platforms' proposed
@@ -548,7 +558,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
-  // D09: --home is refused for itself (parseHomeSpec redacts credentials) and for its role before any message quotes
+  // D09: --home is refused for itself (parseHomeSpec never quotes a refused value) and for its role before any message quotes
   // it, so the retry below never echoes a URL's credentials nor recommends a combination setup refuses (review codex-1 F08)
   if (opts.home !== undefined) parseHomeSpec(opts.home);
   if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);

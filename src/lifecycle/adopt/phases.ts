@@ -75,7 +75,7 @@ export function setupRetry(cli: string, mode: 'init' | 'adopt', values: SetupVal
   add('prefix', values.prefix);
   add('owners', values.owners?.join(','));
   if (mode === 'init' && values.home !== undefined) add('home', values.home);
-  if (!consumerAdopt) add('outputs', values.outputs?.join(','));
+  if (values.role !== 'consumer' && !consumerAdopt) add('outputs', values.outputs?.join(',')); // a consumer takes no --outputs
   add('agents', values.agents?.join(','));
   add('platforms', values.platforms?.join(','));
   add('packageDir', values.packageDir);
@@ -98,14 +98,17 @@ export function adoptNextSteps(cli: string, carried: string, unscannable: readon
 
 /**
  * `values` as a re-run gives them once `flag` agrees with the config (review D07): a required flag or --home takes the
- * configured `current`, any other flag is dropped; --home goes too when the role becomes home or both.
+ * configured `current`, any other flag is dropped. A retry back to the configured role is built from that role and
+ * `pin` (the configured `<url>#<ref>`, when the config has one) and holds only flags that role's setup takes (review
+ * codex-2 H13): back to home or both, --home goes (setup refuses it, codex-1 F08); back to consumer, --home is the pin
+ * and --outputs goes (a consumer builds no token outputs), so `adopt` retries with --home, never --import.
  */
-export function withConfigured<T extends SetupValues>(values: T, flag: string, current: string): T {
+export function withConfigured<T extends SetupValues>(values: T, flag: string, current: string, pin?: string): T {
   const key = flag.slice(2).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()) as keyof SetupValues;
   const keep = key === 'home' || (SCAFFOLD_REQUIRED as readonly { option: string }[]).some((f) => f.option === key);
   const value = !keep ? undefined : key === 'locales' ? current.split(',') : current;
-  // review codex-1 F08: a home or both repository has no home, so a retry back to that role drops --home (setup refuses it)
   if (key === 'role' && current !== 'consumer') return { ...values, role: value, home: undefined };
+  if (key === 'role') return { ...values, role: value, home: pin, outputs: undefined };
   return { ...values, [key]: value };
 }
 
