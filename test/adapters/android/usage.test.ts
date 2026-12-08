@@ -64,3 +64,25 @@ describe('tokenUsageInSource', () => {
     expect(tokenUsageInSource('DsSpace.inlineMd; DsColor.textMuted; DsSpace.inlineMd', index, aliases)).toEqual(['color.text.muted', 'space.inline.md']);
   });
 });
+
+describe('A18 imported token members and aliases', () => {
+  const use = (src: string) => tokenUsageInSource(src, index, aliases);
+  it('counts a member imported explicitly', () => {
+    expect(use('import agency.izzy.ds.tokens.DsSpace.inlineMd\n\nval p = Modifier.padding(inlineMd)')).toEqual(['space.inline.md']);
+  });
+  it('counts a member imported under an alias, and not its original name', () => {
+    expect(use('import agency.izzy.ds.tokens.DsSpace.inlineMd as gap\nval p = Modifier.padding(gap)')).toEqual(['space.inline.md']);
+    expect(use('import agency.izzy.ds.tokens.DsSpace.inlineMd as gap\nval p = Modifier.padding(inlineMd)')).toEqual([]);
+  });
+  it('counts members reached through an aliased object import', () => {
+    expect(use('import agency.izzy.ds.tokens.DsColor as C\nval c = C.textMuted.copy(alpha = 0.5f)')).toEqual(['color.text.muted']);
+    expect(use('import androidx.compose.material3.MaterialTheme as MT\nval c = MT.colorScheme.primary')).toEqual(['color.action.primary']);
+  });
+  it('counts nothing without an import, for an unused import, or for a member of something else', () => {
+    expect(use('val p = Modifier.padding(inlineMd)')).toEqual([]);
+    expect(use('import agency.izzy.ds.tokens.DsSpace.inlineMd\nval p = 1')).toEqual([]);
+    expect(use('import agency.izzy.ds.tokens.DsSpace.inlineMd\nval p = other.inlineMd + other()\n  .inlineMd')).toEqual([]);
+    expect(use('import agency.izzy.ds.tokens.DsColor as C\nval c = x.C.textMuted')).toEqual([]);
+  });
+});
+

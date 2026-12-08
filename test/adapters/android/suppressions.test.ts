@@ -95,12 +95,10 @@ describe('findKotlinSuppressions', () => {
     expect(kt('/* @Suppress("DsTokenUse") */\nfun f() {}')).toEqual([]);
   });
 
-  it('reads the reason from the line above or the same line', () => {
+  it('reads the reason from the line above', () => {
     const above = kt('// izzy-ds: approved by S. Bozhko: legacy export\n@Suppress("DsRawValue")\nfun f() {}');
     expect(above[0]!.line).toBe(2);
     expect(above[0]!.suppression!.reason).toBe('approved by S. Bozhko: legacy export');
-    const same = kt('val x = 1 // izzy-ds: same line\n@Suppress("DsRawValue") // izzy-ds: trailing\nfun f() {}');
-    expect(same[0]!.suppression!.reason).toBe('trailing');
     const far = kt('// izzy-ds: too far\n\n@Suppress("DsRawValue")\nfun f() {}');
     expect(far[0]!.suppression!.reason).toBeUndefined();
   });
@@ -194,5 +192,98 @@ describe('findXmlSuppressions', () => {
   });
   it('does not read tools:ignore inside a comment', () => {
     expect(xml('<!-- tools:ignore="HardcodedText" -->\n<A/>')).toEqual([]);
+  });
+});
+
+describe('A15 Kotlin annotation forms', () => {
+  it.each([
+    ['@android.annotation.SuppressLint("HardcodedText")', ['HardcodedText']],
+    ['@kotlin.Suppress("DsTokenUse")', ['DsTokenUse']],
+    ['@java.lang.SuppressWarnings("DsRawValue")', ['DsRawValue']],
+    ['@file:[Suppress("DsTokenUse")]', ['DsTokenUse']],
+    ['@[Composable Suppress("DsRawValue") android.annotation.SuppressLint("HardcodedText")]', ['DsRawValue', 'HardcodedText']],
+    ['@field:[SuppressLint("HardcodedText")]', ['HardcodedText']],
+    ['@Suppress(names = ["DsRawValue"])', ['DsRawValue']],
+    ['@Suppress("""DsRawValue""")', ['DsRawValue']],
+  ])('reports %s', (marker, hits) => {
+    const found = kt(`package a\n\n${marker}\nfun f() {}\n`);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ line: 3, snippet: marker, suppression: { marker }, message: `${marker} suppresses ${hits.join(', ')}` });
+  });
+
+  it('reads the ids from string arguments only, never from comments inside the annotation', () => {
+    expect(kt('@Suppress("Unrelated" /* "DsRawValue" */)\nfun f() {}')).toEqual([]);
+    expect(kt('@Suppress(\n  "Unrelated", // "DsRawValue"\n)\nfun f() {}')).toEqual([]);
+    expect(kt('@[Suppress("Unrelated") /* Suppress("DsRawValue") */]\nfun f() {}')).toEqual([]);
+  });
+
+  it('refuses annotations that are not the suppression annotations', () => {
+    expect(kt('@com.acme.Suppress("DsRawValue")\nfun f() {}')).toEqual([]);
+    expect(kt('@[com.acme.SuppressLint("HardcodedText")]\nfun f() {}')).toEqual([]);
+    expect(kt('@MySuppress("DsRawValue")\nfun f() {}')).toEqual([]);
+  });
+});
+
+describe('A16 a reason is a comment line alone above the marker', () => {
+  it('gives no reason from a trailing comment on the marker line', () => {
+    const found = kt('@Suppress("DsRawValue") // izzy-ds: trailing\nfun f() {}');
+    expect(found[0]!.suppression).toEqual({ marker: '@Suppress("DsRawValue")' });
+  });
+  it('gives no reason to either of two markers sharing a trailing comment', () => {
+    const found = kt('class A(@get:Suppress("DsRawValue") val x: Int, @get:Suppress("DsTokenUse") val y: Int) // izzy-ds: both?\n');
+    expect(found).toHaveLength(2);
+    expect(found.map((f) => f.suppression!.reason)).toEqual([undefined, undefined]);
+  });
+  it('anchors a multiline annotation at its opening line: the closing line gives no reason', () => {
+    const closing = kt('@Suppress(\n  "DsRawValue",\n) // izzy-ds: closing\nfun f() {}');
+    expect(closing[0]!.suppression!.reason).toBeUndefined();
+    const above = kt('// izzy-ds: above\n@Suppress(\n  "DsRawValue",\n)\nfun f() {}');
+    expect(above[0]).toMatchObject({ line: 2, suppression: { reason: 'above' } });
+  });
+  it('gives no reason from a trailing comment after //noinspection', () => {
+    const found = kt('//noinspection HardcodedText // izzy-ds: trailing\nfun f() {}');
+    expect(found[0]!.suppression).toEqual({ marker: '//noinspection HardcodedText' });
+  });
+  it('gives no reason from a comment on the same line in XML', () => {
+    const found = findXmlSuppressions('a.xml', '<TextView tools:ignore="HardcodedText" /> <!-- izzy-ds: same -->', base);
+    expect(found[0]!.suppression!.reason).toBeUndefined();
+  });
+  it('anchors an XML attribute at its element start tag', () => {
+    const src = '<root>\n  <!-- izzy-ds: decorative label -->\n  <TextView\n    android:text="x"\n    tools:ignore="HardcodedText" />\n</root>';
+    const found = findXmlSuppressions('a.xml', src, base);
+    expect(found[0]).toMatchObject({ line: 5, suppression: { reason: 'decorative label' } });
+  });
+});
+
+describe('A17 XML markers come from real attributes and comment nodes', () => {
+  const xml = (src: string, ids = base) => findXmlSuppressions('a.xml', src, ids);
+  const TOOLS = 'http://schemas.android.com/tools';
+  it('reads any prefix bound to the tools namespace', () => {
+    const found = xml(`<root xmlns:t="${TOOLS}">\n  <A t:ignore="HardcodedText" />\n</root>`);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ line: 2, suppression: { marker: 't:ignore="HardcodedText"' } });
+  });
+  it('ignores a tools prefix bound to another namespace', () => {
+    expect(xml('<root xmlns:tools="urn:other">\n  <A tools:ignore="HardcodedText" />\n</root>')).toEqual([]);
+  });
+  it('honours the scope of a namespace declaration', () => {
+    const src = `<root>\n  <a xmlns:t="${TOOLS}" t:ignore="HardcodedText" />\n  <b t:ignore="HardcodedText" />\n</root>`;
+    expect(xml(src).map((f) => f.line)).toEqual([2]);
+  });
+  it('ignores CDATA and the text of other attributes', () => {
+    expect(xml('<s><![CDATA[<A tools:ignore="HardcodedText"/> <!--suppress HardcodedText -->]]></s>')).toEqual([]);
+    expect(xml(`<A xmlns:tools="${TOOLS}" android:text='tools:ignore="HardcodedText"' />`)).toEqual([]);
+    expect(xml('<?pi tools:ignore="HardcodedText"?><A/>')).toEqual([]);
+  });
+  it('takes a reason only from a comment node', () => {
+    const src = '<a><![CDATA[x\n<!-- izzy-ds: fake -->\n]]><A tools:ignore="HardcodedText" /></a>';
+    const found = xml(src);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.suppression!.reason).toBeUndefined();
+  });
+  it('keeps single-quoted and multiline attributes', () => {
+    const found = xml(`<root xmlns:tools="${TOOLS}">\n<A tools:ignore='UnusedResources,\n  HardcodedText' />\n</root>`);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.suppression!.marker).toBe("tools:ignore='UnusedResources,\n  HardcodedText'");
   });
 });
