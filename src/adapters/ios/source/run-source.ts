@@ -31,10 +31,31 @@ export const SWIFTLINT_PATHS_UNIT = 'ios:source:swiftlint:paths';
 const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'ios', stage: 'source', outcome: 'error', findings: [], detail });
 const toolUnit = (err: IosToolError) => errorUnit(`ios:source:${err.tool}`, err.message);
 
-/** The SwiftLint findings that remain once the checker's own findings are in: none on a line the checker reports. */
+/**
+ * Which checker rules say the same thing as each SwiftLint rule (review codex-1, V04): the six raw-value rules are the
+ * checker's `ios/registry-only` (a raw value in a constrained position) and `ios/raw-declaration` (a raw value held in
+ * a declaration); `Text(verbatim:)` is `ios/text-verbatim`. Only such a pair on the same line is one finding; any other
+ * pair stays two.
+ */
+const RAW = Object.freeze(['ios/registry-only', 'ios/raw-declaration']);
+export const SAME_MEANING: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'ios/lint-color-literal': RAW,
+  'ios/lint-font-size': RAW,
+  'ios/lint-raw-padding': RAW,
+  'ios/lint-raw-frame': RAW,
+  'ios/lint-raw-radius': RAW,
+  'ios/lint-raw-spacing': RAW,
+  'ios/lint-text-verbatim': Object.freeze(['ios/text-verbatim']),
+});
+
+/** The SwiftLint findings that remain once the checker's own are in: none with a same-meaning checker finding on its line. */
 export function dedupe(checker: Finding[], swiftlint: Finding[]): Finding[] {
-  const lines = new Set(checker.map((f) => `${f.file}\u0000${f.line}`));
-  return swiftlint.filter((f) => !lines.has(`${f.file}\u0000${f.line}`));
+  const key = (file: string | undefined, line: number | undefined, rule: string) => `${file}\u0000${line}\u0000${rule}`;
+  const seen = new Set(checker.map((f) => key(f.file, f.line, f.rule)));
+  return swiftlint.filter((f) => {
+    const same = SAME_MEANING[f.rule] ?? [];
+    return !same.some((rule) => seen.has(key(f.file, f.line, rule)));
+  });
 }
 
 async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {

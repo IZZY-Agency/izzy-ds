@@ -5,6 +5,19 @@
 import { yamlScalar } from '../../../core/escape.js';
 import type { Level } from '../../../core/types.js';
 
+// A number literal that is not zero (`12`, `0.5`, `-8`, `1_000`), and never `0`, `0.0` or `-0`: the checker accepts zero
+// in every numeric position (Acceptance.swift `isZero`, ruling R3), so these rules must not flag it (review codex-1, V11).
+const NON_ZERO = String.raw`-?0*(?:[1-9]|\.0*[1-9])`;
+// The argument list before a label, inside the call the rule is about: at most 300 characters and no parenthesis, so
+// the regex engine never scans further than that from one place (linear on a long line with no closing parenthesis,
+// V14), and a label inside a nested call or a parenthesised argument is not counted (the checker still sees it).
+const ARGS = String.raw`[^()]{0,300}`;
+// Label rules match from the label on and look back for their call: SwiftLint drops a match whose own range touches an
+// excluded syntax kind (SwiftLintFile+Regex.swift at 0.65.1: the kinds of `match.range`; a look-behind is outside it),
+// so `.custom("Inter", size: 12)` is flagged although its font name is a string (V13), while the same text inside a
+// string literal or a comment is not.
+const labelIn = (calls: string, labels: string): string => String.raw`\b(?:${labels})(?<=${calls}\(${ARGS}(?:${labels}))\s*:\s*${NON_ZERO}`;
+
 export const IZZY_SWIFTLINT_RULES: readonly { id: string; regex: string; message: string }[] = Object.freeze([
   {
     id: 'izzy_ds_color_literal',
@@ -13,27 +26,31 @@ export const IZZY_SWIFTLINT_RULES: readonly { id: string; regex: string; message
   },
   {
     id: 'izzy_ds_font_size',
-    regex: String.raw`\.(system|custom)\([^)]*\bsize\s*:\s*-?[0-9]`,
+    // only as the `.font(…)` modifier's argument, where the checker reports it on the same line: a `.system(size:)`
+    // returned from a function or held in a declaration is the checker's to report, at its use or as a declaration
+    regex: labelIn(String.raw`\.font\(\s{0,20}(?:Font)?\.(?:system|custom)`, 'size'),
     message: 'A literal font size: use a Font.ds token',
   },
   {
     id: 'izzy_ds_raw_padding',
-    regex: String.raw`\.padding\(\s*(\.[A-Za-z]+\s*,\s*)?-?[0-9]`,
+    regex: String.raw`\.padding\(\s*(?:\.[A-Za-z]+\s*,\s*)?${NON_ZERO}`,
     message: 'A literal padding: use a DS spacing token',
   },
   {
     id: 'izzy_ds_raw_frame',
-    regex: String.raw`\.frame\([^)]*\b(min|ideal|max)?([Ww]idth|[Hh]eight)\s*:\s*-?[0-9]`,
+    regex: labelIn(String.raw`\.frame`, 'width|height|minWidth|idealWidth|maxWidth|minHeight|idealHeight|maxHeight'),
     message: 'A literal frame size: use a DS size token',
   },
   {
+    // the calls rules.json constrains `cornerRadius:` on (V12: a bare label is any call's), and the modifier
     id: 'izzy_ds_raw_radius',
-    regex: String.raw`\bcornerRadius\s*:\s*-?[0-9]|\.cornerRadius\(\s*-?[0-9]`,
+    regex: `${labelIn(String.raw`(?:\bRoundedRectangle|\.rect)`, 'cornerRadius')}|${String.raw`\.cornerRadius\(\s*`}${NON_ZERO}`,
     message: 'A literal corner radius: use a DS radius token',
   },
   {
+    // the calls rules.json constrains `spacing:` on (V12)
     id: 'izzy_ds_raw_spacing',
-    regex: String.raw`\bspacing\s*:\s*-?[0-9]`,
+    regex: labelIn(String.raw`\b(?:VStack|HStack|LazyVStack|LazyHStack|LazyVGrid|LazyHGrid|GridItem)`, 'spacing'),
     message: 'A literal stack spacing: use a DS spacing token',
   },
   {

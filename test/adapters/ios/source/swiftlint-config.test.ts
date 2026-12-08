@@ -37,17 +37,26 @@ describe('swiftlintConfigYaml', () => {
     }
   });
 
-  it('keeps each regex byte for byte, the table in the plan', () => {
+  // The plan's table as review codex-1 changed it (V11-V14, Task 5's dated note of 2026-12-08); what each rule matches
+  // with the real SwiftLint is in source.e2e.test.ts.
+  it('keeps each regex byte for byte', () => {
     const byId = Object.fromEntries(IZZY_SWIFTLINT_RULES.map((r) => [r.id, r.regex]));
+    const num = String.raw`-?0*(?:[1-9]|\.0*[1-9])`;
     expect(byId).toEqual({
       izzy_ds_color_literal: String.raw`\b(UI)?Color\(\s*(red|hue|white|hex|displayP3Red|\.sRGB|\.displayP3)\b|#colorLiteral`,
-      izzy_ds_font_size: String.raw`\.(system|custom)\([^)]*\bsize\s*:\s*-?[0-9]`,
-      izzy_ds_raw_padding: String.raw`\.padding\(\s*(\.[A-Za-z]+\s*,\s*)?-?[0-9]`,
-      izzy_ds_raw_frame: String.raw`\.frame\([^)]*\b(min|ideal|max)?([Ww]idth|[Hh]eight)\s*:\s*-?[0-9]`,
-      izzy_ds_raw_radius: String.raw`\bcornerRadius\s*:\s*-?[0-9]|\.cornerRadius\(\s*-?[0-9]`,
-      izzy_ds_raw_spacing: String.raw`\bspacing\s*:\s*-?[0-9]`,
+      izzy_ds_font_size: String.raw`\b(?:size)(?<=\.font\(\s{0,20}(?:Font)?\.(?:system|custom)\([^()]{0,300}(?:size))\s*:\s*` + num,
+      izzy_ds_raw_padding: String.raw`\.padding\(\s*(?:\.[A-Za-z]+\s*,\s*)?` + num,
+      izzy_ds_raw_frame: String.raw`\b(?:width|height|minWidth|idealWidth|maxWidth|minHeight|idealHeight|maxHeight)(?<=\.frame\([^()]{0,300}(?:width|height|minWidth|idealWidth|maxWidth|minHeight|idealHeight|maxHeight))\s*:\s*` + num,
+      izzy_ds_raw_radius: String.raw`\b(?:cornerRadius)(?<=(?:\bRoundedRectangle|\.rect)\([^()]{0,300}(?:cornerRadius))\s*:\s*` + num + String.raw`|\.cornerRadius\(\s*` + num,
+      izzy_ds_raw_spacing: String.raw`\b(?:spacing)(?<=\b(?:VStack|HStack|LazyVStack|LazyHStack|LazyVGrid|LazyHGrid|GridItem)\([^()]{0,300}(?:spacing))\s*:\s*` + num,
       izzy_ds_text_verbatim: String.raw`\bText\(\s*verbatim\s*:`,
     });
+  });
+
+  it('never matches zero, and matches every other number literal (JavaScript regex, same syntax for these parts)', () => {
+    const num = new RegExp(String.raw`^-?0*(?:[1-9]|\.0*[1-9])`);
+    for (const zero of ['0', '0.0', '-0', '00', '0.00']) expect(num.test(zero)).toBe(false);
+    for (const n of ['1', '12', '0.5', '-8', '1_000', '10', '0.05']) expect(num.test(n)).toBe(true);
   });
 });
 

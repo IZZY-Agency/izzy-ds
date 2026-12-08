@@ -164,6 +164,16 @@ describe('runIosSource', () => {
     expect(units[1]!.findings.map((f) => f.rule)).toEqual(['ios/lint-raw-spacing']);
   });
 
+  it('a checker finding of another meaning on the same line hides nothing (V04)', async () => {
+    const root = await repo(SWIFT);
+    const { exec } = tools({
+      lint: () => ({ code: 2, stdout: JSON.stringify([violation(root, 'ios/App/A.swift', 6, 'izzy_ds_color_literal'), violation(root, 'ios/App/A.swift', 6, 'izzy_ds_text_verbatim')]) }),
+      checker: checkerAnswer(() => ({ findings: [{ rule: 'ios/text-verbatim', scope: 'ios', stage: 'source', message: 'verbatim', file: 'ios/App/A.swift', line: 6, symbol: 'A.body', snippet: 'x' }] })),
+    });
+    const units = await runIosSource(ctx(root), deps(exec));
+    expect(units[0]!.findings.map((f) => f.rule)).toEqual(['ios/lint-color-literal', 'ios/text-verbatim']);
+  });
+
   it('keeps suppression findings in their unit', async () => {
     const root = await repo(SWIFT);
     const suppression = { rule: 'ios/inline-suppression', scope: 'ios', stage: 'source', message: 'suppressed', file: 'ios/App/B.swift', line: 1, symbol: '', snippet: '// swiftlint:disable:next izzy_ds_raw_padding', suppression: { marker: 'swiftlint:disable:next izzy_ds_raw_padding', reason: 'test input' } };
