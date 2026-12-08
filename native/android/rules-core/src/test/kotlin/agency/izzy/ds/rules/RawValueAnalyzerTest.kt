@@ -544,4 +544,44 @@ class RawValueAnalyzerTest {
 
         assertEquals(listOf("300", "100", "200"), flagged(code))
     }
+
+    @Test
+    fun `checks a qualified constructor against the Compose packages`() {
+        // test input
+        val code = """
+            val a = java.awt.Color(image.getRGB(0, 0), true)
+            val b = androidx.compose.ui.graphics.Color(0xFF0A0B10)
+            val c = androidx.compose.ui.unit.Dp(4f)
+            val d = androidx.compose.ui.unit.TextUnit(4f, TextUnitType.Sp)
+            val e = androidx.compose.ui.text.font.FontWeight(600)
+            val f = androidx.compose.ui.text.font.FontFamily(Font(R.font.brand))
+            val g = androidx.compose.ui.text.TextStyle()
+            val h = androidx.compose.ui.text.SpanStyle()
+            val i = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
+            val j = com.example.pdf.TextStyle(bold = true)
+        """.trimIndent()
+
+        assertEquals(
+            listOf("b", "c", "d", "e", "f", "g", "h", "i"),
+            RawValueAnalyzer.analyze(parse(code)).map { it.symbol },
+        )
+    }
+
+    @Test
+    fun `takes a bare Color imported from elsewhere as no Compose colour`() {
+        // test input
+        val foreign = """
+            import java.awt.Color
+
+            val a = Color(255, 0, 0)
+        """.trimIndent()
+        val compose = """
+            import androidx.compose.ui.graphics.Color
+
+            val b = Color(0xFF0A0B10)
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(foreign))
+        assertEquals(listOf("Color(0xFF0A0B10)"), flagged(compose))
+    }
 }

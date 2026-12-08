@@ -37,13 +37,19 @@ object RawValueAnalyzer {
             it.importedFqName?.asString() == ANDROID_COLOR && it.aliasName == null
         }
 
+        val foreignColorImported = file.importDirectives.any {
+            val name = it.importedFqName
+            it.aliasName == null && !it.isAllUnder && name != null &&
+                name.shortName().asString() == COLOR_OWNER && name.asString() != COMPOSE_COLOR
+        }
+
         forEachCodeElement(file) { element ->
             when (element) {
                 is KtQualifiedExpression ->
                     if (isRawUnit(element) || isNamedValue(element, androidColorImported) || isRawFactoryCall(element)) {
                         flag(element)
                     }
-                is KtCallExpression -> rawArguments(element, colors, ::flag)
+                is KtCallExpression -> rawArguments(element, colors, foreignColorImported, ::flag)
                 is KtBinaryExpression -> element.right?.takeIf { isKeyframesTiming(element) }?.let(::flag)
             }
         }
@@ -51,11 +57,20 @@ object RawValueAnalyzer {
     }
 
     /** What a call flags: itself for a raw-value constructor, else the raw amounts among its arguments. */
-    private fun rawArguments(expression: KtCallExpression, colors: () -> ColorSources, flag: (PsiElement) -> Unit) {
+    private fun rawArguments(
+        expression: KtCallExpression,
+        colors: () -> ColorSources,
+        foreignColorImported: Boolean,
+        flag: (PsiElement) -> Unit,
+    ) {
         val name = calleeName(expression)
         when {
             name != null && name in RAW_VALUE_CONSTRUCTORS -> {
-                if (!isZeroConstruction(expression, name)) flag(expression)
+                if (isComposeConstructor(expression, name, foreignColorImported) &&
+                    !isZeroConstruction(expression, name)
+                ) {
+                    flag(expression)
+                }
             }
             name in LITERAL_ARGUMENT_CALLS -> expression.valueArguments
                 .mapNotNull { it.getArgumentExpression() }
@@ -75,6 +90,16 @@ object RawValueAnalyzer {
                     .forEach(flag)
             }
         }
+    }
+
+    /**
+     * True unless the call is some other type of the same name: a qualified one must be in the constructor's Compose
+     * package (`java.awt.Color(…)` isn't), and a bare `Color` in a file that imports another `Color` is that one.
+     */
+    private fun isComposeConstructor(call: KtCallExpression, name: String, foreignColorImported: Boolean): Boolean {
+        if (!isMemberCall(call)) return name != COLOR_OWNER || !foreignColorImported
+        val receiver = (call.parent as KtQualifiedExpression).receiverExpression
+        return qualifiedName(receiver) == CONSTRUCTOR_PACKAGES[name]
     }
 
     /** `<x>.dp`, `<x>.sp` or `<x>.em`, unless `<x>` is a zero literal (`0.dp`, `0.0F.em`). */

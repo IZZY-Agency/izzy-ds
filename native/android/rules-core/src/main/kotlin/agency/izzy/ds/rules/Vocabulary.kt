@@ -7,10 +7,26 @@ package agency.izzy.ds.rules
 /** Unit extension properties that turn a number into a design value: `13.dp`, `14.sp`, `1.5.em`. */
 val RAW_UNIT_PROPERTIES = setOf("dp", "sp", "em")
 
-/** Constructors that build a design value from raw parts. One that builds a zero value is neutral: `Dp(0f)`. */
-val RAW_VALUE_CONSTRUCTORS = setOf(
-    "Dp", "TextUnit", "Color", "FontWeight", "FontFamily", "TextStyle", "SpanStyle", "CubicBezierEasing",
+/**
+ * Constructors that build a design value from raw parts, each with its Compose package. One that builds a zero value
+ * is neutral: `Dp(0f)`.
+ */
+val CONSTRUCTOR_PACKAGES = mapOf(
+    "Dp" to "androidx.compose.ui.unit",
+    "TextUnit" to "androidx.compose.ui.unit",
+    "Color" to "androidx.compose.ui.graphics",
+    "FontWeight" to "androidx.compose.ui.text.font",
+    "FontFamily" to "androidx.compose.ui.text.font",
+    "TextStyle" to "androidx.compose.ui.text",
+    "SpanStyle" to "androidx.compose.ui.text",
+    "CubicBezierEasing" to "androidx.compose.animation.core",
 )
+
+/** The names of [CONSTRUCTOR_PACKAGES]. */
+val RAW_VALUE_CONSTRUCTORS: Set<String> = CONSTRUCTOR_PACKAGES.keys
+
+/** Compose's `Color`: an import of any other `Color` makes a bare `Color(…)` not this one. */
+const val COMPOSE_COLOR = "androidx.compose.ui.graphics.Color"
 
 /**
  * Constructor parameters that carry no amount, as (position, name), so a zero construction may set them to anything:
