@@ -34,7 +34,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:leaks": "node test/leak-check/check.mjs",
-    "sync:plugin-skill": "node scripts/sync-plugin-skill.mjs"
+    "sync:plugin-skill": "node scripts/sync-plugin-skill.mjs",
+    "build:native:ios": "scripts/build-native-ios.sh"
   },
   "dependencies": {
     "@csstools/css-tokenizer": "4.0.2",
