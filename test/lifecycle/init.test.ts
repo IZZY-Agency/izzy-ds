@@ -1675,6 +1675,32 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     expect(deadPointers(readerTexts(plan))).toEqual([]);
   });
 
+  // issue #97 finding 4: adopt --import (and adopt --home) plan the same gap and note through the same function, at the
+  // level adopt starts at: observe takes gaps, and adopt --baseline keeps them, so the check passes at baseline too
+  it.each([
+    ['adopt --import', false, '--import'],
+    ['adopt --home', true, '--home'],
+  ])('%s writes the gap at observe and the note, naming its own command', async (_name, consumer, flag) => {
+    const r = consumer ? consumerRepo() : await fixtureRepo();
+    const plan = await setup(r, consumer ? consumerOpts({ mode: 'adopt' }) : { mode: 'adopt' }, [webStub(uncoveredSteps), iosStub()]);
+    const config = createdConfig(plan);
+    expect(config.platforms.web).toMatchObject({ level: 'observe', gaps: [{ unit: UNCOVERED.unit, reason: UNCOVERED.reason }] });
+    expect(config.platforms.ios).toMatchObject({ level: 'observe', gaps: [] });
+    expect(config.core).toMatchObject({ level: 'observe', gaps: [] });
+    const note = plan.notes.find((n) => n.includes(UNCOVERED.note));
+    expect(note, plan.notes.join('\n')).toBeDefined();
+    expect(note).toContain(UNCOVERED.unit);
+    expect(note).not.toContain('init');
+    const launcher = `npx izzy-ds@${VERSION}`;
+    expect(note).toContain(`run ${launcher} adopt ${flag} again with the flags you gave it`);
+    expect(note).toContain(`${launcher} adopt --baseline`);
+    const printed = /run (\S+ \S+) adopt --level (\S+) --reason "([^"]+)"/.exec(note!);
+    expect(printed?.[1]).toBe(launcher);
+    expect(printed?.[2]).toBe('web=strict');
+    expect(await renderPlanDiff(r.root, plan)).toContain(UNCOVERED.note);
+    expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
   it('keeps a platform strict, with no gap and no note, when its install reports nothing uncovered', async () => {
     const plan = await setup(await fixtureRepo(), { mode: 'init' }, [webStub(), iosStub()]);
     expect(createdConfig(plan).platforms.web).toMatchObject({ level: 'strict', gaps: [] });

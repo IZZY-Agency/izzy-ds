@@ -19,7 +19,7 @@ import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
 import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
-import type { PlanStep } from '../core/seams.js';
+import type { PlanStep, UncoveredUnit } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { RESOLVER_PATH } from '../tokens/resolver.js';
 import { loadExpectedCases } from '../tokens/expected-output.js';
@@ -508,6 +508,27 @@ async function draftConfigOf(
 }
 
 /**
+ * The plan's note for a platform whose install can't run some unit, which a config this plan creates lists as a gap
+ * (excusePlatformUnits): one function for `init` and `adopt` (issue #97 finding 4). A platform at strict, which refuses
+ * gaps and would block the first check, is set up at the level it can meet (design §7.1): init's at baseline; adopt's
+ * stays at observe, and `adopt --baseline` keeps the gap. The note names the command that sets the project up again and
+ * the raise that removes the gap.
+ */
+function uncoveredNote(platform: Platform, uncovered: readonly UncoveredUnit[], mode: SetupOptions['mode'], consumer: boolean, cli: string): string {
+  const units = uncovered.map((u) => u.unit).join(', ');
+  const notes = uncovered.map((u) => u.note).join(' ');
+  const raise = `run ${cli} adopt --level ${platform}=strict --reason "<who>: <why>" to plan the raise; applying that plan removes the gap from platforms.${platform}.gaps and sets platforms.${platform}.level to "strict".`;
+  if (mode === 'init') {
+    return `${platform} is set up at level baseline, not strict, with a gap for ${units}. ${notes} Then run ${cli} init --scaffold again with the flags you gave it and apply its plan. Then run ${cli} check over the whole repository, and ${raise}`;
+  }
+  return (
+    `${platform} is set up at level observe with a gap for ${units}, which ${cli} adopt --baseline keeps. ${notes} ` +
+    `Then run ${cli} adopt ${consumer ? '--home' : '--import'} again with the flags you gave it and apply its plan. ` +
+    `Once ${platform} is at level baseline, run ${cli} check over the whole repository, and ${raise}`
+  );
+}
+
+/**
  * The refusal of a home or `both` scaffold without PRODUCT.md (design §9.1 step 3: impeccable's init writes it before the
  * scaffold). Example finding 7: true for an agent and for a person at a terminal alike, as /impeccable init is a skill
  * typed in the agent's chat, which the wire's apply installed, never a shell command.
@@ -654,12 +675,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       }
       try {
         configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
-        // a platform with a unit its install can't run is set up at the level it can meet (design §7.1), not at strict,
-        // which would block the first check on it and refuses gaps. Only a config created now at strict is lowered.
-        if (uncovered !== undefined && uncovered.length > 0 && level === 'strict') {
+        if (uncovered !== undefined && uncovered.length > 0) {
           configStep.contents = excusePlatformUnits(configStep.contents, s.platform, uncovered);
-          const raise = `Then run ${cli} init --scaffold again with the flags you gave it and apply its plan. Then run ${cli} check over the whole repository, and run ${cli} adopt --level ${s.platform}=strict --reason "<who>: <why>" to plan the raise; applying that plan removes the gap from platforms.${s.platform}.gaps and sets platforms.${s.platform}.level to "strict".`;
-          notes.push(`${s.platform} is set up at level baseline, not strict, with a gap for ${uncovered.map((u) => u.unit).join(', ')}. ${uncovered.map((u) => u.note).join(' ')} ${raise}`);
+          notes.push(uncoveredNote(s.platform, uncovered, opts.mode, consumer, cli));
         }
       } catch (e) {
         if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);

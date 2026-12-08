@@ -859,7 +859,7 @@ FAIL     web/copy-emoji  src/i18n/en.json:3  "/nav/home" (en) has an emoji ("üè
 FAIL     web/copy-exclamation  src/i18n/en.json:4  "/nav/save" (en) has an exclamation mark ("!"): state it plainly  [05c3097419d7]
 ```
 
-**Adopting on an existing project.** Fix what you can. A project that `adopt` set up has every level at `observe`: `npx --no-install izzy-ds adopt --baseline --reason "<who>: <why>"` plans recording today's findings in the baseline and moving those scopes to `baseline`, and `apply` applies the plan. Once a baseline exists, accept what is left into it one finding at a time, with who decided and why. The id is the one in brackets at the end of the finding's line:
+**Adopting on an existing project.** Fix what you can. A project that `adopt` set up has every level at `observe`: `npx --no-install izzy-ds adopt --baseline --reason "<who>: <why>"` plans recording today's findings in the baseline and moving those scopes to `baseline`, and `apply` applies the plan. A React or Vite app without Storybook has nothing to render component states with: `adopt --import` gives web a gap for `web:rendered:setup` at `observe`, and its plan's note says so; the baseline keeps that gap, so the unit doesn't block `check` at `baseline`. Once a baseline exists, accept what is left into it one finding at a time, with who decided and why. The id is the one in brackets at the end of the finding's line:
 
 ```sh
 npx --no-install izzy-ds check --accept 88232d08ad66 --reason "Design team: the shadcn/ui Button, kept until it is restyled"
