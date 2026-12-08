@@ -26,6 +26,7 @@ import {
   mkdirSafe, readBytesCapped, readTextCapped, readTextHeadSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
 } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
+import { shellWord } from '../../../lifecycle/shell.js';
 import type { IosDeps } from '../deps.js';
 import type { ExecResult } from '../exec.js';
 import type { IosOptions } from '../options.js';
@@ -235,13 +236,17 @@ function pinsOf(doc: unknown): Pin[] | undefined {
 }
 
 /** Why the build can't run without fetching, or undefined when every package the project pins is checked out. */
-async function packagesMissing(root: string, options: IosOptions): Promise<string | undefined> {
-  const container = options.workspace ?? options.project;
+async function packagesMissing(root: string, options: IosOptions, developerDir: string): Promise<string | undefined> {
   const resolvedRel = options.workspace !== undefined
     ? `${options.workspace}/xcshareddata/swiftpm/Package.resolved`
     : `${options.project}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`;
-  const flag = options.workspace !== undefined ? '-workspace' : '-project';
-  const resolve = `\`xcodebuild -resolvePackageDependencies ${flag} ${container} -clonedSourcePackagesDirPath ${CATALOG_SOURCE_PACKAGES}\``;
+  // Pasted into fish, zsh or bash: `env` sets the gate's own Xcode in all three. xcodebuild takes a workspace only with a
+  // scheme (Xcode 27.0), here the first the gate builds.
+  const words = [
+    '-resolvePackageDependencies', ...(options.workspace !== undefined ? ['-workspace', options.workspace, '-scheme', options.catalogBuilds[0]!.scheme] : ['-project', options.project]),
+    '-clonedSourcePackagesDirPath', CATALOG_SOURCE_PACKAGES,
+  ];
+  const resolve = `\`env DEVELOPER_DIR=${shellWord(developerDir)} xcodebuild ${words.map(shellWord).join(' ')}\``;
   const read = async (rel: string, max: number): Promise<string | undefined> => {
     try {
       const { text, tooLarge } = await readTextCapped(root, rel, max);
@@ -395,7 +400,7 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   }
   const env = toolEnv(developerDir, deps.env);
 
-  const missing = await packagesMissing(root, options).catch((err: unknown) => (err as Error).message);
+  const missing = await packagesMissing(root, options, developerDir).catch((err: unknown) => (err as Error).message);
   if (missing !== undefined) return [errorUnit(missing)];
 
   // The committed catalogs, read capped; one that can't be read is its own error unit and the others go on (I22).
@@ -531,6 +536,7 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   }
 }
 
+/** Best effort: a note of the build's time that can't be written never replaces the build's own result. */
 async function writeTimings(root: string, ms: number): Promise<void> {
-  await writeFileSafe(root, `${CATALOG_GATE_DIR}/timings.json`, `${JSON.stringify({ buildSeconds: Math.round(ms / 100) / 10 })}\n`);
+  await writeFileSafe(root, `${CATALOG_GATE_DIR}/timings.json`, `${JSON.stringify({ buildSeconds: Math.round(ms / 100) / 10 })}\n`).catch(() => undefined);
 }

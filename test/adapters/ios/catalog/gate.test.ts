@@ -9,6 +9,7 @@ import type { Exec, ExecResult } from '../../../../src/adapters/ios/exec.js';
 import { iosOptionsSchema, type IosOptions } from '../../../../src/adapters/ios/options.js';
 import type { AdapterContext } from '../../../../src/core/adapter.js';
 import type { Config } from '../../../../src/core/config.js';
+import { shellWord } from '../../../../src/lifecycle/shell.js';
 import { tempDir } from '../../../helpers/temp.js';
 
 // Test inputs: a temp repo holding the real xcstringstool output (test/fixtures/ios/catalogs/synced.xcstrings) as its
@@ -265,6 +266,16 @@ describe('runCatalogGate', () => {
     expect(unit!.findings.map((f) => f.rule)).toContain('ios/catalog-source-language');
     expect(unit!.findings.find((f) => f.rule === 'ios/catalog-source-language')!.message).toBe('the catalog\'s sourceLanguage is fr, but the project\'s sourceLocale is en');
     expect(unit!.findings.filter((f) => f.rule === 'ios/catalog-untranslated')).toEqual([]);
+  });
+
+  it.each([['a failed build', { ...ok(), code: 65, stderr: 'error: test input\n' }, 'exited 65'], ['a good one', ok(), undefined]])('(J14) timings that can\'t be written never replace the result of %s', async (_, build, detail) => {
+    const root = repo();
+    mkdirSync(path.join(root, CATALOG_GATE_DIR, 'timings.json'), { recursive: true }); // a folder in its place: the write throws
+    const units = await runCatalogGate(ctx(root), deps(tools(root, { build }).exec));
+    expect(units).toHaveLength(1);
+    expect(units[0]!.outcome).toBe(detail === undefined ? 'pass' : 'error');
+    if (detail !== undefined) expect(units[0]!.detail).toContain(detail);
+    expect(runFolders(root)).toEqual([]);
   });
 
   it('writes the summed build time', async () => {
@@ -649,6 +660,16 @@ describe('offline packages (I07)', () => {
     expect(units[0]!.detail).toContain('swift-tagged');
     expect(units[0]!.detail).toContain(`xcodebuild -resolvePackageDependencies -project ios/App.xcodeproj -clonedSourcePackagesDirPath ${CATALOG_SOURCE_PACKAGES}`);
     expect(calls).toEqual([]);
+  });
+
+  it('(J11) the printed command quotes a path with spaces, names the scheme a workspace needs, and runs the gate\'s Xcode', async () => {
+    const root = repo();
+    mkdirSync(path.join(root, 'ios/My App.xcworkspace/xcshareddata/swiftpm'), { recursive: true });
+    writeFileSync(path.join(root, 'ios/My App.xcworkspace/xcshareddata/swiftpm/Package.resolved'), JSON.stringify({ originHash: 'x', pins: [pin], version: 3 }));
+    const d = deps(tools(root).exec);
+    const options: IosOptions = { ...OPTIONS, workspace: 'ios/My App.xcworkspace', catalogBuilds: [{ scheme: "My App's scheme", destination: 'generic/platform=iOS Simulator' }] };
+    const units = await runCatalogGate(ctx(root, ['en'], options), d);
+    expect(units[0]!.detail).toContain(`\`env DEVELOPER_DIR=${shellWord(realpathSync(d.env.DEVELOPER_DIR!))} xcodebuild -resolvePackageDependencies -workspace 'ios/My App.xcworkspace' -scheme 'My App'\\''s scheme' -clonedSourcePackagesDirPath ${CATALOG_SOURCE_PACKAGES}\``);
   });
 
   it('a checkout at another revision is refused', async () => {
