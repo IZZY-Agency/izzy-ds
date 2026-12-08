@@ -357,4 +357,20 @@ class TokenUseResolutionTest {
 
         assertEquals(listOf("loadGap()", "remember(key, calc)"), found)
     }
+
+    @Test
+    fun `N11 reads a fully qualified SolidColor as Compose's, at a site and at construction`() {
+        // test input
+        val found = flagged(
+            """
+            fun a() = Modifier.background(androidx.compose.ui.graphics.SolidColor(DsColor.textDefault))
+            fun b(): Brush {
+                val brush = androidx.compose.ui.graphics.SolidColor(loadColor())
+                return brush
+            }
+            """,
+        )
+
+        assertEquals(listOf("loadColor()"), found)
+    }
 }

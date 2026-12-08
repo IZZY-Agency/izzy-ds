@@ -311,8 +311,12 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun isGradient(callee: Callee): Boolean =
         callee.simpleName in BRUSH_GRADIENTS && callee.isMemberOf(BRUSH_OWNER.first, BRUSH_OWNER.second, callee.simpleName)
 
-    private fun isSolidColor(callee: Callee): Boolean =
-        callee.receiver == null && callee.names(SOLID_COLOR.first, SOLID_COLOR.second)
+    /** Compose's `SolidColor(…)`: bare, imported (an alias too) or written with its package. */
+    private fun isSolidColor(callee: Callee): Boolean {
+        val receiver = callee.receiver
+        return (receiver == null || (receiver is Path.Static && receiver.isPackage)) &&
+            callee.names(SOLID_COLOR.first, SOLID_COLOR.second)
+    }
 
     /**
      * A gradient's colours: the `colors`/`colorStops` argument (named, or the first positional one, or every
