@@ -263,7 +263,8 @@ internal class NumericAliases(private val names: Names) {
     }
 
     private fun literalOf(start: KtNameReferenceExpression): KtExpression? {
-        val chain = ArrayList<KtProperty>()
+        val chain = ArrayList<KtProperty>() // in order, to cache the result along it
+        val inChain = HashSet<KtProperty>() // membership, so a cycle check costs the same at any length
         var reference = start
         var result: KtExpression? = null
         while (true) {
@@ -272,8 +273,9 @@ internal class NumericAliases(private val names: Names) {
                 result = literals[declaration]
                 break
             }
-            if (declaration in chain || declaration.isVar || declaration.hasDelegate() || declaration.getter != null) break
+            if (declaration in inChain || declaration.isVar || declaration.hasDelegate() || declaration.getter != null) break
             chain += declaration
+            inChain += declaration
             val initializer = declaration.initializer
             if (isNumericLiteral(initializer)) {
                 result = initializer

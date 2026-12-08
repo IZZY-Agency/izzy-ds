@@ -59,4 +59,18 @@ class RuleHandOverTest {
 
         assertEquals(listOf(RuleIds.RAW_VALUE to "12.dp"), found)
     }
+
+    @Test
+    fun `N20 follows a long numeric alias chain once, to its literal`() {
+        // test input: p0 is a raw number, each p(i) names p(i-1), and the shape names the last
+        val n = 20_000
+        val chain = (1..n).joinToString("\n") { "    val p$it = p${it - 1}" }
+        val code = "@Composable fun f() {\n    val p0 = 50\n$chain\n    Box(Modifier.clip(RoundedCornerShape(p$n)))\n}\n"
+
+        val started = System.nanoTime()
+        val found = combined(code)
+        println("N20 timing: $n aliases, ${(System.nanoTime() - started) / 1_000_000} ms")
+
+        assertEquals(listOf(RuleIds.RAW_VALUE to "50"), found)
+    }
 }
