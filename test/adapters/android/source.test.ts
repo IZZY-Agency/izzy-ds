@@ -12,7 +12,7 @@ import type { JavaCandidate } from '../../../src/adapters/android/java.js';
 import { javaLauncherName } from '../../../src/adapters/android/java.js';
 import { androidOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { renderDetektYaml } from '../../../src/adapters/android/detekt-config.js';
-import { detektArgs, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
+import { COMMAND_CHARS_WIN32, detektArgs, detektChunks, INPUT_BYTES_POSIX, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
 import { COMPOSE_LINTS_IDS } from '../../../src/adapters/android/suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, type Engine, type ExternalTool } from '../../../src/adapters/android/tools.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -80,10 +80,25 @@ function sarif(results: Res[]): string {
           message: { text: r.message ?? 'test input message' },
           ruleId: `detekt.${r.rule}`,
         })),
-        tool: { driver: { name: 'detekt' } },
+        tool: { driver: { name: 'detekt', [ENGINE_DRIVER]: true } },
       },
     ],
   });
+}
+// The fake runner replaces a driver marked ENGINE_DRIVER with the driver the engine that ran writes (S01 probe,
+// test/fixtures/android/reports/real): 1.23.8 names its version and a fixed list of its own rule sets; 2.0.0-alpha.6
+// names no version and lists the rules it loaded, so the kit's rules are there. Test inputs.
+const ENGINE_DRIVER = 'izzyTestEngineDriver';
+function engineDriver(engine: Engine): Record<string, unknown> {
+  return engine === 'v1'
+    ? { fullName: 'detekt', name: 'detekt', organization: 'detekt', rules: [{ id: 'detekt.style.MagicNumber' }], semanticVersion: '1.23.8', version: '1.23.8' }
+    : { name: 'detekt', organization: 'detekt', rules: [{ id: 'detekt.IzzyDs.DsTokenUse' }, { id: 'detekt.IzzyDs.DsUnparsableSource' }] };
+}
+function stampDriver(text: string, engine: Engine): string {
+  if (!text.includes(`"${ENGINE_DRIVER}":true`)) return text;
+  const doc = JSON.parse(text) as { runs: { tool: { driver: unknown } }[] };
+  for (const r of doc.runs) r.tool.driver = engineDriver(engine);
+  return JSON.stringify(doc);
 }
 
 interface Call { cmd: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv | undefined; timeoutMs: number }
@@ -113,7 +128,7 @@ function fake(o: FakeOptions = {}): { run: Runner; calls: Call[] } {
       const out = path.resolve(opts.cwd, report);
       if (reply.sarif !== null) {
         mkdirSync(path.dirname(out), { recursive: true });
-        writeFileSync(out, reply.sarif ?? sarif([]));
+        writeFileSync(out, stampDriver(reply.sarif ?? sarif([]), engine));
       }
       if (reply.timedOut) return ok({ code: null, timedOut: true });
       return ok({ code: reply.code ?? 0, stderr: reply.stderr ?? '' });
@@ -729,5 +744,135 @@ describe('renderDetektYaml', () => {
   });
   it('the same text for both engines', () => {
     expect(renderDetektYaml(REGISTRY, fixtureRoles(), options, 'v1')).toBe(renderDetektYaml(REGISTRY, fixtureRoles(), options, 'v2'));
+  });
+});
+
+describe('runAndroidSource: what a detekt report must prove (review codex-1)', () => {
+  const SCREEN = 'app/src/main/kotlin/demo/Screen.kt';
+  const CLEAN = 'app/src/main/kotlin/demo/Clean.kt';
+  const MODERN = 'app/src/main/kotlin/demo/Modern.kt';
+  const kotlinUnits = (units: CheckUnitResult[]) => units.filter((u) => u.unit.startsWith('android:source:detekt:'));
+
+  it('S01: a report that is not what the pinned engine writes is an error for the chunk, never a clean result', async () => {
+    project();
+    const otherTool = JSON.stringify({ version: '2.1.0', runs: [{ results: [], tool: { driver: { name: 'ktlint', version: '1.23.8' } } }] });
+    const wrongVersion = JSON.stringify({ version: '2.1.0', runs: [{ results: [], tool: { driver: { name: 'detekt', version: '1.23.7', semanticVersion: '1.23.7' } } }] });
+    const noResults = JSON.stringify({ version: '2.1.0', runs: [{ tool: { driver: { name: 'detekt', version: '1.23.8' } } }] });
+    const twoRuns = JSON.stringify({ version: '2.1.0', runs: [JSON.parse(wrongVersion).runs[0], JSON.parse(wrongVersion).runs[0]] });
+    for (const text of ['{"runs":[]}', '{}', otherTool, wrongVersion, noResults, twoRuns]) {
+      const { run } = fake({ detekt: () => ({ code: 0, sarif: text }) });
+      const units = await runAndroidSource(ctx(), deps(run));
+      expect(kotlinUnits(units).filter((u) => u.outcome === 'pass'), text).toEqual([]);
+      expect(byUnit(units, `android:source:detekt:${CLEAN}`), text).toMatchObject({ outcome: 'error' });
+      expect(byUnit(units, 'android:source:detekt')?.detail, text).toMatch(/not a report detekt 1\.23\.8 writes/);
+    }
+  });
+
+  it('S01: a 2.0.0-alpha.6 report that lists none of the kit rules is an error (that engine lists the rules it loaded)', async () => {
+    project();
+    write('app/src/main/kotlin/demo/A,B.kt', KT);
+    const composeOnly = JSON.stringify({ version: '2.1.0', runs: [{ results: [], tool: { driver: { name: 'detekt', rules: [{ id: 'detekt.Compose.ModifierMissing' }] } } }] });
+    const { run } = fake({ detekt: (engine) => (engine === 'v2' ? { code: 0, sarif: composeOnly } : {}) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/A,B.kt')).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, 'android:source:detekt')?.detail).toMatch(/lists none of the izzy-ds rules/);
+    expect(byUnit(units, `android:source:detekt:${CLEAN}`)).toMatchObject({ outcome: 'pass' });
+  });
+
+  it('S02: a result for a file of another chunk makes that chunk\'s report invalid and routes nothing', async () => {
+    roles();
+    cacheTools();
+    makeJdk();
+    const names = Array.from({ length: 401 }, (_, i) => `app/src/main/kotlin/many/F${String(i).padStart(4, '0')}.kt`);
+    for (const n of names) write(n, KT);
+    const last = names.at(-1)!;
+    const { run, calls } = fake({
+      detekt: (engine, files) =>
+        engine === 'v1' && !files.includes(last)
+          ? { code: 2, sarif: sarif([{ rule: 'IzzyDs.DsRawValue', file: last, line: 2 }, { rule: 'IzzyDs.DsUnparsableSource', file: last }]) }
+          : {},
+    });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(detektCalls(calls).map((c) => engineOf(c.args[1]!))).toEqual(['v1', 'v1']);
+    expect(byUnit(units, `android:source:detekt:${last}`)).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(byUnit(units, `android:source:detekt:${names[0]}`)).toMatchObject({ outcome: 'error' });
+    expect(kotlinUnits(units).filter((u) => u.outcome === 'error')).toHaveLength(400);
+    expect(byUnit(units, 'android:source:detekt')?.detail).toContain(`names ${last}, which was not in that chunk`);
+  });
+
+  it('S03: a finding that cannot be placed makes the chunk incomplete: no pass, own findings stay fail', async () => {
+    project();
+    for (const lost of ['IzzyDs.DsTokenUse', 'IzzyDs.DsUnparsableSource']) {
+      const { run } = fake({
+        detekt: () => ({ code: 2, sarif: sarif([{ rule: lost, file: 'app/src/main/kotlin/demo/Gone.kt' }, { rule: 'IzzyDs.DsRawValue', file: SCREEN, line: 3 }]) }),
+      });
+      const units = await runAndroidSource(ctx(), deps(run));
+      expect(byUnit(units, `android:source:detekt:${SCREEN}`), lost).toMatchObject({ outcome: 'fail' });
+      for (const f of [CLEAN, MODERN]) {
+        const u = byUnit(units, `android:source:detekt:${f}`)!;
+        expect(u.outcome, lost).toBe('error');
+        expect(u.detail).toMatch(/could not be placed.*Gone\.kt/s);
+      }
+      expect(byUnit(units, 'android:source:paths'), lost).toMatchObject({ outcome: 'error' });
+    }
+  });
+
+  it('S04: eligibility is judged on the argument as passed, ./<path>: a root-level " Screen.kt" goes to 1.23.8', async () => {
+    roles();
+    cacheTools();
+    makeJdk();
+    write(' Lead.kt', KT);
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx({ cfg: config({}, {}, { source: ['*.kt'] }) }), deps(run));
+    expect(detektCalls(calls).map((c) => engineOf(c.args[1]!))).toEqual(['v1']);
+    expect(flag(detektCalls(calls)[0]!.args, '--input')).toBe('./ Lead.kt');
+    expect(byUnit(units, 'android:source:detekt: Lead.kt')).toMatchObject({ outcome: 'pass', detail: 'engine: detekt 1.23.8' });
+  });
+
+  it.skipIf(process.platform === 'win32')('S04: a parser fallback 2.0.0-alpha.6 cannot be given is a per-file rename error; the rest keep their results', async () => {
+    project();
+    const colon = 'app/src/main/kotlin/demo/Modern:Screen.kt';
+    write(colon, KT);
+    const { run, calls } = fake({ detekt: (engine) => (engine === 'v1' ? { code: 2, sarif: sarif([{ rule: 'IzzyDs.DsUnparsableSource', file: colon }]) } : {}) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(detektCalls(calls).map((c) => engineOf(c.args[1]!))).toEqual(['v1']);
+    expect(byUnit(units, `android:source:detekt:${colon}`)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/rename/) });
+    expect(byUnit(units, `android:source:detekt:${CLEAN}`)).toMatchObject({ outcome: 'pass' });
+  });
+
+  it('S04: an engine whose arguments cannot be built loses no completed result', async () => {
+    project();
+    write('app/src/main/kotlin/demo/A,B.kt', KT);
+    const { run } = fake();
+    const bad = path.join(cache, `rules${path.delimiter}v2.jar`);
+    const units = await runAndroidSource(ctx(), deps(run, { rulesJar: async (e) => (e === 'v1' ? RULES_V1() : bad) }));
+    expect(byUnit(units, `android:source:detekt:${CLEAN}`)).toMatchObject({ outcome: 'pass' });
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/A,B.kt')).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, 'android:source:detekt')?.detail).toMatch(/can't carry/);
+  });
+});
+
+describe('detektChunks (S11)', () => {
+  const fixed = ['-jar', '/tools/detekt-cli.jar', '--input', '', '--config', './c.yml'];
+  it('caps a chunk by file count and by the bytes of the joined --input on POSIX', () => {
+    const long = Array.from({ length: 300 }, (_, i) => `${'d'.repeat(380)}/F${String(i).padStart(4, '0')}.kt`);
+    const { chunks, tooLong } = detektChunks(long, { cmd: '/jdk/bin/java', fixedArgs: fixed, platform: 'linux' });
+    expect(tooLong).toEqual([]);
+    expect(chunks.flat()).toEqual(long);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) expect(Buffer.byteLength(c.map((f) => `./${f}`).join(','))).toBeLessThanOrEqual(INPUT_BYTES_POSIX);
+    const many = Array.from({ length: 801 }, (_, i) => `F${i}.kt`);
+    expect(detektChunks(many, { cmd: 'java', fixedArgs: fixed, platform: 'linux' }).chunks.map((c) => c.length)).toEqual([400, 400, 1]);
+  });
+  it('caps the whole command line on Windows, and a single path over the cap is its own error', () => {
+    const files = Array.from({ length: 400 }, (_, i) => `app/src/main/kotlin/com/example/feature/deep/package/name/presentation/ui/Screen${i}.kt`);
+    const { chunks } = detektChunks(files, { cmd: 'C:\\jdk\\bin\\java.exe', fixedArgs: fixed, platform: 'win32' });
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) {
+      const line = ['C:\\jdk\\bin\\java.exe', ...fixed.map((a) => (a === '' ? c.map((f) => `./${f}`).join(';') : a))].map((a) => a.length + 3).reduce((a, b) => a + b, 0);
+      expect(line).toBeLessThanOrEqual(COMMAND_CHARS_WIN32);
+    }
+    const huge = `${'x'.repeat(COMMAND_CHARS_WIN32)}.kt`;
+    expect(detektChunks(['A.kt', huge], { cmd: 'java', fixedArgs: fixed, platform: 'win32' })).toEqual({ chunks: [['A.kt']], tooLong: [huge] });
   });
 });

@@ -131,6 +131,79 @@ async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<string[
 
 type Java = { bin: string; home: string } | { problem: string };
 
+/** One chunk of one engine: its report's findings (with the results of the run that could not be placed), or why it proves nothing. */
+type Chunk = { files: string[]; findings: ToolFinding[]; lost: string[] } | { files: string[]; problem: string };
+
+/**
+ * Why `text` is not a SARIF report the pinned engine writes, or null. Both engines write one run whose tool driver is
+ * named `detekt` and which holds a `results` array (test/fixtures/android/reports/real). 1.23.8 names its version; its
+ * driver rule list is fixed (its own rule sets, whatever plugins ran). 2.0.0-alpha.6 names no version, and its rule
+ * list is the rules it loaded, so it must name the kit's (evidence: the S01 probe in the ledger of PR #108).
+ */
+export function detektReportProblem(text: string, engine: Engine, version: string): string | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch (err) {
+    return `not JSON (${errorText(err)})`;
+  }
+  const rec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!rec(doc) || !Array.isArray(doc.runs)) return 'it has no runs array';
+  if (doc.runs.length !== 1) return `it holds ${doc.runs.length} runs, not the one run detekt writes`;
+  const run: unknown = doc.runs[0];
+  const driver = rec(run) && rec(run.tool) && rec(run.tool.driver) ? run.tool.driver : undefined;
+  if (!rec(run) || driver === undefined) return 'its run names no tool driver';
+  if (driver.name !== 'detekt') return `its run is from ${JSON.stringify(driver.name)}, not detekt`;
+  if (!Array.isArray(run.results)) return 'its run has no results array';
+  if (engine === 'v1') {
+    if (driver.version !== version) return `its driver names version ${JSON.stringify(driver.version)}, not ${version}`;
+  } else {
+    const ids = Array.isArray(driver.rules) ? driver.rules.map((r: unknown) => (rec(r) ? r.id : undefined)) : [];
+    if (!ids.some((id) => typeof id === 'string' && id.startsWith('detekt.IzzyDs.'))) return 'its driver lists none of the izzy-ds rules, so the kit\'s rules JAR was not loaded';
+  }
+  return null;
+}
+
+// Platform limits for one detekt command line, with a margin (S11). Linux: "the limit per string is 32 pages (the
+// kernel constant MAX_ARG_STRLEN)", 131,072 bytes, and the whole argv and environment share at least 32 pages and
+// usually a quarter of the stack limit (execve(2), "Limits on size of arguments and environment"); macOS: ARG_MAX,
+// 1 MiB for argv and environment together (execve(2) E2BIG, `getconf ARG_MAX`). The joined --input is the one long
+// argument, so on POSIX it is capped. Windows: "The maximum length of this string is 32,767 characters" for the
+// whole command line (CreateProcessW, lpCommandLine); every argument is counted with its quotes and a space.
+export const INPUT_BYTES_POSIX = 96 * 1024;
+export const COMMAND_CHARS_WIN32 = 30_000;
+
+/**
+ * Splits `files` into chunks of at most CHUNK_SIZE files whose command line stays under the platform's limits.
+ * `fixedArgs` are the run's other arguments (the `--input` value empty). A file whose own argument is over the cap
+ * goes to `tooLong`, never into a chunk.
+ */
+export function detektChunks(files: string[], o: { cmd: string; fixedArgs: string[]; platform: NodeJS.Platform }): { chunks: string[][]; tooLong: string[] } {
+  const win = o.platform === 'win32';
+  const cost = (f: string) => (win ? `./${f}`.length : Buffer.byteLength(`./${f}`)) + 1; // the value and one separator
+  const budget = win ? COMMAND_CHARS_WIN32 - [o.cmd, ...o.fixedArgs].reduce((n, a) => n + a.length + 3, 0) : INPUT_BYTES_POSIX + 1;
+  const chunks: string[][] = [];
+  const tooLong: string[] = [];
+  let current: string[] = [];
+  let used = 0;
+  for (const f of files) {
+    const c = cost(f);
+    if (c > budget) {
+      tooLong.push(f);
+      continue;
+    }
+    if (current.length === CHUNK_SIZE || used + c > budget) {
+      chunks.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(f);
+    used += c;
+  }
+  if (current.length > 0) chunks.push(current);
+  return { chunks, tooLong };
+}
+
 class Stage {
   readonly ctx: AdapterContext<AndroidOptions>;
   readonly deps: SourceDeps;
@@ -212,42 +285,67 @@ class Stage {
     return rel;
   }
 
-  // Runs one engine over `files` in chunks; any chunk that fails fails the engine's run (its detail says which).
-  async runEngine(engine: Engine, files: string[], java: { bin: string }, ymlText: string): Promise<{ findings: ToolFinding[] } | { problem: string }> {
+  // Runs one engine over `files` in chunks (detektChunks). Each chunk stands alone: a chunk that could not run or whose
+  // report proves nothing is a problem for its own files, and the other chunks keep their results.
+  async runEngine(engine: Engine, files: string[], java: { bin: string }, ymlText: string): Promise<{ chunks: Chunk[]; tooLong: string[] }> {
     const label = engineLabel(engine, this.tools);
-    const yml = await this.yml(engine, ymlText);
-    const findings: ToolFinding[] = [];
-    const given = new Set(files);
     const seconds = this.ctx.options.timeouts.detektSeconds;
-    for (let i = 0; i * CHUNK_SIZE < files.length; i++) {
-      const chunk = files.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-      const prep = await this.prepare(engine);
-      if ('problem' in prep) return prep;
-      const sarif = `${this.runDir}/${engine}-${i}.sarif`;
-      const args = detektArgs(engine, { cli: prep.cli, files: chunk, yml, plugins: prep.plugins, realRoot: this.realRoot, sarif });
-      const r = await this.deps.run(java.bin, args, { cwd: this.realRoot, timeoutMs: seconds * 1000, env: this.deps.env });
+    const first = await this.prepare(engine);
+    if ('problem' in first) return { chunks: [{ files, problem: first.problem }], tooLong: [] };
+    const yml = await this.yml(engine, ymlText);
+    const fixed = (prep: { cli: string; plugins: string[] }, sarif: string) => {
+      try {
+        return detektArgs(engine, { cli: prep.cli, files: [], yml, plugins: prep.plugins, realRoot: this.realRoot, sarif });
+      } catch {
+        return [prep.cli, yml, ...prep.plugins, this.realRoot, sarif]; // detektArgs throws below, for the chunk
+      }
+    };
+    const { chunks, tooLong } = detektChunks(files, { cmd: java.bin, fixedArgs: fixed(first, `${this.runDir}/${engine}-0000.sarif`), platform: process.platform });
+    const out: Chunk[] = [];
+    for (const [i, chunk] of chunks.entries()) {
       const where = `${label} on ${chunk.length} file(s) from ${chunk[0]}`;
-      if (r.timedOut) return { problem: `${where} timed out after ${seconds} s; raise platforms.android.options.timeouts.detektSeconds` };
-      if (r.code !== 0 && r.code !== 2) return { problem: `${where} exited with ${r.code ?? 'no code'}:\n${lastLines(r.stderr)}` };
-      let text: string;
-      try {
-        text = await readTextSafe(this.ctx.root, sarif);
-      } catch (err) {
-        return { problem: `${where} exited ${r.code} but wrote no report at ${sarif} (${errorText(err)})` };
-      }
-      let parsed: Parsed;
-      try {
-        parsed = await parseDetektSarif(text, { realRoot: this.realRoot, analysisBase: this.realRoot });
-      } catch (err) {
-        return { problem: `${where}: its report ${sarif} can't be read: ${errorText(err)}` };
-      }
-      this.collectPaths(label, parsed);
-      for (const f of parsed.findings) {
-        if (given.has(f.file)) findings.push(f);
-        else this.unresolved.push(`${label} reported ${f.file} (${f.ruleId}), a file it was not given`);
-      }
+      out.push(await this.runChunk(engine, chunk, i === 0 ? first : await this.prepare(engine), { java, yml, where, label, seconds, sarif: `${this.runDir}/${engine}-${String(i).padStart(4, '0')}.sarif` }));
     }
-    return { findings };
+    return { chunks: out, tooLong };
+  }
+
+  private async runChunk(
+    engine: Engine,
+    chunk: string[],
+    prep: { cli: string; plugins: string[] } | { problem: string },
+    o: { java: { bin: string }; yml: string; where: string; label: string; seconds: number; sarif: string },
+  ): Promise<Chunk> {
+    const { where, sarif } = o;
+    if ('problem' in prep) return { files: chunk, problem: prep.problem };
+    let args: string[];
+    try {
+      args = detektArgs(engine, { cli: prep.cli, files: chunk, yml: o.yml, plugins: prep.plugins, realRoot: this.realRoot, sarif });
+    } catch (err) {
+      return { files: chunk, problem: `${where}: ${errorText(err)}` };
+    }
+    const r = await this.deps.run(o.java.bin, args, { cwd: this.realRoot, timeoutMs: o.seconds * 1000, env: this.deps.env });
+    if (r.timedOut) return { files: chunk, problem: `${where} timed out after ${o.seconds} s; raise platforms.android.options.timeouts.detektSeconds` };
+    if (r.code !== 0 && r.code !== 2) return { files: chunk, problem: `${where} exited with ${r.code ?? 'no code'}:\n${lastLines(r.stderr)}` };
+    let text: string;
+    try {
+      text = await readTextSafe(this.ctx.root, sarif);
+    } catch (err) {
+      return { files: chunk, problem: `${where} exited ${r.code} but wrote no report at ${sarif} (${errorText(err)})` };
+    }
+    const shape = detektReportProblem(text, engine, engineVersion(this, engine));
+    if (shape !== null) return { files: chunk, problem: `${where}: its report ${sarif} is not a report detekt ${engineVersion(this, engine)} writes: ${shape}` };
+    let parsed: Parsed;
+    try {
+      parsed = await parseDetektSarif(text, { realRoot: this.realRoot, analysisBase: this.realRoot });
+    } catch (err) {
+      return { files: chunk, problem: `${where}: its report ${sarif} can't be read: ${errorText(err)}` };
+    }
+    this.collectPaths(o.label, parsed);
+    const given = new Set(chunk);
+    const foreign = parsed.findings.find((f) => !given.has(f.file));
+    if (foreign !== undefined) return { files: chunk, problem: `${where}: its report ${sarif} names ${foreign.file}, which was not in that chunk (${foreign.ruleId}), so the report is not this chunk's` };
+    const lost = [...parsed.unresolved.map((u) => `${u.detail} (${u.ruleId})`), ...parsed.outsideRoot.map((p) => `${p} (outside the repository)`)];
+    return { files: chunk, findings: parsed.findings, lost };
   }
 
   collectPaths(label: string, parsed: Parsed): void {
@@ -292,19 +390,17 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
   if ('problem' in java) return { units: [errorUnit('android:source:detekt', java.problem)], done };
   const ymlText = renderDetektYaml(ctx.registry, roles, ctx.options, 'v1');
 
-  // Routing by path first: a file detekt 1.23.8's command line can't carry goes straight to 2.0.0-alpha.6.
-  const v1Files = kotlin.filter((f) => carries('v1', f));
-  const direct = kotlin.filter((f) => !carries('v1', f));
-  for (const f of direct.filter((f) => !carries('v2', f))) {
-    units.push(
-      errorUnit(
-        `android:source:detekt:${f}`,
-        `this path holds "," or ";" or ends in a space (detekt ${engineVersion(stage, 'v1')} splits and trims its --input on them) and "${path.delimiter}" (detekt ${engineVersion(stage, 'v2')} splits its --input on it), so neither engine can be given it; rename the file`,
-      ),
-    );
-  }
+  // Routing by the argument as passed (`./<path>`): one detekt 1.23.8's command line can't carry goes straight to
+  // 2.0.0-alpha.6, and one that engine can't carry either is a per-file error.
+  const arg = (f: string) => `./${f}`;
+  const rename = (f: string, why: string) =>
+    units.push(errorUnit(`android:source:detekt:${f}`, `${why}, and "${path.delimiter}" (detekt ${engineVersion(stage, 'v2')} splits its --input on it), so it can't be given to that engine; rename the file`));
+  const v1Files = kotlin.filter((f) => carries('v1', arg(f)));
+  const direct = kotlin.filter((f) => !carries('v1', arg(f)));
+  for (const f of direct.filter((f) => !carries('v2', arg(f)))) rename(f, `this path holds "," or ";" or ends in a space (detekt ${engineVersion(stage, 'v1')} splits and trims its --input on them)`);
   const v1Label = engineLabel('v1', stage.tools);
   const v2Label = engineLabel('v2', stage.tools);
+  const problems: string[] = [];
   const finish = (file: string, found: ToolFinding[], detail: string) => {
     let findings: Finding[];
     try {
@@ -316,39 +412,50 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
     done.add(file);
     units.push(unit(`android:source:detekt:${file}`, findings.length > 0 ? 'fail' : 'pass', findings, detail));
   };
+  // Every file of the engine's run gets its unit here, except those `onUnparsable` takes; returns those files.
+  const settle = (engine: Engine, run: { chunks: Chunk[]; tooLong: string[] }, detail: (f: string) => string, onUnparsable: (f: string) => void) => {
+    const label = engineLabel(engine, stage.tools);
+    for (const f of run.tooLong) {
+      units.push(errorUnit(`android:source:detekt:${f}`, `this path is too long for one ${label} command line on this platform (see detektChunks); move or rename the file`));
+    }
+    for (const c of run.chunks) {
+      if ('problem' in c) {
+        problems.push(c.problem);
+        for (const f of c.files) units.push(errorUnit(`android:source:detekt:${f}`, `${label} did not check this file: its chunk failed (see android:source:detekt)`));
+        continue;
+      }
+      const unparsable = new Set(c.findings.filter((f) => f.ruleId === UNPARSABLE).map((f) => f.file));
+      const found = byFile(c.findings.filter((f) => f.ruleId !== UNPARSABLE));
+      for (const f of c.files) {
+        if (unparsable.has(f)) onUnparsable(f);
+        else if (c.lost.length > 0 && !found.has(f)) {
+          units.push(errorUnit(`android:source:detekt:${f}`, `a finding of this ${label} run could not be placed, so this file can't be shown clean: ${c.lost.join('; ')}`));
+        } else finish(f, found.get(f) ?? [], detail(f));
+      }
+    }
+  };
 
-  let toV2 = direct.filter((f) => carries('v2', f));
-  const directSet = new Set(toV2);
+  const directSet = new Set(direct.filter((f) => carries('v2', arg(f))));
+  const toV2 = [...directSet];
   if (v1Files.length > 0) {
     const v1 = await stage.runEngine('v1', v1Files, java, ymlText);
-    if ('problem' in v1) units.push(errorUnit('android:source:detekt', v1.problem));
-    else {
-      const unparsable = new Set(v1.findings.filter((f) => f.ruleId === UNPARSABLE).map((f) => f.file));
-      const found = byFile(v1.findings.filter((f) => f.ruleId !== UNPARSABLE));
-      for (const f of v1Files) if (!unparsable.has(f)) finish(f, found.get(f) ?? [], `engine: ${v1Label}`);
-      toV2 = [...toV2, ...v1Files.filter((f) => unparsable.has(f))];
-    }
+    settle('v1', v1, () => `engine: ${v1Label}`, (f) => {
+      if (carries('v2', arg(f))) toV2.push(f);
+      else rename(f, `detekt ${engineVersion(stage, 'v1')} could not parse this file and its path holds`);
+    });
   }
   if (toV2.length > 0) {
     const v2 = await stage.runEngine('v2', toV2, java, renderDetektYaml(ctx.registry, roles, ctx.options, 'v2'));
-    if ('problem' in v2) units.push(errorUnit('android:source:detekt', v2.problem));
-    else {
-      const unparsable = new Set(v2.findings.filter((f) => f.ruleId === UNPARSABLE).map((f) => f.file));
-      const found = byFile(v2.findings.filter((f) => f.ruleId !== UNPARSABLE));
-      for (const f of toV2) {
-        if (unparsable.has(f)) {
-          units.push(unit(`android:source:detekt:${f}`, 'not-run', [], `neither detekt ${engineVersion(stage, 'v1')} (Kotlin 2.0.21) nor ${engineVersion(stage, 'v2')} (Kotlin 2.4.10) could parse this file`));
-        } else {
-          const why = directSet.has(f) ? ` (its path holds "," or ";" or ends in a space, which detekt ${engineVersion(stage, 'v1')}'s --input splits or trims)` : '';
-          finish(f, found.get(f) ?? [], `engine: ${v2Label}${why}`);
-        }
-      }
-    }
+    const why = (f: string) => (directSet.has(f) ? ` (its path holds "," or ";" or ends in a space, which detekt ${engineVersion(stage, 'v1')}'s --input splits or trims)` : '');
+    settle('v2', v2, (f) => `engine: ${v2Label}${why(f)}`, (f) => {
+      units.push(unit(`android:source:detekt:${f}`, 'not-run', [], `neither detekt ${engineVersion(stage, 'v1')} (Kotlin 2.0.21) nor ${engineVersion(stage, 'v2')} (Kotlin 2.4.10) could parse this file`));
+    });
   }
+  if (problems.length > 0) units.push(errorUnit('android:source:detekt', problems.join('\n')));
   return { units, done };
 }
 
-const engineVersion = (stage: Stage, engine: Engine) => stage.tools.find((t) => t.id === 'detekt-cli' && t.engine === engine)?.version ?? engine;
+const engineVersion = (stage: { tools: readonly ExternalTool[] }, engine: Engine) => stage.tools.find((t) => t.id === 'detekt-cli' && t.engine === engine)?.version ?? engine;
 
 async function lintUnits(stage: Stage, xml: string[], kotlin: string[]): Promise<CheckUnitResult[]> {
   const { ctx, deps } = stage;

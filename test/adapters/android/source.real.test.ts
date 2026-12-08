@@ -64,7 +64,7 @@ describe.skipIf('skip' in ready)(title, () => {
     for (const d of [root, work]) rmSync(d, { recursive: true, force: true });
   });
 
-  it('runs detekt 1.23.8 with compose-rules 0.4.24, and 2.0.0-alpha.6 for a path 1.23.8 cannot be given', async () => {
+  it('runs detekt 1.23.8 with compose-rules 0.4.24, and 2.0.0-alpha.6 for a path 1.23.8 cannot be given (whose report, without the kit rules, is refused)', async () => {
     const registry: Registry = { version: 1, prefix: 'ds', tokens: [], generated: { web: [], ios: [], android: [] } };
     const options = { composeRules: true };
     const config = androidConfig({ platforms: { android: { level: 'strict', source: ['android/**/*.kt'], options } } });
@@ -85,15 +85,18 @@ describe.skipIf('skip' in ready)(title, () => {
     expect(jars).toEqual(expected);
     expect(calls.map((c) => c.code)).toEqual(process.platform === 'win32' ? [0, 2] : [0, 2, 0]);
     const at = (f: string) => units.find((u) => u.unit === `android:source:detekt:android/app/src/main/kotlin/demo/${f}`)!;
-    expect(units.filter((u) => u.outcome === 'error' || u.outcome === 'not-run')).toEqual([]);
+    // The stub JAR holds no rules, and 2.0.0-alpha.6 lists the rules it loaded: its real report names none of the
+    // kit's, so the file it was given is an error (S01). 1.23.8's rule list is fixed, so its run can't show it.
+    const v2Error = process.platform === 'win32' ? [] : ['android:source:detekt:android/app/src/main/kotlin/demo/Comma,Screen.kt', 'android:source:detekt'];
+    expect(units.filter((u) => u.outcome === 'error' || u.outcome === 'not-run').map((u) => u.unit).sort()).toEqual(v2Error.sort());
     for (const f of ['Screen.kt', 'Screen A.kt', 'Screen#1.kt', 'Screen%20A.kt', 'ui/sub/Nested.kt']) {
       expect(at(f)).toMatchObject({ outcome: 'fail', detail: 'engine: detekt 1.23.8' });
       expect(at(f).findings.map((x) => [x.rule, x.line])).toEqual([['android/compose-rules.ModifierMissing', 6]]);
     }
     expect(at('Clean.kt')).toMatchObject({ outcome: 'pass', detail: 'engine: detekt 1.23.8' });
     if (process.platform !== 'win32') {
-      expect(at('Comma,Screen.kt').detail).toMatch(/^engine: detekt 2\.0\.0-alpha\.6/);
-      expect(at('Comma,Screen.kt').findings.map((x) => [x.rule, x.line])).toEqual([['android/compose-rules.ModifierMissing', 6]]);
+      expect(at('Comma,Screen.kt').outcome).toBe('error');
+      expect(units.find((u) => u.unit === 'android:source:detekt')!.detail).toMatch(/is not a report detekt 2\.0\.0-alpha\.6 writes: its driver lists none of the izzy-ds rules/);
     }
   }, 300_000);
 });
