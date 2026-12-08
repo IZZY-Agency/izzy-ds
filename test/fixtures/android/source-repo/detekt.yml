@@ -1,0 +1,5 @@
+# test input: a project detekt config the stage must not read
+IzzyDs:
+  active: false
+processors:
+  active: false
