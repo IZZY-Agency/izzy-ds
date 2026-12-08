@@ -1,0 +1,136 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { resultFailures, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
+import { bootIfNeeded, findSimulator, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
+import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
+import { fakeExec, done } from './support.js';
+
+// Recorded on this Mac (Xcode 27.0, 2026-12-08) with `xcrun simctl list devices available --json`; the device ids,
+// paths, sizes and dates are replaced (test input), the rest is the tool's own output.
+const LIST = readFileSync('test/adapters/ios/rendered/fixtures/simctl-list-devices-available.json', 'utf8');
+const IPHONE_17 = '00000000-0000-4000-8000-000000000007';
+// Recorded the same day: `xcrun simctl boot <udid>` on a device another process had already booted.
+const ALREADY_BOOTED = 'An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to boot device in current state: Booted\n';
+const ENV = { DEVELOPER_DIR: '/test-input/Xcode.app/Contents/Developer' };
+
+describe('findSimulator', () => {
+  it('finds the pinned device in the pinned runtime from simctl’s real list', async () => {
+    const { exec, calls } = fakeExec(() => done(0, LIST));
+    expect(await findSimulator('iPhone 17', 'iOS 27.0', ENV, exec)).toEqual({ udid: IPHONE_17, state: 'Shutdown' });
+    expect(calls.map((c) => [c.file, c.args])).toEqual([['/usr/bin/xcrun', ['simctl', 'list', 'devices', 'available', '--json']]]);
+    expect(calls[0]!.opts.env).toEqual(ENV);
+  });
+
+  it('a device or runtime that is not there is an IosToolError naming both, and never creates one', async () => {
+    const { exec, calls } = fakeExec(() => done(0, LIST));
+    await expect(findSimulator('iPhone 99', 'iOS 27.0', ENV, exec)).rejects.toThrow(/no available simulator "iPhone 99" on iOS 27\.0/);
+    await expect(findSimulator('iPhone 17', 'iOS 26.0', ENV, exec)).rejects.toBeInstanceOf(IosToolError);
+    expect(calls.every((c) => c.args.slice(0, 2).join(' ') === 'simctl list')).toBe(true);
+  });
+
+  it('two devices with the name is an error, not a guess', async () => {
+    const doc = JSON.parse(LIST) as { devices: Record<string, { name: string; udid: string }[]> };
+    const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
+    rt.push({ ...rt.find((d) => d.name === 'iPhone 17')!, udid: '00000000-0000-4000-8000-000000000099' });
+    const { exec } = fakeExec(() => done(0, JSON.stringify(doc)));
+    await expect(findSimulator('iPhone 17', 'iOS 27.0', ENV, exec)).rejects.toThrow(/2 available simulators/);
+  });
+
+  it('simctl failing or printing something else is an IosToolError', async () => {
+    await expect(findSimulator('iPhone 17', 'iOS 27.0', ENV, fakeExec(() => done(1, '', 'boom')).exec)).rejects.toThrow(/simctl list exited 1/);
+    await expect(findSimulator('iPhone 17', 'iOS 27.0', ENV, fakeExec(() => done(0, 'not json')).exec)).rejects.toThrow(/simctl list/);
+  });
+});
+
+describe('bootIfNeeded and shutdown (the simulator is shared)', () => {
+  it('Booted: false, nothing spawned', async () => {
+    const { exec, calls } = fakeExec(() => done(0));
+    expect(await bootIfNeeded({ udid: IPHONE_17, state: 'Booted' }, ENV, exec)).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('Shutdown: boots, waits for bootstatus, and says this run booted it', async () => {
+    const { exec, calls } = fakeExec(() => done(0));
+    expect(await bootIfNeeded({ udid: IPHONE_17, state: 'Shutdown' }, ENV, exec)).toBe(true);
+    expect(calls.map((c) => c.args)).toEqual([['simctl', 'boot', IPHONE_17], ['simctl', 'bootstatus', IPHONE_17]]);
+  });
+
+  it('booted by someone else between the list and the boot: false, so this run never shuts it down', async () => {
+    const { exec, calls } = fakeExec((_f, args) => (args[1] === 'boot' ? done(149, '', ALREADY_BOOTED) : done(0)));
+    expect(await bootIfNeeded({ udid: IPHONE_17, state: 'Shutdown' }, ENV, exec)).toBe(false);
+    expect(calls.map((c) => c.args[1])).toEqual(['boot', 'bootstatus']);
+  });
+
+  it('any other failed boot is an ios:rendered:run error in simctl’s own words, and nothing is shut down', async () => {
+    // test input: the same exit code with another text, and another code with the booted text
+    for (const r of [done(149, '', 'Unable to boot device in current state: Shutting Down'), done(1, '', 'Unable to boot device in current state: Booted'), done(1, '', 'no')]) {
+      const { exec, calls } = fakeExec(() => r);
+      const err = await bootIfNeeded({ udid: IPHONE_17, state: 'Shutdown' }, ENV, exec).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(IosToolError);
+      expect((err as IosToolError).tool).toBe('run');
+      expect((err as Error).message).toContain(r.stderr.trim());
+      expect(calls.map((c) => c.args[1])).toEqual(['boot']);
+    }
+  });
+
+  it('a wait that times out or throws after this run’s boot shuts the device down', async () => {
+    for (const wait of [() => ({ ...done(0), code: null, timedOut: true }), () => { throw new Error('test input: spawn failed'); }]) {
+      const { exec, calls } = fakeExec((_f, args) => (args[1] === 'bootstatus' ? wait() : done(0)));
+      await expect(bootIfNeeded({ udid: IPHONE_17, state: 'Shutdown' }, ENV, exec)).rejects.toBeInstanceOf(IosToolError);
+      expect(calls.map((c) => c.args[1])).toEqual(['boot', 'bootstatus', 'shutdown']);
+    }
+    // booted by someone else: a failed wait shuts nothing down
+    const { exec, calls } = fakeExec((_f, args) => (args[1] === 'boot' ? done(149, '', ALREADY_BOOTED) : done(2)));
+    await expect(bootIfNeeded({ udid: IPHONE_17, state: 'Shutdown' }, ENV, exec)).rejects.toBeInstanceOf(IosToolError);
+    expect(calls.map((c) => c.args[1])).toEqual(['boot', 'bootstatus']);
+  });
+
+  it('a failed wait after this run’s boot shuts it down first', async () => {
+    const { exec, calls } = fakeExec((_f, args) => (args[1] === 'bootstatus' ? done(2) : done(0)));
+    await expect(bootIfNeeded({ udid: IPHONE_17, state: 'Shutdown' }, ENV, exec)).rejects.toBeInstanceOf(IosToolError);
+    expect(calls.map((c) => c.args[1])).toEqual(['boot', 'bootstatus', 'shutdown']);
+  });
+
+  it('shutdownSimulator spawns simctl shutdown for that one device, and returns a failure as text', async () => {
+    const { exec, calls } = fakeExec(() => done(0));
+    expect(await shutdownSimulator(IPHONE_17, ENV, exec)).toBeNull();
+    expect(calls.map((c) => c.args)).toEqual([['simctl', 'shutdown', IPHONE_17]]);
+    expect(await shutdownSimulator(IPHONE_17, ENV, fakeExec(() => done(149, '', 'x')).exec)).toMatch(/exited 149/);
+  });
+});
+
+describe('withResultBundle (the one write outside the repository)', () => {
+  it('a fresh folder under the system temp folder each time, removed after, also when fn throws', async () => {
+    const seen: string[] = [];
+    await withResultBundle(async (b) => {
+      seen.push(b);
+      expect(existsSync(path.dirname(b))).toBe(true);
+      expect(existsSync(b)).toBe(false); // xcodebuild refuses an existing bundle path
+    });
+    await expect(withResultBundle(async (b) => {
+      seen.push(b);
+      throw new Error('test input: the runner threw');
+    })).rejects.toThrow('the runner threw');
+    expect(seen[0]).not.toBe(seen[1]);
+    for (const b of seen) {
+      expect(path.basename(b)).toBe('result.xcresult');
+      expect(path.dirname(path.dirname(b))).toBe(tmpdir());
+      expect(existsSync(path.dirname(b))).toBe(false);
+    }
+  });
+
+  it('resultFailures reads xcresulttool’s summary: the failure texts, or null when it fails or prints another shape', async () => {
+    const summary = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-failed.json', 'utf8');
+    const { exec, calls } = fakeExec(() => done(0, summary));
+    const r = await resultFailures('/test-input/result.xcresult', ENV, exec);
+    expect(r!.json).toBe(summary);
+    expect(r!.failures.length).toBeGreaterThan(0);
+    expect(calls[0]!.args).toEqual(['xcresulttool', 'get', 'test-results', 'summary', '--path', '/test-input/result.xcresult', '--compact']);
+    expect(await resultFailures('/b', ENV, fakeExec(() => done(1)).exec)).toBeNull();
+    expect(await resultFailures('/b', ENV, fakeExec(() => done(0, '{"result":"Passed"}')).exec)).toBeNull();
+    const passed = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8');
+    expect((await resultFailures('/b', ENV, fakeExec(() => done(0, passed)).exec))!.failures).toEqual([]);
+  });
+});

@@ -1,0 +1,515 @@
+// The iOS rendered stage (Plan 5 Task 8). At `pr` and `nightly` it works out which gallery states to render in which
+// configurations, writes a run plan, builds and installs the app, runs the generated tokens package's tests and the
+// kit's XCUITest runner on the pinned simulator, and turns the runner's report into units.
+//
+// Provenance (coordinator ruling, 2026-12-08): every run has its own folder under RUNS_DIR, created exclusively and
+// named <host tag>-<pid>-<random>; the plan, the report, the runner's failed-snapshot images and the summaries are all
+// inside it, so nothing older can be read as this run's. A folder whose process is gone is swept by the next run on
+// that host. What a developer needs afterwards is published to the fixed PUBLISHED_DIR at the end; two runs at once
+// publish to the same folder and the last one wins (accepted). After a runner timeout nothing in the run folder is read.
+import { randomBytes } from 'node:crypto';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import path from 'node:path';
+import { renderedUnitId } from '../../../check/units.js';
+import type { AdapterContext } from '../../../core/adapter.js';
+import {
+  mkdirSafe, readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
+} from '../../../core/safe-fs.js';
+import type { Spec } from '../../../core/seams.js';
+import type { CheckUnitResult } from '../../../core/types.js';
+import { withHint } from '../../../check/hints.js';
+import { SPEC_NAME } from '../../../spec/parse.js';
+import { buildFailure } from '../catalog/gate.js';
+import type { IosDeps } from '../deps.js';
+import type { ExecResult } from '../exec.js';
+import type { IosOptions } from '../options.js';
+import { resolveChecker as verifyChecker } from '../toolchain.js';
+import { IosToolError, PINNED_XCODE, resolveDeveloperDir, toolEnv, xcodeVersion } from '../toolchain.js';
+import { IosTokenError } from '../tokens/fold.js';
+import { readIosMeta, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
+import { runChecker, type GalleryEntry } from '../source/checker.js';
+import { iosSourceFiles } from '../source/files.js';
+import { readySwiftFiles } from '../source/inputs.js';
+import { configKey, expectedCanvas, launchArguments, parseMinTarget, renderMatrix, snapshotRelativePath } from './matrix.js';
+import { bothError, renderedError, reportToResults, snapshotUnitId, type PlannedUnit } from './report.js';
+import { withResultBundle, resultFailures } from './result-bundle.js';
+import { encodeRunPlan, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan, type RunReport, type RunUnit } from './run-plan.js';
+import { bootIfNeeded, findSimulator, shutdownSimulator, XCRUN } from './simulator.js';
+
+export const RUNS_DIR = '.izzy-ds/cache/ios/runs';
+export const PUBLISHED_DIR = '.izzy-ds/cache/ios/run';
+const DERIVED_DATA = '.izzy-ds/cache/ios/DerivedData';
+const RUNNER_DERIVED_DATA = '.izzy-ds/cache/ios/RunnerDerivedData';
+const TOKENS_DERIVED_DATA = '.izzy-ds/cache/ios/TokensDerivedData';
+const PRODUCTS = `${DERIVED_DATA}/Build/Products/Debug-iphonesimulator`;
+const RUNNER_PROJECT = 'Runner/IzzyDSRunner.xcodeproj';
+const RECORD_ENV = 'IZZY_DS_IOS_RECORD_SNAPSHOTS';
+const PLAN_ENV = 'TEST_RUNNER_IZZY_DS_RUN_PLAN'; // xcodebuild hands it to the runner as IZZY_DS_RUN_PLAN
+const FAILED = 'failed-snapshots';
+const PLUTIL = '/usr/bin/plutil';
+const MINUTE_MS = 60_000;
+const SHORT_MS = 120_000;
+const STATE_NAME = /^[a-z][a-z0-9-]*$/; // a spec's state grammar (src/spec/parse.ts); screens' states are held to it too
+
+const UNIT = {
+  tokens: 'ios:rendered:tokens',
+  gallery: 'ios:rendered:gallery',
+  snapshots: 'ios:rendered:snapshots',
+  matrix: 'ios:rendered:matrix',
+  simulator: 'ios:rendered:simulator',
+  build: 'ios:rendered:build',
+  install: 'ios:rendered:install',
+  tokensTest: 'ios:rendered:tokens-test',
+  run: 'ios:rendered:run',
+} as const;
+
+const notRun = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], detail });
+const pass = (unit: string): CheckUnitResult => ({ unit, scope: 'ios', stage: 'rendered', outcome: 'pass', findings: [] });
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const isMissing = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+const how = (r: ExecResult, minutes: number) => (r.timedOut ? `timed out after ${minutes} min` : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`);
+/** A failure of the machine or the project (a refused path, a system error code), not a bug in izzy-ds. */
+function operational(err: unknown): boolean {
+  if (err instanceof UnsafePathError) return true;
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code);
+}
+const isCi = (env: NodeJS.ProcessEnv) => env.CI !== undefined && env.CI !== '' && env.CI !== 'false' && env.CI !== '0';
+
+// ---- the run folder ----
+
+const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
+const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
+const processGone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+
+/** Removes this host's run folders whose process is gone. Only names of the run pattern under RUNS_DIR are touched. */
+async function sweepRuns(root: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(await resolveInside(root, RUNS_DIR));
+  } catch {
+    return; // no runs folder yet
+  }
+  const host = hostTag();
+  for (const name of names) {
+    const m = RUN_NAME.exec(name);
+    if (m === null || m[1] !== host || Number(m[2]) === process.pid || !processGone(Number(m[2]))) continue;
+    await removeTreeSafe(root, `${RUNS_DIR}/${name}`).catch(() => undefined); // another run swept it, or it can't be: left
+  }
+}
+
+/** Makes each missing folder of `rel` through mkdirSafe. */
+async function mkdirs(root: string, rel: string): Promise<void> {
+  let cur = '';
+  for (const part of rel.split('/')) {
+    cur = cur === '' ? part : `${cur}/${part}`;
+    await mkdirSafe(root, cur).catch((err: unknown) => {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    });
+  }
+}
+
+/** A new run folder, created exclusively: mkdirSafe without `place` fails when anything is already there. */
+async function newRun(root: string): Promise<string> {
+  await mkdirs(root, RUNS_DIR);
+  const rel = `${RUNS_DIR}/${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`;
+  await mkdirSafe(root, rel);
+  return rel;
+}
+
+// ---- what to render ----
+
+interface Planned { unit: PlannedUnit; run: RunUnit }
+
+/** Gallery entries whose names can't be units, launch arguments or file names are errors; the rest, once each. */
+function usableEntries(entries: GalleryEntry[]): { usable: GalleryEntry[]; errors: CheckUnitResult[] } {
+  const usable: GalleryEntry[] = [];
+  const errors: CheckUnitResult[] = [];
+  const seen = new Set<string>();
+  for (const e of entries) {
+    const where = `${e.file}:${e.line}`;
+    if (!SPEC_NAME.test(e.component)) {
+      errors.push(renderedError(`${UNIT.gallery}:${where}`, `gallery state ${JSON.stringify(`${e.component}/${e.state}`)} at ${where}: the component must be a spec name (${SPEC_NAME.source}), so it can be a unit id and a launch argument`));
+    } else if (!STATE_NAME.test(e.state)) {
+      errors.push(renderedError(`${UNIT.gallery}:${where}`, `gallery state ${JSON.stringify(`${e.component}/${e.state}`)} at ${where}: the state must be lower-case, like default or focus-visible (${STATE_NAME.source})`));
+    } else if (!seen.has(`${e.component}/${e.state}`)) {
+      seen.add(`${e.component}/${e.state}`);
+      usable.push(e);
+    }
+  }
+  return { usable, errors };
+}
+
+/** The targets (Plan 2 Task 11 rules): specs listing ios, plus gallery components without any spec (screens). */
+function targets(ctx: AdapterContext<IosOptions>, entries: GalleryEntry[]): { entry: GalleryEntry; spec: Spec | undefined }[] {
+  const specs = new Map(ctx.specs.map((s) => [s.name, s]));
+  const scope = ctx.scope;
+  const out: { entry: GalleryEntry; spec: Spec | undefined }[] = [];
+  for (const entry of entries) {
+    const spec = specs.get(entry.component);
+    if (spec !== undefined) {
+      if (!spec.platforms.includes('ios') || !spec.states.includes(entry.state)) continue; // stateCoverage reports gaps
+      if (scope.all || scope.components.includes(entry.component)) out.push({ entry, spec });
+    } else if (scope.all || scope.files.length > 0 || scope.components.includes(entry.component)) {
+      out.push({ entry, spec: undefined });
+    }
+  }
+  return out;
+}
+
+// ---- the stage ----
+
+export async function runIosRendered(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
+  if (ctx.tier === 'edit') return [];
+  try {
+    return await stage(ctx, deps);
+  } catch (err) {
+    if (err instanceof IosTokenError) return [renderedError(UNIT.tokens, err.message)];
+    if (err instanceof IosToolError) return [renderedError(`ios:rendered:${err.tool}`, err.message)];
+    throw err;
+  }
+}
+
+async function galleryOf(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<{ entries: GalleryEntry[]; errors: CheckUnitResult[] }> {
+  const files = await iosSourceFiles({ ...ctx, scope: { all: true } });
+  const inputs = await readySwiftFiles(ctx.root, files.all);
+  const unread = [...files.links, ...inputs.refused.keys()];
+  const errors = unread.length === 0 ? [] : [renderedError(UNIT.gallery, `the gallery may be incomplete: izzy-ds could not read ${unread.join(', ')} as Swift source (see the source stage's units), so states declared there are not rendered`)];
+  if (files.all.length === 0) return { entries: [], errors };
+  await verifyChecker(deps);
+  const res = await runChecker(ctx, { inScope: [], all: files.all.filter((f) => !inputs.refused.has(f)) }, deps);
+  return { entries: res.gallery, errors };
+}
+
+async function hasRunner(root: string, testKit: string): Promise<boolean> {
+  try {
+    return (await stat(await resolveInside(root, `${testKit}/${RUNNER_PROJECT}`))).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
+  const { root, options } = ctx;
+  const developerDir = await resolveDeveloperDir(options, deps);
+  const env = toolEnv(developerDir, deps.env);
+  const brand = await resolveIosBrand(root, ctx.config, options);
+  const meta = await readIosMeta(root, ctx.config, brand);
+  const gallery = await galleryOf(ctx, deps);
+  if (gallery.entries.length === 0 || !(await hasRunner(root, options.testKit))) return [...gallery.errors, notRun(UNIT.gallery, 'no state gallery; see spec §6.3')];
+
+  const recordRaw = deps.env[RECORD_ENV] ?? '';
+  if (recordRaw !== '' && recordRaw !== 'missing' && recordRaw !== 'all') return [renderedError(UNIT.snapshots, `${RECORD_ENV} is ${JSON.stringify(recordRaw)}: use missing or all, or leave it unset`)];
+  const record = recordRaw === '' ? 'never' : recordRaw;
+  const ci = isCi(deps.env);
+  if (record !== 'never' && ci) return [renderedError(UNIT.snapshots, 'snapshot recording is local-only')];
+  const xcode = await xcodeVersion(developerDir);
+  const compare = xcode === PINNED_XCODE;
+  if (!compare && ci) return [renderedError(UNIT.snapshots, `CI must run Xcode ${PINNED_XCODE}`)];
+  if (!compare && record !== 'never') return [renderedError(UNIT.snapshots, `snapshot recording needs Xcode ${PINNED_XCODE}`)];
+
+  // ---- plan ----
+  const { usable, errors: nameErrors } = usableEntries(gallery.entries);
+  const early: CheckUnitResult[] = [...gallery.errors, ...nameErrors];
+  let configs;
+  try {
+    configs = renderMatrix({ tier: ctx.tier, brand, appearances: meta.appearances, sourceLocale: ctx.config.sourceLocale, locales: ctx.config.locales });
+  } catch (err) {
+    return [...early, renderedError(UNIT.matrix, errorText(err))];
+  }
+  if (configs.length === 0) return [...early, renderedError(UNIT.matrix, `the tokens package for ${brand} lists no appearance without high contrast (${meta.appearances.join(', ') || 'none'}), so there is nothing to render at ${ctx.tier}`)];
+  const planned: Planned[] = [];
+  const refused: CheckUnitResult[] = [];
+  for (const { entry, spec } of targets(ctx, usable)) {
+    let minTarget = 44;
+    let why: string | undefined;
+    try {
+      if (spec !== undefined) minTarget = parseMinTarget(spec);
+    } catch (err) {
+      why = errorText(err);
+    }
+    for (const config of configs) {
+      const key = configKey(config);
+      const unit: PlannedUnit = { id: renderedUnitId('ios', entry.component, entry.state, config), component: entry.component, state: entry.state, config };
+      if (why !== undefined) {
+        refused.push(...bothError(unit, why));
+        continue;
+      }
+      planned.push({
+        unit,
+        run: {
+          id: unit.id, component: entry.component, state: entry.state, configKey: key, launchArguments: launchArguments(entry.component, entry.state, config, ctx.config.sourceLocale),
+          expectedCanvas: expectedCanvas(entry.component, entry.state, config), minTarget,
+        },
+      });
+    }
+  }
+  // Two units on one snapshot file ignoring case make the runner refuse the whole plan (Task 7): they are kept out.
+  const byFile = new Map<string, Planned[]>();
+  for (const p of planned) {
+    const f = snapshotRelativePath(p.run.component, p.run.state, p.run.configKey).toLowerCase();
+    byFile.set(f, [...(byFile.get(f) ?? []), p]);
+  }
+  const clash = new Set<Planned>();
+  for (const group of byFile.values()) {
+    if (group.length < 2) continue;
+    for (const p of group) {
+      clash.add(p);
+      const others = group.filter((o) => o !== p).map((o) => `${o.run.component}/${o.run.state}`);
+      refused.push(...bothError(p.unit, `${p.run.component}/${p.run.state} and ${others.join(', ')} would share the same snapshot file ignoring case (the default macOS volume ignores case): rename one`));
+    }
+  }
+  const plan = planned.filter((p) => !clash.has(p));
+  if (plan.length === 0) return [...early, ...refused];
+
+  // ---- run ----
+  const realRoot = await realpath(root);
+  let runRel: string;
+  try {
+    await sweepRuns(root);
+    runRel = await newRun(root);
+  } catch (err) {
+    return [...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${errorText(err)}`)), renderedError(UNIT.run, `can't make this run's folder under ${RUNS_DIR}: ${errorText(err)}`)];
+  }
+  try {
+    const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan });
+    return [...early, ...refused, ...out];
+  } catch (err) {
+    if (err instanceof IosTokenError || err instanceof IosToolError) {
+      const u = err instanceof IosTokenError ? UNIT.tokens : `ios:rendered:${err.tool}`;
+      return [...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${err.message}`)), renderedError(u, err.message)];
+    }
+    if (!operational(err)) throw err;
+    return [...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${errorText(err)}`)), renderedError(UNIT.run, errorText(err))];
+  } finally {
+    await removeTreeSafe(root, runRel).catch(() => undefined); // left to the next run's sweep
+  }
+}
+
+interface RunInput {
+  env: Record<string, string>; developerDir: string; brand: string; xcode: string; compare: boolean; record: 'never' | 'missing' | 'all';
+  realRoot: string; runRel: string; plan: Planned[];
+}
+
+async function execute(ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput): Promise<CheckUnitResult[]> {
+  const { root, options } = ctx;
+  const runAbs = path.join(i.realRoot, i.runRel);
+  const all = (detail: string) => i.plan.flatMap((p) => bothError(p.unit, detail));
+  const runPlan: RunPlan = {
+    version: 1, bundleId: options.bundleId, reportPath: path.join(runAbs, 'report.json'),
+    snapshot: { directory: path.join(i.realRoot, options.snapshots), compare: i.compare, record: i.record, precision: SNAPSHOT_PRECISION, perceptualPrecision: SNAPSHOT_PERCEPTUAL_PRECISION },
+    units: i.plan.map((p) => p.run),
+  };
+  await writeFileSafe(root, `${i.runRel}/plan.json`, encodeRunPlan(runPlan));
+
+  let sim;
+  let booted = false;
+  try {
+    sim = await findSimulator(options.simulator.device, options.simulator.runtime, i.env, deps.exec);
+    booted = await bootIfNeeded(sim, i.env, deps.exec);
+  } catch (err) {
+    if (!(err instanceof IosToolError)) throw err;
+    return [...all(`not run: ${err.message}`), renderedError(UNIT.tokensTest, `not run: ${err.message}`), renderedError(`ios:rendered:${err.tool}`, err.message)];
+  }
+  const extra: CheckUnitResult[] = [];
+  let out: CheckUnitResult[];
+  try {
+    out = await onDevice(ctx, deps, i, sim.udid, runPlan, all);
+  } finally {
+    if (booted) {
+      const off = await shutdownSimulator(sim.udid, i.env, deps.exec);
+      if (off !== null) extra.push(renderedError(UNIT.simulator, `this run booted ${options.simulator.device} and could not shut it down: ${off}`));
+    }
+  }
+  return [...withSizeHint(out, sim.udid), ...extra];
+}
+
+// The runner's detail when a default-size unit found the device at another text size (Task 7: `default` leaves the
+// system's size alone). The device is shared, so the check changes no simulator setting itself; the hint says how.
+const SIZE_MISMATCH = /^gallery config not applied: expected [^,]*\|size=large\|[^,]*, got .*\|size=(?!large\|)/;
+
+function withSizeHint(results: CheckUnitResult[], udid: string): CheckUnitResult[] {
+  return results.map((r) => (r.outcome === 'error' && r.detail !== undefined && SIZE_MISMATCH.test(r.detail)
+    ? { ...r, detail: withHint(r.detail, `the simulator's text size is not the default; izzy-ds changes no simulator setting itself, so set it with xcrun simctl ui ${udid} content_size large and run the check again`) }
+    : r));
+}
+
+async function onDevice(
+  ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput, udid: string, runPlan: RunPlan, all: (detail: string) => CheckUnitResult[],
+): Promise<CheckUnitResult[]> {
+  const { root, options } = ctx;
+  const { buildMinutes, testMinutes } = options.timeouts;
+  const xcodebuild = path.join(i.developerDir, 'usr/bin/xcodebuild');
+  const destination = `id=${udid}`;
+
+  // ---- the app ----
+  const t0 = Date.now();
+  const build = await deps.exec(xcodebuild, [
+    'build', ...(options.workspace !== undefined ? ['-workspace', options.workspace] : ['-project', options.project]), '-scheme', options.scheme,
+    '-configuration', 'Debug', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, DERIVED_DATA), '-skipPackagePluginValidation',
+    '-onlyUsePackageVersionsFromResolvedFile', 'CODE_SIGNING_ALLOWED=NO',
+  ], { cwd: root, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
+  let buildMs = Date.now() - t0;
+  if (build.code !== 0 || build.timedOut || build.overflowed) {
+    const detail = buildFailure(`xcodebuild build of ${options.scheme}`, build, buildMinutes);
+    return [...all('not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.build, detail)];
+  }
+  const app = await builtApp(root, i, deps, options.bundleId);
+  if ('error' in app) return [...all('not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.build, app.error)];
+  const install = await deps.exec(XCRUN, ['simctl', 'install', udid, app.path], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
+  if (install.code !== 0 || install.timedOut) {
+    const why = 'not run: the app could not be installed (see ios:rendered:install)';
+    return [...all(why), renderedError(UNIT.tokensTest, why), renderedError(UNIT.install, buildFailure('xcrun simctl install', install, 10))];
+  }
+
+  // ---- the generated tokens package's own tests ----
+  const t1 = Date.now();
+  const tokensDir = await resolveInside(root, tokensPackageDir(ctx.config, i.brand));
+  const tokens = await deps.exec(xcodebuild, ['test', '-scheme', 'DSTokens', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, TOKENS_DERIVED_DATA)], {
+    cwd: tokensDir, env: i.env, timeoutMs: buildMinutes * MINUTE_MS,
+  });
+  buildMs += Date.now() - t1;
+  const tokensUnit = tokens.code === 0 && !tokens.timedOut && !tokens.overflowed
+    ? pass(UNIT.tokensTest)
+    : renderedError(UNIT.tokensTest, firstAssertion(tokens) ?? buildFailure('xcodebuild test of DSTokens', tokens, buildMinutes));
+
+  // ---- the runner ----
+  const t2 = Date.now();
+  const got: { crash: string; summary: { json: string; failures: string[] } | null; report: RunReport | null; unreadable: string | null } = {
+    crash: '', summary: null, report: null, unreadable: null,
+  };
+  await withResultBundle(async (bundlePath) => {
+    let r: ExecResult;
+    try {
+      r = await deps.exec(xcodebuild, [
+        'test', '-project', path.join(i.realRoot, options.testKit, RUNNER_PROJECT), '-scheme', 'IzzyDSRunner', '-destination', destination,
+        '-derivedDataPath', path.join(i.realRoot, RUNNER_DERIVED_DATA), '-resultBundlePath', bundlePath,
+      ], { cwd: root, env: { ...i.env, [PLAN_ENV]: path.join(runAbsOf(i), 'plan.json') }, timeoutMs: testMinutes * MINUTE_MS });
+    } catch (err) {
+      got.crash = `the runner could not be started: ${errorText(err)}`;
+      return;
+    }
+    if (r.timedOut || r.overflowed) {
+      // its children may still be writing (the process guard ends one group): nothing it wrote is read
+      got.crash = `the runner ${how(r, testMinutes)}; nothing it wrote is read`;
+      return;
+    }
+    got.summary = await resultFailures(bundlePath, i.env, deps.exec);
+    const first = got.summary?.failures[0];
+    got.crash = withHint(`the runner ${how(r, testMinutes)}`, first === undefined ? '' : `first failure: ${first}`);
+    const read = await readReport(root, i.runRel);
+    if ('error' in read) got.unreadable = read.error;
+    else got.report = read.report;
+  });
+  const testMs = Date.now() - t2;
+
+  const failedAbs = `${path.join(runAbsOf(i), FAILED)}/`;
+  const publishedFailed = `${PUBLISHED_DIR}/${FAILED}/`;
+  let results = got.unreadable !== null
+    ? all(got.unreadable)
+    : reportToResults(i.plan.map((p) => p.unit), got.report, got.crash, {
+      compare: i.compare, xcode: i.xcode, simulator: options.simulator, message: (m) => m.split(failedAbs).join(publishedFailed),
+    });
+
+  // ---- publish ----
+  const infra: CheckUnitResult[] = [];
+  if (got.summary !== null) await writeFileSafe(root, `${i.runRel}/result-summary.json`, got.summary.json);
+  await writeFileSafe(root, `${i.runRel}/timings.json`, `${JSON.stringify({ buildSeconds: Math.round(buildMs / 100) / 10, testSeconds: Math.round(testMs / 100) / 10 })}\n`);
+  results = await publish(root, i, results, infra, got.summary !== null);
+  return [...results, tokensUnit, ...infra];
+}
+
+const runAbsOf = (i: RunInput) => path.join(i.realRoot, i.runRel);
+
+/** The first failing assertion of a Swift Testing or XCTest run, as xcodebuild prints it. */
+function firstAssertion(r: ExecResult): string | undefined {
+  const lines = `${r.stdout}\n${r.stderr}`.split('\n');
+  return lines.find((l) => /^\s*\u2718 Test .* recorded an issue/.test(l) || /: error: -\[.*\] : /.test(l))?.trim();
+}
+
+async function readReport(root: string, runRel: string): Promise<{ report: RunReport | null } | { error: string }> {
+  let text: string;
+  try {
+    text = await readTextSafe(root, `${runRel}/report.json`);
+  } catch (err) {
+    if (isMissing(err)) return { report: null };
+    return { error: `the runner's report could not be read: ${errorText(err)}` };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    return { error: `the runner's report is not JSON: ${errorText(err)}` };
+  }
+  const parsed = runReportSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    return { error: `the runner's report does not match its contract (at ${issue.path.join('.') || 'the top'}: ${issue.message})` };
+  }
+  return { report: parsed.data };
+}
+
+/** The one built `.app` whose CFBundleIdentifier is the app's bundle id. */
+async function builtApp(root: string, i: RunInput, deps: IosDeps, bundleId: string): Promise<{ path: string } | { error: string }> {
+  let names: string[];
+  try {
+    names = (await readdir(await resolveInside(root, PRODUCTS))).filter((n) => n.endsWith('.app')).sort();
+  } catch (err) {
+    return { error: `the build left no ${PRODUCTS} to install from: ${errorText(err)}` };
+  }
+  const matches: string[] = [];
+  for (const name of names) {
+    const app = path.join(i.realRoot, PRODUCTS, name);
+    const r = await deps.exec(PLUTIL, ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')], { cwd: root, env: i.env, timeoutMs: SHORT_MS });
+    if (r.code === 0 && r.stdout.trim() === bundleId) matches.push(app);
+  }
+  if (matches.length === 1) return { path: matches[0]! };
+  if (matches.length === 0) return { error: `no app in ${PRODUCTS} has the bundle id ${bundleId} (platforms.ios.options.bundleId); it holds ${names.length === 0 ? 'no app' : names.join(', ')}` };
+  return { error: `${matches.length} apps in ${PRODUCTS} have the bundle id ${bundleId}: ${matches.map((m) => path.basename(m)).join(', ')}` };
+}
+
+/**
+ * Publishes what a developer needs to PUBLISHED_DIR: the summary, the timings, and the actual image of each snapshot
+ * unit that failed (its path from the planned unit, never from the report). A file that can't be published never hides
+ * a unit's own result: it is one ios:rendered:run error, or the failed snapshot unit's error when its image is missing.
+ */
+async function publish(root: string, i: RunInput, results: CheckUnitResult[], infra: CheckUnitResult[], hasSummary: boolean): Promise<CheckUnitResult[]> {
+  const files = [...(hasSummary ? ['result-summary.json'] : []), 'timings.json'];
+  for (const f of files) {
+    try {
+      await writeFileSafe(root, `${PUBLISHED_DIR}/${f}`, await readBytesSafe(root, `${i.runRel}/${f}`));
+    } catch (err) {
+      infra.push(renderedError(UNIT.run, `couldn't publish ${PUBLISHED_DIR}/${f}: ${errorText(err)}`));
+    }
+  }
+  try {
+    await removeTreeSafe(root, `${PUBLISHED_DIR}/${FAILED}`);
+  } catch (err) {
+    if (!isMissing(err)) infra.push(renderedError(UNIT.run, `couldn't remove the older images in ${PUBLISHED_DIR}/${FAILED}: ${errorText(err)}`));
+  }
+  const snapIds = new Map(i.plan.map((p) => [snapshotUnitId(p.unit), p]));
+  const out: CheckUnitResult[] = [];
+  for (const r of results) {
+    const p = snapIds.get(r.unit);
+    if (p === undefined || r.outcome !== 'fail') {
+      out.push(r);
+      continue;
+    }
+    const rel = snapshotRelativePath(p.run.component, p.run.state, p.run.configKey);
+    try {
+      await writeFileSafe(root, `${PUBLISHED_DIR}/${FAILED}/${rel}`, await readBytesSafe(root, `${i.runRel}/${FAILED}/${rel}`));
+      out.push(r);
+    } catch (err) {
+      out.push({ ...renderedError(r.unit, `the snapshot differs, but its actual image could not be published to ${PUBLISHED_DIR}/${FAILED}/${rel}: ${errorText(err)}`), ...(r.requires ? { requires: r.requires } : {}) });
+    }
+  }
+  return out;
+}

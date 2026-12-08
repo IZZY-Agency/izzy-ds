@@ -1,0 +1,471 @@
+// runIosRendered with a fake Exec: every tool answers from a script (test input), the repository is a temp folder.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { IosDeps } from '../../../../src/adapters/ios/deps.js';
+import type { ExecOptions, ExecResult } from '../../../../src/adapters/ios/exec.js';
+import type { IosOptions } from '../../../../src/adapters/ios/options.js';
+import { configKey, snapshotRelativePath } from '../../../../src/adapters/ios/rendered/matrix.js';
+import type { RunPlan, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
+import { PUBLISHED_DIR, RUNS_DIR, runIosRendered } from '../../../../src/adapters/ios/rendered/run-rendered.js';
+import { parseRenderedUnitId } from '../../../../src/check/units.js';
+import type { AdapterContext } from '../../../../src/core/adapter.js';
+import type { CheckScope, Spec } from '../../../../src/core/seams.js';
+import type { CheckUnitResult, Tier } from '../../../../src/core/types.js';
+import { makeRepo } from '../../../support/repo.js';
+import { ctx as sourceCtx, deps as sourceDeps } from '../source/support.js';
+import { done, fakeExec, timedOut, type Call } from './support.js';
+
+const LIST = readFileSync('test/adapters/ios/rendered/fixtures/simctl-list-devices-available.json', 'utf8');
+const UDID = '00000000-0000-4000-8000-000000000007';
+const FAILED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-failed.json', 'utf8');
+const PASSED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8');
+const FIRST_FAILURE = (JSON.parse(FAILED_SUMMARY) as { testFailures: { failureText: string }[] }).testFailures[0]!.failureText;
+const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
+const BUNDLE = 'agency.izzy.test';
+const PRODUCTS = '.izzy-ds/cache/ios/DerivedData/Build/Products/Debug-iphonesimulator';
+
+// Recorded 2026-12-08 on Xcode 27.0: part of `xcodebuild test -scheme DSTokens` on the example's generated package with
+// one expected byte changed (the lines between the run's start and its summary).
+const TOKENS_LOG = readFileSync('test/adapters/ios/rendered/fixtures/dstokens-test-failed.txt', 'utf8');
+const TOKENS_FAILURE = '\u2718 Test "color.action.primary" recorded an issue at ColorResolutionTests.swift:21:9: Expectation failed: rgba8(Color.ds.actionPrimary, .light, .normal) == [17, 18, 25, 255]';
+
+interface Gallery { component: string; state: string; file: string; line: number }
+const GALLERY: Gallery[] = [
+  { component: 'Button', state: 'default', file: 'ios/App/Gallery.swift', line: 4 },
+  { component: 'Button', state: 'disabled', file: 'ios/App/Gallery.swift', line: 5 },
+  { component: 'Button', state: 'pressed', file: 'ios/App/Gallery.swift', line: 6 }, // not in the spec's states: no unit
+  { component: 'ServicesScreen', state: 'default', file: 'ios/App/Screens/ServicesScreen.swift', line: 9 },
+];
+const BUTTON = { name: 'Button', kind: 'component', platforms: ['ios'], states: ['default', 'disabled', 'focus-visible'] } as unknown as Spec;
+
+interface Setup {
+  tier?: Tier; scope?: CheckScope; specs?: Spec[]; gallery?: Gallery[]; state?: 'Shutdown' | 'Booted'; xcode?: string;
+  env?: Record<string, string>; consumer?: boolean; brand?: string; options?: Partial<IosOptions>; appearances?: string[];
+  runner?: (plan: RunPlan, call: Call) => ExecResult | Promise<ExecResult>; tokens?: () => ExecResult; summary?: () => ExecResult;
+  plutil?: Record<string, string>; noRunner?: boolean;
+}
+
+/** A unit the runner ran cleanly (test input, the shape of Fixtures/run-report.json). */
+const ranClean = (u: RunPlan['units'][number]): UnitReport => ({
+  id: u.id, status: 'ran', audits: u.expectedCanvas.includes('|size=large|') ? ALL7 : ALL7.filter((a) => a !== 'dynamic-type'), issues: [], snapshot: 'compared',
+});
+const writeReport = (plan: RunPlan, units: UnitReport[]) => writeFileSync(plan.reportPath, `${JSON.stringify({ version: 1, units })}\n`);
+const cleanRunner = (plan: RunPlan) => {
+  writeReport(plan, plan.units.map(ranClean));
+  return done(0);
+};
+
+async function setup(s: Setup = {}) {
+  const brand = s.brand ?? 'izzy';
+  const reg = s.consumer ? '.izzy-ds/home/tokens-dist/ios' : 'tokens-dist/ios';
+  const kit = s.options?.testKit ?? '.izzy-ds/ios/IzzyDSTestKit';
+  const files: Record<string, string> = {
+    [`${reg}/izzy-ds-ios.json`]: JSON.stringify({ version: 1, defaultBrand: brand, brands: [brand] }),
+    [`${reg}/${brand}/DSTokens/izzy-ds-ios.json`]: JSON.stringify({ version: 1, brand, appearances: s.appearances ?? ['light', 'dark'], customFontFamilies: [], notProjected: [] }),
+    'ios/App/Gallery.swift': '// test input\n',
+    'ios/App/Screens/ServicesScreen.swift': '// test input\n',
+  };
+  if (!s.noRunner) files[`${kit}/Runner/IzzyDSRunner.xcodeproj/project.pbxproj`] = '// test input\n';
+  const root = await makeRepo(files);
+  const c = sourceCtx(root, { tier: s.tier ?? 'pr', scope: s.scope, options: s.options }) as AdapterContext<IosOptions>;
+  if (s.consumer) (c.config as { role: string }).role = 'consumer';
+  if (s.brand !== undefined) c.options = { ...c.options, brand };
+  c.specs = s.specs ?? [BUTTON];
+  const d = sourceDeps(async () => done(0));
+  writeFileSync(path.join(path.dirname(d.env.DEVELOPER_DIR!), 'version.plist'),
+    `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>${s.xcode ?? '27.0'}</string></dict></plist>\n`);
+  const plans: RunPlan[] = [];
+  const plutil = s.plutil ?? { 'App.app': BUNDLE, 'Widget.app': 'agency.izzy.test.widget' };
+  const { exec, calls } = fakeExec(async (file: string, args: string[], opts: ExecOptions) => {
+    const cmd = `${path.basename(file)} ${args.slice(0, 2).join(' ')}`;
+    if (file.endsWith('izzy-ds-swift-check')) {
+      const req = JSON.parse(opts.input!) as { files: string[] };
+      return done(0, JSON.stringify({ version: 1, findings: [], usage: Object.fromEntries(req.files.map((f) => [f, []])), gallery: s.gallery ?? GALLERY }));
+    }
+    if (cmd === 'xcrun simctl list') return done(0, LIST.replace(/("udid": "00000000-0000-4000-8000-000000000007",[^}]*"state": )"Shutdown"/, `$1"${s.state ?? 'Shutdown'}"`));
+    if (cmd.startsWith('xcrun simctl')) return done(0);
+    if (cmd === 'xcodebuild build -project' || cmd === 'xcodebuild build -workspace') {
+      for (const app of Object.keys(plutil)) {
+        mkdirSync(path.join(root, PRODUCTS, app), { recursive: true });
+        writeFileSync(path.join(root, PRODUCTS, app, 'Info.plist'), 'test input');
+      }
+      return done(0, '** BUILD SUCCEEDED **\n');
+    }
+    if (file === '/usr/bin/plutil') return done(0, `${plutil[path.basename(path.dirname(args.at(-1)!))]}\n`);
+    if (cmd === 'xcodebuild test -scheme') return s.tokens?.() ?? done(0, '** TEST SUCCEEDED **\n');
+    if (cmd === 'xcodebuild test -project') {
+      const plan = JSON.parse(readFileSync(opts.env.TEST_RUNNER_IZZY_DS_RUN_PLAN!, 'utf8')) as RunPlan;
+      plans.push(plan);
+      return (s.runner ?? cleanRunner)(plan, calls.at(-1)!);
+    }
+    if (cmd === 'xcrun xcresulttool get') return s.summary?.() ?? done(0, PASSED_SUMMARY);
+    throw new Error(`unexpected spawn: ${file} ${args.join(' ')}`);
+  });
+  const deps: IosDeps = { ...d, exec, env: { ...d.env, ...s.env } };
+  return { root, ctx: c, deps, calls, plans, run: () => runIosRendered(c, deps) };
+}
+
+const kinds = (calls: Call[]) => calls.map((c) => {
+  const base = path.basename(c.file);
+  if (base === 'izzy-ds-swift-check') return `checker ${c.args[0]}`;
+  if (base === 'plutil') return 'plutil';
+  if (base === 'xcodebuild') return c.args.includes('-scheme') && c.args[c.args.indexOf('-scheme') + 1] === 'DSTokens' ? 'tokens test' : c.args[0] === 'build' ? 'app build' : 'runner test';
+  return `${base} ${c.args.slice(0, 2).join(' ')}`;
+});
+const outcome = (r: CheckUnitResult[], unit: string) => r.find((u) => u.unit === unit);
+
+describe('runIosRendered', () => {
+  it('edit returns nothing and spawns nothing', async () => {
+    const t = await setup({ tier: 'edit' });
+    expect(await t.run()).toEqual([]);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('spawns in the plan’s order with the simulator Shutdown, and shuts down the device it booted', async () => {
+    const t = await setup();
+    const r = await t.run();
+    expect(kinds(t.calls)).toEqual([
+      'checker check', 'xcrun simctl list', 'xcrun simctl boot', 'xcrun simctl bootstatus', 'app build', 'plutil', 'plutil',
+      'xcrun simctl install', 'tokens test', 'runner test', 'xcrun xcresulttool get', 'xcrun simctl shutdown',
+    ]);
+    expect(t.calls.find((c) => c.args[1] === 'install')!.args).toEqual(['simctl', 'install', UDID, path.join(await realRoot(t.root), PRODUCTS, 'App.app')]);
+    expect(t.calls.at(-1)!.args).toEqual(['simctl', 'shutdown', UDID]);
+    expect(r.filter((u) => u.outcome !== 'pass')).toEqual([]);
+    // 2 spec states × 9 configs + the screen's 1 state × 9, two units each, plus the tokens test
+    expect(r).toHaveLength(2 * 27 + 1);
+    expect(outcome(r, 'ios:rendered:tokens-test')!.outcome).toBe('pass');
+  });
+
+  it('with the simulator already Booted: no boot, no bootstatus, no shutdown', async () => {
+    const t = await setup({ state: 'Booted' });
+    await t.run();
+    expect(kinds(t.calls)).toEqual([
+      'checker check', 'xcrun simctl list', 'app build', 'plutil', 'plutil', 'xcrun simctl install', 'tokens test', 'runner test', 'xcrun xcresulttool get',
+    ]);
+  });
+
+  it('passes every argument as its own array entry (the app build, the tokens test, the runner)', async () => {
+    const t = await setup({ options: { workspace: 'ios/App.xcworkspace' } });
+    await t.run();
+    const real = await realRoot(t.root);
+    const build = t.calls.find((c) => c.args[0] === 'build')!;
+    expect(build.file).toBe(path.join(await realRoot(t.deps.env.DEVELOPER_DIR!), 'usr/bin/xcodebuild'));
+    expect(build.args).toEqual([
+      'build', '-workspace', 'ios/App.xcworkspace', '-scheme', 'App', '-configuration', 'Debug', '-destination', `id=${UDID}`,
+      '-derivedDataPath', path.join(real, '.izzy-ds/cache/ios/DerivedData'), '-skipPackagePluginValidation', '-onlyUsePackageVersionsFromResolvedFile', 'CODE_SIGNING_ALLOWED=NO',
+    ]);
+    expect(build.opts.cwd).toBe(t.root);
+    expect(build.opts.timeoutMs).toBe(20 * 60_000);
+    const tokens = t.calls.find((c) => kinds([c])[0] === 'tokens test')!;
+    expect(tokens.args).toEqual(['test', '-scheme', 'DSTokens', '-destination', `id=${UDID}`, '-derivedDataPath', path.join(real, '.izzy-ds/cache/ios/TokensDerivedData')]);
+    expect(tokens.opts.cwd).toBe(path.join(real, 'tokens-dist/ios/izzy/DSTokens'));
+    const runner = t.calls.find((c) => kinds([c])[0] === 'runner test')!;
+    const bundle = runner.args[runner.args.indexOf('-resultBundlePath') + 1]!;
+    expect(runner.args).toEqual([
+      'test', '-project', path.join(real, '.izzy-ds/ios/IzzyDSTestKit/Runner/IzzyDSRunner.xcodeproj'), '-scheme', 'IzzyDSRunner', '-destination', `id=${UDID}`,
+      '-derivedDataPath', path.join(real, '.izzy-ds/cache/ios/RunnerDerivedData'), '-resultBundlePath', bundle,
+    ]);
+    expect(runner.opts.timeoutMs).toBe(60 * 60_000);
+    expect(runner.opts.env.DEVELOPER_DIR).toBe(await realRoot(t.deps.env.DEVELOPER_DIR!)); // resolveDeveloperDir's canonical path
+    expect(path.isAbsolute(runner.opts.env.TEST_RUNNER_IZZY_DS_RUN_PLAN!)).toBe(true);
+  });
+
+  it('writes a plan with precision 1 / 0.98, absolute paths in a fresh run folder, and the spec’s units only for its states', async () => {
+    const t = await setup({ specs: [{ ...BUTTON, a11y: { minTarget: { ios: '48pt' } } } as Spec] });
+    await t.run();
+    const plan = t.plans[0]!;
+    expect(plan.snapshot).toEqual({ directory: path.join(await realRoot(t.root), 'ios/Snapshots'), compare: true, record: 'never', precision: 1, perceptualPrecision: 0.98 });
+    expect(plan.bundleId).toBe(BUNDLE);
+    const runDir = path.dirname(plan.reportPath);
+    expect(path.dirname(runDir)).toBe(path.join(await realRoot(t.root), RUNS_DIR));
+    expect(path.basename(runDir)).toMatch(/^[0-9a-f]{8}-[0-9]+-[0-9a-f]{8}$/);
+    expect(t.calls.find((c) => kinds([c])[0] === 'runner test')!.opts.env.TEST_RUNNER_IZZY_DS_RUN_PLAN).toBe(path.join(runDir, 'plan.json'));
+    const buttons = plan.units.filter((u) => u.component === 'Button');
+    expect(new Set(buttons.map((u) => u.state))).toEqual(new Set(['default', 'disabled']));
+    expect(buttons.every((u) => u.minTarget === 48)).toBe(true);
+    expect(plan.units.filter((u) => u.component === 'ServicesScreen').every((u) => u.minTarget === 44)).toBe(true);
+    for (const u of plan.units) expect(parseRenderedUnitId(u.id)!.configKey).toBe(u.configKey);
+    expect(existsSync(runDir)).toBe(false); // removed after the run
+  });
+
+  it('scope.components: only those components, no screens', async () => {
+    const t = await setup({ scope: { all: false, files: [], components: ['Button'] } });
+    await t.run();
+    expect(new Set(t.plans[0]!.units.map((u) => u.component))).toEqual(new Set(['Button']));
+  });
+
+  it('scope.files: the screens, and no spec component', async () => {
+    const t = await setup({ scope: { all: false, files: ['ios/App/Screens/ServicesScreen.swift'], components: [] } });
+    await t.run();
+    expect(new Set(t.plans[0]!.units.map((u) => u.component))).toEqual(new Set(['ServicesScreen']));
+  });
+
+  it('the runner exits 65 with no report: every planned unit is error with exit 65 and the first failure text; shutdown still runs', async () => {
+    const t = await setup({ runner: () => done(65, '', '** TEST FAILED **'), summary: () => done(0, FAILED_SUMMARY) });
+    const r = await t.run();
+    const rendered = r.filter((u) => u.unit !== 'ios:rendered:tokens-test');
+    expect(rendered).toHaveLength(54);
+    for (const u of rendered) {
+      expect(u.outcome).toBe('error');
+      expect(u.detail).toContain('runner did not report this unit');
+      expect(u.detail).toContain('exited 65');
+      expect(u.detail).toContain(FIRST_FAILURE);
+    }
+    expect(kinds(t.calls).at(-1)).toBe('xcrun simctl shutdown');
+    expect(readFileSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'), 'utf8')).toBe(FAILED_SUMMARY);
+  });
+
+  it('a runner that times out: nothing in the run folder is read, every unit is error with the timeout, no xcresulttool', async () => {
+    const t = await setup({
+      runner: (plan) => {
+        writeReport(plan, plan.units.map(ranClean)); // written, but after a timeout it is not to be trusted
+        return timedOut();
+      },
+    });
+    const r = await t.run();
+    const rendered = r.filter((u) => u.unit !== 'ios:rendered:tokens-test');
+    expect(rendered.every((u) => u.outcome === 'error' && /timed out after 60 min/.test(u.detail!))).toBe(true);
+    expect(kinds(t.calls)).not.toContain('xcrun xcresulttool get');
+    expect(kinds(t.calls).at(-1)).toBe('xcrun simctl shutdown');
+  });
+
+  it('two runs use two result bundles under the system temp folder, both gone after, also when the runner throws', async () => {
+    const bundles: string[] = [];
+    const grab = (call: Call) => call.args[call.args.indexOf('-resultBundlePath') + 1]!;
+    const a = await setup({ runner: (plan, call) => { bundles.push(grab(call)); return cleanRunner(plan); } });
+    await a.run();
+    const b = await setup({ runner: (_plan, call) => { bundles.push(grab(call)); throw new Error('test input: spawn failed'); } });
+    const r = await b.run();
+    expect(bundles[0]).not.toBe(bundles[1]);
+    for (const x of bundles) {
+      expect(path.dirname(path.dirname(x))).toBe(tmpdir());
+      expect(existsSync(path.dirname(x))).toBe(false);
+    }
+    expect(r.filter((u) => u.unit !== 'ios:rendered:tokens-test').every((u) => u.outcome === 'error')).toBe(true);
+    expect(kinds(b.calls).at(-1)).toBe('xcrun simctl shutdown');
+  });
+
+  it('a report that does not parse: every unit error saying so', async () => {
+    const t = await setup({ runner: (plan) => { writeFileSync(plan.reportPath, '{"version":1,"units":[{"id":1}]}'); return done(0); } });
+    const r = await t.run();
+    const u = r.find((x) => x.unit.startsWith('ios:rendered:Button'))!;
+    expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(/report .*does not match/)]);
+  });
+
+  it('a report entry nobody planned is an error unit', async () => {
+    const t = await setup({ runner: (plan) => {
+      writeReport(plan, [...plan.units.map(ranClean), { ...ranClean(plan.units[0]!), id: 'ios:rendered:Ghost/default@izzy,light,ltr,default,en' }]);
+      return done(0);
+    } });
+    const r = await t.run();
+    expect(outcome(r, 'ios:rendered:report')!.detail).toContain('Ghost');
+  });
+
+  it('a snapshot issue: the actual image is published and the message names the published path', async () => {
+    const t = await setup({ runner: (plan) => {
+      const u = plan.units[0]!;
+      const rel = snapshotRelativePath(u.component, u.state, u.configKey);
+      const actual = path.join(path.dirname(plan.reportPath), 'failed-snapshots', rel);
+      mkdirSync(path.dirname(actual), { recursive: true });
+      writeFileSync(actual, 'test input: png bytes');
+      writeReport(plan, plan.units.map((x) => (x === u ? { ...ranClean(x), issues: [{ rule: 'ios/snapshot-mismatch', message: `test input: differs; actual image at ${actual}`, element: 'snapshot' }] } : ranClean(x))));
+      return done(0);
+    } });
+    const r = await t.run();
+    const failed = r.filter((u) => u.outcome === 'fail');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.unit.endsWith('#snapshot')).toBe(true);
+    const rel = snapshotRelativePath('Button', 'default', configKey({ brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' }));
+    expect(failed[0]!.findings[0]!.message).toBe(`test input: differs; actual image at ${PUBLISHED_DIR}/failed-snapshots/${rel}`);
+    expect(readFileSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots', rel), 'utf8')).toBe('test input: png bytes');
+    const timings = JSON.parse(readFileSync(path.join(t.root, PUBLISHED_DIR, 'timings.json'), 'utf8')) as Record<string, number>;
+    expect(Object.keys(timings)).toEqual(['buildSeconds', 'testSeconds']);
+  });
+
+  it('a stale published failed-snapshot image is removed before a new run publishes', async () => {
+    const t = await setup();
+    mkdirSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots/Old'), { recursive: true });
+    writeFileSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots/Old/x.png'), 'old');
+    await t.run();
+    expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots/Old/x.png'))).toBe(false);
+  });
+
+  it('sweeps dead runs of this host and never touches run/, DerivedData, RunnerDerivedData or TokensDerivedData', async () => {
+    const t = await setup();
+    const dead = path.join(t.root, RUNS_DIR, `${'0'.repeat(8)}-1-00000000`);
+    // a dead run of this host: its name needs this host's tag, which the stage derives; learn it from a first run
+    await t.run();
+    const live = t.plans[0]!.reportPath;
+    const tag = path.basename(path.dirname(live)).split('-')[0]!;
+    // a pid above any pid_max (Linux: 2^22; macOS: 99999), so no process can have it
+    const deadHere = path.join(t.root, RUNS_DIR, `${tag}-4194305-0000abcd`);
+    for (const d of [dead, deadHere, path.join(t.root, PUBLISHED_DIR), path.join(t.root, '.izzy-ds/cache/ios/DerivedData/keep'), path.join(t.root, '.izzy-ds/cache/ios/RunnerDerivedData/keep'), path.join(t.root, '.izzy-ds/cache/ios/TokensDerivedData/keep')]) {
+      mkdirSync(d, { recursive: true });
+    }
+    await t.run();
+    expect(existsSync(deadHere)).toBe(false);
+    expect(existsSync(dead)).toBe(true); // another host's (or not ours): left
+    for (const d of [PUBLISHED_DIR, '.izzy-ds/cache/ios/DerivedData/keep', '.izzy-ds/cache/ios/RunnerDerivedData/keep', '.izzy-ds/cache/ios/TokensDerivedData/keep']) expect(existsSync(path.join(t.root, d))).toBe(true);
+    expect(readdirSync(path.join(t.root, RUNS_DIR)).sort()).toEqual([path.basename(dead)]);
+  });
+
+  it('a failing DSTokens test is error ios:rendered:tokens-test with the first failing assertion line, and no finding', async () => {
+    const t = await setup({ tokens: () => done(65, `Testing started\n${TOKENS_LOG}\n** TEST FAILED **\n`) });
+    const r = await t.run();
+    const u = outcome(r, 'ios:rendered:tokens-test')!;
+    expect([u.outcome, u.detail, u.findings]).toEqual(['error', TOKENS_FAILURE, []]);
+    expect(r.some((x) => x.outcome === 'fail')).toBe(false);
+  });
+
+  it('in a consumer with brand fixture-b, the tokens test runs in the synced home package', async () => {
+    const t = await setup({ consumer: true, brand: 'fixture-b' });
+    await t.run();
+    expect(t.calls.find((c) => kinds([c])[0] === 'tokens test')!.opts.cwd).toBe(path.join(await realRoot(t.root), '.izzy-ds/home/tokens-dist/ios/fixture-b/DSTokens'));
+  });
+
+  it('CI with a record request: error ios:rendered:snapshots, nothing spawned past the checker', async () => {
+    const t = await setup({ env: { CI: '1', IZZY_DS_IOS_RECORD_SNAPSHOTS: 'missing' } });
+    const r = await t.run();
+    expect(r).toEqual([{ unit: 'ios:rendered:snapshots', scope: 'ios', stage: 'rendered', outcome: 'error', findings: [], detail: 'snapshot recording is local-only' }]);
+  });
+
+  it('a record request outside CI on the pinned Xcode records', async () => {
+    const t = await setup({ env: { IZZY_DS_IOS_RECORD_SNAPSHOTS: 'all' } });
+    await t.run();
+    expect(t.plans[0]!.snapshot.record).toBe('all');
+  });
+
+  it('Xcode 27.1: outside CI the plan does not compare and audits still run; in CI it is an error; recording is refused', async () => {
+    const t = await setup({ xcode: '27.1', runner: (plan) => { writeReport(plan, plan.units.map((u) => ({ ...ranClean(u), snapshot: 'skipped' }))); return done(0); } });
+    const r = await t.run();
+    expect(t.plans[0]!.snapshot.compare).toBe(false);
+    const snap = r.find((u) => u.unit.endsWith('#snapshot'))!;
+    expect([snap.outcome, snap.requires]).toEqual(['not-run', 'ci-environment']);
+    expect(r.find((u) => u.unit.startsWith('ios:rendered:Button') && !u.unit.includes('#'))!.outcome).toBe('pass');
+    const ci = await (await setup({ xcode: '27.1', env: { CI: 'true' } })).run();
+    expect(ci).toEqual([{ unit: 'ios:rendered:snapshots', scope: 'ios', stage: 'rendered', outcome: 'error', findings: [], detail: 'CI must run Xcode 27.0' }]);
+    const rec = await (await setup({ xcode: '27.1', env: { IZZY_DS_IOS_RECORD_SNAPSHOTS: 'missing' } })).run();
+    expect(rec[0]!.detail).toBe('snapshot recording needs Xcode 27.0');
+  });
+
+  it('an unknown record request is an error, not a silent never', async () => {
+    const r = await (await setup({ env: { IZZY_DS_IOS_RECORD_SNAPSHOTS: 'yes' } })).run();
+    expect([r[0]!.unit, r[0]!.outcome]).toEqual(['ios:rendered:snapshots', 'error']);
+  });
+
+  it('no gallery entries, or no runner project: one not-run ios:rendered:gallery', async () => {
+    for (const s of [{ gallery: [] }, { noRunner: true }] as Setup[]) {
+      const t = await setup(s);
+      expect(await t.run()).toEqual([{ unit: 'ios:rendered:gallery', scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no state gallery; see spec §6.3' }]);
+      expect(kinds(t.calls).filter((k) => !k.startsWith('checker'))).toEqual([]);
+    }
+  });
+
+  it('a gallery name that can’t be a unit or a launch argument is an error unit naming the file, and is not planned', async () => {
+    const t = await setup({ gallery: [...GALLERY, { component: 'Bad|Screen', state: 'default', file: 'ios/App/Gallery.swift', line: 7 }, { component: 'OtherScreen', state: 'Has Space', file: 'ios/App/Gallery.swift', line: 8 }] });
+    const r = await t.run();
+    const bad = r.filter((u) => u.unit.startsWith('ios:rendered:gallery:'));
+    expect(bad.map((u) => [u.unit, u.outcome])).toEqual([['ios:rendered:gallery:ios/App/Gallery.swift:7', 'error'], ['ios:rendered:gallery:ios/App/Gallery.swift:8', 'error']]);
+    expect(t.plans[0]!.units.some((u) => u.component === 'OtherScreen' || u.component.includes('|'))).toBe(false);
+  });
+
+  it('two states on one snapshot file ignoring case are error units and kept out of the plan (the runner would refuse it all)', async () => {
+    const t = await setup({ specs: [], gallery: [
+      { component: 'TextField', state: 'default', file: 'ios/App/Gallery.swift', line: 3 },
+      { component: 'Textfield', state: 'default', file: 'ios/App/Gallery.swift', line: 4 },
+      { component: 'Card', state: 'default', file: 'ios/App/Gallery.swift', line: 5 },
+    ] });
+    const r = await t.run();
+    expect(new Set(t.plans[0]!.units.map((u) => u.component))).toEqual(new Set(['Card']));
+    const tf = r.filter((u) => u.unit.startsWith('ios:rendered:Text'));
+    expect(tf.length).toBe(4 * 9);
+    expect(tf.every((u) => u.outcome === 'error' && /same snapshot file/.test(u.detail!))).toBe(true);
+  });
+
+  it('a min-target the runner would refuse makes that spec’s units error, not the whole plan', async () => {
+    const t = await setup({ specs: [{ ...BUTTON, a11y: { minTarget: { ios: '300pt' } } } as Spec] });
+    const r = await t.run();
+    expect(r.filter((u) => u.unit.startsWith('ios:rendered:Button')).every((u) => u.outcome === 'error' && /200/.test(u.detail!))).toBe(true);
+    expect(t.plans[0]!.units.every((u) => u.component === 'ServicesScreen')).toBe(true);
+  });
+
+  it('a missing simulator is error ios:rendered:simulator plus every planned unit, and nothing is built', async () => {
+    const t = await setup({ options: { simulator: { device: 'iPhone 99', runtime: 'iOS 27.0' } } });
+    const r = await t.run();
+    expect(outcome(r, 'ios:rendered:simulator')!.detail).toMatch(/iPhone 99/);
+    expect(r.filter((u) => u.unit.startsWith('ios:rendered:Button')).every((u) => u.outcome === 'error')).toBe(true);
+    expect(kinds(t.calls)).not.toContain('app build');
+  });
+
+  it('a boot simctl refuses for another reason is ios:rendered:run in its words; every planned unit and the tokens test say not run', async () => {
+    const t = await setup();
+    const exec = t.deps.exec;
+    t.deps.exec = async (file, args, opts) => (args[1] === 'boot' ? done(149, '', 'Unable to boot device in current state: Shutting Down') : exec(file, args, opts));
+    const r = await t.run();
+    expect(outcome(r, 'ios:rendered:run')!.detail).toContain('Unable to boot device in current state: Shutting Down');
+    expect(outcome(r, 'ios:rendered:tokens-test')!.outcome).toBe('error');
+    expect(r.filter((u) => u.unit.startsWith('ios:rendered:Button')).every((u) => u.outcome === 'error')).toBe(true);
+    expect(kinds(t.calls)).not.toContain('xcrun simctl shutdown');
+  });
+
+  it('no built app with the bundle id: error ios:rendered:build, the device this run booted is shut down', async () => {
+    const t = await setup({ plutil: { 'Widget.app': 'agency.izzy.test.widget' } });
+    const r = await t.run();
+    expect(outcome(r, 'ios:rendered:build')!.detail).toContain(BUNDLE);
+    expect(kinds(t.calls)).not.toContain('runner test');
+    expect(kinds(t.calls).at(-1)).toBe('xcrun simctl shutdown');
+  });
+
+  it('a shutdown that fails after this run booted the device is its own error, and the results are kept', async () => {
+    const t = await setup();
+    const exec = t.deps.exec;
+    t.deps.exec = async (file, args, opts) => (args[1] === 'shutdown' ? done(149, '', 'test input: busy') : exec(file, args, opts));
+    const r = await t.run();
+    expect(outcome(r, 'ios:rendered:simulator')!.detail).toMatch(/could not shut it down: xcrun simctl shutdown exited 149/);
+    expect(r.filter((u) => u.unit.startsWith('ios:rendered:Button')).every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  it('a default-size unit that found another text size carries the command to reset the shared device, run by no one but the developer', async () => {
+    const t = await setup({ runner: (plan) => {
+      writeReport(plan, plan.units.map((u) => (u.expectedCanvas.includes('|size=large|')
+        ? { ...ranClean(u), status: 'error', audits: [], snapshot: 'skipped', detail: `gallery config not applied: expected ${u.expectedCanvas}, got ${u.expectedCanvas.replace('size=large', 'size=accessibility5')}` }
+        : ranClean(u))));
+      return done(0);
+    } });
+    const r = await t.run();
+    const u = r.find((x) => x.unit === 'ios:rendered:Button/default@izzy,light,ltr,default,en')!;
+    expect(u.outcome).toBe('error');
+    expect(u.detail).toContain(`; the simulator's text size is not the default; izzy-ds changes no simulator setting itself, so set it with xcrun simctl ui ${UDID} content_size large and run the check again`);
+    expect(r.find((x) => x.unit === 'ios:rendered:Button/default@izzy,light,ltr,largest,en')!.outcome).toBe('pass');
+    expect(t.calls.some((c) => c.args.includes('ui'))).toBe(false);
+  });
+
+  it('a failed app build: every planned unit and the tokens test say not run, the build unit says why', async () => {
+    const t = await setup();
+    const exec = t.deps.exec;
+    t.deps.exec = async (file, args, opts) => (args[0] === 'build' ? done(65, '', 'test input: ** BUILD FAILED **') : exec(file, args, opts));
+    const r = await t.run();
+    expect(outcome(r, 'ios:rendered:build')!.detail).toMatch(/exited 65/);
+    expect(outcome(r, 'ios:rendered:tokens-test')!.outcome).toBe('error');
+    expect(r.filter((u) => u.unit.startsWith('ios:rendered:Button')).every((u) => u.outcome === 'error' && /app build failed/.test(u.detail!))).toBe(true);
+  });
+
+  it('a tokens package with only high-contrast appearances is an error, not an empty pass', async () => {
+    const r = await (await setup({ appearances: ['high-contrast'] })).run();
+    expect(r.map((u) => [u.unit, u.outcome])).toEqual([['ios:rendered:matrix', 'error']]);
+  });
+
+  it('a tokens error is one error unit ios:rendered:tokens', async () => {
+    const t = await setup();
+    (t.ctx.options as { brand?: string }).brand = 'nope';
+    const r = await t.run();
+    expect(r.map((u) => [u.unit, u.outcome])).toEqual([['ios:rendered:tokens', 'error']]);
+  });
+});
+
+async function realRoot(root: string): Promise<string> {
+  const { realpath } = await import('node:fs/promises');
+  return realpath(root);
+}

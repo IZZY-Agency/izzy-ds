@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import { configKey } from '../../../../src/adapters/ios/rendered/matrix.js';
+import { REPORT_UNIT, reportToResults, type PlannedUnit, type ReportContext } from '../../../../src/adapters/ios/rendered/report.js';
+import type { RunReport, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
+import { renderedUnitId } from '../../../../src/check/units.js';
+import type { RenderConfig } from '../../../../src/core/types.js';
+
+const DEFAULT: RenderConfig = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
+const LARGEST: RenderConfig = { ...DEFAULT, textSize: 'largest' };
+const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
+const NO_DT = ALL7.filter((a) => a !== 'dynamic-type');
+const planned = (state: string, config = DEFAULT): PlannedUnit => ({ id: renderedUnitId('ios', 'Button', state, config), component: 'Button', state, config });
+const CTX: ReportContext = { compare: true, xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' } };
+// test input: report entries shaped as the Swift runner writes them (Fixtures/run-report.json)
+const ran = (u: PlannedUnit, over: Partial<UnitReport> = {}): UnitReport => ({
+  id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', ...over,
+});
+const report = (...units: UnitReport[]): RunReport => ({ version: 1, units });
+const byId = (results: ReturnType<typeof reportToResults>) => new Map(results.map((r) => [r.unit, r]));
+
+describe('reportToResults', () => {
+  const u = planned('default');
+  const snap = `${u.id}#snapshot`;
+
+  it('gives two units per planned unit: a clean run passes both', () => {
+    const r = reportToResults([u], report(ran(u)), null, CTX);
+    expect(r.map((x) => [x.unit, x.outcome])).toEqual([[u.id, 'pass'], [snap, 'pass']]);
+    expect(snap).toBe(renderedUnitId('ios', 'Button', 'default', DEFAULT, 'snapshot'));
+  });
+
+  it('an audit issue fails the component unit with the full RenderConfig; the snapshot unit passes', () => {
+    const r = byId(reportToResults([u], report(ran(u, { issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'staticText:low' }] })), null, CTX));
+    expect(r.get(u.id)!.outcome).toBe('fail');
+    expect(r.get(u.id)!.findings).toEqual([{
+      rule: 'ios/a11y-contrast', scope: 'ios', stage: 'rendered', message: 'Contrast failed',
+      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'staticText:low' },
+    }]);
+    expect(r.get(snap)!.outcome).toBe('pass');
+  });
+
+  it('a snapshot issue fails only the #snapshot unit, with element and check "snapshot"', () => {
+    const issue = { rule: 'ios/snapshot-mismatch', message: 'test input: differs; actual image at /run/failed-snapshots/Button/x.png', element: 'snapshot' };
+    const r = byId(reportToResults([u], report(ran(u, { issues: [issue] })), null, { ...CTX, message: (m) => m.replace('/run/', '.izzy-ds/cache/ios/run/') }));
+    expect(r.get(u.id)!.outcome).toBe('pass');
+    expect(r.get(snap)!.outcome).toBe('fail');
+    expect(r.get(snap)!.findings[0]).toEqual({
+      rule: 'ios/snapshot-mismatch', scope: 'ios', stage: 'rendered',
+      message: 'test input: differs; actual image at .izzy-ds/cache/ios/run/failed-snapshots/Button/x.png',
+      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'snapshot', check: 'snapshot' },
+    });
+  });
+
+  it('a unit missing from the report is error on both units, with the exit and the first failure text', () => {
+    const r = reportToResults([u], report(), 'the runner exited 65; first failure: run plan units[0].minTarget: 300', CTX);
+    for (const x of r) {
+      expect(x.outcome).toBe('error');
+      expect(x.detail).toBe('runner did not report this unit (the runner exited 65; first failure: run plan units[0].minTarget: 300)');
+    }
+    expect(reportToResults([u], null, 'the runner exited 65', CTX).every((x) => x.outcome === 'error')).toBe(true);
+  });
+
+  it('status error (a gallery config not applied) is error on both units, whatever issues it carries', () => {
+    const detail = 'gallery config not applied: expected a, got b';
+    const r = reportToResults([u], report(ran(u, { status: 'error', detail, audits: [], issues: [{ rule: 'ios/snapshot-mismatch', message: 'm', element: 'snapshot' }] })), null, CTX);
+    expect(r.map((x) => [x.outcome, x.detail, x.findings.length])).toEqual([['error', detail, 0], ['error', detail, 0]]);
+  });
+
+  it('the stopped unit adds how the runner ended', () => {
+    const r = reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [] })), 'the runner timed out after 60 min', CTX);
+    expect(r[0]!.detail).toBe('the runner stopped during this unit (the runner timed out after 60 min)');
+  });
+
+  it('snapshot recorded is not-run; skipped off the pinned Xcode is not-run requiring the CI environment', () => {
+    const rec = byId(reportToResults([u], report(ran(u, { snapshot: 'recorded' })), null, CTX)).get(snap)!;
+    expect([rec.outcome, rec.detail]).toEqual(['not-run', 'snapshot recorded; run again to compare']);
+    const off: ReportContext = { ...CTX, compare: false, xcode: '27.1' };
+    const skip = byId(reportToResults([u], report(ran(u, { snapshot: 'skipped' })), null, off)).get(snap)!;
+    expect(skip).toEqual({
+      unit: snap, scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], requires: 'ci-environment',
+      detail: 'snapshots compare only on Xcode 27.0 with iPhone 17 iOS 27.0; this machine has Xcode 27.1',
+    });
+  });
+
+  it('a snapshot answer that contradicts the plan is error, never a pass', () => {
+    expect(byId(reportToResults([u], report(ran(u, { snapshot: 'skipped' })), null, CTX)).get(snap)!.outcome).toBe('error');
+    expect(byId(reportToResults([u], report(ran(u, { snapshot: 'compared' })), null, { ...CTX, compare: false })).get(snap)!.outcome).toBe('error');
+  });
+
+  it('a ran unit whose audits miss a type it should have judged is error, not a pass', () => {
+    const r = reportToResults([u], report(ran(u, { audits: NO_DT })), null, CTX);
+    expect(r[0]!.outcome).toBe('error');
+    expect(r[0]!.detail).toMatch(/dynamic-type/);
+    const big = planned('default', LARGEST);
+    expect(reportToResults([big], report(ran(big)), null, CTX)[0]!.outcome).toBe('pass');
+  });
+
+  it('a report entry nobody planned is an error unit, not dropped; a unit reported twice is error', () => {
+    const stray = { ...ran(u), id: 'ios:rendered:Ghost/default@izzy,light,ltr,default,en' };
+    const r = byId(reportToResults([u], report(ran(u), stray), null, CTX));
+    expect(r.get(REPORT_UNIT)!.outcome).toBe('error');
+    expect(r.get(REPORT_UNIT)!.detail).toContain('Ghost/default');
+    expect(r.get(u.id)!.outcome).toBe('pass');
+    const twice = reportToResults([u], report(ran(u), ran(u)), null, CTX);
+    expect(twice.every((x) => x.outcome === 'error' && /twice/.test(x.detail!))).toBe(true);
+  });
+
+  it('an issue whose rule is not an ios/ rule is error', () => {
+    const r = reportToResults([u], report(ran(u, { issues: [{ rule: 'web/x', message: 'm', element: 'e' }] })), null, CTX);
+    expect(r[0]!.outcome).toBe('error');
+  });
+
+  it('keeps the planned order', () => {
+    const b = planned('pressed');
+    const r = reportToResults([u, b], report(ran(b), ran(u)), null, CTX);
+    expect(r.map((x) => x.unit)).toEqual([u.id, snap, b.id, `${b.id}#snapshot`]);
+    expect(configKey(DEFAULT)).toBe('izzy,light,ltr,default,en');
+  });
+});

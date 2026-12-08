@@ -1,0 +1,101 @@
+// The runner's report → check units (Plan 5 Task 8, step 10). Every planned unit gets an answer from what this run
+// proved: the expected units come from the plan, never from the report; a report entry nobody planned is an error; an
+// answer that contradicts the plan (a skipped comparison that was asked for, an audit type not judged) is an error.
+import { renderedUnitId } from '../../../check/units.js';
+import type { CheckUnitResult, Finding, RenderConfig } from '../../../core/types.js';
+import { PINNED_XCODE } from '../toolchain.js';
+import type { Issue, RunReport, UnitReport } from './run-plan.js';
+
+export interface PlannedUnit { id: string; component: string; state: string; config: RenderConfig }
+
+export interface ReportContext {
+  compare: boolean; // the plan's snapshot.compare
+  xcode: string; // this machine's Xcode version
+  simulator: { device: string; runtime: string };
+  message?: (text: string) => string; // rewrites an issue's text (the published failed-snapshot path)
+}
+
+export const REPORT_UNIT = 'ios:rendered:report';
+export const NOT_REPORTED = 'runner did not report this unit';
+export const STOPPED = 'the runner stopped during this unit';
+const SNAPSHOT = 'snapshot';
+
+// The audit types a unit at each size must have judged (Task 7: `largest` pins the size, so dynamic-type is left out).
+const AUDITS = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
+const auditsFor = (c: RenderConfig) => (c.textSize === 'largest' ? AUDITS.filter((a) => a !== 'dynamic-type') : AUDITS);
+const RULE = /^ios\/[a-z0-9-]+$/;
+
+const result = (unit: string, outcome: CheckUnitResult['outcome'], findings: Finding[], detail?: string): CheckUnitResult => ({
+  unit, scope: 'ios', stage: 'rendered', outcome, findings, ...(detail === undefined ? {} : { detail }),
+});
+export const renderedError = (unit: string, detail: string): CheckUnitResult => result(unit, 'error', [], detail);
+const withCrash = (text: string, crash: string | null) => (crash === null ? text : `${text} (${crash})`);
+
+/** Both units of a planned unit as `error` with one detail. */
+export function bothError(u: PlannedUnit, detail: string): CheckUnitResult[] {
+  return [renderedError(u.id, detail), renderedError(snapshotUnitId(u), detail)];
+}
+
+export function snapshotUnitId(u: PlannedUnit): string {
+  return renderedUnitId('ios', u.component, u.state, u.config, SNAPSHOT);
+}
+
+function finding(u: PlannedUnit, i: Issue, snapshot: boolean, rewrite: (s: string) => string): Finding {
+  const render: NonNullable<Finding['render']> = snapshot
+    ? { component: u.component, state: u.state, config: u.config, element: SNAPSHOT, check: SNAPSHOT }
+    : { component: u.component, state: u.state, config: u.config, element: i.element };
+  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: rewrite(i.message), render };
+}
+
+function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitResult[] {
+  const bad = r.issues.find((i) => !RULE.test(i.rule));
+  if (bad !== undefined) return bothError(u, `the runner reported an issue with rule ${JSON.stringify(bad.rule)}, which is not an ios/ rule`);
+  const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
+  if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
+  const rewrite = ctx.message ?? ((s: string) => s);
+  const isSnap = (i: Issue) => i.rule.startsWith('ios/snapshot-');
+  const component = r.issues.filter((i) => !isSnap(i)).map((i) => finding(u, i, false, rewrite));
+  const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true, rewrite));
+  const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component);
+  const id = snapshotUnitId(u);
+  let snap: CheckUnitResult;
+  if (!ctx.compare) {
+    snap = r.snapshot === 'skipped' && snaps.length === 0
+      ? { ...result(id, 'not-run', [], `snapshots compare only on Xcode ${PINNED_XCODE} with ${ctx.simulator.device} ${ctx.simulator.runtime}; this machine has Xcode ${ctx.xcode}`), requires: 'ci-environment' }
+      : { ...renderedError(id, `the plan asked not to compare snapshots, but the runner says ${r.snapshot}`), requires: 'ci-environment' };
+  } else if (r.snapshot === 'compared') {
+    snap = result(id, snaps.length > 0 ? 'fail' : 'pass', snaps);
+  } else if (r.snapshot === 'recorded' && snaps.length === 0) {
+    snap = result(id, 'not-run', [], 'snapshot recorded; run again to compare');
+  } else {
+    snap = renderedError(id, `the plan asked to compare snapshots, but the runner says ${r.snapshot}${snaps.length > 0 ? ` with ${snaps.length} snapshot issue(s)` : ''}`);
+  }
+  return [first, snap];
+}
+
+/**
+ * Two units per planned unit, in the planned order: the component unit (every issue but `ios/snapshot-*`) and the
+ * `…#snapshot` unit. `crashDetail` says how the runner ended when that matters (an unreported or stopped unit).
+ */
+export function reportToResults(units: PlannedUnit[], report: RunReport | null, crashDetail: string | null, ctx: ReportContext): CheckUnitResult[] {
+  const byId = new Map<string, UnitReport[]>();
+  for (const r of report?.units ?? []) byId.set(r.id, [...(byId.get(r.id) ?? []), r]);
+  const planned = new Set(units.map((u) => u.id));
+  const out: CheckUnitResult[] = [];
+  for (const u of units) {
+    const entries = byId.get(u.id) ?? [];
+    if (entries.length === 0) {
+      out.push(...bothError(u, withCrash(NOT_REPORTED, crashDetail)));
+    } else if (entries.length > 1) {
+      out.push(...bothError(u, `the runner reported this unit twice (${entries.length} entries)`));
+    } else if (entries[0]!.status === 'error') {
+      const detail = entries[0]!.detail ?? 'the runner reported an error without a detail';
+      out.push(...bothError(u, detail === STOPPED ? withCrash(detail, crashDetail) : detail));
+    } else {
+      out.push(...ranUnits(u, entries[0]!, ctx));
+    }
+  }
+  const stray = [...byId.keys()].filter((id) => !planned.has(id));
+  if (stray.length > 0) out.push(renderedError(REPORT_UNIT, `the runner reported ${stray.length} unit(s) nobody planned: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}`));
+  return out;
+}
