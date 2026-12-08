@@ -60,13 +60,14 @@ final class Acceptance {
         if let resolution = names.resolve(expr, rawTypes: rules.rawTypes) {
             return resolves(resolution, context, path: path)
         }
-        // 4. a ternary, `if` or `switch` expression whose every branch is accepted.
-        if let branches = branchExpressions(expr) {
-            return branches.allSatisfy { $0.map { accepts($0, context, path: path) } ?? false }
-        }
-        // `a ?? b` with both sides accepted (G8); arithmetic with a runtime operand (H2).
+        // 4. an operator sequence: an unfolded ternary, whose `else` may be a whole expression (`c ? a : w / 2`);
+        //    `a ?? b` with both sides accepted (G8); arithmetic with a runtime operand (H2).
         if let sequence = expr.as(SequenceExprSyntax.self) {
             return acceptsOperation(Array(sequence.elements), context, path: path)
+        }
+        // A ternary, `if` or `switch` expression whose every branch is accepted.
+        if let branches = branchExpressions(expr) {
+            return branches.allSatisfy { $0.map { accepts($0, context, path: path) } ?? false }
         }
         // A bridge of an accepted value: `UIColor(Color.ds.x)`, `Color(uiColor: …)`, `Font(uiFont)` (G9).
         if let call = expr.as(FunctionCallExprSyntax.self), bridgedArgument(call) != nil {
