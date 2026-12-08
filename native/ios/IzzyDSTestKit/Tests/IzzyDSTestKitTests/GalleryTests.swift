@@ -54,8 +54,8 @@ import Testing
         #expect(input?.direction == .rightToLeft)
     }
 
-    // T04: left-to-right is applied, not inherited from the locale
-    @Test func appliesLeftToRightToo() {
+    // T04: left-to-right is asked for, not left to the locale
+    @Test func readsLeftToRightToo() {
         let input = GalleryInput(arguments: ["izzy-ds-gallery": "Button/default", "izzy-ds-direction": "ltr"])
         #expect(input?.direction == .leftToRight)
     }
@@ -85,6 +85,59 @@ import Testing
 
     @Test func theLaunchSourceIsTheArgumentDomain() {
         #expect(GalleryInput.launchDomain == UserDefaults.argumentDomain)
+    }
+}
+
+// test input: a state whose view records the layout direction SwiftUI gives it.
+private struct DirectionTestInputProbe: View {
+    @MainActor static var seen: [LayoutDirection] = []
+    @Environment(\.layoutDirection) private var direction
+    var body: some View { Color.clear.onAppear { Self.seen.append(direction) } }
+}
+
+private enum DirectionTestInputRegistry: IzzyGalleryRegistry {
+    static let states: [IzzyGalleryState] = [IzzyGalleryState("Probe", "direction") { DirectionTestInputProbe() }]
+}
+
+// U14: both halves of the direction, each seen on its own. This test process has no window scene, so the UIKit
+// half is applied to a window's trait overrides here; that every scene gets it is the real run's proof.
+@Suite(.serialized) @MainActor struct GalleryDirection {
+    private let cases: [(argument: String, swiftUI: LayoutDirection, uiKit: UIUserInterfaceLayoutDirection)] = [
+        ("rtl", .rightToLeft, .rightToLeft), ("ltr", .leftToRight, .leftToRight),
+    ]
+
+    private func input(_ direction: String) throws -> GalleryInput {
+        try #require(GalleryInput(arguments: ["izzy-ds-gallery": "Probe/direction", "izzy-ds-direction": direction]))
+    }
+
+    @Test func theGalleryGivesItsStateTheRequestedSwiftUIDirection() async throws {
+        for expected in cases {
+            DirectionTestInputProbe.seen = []
+            let inherited: LayoutDirection = expected.swiftUI == .leftToRight ? .rightToLeft : .leftToRight
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            window.rootViewController = UIHostingController(
+                rootView: GalleryScreen<DirectionTestInputRegistry>(input: try input(expected.argument))
+                    .environment(\.layoutDirection, inherited))
+            window.isHidden = false
+            window.layoutIfNeeded()
+            for _ in 0..<100 where DirectionTestInputProbe.seen.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(DirectionTestInputProbe.seen == [expected.swiftUI], "\(expected.argument)")
+            window.isHidden = true
+        }
+    }
+
+    @Test func theTraitOverrideGivesUIKitTheRequestedDirection() throws {
+        for expected in cases {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            window.traitOverrides.layoutDirection = expected.argument == "ltr" ? .rightToLeft : .leftToRight
+            Traits.apply(try input(expected.argument), to: &window.traitOverrides)
+            let controller = UIViewController()
+            window.rootViewController = controller
+            window.isHidden = false
+            window.layoutIfNeeded()
+            #expect(controller.view.effectiveUserInterfaceLayoutDirection == expected.uiKit, "\(expected.argument)")
+            window.isHidden = true
+        }
     }
 }
 

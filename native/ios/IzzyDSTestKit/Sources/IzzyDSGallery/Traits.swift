@@ -43,14 +43,18 @@ enum Traits {
     /// so UIKit content follows them too.
     static func apply(_ input: GalleryInput) {
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            scene.traitOverrides.userInterfaceStyle = input.style
-            scene.traitOverrides.accessibilityContrast = input.contrast
-            if let size = input.contentSize {
-                scene.traitOverrides.preferredContentSizeCategory = size
-            }
-            if let direction = input.direction {
-                scene.traitOverrides.layoutDirection = direction
-            }
+            apply(input, to: &scene.traitOverrides)
+        }
+    }
+
+    static func apply(_ input: GalleryInput, to overrides: inout UITraitOverrides) {
+        overrides.userInterfaceStyle = input.style
+        overrides.accessibilityContrast = input.contrast
+        if let size = input.contentSize {
+            overrides.preferredContentSizeCategory = size
+        }
+        if let direction = input.direction {
+            overrides.layoutDirection = direction
         }
     }
 
