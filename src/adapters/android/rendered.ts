@@ -10,18 +10,20 @@ import path from 'node:path';
 import type { AdapterContext } from '../../core/adapter.js';
 import { isCI } from '../../core/env.js';
 import { homeFilesCommand } from '../../core/layout.js';
-import { mkdirSafe, readTextSafe, removeTreeSafe, sha256, type FolderIdentity } from '../../core/safe-fs.js';
+import { mkdirSafe, readTextSafe, removeFileSafe, removeTreeSafe, sha256, type FolderIdentity } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/types.js';
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
-import { chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
-import { maskComments } from './detect.js';
+import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
+  MODULE_RECORD,
   RUN_ID,
+  readModuleRecord,
+  type RecordRead,
   type Checked,
   emptyRead,
   entryKey,
@@ -92,29 +94,10 @@ async function readOrNull(root: string, rel: string): Promise<string | null> {
   }
 }
 
-/**
- * Whether the Gradle script names the kit's plugin: a string that is exactly its id, outside comments. maskComments
- * blanks comments, quotes and all, and the content of every string but keeps its quotes; so the id is a whole string
- * where its two quotes survive the mask, and is a comment's or a longer string's text where they do not.
- */
-function namesKitPlugin(script: string): boolean {
-  const masked = maskComments(script, false);
-  for (let at = script.indexOf(KIT_PLUGIN_ID); at >= 0; at = script.indexOf(KIT_PLUGIN_ID, at + 1)) {
-    const quote = script[at - 1];
-    const end = at + KIT_PLUGIN_ID.length;
-    if ((quote === '"' || quote === "'") && script[end] === quote && masked[at - 1] === quote && masked[end] === quote) return true;
-  }
-  return false;
-}
-
-/** The installed kit (`.izzy-ds/android/settings.gradle.kts`) and the module build file applying its plugin. */
-async function galleryInstalled(root: string, moduleDir: string): Promise<boolean> {
-  if ((await readOrNull(root, `${KIT_DIR}/settings.gradle.kts`)) === null) return false;
-  for (const name of ['build.gradle.kts', 'build.gradle']) {
-    const text = await readOrNull(root, path.posix.join(moduleDir, name));
-    if (text !== null) return namesKitPlugin(text);
-  }
-  return false;
+/** The installed kit (`.izzy-ds/android/settings.gradle.kts`). Where the module lives is never guessed here: the kit's
+ * run record (module.json) says it once Gradle has run. */
+async function kitInstalled(root: string): Promise<boolean> {
+  return (await readOrNull(root, `${KIT_DIR}/settings.gradle.kts`)) !== null;
 }
 
 function gradleEnv(env: NodeJS.ProcessEnv, options: AndroidOptions): NodeJS.ProcessEnv {
@@ -287,12 +270,11 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   for (const s of specs) for (const state of s.states) add(s.name, state);
   const expectedOfSpecs = new Set(expected.keys());
 
-  const moduleDir = path.posix.join(options.gradleRoot, ...options.module.split(':').filter(Boolean));
   const allUnits = (make: (e: Expected, check: Check) => CheckUnitResult) =>
     [...expected.values()].flatMap((e) => (['screenshot', 'a11y'] as const).map((check) => make(e, check)));
   const id = (e: { component: string; state: string; config: RenderConfig }, check: Check) => renderedUnitId('android', e.component, e.state, e.config, check);
 
-  if (!(await galleryInstalled(root, moduleDir))) {
+  if (!(await kitInstalled(root))) {
     return allUnits((e, check) => ({
       ...base(id({ ...e, config: e.config.config }, check)), outcome: 'not-run', findings: [],
       detail: `no Android gallery: apply the ${KIT_PLUGIN_ID} plugin (izzy-ds adopt proposes it)`,
@@ -343,14 +325,26 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       `-Pizzyds.run=${runId}`,
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
     ];
+    const noRecord = withHint(
+      `the run wrote no ${runDir}/${MODULE_RECORD}: the module ${options.module} may not apply ${KIT_PLUGIN_ID}, or the installed kit is older than the CLI`,
+      `apply the ${KIT_PLUGIN_ID} plugin to ${options.module}, or update the kit (izzy-ds adopt proposes it), then run the check again`,
+    );
     const jvmRun = await deps.run(gradle.command, jvmArgs, { cwd: gradleDir, timeoutMs, env });
     let jvmFailure: string | null = null;
     let jvm: RunFolderRead = emptyRead();
+    let record: RecordRead = { ok: false, missing: true, detail: '' };
+    const trusted = async () => sameFolder(root, runDir, madeFolder);
     if (jvmRun.code !== 0 || jvmRun.timedOut) {
       jvmFailure = gradleFailure('the JVM render run', gradle.command, jvmArgs, jvmRun, minutes);
+      // the same hint as a completed run without the record, beside Gradle's own output (its text is not parsed)
+      if ((await trusted()) && (await readModuleRecord(root, runDir, runId, options.module)).ok === false) jvmFailure += `\n${noRecord}`;
     } else {
-      if (!(await sameFolder(root, runDir, madeFolder))) jvmFailure = replaced;
-      else jvm = await readRunFolder(root, runDir, runId, 'jvm');
+      if (!(await trusted())) jvmFailure = replaced;
+      else {
+        record = await readModuleRecord(root, runDir, runId, options.module);
+        if (!record.ok) jvmFailure = record.missing ? noRecord : withHint(record.detail, 'update the kit (izzy-ds adopt proposes it) and run the check again');
+        else jvm = await readRunFolder(root, runDir, runId, 'jvm');
+      }
       if (jvmFailure !== null) {
         // the folder can't be trusted: nothing of it is read
       } else if (jvm.planned === null) {
@@ -362,8 +356,9 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
     let emuFailure: string | null = null;
     let emuStarted = false;
-    let emu: EmulatorRead = { ...emptyRead(), folders: [], origin: new Map() };
-    if (inCi && choice?.kind === 'device' && jvmFailure === null) {
+    let emu: EmulatorRead = { ...emptyRead(), folder: null };
+    if (inCi && choice?.kind === 'device' && jvmFailure === null && record.ok) {
+      const jvmRecord = record;
       const p = '-Pandroid.testInstrumentationRunnerArguments.';
       const emuArgs = [
         ...gradle.args,
@@ -373,15 +368,29 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         `${p}izzyds.components=${components}`,
         `${p}izzyds.brands=${brands}`,
         `${p}izzyds.run=${runId}`,
+        `-Pizzyds.run=${runId}`,
+        `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
       ];
       emuStarted = true;
+      // the record is written again by this run; the JVM run's copy goes first, so what is read after is this run's
+      await removeFileSafe(root, `${runDir}/${MODULE_RECORD}`);
       const emuRun = await deps.run(gradle.command, emuArgs, { cwd: gradleDir, timeoutMs, env: { ...env, ANDROID_SERIAL: choice.serial } });
       if (emuRun.code !== 0 || emuRun.timedOut) {
         emuFailure = gradleFailure('the emulator accessibility run', gradle.command, emuArgs, emuRun, minutes);
+      } else if (!(await trusted())) {
+        emuFailure = replaced;
       } else {
-        emu = await collectEmulatorResults(moduleDir, root, runId);
-        if (emu.planned === null) {
-          emuFailure = `the connected test did not run for this run id: Gradle succeeded, but no izzy-ds/${runId}/planned-*.json reached ${moduleDir}/build/outputs/connected_android_test_additional_output; update the kit (izzy-ds adopt proposes it) and run the check again`;
+        const again = await readModuleRecord(root, runDir, runId, options.module);
+        if (!again.ok) emuFailure = again.missing ? noRecord : withHint(again.detail, 'update the kit (izzy-ds adopt proposes it) and run the check again');
+        else if (again.projectDir !== jvmRecord.projectDir || again.buildDir !== jvmRecord.buildDir) {
+          emuFailure = `the two runs of ${options.module} named different folders (${jvmRecord.projectDir}, ${jvmRecord.buildDir} then ${again.projectDir}, ${again.buildDir}); run the check again`;
+        } else {
+          emu = await collectEmulatorResults(root, again.buildDir, options.variant, runId);
+          const out = `${again.buildDir}/${ADDITIONAL_OUTPUT}/${options.variant}AndroidTest/connected`;
+          if (emu.folder === null && emu.problems.length > 0) emuFailure = emu.problems.join('; ');
+          else if (emu.planned === null) {
+            emuFailure = `the connected test did not run for this run id: Gradle succeeded, but no <device>/izzy-ds/${runId}/planned-*.json reached ${out}; update the kit (izzy-ds adopt proposes it) and run the check again`;
+          }
         }
       }
     } else if (inCi && jvmFailure !== null) {
@@ -453,7 +462,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     const plannedEntries = new Set([...(jvm.planned ?? [])].map((k) => entryKey(...((JSON.parse(k) as [string, string, string]).slice(0, 2) as [string, string]))));
 
     // ---- one answer per expected unit ----
-    const moduleAbs = path.join(root, moduleDir);
+    const moduleAbs = path.join(root, record.ok ? record.projectDir : '.');
     const answer = async (e: Expected, check: Check): Promise<CheckUnitResult> => {
       const unit = id({ ...e, config: e.config.config }, check);
       const err = (detail: string) => errorUnit(unit, `${e.component}/${e.state} at ${e.config.key}: ${detail}`, requires);
@@ -556,7 +565,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (typeof r === 'string') return err(r);
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
-        const folder = emu.origin.get(key)!;
+        const folder = emu.folder!;
         const shot = await screenshotFile(root, folder, r.screenshot.path);
         return shot.ok ? pass() : err(shot.detail);
       }

@@ -13,13 +13,35 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
     `planned-*` and `gallery-*` names are special; every other `.json` is read as a result.
   - The PNG of this run's capture goes inside the folder too, for example
     `screenshots/<Component>/<state>/<matrixKey>.png`.
-- **Emulator run** (Task 24). `TestStorage` paths are `izzy-ds/<izzyds.run>/planned-<uuid>.json`,
-  `izzy-ds/<izzyds.run>/<Component>.<state>.<matrixKey>.json` and
-  `izzy-ds/<izzyds.run>/<Component>.<state>.<matrixKey>.png`. The stage reads every
-  `<module>/build/outputs/connected_android_test_additional_output/**/izzy-ds/<run>/` folder, one per device.
-  - A folder of another run beside it is never read.
-  - The run-id subfolder is a change from the plan's flat `izzy-ds/*.json`. AGP leaves earlier runs' files in that
-    output folder.
+- **Emulator run** (Task 24). `TestStorage` paths are `izzy-ds/<izzyds.run>/planned-<uuid>.json`, results and PNGs
+  below `izzy-ds/<izzyds.run>/`. The stage reads only
+  `<buildDir>/outputs/connected_android_test_additional_output/<variant>AndroidTest/connected/<device>/izzy-ds/<run>/`,
+  for the selected variant, with `<buildDir>` from the run record. Exactly one `<device>` folder may hold the run (AGP
+  names it after the device, and `ANDROID_SERIAL` limits the run to the device the stage chose); more is an error.
+  A result counts only with a plan in its own folder.
+  - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
+    (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
+    wrong pass.
+- **Provenance.** The JVM run folder is made by this run alone (making it fails if it exists) under a fresh random id,
+  and every file must name that id; so no file older than the run can be in it, and no modification time is read. The
+  folder's device and inode are taken when it is made and checked before it is read and before it is removed; a folder
+  replaced or made a link is not read, and one that can't be removed is an `android:rendered:run-folder` error.
+
+## Run record (`module.json`)
+
+Written by the kit's plugin, from a task that runs before the tests in both run modes, at
+`<izzyds.out>/<izzyds.run>/module.json` (the stage passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run as
+well):
+
+    { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out" }
+
+`module` must be the Gradle path asked for; `projectDir` (`Project.projectDir`) and `buildDir`
+(`Project.layout.buildDirectory`) are absolute and must resolve to folders inside the repository. The stage never
+derives a module's folder from its path: a project may remap `:feature:app` to `mobile/app` and move its build
+folder. Roborazzi's relative paths resolve against `projectDir`; the emulator output is under `buildDir`. The stage
+removes the JVM run's record before the emulator run and requires a new one after it. A run without the record (failed
+or completed) is an error saying the module may not apply `agency.izzy.ds.android`, or the installed kit is older than
+the CLI. Unknown keys are refused.
 
 ## Result file (`RenderUnitResult`)
 

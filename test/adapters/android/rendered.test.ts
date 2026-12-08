@@ -40,6 +40,9 @@ interface Scenario {
   jvmTimedOut?: boolean;
   emu?: { units: Unit[]; planned?: Unit[] };
   emuExtra?: (dir: string, run: string) => void;
+  // the kit's run record (module.json) each run writes; null: not written. Folders are relative to the project root.
+  record?: { module?: string; projectDir?: string; buildDir?: string } | null;
+  emuRecord?: { module?: string; projectDir?: string; buildDir?: string } | null;
   emuExit?: number;
   emuTimedOut?: boolean;
   devices?: string;
@@ -55,7 +58,7 @@ const PNG = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/
 // where the tests keep goldens, relative to the module folder `app` (test input; Roborazzi reports module-relative paths)
 const goldenOf = (u: Unit) => `src/test/screenshots/${u.component}.${u.state}.${u.key}.png`;
 
-function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][]) {
+function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][], moduleDir = 'app') {
   const p = planned ?? units;
   writeJson(path.join(dir, 'planned-0001.json'), { version: 1, run, engine, planned: p.map((u) => ({ component: u.component, state: u.state, matrixKey: u.key })) });
   if (gallery !== undefined) writeJson(path.join(dir, 'gallery-0001.json'), { version: 1, run, entries: gallery.map(([component, state]) => ({ component, state })) });
@@ -64,8 +67,8 @@ function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emula
     mkdirSync(path.dirname(path.join(dir, shot)), { recursive: true });
     writeFileSync(path.join(dir, shot), PNG);
     if (engine === 'jvm') {
-      mkdirSync(path.dirname(path.join(root, 'app', goldenOf(u))), { recursive: true });
-      writeFileSync(path.join(root, 'app', goldenOf(u)), PNG);
+      mkdirSync(path.dirname(path.join(root, moduleDir, goldenOf(u))), { recursive: true });
+      writeFileSync(path.join(root, moduleDir, goldenOf(u)), PNG);
     }
     const result: RenderUnitResult = {
       version: 1, run, engine, component: u.component, state: u.state, matrixKey: u.key,
@@ -95,13 +98,20 @@ function fakeRunner(root: string, s: Scenario) {
     if (args.some((a) => a.includes(':compareRoborazzi'))) {
       if (s.jvmExit !== undefined || s.jvmTimedOut) return { code: s.jvmExit ?? null, stdout: Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'), stderr: 'FAILURE: Build failed', timedOut: s.jvmTimedOut ?? false };
       const dir = path.join(arg(args, '-Pizzyds.out')!, runId);
-      if (s.jvm !== undefined && !s.jvm.skipPlanned) writeRun(root, dir, runId, 'jvm', s.jvm.units, s.jvm.planned, s.jvm.gallery);
+      const rec = (r: Scenario['record']) => r === null ? undefined : writeJson(path.join(dir, 'module.json'), {
+        version: 1, run: runId, module: r?.module ?? ':app', projectDir: path.join(root, r?.projectDir ?? 'app'), buildDir: path.join(root, r?.buildDir ?? 'app/build'),
+      });
+      rec(s.record);
+      if (s.jvm !== undefined && !s.jvm.skipPlanned) writeRun(root, dir, runId, 'jvm', s.jvm.units, s.jvm.planned, s.jvm.gallery, s.record?.projectDir);
       s.jvm?.extra?.(dir, runId);
       return ok('BUILD SUCCESSFUL');
     }
     if (args.some((a) => a.includes(':connected'))) {
       if (s.emuExit !== undefined || s.emuTimedOut) return { code: s.emuExit ?? null, stdout: 'tests failed', stderr: '', timedOut: s.emuTimedOut ?? false };
-      const emuDir = path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId);
+      const record = s.emuRecord === undefined ? s.record : s.emuRecord;
+      const out = path.join(arg(args, '-Pizzyds.out')!, runId);
+      if (record !== null) writeJson(path.join(out, 'module.json'), { version: 1, run: runId, module: record?.module ?? ':app', projectDir: path.join(root, record?.projectDir ?? 'app'), buildDir: path.join(root, record?.buildDir ?? 'app/build') });
+      const emuDir = path.join(root, record?.buildDir ?? 'app/build', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId);
       if (s.emu !== undefined) writeRun(root, emuDir, runId, 'emulator', s.emu.units, s.emu.planned);
       s.emuExtra?.(emuDir, runId);
       return ok('BUILD SUCCESSFUL');
@@ -197,6 +207,8 @@ describe('runAndroidRendered', () => {
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.components=Button',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.brands=izzy,beta',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=r1',
+      '-Pizzyds.run=r1',
+      `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
     ]);
     expect(gradle[1]!.env?.['ANDROID_SERIAL']).toBe('emulator-5554');
     expect(existsSync(path.join(root, RENDERED_CACHE, 'r1'))).toBe(false); // the run folder is removed once read
@@ -350,7 +362,7 @@ describe('runAndroidRendered', () => {
     const units = fullUnits('pr');
     // an earlier run r0 left a full set in the cache; the emulator output folder keeps r0's results too
     writeRun(root, path.join(root, RENDERED_CACHE, 'r0'), 'r0', 'jvm', units, undefined, galleryOf());
-    writeRun(root, path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds/r0'), 'r0', 'emulator', units, undefined);
+    writeRun(root, path.join(root, 'app/build', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds/r0'), 'r0', 'emulator', units, undefined);
     const missing = units.filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
     const f = fakeRunner(root, {
       jvm: {
@@ -553,36 +565,6 @@ describe('runAndroidRendered', () => {
     const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: LOCAL, platform: 'win32', runId: 'r1' });
     expect(out).toEqual([expect.objectContaining({ unit: JVM_UNIT, outcome: 'error', detail: expect.stringContaining('do not run on Windows in this version') })]);
     expect(f.calls).toEqual([]);
-  });
-
-  it('a // or /* inside a string does not hide the line that applies the plugin', async () => {
-    for (const [name, text] of [
-      ['build.gradle.kts', 'plugins { val home = "https://example.test"; id("agency.izzy.ds.android") }\n'], // test input
-      ['build.gradle.kts', 'val kotlin = "src/**/*.kt"\nplugins { id("agency.izzy.ds.android") } /* the kit */\n'], // test input
-      ['build.gradle', "plugins {\n  id 'agency.izzy.ds.android' // the kit\n}\n"], // test input: Groovy
-    ] as const) {
-      const root = project();
-      unlinkSync(path.join(root, 'app/build.gradle.kts'));
-      writeFileSync(path.join(root, 'app', name), text);
-      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
-      await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
-      expect(f.calls, text).toHaveLength(1);
-    }
-  });
-
-  it('the plugin id only inside a comment, or inside a longer string, applies nothing', async () => {
-    for (const text of [
-      'plugins {\n  // id("agency.izzy.ds.android")\n}\n', // test input
-      'plugins {\n  /* id("agency.izzy.ds.android") */\n}\n', // test input
-      'val note = "add id(\\"agency.izzy.ds.android\\") here"\n', // test input
-    ]) {
-      const root = project();
-      writeFileSync(path.join(root, 'app/build.gradle.kts'), text);
-      const f = fakeRunner(root, {});
-      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
-      expect(out.every((u) => u.outcome === 'not-run' && /apply the agency\.izzy\.ds\.android plugin/.test(u.detail ?? '')), text).toBe(true);
-      expect(f.calls).toEqual([]);
-    }
   });
 
   describe('a Gradle run that did not complete is never an empty or an error-free result', () => {
@@ -946,6 +928,66 @@ describe('runAndroidRendered', () => {
       } finally {
         chmodSync(locked, 0o700);
       }
+    });
+  });
+  describe('where the module lives comes from the run record, never from its path (R15, R06)', () => {
+    it('a remapped nested module with a moved build folder: its emulator output is found through the record', async () => {
+      const root = project();
+      const rec = { module: ':feature:app', projectDir: 'mobile/app', buildDir: 'mobile/app/out' }; // test input
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') }, record: rec });
+      const out = await runAndroidRendered(ctx(root, { options: { module: ':feature:app' } }), { run: f.run, env: CI, runId: 'r1' });
+      expect(out.filter((u) => u.outcome !== 'pass')).toEqual([]);
+    });
+
+    for (const [name, s] of [
+      ['a completed run', {}],
+      ['a failed run', { jvmExit: 1 }],
+    ] as const) {
+      it(`${name} without the record says the plugin may be missing or the kit older than the CLI`, async () => {
+        const root = project();
+        const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, record: null, ...s });
+        const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+        expect(out.length).toBeGreaterThan(0);
+        expect(out.every((u) => u.outcome === 'error' && /may not apply agency\.izzy\.ds\.android, or the installed kit is older than the CLI/.test(u.detail!))).toBe(true);
+      });
+    }
+
+    it('a record of another module, or with a build folder outside the repository, is an error', async () => {
+      for (const rec of [{ module: ':other' }, { buildDir: '../elsewhere/build' }]) { // test inputs
+        const root = project();
+        const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') }, record: rec });
+        const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+        expect(out.some((u) => u.outcome === 'pass')).toBe(false);
+        expect(out[0]!.detail).toMatch(/names the module :other|build folder .* not a folder inside the repository/);
+      }
+    });
+
+    it('an emulator run that writes no record of its own is an emulator error, though the JVM run wrote one', async () => {
+      const root = project();
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') }, emuRecord: null });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/wrote no .*module\.json/) });
+      expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))?.outcome).toBe('pass');
+    });
+
+    it("an earlier variant's answers with this run id are never read", async () => {
+      const root = project();
+      const f = fakeRunner(root, {
+        jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: [], planned: fullUnits('pr') },
+        emuExtra: (dir, run) => writeRun(root, dir.replace('debugAndroidTest', 'releaseAndroidTest'), run, 'emulator', fullUnits('pr'), undefined),
+      });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/planned.*no result/) });
+    });
+
+    it('two device folders holding this run are an emulator error', async () => {
+      const root = project();
+      const f = fakeRunner(root, {
+        jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') },
+        emuExtra: (dir, run) => writeRun(root, dir.replace('emulator-5554', 'Pixel_9_API_35'), run, 'emulator', fullUnits('pr'), undefined),
+      });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/2 device folders/) });
     });
   });
 });

@@ -10,7 +10,7 @@
 // engine; anything else is an error for the unit it names (or for the run, when it names none). Paths in a result are
 // untrusted text, used only once they resolve inside the folder they must be in (screenshotFile, reportedRepoFile).
 import type { Dirent } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { readBytesCapped, readTextCapped, resolveInside } from '../../core/safe-fs.js';
@@ -191,7 +191,7 @@ export async function readRunFolder(
         else await visit(rel, depth + 1);
         continue;
       }
-      if (!e.isFile() || !e.name.endsWith('.json')) continue;
+      if (!e.isFile() || !e.name.endsWith('.json') || (depth === 0 && e.name === MODULE_RECORD)) continue;
       await readOne(rel, depth === 0);
     }
   };
@@ -249,6 +249,69 @@ export async function readRunFolder(
   await visit('', 0);
   for (const key of twice) read.results.delete(key);
   return read;
+}
+
+/** The kit's run record, written at the top of the run folder by a task that runs before the tests, in both run modes. */
+export const MODULE_RECORD = 'module.json';
+export interface ModuleRecord {
+  version: 1;
+  run: string;
+  module: string; // the Gradle project path, as -P/the task path names it (":app")
+  projectDir: string; // absolute: Project.projectDir
+  buildDir: string; // absolute: Project.layout.buildDirectory
+}
+export const moduleRecordSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  module: text,
+  projectDir: text,
+  buildDir: text,
+}) satisfies z.ZodType<ModuleRecord>;
+
+export type RecordRead = { ok: true; projectDir: string; buildDir: string } | { ok: false; missing: boolean; detail: string };
+
+// an absolute folder the kit reported, as a repo-relative POSIX path once it resolves inside the repository
+async function repoFolder(root: string, abs: string): Promise<string | null> {
+  if (!path.isAbsolute(abs)) return null;
+  for (const base of [root, await realpath(root)]) {
+    const rel = path.relative(base, abs);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
+    try {
+      await resolveInside(root, rel);
+      return rel.split(path.sep).join('/');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * The run record in the run folder `dir`: this run's, for the module asked, with both folders inside the repository.
+ * Where the module and its build output live is taken from it, never from the module path.
+ */
+export async function readModuleRecord(root: string, dir: string, runId: string, module: string): Promise<RecordRead> {
+  const rel = `${dir}/${MODULE_RECORD}`;
+  let value: unknown;
+  try {
+    if ((await lstat(path.join(root, rel))).isSymbolicLink()) return { ok: false, missing: false, detail: `${rel} is a link; the kit writes files, never links` };
+    const { text: body, tooLarge } = await readTextCapped(root, rel, 64 * 1024);
+    if (tooLarge) return { ok: false, missing: false, detail: `${rel} is larger than 64 KiB` };
+    value = JSON.parse(body) as unknown;
+  } catch (err) {
+    if (errCode(err) === 'ENOENT') return { ok: false, missing: true, detail: `the run wrote no ${rel}` };
+    return { ok: false, missing: false, detail: `${rel}: not valid JSON or not readable (${(err as Error).message})` };
+  }
+  const parsed = moduleRecordSchema.safeParse(value);
+  if (!parsed.success) return { ok: false, missing: false, detail: `${rel}: not an izzy-ds run record of version 1` };
+  const r = parsed.data;
+  if (r.run !== runId) return { ok: false, missing: false, detail: `${rel}: written by run "${r.run}", not this run "${runId}"` };
+  if (r.module !== module) return { ok: false, missing: false, detail: `${rel}: names the module ${r.module}, not ${module}` };
+  const projectDir = await repoFolder(root, r.projectDir);
+  const buildDir = await repoFolder(root, r.buildDir);
+  if (projectDir === null) return { ok: false, missing: false, detail: `${rel}: the module folder ${JSON.stringify(r.projectDir)} is not a folder inside the repository` };
+  if (buildDir === null) return { ok: false, missing: false, detail: `${rel}: the build folder ${JSON.stringify(r.buildDir)} is not a folder inside the repository` };
+  return { ok: true, projectDir, buildDir };
 }
 
 export type Checked = { ok: true; file: string } | { ok: false; detail: string; missing?: true };

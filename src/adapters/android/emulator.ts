@@ -12,14 +12,14 @@
 // - `TestStorage` files land under `<module>/build/outputs/connected_android_test_additional_output/<variant>AndroidTest/
 //   connected/<device>/` with their subfolders kept (to be proven by Task 20's spike).
 import type { Dirent } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveInside } from '../../core/safe-fs.js';
 import type { Runner } from './exec.js';
 import { emptyRead, readRunFolder, type RunFolderRead } from './render-results.js';
 
-/** Where AGP puts the files a connected test wrote through TestStorage, under the module folder. */
-export const ADDITIONAL_OUTPUT = 'build/outputs/connected_android_test_additional_output';
+/** Where AGP puts the files a connected test wrote through TestStorage, under the module's build folder. */
+export const ADDITIONAL_OUTPUT = 'outputs/connected_android_test_additional_output';
 /** The API level the rendered checks are faithful on (Global Constraints: the API 35 emulator). */
 export const EMULATOR_API = '35';
 
@@ -92,71 +92,41 @@ export async function chooseEmulator(run: Runner, env: NodeJS.ProcessEnv, cwd: s
 }
 
 export interface EmulatorRead extends RunFolderRead {
-  folders: string[]; // repo-relative run folders read (one per device)
-  origin: Map<string, string>; // unitKey → the folder its result came from (its screenshot path is relative to it)
+  folder: string | null; // the repo-relative run folder read; null when none (or more than one) held this run
 }
-
-const MAX_DEPTH = 6;
 
 /**
- * The emulator run's files: every `izzy-ds/<runId>/` folder under `<moduleDir>/ADDITIONAL_OUTPUT` (one per device),
- * merged. Folders of other runs beside it are never read. A unit answered by two folders is an error for it.
+ * The emulator run's files: `<buildDir>/ADDITIONAL_OUTPUT/<variant>AndroidTest/connected/<device>/izzy-ds/<runId>/`,
+ * for the selected variant only. AGP names the `<device>` folder after the device, not its serial, so the device the
+ * stage chose is found as the one folder that holds this run: ANDROID_SERIAL limits the connected run to that device,
+ * and the run id is fresh. More than one folder holding it is a problem for the run, and none of them is read.
+ * `buildDir` is repo-relative, taken from the kit's run record (module.json).
  */
-export async function collectEmulatorResults(moduleDir: string, root: string, runId: string): Promise<EmulatorRead> {
-  const base = path.posix.join(moduleDir, ADDITIONAL_OUTPUT);
-  const folders: string[] = [];
-  const find = async (rel: string, depth: number): Promise<void> => {
-    let entries: Dirent[];
+export async function collectEmulatorResults(root: string, buildDir: string, variant: string, runId: string): Promise<EmulatorRead> {
+  const base = path.posix.join(buildDir, ADDITIONAL_OUTPUT, `${variant}AndroidTest`, 'connected');
+  const none: EmulatorRead = { ...emptyRead(), folder: null };
+  let devices: Dirent[];
+  try {
+    devices = await readdir(await resolveInside(root, base), { withFileTypes: true });
+  } catch {
+    return none; // no output folder: the run wrote nothing
+  }
+  const holding: string[] = [];
+  for (const d of devices.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    if (!d.isDirectory()) continue; // a link is never followed
+    const runDir = `${base}/${d.name}/izzy-ds/${runId}`;
     try {
-      entries = await readdir(await resolveInside(root, rel), { withFileTypes: true });
+      const izzy = await lstat(path.join(root, base, d.name, 'izzy-ds'));
+      const st = await lstat(path.join(root, runDir));
+      if (izzy.isDirectory() && st.isDirectory()) holding.push(runDir);
     } catch {
-      return; // no output folder (the run wrote nothing), or one that can't be listed: nothing of this run in it
-    }
-    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (!e.isDirectory()) continue; // a link is never followed
-      const child = `${rel}/${e.name}`;
-      if (e.name === 'izzy-ds') {
-        const runDir = `${child}/${runId}`;
-        try {
-          const inside = await readdir(await resolveInside(root, child), { withFileTypes: true });
-          if (inside.some((d) => d.name === runId && d.isDirectory())) folders.push(runDir);
-        } catch {
-          // unreadable: nothing of this run
-        }
-      } else if (depth < MAX_DEPTH) {
-        await find(child, depth + 1);
-      }
-    }
-  };
-  await find(base, 0);
-
-  const from = new Map<string, string>();
-  const merged: EmulatorRead = { ...emptyRead(), folders, origin: from };
-  for (const folder of folders) {
-    const read = await readRunFolder(root, folder, runId, 'emulator');
-    merged.written ||= read.written;
-    merged.problems.push(...read.problems.map((p) => `${folder}: ${p}`));
-    for (const [k, v] of read.unitProblems) merged.unitProblems.set(k, [...(merged.unitProblems.get(k) ?? []), ...v.map((p) => `${folder}: ${p}`)]);
-    for (const [k, r] of read.results) {
-      const other = from.get(k);
-      if (other !== undefined) {
-        merged.unitProblems.set(k, [...(merged.unitProblems.get(k) ?? []), `two results for one unit: from ${other} and ${folder}`]);
-        merged.results.delete(k);
-        continue;
-      }
-      from.set(k, folder);
-      merged.results.set(k, r);
-    }
-    if (read.planned !== null) merged.planned = new Set([...(merged.planned ?? []), ...read.planned]);
-    if (read.gallery !== null) merged.gallery = new Set([...(merged.gallery ?? []), ...read.gallery]);
-  }
-  // a unit seen twice stays out even if a third folder answered it again
-  for (const [k, problems] of merged.unitProblems) {
-    if (problems.some((p) => p.startsWith('two results'))) {
-      merged.results.delete(k);
-      from.delete(k);
+      // nothing of this run on that device
     }
   }
-  return merged;
+  if (holding.length === 0) return none;
+  if (holding.length > 1) {
+    return { ...none, problems: [`${holding.length} device folders hold run "${runId}" (${holding.join(', ')}); the connected run must use the one device the stage chose (ANDROID_SERIAL), so none is read`] };
+  }
+  const folder = holding[0]!;
+  return { ...(await readRunFolder(root, folder, runId, 'emulator')), folder };
 }
-

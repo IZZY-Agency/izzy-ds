@@ -81,7 +81,7 @@ describe('collectEmulatorResults', () => {
     mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     writeFileSync(path.join(root, rel), JSON.stringify(value));
   };
-  const device = `app/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected/emulator-5554`;
+  const device = `app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected/emulator-5554`;
   // test input
   const res = (run: string) => ({
     version: 1, run, engine: 'emulator', component: 'Button', state: 'default', matrixKey: 'izzy.dark.ltr.default.en',
@@ -93,26 +93,60 @@ describe('collectEmulatorResults', () => {
     put(root, `${device}/izzy-ds/e1/Button.default.izzy.dark.ltr.default.en.json`, res('e1'));
     put(root, `${device}/izzy-ds/e1/planned-u.json`, { version: 1, run: 'e1', engine: 'emulator', planned: [{ component: 'Button', state: 'default', matrixKey: 'izzy.dark.ltr.default.en' }] });
     put(root, `${device}/izzy-ds/e2/Button.default.izzy.dark.ltr.default.en.json`, res('e2'));
-    const got = await collectEmulatorResults('app', root, 'e2');
+    const got = await collectEmulatorResults(root, 'app/build', 'debug', 'e2');
     expect(got.results.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.run).toBe('e2');
     expect(got.planned).toBeNull();
-    expect(got.folders).toEqual([`${device}/izzy-ds/e2`]);
+    expect(got.folder).toBe(`${device}/izzy-ds/e2`);
   });
 
   it('no folder for this run: nothing written', async () => {
     const root = tempDir('izzy-emu-');
     put(root, `${device}/izzy-ds/e1/x.json`, res('e1'));
-    const got = await collectEmulatorResults('app', root, 'e2');
+    const got = await collectEmulatorResults(root, 'app/build', 'debug', 'e2');
     expect(got.written).toBe(false);
     expect(got.results.size).toBe(0);
   });
+});
 
-  it('the same unit from two devices is an error for it', async () => {
+describe('collectEmulatorResults reads only the chosen variant and one device folder (R06)', () => {
+  // test input: the connected run's files of run r1, laid out as AGP pulls TestStorage output
+  const conn = (variant: string, device: string) => `app/build/${ADDITIONAL_OUTPUT}/${variant}AndroidTest/connected/${device}/izzy-ds/r1`;
+  const res = { version: 1, run: 'r1', engine: 'emulator', component: 'Button', state: 'default', matrixKey: 'k', screenshot: null, a11y: [], a11yCompleted: true, a11yChecksRun: 3, pseudoApplied: null, error: null };
+  const plan = { version: 1, run: 'r1', engine: 'emulator', planned: [{ component: 'Button', state: 'default', matrixKey: 'k' }] };
+  const put = (root: string, rel: string, v: unknown) => {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), JSON.stringify(v));
+  };
+
+  it('another variant holding this run id is never read', async () => {
     const root = tempDir('izzy-emu-');
-    put(root, `${device}/izzy-ds/e1/a.json`, res('e1'));
-    put(root, `app/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected/emulator-5556/izzy-ds/e1/a.json`, res('e1'));
-    const got = await collectEmulatorResults('app', root, 'e1');
-    expect(got.results.size).toBe(0);
-    expect(got.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.join()).toMatch(/two results/);
+    put(root, `${conn('release', 'Pixel_API_35')}/planned-1.json`, plan);
+    put(root, `${conn('release', 'Pixel_API_35')}/results/a.json`, res);
+    const read = await collectEmulatorResults(root, 'app/build', 'debug', 'r1');
+    expect(read.folder).toBeNull();
+    expect(read.results.size).toBe(0);
+    expect(read.planned).toBeNull();
+  });
+
+  it('two device folders holding this run are a run problem, and neither is read', async () => {
+    const root = tempDir('izzy-emu-');
+    for (const d of ['Pixel_API_35', 'Other_API_35']) {
+      put(root, `${conn('debug', d)}/planned-1.json`, plan);
+      put(root, `${conn('debug', d)}/results/a.json`, res);
+    }
+    const read = await collectEmulatorResults(root, 'app/build', 'debug', 'r1');
+    expect(read.folder).toBeNull();
+    expect(read.results.size).toBe(0);
+    expect(read.problems.join('\n')).toMatch(/2 device folders/);
+  });
+
+  it("the one device folder's own plan and results are read", async () => {
+    const root = tempDir('izzy-emu-');
+    put(root, `${conn('debug', 'Pixel_API_35')}/planned-1.json`, plan);
+    put(root, `${conn('debug', 'Pixel_API_35')}/results/a.json`, res);
+    const read = await collectEmulatorResults(root, 'app/build', 'debug', 'r1');
+    expect(read.folder).toBe(conn('debug', 'Pixel_API_35'));
+    expect(read.results.has(unitKey('Button', 'default', 'k'))).toBe(true);
+    expect(read.planned?.has(unitKey('Button', 'default', 'k'))).toBe(true);
   });
 });
