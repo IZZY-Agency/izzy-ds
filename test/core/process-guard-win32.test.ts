@@ -1,13 +1,13 @@
 // PR #47 review W02: on Windows, where there are no process groups, the stop-signal guard ends a tracked child's whole
 // process tree with Windows' own `taskkill /pid <pid> /T /F`, run by its absolute path in the system directory, never
 // through PATH. This file lives in test/core because the Windows CI job runs only test/core, test/lifecycle and
-// test/cli; the guard itself is src/adapters/web/process-guard.ts. The child and grandchild are test inputs: node
+// test/cli; the guard itself is src/core/process-guard.ts. The child and grandchild are test inputs: node
 // one-liners that write their pids and stay up.
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { signalGroup, treeKillCommand } from '../../src/adapters/web/process-guard.js';
+import { signalGroup, treeKillCommand } from '../../src/core/process-guard.js';
 import { tempDir } from '../helpers/temp.js';
 
 const alive = (pid: number): boolean => {

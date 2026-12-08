@@ -1,0 +1,97 @@
+import Foundation
+import XCTest
+
+public enum IzzyDSPlanRunner {
+    /// Runs every unit of the plan at `planPath` against the installed app and rewrites the report after each one.
+    /// An invalid plan throws (`RunPlanError`, naming the field) before any report is written or app launched.
+    @MainActor
+    public static func run(planPath: String) throws {
+        let plan = try JSONDecoder().decode(RunPlan.self, from: Data(contentsOf: URL(fileURLWithPath: planPath)))
+        try validatePlan(plan)
+        let record = recordMode(plan.snapshot.record)!  // validatePlan checked it
+        let app = XCUIApplication(bundleIdentifier: plan.bundleId)
+        try writeReport(of: plan.units, to: plan.reportPath) { runUnit($0, app: app, plan: plan, record: record) }
+    }
+
+    /// Runs the units in order, rewriting the report as they go. Before a unit enters XCTest the report names it
+    /// as stopped, and its result replaces that: a failure that halts the test (a failed `launch()`) leaves a
+    /// report that says which unit it was. The units after it are absent.
+    @MainActor
+    static func writeReport(of units: [RunUnit], to path: String, running: (RunUnit) -> UnitReport) throws {
+        var report = RunReport(version: 1, units: [])
+        try report.write(to: path)
+        for unit in units {
+            report.units.append(UnitReport(id: unit.id, status: "error", detail: "the runner stopped during this unit",
+                                           audits: [], issues: [], snapshot: "skipped"))
+            try report.write(to: path)
+            report.units[report.units.count - 1] = running(unit)
+            try report.write(to: path)
+        }
+    }
+
+    @MainActor
+    static func runUnit(_ unit: RunUnit, app: XCUIApplication, plan: RunPlan, record: SnapshotRecord) -> UnitReport {
+        let types = auditTypes(expectedCanvas: unit.expectedCanvas)
+        func failed(_ detail: String, _ issues: [Issue] = [], audits: [String] = []) -> UnitReport {
+            UnitReport(id: unit.id, status: "error", detail: detail, audits: audits, issues: issues, snapshot: "skipped")
+        }
+        // Checked before launch: a unit must open its own state, as its own receipt says.
+        if let problem = expectedCanvasProblem(unit) ?? launchArgumentProblem(unit) {
+            return failed(problem)
+        }
+        app.launchArguments = unit.launchArguments
+        app.launch()
+        defer { app.terminate() }
+
+        let got: String
+        switch awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app) }) {
+        case .shown(let identifier): got = identifier
+        case .unusable(let detail): return failed(detail)
+        }
+        var issues: [Issue] = []
+        switch checkCanvas(expected: unit.expectedCanvas, got: got) {
+        case .notApplied(let detail):
+            return failed(detail)
+        case .applied(let missingFonts):
+            issues += fontIssues(missingFonts)
+        }
+
+        // Returning true handles the issue, so XCTest records none of them (XCUIApplication.h).
+        let audit = runAudit(types: types) { deliver in
+            try app.performAccessibilityAudit(for: types) { issue in
+                deliver(AuditRecorder.issue(issue))
+                return true
+            }
+        }
+        issues += audit.issues
+        if let failure = audit.failure { return failed(failure, issues, audits: audit.audits) }
+
+        do {
+            issues += targetSizeIssues(elementInfos(try app.snapshot()), minTarget: unit.minTarget)
+        } catch {
+            return failed("element snapshot failed: \(error.localizedDescription)", issues, audits: audit.audits)
+        }
+
+        var outcome: SnapshotOutcome?
+        if plan.snapshot.compare {
+            // The screenshot must still be of this canvas, in front, alone.
+            let now = canvasPresence(app)
+            if let problem = canvasPresenceProblem(foreground: now.foreground, matches: now.matches) ?? (now.matches.first == got ? nil : "the canvas changed to \(now.matches.first ?? "none")") {
+                return failed("gallery canvas not usable before the screenshot: \(problem)", issues, audits: audit.audits)
+            }
+            let canvas = app.descendants(matching: .any).matching(identifier: got).firstMatch
+            outcome = snapshotStep(canvas, unit: unit, plan: plan, record: record)
+        }
+        return unitReport(id: unit.id, audits: audit.audits, issues: issues, snapshot: outcome)
+    }
+
+    /// Whether the app is in front, and the identifiers of every element that carries a canvas identifier,
+    /// from one snapshot of the app's tree.
+    @MainActor
+    private static func canvasPresence(_ app: XCUIApplication) -> CanvasPresence {
+        let foreground = app.state == .runningForeground
+        guard let root = try? app.snapshot() else { return CanvasPresence(foreground: foreground, matches: []) }
+        let matches = elementInfos(root).map(\.identifier).filter { $0.hasPrefix("izzy-ds.canvas") }
+        return CanvasPresence(foreground: foreground, matches: matches)
+    }
+}

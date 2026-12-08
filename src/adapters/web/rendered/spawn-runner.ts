@@ -1,7 +1,7 @@
 // Starting a tool's runner for the rendered stage (Plan 4 Tasks 12 and 13): Playwright's test runner and Storybook's Vitest
 // run. Shared so that both are tracked the same way.
 import { spawn } from 'node:child_process';
-import { track } from '../process-guard.js';
+import { track } from '../../../core/process-guard.js';
 
 export interface Spawned {
   code: number | null;
@@ -19,7 +19,7 @@ export const tail = (s: string, n: number): string => s.replace(ANSI, '').split(
 /**
  * Runs `cmd` (an argv array, no shell) in its own process group and resolves when it closes, with the last 8000 characters
  * of each output. Once the leader exits, whatever it left in its group is killed, and izzy-ds being stopped ends it first,
- * SIGTERM before SIGKILL so Playwright closes the browsers it leads (process-guard.ts, `graceMs`). `onSpawn` gets the child,
+ * SIGTERM before SIGKILL so Playwright closes the browsers it leads (src/core/process-guard.ts, `graceMs`). `onSpawn` gets the child,
  * for a caller that ends it early (a timeout).
  */
 export function spawnRunner(
