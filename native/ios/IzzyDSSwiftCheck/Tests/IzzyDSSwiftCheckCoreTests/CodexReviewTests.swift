@@ -108,4 +108,9 @@ import IzzyDSSwiftCheckCore
             "22 ios/registry-only step",
         ])
     }
+
+    @Test func s18ARangeOfLiteralsStaysARawArgument() throws {
+        // The range case the round-9 fixture covered through a method that doesn't exist.
+        #expect(try found("Ranges.swift") == ["5 ios/registry-only CGFloat.random(in: 280...400)"])
+    }
 }

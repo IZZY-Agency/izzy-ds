@@ -29,7 +29,7 @@ struct Helpers9: View {
                 Text("a").cornerRadius(palette.radius())
                 Text("b").padding(palette.gap(for: compact))
                 Text("c").frame(width: UIFontMetrics.default.scaledValue(for: 44))
-                Text("d").frame(width: proxy.size.width.clamped(to: 280...400))
+                Text("d").frame(width: proxy.size.width.truncatingRemainder(dividingBy: 400))
                 Text("e").font(.cardTitle(compact: compact))
                 Text("f").foregroundStyle(Color.status(on))
                 Text("g").offset(y: proxy.frame(in: .global).minY)

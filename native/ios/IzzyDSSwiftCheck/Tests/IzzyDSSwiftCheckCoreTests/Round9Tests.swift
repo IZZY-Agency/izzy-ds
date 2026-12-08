@@ -16,7 +16,7 @@ import IzzyDSSwiftCheckCore
         #expect(response.findings.map(\.snippet) == [
             "palette.radius()",
             "UIFontMetrics.default.scaledValue(for: 44)",
-            "proxy.size.width.clamped(to: 280...400)",
+            "proxy.size.width.truncatingRemainder(dividingBy: 400)",
         ])
     }
 
