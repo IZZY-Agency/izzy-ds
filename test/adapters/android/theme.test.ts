@@ -1,6 +1,7 @@
 // Plan 6 Task 3: the theme model, DsTheme.kt, the theme bridge and the constant objects.
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../../../src/core/config.js';
+import { kotlinString } from '../../../src/core/escape.js';
 import { NameCollisionError } from '../../../src/core/names.js';
 import { ANDROID_DIST, androidOutputOptionsSchema, type AndroidOutputOptions } from '../../../src/adapters/android/options.js';
 import { buildAndroidModel, permKey } from '../../../src/adapters/android/tokens/model.js';
@@ -150,6 +151,13 @@ describe('renderThemeKt', () => {
     const at = order.map((s) => kt.indexOf(s));
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('escapes ids that reach Kotlin strings', async () => {
+    const odd = 'q"\\$x\n'; // test input: a brand id holding a quote, a backslash, a dollar and a newline
+    const { kt } = await themeOf({ brands: [odd], appearances: ['dark'] });
+    expect(kt).toContain(`    QX(${kotlinString(odd)}),`);
+    expect(kotlinString(odd)).toBe('"q\\"\\\\\\$x\\n"');
   });
 
   it('dark-only set', async () => {

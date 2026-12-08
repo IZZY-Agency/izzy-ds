@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { androidOutputOptionsSchema } from '../../../src/adapters/android/options.js';
 import { PSEUDO_LOCALE_ENGINE, RTL_LANGUAGES, androidQualifier, buildRenderMatrix, renderMatrixKt } from '../../../src/adapters/android/tokens/matrix.js';
+import { kotlinString } from '../../../src/core/escape.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
 const options = (over: Record<string, unknown> = {}) => androidOutputOptionsSchema.parse(over);
@@ -101,6 +102,14 @@ describe('buildRenderMatrix', () => {
 });
 
 describe('renderMatrixKt', () => {
+  it('escapes the brand in name and group', () => {
+    const odd = 'q"\\$x\n'; // test input: a brand id holding a quote, a backslash, a dollar and a newline
+    const m = buildRenderMatrix(fixtureSet({ brands: [odd], appearances: ['dark'] }), androidConfig(), options());
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens');
+    expect(kt).toContain(`group = ${kotlinString(`${odd}/dark`)}`);
+    expect(kt.split('\n').filter((l) => l.startsWith('@Preview')).every((l) => l.endsWith(')'))).toBe(true);
+  });
+
   it('stacks one @Preview per jvm config on DsMatrix', () => {
     const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark', 'light'] }), androidConfig(), options());
     const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens');
