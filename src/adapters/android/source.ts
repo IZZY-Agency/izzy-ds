@@ -4,15 +4,16 @@
 // - android:source:detekt:<file>: `fail` with its detekt findings and its suppression markers, `pass`, or `not-run` when
 //   neither engine could parse it; `detail` names the engine that checked it. `error` for one file neither engine can
 //   be given on its command line.
-// - android:source:detekt, android:source:lint, android:source:roles, android:source:paths: one `error` each for what
+// - android:source:detekt, android:source:roles, android:source:paths: one `error` each for what
 //   kept a check from running or from being read (a missing or unverified tool, an untrusted or wrong JDK, an exit code
 //   other than the tool's own, a missing or unreadable report, a baseline, a reported path that isn't a file of the repo).
-// - android:source:lint:<file>: `fail` with its Lint findings, or `pass` for a file of the linted module in scope.
+// - android:source:lint:<module>:<variant>: the Lint invocation, `error` or `pass` (see lintUnits); and
+//   android:source:lint:<file>: `fail` with that invocation's findings in the file. No file passes on Lint's word.
 // - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
 //   Kotlin file whose detekt run didn't complete), `fail` only.
 // - android:source:copy:<file>: copy.ts.
 // A check that could not run is an `error`, never a `pass`. Reports go to a fresh folder per run, which is removed
-// afterwards, so a report is never one an earlier run left; Lint's fixed report path is removed before Lint runs.
+// afterwards, so a report is never one an earlier run left; Lint is told to write its report there too.
 import { randomBytes } from 'node:crypto';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -20,7 +21,7 @@ import path from 'node:path';
 import type { AdapterContext } from '../../core/adapter.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
-import { readTextSafe, removeFileSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
@@ -524,27 +525,36 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
 
 const engineVersion = (stage: { tools: readonly ExternalTool[] }, engine: Engine) => stage.tools.find((t) => t.id === 'detekt-cli' && t.engine === engine)?.version ?? engine;
 
-async function lintUnits(stage: Stage, xml: string[], kotlin: string[]): Promise<CheckUnitResult[]> {
+/**
+ * Lint judges a module and variant, not a list of files (S05, S06). Units: `android:source:lint:<module>:<variant>`, the
+ * invocation, `error` when Lint could not run or its report proves nothing, else `pass` with no findings; and
+ * `android:source:lint:<file>`, `fail`, for every finding in a repository file of that invocation, whether or not the
+ * file was in the requested list. No file is `pass` on its own. Lint writes its XML report where the kit's Gradle plugin
+ * is told to (`-Pizzyds.lintOut`, an absolute path in this run's folder), so only this run's report is ever read.
+ */
+async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   const { ctx, deps } = stage;
-  const fail = (detail: string) => [errorUnit('android:source:lint', detail)];
-  if (process.platform === 'win32') return fail('Lint runs through the Gradle wrapper script, which izzy-ds starts without a shell; on Windows that is not supported in this version');
   const { gradleRoot, module, variant, composeLints, timeouts } = ctx.options;
+  const invocation = `android:source:lint:${module}:${variant}`;
+  const fail = (detail: string) => [errorUnit(invocation, detail)];
+  if (process.platform === 'win32') return fail('Lint runs through the Gradle wrapper script, which izzy-ds starts without a shell; on Windows that is not supported in this version');
   const gradlew = path.posix.join(gradleRoot, 'gradlew');
   const st = await lstat(path.join(ctx.root, gradlew)).catch(() => null);
   if (st === null || !st.isFile()) return fail(`${gradlew} not found: Lint runs through the project's Gradle wrapper (platforms.android.options.gradleRoot is ${JSON.stringify(gradleRoot)})`);
-  const moduleDir = module.split(':').filter((s) => s !== '').join('/');
-  if (moduleDir === '') return fail(`platforms.android.options.module is ${JSON.stringify(module)}; name the app module, such as ":app"`);
+  if (module.split(':').every((s) => s === '')) return fail(`platforms.android.options.module is ${JSON.stringify(module)}; name the app module, such as ":app"`);
   const java = await stage.javaFor();
   if ('problem' in java) return fail(java.problem);
-  const report = path.posix.join(gradleRoot, moduleDir, 'build/reports', `lint-results-${variant}.xml`);
-  try {
-    await removeFileSafe(ctx.root, report); // the report path is fixed (AGP 9.3+), so an earlier run's report goes first
-  } catch (err) {
-    return fail(`can't remove the previous Lint report ${report}: ${errorText(err)}`);
-  }
+  const report = `${stage.runDir}/lint-results.xml`;
   const checks = ['HardcodedText', ...(composeLints ? COMPOSE_LINTS_IDS : [])].join(',');
   const task = `${module}:lint${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
-  const args = [task, '-Pizzyds.lint=true', `-Pizzyds.lintChecks=${checks}`, '-Pandroid.experimental.lint.defaultBaselineConvention=false', '--console=plain'];
+  const args = [
+    task,
+    '-Pizzyds.lint=true',
+    `-Pizzyds.lintChecks=${checks}`,
+    `-Pizzyds.lintOut=${path.join(stage.realRoot, report)}`,
+    '-Pandroid.experimental.lint.defaultBaselineConvention=false',
+    '--console=plain',
+  ];
   const launch = await stage.javaLaunchable();
   if (launch !== null) return fail(launch);
   const r = await deps.run(path.join(stage.realRoot, gradlew), args, {
@@ -558,11 +568,12 @@ async function lintUnits(stage: Stage, xml: string[], kotlin: string[]): Promise
   try {
     text = await readTextSafe(ctx.root, report);
   } catch (err) {
-    return fail(`${gradlew} ${task} succeeded but wrote no report at ${report} (${errorText(err)})`);
+    return fail(`${gradlew} ${task} succeeded but wrote no report at ${report} (${errorText(err)}); the izzy-ds Gradle plugin writes it where -Pizzyds.lintOut says`);
   }
   let parsed;
   try {
-    parsed = await parseLintXml(text, { realRoot: stage.realRoot, analysisBase: path.join(stage.realRoot, gradleRoot, moduleDir) });
+    // no analysis base: the plugin keeps Lint's absolute paths, so a relative one is a location that can't be placed
+    parsed = await parseLintXml(text, { realRoot: stage.realRoot });
   } catch (err) {
     return fail(`the Lint report ${report} can't be read: ${errorText(err)}`);
   }
@@ -574,14 +585,8 @@ async function lintUnits(stage: Stage, xml: string[], kotlin: string[]): Promise
     );
   }
   stage.collectPaths('Lint', parsed);
-  const inModule = (f: string) => f.startsWith(`${path.posix.join(gradleRoot, moduleDir)}/`);
-  const checked = [...xml, ...(composeLints ? kotlin : [])].filter(inModule);
-  const inScope = new Set(checked);
-  const found = byFile(parsed.findings.filter((f) => inScope.has(f.file)));
-  return checked.map((f) => {
-    const findings = (found.get(f) ?? []).map(toFinding);
-    return unit(`android:source:lint:${f}`, findings.length > 0 ? 'fail' : 'pass', findings);
-  });
+  const files = [...byFile(parsed.findings)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
+  return [unit(invocation, 'pass'), ...files];
 }
 
 /** The source stage (see the header). */
@@ -612,7 +617,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
       units.push(...detekt.units);
       done = detekt.done;
     }
-    if (ctx.tier !== 'edit' && (xml.length > 0 || (ctx.options.composeLints && kotlin.length > 0))) units.push(...(await lintUnits(stage, xml, kotlin)));
+    if (ctx.tier !== 'edit' && (xml.length > 0 || (ctx.options.composeLints && kotlin.length > 0))) units.push(...(await lintUnits(stage)));
   } finally {
     await removeTreeSafe(ctx.root, stage.runDir);
   }

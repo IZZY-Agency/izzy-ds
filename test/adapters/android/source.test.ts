@@ -137,7 +137,11 @@ function fake(o: FakeOptions = {}): { run: Runner; calls: Call[] } {
     }
     if (path.basename(cmd) === 'gradlew') {
       const reply = o.gradle?.(args) ?? {};
-      if (reply.xml !== null) write('app/build/reports/lint-results-debug.xml', reply.xml ?? '<?xml version="1.0" encoding="UTF-8"?>\n<issues format="6" by="lint 9.4.1">\n</issues>\n');
+      const out = args.find((a) => a.startsWith('-Pizzyds.lintOut='))?.slice('-Pizzyds.lintOut='.length);
+      if (reply.xml !== null && out !== undefined) {
+        mkdirSync(path.dirname(out), { recursive: true });
+        writeFileSync(out, reply.xml ?? '<?xml version="1.0" encoding="UTF-8"?>\n<issues format="6" by="lint 9.4.1">\n</issues>\n');
+      }
       return ok({ code: reply.code ?? 0, stderr: reply.stderr ?? '' });
     }
     throw new Error(`unexpected command ${cmd} ${args.join(' ')}`);
@@ -597,16 +601,20 @@ describe('runAndroidSource: Lint', () => {
     const g = calls.find((c) => path.basename(c.cmd) === 'gradlew')!;
     expect(g.cmd).toBe(path.join(root, 'gradlew'));
     expect(g.cwd).toBe(root);
+    const out = g.args.find((a) => a.startsWith('-Pizzyds.lintOut='))!.slice('-Pizzyds.lintOut='.length);
+    expect(out).toMatch(new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.izzy-ds/cache/android/runs/[0-9a-f]{8}-${process.pid}-[0-9a-f]{8}/lint-results\\.xml$`));
     expect(g.args).toEqual([
       ':app:lintDebug',
       '-Pizzyds.lint=true',
       '-Pizzyds.lintChecks=HardcodedText',
+      `-Pizzyds.lintOut=${out}`,
       '-Pandroid.experimental.lint.defaultBaselineConvention=false',
       '--console=plain',
     ]);
     expect(g.env?.['JAVA_HOME']).toBe(path.dirname(path.dirname(realpathSync(path.join(jdk, 'bin', javaLauncherName())))));
     expect(g.timeoutMs).toBe(45 * 60_000);
-    expect(byUnit(units, 'android:source:lint:app/src/main/res/layout/a.xml')).toMatchObject({ outcome: 'pass' });
+    expect(byUnit(units, 'android:source:lint::app:debug')).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(byUnit(units, 'android:source:lint:app/src/main/res/layout/a.xml')).toBeUndefined(); // S05: no per-file pass
   });
 
   it('with composeLints the csv also holds all 24 COMPOSE_LINTS_IDS', async () => {
@@ -638,18 +646,17 @@ describe('runAndroidSource: Lint', () => {
     const baseline = '<issue id="LintBaseline" severity="Information" message="1 warning was filtered out because it is listed in the baseline file, lint-baseline.xml" category="Lint" priority="10" summary="Baseline Applied"><location file="lint-baseline.xml"/></issue>';
     const { run } = fake({ gradle: () => ({ xml: lintXml(baseline) }) });
     const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
-    expect(byUnit(units, 'android:source:lint')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('lint-baseline.xml') });
+    expect(byUnit(units, 'android:source:lint::app:debug')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('lint-baseline.xml') });
     expect(units.some((u) => u.unit.startsWith('android:source:lint:') && u.outcome === 'pass')).toBe(false);
   });
 
   it('a non-zero exit, a missing report, or a report an earlier run left → error', async () => {
     withGradle();
     for (const reply of [{ code: 1, stderr: 'BUILD FAILED' }, { xml: null }]) {
-      write('app/build/reports/lint-results-debug.xml', lintXml('')); // left by an earlier run
+      write('app/build/reports/lint-results-debug.xml', lintXml('')); // where Lint writes by default: never read (S07)
       const { run } = fake({ gradle: () => reply });
       const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
-      expect(byUnit(units, 'android:source:lint')).toMatchObject({ outcome: 'error' });
-      expect(units.some((u) => u.unit.startsWith('android:source:lint:'))).toBe(false);
+      expect(units.filter((u) => u.unit.startsWith('android:source:lint')).map((u) => [u.unit, u.outcome])).toEqual([['android:source:lint::app:debug', 'error']]);
     }
   });
 
@@ -657,7 +664,7 @@ describe('runAndroidSource: Lint', () => {
     project();
     write('app/src/main/res/layout/a.xml', '<LinearLayout/>\n');
     const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(fake().run));
-    expect(byUnit(units, 'android:source:lint')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('gradlew') });
+    expect(byUnit(units, 'android:source:lint::app:debug')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('gradlew') });
   });
 
   const lintError = (units: CheckUnitResult[]) => units.find((u) => u.unit.startsWith('android:source:lint') && u.outcome === 'error');
@@ -693,6 +700,40 @@ describe('runAndroidSource: Lint', () => {
       expect(calls.some((c) => c.args[0] === '-version')).toBe(false);
       expect(units.filter((u) => u.unit.startsWith('android:source:lint'))).toEqual([]);
     }
+  });
+
+  it('S05, S06: no per-file pass; every finding in a repository file of the invocation fails its file, requested or not', async () => {
+    withGradle();
+    write('app/src/paid/res/layout/p.xml', '<LinearLayout/>\n'); // test input: a source set the variant may leave out
+    write('app/src/main/AndroidManifest.xml', '<manifest/>\n');
+    write('lib/src/main/res/layout/l.xml', '<LinearLayout/>\n');
+    const issue = (f: string) => `<issue id="HardcodedText" message="Hardcoded string"><location file="${path.join(root, f)}" line="1"/></issue>`;
+    const { run } = fake({ gradle: () => ({ xml: lintXml(issue('app/src/main/AndroidManifest.xml') + issue('lib/src/main/res/layout/l.xml')) }) });
+    const scope: CheckScope = { all: false, files: ['app/src/main/res/layout/a.xml', 'app/src/paid/res/layout/p.xml'], components: [] };
+    const units = await runAndroidSource(ctx({ tier: 'pr', scope, cfg: config({}, {}, { source: ['app/src/**/*.xml'] }) }), deps(run));
+    expect(units.filter((u) => u.unit.startsWith('android:source:lint')).map((u) => [u.unit, u.outcome]).sort()).toEqual([
+      ['android:source:lint::app:debug', 'pass'],
+      ['android:source:lint:app/src/main/AndroidManifest.xml', 'fail'],
+      ['android:source:lint:lib/src/main/res/layout/l.xml', 'fail'],
+    ]);
+  });
+
+  it('S07: each run reads only the report it asked Gradle to write in its own folder', async () => {
+    withGradle();
+    const { run, calls } = fake();
+    await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    const outs = calls.filter((c) => path.basename(c.cmd) === 'gradlew').map((c) => c.args.find((a) => a.startsWith('-Pizzyds.lintOut=')));
+    expect(new Set(outs).size).toBe(2);
+  });
+
+  it('S08: a relative file in the report is not guessed from the module name: it is a path Lint could not place', async () => {
+    withGradle();
+    const rel = '<issue id="HardcodedText" message="m"><location file="src/main/res/layout/a.xml" line="1"/></issue>';
+    const { run } = fake({ gradle: () => ({ xml: lintXml(rel) }) });
+    const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    expect(byUnit(units, 'android:source:lint:app/src/main/res/layout/a.xml')).toBeUndefined();
+    expect(byUnit(units, 'android:source:paths')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('src/main/res/layout/a.xml') });
   });
 
   it('Lint does not run without XML in scope and composeLints off', async () => {
