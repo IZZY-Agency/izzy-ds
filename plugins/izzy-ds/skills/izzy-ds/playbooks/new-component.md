@@ -1,12 +1,20 @@
 # Build a new component
 
-Use this when the developer asks for a component other code will build on: a button, a field, a card. It starts from a spec, builds the component on the web, runs the checks and the reviews, and records that the reviews ran. A component is done when it meets the definition of done at the end of this file, the same list the AGENTS.md block gives.
+Use this when the developer asks for a component other code will build on: a button, a field, a card. It starts from a spec, builds the component on the web, runs the checks and the reviews, records the screenshots, and records that the reviews ran. A component is done when it meets the definition of done at the end of this file, the same list the AGENTS.md block gives.
 
 This version builds and checks the web only. SwiftUI and Jetpack Compose are not in this version: a spec lists `web` alone.
 
-Read `../SKILL.md` first: its hard rules apply to every step. Below, `npx izzy-ds <command>` is the short form of the command as izzy-ds prints it.
+Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Below, `npx izzy-ds <command>` is the short form of the command as izzy-ds prints it.
 
-In a consumer repository the spec lives in the home: write and release it there (step 1, then a tag, as [token-change.md](token-change.md) releases a token), move this repository's pin with `npx izzy-ds sync --ref izzy-ds-home@<semver>`, then do steps 2 to 7 here.
+In a consumer repository the spec lives in the home: follow **In a consumer repository** at the end instead.
+
+## Before you start: what renders the component
+
+The rendered stage renders each state of the component and compares screenshots. What it renders with is in `.izzy-ds/config.json`, under `platforms.web.options.rendered.gallery`:
+
+- `"kind": "states-route"`: an Astro app, set up by izzy-ds. Go on.
+- `"kind": "storybook"`: Storybook. Go on.
+- No `rendered` option (a React or Vite app without Storybook, with the gap `web:rendered:setup`): nothing renders, so no state is checked in a browser and no screenshot exists. A passing `check` with that gap is not rendered coverage, and the component can't meet the definition of done. Finish the rendered setup with the developer first: they add Storybook to the package (or write `platforms.web.options.rendered` themselves). Then run the setup phase again with the flags it was first given (`npx izzy-ds init --scaffold …` or `npx izzy-ds adopt --import …`) and show the developer `.izzy-ds/plan.diff`. Wait for the developer to approve this diff, then run the printed `apply --plan <digest>` line exactly ([Applying a plan](../SKILL.md#applying-a-plan)). Do every adapter step its apply prints (for Storybook: register the izzy-ds decorator in the preview file) before step 2. The gap stays until a level raise removes it ([migration-wave.md](migration-wave.md)).
 
 ## Steps
 
@@ -17,16 +25,35 @@ In a consumer repository the spec lives in the home: write and release it there 
    - `states`, `a11y`, `i18n`, `implementations.web` (the file you will write) and `fixtures`, then every section of the body. No `__PLACEHOLDER__` left.
 
    Run `npx izzy-ds build`, which rewrites `specs/index.md`.
-2. **Build it on the web.** Write the component at the path the spec names, with only the tokens the spec lists. The rendered stage needs a gallery file and a states file for the component; when they are missing, `check` reports `NOT-RUN` units whose text names both paths. Write them. On Astro the kit's states page renders each gallery file in a bare document with none of the project's layouts, so a gallery file that needs the project's global stylesheets (token CSS, fonts, base styles) imports them itself, or renders inside one frame component that does.
-3. **Check.** Run `npx izzy-ds check`. It exits 0 when nothing blocks. Fix what it reports, in the component or with the developer in the spec; never weaken the check.
-4. **Review.** Run impeccable's reviews in the agent chat, in this order: `harden`, then `audit`, then the unslop review ([unslop.md](../unslop.md)), then `polish`, then `audit` again. Fix what each one finds before the next. The last `audit` must leave no P0 and no P1 finding. Write down the counts it reports: step 6 records them.
-5. **Screenshots.** The rendered stage renders each state in light and dark, left-to-right and right-to-left, and at the default and the largest text size, and compares the screenshots on linux only. Record them with `npx izzy-ds web update-screenshots`, which runs on linux only (on another system it refuses): run it where CI renders, in the pinned Playwright image, and commit `.izzy-ds/web/screenshots`. On another system `check` reports the screenshot unit as not run, for CI to compare.
-6. **Mark it stable and record the reviews.** When the developer agrees the component is done, set `status: stable` in the spec and run `npx izzy-ds build`. Then run `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit unslop polish audit --p0 <n> --p1 <n>`. `<x.y.z>` is the version of the `impeccable` dev dependency in `package.json`, which izzy-ds pinned; `<n>` are the counts the last `audit` reported, never a number you did not see. It writes `.izzy-ds/reviews/<kebab-case-name>.json`, and exits 1 and writes nothing while a P0 or P1 finding is left. The record is your claim that the reviews ran, not proof: a code owner reviews it. Any later change to the component, its spec, its gallery, the tokens it uses, the foundations specs, PRODUCT.md or DESIGN.md makes it stale, and `check` then fails the component until the reviews run again and `attest` records them. A `draft` spec needs no record; a `stable` one without it fails `core/attestation-missing`.
-7. **Check, then open the pull request.** Run `npx izzy-ds check` once more. Commit the spec, the component, its gallery and states files, the screenshots, `.izzy-ds/reviews/<kebab-case-name>.json` and what `build` wrote, together.
+2. **Build it on the web, with its gallery.** Write the component at the path the spec names, with only the tokens the spec lists. Then give each state of the spec a gallery entry, as the project renders:
+   - **Astro (`states-route`).** A gallery file for the component under `src/izzy-ds/gallery/` and a `<Component>.states.ts` file beside it. When they are missing, `check` reports `NOT-RUN` units whose text names both paths. The kit's states page renders each gallery file in a bare document with none of the project's layouts, so a gallery file that needs the project's global stylesheets (token CSS, fonts, base styles) imports them itself, or renders inside one frame component that does.
+   - **Storybook.** A story file for the component. Its `title` ends in the component's name (`Components/Button`), and each state is one named export whose name, in kebab case, is the state's name in the spec (`PseudoLong` is `pseudo-long`).
+   - **Your own `rendered` options.** The states index the options name lists each state as `{ "component": …, "state": … }` (in `{ "v": 1, "entries": [ … ] }`), and the page renders it.
+3. **Check.** Run `npx izzy-ds check`. Fix what it reports, in the component or with the developer in the spec; never weaken the check. Two results wait for step 5: on Linux, at `baseline` or `strict`, each new state fails `web/screenshot-missing` (`no committed screenshot …`), because no reference image exists yet; on another system the screenshot unit is not run (`screenshots compare only on linux`). A rendered unit that did not run because a browser, a build or a tool is missing names what it needs: get it in place with the developer and run `check` again.
+4. **Review.** Run impeccable's reviews in the agent chat, in this order: `harden`, then `audit`, then the unslop review ([unslop.md](../unslop.md)), then `polish`, then `audit` again. Fix what each one finds before the next. Two gates: after the first `audit`, fix its findings and run `audit` again until it reports no P0 and no P1 finding, before the unslop review; the same after the last `audit`, before step 6. Write down the counts the last `audit` reported: step 6 records them. If you can't run a review or can't read its counts, stop and tell the developer.
+5. **Screenshots.** The rendered stage renders each state in every appearance the project maps (the `pr` matrix: the default brand; the `nightly` matrix that CI runs on `main` and each night: every brand, appearance and real locale), left-to-right and right-to-left, at the default and the largest text size, and compares the screenshots on Linux only. Record both matrices where CI renders, on Linux in the pinned Playwright image: `npx izzy-ds web update-screenshots`, then `npx izzy-ds web update-screenshots --tier nightly`. On another system the command refuses. Show the developer the images before you commit `.izzy-ds/web/screenshots`, then run `npx izzy-ds check` and `npx izzy-ds check --tier nightly` there: both pass. Adding an appearance or a locale is the developer's decision, never a step to get a screenshot.
+6. **Mark it stable and record the reviews.** When the developer agrees the component is done, set `status: stable` in the spec and run `npx izzy-ds build`. Then run `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit unslop polish audit --p0 <n> --p1 <n>`.
+   - `<x.y.z>` is the version of the impeccable skill the reviews ran with: the `version` in the front matter of the impeccable skill your agent loaded (`.claude/skills/impeccable/SKILL.md`, `.agents/skills/impeccable/SKILL.md` or `.cursor/skills/impeccable/SKILL.md`). It can differ from the `impeccable` installer version in `package.json`. izzy-ds checks only its form. If you can't tell which version ran, ask the developer.
+   - `<n>` are the counts the last `audit` reported, never a number you did not see.
+   - It writes `.izzy-ds/reviews/<kebab-case-name>.json`, and exits 1 and writes nothing while a P0 or P1 finding is left. The record is your claim that the reviews ran, not proof; where the project sets code owners, a code owner reviews it. A `draft` spec needs no record; a `stable` one without it fails `core/attestation-missing`.
+7. **Check, then open the pull request.** Run `npx izzy-ds check` over the whole repository: it passes. Commit the spec, the component, its gallery entries, the screenshots, `.izzy-ds/reviews/<kebab-case-name>.json` and what `build` wrote, together.
+
+## Changing a stable component
+
+The record covers the component, its spec, its gallery, the tokens it uses (their values), the foundations specs, PRODUCT.md and DESIGN.md. Any change to one of them (a token change, a migration wave, a fix) makes it stale: `check` fails the component until the reviews run again. Run the whole sequence of step 4 on the changed component and record it with `attest` (step 6). When a screenshot differs, confirm with the developer that the change is meant, then record it again as step 5 says; never record over a difference nobody explained. A stale record or a screenshot difference is never accepted into the baseline.
+
+## In a consumer repository
+
+A consumer's checks read the specs from `.izzy-ds/home/specs`, the mirror of the home, which you never edit. Each action happens in the repository named:
+
+1. **In the home**: step 1, with `status: draft`. If the home builds web itself, its check needs the component at the path the spec names (`web/spec-implementation-missing`), so the home does steps 2 and 3 for its own app first; a home without web releases the spec alone. Run `npx izzy-ds build` and `npx izzy-ds check` there, commit, and after the merge the developer tags the release (`izzy-ds-home@<semver>`) and pushes the tag.
+2. **In the consumer**: move the pin to that tag as [token-change.md](token-change.md) says (`npx izzy-ds sync --ref izzy-ds-home@<semver>`, then the apply). Only after that apply, do steps 2 to 5 here.
+3. **In the home**: when the developer agrees the component is done, set `status: stable` in the home's spec, build, check, and release a new tag. If the home builds web, its own component needs its reviews and its `attest` there first (step 6).
+4. **In the consumer**: move the pin to the new tag, apply, run step 6's `attest` here (the record covers this repository's component and the mirrored spec), then step 7. Read [Until issue #97 is fixed](../SKILL.md#until-issue-97-is-fixed-a-web-consumers-check) before the check.
 
 ## Definition of done
 
 1. `npx izzy-ds check` passes.
 2. Its spec exists and lists the tokens the code uses.
-3. impeccable `harden` has run, then `audit` with no P0 or P1 findings, then the unslop review (`unslop.md` in this skill), then `polish`, then one more audit. Record it with `npx izzy-ds attest` (step 6).
-4. Screenshots exist for light and dark, left-to-right and right-to-left, and default and largest text size.
+3. impeccable `harden` has run, then `audit` with no P0 or P1 findings, then the unslop review (`unslop.md` in this skill), then `polish`, then one more audit. Record it with `attest` (step 6).
+4. Screenshots exist for every appearance the project maps, in both matrices CI runs (`pr` and `nightly`), left-to-right and right-to-left, and default and largest text size.
