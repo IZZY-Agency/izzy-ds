@@ -29,4 +29,14 @@ import IzzyDSSwiftCheckCore
             "29 ios/registry-only inset",
         ])
     }
+
+    @Test func s03TokenOnlyChainsAreColoursInEveryColourPosition() throws {
+        // R6 in a `Color` declaration and in `shadow(color:)`: token-only chains pass (5, 7, 8, 13, 15, 17);
+        // a raw opacity stays reported where written (6, 19) and where used (21).
+        #expect(try found("ColorChains.swift") == [
+            "6 ios/raw-declaration faded: Color = Color.ds.textDefault.opacity(0.5)",
+            "19 ios/registry-only Color.ds.textDefault.opacity(0.5)",
+            "21 ios/registry-only faded",
+        ])
+    }
 }

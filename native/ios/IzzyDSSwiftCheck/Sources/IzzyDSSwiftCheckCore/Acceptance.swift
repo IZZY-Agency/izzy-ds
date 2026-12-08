@@ -25,7 +25,8 @@ final class Acceptance {
     /// view or shape (M6).
     private lazy var colorRootContext = ValueContext(key: "color-root", literals: rules.colorContext.literals,
                                                      skipsShapeRoots: false, acceptsInsets: false, acceptsZero: false,
-                                                     implicitOwners: rules.colorContext.implicitOwners)
+                                                     implicitOwners: rules.colorContext.implicitOwners,
+                                                     acceptsColorChains: true)
 
     init(registry: Set<String>, rules: Rules, names: NameTable) {
         self.registry = registry
@@ -95,10 +96,10 @@ final class Acceptance {
         if let member = expr.as(MemberAccessExprSyntax.self), member.base != nil, nameChain(expr) == nil, isRuntimeValue(expr) {
             return true
         }
+        // A registry colour followed by argument-less reads and by calls without a raw argument:
+        // `Color.ds.x.ignoresSafeArea(edges: .bottom)`, `.opacity(0)`, `.gradient` (rulings R4, R6, R6b).
+        if context.acceptsColorChains, registryChain(expr, path: path) == .clean { return true }
         if context.skipsShapeRoots {
-            // A registry colour followed by argument-less reads and by calls without a raw argument:
-            // `Color.ds.x.ignoresSafeArea(edges: .bottom)`, `.opacity(0)`, `.gradient` (rulings R4, R6, R6b).
-            if registryChain(expr, path: path) == .clean { return true }
             let chain = callChainRoot(expr)
             if let root = chain.root.as(FunctionCallExprSyntax.self) {
                 // 5. shapes and views built by a chain of calls, and gradients: their inner values are

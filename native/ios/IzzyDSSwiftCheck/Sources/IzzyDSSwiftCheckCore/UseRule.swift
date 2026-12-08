@@ -170,7 +170,7 @@ private final class UseRuleVisitor: SyntaxVisitor {
 
     /// What a rule finds unaccepted in a call: arguments, array elements, or elements' `label:` arguments.
     private func violations(_ rule: RuleConfig.ArgumentRule, in call: FunctionCallExprSyntax) -> [ExprSyntax] {
-        let valueContext = rules.context(for: rule.category)
+        let valueContext = rules.context(for: rule.category, label: rule.label)
         let ignored = Set(rule.ignore ?? [])
         return selectedArguments(rule, in: call).filter { !isIgnored($0.expression, ignored) }.flatMap { argument -> [ExprSyntax] in
             let value = argument.expression

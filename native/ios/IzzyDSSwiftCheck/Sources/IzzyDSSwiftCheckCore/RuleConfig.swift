@@ -92,6 +92,8 @@ struct ValueContext {
     /// The types an implicit member in this position is looked up on, so `.cardTitle(compact:)` in a font
     /// position is judged by `static func cardTitle` in `extension Font` (L6).
     var implicitOwners: Set<String> = []
+    /// A position that holds a colour, where a token-only chain on a colour is one too (R4, R6).
+    var acceptsColorChains: Bool = false
 }
 
 /// The types an implicit member in a category's position is looked up on (L6): `.foregroundStyle(.status(on))`
@@ -189,11 +191,15 @@ struct Rules {
         (argumentsByName[name] ?? []).contains { $0.kind == .call && $0.rule.category == .color }
     }
 
-    func context(for category: Category) -> ValueContext {
-        ValueContext(key: category.rawValue, literals: literals[category] ?? [], skipsShapeRoots: category == .color,
-                     acceptsInsets: category == .spacing, acceptsZero: category != .color,
-                     numeric: [.spacing, .size, .radius, .motion].contains(category),
-                     implicitOwners: implicitOwnersByCategory[category] ?? [])
+    func context(for category: Category, label: String? = nil) -> ValueContext {
+        // `shadow(color:)` is a colour position among the shadow's numbers, so it has its own cache key.
+        let shadowColor = category == .shadow && label == "color"
+        return ValueContext(key: shadowColor ? "shadow:color" : category.rawValue, literals: literals[category] ?? [],
+                            skipsShapeRoots: category == .color,
+                            acceptsInsets: category == .spacing, acceptsZero: category != .color,
+                            numeric: [.spacing, .size, .radius, .motion].contains(category),
+                            implicitOwners: implicitOwnersByCategory[category] ?? [],
+                            acceptsColorChains: category == .color || shadowColor)
     }
 
     /// A declaration of a colour type takes `nil` and the colour-value literals (F6). Any other declaration
@@ -203,7 +209,7 @@ struct Rules {
         let owners: Set<String> = type.map { [$0] } ?? []
         if type == "Color" || type == "UIColor" {
             return ValueContext(key: "declaration:color:\(type ?? "")", literals: colorValueLiterals.union(["nil"]), skipsShapeRoots: false,
-                                acceptsInsets: false, acceptsZero: false, implicitOwners: owners)
+                                acceptsInsets: false, acceptsZero: false, implicitOwners: owners, acceptsColorChains: true)
         }
         let acceptsInsets = type == nil || type == "EdgeInsets"
         let numeric = ["CGFloat", "Double", "Float"].contains(type ?? "")
