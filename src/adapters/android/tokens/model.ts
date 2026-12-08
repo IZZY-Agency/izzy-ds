@@ -1,0 +1,175 @@
+// The Android theme model (Plan 6 Task 3): which token groups are themed per brand × appearance and which are
+// constant, the Kotlin name and type of every UI token, and each theme permutation's literals.
+//
+// A group (one `Ds<Group>` object) is themed when it holds a colour or typography token, or when any of its literals
+// differs between the theme's permutations; every other group is constant and becomes a plain `compose/object`.
+// fontFamily tokens have no Kotlin value: they appear in neither list (Task 4 makes them DsFonts properties).
+import { ConfigError } from '../../../core/config.js';
+import { assertNoCollisions, platformNames, type DtcgType } from '../../../core/names.js';
+import { byCodePoint } from '../../../core/order.js';
+import type { Permutation, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
+import { kotlinName } from '../kotlin-names.js';
+import type { AndroidOutputOptions } from '../options.js';
+import { TokenValueError } from './transforms.js';
+
+export type KotlinType = 'Color' | 'Dp' | 'TextUnit' | 'Float' | 'Int' | 'Easing' | 'FontWeight' | 'TextStyle';
+export interface ModelToken {
+  name: string;
+  object: string;
+  property: string; // kotlinName(...): a keyword is backticked
+  type: KotlinType;
+}
+export interface AndroidModel {
+  packageName: string;
+  defaultBrand: string;
+  brands: string[];
+  appearances: string[];
+  defaultAppearance: string; // the resolver's default appearance: DsTheme's fallback when the system can't choose
+  constants: { object: string; tokens: ModelToken[] }[];
+  themed: { object: string; tokens: ModelToken[] }[];
+  values: { brand: string; appearance: string; literals: ReadonlyMap<string, string> }[];
+  fontFamilies: { family: string; property: string; weights: number[] }[];
+}
+
+/** One rem in px. Android has no root font size; the kit's rem is the web default. */
+export const REM_PX = 16;
+
+const SUPPORTED: ReadonlySet<DtcgType> = new Set<DtcgType>(['color', 'dimension', 'number', 'duration', 'cubicBezier', 'fontFamily', 'fontWeight', 'typography']);
+
+export function permKey(p: Permutation): string {
+  return `${p.brand}|${p.appearance}`;
+}
+
+const isUi = (t: ResolvedToken) => t.tier !== 'primitive';
+
+/**
+ * Every UI token of the set (the union over permutations, first definition wins), sorted by name. Throws
+ * TokenValueError on a type Android does not support and NameCollisionError when two tokens share a platform name.
+ */
+export function uiTokensOf(set: ResolvedSet, prefix: string): ResolvedToken[] {
+  const byName = new Map<string, ResolvedToken>();
+  for (const p of set.permutations) for (const t of p.tokens.values()) if (isUi(t) && !byName.has(t.name)) byName.set(t.name, t);
+  const tokens = [...byName.values()].sort((a, b) => byCodePoint(a.name, b.name));
+  for (const t of tokens) {
+    if (!SUPPORTED.has(t.type)) {
+      throw new TokenValueError(t.name, `type ${t.type} has no Android output; supported types are ${[...SUPPORTED].join(', ')}`);
+    }
+  }
+  assertNoCollisions(
+    tokens.map((t) => ({ name: t.name, type: t.type, tier: t.tier as 'semantic' | 'component' })),
+    prefix,
+  );
+  return tokens;
+}
+
+/** The token's `Ds<Group>` object and its property there, from platformNames(...).android. */
+export function androidPlace(name: string, type: DtcgType, prefix: string): { object: string; property: string } {
+  const android = platformNames(name, type, prefix).android;
+  const dot = android.indexOf('.');
+  return { object: android.slice(0, dot), property: kotlinName(android.slice(dot + 1)) };
+}
+
+export function kotlinTypeOf(t: ResolvedToken, spGroups: readonly string[]): KotlinType | null {
+  switch (t.type) {
+    case 'color':
+      return 'Color';
+    case 'dimension':
+      return spGroups.includes(t.name.split('.')[0]!) ? 'TextUnit' : 'Dp';
+    case 'number':
+      return 'Float';
+    case 'duration':
+      return 'Int';
+    case 'cubicBezier':
+      return 'Easing';
+    case 'fontWeight':
+      return 'FontWeight';
+    case 'typography':
+      return 'TextStyle';
+    default:
+      return null; // fontFamily: no Kotlin value
+  }
+}
+
+/** The theme's brands (outputOptions.android.brands, in resolver order), every appearance, and the default brand. */
+export function themeAxes(set: ResolvedSet, options: AndroidOutputOptions): { brands: string[]; appearances: string[]; defaultBrand: string } {
+  if (options.brands !== undefined) {
+    const unknown = options.brands.filter((b) => !set.brands.includes(b));
+    if (unknown.length > 0) {
+      throw new ConfigError(
+        'outputOptions.android.brands',
+        `${unknown.map((b) => JSON.stringify(b)).join(', ')} ${unknown.length === 1 ? 'is not a brand' : 'are not brands'} of the token resolver (brands: ${set.brands.join(', ')})`,
+      );
+    }
+  }
+  const brands = options.brands === undefined ? [...set.brands] : set.brands.filter((b) => options.brands!.includes(b));
+  const unmapped = set.appearances.filter((a) => !Object.hasOwn(options.appearanceMode, a));
+  if (unmapped.length > 0) {
+    throw new ConfigError(
+      'outputOptions.android.appearanceMode',
+      `no light/dark mode for appearance ${unmapped.map((a) => JSON.stringify(a)).join(', ')}; add it, e.g. { ${JSON.stringify(unmapped[0])}: "light" }`,
+    );
+  }
+  const def = set.defaultPermutation.brand;
+  return { brands, appearances: [...set.appearances], defaultBrand: brands.includes(def) ? def : brands[0]! };
+}
+
+/** The theme's permutations: brands × appearances, brand-major, in resolver order. */
+export function themePermutations(axes: { brands: string[]; appearances: string[] }): Permutation[] {
+  return axes.brands.flatMap((brand) => axes.appearances.map((appearance) => ({ brand, appearance })));
+}
+
+export function buildAndroidModel(
+  set: ResolvedSet,
+  literals: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  options: AndroidOutputOptions,
+  prefix: string,
+): AndroidModel {
+  const ui = uiTokensOf(set, prefix);
+  const axes = themeAxes(set, options);
+  const tokens: ModelToken[] = [];
+  for (const t of ui) {
+    const type = kotlinTypeOf(t, options.spGroups);
+    if (type === null) continue;
+    tokens.push({ name: t.name, ...androidPlace(t.name, t.type, prefix), type });
+  }
+  const values = themePermutations(axes).map((p) => {
+    const lit = literals.get(permKey(p));
+    if (lit === undefined) throw new Error(`no Android literals for the permutation ${permKey(p)}`);
+    const own = new Map<string, string>();
+    for (const t of tokens) {
+      const v = lit.get(t.name);
+      if (v === undefined) throw new TokenValueError(t.name, `has no value in the permutation ${permKey(p)}; every theme permutation must define every UI token`);
+      own.set(t.name, v);
+    }
+    return { brand: p.brand, appearance: p.appearance, literals: own as ReadonlyMap<string, string> };
+  });
+
+  const groups = new Map<string, ModelToken[]>();
+  for (const t of tokens) groups.set(t.object, [...(groups.get(t.object) ?? []), t]);
+  const constants: AndroidModel['constants'] = [];
+  const themed: AndroidModel['themed'] = [];
+  for (const object of [...groups.keys()].sort(byCodePoint)) {
+    const list = groups.get(object)!;
+    const varies = list.some((t) => t.type === 'Color' || t.type === 'TextStyle' || values.some((v) => v.literals.get(t.name) !== values[0]!.literals.get(t.name)));
+    const typography = list.filter((t) => t.type === 'TextStyle');
+    if (typography.length > 0 && typography.length !== list.length) {
+      const other = list.find((t) => t.type !== 'TextStyle')!;
+      throw new TokenValueError(
+        typography[0]!.name,
+        `is a typography token in ${object}, which also holds ${other.name}; on Android a group holds typography tokens only`,
+      );
+    }
+    (varies ? themed : constants).push({ object, tokens: list });
+  }
+  return {
+    packageName: options.packageName,
+    defaultBrand: axes.defaultBrand,
+    brands: axes.brands,
+    appearances: axes.appearances,
+    defaultAppearance: set.defaultPermutation.appearance,
+    constants,
+    themed,
+    values,
+    fontFamilies: [],
+  };
+}
