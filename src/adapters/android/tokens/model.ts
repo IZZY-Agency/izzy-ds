@@ -27,6 +27,7 @@ export interface AndroidModel {
   brands: string[];
   appearances: string[];
   defaultAppearance: string; // the resolver's default appearance: DsTheme's fallback when the system can't choose
+  system: { light: string | null; dark: string | null }; // systemAppearances(...): what dsSystemAppearance() picks
   constants: { object: string; tokens: ModelToken[] }[];
   themed: { object: string; tokens: ModelToken[] }[];
   values: { brand: string; appearance: string; literals: ReadonlyMap<string, string> }[];
@@ -168,6 +169,21 @@ export function themeAxes(set: ResolvedSet, options: AndroidOutputOptions): { br
   return { brands, appearances: [...set.appearances], defaultBrand: brands.includes(def) ? def : brands[0]! };
 }
 
+/**
+ * What dsSystemAppearance() picks for the system's light and dark mode, by appearanceMode: the default appearance
+ * for its own mode; for the other mode, the canonical id ('light' or 'dark', whichever has that mode). No other
+ * appearance (high contrast) is chosen automatically. null: no appearance for that mode, DsTheme keeps the default.
+ */
+export function systemAppearances(
+  appearances: readonly string[],
+  defaultAppearance: string,
+  mode: Readonly<Record<string, 'light' | 'dark'>>,
+): { light: string | null; dark: string | null } {
+  const pick = (m: 'light' | 'dark') =>
+    mode[defaultAppearance] === m ? defaultAppearance : (['light', 'dark'].find((id) => appearances.includes(id) && mode[id] === m) ?? null);
+  return { light: pick('light'), dark: pick('dark') };
+}
+
 /** The theme's permutations: brands × appearances, brand-major, in resolver order. */
 export function themePermutations(axes: { brands: string[]; appearances: string[] }): Permutation[] {
   return axes.brands.flatMap((brand) => axes.appearances.map((appearance) => ({ brand, appearance })));
@@ -229,6 +245,7 @@ export function buildAndroidModel(
     brands: axes.brands,
     appearances: axes.appearances,
     defaultAppearance: set.defaultPermutation.appearance,
+    system: systemAppearances(axes.appearances, set.defaultPermutation.appearance, options.appearanceMode),
     constants,
     themed,
     values,

@@ -32,7 +32,8 @@ export function renderThemeKt(model: AndroidModel): string {
   const brands = enumEntries('brand', model.brands);
   const appearances = enumEntries('appearance', model.appearances);
   const lines: string[] = [GENERATED_HEADER, '', `package ${model.packageName}`, ''];
-  const systemAware = model.appearances.includes('light') && model.appearances.includes('dark');
+  const { light, dark } = model.system;
+  const systemAware = light !== null && dark !== null;
   lines.push(
     'import androidx.compose.animation.core.CubicBezierEasing',
     'import androidx.compose.animation.core.Easing',
@@ -90,10 +91,10 @@ export function renderThemeKt(model: AndroidModel): string {
     '',
   );
 
-  // 7. the system appearance: light/dark follow the system when both exist; high contrast is never chosen automatically
+  // 7. the system appearance (systemAppearances): follows the system when both modes have an appearance
   const entry = (id: string) => `DsAppearance.${appearances[model.appearances.indexOf(id)]!}`;
   if (systemAware) {
-    lines.push('@Composable', '@ReadOnlyComposable', `fun dsSystemAppearance(): DsAppearance = if (isSystemInDarkTheme()) ${entry('dark')} else ${entry('light')}`);
+    lines.push('@Composable', '@ReadOnlyComposable', `fun dsSystemAppearance(): DsAppearance = if (isSystemInDarkTheme()) ${entry(dark!)} else ${entry(light!)}`);
   } else {
     lines.push(`fun dsSystemAppearance(): DsAppearance = ${entry(model.defaultAppearance)}`);
   }

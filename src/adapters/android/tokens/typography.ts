@@ -5,7 +5,7 @@
 import { byCodePoint } from '../../../core/order.js';
 import type { ResolvedSet } from '../../../core/seams.js';
 import { kotlinName } from '../kotlin-names.js';
-import { TokenValueError, dimensionPx, finite, fontWeightValue, isRecord, unitLiteral } from './kotlin-values.js';
+import { TokenValueError, dimensionPx, finite, fontWeightValue, formatKotlinNumber, isRecord, unitLiteral } from './kotlin-values.js';
 import type { AndroidModel } from './model.js';
 
 /** CSS generic first families that map to a Compose family and need nothing from the app. */
@@ -55,6 +55,17 @@ function field(token: string, value: Record<string, unknown>, key: string): unkn
  * A typography value as a Compose TextStyle: fontSize and letterSpacing in sp, lineHeight in em, the weight as
  * FontWeight. letterSpacing is left out when the token has none.
  */
+// Android draws text only at a size greater than 0 (Paint.setTextSize); Compose's ParagraphStyle throws on a negative
+// line height. A negative letter spacing is legal in both, and in type design: it passes.
+function positiveSize(token: string, px: number): number {
+  if (px <= 0) throw new TokenValueError(token, `fontSize ${formatKotlinNumber(px)} px must be greater than 0: Android draws text only at a positive size`);
+  return px;
+}
+function lineHeightRatio(token: string, ratio: number): number {
+  if (ratio < 0) throw new TokenValueError(token, `lineHeight ${formatKotlinNumber(ratio)} is negative; Compose needs a ratio of 0 or more (e.g. 1.5)`);
+  return ratio;
+}
+
 export function textStyleLiteral(token: string, value: unknown, familyVal: (family: string) => string, basePx: number): string {
   if (!isRecord(value)) throw new TokenValueError(token, 'a typography value needs an object');
   const family = firstFamily(token, field(token, value, 'fontFamily'));
@@ -66,9 +77,9 @@ export function textStyleLiteral(token: string, value: unknown, familyVal: (fami
   }
   const parts = [
     `fontFamily = ${familyText}`,
-    `fontSize = ${unitLiteral(token, dimensionPx(token, field(token, value, 'fontSize'), basePx), 'sp')}`,
+    `fontSize = ${unitLiteral(token, positiveSize(token, dimensionPx(token, field(token, value, 'fontSize'), basePx)), 'sp')}`,
     `fontWeight = FontWeight(${fontWeightValue(token, field(token, value, 'fontWeight'))})`,
-    `lineHeight = ${unitLiteral(token, finite(token, field(token, value, 'lineHeight'), 'lineHeight'), 'em')}`,
+    `lineHeight = ${unitLiteral(token, lineHeightRatio(token, finite(token, field(token, value, 'lineHeight'), 'lineHeight')), 'em')}`,
   ];
   if (Object.hasOwn(value, 'letterSpacing')) parts.push(`letterSpacing = ${unitLiteral(token, dimensionPx(token, value.letterSpacing, basePx), 'sp')}`);
   return `TextStyle(${parts.join(', ')})`;

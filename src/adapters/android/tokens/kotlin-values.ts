@@ -16,8 +16,6 @@ type Json = Record<string, unknown>;
 export const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 // Kotlin's Float bounds: Compose holds Dp, TextUnit, easing control points and alpha as Float.
-const FLOAT_MAX = 3.4028234663852886e38;
-const FLOAT_MIN_POSITIVE = 1.401298464324817e-45;
 const INT_MAX = 2147483647;
 
 /** Places the decimal point of a toExponential() mantissa `m` (e.g. '1.25') `exp` places to the right. */
@@ -53,11 +51,11 @@ export function finite(token: string, v: unknown, what: string): number {
   return v;
 }
 
-/** A value Compose holds as a Float: in Float range, and not so small that it would become 0. */
+/** A value Compose holds as a Float: one that does not round to 0 or to infinity as a Float (Math.fround decides). */
 function asFloat(token: string, n: number, what: string): number {
-  const a = Math.abs(n);
-  if (a > FLOAT_MAX) throw new TokenValueError(token, `${what} ${formatKotlinNumber(n)} is outside Kotlin's Float range`);
-  if (a !== 0 && a < FLOAT_MIN_POSITIVE) throw new TokenValueError(token, `${what} ${formatKotlinNumber(n)} is too small for a Kotlin Float (it would be 0)`);
+  const f = Math.fround(n);
+  if (!Number.isFinite(f)) throw new TokenValueError(token, `${what} ${formatKotlinNumber(n)} is outside Kotlin's Float range`);
+  if (n !== 0 && f === 0) throw new TokenValueError(token, `${what} ${formatKotlinNumber(n)} is too small for a Kotlin Float (it would be 0)`);
   return n;
 }
 

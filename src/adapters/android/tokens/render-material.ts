@@ -126,6 +126,12 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
   for (const role of M3_SHAPE_ROLES) {
     const { group, token, themed } = lookup(`shapes.${role}`, roles.shapes[role]);
     if (token.type !== 'Dp') throw new TokenValueError(token.name, `maps shapes.${role} but is ${token.type}, not a Dp dimension`);
+    for (const v of model.values) {
+      const literal = v.literals.get(token.name)!;
+      if (literal.startsWith('-')) {
+        throw new TokenValueError(token.name, `maps shapes.${role} but is ${literal} in ${v.brand} / ${v.appearance}; a Compose corner radius must be 0 or more`);
+      }
+    }
     const ref = themed ? `values.${groupField(group.object)}.${token.property}` : `${group.object}.${token.property}`;
     L.push(`    ${role} = RoundedCornerShape(${ref}),`);
   }
