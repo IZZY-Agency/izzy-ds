@@ -9,6 +9,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';
 import { runCheck } from '../../../src/check/run.js';
+import { planAdoptBaseline } from '../../../src/lifecycle/adopt/baseline.js';
+import { PlanError } from '../../../src/lifecycle/plan/types.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
@@ -102,6 +104,21 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     expect(outcomes(report.results, 'core:freshness:DESIGN.md')).toEqual([['core:freshness:DESIGN.md', 'pass']]);
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
     expect(report.evaluation.exitCode).toBe(2);
+
+    // review codex-1 F04: adopt --baseline never records the edited mirror: with web at observe, planning refuses over
+    // the two error units and names them (the config edit is a test input, restored after)
+    const configPath = path.join(root, '.izzy-ds/config.json');
+    const config = readFileSync(configPath, 'utf8');
+    const observing = JSON.parse(config) as { platforms: { web: { level: string } } };
+    observing.platforms.web.level = 'observe';
+    writeFileSync(configPath, JSON.stringify(observing, null, 2));
+    try {
+      const planning = planAdoptBaseline(root, { reason: 'Ana: test input', date: '2026-12-08' }, { env: {} });
+      await expect(planning).rejects.toThrow(PlanError);
+      await expect(planning).rejects.toThrow("the baseline can't be recorded while checks error: core:freshness:app/DESIGN.md, core:freshness:app/.impeccable/design.json.");
+    } finally {
+      writeFileSync(configPath, config);
+    }
   }, 120_000);
 
   it('refuses to rebuild over the hand-edited mirror; once it is deleted, still fails any other copy impeccable would load', async () => {
