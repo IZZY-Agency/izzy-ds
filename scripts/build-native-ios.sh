@@ -12,6 +12,11 @@
 # macOS with Xcode only; DEVELOPER_DIR picks the Xcode. It DELETES native-dist/ios first, so that a file removed from
 # the kit does not linger. That folder is always the one of the repository this script is in, never one named by the
 # caller, the working directory or the environment, and a symbolic link on the way to it is refused.
+# Sourced, it would set options in the caller's shell and its failures would exit that shell: refuse first.
+if [ "${BASH_SOURCE[0]:-}" != "$0" ]; then
+  printf 'build-native-ios: run this script, do not source it\n' >&2
+  return 1
+fi
 set -euo pipefail
 
 die() {
@@ -28,18 +33,72 @@ fi
 
 [ "$(uname -s)" = 'Darwin' ] || die 'building the iOS checker needs macOS with Xcode; nothing was changed'
 
+# Everything the run needs, asked for while nothing is deleted yet.
+tools='git swift lipo'
+[ "$manifest" = no ] || tools="$tools node"
+missing=no
+for tool in $tools; do
+  command -v "$tool" >/dev/null 2>&1 || {
+    printf 'build-native-ios: %s is not on PATH; nothing was changed\n' "$tool" >&2
+    missing=yes
+  }
+done
+[ "$missing" = no ] || exit 1
+
+# Where this script is, by parameter expansion only: a command substitution drops a trailing newline, and a failing
+# dirname inside one would leave "/..".
 self="${BASH_SOURCE[0]}"
 [ ! -L "$self" ] || die "$self is a symbolic link; run the script from its own place in the repository"
+case "$self" in
+  */*) here="${self%/*}" ;;
+  *) here='.' ;;
+esac
 unset CDPATH # with it set, cd could enter a folder of the same name somewhere else
-root="$(cd -P -- "$(dirname -- "$self")/.." && pwd -P)"
+# the folder as the caller named it: a link here would lead cd -P into another checkout
+named="$(cd -L -- "$here" && pwd -L && printf x)"
+named="${named%?x}"
+[ ! -L "$named" ] || die "$named is a symbolic link; run the script from its own place in the repository"
+root="$(cd -P -- "$here/.." && pwd -P && printf x)"
+root="${root%?x}" # the newline pwd printed, and the x that kept any newline of the path's own
+
+case "$root" in
+  '' | /) die "cannot tell which repository this script is in (got '$root')" ;;
+  *$'\n'*) die 'the checkout path holds a newline; move the checkout to a path without one' ;;
+esac
+[ -d "$root/scripts" ] && [ ! -L "$root/scripts" ] || die "$root/scripts is not a real folder"
+[ "$root/scripts/build-native-ios.sh" -ef "$self" ] || die "$self is not $root/scripts/build-native-ios.sh"
+
+# git must answer for this checkout, not for one the environment names (a hook sets these). The list is git's own:
+# `git rev-parse --local-env-vars`.
+git_variables="$(git rev-parse --local-env-vars)"
+unset $git_variables
+top="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" && [ "$top" -ef "$root" ] || die "$root is not the top of a git checkout"
+git -C "$root" ls-files --error-unmatch -- scripts/build-native-ios.sh >/dev/null 2>&1 || die "git does not track scripts/build-native-ios.sh in $root"
+
 checker="$root/native/ios/IzzyDSSwiftCheck"
 [ -f "$checker/Package.swift" ] && [ -f "$root/scripts/write-native-manifest.mjs" ] || die "$root is not the izzy-ds repository"
 
 out="$root/native-dist/ios"
+real_output_path() {
+  [ ! -L "$root/native-dist" ] && [ ! -L "$out" ]
+}
 for dir in "$root/native-dist" "$out"; do
   [ ! -L "$dir" ] || die "$dir is a symbolic link; remove it, the build only writes into real folders"
 done
 rm -rf -- "$out"
+
+# From here on a run that fails, for any reason, leaves no native-dist/ios: never half a payload.
+complete=no
+discard_unfinished() {
+  status=$?
+  trap - EXIT
+  if [ "$complete" != yes ]; then
+    if real_output_path; then rm -rf -- "$out"; fi
+    [ "$status" -ne 0 ] || status=1 # bash 3.2 can report 0 here after an unset variable
+  fi
+  exit "$status"
+}
+trap discard_unfinished EXIT
 
 # One build per architecture, each in its own scratch folder: sharing one, the second build overwrites the first.
 binaries=()
@@ -53,19 +112,40 @@ done
 
 mkdir -p -- "$out"
 lipo -create -output "$out/izzy-ds-swift-check" "${binaries[@]}"
-cp -- "$root/native/ios/rules.json" "$out/rules.json"
 
-# The kit is copied from git's list of its files, so nothing untracked or ignored can ship.
+# What ships is copied from git's list, so nothing untracked or ignored can; and only regular files, as git records
+# them and as they are on disk, reached through real folders.
 kit='native/ios/IzzyDSTestKit'
-git -C "$root" ls-files -z -- "$kit" | while IFS= read -r -d '' file; do
-  case "$file" in "$kit"/Tests/*) continue ;; esac
+rules='native/ios/rules.json'
+tab=$'\t'
+git -C "$root" ls-files -s -z -- "$rules" "$kit" | while IFS= read -r -d '' entry; do
+  mode="${entry%% *}"
+  file="${entry#*"$tab"}"
+  case "$mode" in
+    100644 | 100755) ;;
+    120000) die "$file is a symbolic link in git; the payload holds regular files only" ;;
+    160000) die "$file is a submodule; the payload holds regular files only" ;;
+    *) die "$file has the git mode $mode; the payload holds regular files only" ;;
+  esac
+  case "$file" in
+    "$rules") target="$out/rules.json" ;;
+    "$kit"/Tests/*) continue ;;
+    *) target="$out/IzzyDSTestKit/${file#"$kit"/}" ;;
+  esac
+  walked='' rest="$file"
+  while [ "$rest" != "${rest#*/}" ]; do
+    walked="$walked${rest%%/*}"
+    rest="${rest#*/}"
+    [ ! -L "$root/$walked" ] || die "$walked is a symbolic link; the payload is copied through real folders only"
+    walked="$walked/"
+  done
   [ -f "$root/$file" ] && [ ! -L "$root/$file" ] || die "$file is not a regular file"
-  target="$out/IzzyDSTestKit/${file#"$kit"/}"
-  mkdir -p -- "$(dirname -- "$target")"
+  mkdir -p -- "${target%/*}"
   cp -- "$root/$file" "$target"
 done
-[ -f "$out/IzzyDSTestKit/Package.swift" ] || die "git lists no $kit/Package.swift"
+[ -f "$out/rules.json" ] && [ -f "$out/IzzyDSTestKit/Package.swift" ] || die "git lists no $rules or no $kit/Package.swift"
 
 if [ "$manifest" = yes ]; then
   node "$root/scripts/write-native-manifest.mjs"
 fi
+complete=yes
