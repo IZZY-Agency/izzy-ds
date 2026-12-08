@@ -26,6 +26,7 @@ import { syncCommand } from '../../../src/cli/commands/sync.js';
 import { initCommand } from '../../../src/cli/commands/init.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { HOME_DIR } from '../../../src/core/layout.js';
+import { hasLazyFetchFix } from '../../../src/lifecycle/home/git.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { printedCli } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -39,6 +40,11 @@ const TAG = 'izzy-ds-home@0.1.0'; // test input
 const SETUP = { home: `${HOME_URL}#${TAG}`, prefix: 'fx', locales: 'en', sourceLocale: 'en', a11y: 'AA' }; // test inputs
 const COPIES = ['DESIGN.md', '.impeccable/design.json'];
 const SLOW = 600_000;
+// Every consumer here syncs from a home that is a folder, which izzy-ds does only with a git that holds upload-pack's
+// lazy-fetch fix (hasLazyFetchFix, CVE-2024-32004); with an older git the setup itself is refused. The web job's
+// container ships such a git (2.43.0 in the Playwright Noble image), so there these suites are skipped; they run where
+// the git is current: this file is also part of `npm test` on the Ubuntu runner, and of the minimum-Node job.
+const LOCAL_HOME_GIT = hasLazyFetchFix(/git version (\S+)/.exec(git(import.meta.dirname, '--version'))?.[1] ?? '');
 const noTTY = { isTTY: false, confirm: async () => '' };
 const fixture = (name: string) => realpathSync(path.join(import.meta.dirname, '../../fixtures', name));
 
@@ -90,7 +96,7 @@ async function checked(c: Consumer, opts: CheckCliOptions = { tier: 'pr' }): Pro
 }
 const bytes = (c: Consumer, rel: string) => readFileSync(path.join(c.root, rel));
 
-describe('a web consumer set up by init --scaffold --role consumer', { timeout: SLOW }, () => {
+describe.skipIf(!LOCAL_HOME_GIT)('a web consumer set up by init --scaffold --role consumer', { timeout: SLOW }, () => {
   let c: Consumer;
   beforeAll(async () => {
     isolateGit();
@@ -267,7 +273,7 @@ describe('a web consumer set up by init --scaffold --role consumer', { timeout: 
   });
 });
 
-describe('a web consumer set up by adopt --home', { timeout: SLOW }, () => {
+describe.skipIf(!LOCAL_HOME_GIT)('a web consumer set up by adopt --home', { timeout: SLOW }, () => {
   it('passes its check at observe, then, after adopt --baseline, at baseline with nothing of DESIGN.md baselined', async () => {
     isolateGit();
     const c = consumer();
@@ -294,7 +300,7 @@ describe('a web consumer set up by adopt --home', { timeout: SLOW }, () => {
 // Review codex-1 F12: the copies beside a package folder (`app/DESIGN.md` and its sidecar, which impeccable's lookup finds
 // before the root's) are verified like the root's: a tampered one is an error in a source-only check, and adopt
 // --baseline refuses to plan over it.
-describe('a web consumer whose app is in a package folder, set up by adopt --home --package-dir app', { timeout: SLOW }, () => {
+describe.skipIf(!LOCAL_HOME_GIT)('a web consumer whose app is in a package folder, set up by adopt --home --package-dir app', { timeout: SLOW }, () => {
   it.each(COPIES)('fails check --stage source and refuses adopt --baseline on the nested copy app/%s edited by one byte', async (copy) => {
     isolateGit();
     const c = consumer('app');
