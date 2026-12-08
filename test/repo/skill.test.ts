@@ -1,15 +1,18 @@
-// The izzy-ds skill folder (Plan 3 Task 18, the cut A slice): its front matter, its credits line, the commands it
+// The izzy-ds skill folder (Plan 3 Task 18): its front matter, its credits line, its five playbooks, the commands it
 // tells an agent to run, and the proposal reference. test/repo/plugin.test.ts checks that the plugin's copy equals it.
-// The slice has one playbook (init.md); the test fails if SKILL.md links a file that doesn't exist.
+// The test fails if SKILL.md links a file that doesn't exist, or a playbook sends the reader to a command, a flag or a
+// platform step this version doesn't have.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
 import { buildProgram } from '../../src/cli/program.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
+import { validateCommands } from '../../src/check/attest.js';
 import { CLUSTER_KEYS, MEMBER_KEYS, PROPOSAL_KEYS } from '../../src/lifecycle/adopt/proposal.js';
 
 const SKILL = path.resolve(import.meta.dirname, '../../skills/izzy-ds');
+const PLAYBOOKS = ['init', 'adopt', 'new-component', 'token-change', 'migration-wave'].map((n) => `playbooks/${n}.md`);
 const read = (rel: string) => readFileSync(path.join(SKILL, rel), 'utf8');
 
 function filesUnder(dir: string): string[] {
@@ -28,6 +31,172 @@ const builtCommands = program.commands.map((c) => c.name()).filter((n) => !notBu
 const body = read('SKILL.md');
 const front = /^---\n([\s\S]*?)\n---\n/.exec(body);
 const field = (name: string) => new RegExp(`^${name}: (.*)$`, 'm').exec(front?.[1] ?? '')?.[1];
+// a `## <title>` section of a Markdown text, up to the next `## `
+const section = (text: string, title: string) => text.split(/^## /m).find((s) => s.startsWith(`${title}\n`));
+
+// The command notation the skill uses. A command is written in code: an inline code span (which may run over a line
+// break) or a line of a fenced block (a line that ends in a backslash goes on in the next; a longer fence may hold a
+// shorter one). It starts with a launcher: `npx izzy-ds`, `npx izzy-ds@<version>`, `npx --prefix=/ izzy-ds@<version>`, or
+// a path that ends in `node_modules/.bin/izzy-ds`; then an optional `--root <root>` (quoted when it holds a space); then
+// the command, its subcommand, its arguments and its options. A span that starts with a command's name and goes on
+// (`apply --plan <digest>`) refers to that command and is read the same way. The parser fails closed: izzy-ds in code
+// after any other launcher (`pnpm exec`, a bare `izzy-ds trust`, `izzy-ds.cmd`), or a launcher in prose, is a problem.
+// A placeholder for the command (`<command>`) names none; `…` stands for flags given before.
+interface Invocation {
+  text: string; // the code it was read from, for messages
+  launcher: boolean; // false: a reference by name (`apply --plan <digest>`)
+  words: { w: string; quoted: boolean }[]; // from the command on
+}
+// unslop.md (another plan's file, not changed here) names the check by the CLI's name, as a tool, never as a step
+const NAMED_AS_A_TOOL = ['izzy-ds check'];
+const LAUNCHER_IN_PROSE = /\bnpx\s+(?:--prefix=\S+\s+)?izzy-ds\b|node_modules\/\.bin\/izzy-ds\b/;
+
+function codePieces(markdown: string): { pieces: string[]; prose: string } {
+  const pieces: string[] = [];
+  const outside: string[] = [];
+  let fence: { ch: string; len: number } | null = null;
+  let block: string[] = [];
+  for (const line of markdown.split('\n')) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence === null) {
+      if (marker === undefined) outside.push(line);
+      else ((fence = { ch: marker[0]!, len: marker.length }), (block = []));
+    } else if (marker !== undefined && marker[0] === fence.ch && marker.length >= fence.len && line.trim() === marker) {
+      pieces.push(...block.join('\n').replace(/\\\n/g, ' ').split('\n'));
+      fence = null;
+    } else block.push(line);
+  }
+  if (fence !== null) pieces.push(`unclosed fence: ${block.join(' ')}`);
+  const prose = outside.join('\n').replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_m, _ticks, span: string) => {
+    pieces.push(span);
+    return ' ';
+  });
+  return { pieces, prose };
+}
+
+function tokens(piece: string) {
+  return [...piece.replace(/\s+/g, ' ').matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => ({ w: m[1] ?? m[2] ?? m[3]!, quoted: m[3] === undefined }));
+}
+
+// Every izzy-ds command a Markdown text writes, and every izzy-ds-looking text that is not in the notation above.
+function invocations(markdown: string, tools: string[] = []): { found: Invocation[]; notation: string[] } {
+  const { pieces, prose } = codePieces(markdown);
+  const found: Invocation[] = [];
+  const notation: string[] = [];
+  for (const line of prose.split('\n')) if (LAUNCHER_IN_PROSE.test(line)) notation.push(`a launcher outside code: ${line.trim()}`);
+  for (const piece of pieces) {
+    const t = tokens(piece);
+    const text = piece.replace(/\s+/g, ' ').trim();
+    // a reference by name: a command's name, then an option, a placeholder or (for a command with subcommands) one of them
+    const named = t[0]!.quoted ? undefined : program.commands.find((c) => c.name() === t[0]!.w);
+    const second = t[1]?.w ?? '';
+    if (named !== undefined && (/^--?[A-Za-z]/.test(second) || (named.commands.length > 0 && (second.startsWith('<') || named.commands.some((c) => c.name() === second))))) {
+      found.push({ text, launcher: false, words: t });
+    }
+    for (let i = 0; i < t.length; i++) {
+      const { w, quoted } = t[i]!;
+      if (quoted) continue;
+      let ok: boolean;
+      if (/(^|\/)node_modules\/\.bin\/izzy-ds$/.test(w)) ok = true;
+      else if (/^izzy-ds(@\S+)?$/.test(w)) {
+        ok = t[i - 1]?.w === 'npx' || (t[i - 1]?.w === '--prefix=/' && t[i - 2]?.w === 'npx');
+        // izzy-ds that a command or an option does not follow is a name (the package, or the CLI in a message it prints:
+        // `izzy-ds init: PRODUCT.md is missing`), not a command
+        const next = t[i + 1]?.w ?? '';
+        if (!ok && !next.startsWith('-') && !program.commands.some((c) => c.name() === next)) continue;
+        if (!ok && tools.includes(text)) continue;
+      } else if (/(^|[\/\\])izzy-ds(\.cmd|\.ps1|\.exe)$/.test(w)) ok = false;
+      else continue;
+      if (!ok) {
+        notation.push(`not a launcher the skill uses: ${text}`);
+        continue;
+      }
+      let j = i + 1;
+      if (t[j]?.w === '--root') {
+        if (t[j + 1] === undefined) notation.push(`--root without a value: ${text}`);
+        j += 2;
+      } else if (t[j]?.w.startsWith('--root=')) j++;
+      // the launcher alone names no command
+      if (t[j] !== undefined) found.push({ text, launcher: true, words: t.slice(j) });
+    }
+  }
+  return { found, notation };
+}
+
+// The commands that need another option when they take one, for the forms the playbooks use (src/cli/commands/adopt.ts
+// refuses `--baseline` and `--level` without `--reason`; src/cli/commands/attest.ts needs all four).
+const REQUIRES: { command: string; when: string | null; needs: string[] }[] = [
+  { command: 'adopt', when: '--baseline', needs: ['--reason'] },
+  { command: 'adopt', when: '--level', needs: ['--reason'] },
+  { command: 'attest', when: null, needs: ['--impeccable', '--commands', '--p0', '--p1'] },
+];
+
+// What is wrong with one command as written: the command or its subcommand doesn't exist or isn't built, an option the
+// command doesn't have (long, short, upper case, `--x=value`), a value missing, an argument too many or too few, or an
+// option the REQUIRES table says goes with another.
+function stepProblems(inv: Invocation): string[] {
+  const words = inv.words;
+  const at = (msg: string) => `${inv.text}: ${msg}`;
+  if (words[0]!.w.startsWith('<')) return []; // a placeholder command
+  let command: Command | undefined = program.commands.find((c) => c.name() === words[0]!.w);
+  if (command === undefined) return [at(`no such command ${words[0]!.w}`)];
+  if (!builtCommands.includes(words[0]!.w)) return [at('that command is not built')];
+  let used = 1;
+  while (command.commands.length > 0) {
+    const next = words[used]?.w;
+    if (next?.startsWith('<')) return [];
+    const sub: Command | undefined = command.commands.find((c) => c.name() === next);
+    if (sub === undefined) return [at(`${command.name()} has no subcommand ${next ?? '(none)'}`)];
+    command = sub;
+    used++;
+  }
+  const problems: string[] = [];
+  const seen: string[] = [];
+  let positional = 0;
+  for (let i = used; i < words.length; i++) {
+    const { w, quoted } = words[i]!;
+    if (!quoted && (w === '…' || w === '...')) continue; // an elision: the flags given before
+    if (quoted || !/^-./.test(w)) {
+      positional++;
+      continue;
+    }
+    const [name, inline] = w.includes('=') ? [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)] : [w, undefined];
+    if (name === '--help' || name === '-h') continue;
+    const option = command.options.find((o) => o.long === name || o.short === name);
+    if (option === undefined) {
+      problems.push(at(`no option ${name}`));
+      continue;
+    }
+    seen.push(option.long!);
+    const takes = option.required || option.optional;
+    if (!takes) {
+      if (inline !== undefined) problems.push(at(`${name} takes no value`));
+      continue;
+    }
+    if (inline !== undefined) continue;
+    if (option.variadic) {
+      let n = 0;
+      while (words[i + 1] !== undefined && (words[i + 1]!.quoted || !/^-./.test(words[i + 1]!.w))) (i++, n++);
+      if (n === 0 && option.required && inv.launcher) problems.push(at(`${name} needs a value`));
+    } else if (words[i + 1] === undefined || (!words[i + 1]!.quoted && /^--./.test(words[i + 1]!.w))) {
+      if (option.required && inv.launcher) problems.push(at(`${name} needs a value`)); // a reference names the option
+    } else i++;
+  }
+  const args = command.registeredArguments;
+  if (!args.some((a) => a.variadic) && positional > args.length) problems.push(at(`${positional - args.length} argument(s) too many`));
+  if (positional < args.filter((a) => a.required).length) problems.push(at('an argument is missing'));
+  if (inv.launcher) {
+    const name = words.slice(0, used).map((x) => x.w).join(' ');
+    for (const r of REQUIRES.filter((x) => x.command === name && (x.when === null || seen.includes(x.when)))) {
+      for (const need of r.needs.filter((n) => !seen.includes(n))) problems.push(at(`${r.when ?? name} needs ${need}`));
+    }
+  }
+  return problems;
+}
+const problemsIn = (markdown: string, tools: string[] = []) => {
+  const { found, notation } = invocations(markdown, tools);
+  return [...notation, ...found.flatMap(stepProblems)];
+};
 
 describe('the skill folder', () => {
   it('has front matter that meets the agentskills.io limits', () => {
@@ -54,9 +223,18 @@ describe('the skill folder', () => {
     for (const f of files) expect(readFileSync(f, 'utf8'), f).not.toContain('@latest');
   });
 
-  it('links only files that exist, and the init playbook and the proposal reference are there', () => {
-    expect(existsSync(path.join(SKILL, 'playbooks/init.md'))).toBe(true);
-    expect(existsSync(path.join(SKILL, 'reference/proposal.md'))).toBe(true);
+  it('has the five playbooks and the proposal reference, and the routing table links each of them', () => {
+    const routing = section(body, 'Which playbook');
+    expect(routing, 'a "## Which playbook" section').toBeDefined();
+    for (const rel of [...PLAYBOOKS, 'reference/proposal.md', 'unslop.md']) {
+      expect(existsSync(path.join(SKILL, rel)), rel).toBe(true);
+      expect(routing, rel).toContain(`](${rel})`);
+    }
+    // the slice's interim lines are gone: every playbook is written
+    for (const f of files) expect(readFileSync(f, 'utf8'), f).not.toMatch(/Not written in this version|There is no new-component playbook/);
+  });
+
+  it('links only files that exist', () => {
     for (const f of files.filter((x) => x.endsWith('.md'))) {
       for (const [, target] of readFileSync(f, 'utf8').matchAll(/\]\(((?!https?:|#|mailto:)[^)\s]+)\)/g)) {
         expect(existsSync(path.resolve(path.dirname(f), target!.split('#')[0]!)), `${path.relative(SKILL, f)} links ${target}`).toBe(true);
@@ -64,27 +242,178 @@ describe('the skill folder', () => {
     }
   });
 
-  it('names a built command, and only its options, in every `npx izzy-ds <cmd>` step', () => {
-    const steps: string[] = [];
-    for (const f of files.filter((x) => x.endsWith('.md'))) {
-      for (const [, rest] of readFileSync(f, 'utf8').matchAll(/npx izzy-ds ([a-z][^`\n]*)/g)) steps.push(rest!);
+  it('reads a command in every form of the notation', () => {
+    // test inputs: each form a playbook may write
+    const text = [
+      'Run `npx izzy-ds check',
+      '--files a.css` over a line break.',
+      '```sh',
+      'npx izzy-ds \\',
+      '  attest Button --impeccable 4.7.0 \\',
+      '  --commands harden audit unslop polish audit --p0 0 --p1 0',
+      '```',
+      '````md',
+      '```sh',
+      'npx izzy-ds sync --ref izzy-ds-home@1.2.0',
+      '```',
+      '````',
+      'Then `npx --prefix=/ izzy-ds@0.1.0 --root "/work/my app" adopt --wire`, `npx izzy-ds@0.1.0 doctor --rendered`,',
+      '`./node_modules/.bin/izzy-ds apply --plan <digest>`, `apps/web/node_modules/.bin/izzy-ds web update-screenshots --tier nightly`',
+      'and `adopt --level core=strict --reason "<who>: <why>"`. A placeholder is no command: `npx izzy-ds <command>`; the',
+      'package alone is a name: `izzy-ds@<version>`, and so are `.izzy-ds/plan.json` and `izzy-ds-home@1.2.0`.',
+    ].join('\n');
+    const { found, notation } = invocations(text);
+    expect(notation).toEqual([]);
+    expect(found.map((s) => s.words.slice(0, s.words[0]!.w === 'web' ? 2 : 1).map((x) => x.w).join(' ')).sort()).toEqual(
+      ['<command>', 'adopt', 'adopt', 'apply', 'attest', 'check', 'doctor', 'sync', 'web update-screenshots'],
+    );
+    expect(found.flatMap(stepProblems)).toEqual([]);
+  });
+
+  // Each of these is wrong in one way the walk must see (test inputs).
+  it.each([
+    ['an unknown flag over a line break', 'Run `npx izzy-ds check\n--no-such-flag` now.'],
+    ['an unknown flag after a continuation', '```sh\nnpx izzy-ds attest Button --impeccable 4.7.0 \\\n  --wrong-after-break 1\n```'],
+    ['a continuation right after the launcher', '```sh\nnpx izzy-ds \\\n  check --wrong\n```'],
+    ['an unknown flag in a nested fence', '````md\n```sh\nnpx izzy-ds sync --wrong\n```\n````'],
+    ['a quoted --root with a space', '`npx --prefix=/ izzy-ds@0.1.0 --root "/my app" adopt --wrong`'],
+    ['a launcher in prose', 'In prose: npx izzy-ds sync --ref x.'],
+    ['a bare izzy-ds command', 'Never run `izzy-ds trust` yourself.'],
+    ['pnpm exec', '`pnpm exec izzy-ds check`'],
+    ['npm exec', '`npm exec izzy-ds check`'],
+    ['the Windows launcher', '`node_modules\\.bin\\izzy-ds.cmd check`'],
+    ['a subcommand that does not exist', '`npx izzy-ds web typo`'],
+    ['a command that does not exist', '`npx izzy-ds deploy`'],
+    ['a short option', '`npx izzy-ds check -x`'],
+    ['an upper-case option', '`npx izzy-ds check --Files a.css`'],
+    ['an unknown option with =', '`npx izzy-ds check --bogus=1`'],
+    ['a value on a flag', '`npx izzy-ds check --json=1`'],
+    ['an argument too many', '`npx izzy-ds check everything`'],
+    ['attest without its spec', '`npx izzy-ds attest --impeccable 1.0.0 --commands harden --p0 0 --p1 0`'],
+    ['adopt --baseline without --reason', '`npx izzy-ds adopt --baseline`'],
+    ['adopt --level without --reason', '`npx izzy-ds adopt --level core=strict`'],
+    ['attest without --p1', '`npx izzy-ds attest Button --impeccable 1.0.0 --commands harden audit --p0 0`'],
+    ['a reference with an unknown flag', 'then `apply --plan <digest> --force`'],
+  ])('fails %s', (_name, text) => {
+    expect(problemsIn(text)).not.toEqual([]);
+  });
+
+  it('names a built command, and only its options, in every izzy-ds step of every file', () => {
+    const md = files.filter((x) => x.endsWith('.md'));
+    // every playbook names its commands
+    for (const rel of PLAYBOOKS) expect(invocations(read(rel)).found.some((s) => s.launcher), rel).toBe(true);
+    expect(md.flatMap((f) => problemsIn(readFileSync(f, 'utf8'), path.basename(f) === 'unslop.md' ? NAMED_AS_A_TOOL : []).map((p) => `${path.relative(SKILL, f)}: ${p}`))).toEqual([]);
+  });
+
+  // No iOS or Android adapter is in this version: no file the skill holds (the front matter's description aside: it names
+  // the product) names a native review, linter or build tool, and a sentence that names a platform other than web says it
+  // is not in this version. unslop.md comes from another plan and is not checked here.
+  const OWN = [...PLAYBOOKS, 'SKILL.md', 'reference/proposal.md'];
+  function platformProblems(text: string): string[] {
+    const withoutFront = text.replace(/^---\n[\s\S]*?\n---\n/, '');
+    const problems = [...withoutFront.matchAll(/audit\.native|swiftlint|detekt|xcodebuild|gradle|xcode/gi)].map((m) => `names ${m[0]}`);
+    const sentences = withoutFront.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
+    for (const s of sentences.filter((x) => /SwiftUI|Jetpack Compose|\biOS\b|\bAndroid\b|\bnative\b/.test(x))) {
+      if (!/not in this version/.test(s)) problems.push(`names a native platform as if it were here: ${s}`);
     }
-    expect(steps.length).toBeGreaterThan(0);
-    const longs = (c: Command) => [...c.options.map((o) => o.long!), '--help'];
-    for (const step of steps) {
-      const words = step.split(/\s+/);
-      let command: Command | undefined = program.commands.find((c) => c.name() === words[0]);
-      expect(command, `npx izzy-ds ${step}`).toBeDefined();
-      expect(builtCommands, `npx izzy-ds ${step}: that command is not built`).toContain(words[0]);
-      let used = 1;
-      // a command with subcommands (`web update-screenshots`): the flags belong to the subcommand
-      while (command!.commands.length > 0 && command!.commands.some((c) => c.name() === words[used])) {
-        command = command!.commands.find((c) => c.name() === words[used]);
-        used++;
+    return problems;
+  }
+  it('names no platform step this version does not have', () => {
+    expect(OWN.flatMap((rel) => platformProblems(read(rel)).map((p) => `${rel}: ${p}`))).toEqual([]);
+  });
+  it.each([
+    ['a native audit', 'Then run `audit.native` for the platforms the spec lists.'],
+    ['a native build', 'Build it with Xcode.'],
+    ['a platform over a line break', 'Write the SwiftUI\nview too. It is checked.'],
+  ])('fails a skill text that names %s', (_name, text) => {
+    expect(platformProblems(text)).not.toEqual([]);
+  });
+
+  // The definition of done is written twice: the new-component playbook's list and the AGENTS.md block's "Before calling a
+  // component or screen done" list, which setup installs into every project. Both must state the same obligations, in the
+  // same order, and none of them negated. The block also names `audit.native` and "light and dark" (the owner's question
+  // on issue #41); the playbook speaks of the configured appearances. What they share is compared.
+  const OBLIGATIONS: RegExp[][] = [
+    [/^`npx izzy-ds check` passes/],
+    [/^Its spec exists/, /lists the tokens the code uses/],
+    [/^impeccable `harden` has run, then `audit`/, /with no P0 or P1 findings, then the unslop review/, /then `polish`, then one more audit\./, /Record it with `(?:npx izzy-ds )?attest`/],
+    [/^Screenshots exist for/, /left-to-right and right-to-left, and default and largest text size\./],
+  ];
+  const NEGATION = /\b(?:not|never|without|skip|skipped|unless|except|no longer|fails?)\b|n't\b/i;
+  function definitionProblems(list: string | undefined): string[] {
+    if (list === undefined) return ['no list'];
+    const items = [...list.matchAll(/^\d+\. (.*)$/gm)].map((m) => m[1]!);
+    if (items.length !== OBLIGATIONS.length) return [`${items.length} items, not ${OBLIGATIONS.length}`];
+    return items.flatMap((item, i) => [
+      ...OBLIGATIONS[i]!.filter((re) => !re.test(item)).map((re) => `item ${i + 1} misses ${re.source}`),
+      ...(NEGATION.test(item.replace(/no P0 or P1 findings/g, '')) ? [`item ${i + 1} is negated: ${item}`] : []),
+      ...(OBLIGATIONS[i]!.map((re) => re.exec(item)?.index ?? -1).some((x, k, a) => k > 0 && x < a[k - 1]!) ? [`item ${i + 1} is out of order`] : []),
+    ]);
+  }
+  const blockList = () => /^Before calling a component or screen done:\n\n((?:\d+\. .*\n)+)/m.exec(readFileSync(path.resolve(SKILL, '../../templates/agents/agents-block.md'), 'utf8'))?.[1];
+  it("states the same definition of done as the AGENTS.md block's list", () => {
+    expect(definitionProblems(blockList())).toEqual([]);
+    expect(definitionProblems(section(read('playbooks/new-component.md'), 'Definition of done'))).toEqual([]);
+  });
+  it.each([
+    ['a negated check', (l: string) => l.replace('`npx izzy-ds check` passes', '`npx izzy-ds check` does not need to pass')],
+    ['a negated spec', (l: string) => l.replace('Its spec exists', "Its spec doesn't need to exist")],
+    ['a review out of order', (l: string) => l.replace('then the unslop review', 'then `polish`, then the unslop review').replace(/then `polish`, then one more audit/, 'then one more audit')],
+    ['an item left out', (l: string) => l.split('\n').filter((x) => !x.startsWith('2.')).join('\n')],
+  ])('fails a definition of done with %s', (_name, change) => {
+    expect(definitionProblems(change(blockList()!))).not.toEqual([]);
+  });
+
+  // Every attest command the skill writes passes the four options and the review sequence src/check/attest.ts accepts for
+  // a web spec (validateCommands), and the command table's row writes the same command as the playbook.
+  function attestProblems(markdown: string): string[] {
+    return invocations(markdown).found.filter((s) => s.launcher && s.words[0]!.w === 'attest').flatMap((s) => {
+      const i = s.words.findIndex((x) => x.w === '--commands');
+      const sequence: string[] = [];
+      for (let k = i + 1; i >= 0 && k < s.words.length && !s.words[k]!.w.startsWith('-'); k++) sequence.push(s.words[k]!.w);
+      try {
+        validateCommands(sequence, ['web']);
+        return [];
+      } catch {
+        return [`${s.text}: the web sequence is not ${sequence.join(' ')}`];
       }
-      const allowed = [...longs(command!), ...longs(program).filter((o) => o === '--root')];
-      for (const flag of step.matchAll(/(?<![\w-])(--[a-z][a-z0-9-]*)/g)) expect(allowed, `npx izzy-ds ${step}: ${flag[1]}`).toContain(flag[1]);
+    });
+  }
+  it('writes the review sequence attest accepts for web, the same in the command table and the playbook', () => {
+    const row = body.split('\n').find((l) => l.startsWith('| `attest'))!;
+    const attests = (t: string) => invocations(t).found.filter((s) => s.launcher && s.words[0]!.w === 'attest').map((s) => s.text);
+    expect(attests(row)).toHaveLength(1);
+    expect(attests(read('playbooks/new-component.md')).length).toBeGreaterThan(0);
+    for (const step of attests(read('playbooks/new-component.md'))) expect(step).toBe(attests(row)[0]);
+    expect(files.filter((x) => x.endsWith('.md')).flatMap((f) => attestProblems(readFileSync(f, 'utf8')))).toEqual([]);
+    // test input: the unslop review before polish swapped
+    expect(attestProblems('`npx izzy-ds attest Button --impeccable 1.0.0 --commands harden audit polish unslop audit --p0 0 --p1 0`')).not.toEqual([]);
+  });
+
+  // Every apply reads the same way (PR #96 review P02): the developer approves the diff, the agent runs the printed line
+  // exactly, and never adds --yes; SKILL.md's "Applying a plan" holds the rest.
+  const APPLY = 'Wait for the developer to approve this diff, then run the printed `apply --plan <digest>` line exactly ([Applying a plan](../SKILL.md#applying-a-plan)).';
+  function applyProblems(text: string): string[] {
+    const sentences = text.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
+    const yes = sentences.filter((x) => x.includes('--yes') && !/\b[Nn]ever (?:add|pass)\b|names `--yes`/.test(x)).map((x) => `--yes: ${x}`);
+    // a step that runs the apply line says it in the shared words
+    const own = sentences.filter((x) => /\b(?:run|runs)\b[^.]*(?:`next:` line|apply line|`apply --plan)/.test(x) && !/\bno apply line\b|Run no apply line|Show no apply line|There is no apply line/.test(x) && !text.includes(APPLY)).map((x) => `own wording: ${x}`);
+    return [...yes, ...own];
+  }
+  it('says every apply in the shared words, and never tells the agent to add --yes', () => {
+    expect(body).toMatch(/^## Applying a plan$/m);
+    for (const rel of PLAYBOOKS) {
+      expect(read(rel), rel).toContain(APPLY);
+      expect(applyProblems(read(rel)), rel).toEqual([]);
     }
+    // SKILL.md defines the wording itself; it never tells the agent to add --yes either
+    expect(applyProblems(body).filter((x) => x.startsWith('--yes'))).toEqual([]);
+  });
+  it.each([
+    ['an added --yes', 'If `apply` stops to ask, add `--yes` after the developer approved.'],
+    ['its own apply wording', 'Show the diff, then run the `next:` line it printed.'],
+  ])('fails a text with %s', (_name, text) => {
+    expect(applyProblems(text)).not.toEqual([]);
   });
 
   it('lists every built command in the table, and the not-built line names exactly NOT_BUILT', () => {
