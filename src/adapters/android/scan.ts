@@ -1,10 +1,11 @@
 // Adoption scan for an existing Android project (Plan 6 Task 10). Read-only: it reports what the files hold.
-import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { XMLValidator } from 'fast-xml-parser';
 import { expandRepoGlobs } from '../../core/glob.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { lineAt, lineStartsOf, splitKotlin } from './kotlin-text.js';
 import { M3_COLOR_ROLES } from './m3-roles.js';
+import { attrsOf, childrenOf, RES_PARSER, startOf, tagOf, textOf, type XmlNode } from './res-xml.js';
 
 const GLOBS = [
   '**/*.kt',
@@ -57,34 +58,6 @@ const UNIT_REASON: Record<string, string> = {
   in: 'in is a physical unit',
   pt: 'pt is a physical unit',
 };
-
-// preserveOrder keeps each element with its attributes (':@') and, with captureMetaData, its start offset; comments are dropped
-const RES_PARSER = new XMLParser({
-  preserveOrder: true,
-  captureMetaData: true,
-  ignoreAttributes: false,
-  attributeNamePrefix: '',
-  parseTagValue: false,
-  parseAttributeValue: false,
-  trimValues: false,
-});
-const META = XMLParser.getMetaDataSymbol();
-type XmlNode = Record<string, unknown>;
-
-const childrenOf = (node: XmlNode, tag: string): XmlNode[] => (Array.isArray(node[tag]) ? (node[tag] as XmlNode[]) : []);
-const tagOf = (node: XmlNode): string | undefined => Object.keys(node).find((k) => k !== ':@' && k !== '#text');
-const attrsOf = (node: XmlNode): Record<string, string> => (node[':@'] ?? {}) as Record<string, string>;
-const startOf = (node: XmlNode): number => ((node as Record<symbol, { startIndex?: number } | undefined>)[META as symbol]?.startIndex ?? 0);
-
-/** The element's text, or null when it holds a child element (not a plain value). */
-function textOf(children: XmlNode[]): string | null {
-  let text = '';
-  for (const c of children) {
-    if (typeof c['#text'] !== 'string') return null;
-    text += c['#text'];
-  }
-  return text.trim();
-}
 
 const REFERENCE = 'a reference to another resource, not a value';
 const DARK = (where: string): string => `dark appearance (${where}): the adoption proposal can't carry a value's appearance yet`;
