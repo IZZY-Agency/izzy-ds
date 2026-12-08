@@ -182,34 +182,37 @@ export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promi
 /**
  * `lintBaseline`: the messages of Lint's own `LintBaseline` issues, as Lint wrote them. They say a baseline file was
  * read (and how many issues it filtered or no longer matches); whether a baseline was enabled is the invocation's to
- * say (Task 8), never this report's.
+ * say (Task 8), never this report's. `lintErrors`: Lint's `LintError` issues (it failed to analyse a file), as
+ * `<file>: <message>`. Throws for a report or an issue that is not what Lint writes.
  */
-export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Parsed & { lintBaseline: string[] }> {
+export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Parsed & { lintBaseline: string[]; lintErrors: string[] }> {
   const valid = XMLValidator.validate(xml);
   if (valid !== true) {
     throw new Error(`Lint XML report is not well-formed XML (${valid.err.code} at ${valid.err.line}:${valid.err.col}: ${valid.err.msg})`);
   }
   const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseAttributeValue: false });
   const doc: unknown = parser.parse(xml);
-  if (!isRecord(doc) || doc.issues === undefined) throw new Error('Lint XML report has no <issues> element');
-  const issues = isRecord(doc.issues) ? asArray(doc.issues.issue) : [];
-  const out: Parsed & { lintBaseline: string[] } = { findings: [], outsideRoot: [], unresolved: [], lintBaseline: [] };
-  for (const issue of issues) {
-    if (!isRecord(issue)) continue;
-    const id = issue['@_id'];
+  // What Lint's XML reporter writes (format 6): one <issues format="…"> root, and each <issue> with an id and at least
+  // one <location file="…">. Anything else is not a Lint report, and an issue that breaks the shape is not a finding.
+  const roots = isRecord(doc) ? Object.keys(doc).filter((k) => k !== '?xml') : [];
+  if (!isRecord(doc) || roots.length !== 1 || roots[0] !== 'issues' || Array.isArray(doc.issues)) throw new Error('Lint XML report is not one <issues> element');
+  if (!isRecord(doc.issues) || typeof doc.issues['@_format'] !== 'string') throw new Error('Lint XML report\'s <issues> has no format attribute');
+  const issues = asArray(doc.issues.issue);
+  const out: Parsed & { lintBaseline: string[]; lintErrors: string[] } = { findings: [], outsideRoot: [], unresolved: [], lintBaseline: [], lintErrors: [] };
+  for (const [n, issue] of issues.entries()) {
+    const id = isRecord(issue) ? issue['@_id'] : undefined;
+    const location = isRecord(issue) ? asArray(issue.location).find(isRecord) : undefined;
+    const reported = location?.['@_file'];
+    if (!isRecord(issue) || typeof id !== 'string' || id === '' || typeof reported !== 'string' || reported === '') {
+      throw new Error(`Lint XML report's issue ${n + 1} has no id or no location file, so it is not one Lint writes`);
+    }
     const message = typeof issue['@_message'] === 'string' ? issue['@_message'] : '';
-    if (typeof id !== 'string' || id === '') {
-      out.unresolved.push({ ruleId: '(none)', reason: 'no-location', detail: `an issue with no id: ${message}` });
+    if (id === 'LintError') {
+      out.lintErrors.push(`${reported}: ${message}`); // Lint's own failure to analyse, never a rule finding
       continue;
     }
     if (id === 'LintBaseline') {
       out.lintBaseline.push(message);
-      continue;
-    }
-    const location = asArray(issue.location).find(isRecord);
-    const reported = location?.['@_file'];
-    if (typeof reported !== 'string' || reported === '') {
-      out.unresolved.push({ ruleId: id, reason: 'no-location', detail: `${id}: ${message} (no location file)` });
       continue;
     }
     const file = record(out, id, await place(reported, ctx.analysisBase, ctx));

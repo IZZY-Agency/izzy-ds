@@ -566,6 +566,7 @@ async function lintUnits(stage: Stage, xml: string[], kotlin: string[]): Promise
   } catch (err) {
     return fail(`the Lint report ${report} can't be read: ${errorText(err)}`);
   }
+  if (parsed.lintErrors.length > 0) return fail(`Lint could not analyse everything (LintError):\n${parsed.lintErrors.join('\n')}`);
   if (parsed.lintBaseline.length > 0) {
     return fail(
       `Lint applied a baseline (${parsed.lintBaseline.join('; ')}). izzy-ds runs Lint with -Pizzyds.lint=true and ` +
@@ -611,7 +612,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
       units.push(...detekt.units);
       done = detekt.done;
     }
-    if (ctx.tier !== 'edit' && (xml.length > 0 || ctx.options.composeLints)) units.push(...(await lintUnits(stage, xml, kotlin)));
+    if (ctx.tier !== 'edit' && (xml.length > 0 || (ctx.options.composeLints && kotlin.length > 0))) units.push(...(await lintUnits(stage, xml, kotlin)));
   } finally {
     await removeTreeSafe(ctx.root, stage.runDir);
   }

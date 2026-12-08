@@ -237,7 +237,7 @@ describe('parseLintXml (published format 6)', () => {
 
   it('an empty valid report is clean', async () => {
     const xml = '<issues format="6" by="lint 9.4.1"></issues>';
-    expect(await parseLintXml(xml, { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [], lintBaseline: [] });
+    expect(await parseLintXml(xml, { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [], lintBaseline: [], lintErrors: [] });
   });
 
   it('a truncated or malformed report is an error, never a clean report', async () => {
@@ -248,11 +248,11 @@ describe('parseLintXml (published format 6)', () => {
     await expect(parseLintXml('<issues><issue id="X"></issues>', { realRoot: repo })).rejects.toThrow(/not well-formed/);
   });
 
-  it('keeps an issue with no usable file as a report-level diagnostic', async () => {
-    const xml = '<issues format="6"><issue id="NoLoc" message="m"/><issue id="Empty" message="e"><location file=""/></issue></issues>';
-    const parsed = await parseLintXml(xml, { realRoot: REPO });
-    expect(parsed.findings).toEqual([]);
-    expect(parsed.unresolved.map((u) => [u.ruleId, u.reason])).toEqual([['NoLoc', 'no-location'], ['Empty', 'no-location']]);
+  it('an issue with no id or no location file is not one Lint writes: the report is refused (review S09)', async () => {
+    for (const issue of ['<issue id="NoLoc" message="m"/>', '<issue id="Empty" message="e"><location file=""/></issue>', '<issue message="m"><location file="/a.xml"/></issue>']) {
+      await expect(parseLintXml(`<issues format="6">${issue}</issues>`, { realRoot: REPO }), issue).rejects.toThrow(/no id or no location file/);
+    }
+    await expect(parseLintXml('<issues></issues>', { realRoot: REPO })).rejects.toThrow(/no format attribute/);
   });
 
   it('a relative file needs the analysis base', async () => {

@@ -660,6 +660,41 @@ describe('runAndroidSource: Lint', () => {
     expect(byUnit(units, 'android:source:lint')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('gradlew') });
   });
 
+  const lintError = (units: CheckUnitResult[]) => units.find((u) => u.unit.startsWith('android:source:lint') && u.outcome === 'error');
+  const lintPass = (units: CheckUnitResult[]) => units.filter((u) => u.unit.startsWith('android:source:lint:') && u.outcome === 'pass');
+
+  it('S09: a report that is not what Lint writes, or a malformed issue, is an error; LintError makes the invocation an error', async () => {
+    withGradle();
+    const at = path.join(root, 'app/src/main/res/layout/a.xml');
+    const bad = [
+      '<?xml version="1.0" encoding="UTF-8"?>\n<issues><issue/></issues>\n', // no format attribute
+      lintXml('<issue/>'),
+      lintXml('<issue id="HardcodedText" message="m"/>'), // no location
+      lintXml(`<issue message="m"><location file="${at}"/></issue>`), // no id
+      lintXml(`<issue id="LintError" severity="Error" message="Unexpected failure during lint analysis of a.xml"><location file="${at}"/></issue>`),
+      `${lintXml('')}<issues format="6"/>\n`, // a second root
+    ];
+    for (const xml of bad) {
+      const { run } = fake({ gradle: () => ({ xml }) });
+      const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+      expect(lintError(units), xml).toBeDefined();
+      expect(lintPass(units), xml).toEqual([]);
+      expect(units.flatMap((u) => u.findings).some((f) => f.rule === 'android/lint.LintError'), xml).toBe(false);
+    }
+  });
+
+  it('S10: nothing for Lint in scope (empty, or generated only) starts no Gradle and gives no Lint unit, composeLints on', async () => {
+    withGradle();
+    write('app/src/main/kotlin/gen/Gen.xml', '<LinearLayout/>\n'); // test input, under platforms.android.generated
+    for (const scope of [{ all: false, files: [] }, { all: false, files: ['app/src/main/kotlin/gen/Gen.kt', 'app/src/main/kotlin/gen/Gen.xml'] }] as CheckScope[]) {
+      const { run, calls } = fake();
+      const units = await runAndroidSource(ctx({ tier: 'pr', options: { composeLints: true }, scope }), deps(run));
+      expect(calls.some((c) => path.basename(c.cmd) === 'gradlew')).toBe(false);
+      expect(calls.some((c) => c.args[0] === '-version')).toBe(false);
+      expect(units.filter((u) => u.unit.startsWith('android:source:lint'))).toEqual([]);
+    }
+  });
+
   it('Lint does not run without XML in scope and composeLints off', async () => {
     project();
     write('gradlew', '#!/bin/sh\n');
