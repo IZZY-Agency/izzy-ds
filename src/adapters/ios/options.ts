@@ -35,14 +35,22 @@ export const SEGMENT = z.string().min(1).refine((s) => !/[/\\]/.test(s) && s !==
 
 const minutes = z.number().int().positive();
 
+/**
+ * A value handed to xcodebuild as an option's operand (review D12): it can't start with "-", where xcodebuild would read
+ * it as an option, and holds no control character.
+ */
+const operand = z.string().min(1).refine((s) => !s.startsWith('-') && !/[\u0000-\u001f\u007f]/.test(s), {
+  message: 'must not start with "-" or hold a control character',
+});
+
 export const iosOptionsSchema: z.ZodType<IosOptions> = z.strictObject({
   project: withSuffix('.xcodeproj'),
   workspace: withSuffix('.xcworkspace').optional(),
-  scheme: z.string().min(1),
+  scheme: operand,
   appTarget: z.string().min(1),
   bundleId: z.string().regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/, { message: 'must be a reverse-DNS bundle identifier' }),
   brand: SEGMENT.optional(),
-  catalogBuilds: z.array(z.strictObject({ scheme: z.string().min(1), destination: z.string().min(1) })).min(1, {
+  catalogBuilds: z.array(z.strictObject({ scheme: operand, destination: operand })).min(1, {
     message: 'must list at least one scheme and destination to build',
   }),
   developerDir: z.string().refine((p) => p.startsWith('/'), { message: 'must be an absolute path' }).optional(),

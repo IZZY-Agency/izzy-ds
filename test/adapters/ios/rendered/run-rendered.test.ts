@@ -70,6 +70,8 @@ async function setup(s: Setup = {}) {
     [`${reg}/${brand}/DSTokens/izzy-ds-ios.json`]: JSON.stringify({ version: 1, brand, appearances: s.appearances ?? ['light', 'dark'], customFontFamilies: [], notProjected: [] }),
     'ios/App/Gallery.swift': '// test input\n',
     'ios/App/Screens/ServicesScreen.swift': '// test input\n',
+    'ios/App.xcodeproj/project.pbxproj': '// test input\n',
+    'ios/App.xcworkspace/contents.xcworkspacedata': '<!-- test input -->\n',
   };
   if (!s.noRunner) files[`${kit}/Runner/IzzyDSRunner.xcodeproj/project.pbxproj`] = '// test input\n';
   const root = await makeRepo(files);
@@ -178,7 +180,7 @@ describe('runIosRendered', () => {
     const build = t.calls.find((c) => c.args[0] === 'build')!;
     expect(build.file).toBe(path.join(await realRoot(t.deps.env.DEVELOPER_DIR!), 'usr/bin/xcodebuild'));
     expect(build.args).toEqual([
-      'build', '-workspace', 'ios/App.xcworkspace', '-scheme', 'App', '-configuration', 'Debug', '-destination', `id=${UDID}`,
+      'build', '-workspace', path.join(real, 'ios/App.xcworkspace'), '-scheme', 'App', '-configuration', 'Debug', '-destination', `id=${UDID}`,
       '-derivedDataPath', path.join(real, '.izzy-ds/cache/ios/DerivedData'), '-skipPackagePluginValidation', '-onlyUsePackageVersionsFromResolvedFile', 'CODE_SIGNING_ALLOWED=NO',
     ]);
     expect(build.opts.cwd).toBe(t.root);
@@ -198,6 +200,18 @@ describe('runIosRendered', () => {
     expect(runner.opts.timeoutMs).toBe(60 * 60_000);
     expect(runner.opts.env.DEVELOPER_DIR).toBe(await realRoot(t.deps.env.DEVELOPER_DIR!)); // resolveDeveloperDir's canonical path
     expect(path.isAbsolute(runner.opts.env.TEST_RUNNER_IZZY_DS_RUN_PLAN!)).toBe(true);
+  });
+
+  it('the project is passed to xcodebuild as a verified absolute path; one behind a link out of the repository is refused (D12)', async () => {
+    const t = await setup();
+    await t.run();
+    expect(t.calls.find((c) => c.args[0] === 'build')!.args.slice(1, 3)).toEqual(['-project', path.join(await realRoot(t.root), 'ios/App.xcodeproj')]);
+    const linked = await setup({ options: { project: 'ios/Out.xcodeproj' } });
+    symlinkSync(tempDirOutside(), path.join(linked.root, 'ios/Out.xcodeproj'));
+    const r = await linked.run();
+    expect(renderedIds(r)).toEqual(PLANNED);
+    expect(outcome(r, 'ios:rendered:build')!.detail).toMatch(/Out\.xcodeproj/);
+    expect(kinds(linked.calls)).toEqual(['checker check']);
   });
 
   it('writes a plan with precision 1 / 0.98, absolute paths in a fresh run folder, and the spec’s units only for its states', async () => {

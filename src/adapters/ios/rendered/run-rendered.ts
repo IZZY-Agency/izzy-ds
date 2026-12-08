@@ -287,6 +287,14 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
     const compare = xcode === PINNED_XCODE;
     if (!compare && ci) return blocked(UNIT.snapshots, `CI must run Xcode ${PINNED_XCODE}`);
     if (!compare && record !== 'never') return blocked(UNIT.snapshots, `snapshot recording needs Xcode ${PINNED_XCODE}`);
+    // the project or workspace reaches xcodebuild as a verified absolute path inside the repository (review D12)
+    const appRel = options.workspace ?? options.project;
+    let appProject: string;
+    try {
+      appProject = await resolveInside(root, appRel);
+    } catch (err) {
+      return blocked(UNIT.build, `${appRel} (platforms.ios.options.${options.workspace !== undefined ? 'workspace' : 'project'}) can't be used: ${errorText(err)}`);
+    }
     const snapshotRoot = await snapshotRootProblem(root, options.snapshots);
     if (snapshotRoot !== null) return blocked(UNIT.snapshots, snapshotRoot);
     // Before anything is swept, spawned or published: the folders the stage deletes in and writes to are real folders
@@ -306,7 +314,7 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
       return blocked(UNIT.run, `can't make this run's folder under ${RUNS_DIR}: ${errorText(err)}`);
     }
     try {
-      const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan, nonce }, known);
+      const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan, nonce, appProject }, known);
       return [...early, ...refused, ...out];
     } finally {
       await removeTreeSafe(root, runRel).catch(() => undefined); // left to the next run's sweep
@@ -318,7 +326,7 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
 
 interface RunInput {
   env: Record<string, string>; developerDir: string; brand: string; xcode: string; compare: boolean; record: 'never' | 'missing' | 'all';
-  realRoot: string; runRel: string; plan: Planned[]; nonce: string;
+  realRoot: string; runRel: string; plan: Planned[]; nonce: string; appProject: string;
 }
 
 async function execute(ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput, known: Known): Promise<CheckUnitResult[]> {
@@ -376,7 +384,7 @@ async function onDevice(
   const t0 = Date.now();
   // the same scheme, destination and derived data for the build and for the settings that name its products
   const appArgs = [
-    ...(options.workspace !== undefined ? ['-workspace', options.workspace] : ['-project', options.project]), '-scheme', options.scheme,
+    options.workspace !== undefined ? '-workspace' : '-project', i.appProject, '-scheme', options.scheme,
     '-configuration', 'Debug', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, DERIVED_DATA), '-skipPackagePluginValidation',
     '-onlyUsePackageVersionsFromResolvedFile', 'CODE_SIGNING_ALLOWED=NO',
   ];

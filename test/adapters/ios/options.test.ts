@@ -46,6 +46,13 @@ describe('iosOptionsSchema', () => {
     ['bundleId "my app"', { bundleId: 'my app' }, 'bundleId'],
     ['bundleId with one segment', { bundleId: 'app' }, 'bundleId'],
     ['catalogBuilds []', { catalogBuilds: [] }, 'catalogBuilds'],
+    // review D12: a value xcodebuild could read as an option, or one with a control character
+    ['scheme -showBuildSettings', { scheme: '-showBuildSettings' }, 'scheme'],
+    ['scheme with a NUL', { scheme: 'App\u0000' }, 'scheme'],
+    ['scheme with a newline', { scheme: 'App\nB' }, 'scheme'],
+    ['a catalogBuilds scheme -x', { catalogBuilds: [{ scheme: '-x', destination: 'generic/platform=iOS' }] }, 'catalogBuilds.0.scheme'],
+    ['a catalogBuilds destination -x', { catalogBuilds: [{ scheme: 'App', destination: '-x' }] }, 'catalogBuilds.0.destination'],
+    ['a catalogBuilds destination with a tab', { catalogBuilds: [{ scheme: 'App', destination: 'generic/platform=iOS\t' }] }, 'catalogBuilds.0.destination'],
     ['developerDir Xcode.app', { developerDir: 'Xcode.app' }, 'developerDir'],
     ['snapshots ../x', { snapshots: '../x' }, 'snapshots'],
     ['testKit /abs', { testKit: '/abs' }, 'testKit'],
