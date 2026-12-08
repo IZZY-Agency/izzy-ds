@@ -22,20 +22,23 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
   - Results follow the same file name rule, `izzy-ds/<izzyds.run>/results/<h>.json`.
   - The device is the one online `emulator-<port>` at API 35; a physical device leaves the emulator units `not-run`.
     CI starts the adb server in its set-up (`adb start-server`), before the emulator boots. When `adb devices` has to
-    start it, the units say so; izzy-ds never stops a server, since another tool may share it.
+    start it, one unit's detail says so, once; izzy-ds never stops a server, since another tool may share it.
+  - When the gallery lists nothing the check asks for, adb is not asked and the connected test is not started.
   - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
     (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
     wrong pass.
 - **Provenance.** The JVM run folder is made by this run alone (making it fails if it exists) under a fresh random id,
   and every file must name that id; so no file older than the run can be in it, and no modification time is read. The
-  folder's device and inode are taken when it is made and checked before it is read and before it is removed; a folder
-  replaced or made a link is not read, and one that can't be removed is an `android:rendered:run-folder` error.
+  folder's device and inode are taken when it is made and checked before it is read, again after the emulator run
+  returns, and before it is removed; a folder replaced or made a link is not read, and one that can't be removed is an
+  `android:rendered:run-folder` error.
 
 ## Read budget
 
 One budget covers a run: both engines' folders and every screenshot checked. Past 100,000 files and folders walked,
 4 GiB read or 1,000 problem texts kept, nothing more is read, the units left unread are errors, and one
 `android:rendered:budget` error names the cap (`RUN_LIMITS` in `render-results.ts` says how the numbers were chosen).
+When the cap stops the scan of an engine's result files, no unit of that engine passes: a second result may be unseen.
 The kit writes one result and one PNG per unit and nothing else in the run's folder.
 
 ## File name rule (both engines)

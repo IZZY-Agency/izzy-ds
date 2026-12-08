@@ -1162,6 +1162,13 @@ git commit -m "feat(android): run detekt v1 with v2 fallback and Lint, unsuppres
 
 ### Task 9: Rendered stage
 
+> **2026-12-08 (review 2 of PR #113).** This replaces the notes below where they differ:
+> - **Pass.** A PNG is walked chunk by chunk (`IHDR` first, an `IDAT` with data, the empty `IEND` at the end of the file). An `unchanged` golden that resolves inside the run folder is an error. When the read budget stops the scan of an engine's files, no unit of that engine passes.
+> - **Paths.** A missing Roborazzi path is judged by its deepest existing ancestor against the real repository root, so a root reached through a link gives the missing-golden finding. The run record's folders are resolved as written and must exist. An unreadable capture or golden is that unit's error.
+> - **Identities.** `component`, `state`, brands and matrix keys must be well-formed Unicode without NUL; anything else is an error of that file (or of the matrix), never a throw.
+> - **Emulator.** With nothing in the gallery that the check asks for, there is no adb call, no connected run and no emulator error. The JVM run folder is checked again after the connected run returns. A started adb server is said once, in one unit's detail.
+> - **Filed, not fixed (issue #117).** `a11yChecksRun` below the number of distinct checks listed; an emulator screenshot for a JVM-screenshot configuration; a run folder the build made read-only; device discovery and the record's read outside the read budget.
+
 > **2026-12-08 (review 1 of PR #113; the format is `test/fixtures/android/rendered/example/README.md`).** This replaces the earlier note where they differ:
 > - **Expected units.** They come from the specs in scope and the validated gallery, never from a plan or a result. A result or problem an engine gives for a unit it was not asked for is an error for that unit. `loadRenderMatrix` validates the whole file; a bad one is an `android:rendered:matrix` error.
 > - **What a pass needs.** a11y: `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN`; only `SUPPRESSED` is `not-run`. Screenshot: a whole PNG (signature, `IHDR`, `IEND`; at most 16 MiB). `unchanged` passes only with its golden present in the repository, and every Roborazzi path must lie in the repository. A completed JVM run must write its gallery manifest.
@@ -2318,6 +2325,8 @@ git commit -m "feat(example-android): add the five components, their previews an
 
 ### Task 22: Kit JVM preview tester
 
+> **2026-12-08 (review 2 of PR #113):** the stage now walks every PNG chunk (an `IDAT` with data is required, nothing after `IEND`); `component`, `state` and `matrixKey` in results, plans and the gallery must be well-formed Unicode without NUL; an `unchanged` golden must be outside the run folder (the capture or a link to it is an error); the run record's `projectDir` and `buildDir` must exist as folders when the run ends.
+
 > **2026-12-08 (review 1 of PR #113; the format is `test/fixtures/android/rendered/example/README.md`): format changes, still `version: 1`.**
 > - **Result fields.** Each result has `a11yCompleted` (boolean) and `a11yChecksRun` (integer ≥ 0), both `null` exactly when `a11y` is. `component`, `state` and `matrixKey` hold no NUL.
 > - **File names.** A result goes at `results/<h>.json`: `<h>` is the first 16 lowercase hex digits of SHA-256 over the UTF-8 of `component` NUL `state` NUL `matrixKey`. Example: `results/2dd75bcc82680353.json`. Any other place is an error for the unit. The PNG goes anywhere in the run folder (suggested: `screenshots/<h>.png`).
@@ -2453,6 +2462,8 @@ git commit -m "test(android): prove two brands and high contrast render through 
 ```
 
 ### Task 24: Kit emulator gallery accessibility test
+
+> **2026-12-08 (review 2 of PR #113):** the same PNG and identity rules as Task 22. With an empty gallery the stage starts no connected test, so the writer is not run. A started adb server is said once, in one unit's detail.
 
 > **2026-12-08 (review 1 of PR #113; the format is `test/fixtures/android/rendered/example/README.md`): format changes, still `version: 1`.**
 > - **Fields and file names.** The same result fields and file name rule as Task 22: `izzy-ds/<izzyds.run>/results/<h>.json`, with the plan in the same folder. An answer counts only with a plan in its own folder.
