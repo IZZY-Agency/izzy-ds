@@ -117,7 +117,9 @@ internal class Names(file: KtFile) {
         var best: KtNamedDeclaration? = null
         var bestStart = -1
         for (declaration in bindings[name].orEmpty()) {
-            val scope = scopes.getOrPut(declaration) { scopeOf(declaration) } ?: continue
+            // An absent scope is cached too: `getOrPut` would compute a stored null again on every lookup.
+            val scope = (if (declaration in scopes) scopes[declaration] else scopeOf(declaration).also { scopes[declaration] = it })
+                ?: continue
             if (offset in scope && scope.first >= bestStart) {
                 best = declaration
                 bestStart = scope.first
