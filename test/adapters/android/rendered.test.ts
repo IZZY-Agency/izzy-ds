@@ -35,7 +35,7 @@ const cfg = (m: RenderMatrix, key: string) => m.configs.find((c) => c.key === ke
 
 interface Unit { component: string; state: string; key: string; over?: Partial<RenderUnitResult> }
 interface Scenario {
-  jvm?: { units: Unit[]; gallery: [string, string][]; planned?: Unit[]; skipPlanned?: boolean; extra?: (dir: string, run: string) => void };
+  jvm?: { units: Unit[]; gallery?: [string, string][]; planned?: Unit[]; skipPlanned?: boolean; extra?: (dir: string, run: string) => void };
   jvmExit?: number | null;
   jvmTimedOut?: boolean;
   emu?: { units: Unit[]; planned?: Unit[] };
@@ -224,7 +224,7 @@ describe('runAndroidRendered', () => {
   it('a missing preview is not-run without requires, both in and outside CI', async () => {
     for (const env of [CI, LOCAL]) {
       const root = project();
-      const units = fullUnits('pr').filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
+      const units = fullUnits('pr').filter((u) => u.state !== 'disabled');
       const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
       const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
       expect(u).toEqual({ unit: u.unit, scope: 'android', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no @Preview with @DsState("Button","disabled") and @DsMatrix' });
@@ -234,7 +234,7 @@ describe('runAndroidRendered', () => {
   it('a state missing from the gallery: its a11y unit is not-run without requires', async () => {
     const root = project();
     const units = fullUnits('pr');
-    const f = fakeRunner(root, { jvm: { units, gallery: [['Button', 'default']] }, emu: { units } });
+    const f = fakeRunner(root, { jvm: { units, gallery: [['Button', 'default']] }, emu: { units: units.filter((u) => u.state === 'default') } });
     const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'a11y'))!;
     expect(u.outcome).toBe('not-run');
     expect(u.requires).toBeUndefined();
@@ -505,7 +505,7 @@ describe('runAndroidRendered', () => {
       expect(out[0]).toMatchObject({ outcome: 'error', detail: expect.stringMatching(pattern) });
       expect(f.calls).toEqual([]);
     }
-    const odd = { ...MATRIX, brands: ['izzy', 'be,ta'], configs: MATRIX.configs.map((c) => (c.config.brand === 'beta' ? { ...c, config: { ...c.config, brand: 'be,ta' } } : c)) };
+    const odd = { ...MATRIX, brands: ['izzy', 'be,ta'], configs: MATRIX.configs.map((c) => (c.config.brand === 'beta' ? { ...c, key: c.key.replace(/^beta\./, 'be,ta.'), config: { ...c.config, brand: 'be,ta' } } : c)) };
     const root = project({ matrix: odd });
     const f = fakeRunner(root, {});
     const out = await runAndroidRendered(ctx(root, { tier: 'nightly' }), { run: f.run, env: CI, runId: 'r1' });
@@ -758,6 +758,70 @@ describe('runAndroidRendered', () => {
       const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
       expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'pass', requires: 'ci-environment' });
       expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/planned.*no result/) });
+    });
+  });
+  describe('what is expected comes from the specs and the gallery, never from a result (R04, R05, R13, R14)', () => {
+    it('a matrix with a row that is not a configuration is one matrix error, never a throw', async () => {
+      const root = project({ matrix: { ...MATRIX, configs: [null as never] } }); // test input
+      const f = fakeRunner(root, {});
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit: 'android:rendered:matrix', outcome: 'error' })]);
+      expect(f.calls).toEqual([]);
+    });
+
+    it('a matrix that selects no configuration at the tier is one matrix error, never an empty result', async () => {
+      const root = project({ matrix: { ...MATRIX, configs: MATRIX.configs.map((c) => ({ ...c, tiers: ['nightly' as const] })) } }); // test input
+      const f = fakeRunner(root, {});
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit: 'android:rendered:matrix', outcome: 'error', detail: expect.stringMatching(/selects no configuration/) })]);
+    });
+
+    it('a planned and passing result for a screen the gallery does not list never passes (scope.all, CI)', async () => {
+      const root = project();
+      const ghost = selected(MATRIX, 'pr').map((m) => ({ component: 'Ghost', state: 'default', key: m.key }));
+      const units = [...fullUnits('pr'), ...ghost];
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      const ghostUnits = out.filter((u) => u.unit.includes('Ghost'));
+      expect(ghostUnits.length).toBeGreaterThan(0);
+      expect(ghostUnits.every((u) => u.outcome === 'error')).toBe(true);
+    });
+
+    it('a JVM result for an emulator-engine configuration is an error, also when the emulator passes it', async () => {
+      const EMU = { ...MATRIX, configs: MATRIX.configs.map((c) => (PSEUDO.has(c.config.locale) ? { ...c, screenshotEngine: 'emulator' as const } : c)) };
+      const root = project({ matrix: EMU });
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/JVM run .*not asked/) });
+    });
+
+    it('an emulator result for a state the gallery does not list is an error, not the no-gallery gap', async () => {
+      const root = project();
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: [['Button', 'default']] }, emu: { units: fullUnits('pr') } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/emulator run .*not asked/) });
+    });
+
+    it('a completed JVM run without its gallery manifest is a run error, also with screens only and nothing planned', async () => {
+      const root = project();
+      const f = fakeRunner(root, { jvm: { units: [] } });
+      const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: CI, runId: 'r1' });
+      expect(out).toContainEqual(expect.objectContaining({ unit: JVM_UNIT, outcome: 'error', detail: expect.stringMatching(/gallery-\*\.json/) }));
+    });
+
+    it('an explicit empty gallery with screens only is valid: no unit fails for it', async () => {
+      const root = project();
+      const f = fakeRunner(root, { jvm: { units: [], gallery: [] } });
+      const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: LOCAL, runId: 'r1' });
+      expect(out.filter((u) => u.outcome === 'error')).toEqual([]);
+    });
+
+    it('a plan that leaves out one configuration of a preview it rendered is an error, not the no-preview gap', async () => {
+      const root = project();
+      const units = fullUnits('pr').filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/left out/) });
     });
   });
 });

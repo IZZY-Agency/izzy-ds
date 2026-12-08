@@ -72,6 +72,7 @@ const errorUnit = (unit: string, detail: string, requires?: 'ci-environment'): C
   ...base(unit), outcome: 'error', findings: [], detail, ...(requires === undefined ? {} : { requires }),
 });
 
+const addTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => m.set(k, [...(m.get(k) ?? []), v]);
 const capitalized = (s: string) => s[0]!.toUpperCase() + s.slice(1);
 const outputTail = (r: ProcessResult) => `${r.stdout}\n${r.stderr}`.trim().split(/\r?\n/).slice(-TAIL_LINES).join('\n');
 
@@ -245,6 +246,9 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     return [errorUnit(MATRIX_UNIT, `platforms.android.options.brands names ${unknown.map((b) => JSON.stringify(b)).join(', ')}, which the render matrix ${matrixFile} does not hold (its brands: ${matrix.brands.join(', ')}); name only brands of the generated theme`)];
   }
   const configs = selectConfigs(matrix, tier, appBrands);
+  if (configs.length === 0) {
+    return [errorUnit(MATRIX_UNIT, `the render matrix ${matrixFile} selects no configuration for tier ${tier} and the brands ${appBrands.join(', ')}, so it asks for nothing; regenerate the Android token output in the home`)];
+  }
   const oddBrands = [...new Set([...appBrands, ...configs.map((c) => c.config.brand)])].filter((b) => !BRAND_ARG.test(b));
   if (oddBrands.length > 0) {
     return [errorUnit(MATRIX_UNIT, `the brand ${oddBrands.map((b) => JSON.stringify(b)).join(', ')} can't be passed to Gradle as one entry of -Pizzyds.brands (letters, digits, ".", "_" and "-" only); rename it in the token set`)];
@@ -334,6 +338,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       jvm = await readRunFolder(root, runDir, runId, 'jvm', { notBefore: started - MTIME_SLACK_MS });
       if (jvm.planned === null) {
         jvmFailure = `the test task did not run for this run id: Gradle succeeded, but ${runDir} holds no planned-*.json of run "${runId}" (a test task that was UP-TO-DATE or FROM-CACHE, or a kit that does not take izzyds.run as a task input); update the kit (izzy-ds adopt proposes it) and run the check again`;
+      } else if (jvm.gallery === null) {
+        jvmFailure = `the JVM run wrote no gallery-*.json for run "${runId}", so the gallery entries are unknown (a kit with an empty gallery writes an empty list); update the kit (izzy-ds adopt proposes it) and run the check again`;
       }
     }
 
@@ -365,22 +371,40 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       emuFailure = 'not run, because the JVM render run failed and the gallery list comes from it';
     }
 
-    // ---- spec-less gallery entries (screens) and what the runs answered without being asked ----
-    if (scope.all && jvmFailure === null) {
-      const named = new Set<string>([...(jvm.planned ?? []), ...jvm.results.keys(), ...jvm.unitProblems.keys()].map((k) => (JSON.parse(k) as string[]).slice(0, 2).join('\u0000')));
-      for (const g of jvm.gallery ?? []) named.add((JSON.parse(g) as string[]).join('\u0000'));
-      for (const n of named) {
-        const [component, state] = n.split('\u0000') as [string, string];
-        if (!specByName.has(component)) add(component, state);
-      }
-    }
+    // ---- what is expected: the specs in scope, and at scope.all the gallery's spec-less entries (screens) ----
+    // Never a plan or a result: those are what the runs did, judged against what each engine was asked for.
     const extraUnits = new Map<string, CheckUnitResult>();
     const engineProblems = { jvm: [...jvm.problems], emulator: [...emu.problems] };
+    const galleryEntries = (jvm.gallery === null ? [] : [...jvm.gallery]).map((g) => JSON.parse(g) as [string, string]);
+    if (scope.all && jvmFailure === null) {
+      for (const [component, state] of galleryEntries) {
+        if (specByName.has(component)) continue; // a spec's states are expected from the spec; a state it lacks is judged below
+        if (SPEC_NAME.test(component)) add(component, state);
+        else engineProblems.jvm.push(`${component}/${state}: the gallery lists a screen whose name can't be a unit id (letters, digits, "-" and "_")`);
+      }
+    }
+    const inGalleryKey = (k: string) => {
+      const [component, state] = JSON.parse(k) as [string, string, string];
+      return jvm.gallery?.has(entryKey(component, state)) ?? false;
+    };
+    // what each engine was asked to produce: the JVM every expected unit of a jvm-engine configuration; the emulator
+    // every expected unit the gallery lists
+    const asked = {
+      jvm: (k: string) => expected.get(k)?.config.screenshotEngine === 'jvm',
+      emulator: (k: string) => expected.has(k) && inGalleryKey(k),
+    };
+    const contradictions = new Map<string, string[]>(); // unitKey of an expected unit → what an engine answered unasked
     const unasked = (read: RunFolderRead, engine: 'jvm' | 'emulator') => {
+      const name = engine === 'jvm' ? 'JVM' : 'emulator';
       const check: Check = engine === 'jvm' ? 'screenshot' : 'a11y';
       for (const k of new Set([...(read.planned ?? []), ...read.results.keys(), ...read.unitProblems.keys()])) {
-        if (expected.has(k)) continue;
+        if (asked[engine](k)) continue;
         const [component, state, key] = JSON.parse(k) as [string, string, string];
+        if (expected.has(k)) {
+          const why = engine === 'jvm' ? `${key} is rendered on the emulator` : `the gallery does not list ${component}/${state}`;
+          addTo(contradictions, k, `the ${name} run planned or answered it, which it was not asked for (${why}); update the kit (izzy-ds adopt proposes it)`);
+          continue;
+        }
         const c = matrix.configs.find((m) => m.key === key);
         if (c === undefined) {
           engineProblems[engine].push(`${component}/${state} at ${key}: the run rendered a configuration that is not in the render matrix ${matrixFile}`);
@@ -388,19 +412,28 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         }
         const spec = specByName.get(component);
         let why: string;
-        if (spec !== undefined && !spec.states.includes(state)) why = `"${state}" is not a state of the ${component} spec (${spec.file}: ${spec.states.join(', ')}), but the ${engine} run rendered it; add the state to the spec or remove its preview`;
-        else if (!configs.includes(c)) why = `the ${engine} run rendered ${key}, which tier ${tier} and the app brands (${brands}) do not select; update the kit (izzy-ds adopt proposes it)`;
-        else why = `the ${engine} run rendered ${component}/${state}, which this check did not ask for (scope or spec platforms)`;
-        const u = id({ component, state, config: c.config }, check);
+        if (spec !== undefined && !spec.states.includes(state)) why = `"${state}" is not a state of the ${component} spec (${spec.file}: ${spec.states.join(', ')}), but the ${name} run rendered it; add the state to the spec or remove its preview`;
+        else if (!configs.includes(c)) why = `the ${name} run rendered ${key}, which tier ${tier} and the app brands (${brands}) do not select; update the kit (izzy-ds adopt proposes it)`;
+        else why = `the ${name} run rendered ${component}/${state}, which this check did not ask for (not in scope, not a spec state for Android, or not in the gallery)`;
         if (!SPEC_NAME.test(component) && spec === undefined) {
           engineProblems[engine].push(`${component}/${state} at ${key}: ${why}`);
           continue;
         }
-        extraUnits.set(u, errorUnit(u, why, requires));
+        const u = id({ component, state, config: c.config }, check);
+        extraUnits.set(u, errorUnit(u, `${component}/${state} at ${key}: ${why}`, requires));
       }
     };
-    if (jvmFailure === null) unasked(jvm, 'jvm');
+    if (jvmFailure === null) {
+      unasked(jvm, 'jvm');
+      // a gallery entry of a spec'd component in scope that its spec does not hold
+      for (const [component, state] of galleryEntries) {
+        const spec = specByName.get(component);
+        if (spec === undefined || !specs.includes(spec) || spec.states.includes(state)) continue;
+        engineProblems.jvm.push(`the gallery lists ${component}/${state}, but "${state}" is not a state of the ${component} spec (${spec.file}: ${spec.states.join(', ')}); add the state to the spec or remove its gallery entry`);
+      }
+    }
     if (emuFailure === null && inCi) unasked(emu, 'emulator');
+    const plannedEntries = new Set([...(jvm.planned ?? [])].map((k) => entryKey(...((JSON.parse(k) as [string, string, string]).slice(0, 2) as [string, string]))));
 
     // ---- one answer per expected unit ----
     const moduleAbs = path.join(root, moduleDir);
@@ -427,15 +460,17 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         }
         return r;
       };
-      const inGallery = () => (jvm.gallery === null ? null : jvm.gallery.has(entryKey(e.component, e.state)));
+      const inGallery = () => jvm.gallery?.has(entryKey(e.component, e.state)) ?? false;
 
       if (jvmFailure !== null) return err(jvmFailure);
+      const contradicted = contradictions.get(key);
+      if (contradicted !== undefined) return err(contradicted.join('; '));
       if (check === 'screenshot' && e.config.screenshotEngine === 'jvm') {
-        if (expectedOfSpecs.has(key) && !(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key)) {
-          return gap(`no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix`);
-        }
-        if (!expectedOfSpecs.has(key) && !(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key)) {
-          return gap(`no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix for ${e.config.key}`);
+        if (!(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key)) {
+          if (plannedEntries.has(entryKey(e.component, e.state))) {
+            return err(`the JVM run's plan left out ${e.config.key}, though it rendered this preview in other configurations; update the kit (izzy-ds adopt proposes it)`);
+          }
+          return gap(`no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix${expectedOfSpecs.has(key) ? '' : ` for ${e.config.key}`}`);
         }
         const r = resultFrom(jvm, 'JVM');
         if (typeof r === 'string') return err(r);
@@ -481,9 +516,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       }
 
       // the gallery decides a11y units and emulator-engine screenshots
-      const listed = inGallery();
-      if (listed === null) return err(`the JVM run wrote no gallery-*.json for run "${runId}", so the gallery entries are unknown; update the kit (izzy-ds adopt proposes it)`);
-      if (!listed) return gap(`no gallery entry for ${e.component}/${e.state}`);
+      if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
       if (!inCi) return notRun(check === 'a11y' ? localAtf(jvm.results.get(key)) : 'emulator-only configuration');
       if (choice?.kind === 'none') return err(choice.detail);
       if (emuFailure !== null) return err(emuFailure);
