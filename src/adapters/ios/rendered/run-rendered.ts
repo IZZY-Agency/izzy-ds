@@ -379,13 +379,17 @@ async function onDevice(
   // ---- the generated tokens package's own tests ----
   const t1 = Date.now();
   const tokensDir = await resolveInside(root, tokensPackageDir(ctx.config, i.brand));
-  const tokens = await deps.exec(xcodebuild, ['test', '-scheme', 'DSTokens', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, TOKENS_DERIVED_DATA)], {
-    cwd: tokensDir, env: i.env, timeoutMs: buildMinutes * MINUTE_MS,
+  // A pass needs proof that tests ran in this invocation (review D04): its own result bundle, read as the runner's is.
+  const tokensUnit = await withResultBundle(async (bundlePath) => {
+    const tokens = await deps.exec(xcodebuild, [
+      'test', '-scheme', 'DSTokens', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, TOKENS_DERIVED_DATA), '-resultBundlePath', bundlePath,
+    ], { cwd: tokensDir, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
+    if (!succeeded(tokens)) return renderedError(UNIT.tokensTest, firstAssertion(tokens) ?? buildFailure('xcodebuild test of DSTokens', tokens, buildMinutes));
+    const sum = await readSummary(bundlePath, i.env, deps.exec);
+    const problem = 'problem' in sum ? sum.problem : summaryProblem(sum.summary, udid);
+    return problem === null ? pass(UNIT.tokensTest) : renderedError(UNIT.tokensTest, `xcodebuild test of DSTokens exited 0, but its result bundle does not prove it: ${problem}`);
   });
   buildMs += Date.now() - t1;
-  const tokensUnit = succeeded(tokens)
-    ? pass(UNIT.tokensTest)
-    : renderedError(UNIT.tokensTest, firstAssertion(tokens) ?? buildFailure('xcodebuild test of DSTokens', tokens, buildMinutes));
 
   // ---- the runner ----
   const t2 = Date.now();

@@ -21,6 +21,7 @@ const LIST = readFileSync('test/adapters/ios/rendered/fixtures/simctl-list-devic
 const UDID = '00000000-0000-4000-8000-000000000007';
 const FAILED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-failed.json', 'utf8');
 const PASSED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8');
+const TOKENS_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-dstokens-passed.json', 'utf8');
 const FIRST_FAILURE = (JSON.parse(FAILED_SUMMARY) as { testFailures: { failureText: string }[] }).testFailures[0]!.failureText;
 const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const BUNDLE = 'agency.izzy.test';
@@ -43,7 +44,7 @@ const BUTTON = { name: 'Button', kind: 'component', platforms: ['ios'], states: 
 interface Setup {
   tier?: Tier; scope?: CheckScope; specs?: Spec[]; gallery?: Gallery[]; state?: 'Shutdown' | 'Booted'; xcode?: string;
   env?: Record<string, string>; consumer?: boolean; brand?: string; options?: Partial<IosOptions>; appearances?: string[];
-  runner?: (plan: RunPlan, call: Call) => ExecResult | Promise<ExecResult>; tokens?: () => ExecResult; summary?: () => ExecResult;
+  runner?: (plan: RunPlan, call: Call) => ExecResult | Promise<ExecResult>; tokens?: () => ExecResult; summary?: () => ExecResult; tokensSummary?: () => ExecResult;
   plutil?: Record<string, string>; noRunner?: boolean;
 }
 
@@ -78,6 +79,7 @@ async function setup(s: Setup = {}) {
   writeFileSync(path.join(path.dirname(d.env.DEVELOPER_DIR!), 'version.plist'),
     `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>${s.xcode ?? '27.0'}</string></dict></plist>\n`);
   const plans: RunPlan[] = [];
+  const tokenBundles = new Set<string>();
   const plutil = s.plutil ?? { 'App.app': BUNDLE, 'Widget.app': 'agency.izzy.test.widget' };
   const { exec, calls } = fakeExec(async (file: string, args: string[], opts: ExecOptions) => {
     const cmd = `${path.basename(file)} ${args.slice(0, 2).join(' ')}`;
@@ -95,12 +97,16 @@ async function setup(s: Setup = {}) {
       return done(0, '** BUILD SUCCEEDED **\n');
     }
     if (file === '/usr/bin/plutil') return done(0, `${plutil[path.basename(path.dirname(args.at(-1)!))]}\n`);
-    if (cmd === 'xcodebuild test -scheme') return s.tokens?.() ?? done(0, '** TEST SUCCEEDED **\n');
+    if (cmd === 'xcodebuild test -scheme') {
+      tokenBundles.add(args[args.indexOf('-resultBundlePath') + 1]!);
+      return s.tokens?.() ?? done(0, '** TEST SUCCEEDED **\n');
+    }
     if (cmd === 'xcodebuild test -project') {
       const plan = JSON.parse(readFileSync(opts.env.TEST_RUNNER_IZZY_DS_RUN_PLAN!, 'utf8')) as RunPlan;
       plans.push(plan);
       return (s.runner ?? cleanRunner)(plan, calls.at(-1)!);
     }
+    if (cmd === 'xcrun xcresulttool get' && tokenBundles.has(args[args.indexOf('--path') + 1]!)) return s.tokensSummary?.() ?? done(0, TOKENS_SUMMARY);
     if (cmd === 'xcrun xcresulttool get') return s.summary?.() ?? done(0, PASSED_SUMMARY);
     throw new Error(`unexpected spawn: ${file} ${args.join(' ')}`);
   });
@@ -129,7 +135,7 @@ describe('runIosRendered', () => {
     const r = await t.run();
     expect(kinds(t.calls)).toEqual([
       'checker check', 'xcrun simctl list', 'xcrun simctl boot', 'xcrun simctl bootstatus', 'app build', 'plutil', 'plutil',
-      'xcrun simctl install', 'tokens test', 'runner test', 'xcrun xcresulttool get', 'xcrun simctl shutdown',
+      'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get', 'xcrun simctl shutdown',
     ]);
     expect(t.calls.find((c) => c.args[1] === 'install')!.args).toEqual(['simctl', 'install', UDID, path.join(await realRoot(t.root), PRODUCTS, 'App.app')]);
     expect(t.calls.at(-1)!.args).toEqual(['simctl', 'shutdown', UDID]);
@@ -143,7 +149,7 @@ describe('runIosRendered', () => {
     const t = await setup({ state: 'Booted' });
     await t.run();
     expect(kinds(t.calls)).toEqual([
-      'checker check', 'xcrun simctl list', 'app build', 'plutil', 'plutil', 'xcrun simctl install', 'tokens test', 'runner test', 'xcrun xcresulttool get',
+      'checker check', 'xcrun simctl list', 'app build', 'plutil', 'plutil', 'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get',
     ]);
   });
 
@@ -160,7 +166,10 @@ describe('runIosRendered', () => {
     expect(build.opts.cwd).toBe(t.root);
     expect(build.opts.timeoutMs).toBe(20 * 60_000);
     const tokens = t.calls.find((c) => kinds([c])[0] === 'tokens test')!;
-    expect(tokens.args).toEqual(['test', '-scheme', 'DSTokens', '-destination', `id=${UDID}`, '-derivedDataPath', path.join(real, '.izzy-ds/cache/ios/TokensDerivedData')]);
+    const tokensBundle = tokens.args[tokens.args.indexOf('-resultBundlePath') + 1]!;
+    expect(tokens.args).toEqual(['test', '-scheme', 'DSTokens', '-destination', `id=${UDID}`, '-derivedDataPath', path.join(real, '.izzy-ds/cache/ios/TokensDerivedData'), '-resultBundlePath', tokensBundle]);
+    expect(path.dirname(path.dirname(tokensBundle))).toBe(tmpdir());
+    expect(existsSync(path.dirname(tokensBundle))).toBe(false);
     expect(tokens.opts.cwd).toBe(path.join(real, 'tokens-dist/ios/izzy/DSTokens'));
     const runner = t.calls.find((c) => kinds([c])[0] === 'runner test')!;
     const bundle = runner.args[runner.args.indexOf('-resultBundlePath') + 1]!;
@@ -231,8 +240,9 @@ describe('runIosRendered', () => {
     const r = await t.run();
     const rendered = r.filter((u) => u.unit !== 'ios:rendered:tokens-test');
     expect(rendered.every((u) => u.outcome === 'error' && /timed out after 60 min/.test(u.detail!))).toBe(true);
-    expect(kinds(t.calls)).not.toContain('xcrun xcresulttool get');
-    expect(kinds(t.calls).at(-1)).toBe('xcrun simctl shutdown');
+    const k = kinds(t.calls);
+    expect(k.slice(k.indexOf('runner test'))).not.toContain('xcrun xcresulttool get'); // only the tokens test's bundle is read
+    expect(k.at(-1)).toBe('xcrun simctl shutdown');
   });
 
   it('two runs use two result bundles under the system temp folder, both gone after, also when the runner throws', async () => {
@@ -380,6 +390,15 @@ describe('runIosRendered', () => {
     expect(existsSync(dead)).toBe(true); // another host's (or not ours): left
     for (const d of [PUBLISHED_DIR, '.izzy-ds/cache/ios/DerivedData/keep', '.izzy-ds/cache/ios/RunnerDerivedData/keep', '.izzy-ds/cache/ios/TokensDerivedData/keep']) expect(existsSync(path.join(t.root, d))).toBe(true);
     expect(readdirSync(path.join(t.root, RUNS_DIR)).sort()).toEqual([path.basename(dead)]);
+  });
+
+  it.each([
+    ['ran no test', () => { const x = JSON.parse(TOKENS_SUMMARY) as Record<string, unknown>; x.totalTestCount = 0; return done(0, JSON.stringify(x)); }, /no test ran/],
+    ['has no readable summary', () => done(1, '', 'test input: no bundle'), /xcresulttool exited 1/],
+  ] as const)('a DSTokens test that exits 0 but %s is error ios:rendered:tokens-test, never a pass (D04)', async (_name, tokensSummary, why) => {
+    const r = await (await setup({ tokensSummary })).run();
+    const u = outcome(r, 'ios:rendered:tokens-test')!;
+    expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(why)]);
   });
 
   it('a failing DSTokens test is error ios:rendered:tokens-test with the first failing assertion line, and no finding', async () => {

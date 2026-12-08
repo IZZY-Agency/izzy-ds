@@ -6,3 +6,4 @@ Every file here is a test input. Each was recorded from a real tool on Xcode 27.
 - `xcresult-summary-failed.json`: the output of `xcrun xcresulttool get test-results summary --compact`, run on the result bundle of a runner run (`IzzyDSRunner`) whose plan the runner refused (`minTarget` 300). The device id is replaced.
 - `xcresult-summary-passed.json`: the same command, run on the bundle of a runner run that passed. This is the test kit's own run of its sample app. The device id is replaced.
 - `dstokens-test-failed.txt`: part of `xcodebuild test -scheme DSTokens`, run on the example's generated tokens package with one expected byte changed. It holds the lines between the run's start and its summary.
+- `xcresult-summary-dstokens-passed.json`: the same command, run on the bundle of `xcodebuild test -scheme DSTokens -resultBundlePath …` on the example's generated tokens package, which passed its 14 Swift Testing tests. The device id is replaced.
