@@ -1,0 +1,43 @@
+{
+  "units" : [
+    {
+      "audits" : [
+        "contrast",
+        "element-detection",
+        "hit-region",
+        "sufficient-element-description",
+        "dynamic-type",
+        "text-clipped",
+        "trait"
+      ],
+      "id" : "ios:rendered:Button/default@izzy,light,ltr,default,en",
+      "issues" : [
+        {
+          "element" : "ds.control.chip",
+          "message" : "40×40 pt is under 44×44 pt",
+          "rule" : "ios/target-size"
+        },
+        {
+          "element" : "button:test input",
+          "message" : "test input: audit message",
+          "rule" : "ios/a11y-contrast"
+        }
+      ],
+      "snapshot" : "compared",
+      "status" : "ran"
+    },
+    {
+      "audits" : [
+
+      ],
+      "detail" : "gallery config not applied: expected izzy-ds.canvas|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok, got izzy-ds.canvas|unknown-state",
+      "id" : "ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl",
+      "issues" : [
+
+      ],
+      "snapshot" : "skipped",
+      "status" : "error"
+    }
+  ],
+  "version" : 1
+}
