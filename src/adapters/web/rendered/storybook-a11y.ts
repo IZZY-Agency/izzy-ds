@@ -10,7 +10,7 @@ import type { Finding, RenderConfig } from '../../../core/types.js';
 import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
 import type { WebOptions } from '../options.js';
-import { terminateGroup } from '../process-guard.js';
+import { terminateGroup } from '../../../core/process-guard.js';
 import { lineOf, lineStarts } from '../source/lines.js';
 import type { Suppression } from '../source/suppressions.js';
 import { isNode, parseScript, type Node, type ScriptComment } from '../source/templates/jsx.js';
