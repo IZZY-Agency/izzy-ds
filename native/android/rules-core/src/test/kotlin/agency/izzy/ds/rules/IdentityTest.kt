@@ -122,6 +122,17 @@ class IdentityTest {
     }
 
     @Test
+    fun `tells overloads apart by their context receivers`() {
+        // test input: compiles with -Xcontext-receivers
+        val code = """
+            context(Logger) fun log() = 12.dp
+            context (Tracer) fun log() = 12.dp
+        """.trimIndent()
+
+        assertEquals(listOf("context(Logger)log()", "context(Tracer)log()"), symbols(code))
+    }
+
+    @Test
     fun `ignores how a signature is laid out`() {
         // test input
         val code = """

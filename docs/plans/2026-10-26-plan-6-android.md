@@ -1487,7 +1487,7 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
 
 **Symbol, the "where" of a finding's baseline identity** (ruling of 2026-12-08: declarations that can coexist in a file never share it). The enclosing declarations, outermost first, joined with `.`:
 - a class, object or local variable: its name, unquoted;
-- a function: `(Receiver).name<TypeParameters>(Types)where(Constraints)`, with only the parts it has (`pad(Int,String?)`, `(Int).pad()`); a `vararg` parameter is `vararg:Type`; an extension property is `(Receiver).name`;
+- a function: `(Receiver).name<TypeParameters>(Types)where(Constraints)`, with only the parts it has (`pad(Int,String?)`, `(Int).pad()`); a `vararg` parameter is `vararg:Type`; an extension property is `(Receiver).name`; a `context(…)` list comes first;
 - a property accessor adds `<get>` or `<set>`;
 - a secondary constructor adds `<init>(Types)`, for the same reason (two overloads must not share an occurrence group); the primary constructor adds nothing;
 - an anonymous object adds `<object:Supertypes>` (or `<object>`), and a later one with the same label in the same declaration gets `#1`, `#2`, …;

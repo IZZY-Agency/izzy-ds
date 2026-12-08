@@ -19,7 +19,8 @@ import org.jetbrains.kotlin.psi.KtSecondaryConstructor
  * a finding's baseline identity that says where it is, so declarations that can coexist in a file never share it:
  * - a class, object or local variable is its name, unquoted (`` `is` `` gives `is`);
  * - a function is `(Receiver).name<TypeParameters>(Types)where(Constraints)`, with only the parts it has;
- *   a `vararg` parameter is `vararg:Type`, and an extension property is `(Receiver).name`;
+ *   a `vararg` parameter is `vararg:Type`, an extension property is `(Receiver).name`, and a `context(…)` list comes
+ *   first;
  * - an accessor adds `<get>` or `<set>`;
  * - a secondary constructor is `<init>(Types)`; the primary one adds nothing (`class A(val d: Dp = 1.dp)` gives `A.d`);
  * - an anonymous object is `<object:Supertypes>`, and a later one with the same label in the same declaration gets
@@ -49,6 +50,7 @@ private fun segment(element: PsiElement, objects: ObjectLabels): String? = when 
 private fun signature(declaration: KtNamedDeclaration, name: String): String {
     if (declaration !is KtCallableDeclaration || declaration is KtParameter) return name
     return buildString {
+        append(compactText(contextList(declaration)))
         declaration.receiverTypeReference?.let { append('(').append(compactText(it)).append(").") }
         append(name)
         append(compactText(declaration.typeParameterList))
@@ -56,6 +58,18 @@ private fun signature(declaration: KtNamedDeclaration, name: String): String {
         declaration.typeConstraintList?.let { append("where(").append(compactText(it)).append(')') }
     }
 }
+
+/**
+ * A callable's `context(…)` list, or null. It is found by its place (ahead of `fun`, `val` or `var`) and its text,
+ * because the engines' parsers give it different PSI types.
+ */
+private fun contextList(declaration: KtCallableDeclaration): PsiElement? =
+    generateSequence(declaration.firstChild) { it.nextSibling }
+        .takeWhile { it.node.elementType !in DECLARATION_KEYWORDS }
+        .flatMap { if (it == declaration.modifierList) it.children.asSequence() else sequenceOf(it) }
+        .firstOrNull { it.text.startsWith("context") }
+
+private val DECLARATION_KEYWORDS = setOf(KtTokens.FUN_KEYWORD, KtTokens.VAL_KEYWORD, KtTokens.VAR_KEYWORD)
 
 private fun parameterTypes(parameters: List<KtParameter>): String =
     parameters.joinToString(",", "(", ")") {
