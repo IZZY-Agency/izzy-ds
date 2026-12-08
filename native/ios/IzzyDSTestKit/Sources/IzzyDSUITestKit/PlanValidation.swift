@@ -13,11 +13,13 @@ public struct RunPlanError: Error, CustomStringConvertible, Equatable {
 /// fail every control.
 public let minTargetRange: ClosedRange<Double> = 44...200
 
-/// Checks the whole plan in one place before the first unit runs: version, record mode, paths, ids, numbers,
-/// and the snapshot files (one per unit, all under `snapshot.directory`).
+/// Checks the whole plan in one place before the first unit runs: version, target app, record mode, paths, ids,
+/// numbers, and the files the run owns (one reference per unit, all under `snapshot.directory`, none of them a
+/// failed-snapshot file or the report).
 public func validatePlan(_ plan: RunPlan) throws {
     func fail(_ field: String, _ problem: String) -> RunPlanError { RunPlanError(field: field, problem: problem) }
     guard plan.version == 1 else { throw fail("version", "\(plan.version) is not supported (expected 1)") }
+    guard !plan.bundleId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw fail("bundleId", "is empty") }
     guard recordMode(plan.snapshot.record) != nil else {
         throw fail("snapshot.record", "'\(plan.snapshot.record)' is not never, missing or all")
     }
@@ -29,6 +31,9 @@ public func validatePlan(_ plan: RunPlan) throws {
     }
     var ids: [String: Int] = [:]
     var files: [String: Int] = [:]
+    var failedImages: [String: Int] = [:]
+    // One file under two spellings: `.`, `..` and `//` removed, and case folded, as the default macOS volume does.
+    func fileKey(_ path: String) -> String { (path as NSString).standardizingPath.lowercased() }
     let root = URL(fileURLWithPath: plan.snapshot.directory).standardizedFileURL.path + "/"
     for (index, unit) in plan.units.enumerated() {
         let at = "units[\(index)]"
@@ -44,11 +49,22 @@ public func validatePlan(_ plan: RunPlan) throws {
         guard URL(fileURLWithPath: path).standardizedFileURL.path.hasPrefix(root) else {
             throw fail(at, "its snapshot file \(path) is not under snapshot.directory")
         }
-        // The default macOS volume ignores case, so two paths equal but for case are one file.
-        let folded = path.lowercased()
+        let folded = fileKey(path)
         if let first = files[folded] {
             throw fail(at, "its snapshot file \(path) is units[\(first)]'s (names that differ only in case share a file)")
         }
         files[folded] = index
+        failedImages[fileKey(failedSnapshotPath(reportPath: plan.reportPath, unit: unit))] = index
+    }
+    // The runner removes and writes the failed-snapshot files and rewrites the report: none may be a reference.
+    for (index, unit) in plan.units.enumerated() {
+        let path = snapshotPath(directory: plan.snapshot.directory, unit: unit)
+        if let other = failedImages[fileKey(path)] {
+            let whose = other == index ? "its" : "units[\(other)]'s"
+            throw fail("snapshot.directory", "units[\(index)]'s reference \(path) is also \(whose) failed-snapshot file")
+        }
+    }
+    if let index = files[fileKey(plan.reportPath)] {
+        throw fail("reportPath", "it is units[\(index)]'s reference \(plan.reportPath)")
     }
 }

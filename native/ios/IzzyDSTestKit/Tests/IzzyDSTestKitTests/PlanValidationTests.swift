@@ -26,6 +26,7 @@ func testUnit(
 
 func testPlan(
     version: Int = 1,
+    bundleId: String = "agency.izzy.izzy-ds.test-input",
     reportPath: String = "/test-input/run/report.json",
     directory: String = "/test-input/snapshots",
     record: String = "never",
@@ -35,7 +36,7 @@ func testPlan(
 ) throws -> RunPlan {
     let json: [String: Any] = [
         "version": version,
-        "bundleId": "agency.izzy.izzy-ds.test-input",
+        "bundleId": bundleId,
         "reportPath": reportPath,
         "snapshot": [
             "directory": directory, "compare": true, "record": record,
@@ -64,6 +65,41 @@ private func problem(_ plan: RunPlan) -> String? {
     @Test func namesTheVersionAndRecordFields() throws {
         #expect(problem(try testPlan(version: 2)) == "run plan version: 2 is not supported (expected 1)")
         #expect(problem(try testPlan(record: "failed")) == "run plan snapshot.record: 'failed' is not never, missing or all")
+    }
+
+    // U06
+    @Test func rejectsAnEmptyBundleId() throws {
+        for bundleId in ["", "   ", "\n\t"] {
+            #expect(problem(try testPlan(bundleId: bundleId)) == "run plan bundleId: is empty", "\(bundleId.debugDescription)")
+        }
+    }
+
+    // U01: the references, the failed-snapshot files (beside the report) and the report itself are all written
+    // or removed by the runner, so none of them may be another's file.
+    @Test func rejectsASnapshotDirectoryThatIsTheFailedSnapshotsFolder() throws {
+        for directory in [
+            "/test-input/run/failed-snapshots",
+            "/test-input/run/Failed-Snapshots/",
+            "/test-input/other/../run/./failed-snapshots",
+        ] {
+            let text = problem(try testPlan(directory: directory, record: "never"))
+            #expect(text?.hasPrefix("run plan snapshot.directory: units[0]'s reference ") == true, "\(directory): \(text ?? "accepted")")
+            #expect(text?.contains("is also its failed-snapshot file") == true, "\(directory)")
+        }
+        // A folder inside it is another file, and so is one beside the report.
+        #expect(problem(try testPlan(directory: "/test-input/run/failed-snapshots/kept")) == nil)
+        #expect(problem(try testPlan(directory: "/test-input/run/snapshots")) == nil)
+    }
+
+    @Test func rejectsAReportThatIsASnapshotFile() throws {
+        let name = "Button/default.izzy,light,ltr,default,en.png"
+        #expect(problem(try testPlan(reportPath: "/test-input/snapshots/\(name.uppercased())"))?
+            .hasPrefix("run plan reportPath: it is units[0]'s reference ") == true)
+        // The failed-snapshot files sit beside the report, so this report is one of them only by its own name.
+        #expect(problem(try testPlan(reportPath: "/test-input/run/failed-snapshots/\(name)")) == nil)
+        let units = [testUnit(), testUnit(id: "b", component: "failed-snapshots", state: "x")]
+        #expect(problem(try testPlan(reportPath: "/test-input/snapshots/failed-snapshots/x.izzy,light,ltr,default,en.png", units: units))?
+            .hasPrefix("run plan reportPath: it is units[1]'s reference ") == true)
     }
 
     // T09
