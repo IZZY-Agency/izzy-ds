@@ -603,9 +603,55 @@ export function consumerCopyIntegrity(root: string, config: Config, run: object 
   return runOf(root, config, run).verdict;
 }
 
-/** True when this run's home check reports the copies that don't match (so the web stage needn't report them again). */
+/** True when this run already reports the copies that don't match: its home check, or the copy-integrity step (check/copy-integrity.ts). */
 export function copiesJudgedByHomeCheck(run: object | undefined): boolean {
   return run === undefined ? false : (RUNS.get(run)?.judged ?? false);
+}
+
+/** The DESIGN.md and sidecar copies the web stage meets in a consumer: sync's (consumerCopies) and the mounted ones under HOME_DIR. */
+export function designCopyPaths(config: Config): string[] {
+  const isDesign = (c: { from: string }) => c.from === 'DESIGN.md' || c.from === SIDECAR_PATH;
+  const layout = homeLayout(config);
+  return [...consumerCopies(config).filter(isDesign).map((c) => c.at), layout.design, layout.sidecar];
+}
+
+export interface DesignCopyJudgement {
+  units: CheckUnitResult[]; // one error unit `web:source:design-md:<path>` per copy this run can't vouch for
+  vouched: Set<string>; // the copies this run verified (`match`)
+  judged: Set<string>; // the copies a unit is for: never a stray copy as well (review codex-2 H08)
+}
+
+/**
+ * The verdicts on a consumer's DESIGN.md and sidecar copies (designCopyPaths) as units, whatever the web stage's targets
+ * and file filter are (review codex-2 H05): a copy that `differs` or is `not-plain` (or exists while the mounted artifact
+ * is refused) and one the pinned artifact lists that is `missing` (H04) is an error unit naming its way back. `report`
+ * marks the run as reporting them (the copy-integrity step does; the web stage, which reports them only when nothing
+ * else this run does, doesn't).
+ */
+export async function designCopyJudgement(root: string, config: Config, run: object | undefined, report: boolean): Promise<DesignCopyJudgement> {
+  const integrity = await consumerCopyIntegrity(root, config, run);
+  if (report && run !== undefined) runOf(root, config, run).judged = true;
+  const verdicts = new Map(integrity.copies.map((c) => [c.at, c]));
+  const vouched = new Set<string>();
+  const unverified: string[] = [];
+  const missing: string[] = [];
+  for (const at of designCopyPaths(config)) {
+    const v = verdicts.get(at);
+    if (v?.state === 'match') vouched.add(at);
+    else if (v?.state === 'missing') missing.push(at);
+    else if (v === undefined ? integrity.refused !== null && (await inspect(root, at, 'file')).kind !== 'missing' : v.state === 'differs' || v.state === 'not-plain') unverified.push(at);
+  }
+  const units: CheckUnitResult[] = [];
+  const copyUnit = (at: string, detail: string): CheckUnitResult => ({ unit: `web:source:design-md:${at}`, scope: 'web', stage: 'source', outcome: 'error', findings: [], detail });
+  const sync = await syncCommand(root, config);
+  const why = integrity.refused ?? "it doesn't match the pinned home's artifact";
+  for (const at of unverified) {
+    // sync rewrites its mirror under HOME_DIR whatever it holds; a copy outside it, only once the edited one is gone
+    const way = integrity.refused !== null || at.startsWith(`${HOME_DIR}/`) ? `run ${sync} and apply its plan` : await restoreCopies(root, config, [at]);
+    units.push(copyUnit(at, `${at} is a copy of the home's ${path.posix.basename(at)} that this run can't vouch for: ${why}; ${way}`));
+  }
+  for (const at of missing) units.push(copyUnit(at, `${at} is missing, though the pinned home's artifact lists it; run ${sync} and apply its plan`));
+  return { units, vouched, judged: new Set([...unverified, ...missing]) };
 }
 
 /** The way out for a copy that isn't the pinned home's: delete it (keeping its text elsewhere if needed), then sync. */

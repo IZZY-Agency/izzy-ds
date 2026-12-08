@@ -121,6 +121,30 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     }
   }, 120_000);
 
+  // Review codex-2 H03 and H05: the mirror (still edited by the test above) is vouched for only when its generated
+  // content matches. A selection that leaves freshness out (source only; the edit tier with the mirror, or an unrelated
+  // file, as its filter) reports the same error units the whole check gives, under the same ids, and the web stage
+  // never reports the mirror a second time.
+  it('fails every selection without freshness on the hand-edited mirror with the whole check\'s errors, once each', async () => {
+    const selections: [string, Parameters<typeof runCheck>[0]][] = [
+      ['--stage source', { root, tier: 'pr', scope: { all: true }, stages: ['source'] }],
+      ['--tier edit --files app/DESIGN.md', { root, tier: 'edit', scope: { all: false, files: ['app/DESIGN.md'], components: [] } }],
+      ['--tier edit --files app/.impeccable/design.json', { root, tier: 'edit', scope: { all: false, files: ['app/.impeccable/design.json'], components: [] } }],
+      ['--tier edit --files app/src/a.css', { root, tier: 'edit', scope: { all: false, files: ['app/src/a.css'], components: [] } }],
+      ['--tier edit --files README.md', { root, tier: 'edit', scope: { all: false, files: ['README.md'], components: [] } }],
+    ];
+    const whole = await check();
+    const wanted = whole.results.filter((r) => r.unit.startsWith('core:freshness:app/')).map((r) => [r.unit, r.outcome, r.detail]);
+    expect(wanted.map(([u]) => u)).toEqual(['core:freshness:app/DESIGN.md', 'core:freshness:app/.impeccable/design.json']);
+    for (const [name, opts] of selections) {
+      const report = await runCheck(opts, { readOnly: true, env: {} });
+      const got = report.results.filter((r) => r.unit.startsWith('core:freshness:app/')).map((r) => [r.unit, r.outcome, r.detail]);
+      expect(got, name).toEqual(wanted);
+      expect(report.results.filter((r) => r.unit.startsWith('web:source:design-md:')).map((r) => r.unit), name).toEqual([]);
+      expect(report.evaluation.exitCode, name).toBe(2);
+    }
+  }, 120_000);
+
   it('refuses to rebuild over the hand-edited mirror; once it is deleted, still fails any other copy impeccable would load', async () => {
     // PR #14 Codex (P1): the build never writes over a file it didn't write (design-md/mirror.ts)
     await expect(runBuild(root, await loadConfig(root))).rejects.toThrow(/^app\/(DESIGN\.md|\.impeccable\/design\.json) exists and isn't izzy-ds's mirror; /);

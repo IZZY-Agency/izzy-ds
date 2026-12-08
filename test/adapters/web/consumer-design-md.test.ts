@@ -141,6 +141,97 @@ describe('a web consumer set up by init --scaffold --role consumer', { timeout: 
     expect(r.code, r.out).toBe(0);
   });
 
+  // Review codex-2 H05: copy integrity doesn't depend on target discovery or the file filter. The edit hook's own
+  // command after editing the copy (`check --tier edit --files <copy>`: the copy matches no source glob, so the web
+  // stage doesn't run) and a filter naming an unrelated file both fail on it.
+  it.each(COPIES)('fails the edit hook check on the edited root copy %s, and a filter naming an unrelated file', async (copy) => {
+    const original = bytes(c, copy);
+    const edited = Buffer.from(original);
+    edited[edited.length - 2] ^= 0x01; // test input: one bit of one byte flipped
+    writeFileSync(path.join(c.root, copy), edited);
+    try {
+      for (const opts of [{ tier: 'edit', files: [copy] }, { tier: 'edit', files: ['README.md'] }, { tier: 'pr', stage: ['spec'] }] as CheckCliOptions[]) {
+        const r = await checked(c, opts);
+        expect(r.code, `${JSON.stringify(opts)}: ${r.out}`).toBe(2);
+        expect(r.out).toContain(`web:source:design-md:${copy}  ${copy} is a copy of the home's ${path.posix.basename(copy)} that this run can't vouch for`);
+      }
+    } finally {
+      writeFileSync(path.join(c.root, copy), original);
+    }
+    const r = await checked(c, { tier: 'edit', files: [copy] });
+    expect(r.code, r.out).toBe(0);
+  });
+
+  // Review codex-2 H04: a copy the pinned artifact lists that isn't on disk is a restoration error in every selection,
+  // the whole check's home-artifact error included; the web stage uses the `missing` verdict, not its own lookup.
+  it.each(COPIES)('fails every selection on the root copy %s deleted, naming sync as the way back', async (copy) => {
+    const original = bytes(c, copy);
+    rmSync(path.join(c.root, copy));
+    try {
+      const sync = `${await printedCli(c.root, '.', undefined, c.root)} sync`;
+      for (const opts of [{ tier: 'edit', files: [copy] }, { tier: 'pr', stage: ['source'] }] as CheckCliOptions[]) {
+        const r = await checked(c, opts);
+        expect(r.code, r.out).toBe(2);
+        expect(r.out).toContain(`web:source:design-md:${copy}  ${copy} is missing, though the pinned home's artifact lists it; run ${sync} and apply its plan`);
+      }
+      const whole = await checked(c);
+      expect(whole.code, whole.out).toBe(2);
+      expect(whole.out).toContain(`core:freshness:home-artifact  1 file(s) of the mounted home don't match its artifact: ${copy}; run ${sync} to restore them`);
+    } finally {
+      writeFileSync(path.join(c.root, copy), original);
+    }
+  });
+
+  // Review codex-2 H08: one bad copy is reported once, judged on the structured report (unit ids and rules): the whole
+  // check gives the home check's error and no web/design-md-copy finding telling the developer to delete a file the kit wrote.
+  it.each(COPIES)('reports the edited root copy %s once in the whole check: the core error, no copy finding', async (copy) => {
+    const original = bytes(c, copy);
+    appendFileSync(path.join(c.root, copy), copy.endsWith('.json') ? ' ' : '\nEdited by hand: test input.\n');
+    type Report = { results: { unit: string; outcome: string; findings: { rule: string; file?: string }[] }[] };
+    const reportOf = async (opts: CheckCliOptions): Promise<Report> => {
+      const io = fakeIO(c.root, c.env);
+      expect(await checkCommand({ ...opts, json: true }, io), said(io)).toBe(2);
+      return JSON.parse(io.stdout.join('')) as Report;
+    };
+    // the units naming the copy, with their outcomes: one per run, never the home check's and the web stage's together
+    const naming = (report: Report) =>
+      report.results.filter((u) => u.unit === 'core:freshness:home-artifact' || u.unit.startsWith('web:source:design-md')).map((u) => [u.unit, u.outcome]);
+    try {
+      const whole = await reportOf({ tier: 'pr' });
+      expect(naming(whole)).toEqual([['core:freshness:home-artifact', 'error']]);
+      expect(whole.results.flatMap((u) => u.findings).filter((f) => f.rule === 'web/design-md-copy')).toEqual([]);
+      for (const opts of [{ tier: 'pr', stage: ['source'] }, { tier: 'edit', files: [copy] }] as CheckCliOptions[]) {
+        const report = await reportOf(opts);
+        expect(naming(report), JSON.stringify(opts)).toEqual([[`web:source:design-md:${copy}`, 'error']]);
+        expect(report.results.flatMap((u) => u.findings).filter((f) => f.rule === 'web/design-md-copy')).toEqual([]);
+      }
+    } finally {
+      writeFileSync(path.join(c.root, copy), original);
+    }
+  });
+
+  // Review codex-2 H05: the step runs only where a web stage reads the copies; a consumer with no web platform gains
+  // nothing from it (the config edit is a test input, restored after).
+  it('reports nothing new about an edited copy when the project has no web platform', async () => {
+    const configPath = path.join(c.root, '.izzy-ds/config.json');
+    const config = readFileSync(configPath, 'utf8');
+    const original = bytes(c, 'DESIGN.md');
+    const noWeb = JSON.parse(config) as { platforms: Record<string, unknown> };
+    delete noWeb.platforms.web;
+    writeFileSync(configPath, JSON.stringify(noWeb, null, 2));
+    try {
+      const before = await checked(c, { tier: 'edit', files: ['DESIGN.md'] });
+      appendFileSync(path.join(c.root, 'DESIGN.md'), '\nEdited by hand: test input.\n');
+      const after = await checked(c, { tier: 'edit', files: ['DESIGN.md'] });
+      expect(after.code, after.out).toBe(before.code);
+      expect(after.out).toBe(before.out);
+      expect(after.out).not.toContain('design-md');
+    } finally {
+      writeFileSync(configPath, config);
+      writeFileSync(path.join(c.root, 'DESIGN.md'), original);
+    }
+  });
+
   // review codex-1 F12: the drift check demonstrably runs on the synced copy: a colour the copy's palette holds passes,
   // one it doesn't is a design-system-color finding, which impeccable reports only from a DESIGN.md it loaded
   it('reports a colour the synced DESIGN.md does not hold, and not one it holds', async () => {

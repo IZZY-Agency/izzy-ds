@@ -15,6 +15,7 @@ import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
 import { assertPlainPath, generateAll, registryAsWritten, unownedOrphan } from './run-build.js';
 import { generators } from './generators.js';
+import { tokensGenerator } from '../tokens/generator.js';
 import { cliCommand } from '../lifecycle/package.js';
 import { ignoredOutput } from './ignored-output.js';
 
@@ -58,6 +59,16 @@ async function compare(root: string, f: GeneratedFile, sidecar: string): Promise
   const onDisk = sidecarGeneratedPart(Buffer.from(disk).toString('utf8'));
   const generated = sidecarGeneratedPart(want.toString('utf8'));
   return onDisk !== null && generated !== null && isDeepStrictEqual(onDisk, generated) ? 'same' : 'stale';
+}
+
+// What a generated file that isn't `same` says: a stale mirror the build won't overwrite was edited by hand
+// (design-md/mirror.ts); anything else is rebuilt.
+async function staleMessage(
+  root: string, f: GeneratedFile, state: 'stale' | 'missing' | 'not-plain', home: string | undefined, cli: () => Promise<string>,
+): Promise<string> {
+  if (state === 'stale' && home !== undefined && !(await mirrorWritable(root, f.path, home, f.contents))) return handEditedMirror(f.path, home, await cli());
+  const what = state === 'missing' ? 'is missing' : state === 'not-plain' ? 'is not a plain file (a symlink or a directory)' : 'is out of date';
+  return `${f.path} ${what}; run ${await cli()} build`;
 }
 
 // A checked-elsewhere generator that couldn't produce its paths: the orphan check can't run without them.
@@ -123,12 +134,7 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
       const state = await compare(root, f, sidecar);
       const home = mirrors.get(f.path);
       const findings: CheckUnitResult['findings'] = [];
-      if (state === 'stale' && home !== undefined && !(await mirrorWritable(root, f.path, home, f.contents))) {
-        findings.push(finding(f.path, 'core/stale-output', handEditedMirror(f.path, home, await cli())));
-      } else if (state !== 'same') {
-        const what = state === 'missing' ? 'is missing' : state === 'not-plain' ? 'is not a plain file (a symlink or a directory)' : 'is out of date';
-        findings.push(finding(f.path, 'core/stale-output', `${f.path} ${what}; run ${await cli()} build`));
-      }
+      if (state !== 'same') findings.push(finding(f.path, 'core/stale-output', await staleMessage(root, f, state, home, cli)));
       const rule = ignored?.get(f.path);
       if (rule !== undefined) findings.push(ignoredOutput(f.path, rule));
       // The package mirror is generated output the web check vouches for (review codex-1 F04): an edited, missing or
@@ -158,5 +164,70 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
 export const freshnessCheck: CoreCheck = {
   name: 'freshness',
   stage: 'freshness',
-  run: (ctx) => checkFreshness(ctx.root, ctx.config),
+  run: (ctx) => {
+    if (ctx.run !== undefined) mirrorRun(ctx.run).reported = true; // its units include the package mirror's
+    return checkFreshness(ctx.root, ctx.config);
+  },
 };
+
+/**
+ * A home's package mirror (design-md/mirror.ts), judged by the comparison above (review codex-2 H03): `vouched` holds
+ * the mirror files whose generated content matches, and `units` one error unit per other one, the very unit (id and
+ * detail) this check gives it; `judged` is every mirror path, so the web stage never also reports one as a stray copy.
+ * Only the tokens generator runs (it writes the mirror). A generation failure is the unit this check gives it, and
+ * vouches for nothing.
+ */
+export interface MirrorJudgement {
+  units: CheckUnitResult[];
+  vouched: Set<string>;
+  judged: Set<string>;
+}
+
+async function judgeMirrors(root: string, config: Config): Promise<MirrorJudgement> {
+  const homes = mirrorHomes(config);
+  const judged = new Set(homes.keys());
+  const vouched = new Set<string>();
+  if (homes.size === 0) return { units: [], vouched, judged };
+  let files: GeneratedFile[];
+  try {
+    files = (await tokensGenerator.generate(root, config)).filter((f) => homes.has(f.path));
+  } catch (err) {
+    if (err instanceof TokenSourceError) return { units: [{ ...unit(UNIT, [], 'not-run'), detail: SOURCE_INVALID }], vouched, judged };
+    return { units: [{ ...unit(UNIT, [], 'error'), detail: err instanceof Error ? err.message : String(err) }], vouched, judged };
+  }
+  let cliOnce: Promise<string> | undefined;
+  const cli = (): Promise<string> => (cliOnce ??= cliCommand(root, config.packageDir));
+  const sidecar = homeLayout(config).sidecar;
+  const units: CheckUnitResult[] = [];
+  for (const f of files) {
+    const state = await compare(root, f, sidecar);
+    if (state === 'same') vouched.add(f.path);
+    else units.push({ ...unit(`${UNIT}:${f.path}`, [], 'error'), detail: await staleMessage(root, f, state, homes.get(f.path), cli) });
+  }
+  return { units, vouched, judged };
+}
+
+// One judgement per check run (the context's run object, as consumerCopyIntegrity keys its verdicts), and whether a
+// unit of this run already reports the mirror: this check, or the copy-integrity step (check/copy-integrity.ts).
+const MIRRORS = new WeakMap<object, { judgement?: Promise<MirrorJudgement>; reported: boolean }>();
+function mirrorRun(run: object) {
+  let entry = MIRRORS.get(run);
+  if (entry === undefined) {
+    entry = { reported: false };
+    MIRRORS.set(run, entry);
+  }
+  return entry;
+}
+
+/** The package mirror's judgement for this run (`report`: the caller reports its units, so the web stage won't). */
+export function mirrorJudgement(root: string, config: Config, run: object | undefined, report: boolean): Promise<MirrorJudgement> {
+  if (run === undefined) return judgeMirrors(root, config);
+  const entry = mirrorRun(run);
+  if (report) entry.reported = true;
+  return (entry.judgement ??= judgeMirrors(root, config));
+}
+
+/** True when a unit of this run already reports the package mirror. */
+export function mirrorsReported(run: object | undefined): boolean {
+  return run === undefined ? false : (MIRRORS.get(run)?.reported ?? false);
+}

@@ -45,6 +45,7 @@ import {
 } from './baseline.js';
 import { cacheUse } from './cache.js';
 import { coreChecks as registeredCoreChecks } from './core-checks.js';
+import { copyIntegrityUnits } from './copy-integrity.js';
 import { canonicalJson, createDigester } from './digest.js';
 import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
@@ -233,6 +234,8 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       }
     }
   }
+  // 5b. Copy integrity where the freshness stage didn't report it: before the adapters, whatever their targets (copy-integrity.ts).
+  if (!has('freshness')) results.push(...(await copyIntegrityUnits(root, config, selection, run)));
 
   // 6. Source (the edit scope, or everything), on-host platforms that passed compat.
   for (const { pa, stages: st } of passed) {

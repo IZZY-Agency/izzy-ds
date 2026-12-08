@@ -21,11 +21,10 @@ import path from 'node:path';
 import { workTreeDesignMdFiles } from '../../../check/git.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
-import { HOME_DIR, homeLayout } from '../../../core/layout.js';
+import { homeLayout } from '../../../core/layout.js';
 import { readBytesSafe, readTextSafe } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { isDesignMdDocument } from '../../../tokens/design-md/files.js';
-import { designMdMirror } from '../../../tokens/design-md/mirror.js';
 import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
@@ -47,8 +46,7 @@ import { checkSites } from './templates/index.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
 import { cliCommand } from '../../../lifecycle/package.js';
-import { consumerCopies } from '../../../lifecycle/consumer-copies.js';
-import { consumerCopyIntegrity, copiesJudgedByHomeCheck, isPlainFileAt, restoreCopies, type CopyIntegrity } from '../../../lifecycle/home/artifact.js';
+import { copiesJudgedByHomeCheck, designCopyJudgement, isPlainFileAt, type DesignCopyJudgement } from '../../../lifecycle/home/artifact.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
 const EXCLUDE_IT = 'exclude it from platforms.web.source';
@@ -291,18 +289,20 @@ const DESIGN_MD_NAMED = 3;
 
 const LENIENT_UTF8 = new TextDecoder('utf-8');
 // DESIGN.md and the sidecar as impeccable finds them in a folder: the paths a home holds them at, from its root
-const { design: ROOT_DESIGN, sidecar: ROOT_SIDECAR } = homeLayout({ role: 'both' });
+const { sidecar: ROOT_SIDECAR } = homeLayout({ role: 'both' });
 
 /**
  * One unit `web:source:design-md:<path>` per DESIGN.md or sidecar impeccable could read that izzy-ds doesn't vouch
  * for. It vouches only for files at their plain paths, judged as written (review codex-1 F03: a link named like one,
  * or a path through a link, is never vouched for, whatever it points at): in a home its DESIGN.md and sidecar
- * (`homeLayout(config)`) and the build's current mirror in packageDir (design-md/mirror.ts), which core:freshness
- * compares and fails as an error when edited (F04); in a consumer the copies sync writes of the home's
- * (consumerCopies), and only those this run verified against the pinned artifact (consumerCopyIntegrity, F01; one
- * verdict per run, shared with core:freshness:home-artifact). A consumer copy that didn't verify is an error unit here
- * whenever this run's home check didn't report it (a source-only or edit-tier run), and a copy the pinned artifact
- * doesn't list isn't vouched for (F02): it is judged like any other. Judged: every file impeccable's lookup reads for a
+ * (`homeLayout(config)`) and the build's mirror in packageDir (design-md/mirror.ts) only when it holds what the build
+ * generates (build/freshness.ts mirrorJudgement, review codex-2 H03); in a consumer the copies sync writes of the
+ * home's (consumerCopies), and only those this run verified against the pinned artifact (designCopyJudgement, F01; one
+ * verdict per run, shared with core:freshness:home-artifact). A copy or mirror that didn't verify (edited, not plain,
+ * or listed and missing) is reported once per run (H08): by the freshness stage in a whole check, by the copy-integrity
+ * step (check/copy-integrity.ts) in any other selection, and here only when neither ran (an adapter called on its own);
+ * it is never a stray copy too. A copy the pinned artifact doesn't list isn't vouched for (F02): it is judged like any
+ * other. Judged: every file impeccable's lookup reads for a
  * target (the DESIGN.md and the sidecar it selects, F06), whatever it holds, and every design-system document
  * (isDesignMdDocument: the kit's frontmatter) in the git work tree (tracked, or untracked and not ignored, outside
  * node_modules), so a mirror left behind when packageDir moves counts too (W1 Next.js run, M3), with the sidecars
@@ -318,36 +318,27 @@ async function designMdCopies(
   const layout = homeLayout(config);
   const units: CheckUnitResult[] = [];
   const vouched = new Set<string>();
+  const judged = new Set<string>(); // a copy a unit of this run is for (here or elsewhere): never a stray copy too (H08)
   if (config.role === 'consumer') {
     // sync's copies of the home's DESIGN.md and sidecar, and the mounted ones under HOME_DIR it copies them from
-    const isDesign = (c: { from: string }) => c.from === ROOT_DESIGN || c.from === ROOT_SIDECAR;
-    const seen = [...consumerCopies(config).filter(isDesign), { at: layout.design }, { at: layout.sidecar }];
-    let integrity: CopyIntegrity;
+    let copies: DesignCopyJudgement;
     try {
-      integrity = await consumerCopyIntegrity(root, config, ctx.run);
+      copies = await designCopyJudgement(root, config, ctx.run, false);
     } catch (err) {
       return [errorUnit('web:source:design-md-copy', `can't verify the copies of the home's DESIGN.md: ${errorText(err)}`)];
     }
-    const verdicts = new Map(integrity.copies.map((c) => [c.at, c]));
-    const unverified: string[] = [];
-    for (const { at } of seen) {
-      const v = verdicts.get(at);
-      if (v?.state === 'match') vouched.add(at);
-      else if (v === undefined ? integrity.refused !== null && existsLexically(root, at) : v.state === 'differs' || v.state === 'not-plain') unverified.push(at);
-    }
-    if (unverified.length > 0 && !copiesJudgedByHomeCheck(ctx.run)) {
-      const why = integrity.refused ?? "it doesn't match the pinned home's artifact";
-      const sync = `run ${await cliCommand(root, config.packageDir)} sync`;
-      // sync rewrites its mirror under HOME_DIR whatever it holds; a copy outside it, only once the edited one is gone
-      const outside = unverified.filter((at) => !at.startsWith(`${HOME_DIR}/`));
-      for (const at of unverified) {
-        const way = integrity.refused !== null || !outside.includes(at) ? `${sync} and apply its plan` : await restoreCopies(root, config, [at]);
-        units.push(errorUnit(`web:source:design-md:${at}`, `${at} is a copy of the home's ${path.posix.basename(at)} that this run can't vouch for: ${why}; ${way}`));
-      }
-    }
+    for (const at of copies.vouched) vouched.add(at);
+    for (const at of copies.judged) judged.add(at);
+    if (!copiesJudgedByHomeCheck(ctx.run)) units.push(...copies.units);
   } else {
-    const mirror = designMdMirror(config);
-    for (const at of [layout.design, layout.sidecar, mirror?.design, mirror?.sidecar]) if (at !== undefined && (await isPlainFileAt(root, at))) vouched.add(at);
+    for (const at of [layout.design, layout.sidecar]) if (await isPlainFileAt(root, at)) vouched.add(at);
+    // the package mirror: vouched for only when its generated content matches (review codex-2 H03)
+    // (imported when used: build/freshness.ts reaches the generators, which reach this adapter)
+    const { mirrorJudgement, mirrorsReported } = await import('../../../build/freshness.js');
+    const mirror = await mirrorJudgement(root, config, ctx.run, false);
+    for (const at of mirror.vouched) vouched.add(at);
+    for (const at of mirror.judged) judged.add(at);
+    if (!mirrorsReported(ctx.run)) units.push(...mirror.units);
   }
   const candidates = new Set<string>();
   const onLookup = new Set<string>(); // impeccable loads these: judged whatever they hold
@@ -368,15 +359,14 @@ async function designMdCopies(
   }
   const inScope = scope.all ? null : new Set(scope.files);
   for (const md of listed ?? []) if (inScope === null || inScope.has(md)) candidates.add(md);
-  for (const at of vouched) candidates.delete(at);
-  for (const u of units) candidates.delete(u.unit.slice('web:source:design-md:'.length)); // already an error
+  for (const at of [...vouched, ...judged]) candidates.delete(at); // vouched for, or already an error
   if (candidates.size === 0 || !existsSync(path.join(root, layout.design))) return sortUnits(units);
   const copy = (rel: string) =>
     result(`web:source:design-md:${rel}`, [{ rule: 'web/design-md-copy', scope: 'web', stage: 'source', file: rel, message: `${rel} isn't generated by izzy-ds any more (or never was); delete it` }]);
   const reported = new Set<string>(units.map((u) => u.unit));
   const report = (rel: string) => {
     const unit = `web:source:design-md:${rel}`;
-    if (reported.has(unit) || vouched.has(rel)) return;
+    if (reported.has(unit) || vouched.has(rel) || judged.has(rel)) return;
     reported.add(unit);
     units.push(copy(rel));
   };
