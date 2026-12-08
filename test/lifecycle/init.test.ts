@@ -368,6 +368,19 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect((adopt as PlanError).message).not.toContain('init --scaffold');
   });
 
+  it('refuses --home for itself and for its role before the PRODUCT.md refusal quotes it (review codex-1 F08)', async () => {
+    const r = await fixtureRepo();
+    fs.rmSync(path.join(r.root, 'PRODUCT.md'));
+    // test input: a home URL holding a user and a password, and an invalid ref
+    const secret = await setup(r, { home: 'https://ana:s3cret-pass@example.invalid/home.git#not a tag' }).catch((e: unknown) => e);
+    expect(secret).toBeInstanceOf(PlanError);
+    expect((secret as PlanError).message).not.toMatch(/ana|s3cret-pass/);
+    expect((secret as PlanError).message).not.toContain('PRODUCT.md is missing');
+    // a well-formed --home in a home repository: refused for its role, never recommended in a retry
+    const role = await setup(r, { home: 'https://example.invalid/home.git#izzy-ds-home@1.0.0' }).catch((e: unknown) => e);
+    expect((role as PlanError).message).toBe('--home is for a consumer; a both repository has no home');
+  });
+
   it('plans the config, templates, install steps, workflow, owners, hooks, product facts and the build on the fixture source', async () => {
     const r = await fixtureRepo();
     let ctx: InstallContext | undefined;
@@ -1712,7 +1725,9 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     const launcher = `npx izzy-ds@${VERSION}`;
     expect(note).toContain(`run ${launcher} check over the whole repository`);
     // review 2 C08: and the one that sets the platform up again (the stored reason names the subcommand in words)
-    expect(note).toContain(`run ${launcher} init --scaffold again with the flags you gave it`);
+    // review codex-1 F10: the retry is setupRetry's, with the real options, never "the flags you gave it"
+    expect(note).toContain(`run ${setupRetry(launcher, 'init', base())} again and apply its plan`);
+    expect(note).not.toContain('the flags you gave it');
     expect(note!.split('init --scaffold').length).toBe(note!.split(`${launcher} init --scaffold`).length); // none bare
     const printed = /run (\S+ \S+) adopt --level (\S+) --reason "([^"]+)"/.exec(note!);
     expect(printed?.[1]).toBe(launcher);
@@ -1740,8 +1755,12 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     expect(note).toContain(UNCOVERED.unit);
     expect(note).not.toContain('init');
     const launcher = `npx izzy-ds@${VERSION}`;
-    expect(note).toContain(`run ${launcher} adopt ${flag} again with the flags you gave it`);
-    expect(note).toContain(`${launcher} adopt --baseline`);
+    // review codex-1 F10: the retry with the real options (the home pin, or the import flags), and a baseline line that runs
+    const opts = base(consumer ? consumerOpts({ mode: 'adopt' }) : { mode: 'adopt' });
+    expect(note).toContain(`run ${setupRetry(launcher, 'adopt', opts)} again and apply its plan`);
+    expect(note).toContain(`${launcher} adopt ${flag}`);
+    expect(note).not.toContain('the flags you gave it');
+    expect(note).toContain(`${launcher} adopt --baseline --reason "<who>: <why>" keeps`);
     const printed = /run (\S+ \S+) adopt --level (\S+) --reason "([^"]+)"/.exec(note!);
     expect(printed?.[1]).toBe(launcher);
     expect(printed?.[2]).toBe('web=strict');

@@ -514,16 +514,19 @@ async function draftConfigOf(
  * stays at observe, and `adopt --baseline` keeps the gap. The note names the command that sets the project up again and
  * the raise that removes the gap.
  */
-function uncoveredNote(platform: Platform, uncovered: readonly UncoveredUnit[], mode: SetupOptions['mode'], consumer: boolean, cli: string): string {
+function uncoveredNote(platform: Platform, uncovered: readonly UncoveredUnit[], opts: SetupOptions, cli: string): string {
+  const { mode } = opts;
+  // the setup command again with the real options, as given (review codex-1 F10)
+  const retry = setupRetry(cli, mode, opts);
   const units = uncovered.map((u) => u.unit).join(', ');
   const notes = uncovered.map((u) => u.note).join(' ');
   const raise = `run ${cli} adopt --level ${platform}=strict --reason "<who>: <why>" to plan the raise; applying that plan removes the gap from platforms.${platform}.gaps and sets platforms.${platform}.level to "strict".`;
   if (mode === 'init') {
-    return `${platform} is set up at level baseline, not strict, with a gap for ${units}. ${notes} Then run ${cli} init --scaffold again with the flags you gave it and apply its plan. Then run ${cli} check over the whole repository, and ${raise}`;
+    return `${platform} is set up at level baseline, not strict, with a gap for ${units}. ${notes} Then run ${retry} again and apply its plan. Then run ${cli} check over the whole repository, and ${raise}`;
   }
   return (
-    `${platform} is set up at level observe with a gap for ${units}, which ${cli} adopt --baseline keeps. ${notes} ` +
-    `Then run ${cli} adopt ${consumer ? '--home' : '--import'} again with the flags you gave it and apply its plan. ` +
+    `${platform} is set up at level observe with a gap for ${units}, which ${cli} adopt --baseline --reason "<who>: <why>" keeps. ${notes} ` +
+    `Then run ${retry} again and apply its plan. ` +
     `Once ${platform} is at level baseline, run ${cli} check over the whole repository, and ${raise}`
   );
 }
@@ -543,11 +546,14 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
+  // D09: --home is refused for itself (parseHomeSpec redacts credentials) and for its role before any message quotes
+  // it, so the retry below never echoes a URL's credentials nor recommends a combination setup refuses (review codex-1 F08)
+  if (opts.home !== undefined) parseHomeSpec(opts.home);
+  if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {
     throw new PlanError('invalid', productMissing(setupRetry(await cliCommand(root, opts.packageDir ?? '.', pkgRoot), opts.mode, opts)));
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
-  if (opts.home !== undefined) parseHomeSpec(opts.home); // D09: refused for itself before it is compared or quoted
   let onDisk = await configOnDisk(root);
   // example finding 2: a config with no packageDir key holds the default, not a decision, so --package-dir plans the
   // edit that sets the key (a surgical edit of the config, journaled and shown in the diff like any other)
@@ -572,7 +578,6 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
   const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
   if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
-  if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
   const homeSpec = consumer ? parseHomeSpec(homeOption!) : null;
   const cli = await cliCommand(root, packageDir, pkgRoot);
   // a re-run mirrors the home the config pins, as sync does (PR #21 review): the pinned commit, and the pinned artifact;
@@ -678,7 +683,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
         if (uncovered !== undefined && uncovered.length > 0) {
           configStep.contents = excusePlatformUnits(configStep.contents, s.platform, uncovered);
-          notes.push(uncoveredNote(s.platform, uncovered, opts.mode, consumer, cli));
+          notes.push(uncoveredNote(s.platform, uncovered, opts, cli));
         }
       } catch (e) {
         if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);
