@@ -1,6 +1,7 @@
 package agency.izzy.ds.rules
 
 import agency.izzy.ds.rules.psi.PsiElement
+import agency.izzy.ds.rules.psi.firstErrorElement
 import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -23,10 +24,13 @@ import org.jetbrains.kotlin.psi.KtValueArgumentList
 
 /**
  * `DsRawValue`: design values written as literals or built from raw parts instead of taken from the registry.
- * Generated token files never reach it: the adapter leaves them out of detekt's `--input`.
+ * Generated token files never reach it: the adapter leaves them out of detekt's `--input`. A file with a syntax error
+ * gets nothing: [ParseHealthAnalyzer] reports it, and the adapter runs it again on the next engine, whose findings
+ * replace this one's.
  */
 object RawValueAnalyzer {
     fun analyze(file: KtFile): List<Violation> {
+        if (firstErrorElement(file) != null) return emptyList()
         val found = mutableListOf<Violation>()
         fun flag(element: PsiElement) {
             found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text))

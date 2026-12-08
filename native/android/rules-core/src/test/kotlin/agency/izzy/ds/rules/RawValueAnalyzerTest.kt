@@ -10,7 +10,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class RawValueAnalyzerTest {
-    private fun flagged(code: String): List<String> = RawValueAnalyzer.analyze(parse(code)).map { it.element.text }
+    /** What the rule flags in [code], which must parse: a file with a syntax error would pass every `[]` test. */
+    private fun flagged(code: String): List<String> {
+        val file = parse(code)
+        assertEquals(emptyList(), ParseHealthAnalyzer.analyze(file).map { it.message }, "the fixture must parse")
+        return RawValueAnalyzer.analyze(file).map { it.element.text }
+    }
 
     @Test
     fun `flags raw literals`() {
@@ -487,8 +492,14 @@ class RawValueAnalyzerTest {
     fun `leaves a cycle of aliases unresolved`() {
         // test input: names that only name each other are no colour, whichever is asked first
         val code = """
-            fun f() { val a = b; val b = a; a.copy(0.5f); b.copy(0.6f) }
-            fun g() { val c = d.value; val d = c; c.copy(0.7f) }
+            data class Tint(val value: Float)
+            class Cycle {
+                val a: Tint = this.b
+                val b: Tint = this.a
+                val s: State<Tint> = this.t
+                val t: State<Tint> = this.s
+                fun f() = listOf(a.copy(0.5f), b.copy(0.6f), s.value.copy(0.7f))
+            }
         """.trimIndent()
 
         assertEquals(emptyList(), flagged(code))
@@ -535,14 +546,15 @@ class RawValueAnalyzerTest {
         val code = """
             val a = keyframes<Float> { this.durationMillis = 300 }
             val b = keyframes<Float>(({ delayMillis = 100 }))
-            val c = keyframes<Float>(init = (({ this@keyframes.durationMillis = 200 })))
+            val c = keyframes<Float>(init = (({ this.durationMillis = 200 })))
+            val h = keyframes<Float> { this@keyframes.delayMillis = 250 }
             val d = keyframes<Float> { this.delayMillis = 0 }
             val e = keyframes<Float> { config.durationMillis = 400 }
             val f = keyframes<Float> { with(other) { this.durationMillis = 500 } }
-            val g = keyframes<Float> { this@Outer.durationMillis = 600 }
+            class Outer { var durationMillis = 0; val g = keyframes<Float> { this@Outer.durationMillis = 600 } }
         """.trimIndent()
 
-        assertEquals(listOf("300", "100", "200"), flagged(code))
+        assertEquals(listOf("300", "100", "200", "250"), flagged(code))
     }
 
     @Test
@@ -583,5 +595,19 @@ class RawValueAnalyzerTest {
 
         assertEquals(emptyList(), flagged(foreign))
         assertEquals(listOf("Color(0xFF0A0B10)"), flagged(compose))
+    }
+
+    @Test
+    fun `leaves a file this parser cannot read to the engine that runs it again`() {
+        // test input: one broken function between two that the parser recovers
+        val code = """
+            fun ok() = 12.dp
+            fun broken() { val x = }
+            fun later() = 13.sp
+        """.trimIndent()
+        val file = parse(code)
+
+        assertEquals(listOf(RuleIds.UNPARSABLE), ParseHealthAnalyzer.analyze(file).map { it.ruleId })
+        assertEquals(emptyList(), RawValueAnalyzer.analyze(file))
     }
 }
