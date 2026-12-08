@@ -251,3 +251,30 @@ describe('K12: locale ids without regard to case', () => {
     expect(m.configs.find((c) => c.config.locale === 'pt-BR')!.qualifier).toBe('pt-rBR');
   });
 });
+
+// The second review of PR #101 (M04, M08).
+describe('M04: script and region are read from their BCP 47 positions, never from an extension', () => {
+  it.each([
+    // [test input, canonical, qualifier, direction]
+    ['ar-EG-u-nu-latn', 'ar-EG-u-nu-latn', 'b+ar+EG+u+nu+latn', 'rtl'], // Arabic with Latin digits
+    ['AR-eg-U-NU-LATN', 'ar-EG-u-nu-latn', 'b+ar+EG+u+nu+latn', 'rtl'],
+    ['sr-Latn-RS-u-ca-gregory', 'sr-Latn-RS-u-ca-gregory', 'b+sr+Latn+RS+u+ca+gregory', 'ltr'],
+    ['ar-x-latn', 'ar-x-latn', 'b+ar+x+latn', 'rtl'], // private use
+    ['en-x-Arab-GB', 'en-x-arab-gb', 'b+en+x+arab+gb', 'ltr'],
+    ['az-Arab-t-ru-cyrl', 'az-Arab-t-ru-cyrl', 'b+az+Arab+t+ru+cyrl', 'rtl'],
+  ])('%s', (tag, canonical, qualifier, direction) => {
+    expect([canonicalLocale(tag), androidQualifier(tag), directionOf(tag)]).toEqual([canonical, qualifier, direction]);
+  });
+
+  it('keeps the tag as written: no CLDR alias replaces a subtag', () => {
+    expect(canonicalLocale('iw')).toBe('iw');
+    expect(canonicalLocale('sh')).toBe('sh');
+  });
+
+  it('reaches the matrix keys, the JSON qualifier and the Kotlin preview', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), androidConfig({ locales: ['en', 'ar-EG-u-nu-latn'] }), options()); // test input
+    const row = m.configs.find((c) => c.key === 'izzy.dark.rtl.default.ar-EG-u-nu-latn')!;
+    expect(row.qualifier).toBe('b+ar+EG+u+nu+latn');
+    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain('@Preview(name = "izzy.dark.rtl.default.ar-EG-u-nu-latn", group = "izzy/dark", locale = "b+ar+EG+u+nu+latn"');
+  });
+});

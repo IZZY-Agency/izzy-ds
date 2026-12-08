@@ -85,16 +85,24 @@ function subtags(bcp47: string): string[] {
   return parts;
 }
 
-/** The canonical spelling: language lowercase, script title case, region uppercase, the rest lowercase ('EN-xa' → 'en-XA'). */
+const SCRIPT = /^[A-Za-z]{4}$/;
+const REGION = /^(?:[A-Za-z]{2}|\d{3})$/;
+
+/**
+ * The canonical spelling: language lowercase, script title case, region uppercase, the rest lowercase ('EN-xa' →
+ * 'en-XA'). A script or a region is one only in its BCP 47 position, right after the language: the subtags of an
+ * extension or of private use ('ar-EG-u-nu-latn') are neither. Only the case changes: Intl.Locale would also replace
+ * subtags from CLDR's alias data ('sh' → 'sr-Latn'), so it is not used here.
+ */
 export function canonicalLocale(bcp47: string): string {
-  return subtags(bcp47)
-    .map((p, i) => {
-      if (i === 0) return p.toLowerCase();
-      if (/^[A-Za-z]{4}$/.test(p)) return p[0]!.toUpperCase() + p.slice(1).toLowerCase();
-      if (/^(?:[A-Za-z]{2}|\d{3})$/.test(p)) return p.toUpperCase();
-      return p.toLowerCase();
-    })
-    .join('-');
+  const [language, ...rest] = subtags(bcp47).map((p) => p.toLowerCase());
+  let i = 0;
+  if (SCRIPT.test(rest[i] ?? '')) {
+    rest[i] = rest[i]![0]!.toUpperCase() + rest[i]!.slice(1);
+    i += 1;
+  }
+  if (REGION.test(rest[i] ?? '')) rest[i] = rest[i]!.toUpperCase();
+  return [language, ...rest].join('-');
 }
 
 /**
@@ -112,7 +120,7 @@ export function androidQualifier(bcp47: string): string {
 /** Layout direction: from the script when the tag names one ('az-Arab' rtl, 'uz-Latn' ltr), else from the language. */
 export function directionOf(locale: string): 'ltr' | 'rtl' {
   const parts = canonicalLocale(locale).split('-');
-  const script = parts.slice(1).find((p) => /^[A-Z][a-z]{3}$/.test(p));
+  const script = SCRIPT.test(parts[1] ?? '') ? parts[1] : undefined;
   if (script !== undefined) return RTL_SCRIPTS.includes(script) ? 'rtl' : 'ltr';
   return RTL_LANGUAGES.includes(parts[0]!) ? 'rtl' : 'ltr';
 }
