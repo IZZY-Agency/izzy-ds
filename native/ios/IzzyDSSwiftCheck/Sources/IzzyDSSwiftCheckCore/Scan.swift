@@ -304,7 +304,9 @@ private func readLiteral(_ expr: ExprSyntax) -> NumberRead {
 
 /// A number literal, or, with `division`, `a / b` of two of them (`120/255`): Swift types both operands as the
 /// argument's floating-point type, so the value is the real quotient. With `float`, the argument's type is `Float`
-/// (`#colorLiteral`'s initialiser), so each literal and the quotient are rounded to `Float` as Swift computes them.
+/// (`#colorLiteral`'s initialiser), so each literal is parsed from its decimal text straight to `Float` (never through
+/// `Double`, which can land on a midpoint between two Floats and round the other way: review codex-2, M02) and the
+/// quotient is computed in `Float`, as Swift does.
 func readNumber(_ expr: ExprSyntax, division: Bool, float: Bool = false) -> NumberRead {
     let expr = unwrapParens(expr)
     if division, let sequence = expr.as(SequenceExprSyntax.self), sequence.elements.count == 3 {
@@ -314,7 +316,7 @@ func readNumber(_ expr: ExprSyntax, division: Bool, float: Bool = false) -> Numb
             switch (left, right) {
             case (.value(let a, _), .value(let b, _)):
                 guard b != 0 else { return .skip("a division by zero") }
-                let q = float ? Double(Float(a) / Float(b)) : a / b
+                let q = float ? Double(floatOf(left)! / floatOf(right)!) : a / b
                 return .value(q, "\(q)")
             case (.skip(let reason), _), (_, .skip(let reason)):
                 return .skip(reason)
@@ -324,11 +326,17 @@ func readNumber(_ expr: ExprSyntax, division: Bool, float: Bool = false) -> Numb
         }
     }
     let read = readLiteral(expr)
-    if float, case .value(let v, _) = read {
-        let rounded = Double(Float(v))
+    if float, let f = floatOf(read) {
+        let rounded = Double(f)
         return .value(rounded, "\(rounded)")
     }
     return read
+}
+
+/// A literal's value parsed from its canonical decimal text as `Float`.
+private func floatOf(_ read: NumberRead) -> Float? {
+    guard case .value(_, let text) = read else { return nil }
+    return Float(text)
 }
 
 // MARK: - the literal scanner
@@ -363,6 +371,7 @@ private final class LiteralScanner: SyntaxVisitor {
     var skipped: [(Int, ScanSkip)] = []
     /// How many `#if` blocks enclose the current node.
     private var conditional = 0
+    private static let trailingClosureReason = "a colour with a trailing closure isn't the framework's red, green, blue signature; not imported"
     private static let conditionalReason = "inside a conditional compilation block (#if), which may not be compiled; not imported"
 
     init(source: SourceFile) {
@@ -406,6 +415,10 @@ private final class LiteralScanner: SyntaxVisitor {
 
     override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
         if node.macroName.text == "colorLiteral" {
+            if node.trailingClosure != nil || !node.additionalTrailingClosures.isEmpty {
+                skip(node, Self.trailingClosureReason)
+                return .visitChildren
+            }
             color(node, Array(node.arguments), space: "srgb", alphaLabel: "alpha", alphaDefault: nil, float: true)
         }
         return .visitChildren
@@ -457,6 +470,8 @@ private final class LiteralScanner: SyntaxVisitor {
         if labels.contains("hue") { return skip(node, "a hue, saturation and brightness colour isn't read; not imported") }
         // `Color("Name")`, `Color(uiColor:)`, `UIColor(named:)`: no components, not a value.
         guard !labels.isDisjoint(with: colorLabels) else { return }
+        // A trailing closure is an argument the framework's signatures don't take: a project's own initialiser.
+        if node.trailingClosure != nil || !node.additionalTrailingClosures.isEmpty { return skip(node, Self.trailingClosureReason) }
         var space = "srgb"
         if uikit {
             if labels.contains("displayP3Red") { space = "display-p3" }
@@ -499,12 +514,23 @@ private final class LiteralScanner: SyntaxVisitor {
                 return skip(node, "\(label) \(argument.expression.trimmedDescription) is not a number literal; not imported")
             }
         }
-        // The receiver of `.opacity(…)`, looking through parentheses: `(Color(…)).opacity(0.5)`.
+        // The receiver of `.opacity(…)`, looking through parentheses, casts (`as`, `as!`, `as?`) and the `?` or `!`
+        // after them: `(Color(…) as Color).opacity(0.5)`, `(Color(…) as? Color)?.opacity(0.5)` (review codex-2, M03).
         var receiver = Syntax(node)
-        while let element = receiver.parent?.as(LabeledExprSyntax.self), element.label == nil,
-              let list = element.parent?.as(LabeledExprListSyntax.self), list.count == 1,
-              let tuple = list.parent?.as(TupleExprSyntax.self) {
-            receiver = Syntax(tuple)
+        while true {
+            if let element = receiver.parent?.as(LabeledExprSyntax.self), element.label == nil,
+               let list = element.parent?.as(LabeledExprListSyntax.self), list.count == 1,
+               let tuple = list.parent?.as(TupleExprSyntax.self) {
+                receiver = Syntax(tuple)
+            } else if let list = receiver.parent?.as(ExprListSyntax.self), list.count == 3, list.first?.id == receiver.id,
+                      list.dropFirst().first?.is(UnresolvedAsExprSyntax.self) == true,
+                      let sequence = list.parent?.as(SequenceExprSyntax.self) {
+                receiver = Syntax(sequence)
+            } else if let parent = receiver.parent, parent.is(OptionalChainingExprSyntax.self) || parent.is(ForceUnwrapExprSyntax.self) {
+                receiver = parent
+            } else {
+                break
+            }
         }
         if let member = receiver.parent?.as(MemberAccessExprSyntax.self), member.base?.id == receiver.id,
            member.declName.baseName.text == "opacity" {

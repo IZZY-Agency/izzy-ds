@@ -408,4 +408,41 @@ private func skipLines(_ file: ScanFile) -> [Int] { file.skipped.map(\.line) }
         #expect(bad.status == 2)
         #expect(bad.stderr.hasPrefix("izzy-ds-swift-check: malformed request"))
     }
+
+    @Test func colorLiteralComponentsAreParsedStraightToFloat() throws { // review codex-2, M02
+        // test input: 0.4999999850988388 rounds to the Float just below 0.5 when parsed as a Float; through a Double
+        // it lands on the midpoint between two Floats and rounds up to 0.5 (the byte 80 instead of 7f).
+        let file = try scanOne("""
+        let a = #colorLiteral(red: 0.4999999850988388, green: 0.499999999, blue: 0.4999999850988388/1, alpha: 1)
+        """)
+        let components = try #require(file.values.first?.color?.components)
+        #expect(components == [Double(Float("0.4999999850988388")!), 0.5, Double(Float("0.4999999850988388")! / Float(1))])
+        #expect(components.map { Int(($0 * 255).rounded()) } == [0x7f, 0x80, 0x7f])
+    }
+
+    @Test func aCastDoesNotHideOpacity() throws { // review codex-2, M03
+        let file = try scanOne("""
+        let a = (Color(red: 1, green: 0, blue: 0) as Color).opacity(0.5)
+        let b = ((SwiftUI.Color(red: 1, green: 0, blue: 0) as SwiftUI.Color)).opacity(0.5)
+        let c = (Color(red: 1, green: 0, blue: 0) as! Color).opacity(0.5)
+        let d = (Color(red: 1, green: 0, blue: 0) as? Color)?.opacity(0.5)
+        let e = Color(red: 0, green: 0, blue: 1) as Color
+        """)
+        #expect(file.values.map(\.line) == [5])
+        #expect(skipLines(file) == [1, 2, 3, 4])
+        #expect(file.skipped.allSatisfy { $0.reason.contains(".opacity") })
+    }
+
+    @Test func aColourCallWithATrailingClosureIsSkipped() throws { // review codex-2, M04
+        let file = try scanOne("""
+        let a = SwiftUI.Color(red: 1, green: 0, blue: 0) { 0 }
+        let b = Color(red: 1, green: 0, blue: 0) { 0 } other: { 1 }
+        let c = UIColor(red: 1, green: 0, blue: 0, alpha: 1) { 0 }
+        let d = #colorLiteral(red: 1, green: 0, blue: 0, alpha: 1) { 0 }
+        let e = Color(red: 1, green: 0, blue: 0)
+        """)
+        #expect(file.values.map(\.line) == [5])
+        #expect(skipLines(file) == [1, 2, 3, 4])
+        #expect(file.skipped.allSatisfy { $0.reason.contains("trailing closure") })
+    }
 }
