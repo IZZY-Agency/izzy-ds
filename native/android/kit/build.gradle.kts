@@ -83,6 +83,7 @@ sourceSets.main {
 
 tasks.test {
     // Each fixture build runs in a TestKit Gradle of its own under build/; it needs the Android SDK (ANDROID_HOME).
+    systemProperty("izzyds.kitTest.kitDir", layout.projectDirectory.asFile.absolutePath)
     systemProperty("izzyds.kitTest.fixtures", layout.projectDirectory.dir("src/test/fixtures").asFile.absolutePath)
     systemProperty("izzyds.kitTest.work", layout.buildDirectory.dir("fixture-runs").get().asFile.absolutePath)
     systemProperty("izzyds.kitTest.testKitDir", layout.buildDirectory.dir("testkit").get().asFile.absolutePath)

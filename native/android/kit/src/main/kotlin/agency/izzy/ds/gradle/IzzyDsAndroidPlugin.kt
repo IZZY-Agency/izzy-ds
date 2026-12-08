@@ -197,7 +197,9 @@ internal class KitProperties(private val props: Properties) {
         fun load(): KitProperties {
             val stream = IzzyDsAndroidPlugin::class.java.getResourceAsStream("/agency/izzy/ds/gradle/izzy-ds-kit.properties")
                 ?: error("the izzy-ds kit was built without izzy-ds-kit.properties")
-            return KitProperties(Properties().apply { stream.use { load(it) } })
+            // The kit build writes it as UTF-8 (its folder may hold any letter, P15); Properties.load(InputStream)
+            // would read ISO-8859-1.
+            return KitProperties(Properties().apply { stream.reader(Charsets.UTF_8).use { load(it) } })
         }
     }
 }

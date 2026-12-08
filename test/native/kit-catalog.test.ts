@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -31,6 +32,20 @@ describe('the Android kit catalog', () => {
     // the catalog is rendered at install, not copied
     expect(files).not.toContain('gradle/libs.versions.toml');
     for (const f of files) expect(f).not.toMatch(/^(build|\.gradle|\.kotlin|src\/test)\//);
+  });
+
+  // P19: every tracked kit file either ships or is left out on purpose, so a new file can't be forgotten.
+  it('kit-files.json ships every tracked kit file except the explicit exclusions', async () => {
+    const NOT_SHIPPED = [
+      /^src\/test\//, // the kit's own tests and fixtures
+      /^gradle\/libs\.versions\.toml$/, // rendered by renderKitCatalog at install, never copied
+    ];
+    const tracked = execFileSync('git', ['ls-files', '-z', '--', KIT], { cwd: ROOT, encoding: 'utf8' })
+      .split('\0')
+      .filter((f) => f !== '')
+      .map((f) => f.slice(KIT.length + 1));
+    const expected = tracked.filter((f) => !NOT_SHIPPED.some((re) => re.test(f))).sort();
+    expect(await kitFiles(`${ROOT}${KIT}`)).toEqual(expected);
   });
 
   it('no shipped kit file holds a machine path or a user name', async () => {
