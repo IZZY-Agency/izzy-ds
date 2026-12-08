@@ -13,7 +13,7 @@ import type { Dirent } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { readTextCapped, resolveInside } from '../../core/safe-fs.js';
+import { readBytesCapped, readTextCapped, resolveInside } from '../../core/safe-fs.js';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
 
 /** A run id: what -Pizzyds.run carries and the run folder's name. */
@@ -50,6 +50,10 @@ export interface RenderUnitResult {
   // `path`: this run's capture, relative to the run folder; `roborazzi`: the JVM run's verdict, null on the emulator
   screenshot: { path: string; roborazzi: RoborazziVerdict | null } | null;
   a11y: AtfResult[] | null; // null: ATF did not run (izzyds.a11y=off, or unavailable)
+  // ATF's own evidence that it ran on the screen: whether its run over the view hierarchy completed, and how many checks
+  // it ran there (the applicable checks it evaluated, suppressed ones included). Both null exactly when a11y is null.
+  a11yCompleted: boolean | null;
+  a11yChecksRun: number | null;
   pseudoApplied: boolean | null; // for en-XA / ar-XB configs: whether the pseudo-locale canary resolved; null otherwise
   error: string | null; // the throwable's text when rendering this unit failed
 }
@@ -92,8 +96,13 @@ export const renderUnitResultSchema = z.strictObject({
   matrixKey: text,
   screenshot: z.strictObject({ path: text, roborazzi: verdictSchema.nullable() }).nullable(),
   a11y: z.array(atfResultSchema).nullable(),
+  a11yCompleted: z.boolean().nullable(),
+  a11yChecksRun: z.number().int().min(0).nullable(),
   pseudoApplied: z.boolean().nullable(),
   error: z.string().nullable(),
+}).refine((r) => (r.a11y === null) === (r.a11yCompleted === null) && (r.a11y === null) === (r.a11yChecksRun === null), {
+  message: 'a11y, a11yCompleted and a11yChecksRun are null together or not at all',
+  path: ['a11y'],
 }) satisfies z.ZodType<RenderUnitResult>;
 
 export const plannedRunSchema = z.strictObject({
@@ -243,7 +252,7 @@ export async function readRunFolder(
   return read;
 }
 
-export type Checked = { ok: true; file: string } | { ok: false; detail: string };
+export type Checked = { ok: true; file: string } | { ok: false; detail: string; missing?: true };
 
 /** A screenshot path from a result: a PNG file inside the run folder `dir`; `file` is relative to that folder. */
 export async function screenshotFile(root: string, dir: string, reported: string): Promise<Checked> {
@@ -255,7 +264,32 @@ export async function screenshotFile(root: string, dir: string, reported: string
   if (found.kind === 'missing') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is missing` };
   if (found.kind === 'unresolvable') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} can't be resolved: ${found.detail}` };
   if (!/\.png$/i.test(found.file)) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a .png file` };
+  const png = await readBytesCapped(root, `${dir}/${found.file}`, MAX_PNG);
+  if (png.tooLarge) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is larger than ${MAX_PNG} bytes; not read` };
+  const why = notPng(png.bytes);
+  if (why !== null) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a PNG image (${why})` };
   return { ok: true, file: found.file };
+}
+
+/** The largest capture read (a full-screen capture at the largest text size is well under it). */
+export const MAX_PNG = 16 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const IEND = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]; // the empty IEND chunk with its CRC
+
+/**
+ * Why `b` is not a whole PNG file, or null: the signature, then an IHDR chunk (length 13) with a non-zero width and
+ * height, and the IEND chunk at the very end (PNG spec, ISO/IEC 15948 §5.2, §11.2.2, §11.2.5), so a file cut short is
+ * caught too. The pixels are not decoded: the kit has no PNG library and the check needs none.
+ */
+export function notPng(b: Uint8Array): string | null {
+  if (b.length === 0) return 'an empty file';
+  if (b.length < 8 + 25 + 12 || !PNG_SIGNATURE.every((x, i) => b[i] === x)) return b.length < 8 + 25 + 12 && PNG_SIGNATURE.every((x, i) => b[i] === x) ? 'cut short' : 'no PNG signature';
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (view.getUint32(8) !== 13 || String.fromCharCode(...b.subarray(12, 16)) !== 'IHDR') return 'no IHDR chunk first';
+  if (view.getUint32(16) === 0 || view.getUint32(20) === 0) return 'a width or height of 0';
+  const end = b.subarray(b.length - 12);
+  if (!IEND.every((x, i) => end[i] === x)) return 'cut short: it does not end with the IEND chunk';
+  return null;
 }
 
 /** A path Roborazzi reported (absolute, or relative to the module folder `moduleAbs`): a file in the repository. */
@@ -264,7 +298,9 @@ export async function reportedRepoFile(root: string, moduleAbs: string, reported
   if (abs.kind === 'unresolvable') return { ok: false, detail: abs.detail };
   const found = await resolveToolPath(root, abs.path);
   if (found.kind === 'file') return { ok: true, file: found.file };
-  if (found.kind === 'outside-root') return { ok: false, detail: `${JSON.stringify(reported)} is outside the repository` };
-  if (found.kind === 'missing') return { ok: false, detail: `${JSON.stringify(reported)} is missing` };
+  const rel = path.relative(root, abs.path);
+  const outside = rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  if (found.kind === 'outside-root' || (found.kind === 'missing' && outside)) return { ok: false, detail: `${JSON.stringify(reported)} is outside the repository` };
+  if (found.kind === 'missing') return { ok: false, detail: `${JSON.stringify(reported)} is missing`, missing: true };
   return { ok: false, detail: found.detail };
 }

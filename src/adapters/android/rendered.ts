@@ -22,6 +22,7 @@ import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
   RUN_ID,
+  type Checked,
   emptyRead,
   entryKey,
   readRunFolder,
@@ -480,6 +481,21 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         const shot = await screenshotFile(root, runDir, r.screenshot.path);
         if (!shot.ok) return err(shot.detail);
         if (verdict.type === 'recorded') return err('Roborazzi recorded a golden instead of comparing; the stage runs compareRoborazzi, which never records: check the kit and roborazzi.* Gradle properties');
+        // every path Roborazzi reported must lie in the repository; unchanged needs its golden to exist (Roborazzi 1.77.0's
+        // CaptureResult.Unchanged always carries goldenFile); added expects its golden missing
+        const checked = new Map<'golden' | 'actual' | 'compare', Checked>();
+        for (const which of ['golden', 'actual', 'compare'] as const) {
+          const p = verdict[which];
+          if (p === null) continue;
+          const f = await reportedRepoFile(root, moduleAbs, p);
+          if (!f.ok && f.missing !== true) return err(`Roborazzi's ${which} path ${f.detail}`);
+          checked.set(which, f);
+        }
+        if (verdict.type === 'unchanged') {
+          const g = checked.get('golden');
+          if (g === undefined) return err('Roborazzi reported unchanged with no golden path, so there is nothing the capture was compared with');
+          if (!g.ok) return err(`Roborazzi reported unchanged, but its golden ${g.detail}`);
+        }
         if (!inCi) {
           const local = verdict.type === 'unchanged' ? 'unchanged' : verdict.type === 'changed' ? `changed ${verdict.diffPercentage ?? '?'}%` : 'no golden';
           return notRun(`local preview: ${local}`);
@@ -528,11 +544,18 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         const shot = await screenshotFile(root, folder, r.screenshot.path);
         return shot.ok ? pass() : err(shot.detail);
       }
+      // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       if (r.a11y === null) return err('the emulator run wrote no ATF results (a11y is null), so nothing was checked');
+      if (r.a11yCompleted !== true) return err('ATF did not complete on the screen (a11yCompleted is false), so this unit is not verified');
+      if (r.a11yChecksRun === 0) return err('ATF ran no check on the screen (a11yChecksRun is 0), so nothing was verified; check that the kit runs the ATF check set on the gallery screen');
       const notRunChecks = [...new Set(r.a11y.filter((a) => a.type === 'NOT_RUN').map((a) => a.check))];
       if (notRunChecks.length > 0) return err(`ATF reported NOT_RUN for ${notRunChecks.join(', ')}: a check that should have run did not, so this unit is not verified`);
       const findings = atfFindings(r, e, options.a11yFailOn);
-      return findings.length > 0 ? { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment' } : pass();
+      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment' };
+      if (r.a11y.length > 0 && r.a11y.every((a) => a.type === 'SUPPRESSED')) {
+        return notRun(`every result ATF reported on the screen was suppressed (${r.a11y.length}), so nothing on it is verified; review the kit's ATF suppressions`);
+      }
+      return pass();
     };
 
     const out: CheckUnitResult[] = [];

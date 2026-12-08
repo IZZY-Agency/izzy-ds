@@ -28,6 +28,8 @@ const result = (over: Partial<RenderUnitResult> = {}): RenderUnitResult => ({
   matrixKey: 'izzy.dark.ltr.default.en',
   screenshot: { path: 'screenshots/Button/default/izzy.dark.ltr.default.en.png', roborazzi: { type: 'unchanged', diffPercentage: null, golden: null, actual: null, compare: null } },
   a11y: [],
+  a11yCompleted: true,
+  a11yChecksRun: 12,
   pseudoApplied: null,
   error: null,
   ...over,
@@ -130,7 +132,8 @@ describe('readRunFolder', () => {
 describe('screenshotFile', () => {
   it('accepts a PNG inside the run folder', async () => {
     const root = tempDir('izzy-rr-');
-    put(root, 'run/shots/a.png', 'png');
+    mkdirSync(path.join(root, 'run/shots'), { recursive: true });
+    writeFileSync(path.join(root, 'run/shots/a.png'), readFileSync(path.join(FIXTURE, 'capture.png')));
     expect(await screenshotFile(root, 'run', 'shots/a.png')).toEqual({ ok: true, file: 'shots/a.png' });
   });
 

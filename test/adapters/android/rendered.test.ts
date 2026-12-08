@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -39,6 +39,7 @@ interface Scenario {
   jvmExit?: number | null;
   jvmTimedOut?: boolean;
   emu?: { units: Unit[]; planned?: Unit[] };
+  emuExtra?: (dir: string, run: string) => void;
   emuExit?: number;
   emuTimedOut?: boolean;
   devices?: string;
@@ -49,18 +50,27 @@ const writeJson = (file: string, value: unknown) => {
   writeFileSync(file, JSON.stringify(value));
 };
 
-function writeRun(dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][]) {
+// a real 2×2 PNG (test/fixtures/android/rendered/example/capture.png), the kind of file a capture is
+const PNG = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/rendered/example/capture.png'));
+// where the tests keep goldens, relative to the module folder `app` (test input; Roborazzi reports module-relative paths)
+const goldenOf = (u: Unit) => `src/test/screenshots/${u.component}.${u.state}.${u.key}.png`;
+
+function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][]) {
   const p = planned ?? units;
   writeJson(path.join(dir, 'planned-0001.json'), { version: 1, run, engine, planned: p.map((u) => ({ component: u.component, state: u.state, matrixKey: u.key })) });
   if (gallery !== undefined) writeJson(path.join(dir, 'gallery-0001.json'), { version: 1, run, entries: gallery.map(([component, state]) => ({ component, state })) });
   for (const u of units) {
     const shot = `shots/${u.component}/${u.state}/${u.key}.png`;
     mkdirSync(path.dirname(path.join(dir, shot)), { recursive: true });
-    writeFileSync(path.join(dir, shot), 'png'); // test input: not a real image; the stage checks only where it is
+    writeFileSync(path.join(dir, shot), PNG);
+    if (engine === 'jvm') {
+      mkdirSync(path.dirname(path.join(root, 'app', goldenOf(u))), { recursive: true });
+      writeFileSync(path.join(root, 'app', goldenOf(u)), PNG);
+    }
     const result: RenderUnitResult = {
       version: 1, run, engine, component: u.component, state: u.state, matrixKey: u.key,
-      screenshot: { path: shot, roborazzi: engine === 'jvm' ? robo('unchanged') : null },
-      a11y: [], pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
+      screenshot: { path: shot, roborazzi: engine === 'jvm' ? robo('unchanged', null, { golden: goldenOf(u), actual: goldenOf(u).replace(/\.png$/, '_actual.png'), compare: goldenOf(u).replace(/\.png$/, '_compare.png') }) : null },
+      a11y: [], a11yCompleted: true, a11yChecksRun: 12, pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
       ...u.over,
     };
     writeJson(path.join(dir, 'results', u.component, u.state, `${u.key}.json`), result);
@@ -85,13 +95,15 @@ function fakeRunner(root: string, s: Scenario) {
     if (args.some((a) => a.includes(':compareRoborazzi'))) {
       if (s.jvmExit !== undefined || s.jvmTimedOut) return { code: s.jvmExit ?? null, stdout: Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'), stderr: 'FAILURE: Build failed', timedOut: s.jvmTimedOut ?? false };
       const dir = path.join(arg(args, '-Pizzyds.out')!, runId);
-      if (s.jvm !== undefined && !s.jvm.skipPlanned) writeRun(dir, runId, 'jvm', s.jvm.units, s.jvm.planned, s.jvm.gallery);
+      if (s.jvm !== undefined && !s.jvm.skipPlanned) writeRun(root, dir, runId, 'jvm', s.jvm.units, s.jvm.planned, s.jvm.gallery);
       s.jvm?.extra?.(dir, runId);
       return ok('BUILD SUCCESSFUL');
     }
     if (args.some((a) => a.includes(':connected'))) {
       if (s.emuExit !== undefined || s.emuTimedOut) return { code: s.emuExit ?? null, stdout: 'tests failed', stderr: '', timedOut: s.emuTimedOut ?? false };
-      if (s.emu !== undefined) writeRun(path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId), runId, 'emulator', s.emu.units, s.emu.planned);
+      const emuDir = path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId);
+      if (s.emu !== undefined) writeRun(root, emuDir, runId, 'emulator', s.emu.units, s.emu.planned);
+      s.emuExtra?.(emuDir, runId);
       return ok('BUILD SUCCESSFUL');
     }
     throw new Error(`unexpected call ${cmd} ${args.join(' ')}`);
@@ -211,7 +223,7 @@ describe('runAndroidRendered', () => {
     const units = fullUnits('pr').map((u) =>
       u.key !== PR_KEY ? u
         : u.state === 'default'
-          ? { ...u, over: { screenshot: { path: `shots/Button/default/${PR_KEY}.png`, roborazzi: robo('changed', 1.25) }, a11y: null } }
+          ? { ...u, over: { screenshot: { path: `shots/Button/default/${PR_KEY}.png`, roborazzi: robo('changed', 1.25) }, a11y: null, a11yCompleted: null, a11yChecksRun: null } }
           : { ...u, over: { screenshot: { path: `shots/Button/disabled/${PR_KEY}.png`, roborazzi: robo('added') } } },
     );
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
@@ -337,14 +349,14 @@ describe('runAndroidRendered', () => {
     const root = project();
     const units = fullUnits('pr');
     // an earlier run r0 left a full set in the cache; the emulator output folder keeps r0's results too
-    writeRun(path.join(root, RENDERED_CACHE, 'r0'), 'r0', 'jvm', units, undefined, galleryOf());
-    writeRun(path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds/r0'), 'r0', 'emulator', units, undefined);
+    writeRun(root, path.join(root, RENDERED_CACHE, 'r0'), 'r0', 'jvm', units, undefined, galleryOf());
+    writeRun(root, path.join(root, 'app', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds/r0'), 'r0', 'emulator', units, undefined);
     const missing = units.filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
     const f = fakeRunner(root, {
       jvm: {
         units: missing, planned: units, gallery: galleryOf(),
         // and a copy of r0's result for the one unit this run did not write, in this run's own folder
-        extra: (dir) => writeRun(path.join(dir, 'copied'), 'r0', 'jvm', [{ component: 'Button', state: 'disabled', key: PR_KEY }], []),
+        extra: (dir) => writeRun(root, path.join(dir, 'copied'), 'r0', 'jvm', [{ component: 'Button', state: 'disabled', key: PR_KEY }], []),
       },
       emu: { units: missing, planned: units },
     });
@@ -675,7 +687,7 @@ describe('runAndroidRendered', () => {
         let dir = '';
         const run: Runner = async (_cmd, args) => {
           dir = path.join(arg(args, '-Pizzyds.out')!, arg(args, '-Pizzyds.run')!);
-          writeRun(dir, path.basename(dir), 'jvm', fullUnits('pr'), undefined, galleryOf()); // a whole, passing run's files
+          writeRun(root, dir, path.basename(dir), 'jvm', fullUnits('pr'), undefined, galleryOf()); // a whole, passing run's files
           writeFileSync(path.join(dir, 'half-written.json'), '{"version":'); // test input
           return { stdout: '', stderr: '', ...failed };
         };
@@ -822,6 +834,66 @@ describe('runAndroidRendered', () => {
       const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
       const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
       expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/left out/) });
+    });
+  });
+  describe('what a pass needs (R01, R02, R03)', () => {
+    const one = (over: Partial<RenderUnitResult>, state = 'disabled') => fullUnits('pr').map((u) => (u.state === state && u.key === PR_KEY ? { ...u, over } : u));
+    const shotPath = `shots/Button/disabled/${PR_KEY}.png`;
+
+    it('an a11y result with no check run is an error; suppressed-only is not-run; a completed clean run passes', async () => {
+      const cases: [Partial<RenderUnitResult>, Record<string, unknown>][] = [
+        [{ a11y: [], a11yChecksRun: 0 }, { outcome: 'error', detail: expect.stringMatching(/ran no check/) }],
+        [{ a11y: [], a11yCompleted: false }, { outcome: 'error', detail: expect.stringMatching(/did not complete/) }],
+        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', element: 'ds.button', message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
+        [{ a11y: [], a11yCompleted: true, a11yChecksRun: 7 }, { outcome: 'pass' }],
+      ];
+      for (const [over, want] of cases) {
+        const root = project();
+        const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: one(over) } });
+        const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+        expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject(want);
+      }
+    });
+
+    it('a zero-byte, plain-text or truncated screenshot is an error on both engines', async () => {
+      const EMU = { ...MATRIX, configs: MATRIX.configs.map((c) => (c.key === PR_KEY ? { ...c, screenshotEngine: 'emulator' as const } : c)) };
+      for (const bytes of [Buffer.alloc(0), Buffer.from('png\n'), PNG.subarray(0, 40)]) { // test inputs
+        for (const engine of ['jvm', 'emulator'] as const) {
+          const root = project({ matrix: engine === 'jvm' ? MATRIX : EMU });
+          const extra = (dir: string) => writeFileSync(path.join(dir, shotPath), bytes);
+          const jvmUnits = engine === 'jvm' ? fullUnits('pr') : fullUnits('pr').filter((u) => u.key !== PR_KEY);
+          const f = fakeRunner(root, { jvm: { units: jvmUnits, gallery: galleryOf(), ...(engine === 'jvm' ? { extra } : {}) }, emu: { units: fullUnits('pr') }, ...(engine === 'emulator' ? { emuExtra: extra } : {}) });
+          const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+          expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/not a PNG/) });
+        }
+      }
+    });
+
+    it('unchanged passes only with a golden that exists inside the repository', async () => {
+      const root0 = project();
+      const outside = path.join(path.dirname(root0), `outside-${path.basename(root0)}.png`);
+      writeFileSync(outside, PNG); // test input: a real file outside the repository
+      const cases: [ReturnType<typeof robo>, RegExp][] = [
+        [robo('unchanged'), /no golden/],
+        [robo('unchanged', null, { golden: 'src/test/screenshots/missing.png', actual: 'a.png', compare: 'c.png' }), /missing/],
+        [robo('unchanged', null, { golden: outside, actual: 'a.png', compare: 'c.png' }), /outside the repository/],
+        [robo('added', null, { golden: outside.replace(/\.png$/, '-new.png'), actual: 'a.png', compare: 'c.png' }), /outside the repository/],
+        [robo('changed', 2, { golden: 'src/test/screenshots/Button.disabled.png', actual: '../../elsewhere/a.png', compare: 'c.png' }), /outside the repository/],
+      ];
+      for (const [verdict, why] of cases) {
+        const root = project();
+        const f = fakeRunner(root, { jvm: { units: one({ screenshot: { path: shotPath, roborazzi: verdict } }), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+        const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+        expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(why) });
+      }
+    });
+
+    it('added with its golden missing inside the repository is the missing-golden finding', async () => {
+      const root = project();
+      const verdict = robo('added', null, { golden: 'src/test/screenshots/new.png', actual: 'a.png', compare: 'c.png' });
+      const f = fakeRunner(root, { jvm: { units: one({ screenshot: { path: shotPath, roborazzi: verdict } }), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.findings[0]?.rule).toBe('android/screenshot-missing-golden');
     });
   });
 });

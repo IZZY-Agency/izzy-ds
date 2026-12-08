@@ -23,6 +23,8 @@
       "message": "test input: this item's height is 30dp; consider making it at least 48dp"
     }
   ],
+  "a11yCompleted": true,
+  "a11yChecksRun": 14,
   "pseudoApplied": true,
   "error": null
 }

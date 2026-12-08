@@ -85,7 +85,7 @@ describe('collectEmulatorResults', () => {
   // test input
   const res = (run: string) => ({
     version: 1, run, engine: 'emulator', component: 'Button', state: 'default', matrixKey: 'izzy.dark.ltr.default.en',
-    screenshot: null, a11y: [], pseudoApplied: null, error: null,
+    screenshot: null, a11y: [], a11yCompleted: true, a11yChecksRun: 12, pseudoApplied: null, error: null,
   });
 
   it("reads only this run's folder; an earlier run's folder beside it is never read", async () => {
