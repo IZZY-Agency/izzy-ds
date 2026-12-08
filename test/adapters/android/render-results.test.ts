@@ -84,14 +84,23 @@ describe('readRunFolder', () => {
     expect(read.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.[0]).toMatch(/run "r0", not this run "r1"/);
   });
 
-  it('a file older than the run is an error for its unit', async () => {
+  it('a file of this run is believed whatever its modification time: provenance is the run folder, not a clock (R12)', async () => {
     const root = tempDir('izzy-rr-');
     put(root, 'run/Button/default/k.json', result());
-    const old = new Date(Date.now() - 3_600_000);
+    const old = new Date(Date.now() - 3_600_000); // test input: a clock that stepped back, or a coarse timestamp
     utimesSync(path.join(root, 'run/Button/default/k.json'), old, old);
-    const read = await readRunFolder(root, 'run', 'r1', 'jvm', { notBefore: Date.now() - 60_000 });
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.results.size).toBe(1);
+    expect(read.unitProblems.size).toBe(0);
+  });
+
+  it('a run folder that is a link is not read (R07)', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, 'elsewhere/Button/default/k.json', result());
+    symlinkSync(path.join(root, 'elsewhere'), path.join(root, 'run'));
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
     expect(read.results.size).toBe(0);
-    expect(read.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.[0]).toMatch(/older than this run/);
+    expect(read.problems.join('\n')).toMatch(/is a link/);
   });
 
   it('a result that does not match the schema is an error for the unit it names; an unreadable one for the run', async () => {

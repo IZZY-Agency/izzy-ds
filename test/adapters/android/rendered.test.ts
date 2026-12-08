@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -12,7 +12,7 @@ import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { RUN_ID, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { EMULATOR_UNIT, JVM_UNIT, RENDERED_CACHE, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { EMULATOR_UNIT, JVM_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
@@ -894,6 +894,58 @@ describe('runAndroidRendered', () => {
       const f = fakeRunner(root, { jvm: { units: one({ screenshot: { path: shotPath, roborazzi: verdict } }), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
       const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
       expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.findings[0]?.rule).toBe('android/screenshot-missing-golden');
+    });
+  });
+  describe('whose files these are (R12, R07)', () => {
+    it("a file this run wrote is believed whatever its modification time", async () => {
+      const root = project();
+      const back = new Date(Date.now() - 3_600_000); // test input: the clock stepped back an hour
+      const extra = (dir: string) => {
+        const walk = (d: string): void => {
+          for (const e of readdirSync(d, { withFileTypes: true })) {
+            const f = path.join(d, e.name);
+            if (e.isDirectory()) walk(f);
+            else utimesSync(f, back, back);
+          }
+        };
+        walk(dir);
+      };
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf(), extra }, emu: { units: fullUnits('pr') } });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      expect(out.every((u) => u.outcome === 'pass')).toBe(true);
+    });
+
+    it('a run folder replaced by a link after Gradle is not read, not removed, and both are reported', async () => {
+      const root = project();
+      const extra = (dir: string) => {
+        renameSync(dir, `${dir}-moved`); // test input: a full, passing run's files, now reached through a link
+        symlinkSync(`${dir}-moved`, dir);
+      };
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf(), extra }, emu: { units: fullUnits('pr') } });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      expect(out.some((u) => u.outcome === 'pass')).toBe(false);
+      expect(out.find((u) => u.unit === id('Button', 'default', PR_KEY, 'screenshot'))?.detail).toMatch(/no longer the folder this run made/);
+      expect(out).toContainEqual(expect.objectContaining({ unit: RUN_FOLDER_UNIT, outcome: 'error', detail: expect.stringMatching(/left in place/) }));
+      expect(lstatSync(path.join(root, RENDERED_CACHE, 'r1')).isSymbolicLink()).toBe(true);
+    });
+
+    it.skipIf(process.platform === 'win32')('a run folder that cannot be removed is an error unit beside the run\'s units', async () => {
+      const root = project();
+      let locked = '';
+      const extra = (dir: string) => {
+        locked = path.join(dir, 'locked');
+        mkdirSync(path.join(locked, 'inner'), { recursive: true });
+        writeFileSync(path.join(locked, 'inner', 'x.txt'), 'test input');
+        chmodSync(locked, 0o500); // its entries can't be removed
+      };
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf(), extra }, emu: { units: fullUnits('pr') } });
+      try {
+        const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+        expect(out.find((u) => u.unit === id('Button', 'default', PR_KEY, 'screenshot'))?.outcome).toBe('pass');
+        expect(out).toContainEqual(expect.objectContaining({ unit: RUN_FOLDER_UNIT, outcome: 'error', detail: expect.stringMatching(/can't be removed/) }));
+      } finally {
+        chmodSync(locked, 0o700);
+      }
     });
   });
 });

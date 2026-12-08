@@ -145,19 +145,23 @@ function namedUnit(value: unknown): string | null {
 }
 
 /**
- * Reads the run folder `dir` (repo-relative to `root`). `notBefore` (epoch ms): a file last modified before it is not
- * this run's.
+ * Reads the run folder `dir` (repo-relative to `root`). Provenance is the folder, never a clock: the JVM run's folder is
+ * made by this run alone (it fails if it exists) under a fresh run id, and every file must name that id. A folder that
+ * is a link is not read.
  */
 export async function readRunFolder(
   root: string,
   dir: string,
   runId: string,
   engine: 'jvm' | 'emulator',
-  opts: { notBefore?: number } = {},
 ): Promise<RunFolderRead> {
   const read = emptyRead();
   let top: string;
   try {
+    if ((await lstat(path.join(root, dir))).isSymbolicLink()) {
+      read.problems.push(`${dir} is a link, not the run's folder; nothing in it is read`);
+      return read;
+    }
     top = await resolveInside(root, dir);
     await readdir(top);
   } catch (err) {
@@ -196,9 +200,7 @@ export async function readRunFolder(
     const kind = atTop && /^planned-.*\.json$/.test(path.posix.basename(rel)) ? 'planned' : atTop && /^gallery-.*\.json$/.test(path.posix.basename(rel)) ? 'gallery' : 'result';
     const where = `${dir}/${rel}`;
     let value: unknown;
-    let modified: number;
     try {
-      modified = (await lstat(path.join(top, ...rel.split('/')))).mtimeMs;
       const { text: body, tooLarge } = await readTextCapped(root, where, MAX_FILE);
       if (tooLarge) return problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
       value = JSON.parse(body) as unknown;
@@ -206,9 +208,6 @@ export async function readRunFolder(
       return problem(kind, null, `${rel}: not valid JSON or not readable (${(err as Error).message})`);
     }
     const unit = namedUnit(value);
-    if (opts.notBefore !== undefined && modified < opts.notBefore) {
-      return problem(kind, unit, `${rel}: older than this run (modified ${new Date(modified).toISOString()}), so not written by it`);
-    }
     if (kind === 'result') {
       const parsed = renderUnitResultSchema.safeParse(value);
       if (!parsed.success) {

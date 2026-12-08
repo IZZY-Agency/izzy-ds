@@ -10,7 +10,7 @@ import path from 'node:path';
 import type { AdapterContext } from '../../core/adapter.js';
 import { isCI } from '../../core/env.js';
 import { homeFilesCommand } from '../../core/layout.js';
-import { mkdirSafe, readTextSafe, removeTreeSafe, sha256 } from '../../core/safe-fs.js';
+import { mkdirSafe, readTextSafe, removeTreeSafe, sha256, type FolderIdentity } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/types.js';
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
@@ -42,6 +42,8 @@ export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
 export const MATRIX_UNIT = 'android:rendered:matrix';
 export const JVM_UNIT = 'android:rendered:jvm';
 export const EMULATOR_UNIT = 'android:rendered:emulator';
+/** The run folder's own unit: a folder this run made and could not remove, or that was replaced while it ran. */
+export const RUN_FOLDER_UNIT = 'android:rendered:run-folder';
 /** The kit's emulator test class (Task 24). */
 export const GALLERY_A11Y_TEST = 'agency.izzy.ds.kit.IzzyDsGalleryA11yTest';
 /** The Gradle plugin id that applies the kit's gallery and preview tester (Task 17). */
@@ -59,7 +61,6 @@ const VARIANT = /^[a-z][A-Za-z0-9]*$/;
 const BRAND_ARG = /^[A-Za-z0-9_.-]+$/; // one entry of -Pizzyds.brands: no comma, no space, nothing a property parser reads
 const PSEUDO_LOCALES = new Set(['en-XA', 'ar-XB']);
 const TAIL_LINES = 40;
-const MTIME_SLACK_MS = 2000; // file systems with coarse timestamps round a file written right after the start down
 
 type Check = 'screenshot' | 'a11y';
 interface Expected {
@@ -170,7 +171,18 @@ async function sweepRuns(root: string): Promise<void> {
   }
 }
 
-async function makeRunFolder(root: string, runDir: string): Promise<string | null> {
+/** Whether `runDir` is still the folder this run made: reached through folders only, with the same device and inode. */
+async function sameFolder(root: string, runDir: string, made: FolderIdentity): Promise<boolean> {
+  try {
+    if (!(await plainFolder(root, runDir))) return false;
+    const now = await lstat(path.join(root, runDir), { bigint: true });
+    return now.dev === made.dev && now.ino === made.ino;
+  } catch {
+    return false;
+  }
+}
+
+async function makeRunFolder(root: string, runDir: string): Promise<FolderIdentity | string> {
   const parts = runDir.split('/');
   for (let i = 1; i < parts.length; i += 1) {
     try {
@@ -180,8 +192,7 @@ async function makeRunFolder(root: string, runDir: string): Promise<string | nul
     }
   }
   try {
-    await mkdirSafe(root, runDir);
-    return null;
+    return await mkdirSafe(root, runDir); // fails if the folder exists: no file in it can predate this run
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
       return `the run folder ${runDir} already exists, so this run could read files it did not write; run ids must be fresh (leave runId unset)`;
@@ -301,15 +312,18 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   if (!gradle.ok) return noRun(gradle.problem);
   await sweepRuns(root);
   const runDir = `${RENDERED_CACHE}/${runId}`;
-  let folderProblem: string | null;
+  let made: FolderIdentity | string;
   try {
-    folderProblem = await makeRunFolder(root, runDir);
+    made = await makeRunFolder(root, runDir);
   } catch (err) {
-    folderProblem = `the run folder ${runDir} can't be made: ${(err as Error).message}`;
+    made = `the run folder ${runDir} can't be made: ${(err as Error).message}`;
   }
-  if (folderProblem !== null) return noRun(folderProblem);
+  if (typeof made === 'string') return noRun(made);
+  const madeFolder = made;
+  const replaced = `the run folder ${runDir} is no longer the folder this run made (a link, or another folder in its place), so nothing in it is read`;
 
-  try {
+  let leftover: string | null = null;
+  const units = await (async (): Promise<CheckUnitResult[]> => { try {
     const env = gradleEnv(deps.env, options);
     const minutes = options.timeouts.gradleMinutes;
     const timeoutMs = minutes * 60_000;
@@ -329,15 +343,17 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       `-Pizzyds.run=${runId}`,
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
     ];
-    const started = Date.now();
     const jvmRun = await deps.run(gradle.command, jvmArgs, { cwd: gradleDir, timeoutMs, env });
     let jvmFailure: string | null = null;
     let jvm: RunFolderRead = emptyRead();
     if (jvmRun.code !== 0 || jvmRun.timedOut) {
       jvmFailure = gradleFailure('the JVM render run', gradle.command, jvmArgs, jvmRun, minutes);
     } else {
-      jvm = await readRunFolder(root, runDir, runId, 'jvm', { notBefore: started - MTIME_SLACK_MS });
-      if (jvm.planned === null) {
+      if (!(await sameFolder(root, runDir, madeFolder))) jvmFailure = replaced;
+      else jvm = await readRunFolder(root, runDir, runId, 'jvm');
+      if (jvmFailure !== null) {
+        // the folder can't be trusted: nothing of it is read
+      } else if (jvm.planned === null) {
         jvmFailure = `the test task did not run for this run id: Gradle succeeded, but ${runDir} holds no planned-*.json of run "${runId}" (a test task that was UP-TO-DATE or FROM-CACHE, or a kit that does not take izzyds.run as a task input); update the kit (izzy-ds adopt proposes it) and run the check again`;
       } else if (jvm.gallery === null) {
         jvmFailure = `the JVM run wrote no gallery-*.json for run "${runId}", so the gallery entries are unknown (a kit with an empty gallery writes an empty list); update the kit (izzy-ds adopt proposes it) and run the check again`;
@@ -573,6 +589,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     runUnit(EMULATOR_UNIT, 'emulator', emuStarted ? emuFailure : null, engineProblems.emulator);
     return out;
   } finally {
-    await removeTreeSafe(root, runDir).catch(() => undefined); // a folder left here is never read again; a later run sweeps it
-  }
+    // removed only while it is still the folder this run made; a failure is reported, never swallowed
+    if (!(await sameFolder(root, runDir, madeFolder))) {
+      if (await lstat(path.join(root, runDir)).then(() => true, () => false)) {
+        leftover = `${replaced}; it is left in place: remove it by hand once you know what put it there`;
+      }
+    } else {
+      await removeTreeSafe(root, runDir).catch((err: unknown) => {
+        leftover = `the run folder ${runDir} can't be removed (${(err as Error).message}); a later run sweeps it once this process is gone, or remove it by hand`;
+      });
+    }
+  } })();
+  return leftover === null ? units : [...units, errorUnit(RUN_FOLDER_UNIT, leftover, requires)];
 }
