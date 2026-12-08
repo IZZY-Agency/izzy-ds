@@ -119,10 +119,12 @@ class RawValueAnalyzerTest {
             val h = tween(delayMillis = 0)
             val i = keyframes { delayMillis = 0 }
             val j = base.copy(alpha = 0f)
-            val k = base.copy(-0.0f)
+            val k = DsColor.textDefault.copy(-0.0f)
+            val l = DsColor.textDefault.copy(-0.5f)
+            val m = (-0f).dp
         """.trimIndent()
 
-        assertEquals(emptyList(), flagged(code))
+        assertEquals(listOf("-0.5f"), flagged(code))
     }
 
     @Test
