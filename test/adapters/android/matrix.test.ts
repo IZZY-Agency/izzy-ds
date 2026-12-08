@@ -1,7 +1,7 @@
 // Plan 6 Task 4: the render matrix (spec §7.1) and its @Preview annotation.
 import { describe, expect, it } from 'vitest';
 import { androidOutputOptionsSchema } from '../../../src/adapters/android/options.js';
-import { PSEUDO_LOCALE_ENGINE, RTL_LANGUAGES, androidQualifier, buildRenderMatrix, renderMatrixKt } from '../../../src/adapters/android/tokens/matrix.js';
+import { PSEUDO_LOCALE_ENGINE, RTL_LANGUAGES, RTL_SCRIPTS, androidQualifier, buildRenderMatrix, canonicalLocale, directionOf, renderMatrixKt } from '../../../src/adapters/android/tokens/matrix.js';
 import { kotlinString } from '../../../src/core/escape.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
@@ -25,7 +25,7 @@ describe('androidQualifier', () => {
     expect(androidQualifier('fr-CA')).toBe('fr-rCA');
     expect(androidQualifier('ar-XB')).toBe('ar-rXB');
     expect(androidQualifier('en-XA')).toBe('en-rXA');
-    expect(androidQualifier('es-419')).toBe('es-r419');
+    expect(androidQualifier('es-419')).toBe('b+es+419'); // K10: the legacy -r form takes a two-letter region only
     expect(androidQualifier('zh-Hant-TW')).toBe('b+zh+Hant+TW');
     expect(androidQualifier('sr-Latn')).toBe('b+sr+Latn');
     expect(() => androidQualifier('not a tag')).toThrow();
@@ -132,5 +132,85 @@ describe('renderMatrixKt', () => {
       expect(kt).not.toContain('locale = "ar-rXB"');
       expect(kt).not.toContain('locale = "en-rXA"');
     }
+  });
+});
+
+// The review of PR #101 (K10-K12).
+describe('K10: Android qualifiers', () => {
+  it('the legacy -r form only for a two-letter language with a two-letter region; everything else is b+', () => {
+    // developer.android.com, "Providing resources": language and an optional two-letter region (preceded by r), or b+ BCP 47
+    expect(androidQualifier('es-419')).toBe('b+es+419');
+    expect(androidQualifier('az-Arab')).toBe('b+az+Arab');
+    expect(androidQualifier('ca-ES-valencia')).toBe('b+ca+ES+valencia');
+    expect(androidQualifier('fil-PH')).toBe('b+fil+PH');
+    expect(androidQualifier('fil')).toBe('b+fil');
+    expect(androidQualifier('pt-BR')).toBe('pt-rBR');
+    expect(androidQualifier('de')).toBe('de');
+  });
+
+  it('a numeric region reaches the matrix as b+ in Kotlin and JSON', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), androidConfig({ locales: ['en', 'es-419'] }), options());
+    expect(m.configs.find((c) => c.config.locale === 'es-419')!.qualifier).toBe('b+es+419');
+    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain('locale = "b+es+419"');
+  });
+});
+
+describe('K11: direction from the script, else the language', () => {
+  it('a script subtag decides: az-Arab is rtl, uz-Latn ltr; else the language list', () => {
+    expect(directionOf('az-Arab')).toBe('rtl');
+    expect(directionOf('uz-Latn')).toBe('ltr');
+    expect(directionOf('ar-Latn')).toBe('ltr');
+    expect(directionOf('ar-EG')).toBe('rtl');
+    expect(directionOf('fr')).toBe('ltr');
+  });
+
+  it('RTL_SCRIPTS agrees with ICU (the library Android takes layout direction from) on every listed and on common scripts', () => {
+    const icu = (tag: string) => {
+      const l = new Intl.Locale(tag) as Intl.Locale & { getTextInfo?: () => { direction: string }; textInfo?: { direction: string } };
+      return (l.getTextInfo ? l.getTextInfo() : l.textInfo!).direction;
+    };
+    for (const s of RTL_SCRIPTS) expect([s, icu(`und-${s}`)]).toEqual([s, 'rtl']);
+    for (const s of ['Latn', 'Cyrl', 'Grek', 'Hans', 'Hant', 'Deva', 'Thai', 'Kore', 'Jpan', 'Ethi', 'Armn', 'Geor', 'Aran']) {
+      expect([s, RTL_SCRIPTS.includes(s), icu(`und-${s}`)]).toEqual([s, false, 'ltr']);
+    }
+  });
+
+  it('az-Arab renders rtl in the Kotlin preview name and the JSON key, with the qualifier unchanged', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), androidConfig({ locales: ['en', 'az-Arab'] }), options());
+    const keys = m.configs.map((c) => c.key);
+    expect(keys).toContain('izzy.dark.rtl.default.az-Arab');
+    expect(keys).not.toContain('izzy.dark.ltr.default.az-Arab');
+    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain('@Preview(name = "izzy.dark.rtl.default.az-Arab"');
+  });
+});
+
+describe('K12: locale ids without regard to case', () => {
+  it('canonicalLocale spells each subtag the canonical way', () => {
+    expect(canonicalLocale('EN-xa')).toBe('en-XA');
+    expect(canonicalLocale('zh-hant-tw')).toBe('zh-Hant-TW');
+    expect(canonicalLocale('ES-419')).toBe('es-419');
+  });
+
+  it('a pseudo-locale named among the locales in any case is not rendered twice (the config schema already refuses a case duplicate)', () => {
+    const config = androidConfig({ sourceLocale: 'en', locales: ['en', 'ar-XB', 'EN-xa', 'fr'] }); // test input
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), config, options());
+    const keys = m.configs.map((c) => c.key);
+    expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(keys.length);
+    expect(keys).toEqual([
+      'izzy.dark.ltr.default.en',
+      'izzy.dark.ltr.largest.en',
+      'izzy.dark.rtl.default.ar-XB',
+      'izzy.dark.rtl.largest.ar-XB',
+      'izzy.dark.ltr.default.en-XA',
+      'izzy.dark.ltr.default.fr',
+      'izzy.dark.ltr.largest.fr',
+    ]);
+    for (const c of m.configs.filter((c) => c.config.locale === 'en-XA' || c.config.locale === 'ar-XB')) expect(c.screenshotEngine).toBe(PSEUDO_LOCALE_ENGINE);
+  });
+
+  it('a non-canonical spelling is written canonically', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), androidConfig({ locales: ['en', 'pt-br'] }), options()); // test input
+    expect(m.configs.map((c) => c.key)).toContain('izzy.dark.ltr.default.pt-BR');
+    expect(m.configs.find((c) => c.config.locale === 'pt-BR')!.qualifier).toBe('pt-rBR');
   });
 });

@@ -39,23 +39,61 @@ const PSEUDO_RTL = 'ar-XB';
 const PSEUDO_LONG = 'en-XA';
 const PSEUDO = new Set([PSEUDO_RTL, PSEUDO_LONG]);
 
-/** A BCP 47 tag as an Android resource qualifier: 'fr' → 'fr', 'fr-CA' → 'fr-rCA', 'zh-Hant-TW' → 'b+zh+Hant+TW'. */
-export function androidQualifier(bcp47: string): string {
+/**
+ * Scripts written right to left, as ICU (which Android takes layout direction from) reports them; a test checks
+ * the list against Intl.Locale's text info.
+ */
+export const RTL_SCRIPTS: readonly string[] = Object.freeze([
+  'Adlm', 'Arab', 'Armi', 'Avst', 'Chrs', 'Cprt', 'Elym', 'Hatr', 'Hebr', 'Hung', 'Khar', 'Lydi', 'Mand', 'Mani', 'Mend', 'Merc',
+  'Mero', 'Narb', 'Nbat', 'Nkoo', 'Orkh', 'Ougr', 'Palm', 'Phli', 'Phlp', 'Phnx', 'Prti', 'Rohg', 'Samr', 'Sarb', 'Sogd', 'Sogo',
+  'Syrc', 'Thaa', 'Yezi',
+]);
+
+function subtags(bcp47: string): string[] {
   const parts = bcp47.split('-');
   if (!parts.every((p) => /^[A-Za-z0-9]{1,8}$/.test(p)) || !/^[A-Za-z]{2,3}$/.test(parts[0]!)) {
     throw new Error(`${JSON.stringify(bcp47)} is not a BCP 47 language tag`);
   }
-  if (parts.length === 1) return parts[0]!;
-  if (parts.length === 2 && /^(?:[A-Za-z]{2}|\d{3})$/.test(parts[1]!)) return `${parts[0]}-r${parts[1]}`;
-  return `b+${parts.join('+')}`;
+  return parts;
 }
 
-const directionOf = (locale: string): 'ltr' | 'rtl' => (RTL_LANGUAGES.includes(locale.split('-')[0]!.toLowerCase()) ? 'rtl' : 'ltr');
+/** The canonical spelling: language lowercase, script title case, region uppercase, the rest lowercase ('EN-xa' → 'en-XA'). */
+export function canonicalLocale(bcp47: string): string {
+  return subtags(bcp47)
+    .map((p, i) => {
+      if (i === 0) return p.toLowerCase();
+      if (/^[A-Za-z]{4}$/.test(p)) return p[0]!.toUpperCase() + p.slice(1).toLowerCase();
+      if (/^(?:[A-Za-z]{2}|\d{3})$/.test(p)) return p.toUpperCase();
+      return p.toLowerCase();
+    })
+    .join('-');
+}
+
+/**
+ * A BCP 47 tag as an Android resource qualifier. The legacy form (`fr`, `fr-rCA`) takes a two-letter language and an
+ * optional two-letter region only; everything else (a three-letter language, a numeric region, a script, a variant)
+ * is `b+` (developer.android.com, "Providing resources"): 'es-419' → 'b+es+419', 'zh-Hant-TW' → 'b+zh+Hant+TW'.
+ */
+export function androidQualifier(bcp47: string): string {
+  const parts = canonicalLocale(bcp47).split('-');
+  const legacy = /^[a-z]{2}$/.test(parts[0]!) && (parts.length === 1 || (parts.length === 2 && /^[A-Z]{2}$/.test(parts[1]!)));
+  if (!legacy) return `b+${parts.join('+')}`;
+  return parts.length === 1 ? parts[0]! : `${parts[0]}-r${parts[1]}`;
+}
+
+/** Layout direction: from the script when the tag names one ('az-Arab' rtl, 'uz-Latn' ltr), else from the language. */
+export function directionOf(locale: string): 'ltr' | 'rtl' {
+  const parts = canonicalLocale(locale).split('-');
+  const script = parts.slice(1).find((p) => /^[A-Z][a-z]{3}$/.test(p));
+  if (script !== undefined) return RTL_SCRIPTS.includes(script) ? 'rtl' : 'ltr';
+  return RTL_LANGUAGES.includes(parts[0]!) ? 'rtl' : 'ltr';
+}
 
 export function buildRenderMatrix(set: ResolvedSet, config: Config, options: AndroidOutputOptions): RenderMatrix {
   const { brands, appearances, defaultBrand } = themeAxes(set, options);
-  const source = config.sourceLocale;
-  const others = config.locales.filter((l) => l.toLowerCase() !== source.toLowerCase());
+  // Locale ids compare without regard to case; pseudo-locales come only from the base rows.
+  const source = canonicalLocale(config.sourceLocale);
+  const others = [...new Set(config.locales.map(canonicalLocale))].filter((l) => l !== source && !PSEUDO.has(l));
   const defaultAppearance = set.defaultPermutation.appearance;
   const inPr = appearances.filter((a) => options.prAppearances.includes(a));
   const prAppearances = inPr.length > 0 ? inPr : [defaultAppearance];
