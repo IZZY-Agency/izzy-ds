@@ -15,7 +15,7 @@ import path from 'node:path';
 import { renderedUnitId } from '../../../check/units.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import {
-  mkdirSafe, readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
+  mkdirSafe, readBytesSafe, readTextSafe, removeFileSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe,
 } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult } from '../../../core/types.js';
@@ -74,12 +74,6 @@ const pass = (unit: string): CheckUnitResult => ({ unit, scope: 'ios', stage: 'r
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const isMissing = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 const how = (r: ExecResult, minutes: number) => (r.timedOut ? `timed out after ${minutes} min` : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`);
-/** A failure of the machine or the project (a refused path, a system error code), not a bug in izzy-ds. */
-function operational(err: unknown): boolean {
-  if (err instanceof UnsafePathError) return true;
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code);
-}
 const isCi = (env: NodeJS.ProcessEnv) => env.CI !== undefined && env.CI !== '' && env.CI !== 'false' && env.CI !== '0';
 
 // ---- the run folder ----
@@ -194,13 +188,22 @@ async function galleryOf(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
   return { entries: res.gallery, errors };
 }
 
-async function hasRunner(root: string, testKit: string): Promise<boolean> {
+/** Why the kit's runner project can't be used; null when it is a folder inside the repository. */
+async function runnerProblem(root: string, testKit: string): Promise<string | null> {
+  const rel = `${testKit}/${RUNNER_PROJECT}`;
   try {
-    return (await stat(await resolveInside(root, `${testKit}/${RUNNER_PROJECT}`))).isDirectory();
-  } catch {
-    return false;
+    return (await stat(await resolveInside(root, rel))).isDirectory() ? null : `the test kit's runner project ${rel} is not a folder`;
+  } catch (err) {
+    if (isMissing(err)) return `the test kit's runner project ${rel} is missing (platforms.ios.options.testKit names the kit's copy)`;
+    return `the test kit's runner project ${rel} can't be used: ${errorText(err)}`;
   }
 }
+
+/** The unit an error of a step after planning is reported on. */
+const unitOf = (err: unknown) => (err instanceof IosTokenError ? UNIT.tokens : err instanceof IosToolError ? `ios:rendered:${err.tool}` : UNIT.run);
+
+/** What a run already knows when a later step throws (review D08, D09): kept, never replaced. */
+interface Known { tokens?: CheckUnitResult; infra: CheckUnitResult[] }
 
 async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   const { root, options } = ctx;
@@ -209,19 +212,9 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
   const brand = await resolveIosBrand(root, ctx.config, options);
   const meta = await readIosMeta(root, ctx.config, brand);
   const gallery = await galleryOf(ctx, deps);
-  if (gallery.entries.length === 0 || !(await hasRunner(root, options.testKit))) return [...gallery.errors, notRun(UNIT.gallery, 'no state gallery; see spec §6.3')];
+  if (gallery.entries.length === 0) return [...gallery.errors, notRun(UNIT.gallery, 'no state gallery; see spec §6.3')];
 
-  const recordRaw = deps.env[RECORD_ENV] ?? '';
-  if (recordRaw !== '' && recordRaw !== 'missing' && recordRaw !== 'all') return [renderedError(UNIT.snapshots, `${RECORD_ENV} is ${JSON.stringify(recordRaw)}: use missing or all, or leave it unset`)];
-  const record = recordRaw === '' ? 'never' : recordRaw;
-  const ci = isCi(deps.env);
-  if (record !== 'never' && ci) return [renderedError(UNIT.snapshots, 'snapshot recording is local-only')];
-  const xcode = await xcodeVersion(developerDir);
-  const compare = xcode === PINNED_XCODE;
-  if (!compare && ci) return [renderedError(UNIT.snapshots, `CI must run Xcode ${PINNED_XCODE}`)];
-  if (!compare && record !== 'never') return [renderedError(UNIT.snapshots, `snapshot recording needs Xcode ${PINNED_XCODE}`)];
-
-  // ---- plan ----
+  // ---- plan: once the gallery and the matrix are known, the planned units exist and each gets an answer ----
   const { usable, errors: nameErrors } = usableEntries(gallery.entries);
   const early: CheckUnitResult[] = [...gallery.errors, ...nameErrors];
   let configs;
@@ -276,27 +269,42 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
   const plan = planned.filter((p) => !clash.has(p));
   if (plan.length === 0) return [...early, ...refused];
 
-  // ---- run ----
-  const realRoot = await realpath(root);
-  let runRel: string;
+  // A blocker after planning answers each planned unit `error`, with one diagnostic unit naming it (review D07, D08).
+  const known: Known = { infra: [] };
+  const blocked = (unit: string, why: string): CheckUnitResult[] => [
+    ...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${why}`)),
+    known.tokens ?? renderedError(UNIT.tokensTest, `not run: ${why}`), renderedError(unit, why), ...known.infra,
+  ];
   try {
-    await sweepRuns(root);
-    runRel = await newRun(root);
-  } catch (err) {
-    return [...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${errorText(err)}`)), renderedError(UNIT.run, `can't make this run's folder under ${RUNS_DIR}: ${errorText(err)}`)];
-  }
-  try {
-    const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan, nonce });
-    return [...early, ...refused, ...out];
-  } catch (err) {
-    if (err instanceof IosTokenError || err instanceof IosToolError) {
-      const u = err instanceof IosTokenError ? UNIT.tokens : `ios:rendered:${err.tool}`;
-      return [...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${err.message}`)), renderedError(u, err.message)];
+    const runner = await runnerProblem(root, options.testKit);
+    if (runner !== null) return blocked(UNIT.run, runner);
+    const recordRaw = deps.env[RECORD_ENV] ?? '';
+    if (recordRaw !== '' && recordRaw !== 'missing' && recordRaw !== 'all') return blocked(UNIT.snapshots, `${RECORD_ENV} is ${JSON.stringify(recordRaw)}: use missing or all, or leave it unset`);
+    const record = recordRaw === '' ? 'never' : recordRaw;
+    const ci = isCi(deps.env);
+    if (record !== 'never' && ci) return blocked(UNIT.snapshots, 'snapshot recording is local-only');
+    const xcode = await xcodeVersion(developerDir);
+    const compare = xcode === PINNED_XCODE;
+    if (!compare && ci) return blocked(UNIT.snapshots, `CI must run Xcode ${PINNED_XCODE}`);
+    if (!compare && record !== 'never') return blocked(UNIT.snapshots, `snapshot recording needs Xcode ${PINNED_XCODE}`);
+
+    // ---- run ----
+    const realRoot = await realpath(root);
+    let runRel: string;
+    try {
+      await sweepRuns(root);
+      runRel = await newRun(root);
+    } catch (err) {
+      return blocked(UNIT.run, `can't make this run's folder under ${RUNS_DIR}: ${errorText(err)}`);
     }
-    if (!operational(err)) throw err;
-    return [...early, ...refused, ...plan.flatMap((p) => bothError(p.unit, `not run: ${errorText(err)}`)), renderedError(UNIT.run, errorText(err))];
-  } finally {
-    await removeTreeSafe(root, runRel).catch(() => undefined); // left to the next run's sweep
+    try {
+      const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan, nonce }, known);
+      return [...early, ...refused, ...out];
+    } finally {
+      await removeTreeSafe(root, runRel).catch(() => undefined); // left to the next run's sweep
+    }
+  } catch (err) {
+    return blocked(unitOf(err), errorText(err));
   }
 }
 
@@ -305,7 +313,7 @@ interface RunInput {
   realRoot: string; runRel: string; plan: Planned[]; nonce: string;
 }
 
-async function execute(ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput): Promise<CheckUnitResult[]> {
+async function execute(ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput, known: Known): Promise<CheckUnitResult[]> {
   const { root, options } = ctx;
   const runAbs = path.join(i.realRoot, i.runRel);
   const all = (detail: string) => i.plan.flatMap((p) => bothError(p.unit, detail));
@@ -325,17 +333,17 @@ async function execute(ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInp
     if (!(err instanceof IosToolError)) throw err;
     return [...all(`not run: ${err.message}`), renderedError(UNIT.tokensTest, `not run: ${err.message}`), renderedError(`ios:rendered:${err.tool}`, err.message)];
   }
-  const extra: CheckUnitResult[] = [];
   let out: CheckUnitResult[];
   try {
-    out = await onDevice(ctx, deps, i, sim.udid, runPlan, all);
+    out = await onDevice(ctx, deps, i, sim.udid, all, known);
   } finally {
     if (booted) {
-      const off = await shutdownSimulator(sim.udid, i.env, deps.exec);
-      if (off !== null) extra.push(renderedError(UNIT.simulator, `this run booted ${options.simulator.device} and could not shut it down: ${off}`));
+      // a shutdown that throws is the same unit as one that fails; the results, or the error, survive (review D09)
+      const off = await shutdownSimulator(sim.udid, i.env, deps.exec).catch((err: unknown) => `xcrun simctl shutdown could not run: ${errorText(err)}`);
+      if (off !== null) known.infra.push(renderedError(UNIT.simulator, `this run booted ${options.simulator.device} and could not shut it down: ${off}`));
     }
   }
-  return [...withSizeHint(out, sim.udid), ...extra];
+  return [...withSizeHint(out, sim.udid), ...known.infra];
 }
 
 // The runner's detail when a default-size unit found the device at another text size (Task 7: `default` leaves the
@@ -349,7 +357,7 @@ function withSizeHint(results: CheckUnitResult[], udid: string): CheckUnitResult
 }
 
 async function onDevice(
-  ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput, udid: string, runPlan: RunPlan, all: (detail: string) => CheckUnitResult[],
+  ctx: AdapterContext<IosOptions>, deps: IosDeps, i: RunInput, udid: string, all: (detail: string) => CheckUnitResult[], known: Known,
 ): Promise<CheckUnitResult[]> {
   const { root, options } = ctx;
   const { buildMinutes, testMinutes } = options.timeouts;
@@ -382,7 +390,7 @@ async function onDevice(
   const t1 = Date.now();
   const tokensDir = await resolveInside(root, tokensPackageDir(ctx.config, i.brand));
   // A pass needs proof that tests ran in this invocation (review D04): its own result bundle, read as the runner's is.
-  const tokensUnit = await withResultBundle(async (bundlePath) => {
+  const tokensUnit: CheckUnitResult = await withResultBundle(async (bundlePath) => {
     const tokens = await deps.exec(xcodebuild, [
       'test', '-scheme', 'DSTokens', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, TOKENS_DERIVED_DATA), '-resultBundlePath', bundlePath,
     ], { cwd: tokensDir, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
@@ -392,6 +400,7 @@ async function onDevice(
     return problem === null ? pass(UNIT.tokensTest) : renderedError(UNIT.tokensTest, `xcodebuild test of DSTokens exited 0, but its result bundle does not prove it: ${problem}`);
   });
   buildMs += Date.now() - t1;
+  known.tokens = tokensUnit;
 
   // ---- the runner ----
   const t2 = Date.now();
@@ -434,7 +443,7 @@ async function onDevice(
 
   const failedAbs = `${path.join(runAbsOf(i), FAILED)}/`;
   const publishedFailed = `${PUBLISHED_DIR}/${FAILED}/`;
-  const infra: CheckUnitResult[] = [];
+  const infra = known.infra;
   let results = got.unreadable !== null
     ? all(got.unreadable)
     : reportToResults(i.plan.map((p) => p.unit), got.report, got.crash, {
@@ -448,10 +457,10 @@ async function onDevice(
   }
 
   // ---- publish ----
-  if (got.summaryJson !== null) await writeFileSafe(root, `${i.runRel}/result-summary.json`, got.summaryJson);
-  await writeFileSafe(root, `${i.runRel}/timings.json`, `${JSON.stringify({ buildSeconds: Math.round(buildMs / 100) / 10, testSeconds: Math.round(testMs / 100) / 10 })}\n`);
-  results = await publish(root, i, results, infra, got.summaryJson !== null);
-  return [...results, tokensUnit, ...infra];
+  // From memory, never read back from the run folder (review D15): after a timeout nothing there is trusted.
+  const timings = `${JSON.stringify({ buildSeconds: Math.round(buildMs / 100) / 10, testSeconds: Math.round(testMs / 100) / 10 })}\n`;
+  results = await publish(root, i, results, infra, { summary: got.summaryJson, timings });
+  return [...results, tokensUnit];
 }
 
 const runAbsOf = (i: RunInput) => path.join(i.realRoot, i.runRel);
@@ -553,20 +562,21 @@ async function builtApp(
  * unit that failed (its path from the planned unit, never from the report). A file that can't be published never hides
  * a unit's own result: it is one ios:rendered:run error, or the failed snapshot unit's error when its image is missing.
  */
-async function publish(root: string, i: RunInput, results: CheckUnitResult[], infra: CheckUnitResult[], hasSummary: boolean): Promise<CheckUnitResult[]> {
-  const files = [...(hasSummary ? ['result-summary.json'] : []), 'timings.json'];
-  for (const f of files) {
+async function publish(root: string, i: RunInput, results: CheckUnitResult[], infra: CheckUnitResult[], mem: { summary: string | null; timings: string }): Promise<CheckUnitResult[]> {
+  // Each artifact is its own step: a disk error is one ios:rendered:run error naming it, and replaces nothing (review D08).
+  const step = async (what: string, fn: () => Promise<void>) => {
     try {
-      await writeFileSafe(root, `${PUBLISHED_DIR}/${f}`, await readBytesSafe(root, `${i.runRel}/${f}`));
+      await fn();
     } catch (err) {
-      infra.push(renderedError(UNIT.run, `couldn't publish ${PUBLISHED_DIR}/${f}: ${errorText(err)}`));
+      if (!isMissing(err)) infra.push(renderedError(UNIT.run, `couldn't ${what}: ${errorText(err)}`));
     }
-  }
-  try {
-    await removeTreeSafe(root, `${PUBLISHED_DIR}/${FAILED}`);
-  } catch (err) {
-    if (!isMissing(err)) infra.push(renderedError(UNIT.run, `couldn't remove the older images in ${PUBLISHED_DIR}/${FAILED}: ${errorText(err)}`));
-  }
+  };
+  // the older run's summary is removed when this run has none, so the folder never pairs it with these timings
+  await step(`publish ${PUBLISHED_DIR}/result-summary.json`, () => (mem.summary !== null
+    ? writeFileSafe(root, `${PUBLISHED_DIR}/result-summary.json`, mem.summary)
+    : removeFileSafe(root, `${PUBLISHED_DIR}/result-summary.json`)));
+  await step(`publish ${PUBLISHED_DIR}/timings.json`, () => writeFileSafe(root, `${PUBLISHED_DIR}/timings.json`, mem.timings));
+  await step(`remove the older images in ${PUBLISHED_DIR}/${FAILED}`, () => removeTreeSafe(root, `${PUBLISHED_DIR}/${FAILED}`));
   const snapIds = new Map(i.plan.map((p) => [snapshotUnitId(p.unit), p]));
   const out: CheckUnitResult[] = [];
   for (const r of results) {
