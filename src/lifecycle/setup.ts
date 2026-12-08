@@ -713,15 +713,20 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     ...(HOOK_AGENTS.some((a) => agents.includes(a)) ? [`Ask the developer to run ${cli} trust in a terminal.`] : []),
     ...(agents.includes('codex') ? ['In Codex, open /hooks and approve the izzy-ds and impeccable hooks.'] : []),
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
-    // only what exists (guide finding 3): the template is the kit copy step 3 writes, and the skill's new-component playbook
-    // (Task 18) takes the component through the loop
-    // a consumer's checks read specs from its mirror of the home (homeLayout), never its own specs/ (PR #29 review F12)
-    consumer
-      ? `Build Button through the full loop on every platform (new-component playbook), starting from its spec, which lives in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/button.md, ` +
-        'fill it in with the developer, rebuild and check the home with its own izzy-ds (its build, then its check), commit, and tag the release izzy-ds-home@<version>. ' +
-        `Then, here, run ${cli} sync --ref izzy-ds-home@<version> and apply its plan: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
-      : `Build Button through the full loop on every platform (new-component playbook), starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
+    // what the adapter's install leaves to do by hand (the Storybook decorator's registration) comes before Button, whose
+    // rendered checks need it (PR #96 review P07)
     ...installNext,
+    // only what exists (guide finding 3): the template is the kit copy step 3 writes, and the skill's new-component playbook
+    // (Task 18) takes the component through the loop; this version builds the web only
+    // a consumer's checks read specs from its mirror of the home (homeLayout), never its own specs/ (PR #29 review F12); a
+    // home that builds web checks a draft spec's implementation (src/spec/integrity.ts), and the consumer builds Button only
+    // after the sync plan is approved and applied (PR #96 review P10)
+    consumer
+      ? `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec, which lives in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/button.md and ` +
+        'fill it in with the developer; if the home builds web itself, its check also needs the component at the path the spec names, so write it there first. ' +
+        'Then rebuild and check the home with its own izzy-ds (its build, then its check), commit, and have the developer tag the release izzy-ds-home@<version> and push the tag. ' +
+        `Then, here, run ${cli} sync --ref izzy-ds-home@<version>, and after the developer approves its plan diff, run the apply line it prints; build Button here only after that apply: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
+      : `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
   ];
   // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step
   await assertPlanBudget(root, steps);

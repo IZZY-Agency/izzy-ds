@@ -230,7 +230,7 @@ Draft the decisions in specs/foundations/*.md (color, typography, spacing, motio
 Ask the developer to run ./node_modules/.bin/izzy-ds trust in a terminal.
 In Codex, open /hooks and approve the izzy-ds and impeccable hooks.
 Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).
-Build Button through the full loop on every platform (new-component playbook), starting from its spec: copy .izzy-ds/templates/specs/component.md to specs/components/button.md and fill it in with the developer.
+Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec: copy .izzy-ds/templates/specs/component.md to specs/components/button.md and fill it in with the developer.
 ```
 
 What to do with the five lines:
@@ -239,7 +239,7 @@ What to do with the five lines:
 - **Trust.** The izzy-ds hook in `.claude/settings.json` and `.codex/hooks.json` runs only in a repository you trusted on this machine. Run `./node_modules/.bin/izzy-ds trust` yourself, in a terminal: it shows what it records (the config, the kit files, the installed izzy-ds and its dependencies) and asks you to type `trust`. Without a terminal it records nothing, so an agent can't trust the repository for you. In this version the hook itself checks nothing yet: it exits 0 and prints nothing.
 - **Codex hooks.** If you wired Codex, open `/hooks` in Codex and approve the two sets of hooks.
 - **Code Owners.** This is a GitHub setting on your repository: branch protection, "Require review from Code Owners". The run's plan wrote no `CODEOWNERS` file, because `--owners` wasn't passed.
-- **Build Button.** Its spec starts from the template `init --scaffold` wrote. The skill's new-component playbook (`playbooks/new-component.md`) takes your agent through it: the spec, the component, `check`, impeccable's reviews and the `attest` record. The next two steps do the same on one real component.
+- **Build Button.** Its spec starts from the template `init --scaffold` wrote. The skill's new-component playbook (`playbooks/new-component.md`) takes your agent through it: the spec, the component, `check`, impeccable's reviews and the `attest` record. Its definition of done also holds the reviews, the `attest` record and the screenshots recorded on Linux. Sections 4 and 5 below show the spec and the rendered-check part of that work on one real component, SkipLink; for the reviews, the record and the screenshots, follow the playbook.
 
 Commit what `init` wrote before you go on. Your `.gitignore` must list `node_modules`: the run's app had no `.gitignore`, and izzy-ds's block adds only its own state files.
 
