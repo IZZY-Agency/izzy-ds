@@ -69,6 +69,11 @@ export function toSrgb(c: DtcgColor): Srgb {
   return { r: onGrid(num(r)), g: onGrid(num(g)), b: onGrid(num(b)), alpha: onGrid(num(mapped.alpha ?? 1)) };
 }
 
+/** True when the colour lies inside the sRGB gamut, so toSrgb's gamut mapping leaves it as it is. */
+export function inSrgbGamut(c: DtcgColor): boolean {
+  return toColor(c).inGamut('srgb');
+}
+
 const isDtcg = (c: DtcgColor | Srgb): c is DtcgColor => 'colorSpace' in c;
 const byte = (v: number): string =>
   Math.min(255, Math.max(0, Math.round(num(v) * 255)))
