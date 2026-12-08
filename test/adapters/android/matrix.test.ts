@@ -1,7 +1,7 @@
 // Plan 6 Task 4: the render matrix (spec §7.1) and its @Preview annotation.
 import { describe, expect, it } from 'vitest';
 import { androidOutputOptionsSchema } from '../../../src/adapters/android/options.js';
-import { PSEUDO_LOCALE_ENGINE, RTL_LANGUAGES, RTL_SCRIPTS, androidQualifier, buildRenderMatrix, canonicalLocale, directionOf, renderMatrixKt } from '../../../src/adapters/android/tokens/matrix.js';
+import { PSEUDO_LOCALE_ENGINE, RTL_LANGUAGES, RTL_LANGUAGES_ICU, RTL_SCRIPTS, androidQualifier, buildRenderMatrix, canonicalLocale, directionOf, renderMatrixKt } from '../../../src/adapters/android/tokens/matrix.js';
 import { kotlinString } from '../../../src/core/escape.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
@@ -31,6 +31,14 @@ describe('androidQualifier', () => {
     expect(() => androidQualifier('not a tag')).toThrow();
   });
 
+  // Fixed expectations, the same on every Node and every ICU.
+  it.each([
+    ...['ar', 'ckb', 'dv', 'fa', 'he', 'ks', 'ps', 'sd', 'syr', 'ug', 'ur', 'yi'].map((c) => [c, 'rtl']),
+    ...['de', 'el', 'en', 'es', 'fr', 'hi', 'id', 'ja', 'ko', 'ku', 'pl', 'pt', 'ru', 'sw', 'th', 'tr', 'uk', 'vi', 'zh'].map((c) => [c, 'ltr']),
+  ])('%s is %s', (code, direction) => {
+    expect(directionOf(code!)).toBe(direction);
+  });
+
   it('knows the RTL languages as ICU does: ku is Latin, Sorani ckb is Arabic; the legacy codes follow ICU', () => {
     expect(directionOf('ku')).toBe('ltr');
     expect(directionOf('ckb')).toBe('rtl');
@@ -40,7 +48,10 @@ describe('androidQualifier', () => {
     expect([...RTL_LANGUAGES]).toEqual([...RTL_LANGUAGES].sort());
   });
 
-  it('RTL_LANGUAGES agrees with the running ICU over every two- and three-letter code, in both directions', () => {
+  // The sweep compares with the generator's own data, so it runs on that ICU version only; elsewhere a mismatch says
+  // nothing about the change under test.
+  const sweepName = `RTL_LANGUAGES agrees with ICU over every two- and three-letter code, in both directions (runs on ICU ${RTL_LANGUAGES_ICU} only; this is ICU ${process.versions.icu})`;
+  it.skipIf(process.versions.icu !== RTL_LANGUAGES_ICU)(sweepName, () => {
     // The same candidate set the list was generated from: aa..zz and aaa..zzz, each maximised to its likely script.
     const letters = 'abcdefghijklmnopqrstuvwxyz';
     const disagree: string[] = [];

@@ -36,8 +36,9 @@ export const PSEUDO_LOCALE_ENGINE: 'jvm' | 'emulator' = 'jvm';
 /**
  * Languages whose likely script (ICU, which Android takes layout direction from) is one of RTL_SCRIPTS. Generated once,
  * not at build time, by maximising every code aa..zz and aaa..zzz: `new Intl.Locale(code).maximize().script`, with
- * Node v22.23.4, ICU 78.3, CLDR 48.0. A test sweeps the same codes against the running ICU and names any code where
- * the two disagree, so the list is updated on purpose. 285 codes, sorted. Legacy codes follow ICU: iw and ji are
+ * Node v22.23.4, ICU 78.3, CLDR 48.0. A test sweeps the same codes against the running ICU when its version is
+ * RTL_LANGUAGES_ICU (other versions disagree on a few rare codes) and names any code where the two disagree, so the
+ * list is updated on purpose, together with that constant. 285 codes, sorted. Legacy codes follow ICU: iw and ji are
  * Hebrew script (rtl), in is Latin.
  */
 export const RTL_LANGUAGES: readonly string[] = Object.freeze([
@@ -59,6 +60,8 @@ export const RTL_LANGUAGES: readonly string[] = Object.freeze([
   'wbk', 'wlo', 'wne', 'wni', 'wsv', 'xco', 'xhe', 'xka', 'xkc', 'xkj', 'xkp', 'xld', 'xly', 'xmn', 'xmr', 'xna', 'xpr',
   'xsa', 'xvi', 'ydd', 'ydg', 'yhd', 'yi', 'yid', 'yih', 'yud', 'zba', 'zdj', 'zrp', 'zum',
 ]);
+/** `process.versions.icu` of the Node that generated RTL_LANGUAGES. */
+export const RTL_LANGUAGES_ICU = '78.3';
 
 const PSEUDO_RTL = 'ar-XB';
 const PSEUDO_LONG = 'en-XA';
