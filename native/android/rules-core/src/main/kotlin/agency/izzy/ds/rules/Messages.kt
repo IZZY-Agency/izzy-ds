@@ -33,6 +33,10 @@ fun rawValueMessage(text: String): String =
 fun tokenUseMessage(parameter: String, text: String): String =
     "Use a registry token for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
 
+/** `DsHardcodedText`: [text] is the literal as written, shown on one line. */
+fun hardcodedTextMessage(text: String): String =
+    "Use a string resource instead of the hard-coded text '${text.trim().replace(WHITESPACE, " ")}'"
+
 /** `DsUnparsableSource`: [errorDescription] is the parser's own message. */
 fun unparsableMessage(errorDescription: String): String =
     "This detekt engine's Kotlin parser cannot read this file ($errorDescription), so its rules did not run"

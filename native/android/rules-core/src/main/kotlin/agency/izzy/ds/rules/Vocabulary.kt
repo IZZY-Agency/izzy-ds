@@ -213,3 +213,47 @@ const val COPY_CALL = "copy"
 
 /** A lambda's implicit parameter, a runtime value like a declared one. */
 const val IMPLICIT_LAMBDA_PARAMETER = "it"
+
+// ---- DsHardcodedText ----
+
+/** Where a call shows an argument to the user: its positions among the unnamed arguments, and its parameter names. */
+data class TextSink(val positions: Set<Int>, val parameters: Set<String>)
+
+/**
+ * Calls that show text. `Text`, `BasicText`, `AnnotatedString` and `CustomAccessibilityAction` are Compose's unless
+ * a qualifier or an import names another package; `makeText` counts on `Toast`; `append` counts inside
+ * `buildAnnotatedString { }`; `showSnackbar` counts on any receiver.
+ */
+val TEXT_SINKS = mapOf(
+    "Text" to TextSink(setOf(0), setOf("text")),
+    "BasicText" to TextSink(setOf(0), setOf("text")),
+    "AnnotatedString" to TextSink(setOf(0), setOf("text")),
+    "CustomAccessibilityAction" to TextSink(setOf(0), setOf("label")),
+    "append" to TextSink(setOf(0), setOf("text")),
+    "showSnackbar" to TextSink(setOf(0, 1), setOf("message", "actionLabel")),
+    "makeText" to TextSink(setOf(1), setOf("text")),
+)
+
+/** The package prefix of the Compose (and Glance) text calls, for a qualified or imported spelling. */
+const val ANDROIDX_PREFIX = "androidx."
+
+/** `Toast.makeText(…)`: the owner, bare or as `android.widget.Toast`. */
+val TOAST_OWNER = "android.widget" to "Toast"
+const val MAKE_TEXT = "makeText"
+
+/** `append(…)` shows text only inside this builder's lambda. */
+const val APPEND = "append"
+const val ANNOTATED_STRING_BUILDER = "buildAnnotatedString"
+
+/** Named arguments that show text on any call. A lambda value (`label = { Text(…) }`) is judged inside. */
+val TEXT_PARAMETERS = setOf("contentDescription", "onClickLabel", "stateDescription", "label", "placeholder", "title")
+
+/** Semantics properties that are read aloud, assigned inside a [SEMANTICS_CALLS] lambda. */
+val SEMANTICS_TEXT_PROPERTIES = setOf("contentDescription", "stateDescription", "paneTitle")
+val SEMANTICS_CALLS = setOf("semantics", "clearAndSetSemantics")
+
+/** A function annotated with a preview annotation (`@Preview`, `@PreviewLightDark`, `@ThemePreviews`) shows samples. */
+const val PREVIEW_MARK = "Preview"
+
+/** A Unicode letter: a literal without one (`"—"`, `"42"`, `""`) is no copy. */
+val LETTER = Regex("\\p{L}")

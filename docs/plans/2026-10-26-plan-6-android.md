@@ -1666,6 +1666,14 @@ git commit -m "feat(native-android): add the registry-only use rule"
 - A string template at a sink is a violation when its literal entries, concatenated, contain a Unicode letter (`\p{L}`).
 - Calls to `stringResource` or `pluralStringResource`, non-literal expressions, and `testTag` are never flagged.
 
+**Rulings (2026-12-08)**, from the closest Task 12 rulings and the review of Task 12:
+- **Nothing in a file with a syntax error**, as `DsRawValue`.
+- **A literal is judged where it reaches the sink unchanged**: through parentheses (reported as written, `("Hello")`), and in each branch of an `if`, `when` or `?:` and each operand of a `+` (`Text(name ?: "Unknown")` flags `"Unknown"`, `Text("Total: " + n)` flags `"Total: "`). Every other non-literal (names, calls such as `"%.1f".format(x)`) is never judged. Escapes are decoded before the letter test (`"\u00e9"` has one).
+- **Preview functions are left alone**: a function annotated with an annotation whose name contains `Preview` (`@Preview`, `@PreviewLightDark`, a multipreview `@ThemePreviews`) shows sample input.
+- **The text calls are Compose's**: a qualified `Text`/`BasicText`/`AnnotatedString`/`CustomAccessibilityAction` counts only under an `androidx.` package (Compose or Glance), and a bare one only when the file does not import that name from another package. `makeText` counts only on `Toast` (bare, imported or `android.widget.Toast`), `append` only bare or on `this` inside a `buildAnnotatedString { }` lambda (nested `withStyle { }` lambdas included; `StringBuilder().append` and `buildString { append(…) }` are not text), and `showSnackbar` on any receiver.
+- **More sinks of the same kind**: `showSnackbar`'s `message` and `actionLabel` (first and second positional, or named; it has no `text` parameter), `CustomAccessibilityAction`'s label (first positional or `label =`), and `clearAndSetSemantics { }` like `semantics { }`; an unlabelled `this.contentDescription =` counts as `contentDescription =`.
+- **Text parameters on any call** (`label`, `placeholder`, `title`, …) are judged by their value: a string literal is flagged, a slot lambda (`label = { Text(…) }`) is judged inside.
+
 - [ ] **Step 1: Write the failing tests**
 
 - `flags` gives exactly these 10 (`// test input`):

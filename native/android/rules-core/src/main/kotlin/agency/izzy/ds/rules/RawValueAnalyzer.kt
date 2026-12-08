@@ -219,7 +219,7 @@ object RawValueAnalyzer {
     }
 
     /** The call a lambda is an argument of: `keyframes { … }` or `keyframes({ … })`, parenthesised or not. */
-    private fun lambdaOwner(lambda: KtLambdaExpression): KtCallExpression? {
+    internal fun lambdaOwner(lambda: KtLambdaExpression): KtCallExpression? {
         var wrapped: PsiElement = lambda
         while (wrapped.parent is KtParenthesizedExpression) wrapped = wrapped.parent
         val argument = wrapped.parent as? KtValueArgument ?: return null

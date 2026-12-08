@@ -1,0 +1,220 @@
+package agency.izzy.ds.rules
+
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.function.ThrowingSupplier
+import java.time.Duration
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class HardcodedTextAnalyzerTest {
+    /** What the rule flags in [code], which must parse: a file with a syntax error would pass every `[]` test. */
+    private fun flagged(code: String): List<String> {
+        val file = parse(code)
+        assertEquals(emptyList(), ParseHealthAnalyzer.analyze(file).map { it.message }, "the fixture must parse")
+        return HardcodedTextAnalyzer.analyze(file).map { it.element.text }
+    }
+
+    @Test
+    fun `flags`() {
+        // test input
+        val code = "fun A(ctx: Context, name: String, i: ImageVector, host: SnackbarHostState) {\n" + """
+            Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT)
+            Text("Hello")
+            Text(text = "Hello ${'$'}name")
+            Icon(i, contentDescription = "Close")
+            Box(Modifier.semantics { contentDescription = "Card" })
+            Box(Modifier.clickable(onClickLabel = "Open") {})
+            BasicText("Hi")
+            val s = AnnotatedString("Hi")
+            host.showSnackbar("Saved")
+            Text(${"\"\"\""}raw${"\"\"\""})
+        """.trimIndent() + "\n}"
+
+        assertEquals(
+            listOf(
+                "\"Saved\"", "\"Hello\"", "\"Hello \$name\"", "\"Close\"", "\"Card\"", "\"Open\"", "\"Hi\"", "\"Hi\"",
+                "\"Saved\"", "\"\"\"raw\"\"\"",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `allows`() {
+        // test input
+        val code = """
+            fun A(name: String, count: Int, a: Int, b: Int, n: Int) {
+                Text(stringResource(R.string.x)); Text(pluralStringResource(R.plurals.x, n, n))
+                Text(name); Text("${'$'}count"); Text("${'$'}{a} / ${'$'}{b}")
+                Text("—"); Text("42"); Text("")
+                Box(Modifier.testTag("ds.button")); Log.d("Tag", "msg")
+            }
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `gives no finding on idiomatic Compose`() {
+        // test input: ordinary screens, previews and plumbing that show no literal text to the user
+        val code = """
+            @Composable
+            fun Screen(state: UiState, nav: NavController, host: SnackbarHostState, price: Double, items: List<Row>) {
+                Text(text = state.title)
+                Text(text = if (state.on) stringResource(R.string.on) else state.name)
+                Text(state.subtitle ?: "")
+                Text("%.1f".format(price))
+                Text("${'$'}{state.done}/${'$'}{state.total} · ${'$'}{state.percent}% → ✓")
+                Icon(Icons.Default.Close, contentDescription = null)
+                Icon(Icons.Default.Info, contentDescription = stringResource(R.string.info))
+                TopAppBar(title = { Text(stringResource(R.string.title)) })
+                OutlinedTextField(state.query, {}, label = { Text(stringResource(R.string.search)) })
+                Box(Modifier.testTag("screen.list").semantics { testTag = "list" })
+                LazyColumn { items(items, key = { it.id }, contentType = { "row" }) { Text(it.label) } }
+                key("header") { Text(state.header) }
+                val saved = rememberSaveable(key = "query") { mutableStateOf("") }
+                NavHost(nav, startDestination = "home") { composable("home") {}; composable(route = "details/{id}") {} }
+                LaunchedEffect(Unit) { nav.navigate("details/${'$'}{state.id}"); Log.i("Screen", "opened ${'$'}{state.id}") }
+                val text = buildString { append("plain"); append(state.title) }
+                val sb = StringBuilder().append("plain")
+                val styled = buildAnnotatedString { withStyle(SpanStyle()) { append(state.title) } }
+                require(items.isNotEmpty()) { "items must not be empty" }
+                check(state.ok) { error("bad state") }
+                if (state.broken) throw IllegalStateException("broken")
+                Text(text = "", modifier = Modifier.semantics { contentDescription = state.description })
+            }
+
+            @Preview(name = "Dark", uiMode = UI_MODE_NIGHT_YES)
+            @Composable
+            private fun ScreenPreview() { Text("Sample title"); Button(onClick = {}) { Text("Preview") } }
+
+            @PreviewLightDark
+            @Composable
+            fun CardPreviews() = Card { Text(text = "Sample") }
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `flags literal text that reaches a sink through parentheses, branches or concatenation`() {
+        // test input
+        val code = """
+            fun A(on: Boolean, name: String?, n: Int) {
+                Text(("Hello"))
+                Text(if (on) "On" else stringResource(R.string.off))
+                Text(when { on -> { "Yes" } else -> "—" })
+                Text(name ?: "Unknown")
+                Text("Total: " + n)
+                Text("\u00e9")
+            }
+        """.trimIndent()
+
+        assertEquals(listOf("(\"Hello\")", "\"On\"", "\"Yes\"", "\"Unknown\"", "\"Total: \"", "\"\\u00e9\""), flagged(code))
+    }
+
+    @Test
+    fun `flags the other sinks`() {
+        // test input
+        val code = """
+            suspend fun A(host: SnackbarHostState, ctx: Context) {
+                host.showSnackbar(message = "Saved", actionLabel = "Undo")
+                host.showSnackbar("Deleted", "Restore")
+                android.widget.Toast.makeText(ctx, text = "Copied", duration = 0)
+                val t = buildAnnotatedString { withStyle(SpanStyle()) { append("Bold") }; this.append("Tail") }
+                Box(Modifier.clearAndSetSemantics { this.stateDescription = "On"; paneTitle = "Menu" })
+                OutlinedTextField(q, {}, placeholder = "Search")
+                SettingsRow(title = "Settings", label = "Label")
+                Box(Modifier.semantics { customActions = listOf(CustomAccessibilityAction("Archive") { true }) })
+            }
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "\"Saved\"", "\"Undo\"", "\"Deleted\"", "\"Restore\"", "\"Copied\"", "\"Bold\"", "\"Tail\"", "\"On\"",
+                "\"Menu\"", "\"Search\"", "\"Settings\"", "\"Label\"", "\"Archive\"",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `judges only the sinks it names`() {
+        // test input
+        val code = """
+            import com.example.pdf.Text
+
+            fun A(ctx: Context, other: Factory) {
+                Text("Heading")
+                androidx.compose.material3.Text("Hello")
+                com.example.ui.BasicText("Hi")
+                other.makeText(ctx, "Saved", 0)
+                StringBuilder().append("Body")
+                val label = "Name"
+            }
+        """.trimIndent()
+
+        assertEquals(listOf("\"Hello\""), flagged(code))
+    }
+
+    @Test
+    fun `reports each violation with its rule, message and enclosing symbol`() {
+        // test input
+        val code = """
+            fun A() { Text("Hello") }
+            fun B(t: Int) { Icon(i, contentDescription = "Close   menu") }
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                Triple(RuleIds.HARDCODED_TEXT, "A()", "Use a string resource instead of the hard-coded text '\"Hello\"'"),
+                Triple(RuleIds.HARDCODED_TEXT, "B(Int)", "Use a string resource instead of the hard-coded text '\"Close menu\"'"),
+            ),
+            HardcodedTextAnalyzer.analyze(parse(code)).map { Triple(it.ruleId, it.symbol, it.message) },
+        )
+    }
+
+    @Test
+    fun `gives overloads different identities and keeps them when a function is added above`() {
+        // test input
+        val before = """
+            fun label(n: Int) = Text("Items")
+            fun label(n: String) = Text("Items")
+        """.trimIndent()
+        val after = "fun unrelated() = Unit\n$before"
+
+        val identities = { code: String -> HardcodedTextAnalyzer.analyze(parse(code)).map { it.symbol to it.snippet } }
+
+        assertEquals(listOf("label(Int)" to "\"Items\"", "label(String)" to "\"Items\""), identities(before))
+        assertEquals(identities(before), identities(after))
+    }
+
+    @Test
+    fun `leaves a file this parser cannot read to the engine that runs it again`() {
+        // test input: one broken function between two that the parser recovers
+        val code = """
+            fun ok() = Text("Hello")
+            fun broken() { val x = }
+            fun later() = Text("World")
+        """.trimIndent()
+        val file = parse(code)
+
+        assertEquals(listOf(RuleIds.UNPARSABLE), ParseHealthAnalyzer.analyze(file).map { it.ruleId })
+        assertEquals(emptyList(), HardcodedTextAnalyzer.analyze(file))
+    }
+
+    @Test
+    fun `walks a selector chain of 2000 links`() {
+        // test input: a long chain without text, and a sink at the end of another
+        val plain = "val x = root" + ".child".repeat(2000)
+        val sink = "suspend fun f() = host" + ".child".repeat(2000) + ".showSnackbar(\"Saved\")"
+        val semantics = "val m = Modifier" + ".semantics { contentDescription = \"Card\" }".repeat(2000)
+
+        val found = assertTimeoutPreemptively(
+            Duration.ofSeconds(30),
+            ThrowingSupplier { flagged("$plain\n$sink\n$semantics") },
+        )
+
+        assertEquals(listOf("\"Saved\"") + List(2000) { "\"Card\"" }, found)
+    }
+}
