@@ -59,7 +59,8 @@ export const RES_TEXT_PARSER = new XMLParser({
   cdataPropName: '#cdata',
 });
 
-const PREDEFINED: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+// A Map: a name an object inherits (`&constructor;`) is not one of them.
+const PREDEFINED = new Map([['lt', '<'], ['gt', '>'], ['amp', '&'], ['quot', '"'], ['apos', "'"]]);
 
 /** XML text with its references decoded once: the five predefined entities and `&#N;` / `&#xH;`. Throws on any other. */
 export function decodeXmlText(raw: string): string {
@@ -73,7 +74,7 @@ export function decodeXmlText(raw: string): string {
       }
       return String.fromCodePoint(cp);
     }
-    const named = PREDEFINED[ref];
+    const named = PREDEFINED.get(ref);
     if (named === undefined) throw new Error(`${whole} is an undefined entity`);
     return named;
   });

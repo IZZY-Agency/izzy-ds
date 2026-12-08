@@ -65,7 +65,7 @@ function stringsOf(src: string): Str[] {
     throw new Error(`a resource file is one <resources> element; this one has ${top.map((n) => (tagOf(n) === undefined ? 'text' : `<${tagOf(n)}>`)).join(', ') || 'none'} at its top level`);
   }
   const out: Str[] = [];
-  const translatable = (n: XmlNode) => attrsOf(n)['translatable'] !== 'false';
+  const translatable = (n: XmlNode) => decodeXmlText(attrsOf(n)['translatable'] ?? '') !== 'false';
   for (const node of childrenOf(root, 'resources')) {
     const tag = tagOf(node);
     if (tag === undefined) continue;

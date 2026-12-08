@@ -815,8 +815,16 @@ describe('runAndroidSource: copy tells in string resources', () => {
     ]);
   });
 
+  it('T09: translatable is compared after its references are decoded, once', async () => {
+    one('values/strings.xml', '<resources>\n<string name="fixed" translatable="fals&#101;">Brand!</string>\n<plurals name="p" translatable="&#x66;alse"><item quantity="other">Brand!</item></plurals>\n<string name="twice" translatable="fals&amp;#101;">Shown!</string>\n</resources>\n');
+    const [u] = await copyOf();
+    expect(u!.findings.map((f) => f.symbol)).toEqual(['twice']);
+  });
+
   it('S16: a second root element, an undefined entity or a parser failure is a per-file error', async () => {
-    for (const body of ['<resources/><extra/>', '<resources><string name="a">Hi &undefined;!</string></resources>', '<extra><string name="a">Hi!</string></extra>', '<resources>\n<string name="a">Hi</string>\n</resources>\n<resources/>']) {
+    // T10: a name JavaScript objects inherit is as undefined as any other
+    const inherited = ['constructor', 'toString'].map((n) => `<resources><string name="a">Hi &${n};</string></resources>`);
+    for (const body of [...inherited, '<resources/><extra/>', '<resources><string name="a">Hi &undefined;!</string></resources>','<extra><string name="a">Hi!</string></extra>', '<resources>\n<string name="a">Hi</string>\n</resources>\n<resources/>']) {
       one('values/strings.xml', body);
       const copy = await copyOf();
       expect(copy, body).toEqual([{ unit: `android:source:copy:${RES}/values/strings.xml`, scope: 'android', stage: 'source', outcome: 'error', findings: [], detail: expect.any(String) }]);
