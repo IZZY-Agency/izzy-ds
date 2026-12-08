@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="edge_gap_test_input">24dp</dimen>
+</resources>

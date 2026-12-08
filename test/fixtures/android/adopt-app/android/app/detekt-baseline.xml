@@ -6,5 +6,6 @@
   <CurrentIssues>
     <ID>MagicNumber:Screen.kt$13</ID>
     <ID>LongMethod:Theme.kt$fun x()</ID>
+    <!-- <ID>MagicNumber:Removed.kt$4</ID> -->
   </CurrentIssues>
 </SmellBaseline>

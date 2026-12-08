@@ -6,6 +6,8 @@ import { scanAndroid } from '../../../src/adapters/android/scan.js';
 const fixture = (n: string) => path.join(import.meta.dirname, '../../fixtures/android', n);
 const RES = 'android/app/src/main/res/values';
 const KT = 'android/app/src/main/kotlin';
+const EKT = 'app/src/main/kotlin';
+const ERES = 'app/src/main/res';
 
 async function snapshot(dir: string): Promise<string[]> {
   const out: string[] = [];
@@ -30,10 +32,14 @@ describe('scanAndroid', () => {
     expect(s.values).toContainEqual({ type: 'dimension', value: '12px', name: 'Label', file: `${KT}/Theme.kt`, line: 7 });
   });
 
-  it('names colour-scheme role arguments, light and dark', async () => {
+  it('names light colour-scheme role arguments and lists dark ones as unsupported (A20)', async () => {
     const s = await scanAndroid(fixture('adopt-app'));
     const primary = s.values.filter((v) => v.name === 'primary');
-    expect(primary.map((v) => [v.value, v.line])).toEqual([['#123456', 10], ['#654321', 16]]);
+    expect(primary.map((v) => [v.value, v.line])).toEqual([['#123456', 10]]);
+    expect(s.values.some((v) => v.value === '#654321')).toBe(false);
+    expect(s.unsupported).toContain(
+      `${KT}/Theme.kt:16 primary (Color(0xFF654321)): dark appearance (darkColorScheme): the adoption proposal can't carry a value's appearance yet; not imported`,
+    );
     expect(s.values).toContainEqual({ type: 'color', value: '#fafafa', name: 'background', file: `${KT}/Theme.kt`, line: 12 });
     expect(s.values.some((v) => v.name === 'onPrimary')).toBe(false); // a reference, not a value
   });
@@ -101,5 +107,67 @@ describe('scanAndroid', () => {
     const before = await snapshot(dir);
     await scanAndroid(dir);
     expect(await snapshot(dir)).toEqual(before);
+  });
+
+  it('A08: reads a whole Kotlin numeric token, sign and underscores included, or lists it as unsupported', async () => {
+    const s = await scanAndroid(fixture('adopt-edge'));
+    const signs = s.values.filter((v) => v.file === `${EKT}/Signs.kt`);
+    expect(signs).toEqual([
+      { type: 'dimension', value: '-8px', name: 'Neg', file: `${EKT}/Signs.kt`, line: 3 },
+      { type: 'dimension', value: '1000px', name: 'Big', file: `${EKT}/Signs.kt`, line: 4 },
+      { type: 'dimension', value: '-4px', file: `${EKT}/Signs.kt`, line: 5 },
+      { type: 'dimension', value: '-2px', file: `${EKT}/Signs.kt`, line: 5 },
+      { type: 'dimension', value: '3px', file: `${EKT}/Signs.kt`, line: 6 },
+      { type: 'dimension', value: '0.5px', name: 'Half', file: `${EKT}/Signs.kt`, line: 8 },
+    ]);
+    expect(s.unsupported).toContain(`${EKT}/Signs.kt:7 0x10.dp: not a decimal literal; not imported`);
+  });
+
+  it('A19: imports the ARGB Color overloads only and lists a packed ULong or signed value as unsupported', async () => {
+    const s = await scanAndroid(fixture('adopt-edge'));
+    expect(s.values.filter((v) => v.file === `${EKT}/Packed.kt`)).toEqual([
+      { type: 'color', value: '#112200', name: 'Wide', file: `${EKT}/Packed.kt`, line: 4 },
+    ]);
+    expect(s.unsupported).toContain(`${EKT}/Packed.kt:3 Color(0xFF112200UL): a ULong is a packed colour value, not ARGB; not imported`);
+    expect(s.unsupported).toContain(`${EKT}/Packed.kt:5 Color(-0x1000000): a signed colour literal, not a plain 8-digit ARGB literal; not imported`);
+  });
+
+  it('A09: reads resources by element in any values file and lists references and unreadable values with a reason', async () => {
+    const app = await scanAndroid(fixture('adopt-app'));
+    expect(app.unsupported).toContain(`${RES}/colors.xml:6 alias_test_input (@color/izzy_bg): a reference to another resource, not a value; not imported`);
+    const s = await scanAndroid(fixture('adopt-edge'));
+    const theme = `${ERES}/values/theme.xml`;
+    expect(s.values.filter((v) => v.file === theme)).toEqual([
+      { type: 'color', value: '#102030', name: 'edge_single_test_input', file: theme, line: 3 },
+      { type: 'color', value: '#405060', name: 'edge_item_test_input', file: theme, line: 6 },
+    ]);
+    expect(s.unsupported).toContain(`${theme}:4 edge_ref_test_input (@dimen/gap): a reference to another resource, not a value; not imported`);
+    expect(s.unsupported).toContain(`${theme}:5 edge_bad_test_input (wide): not a dp, dip or sp dimension; not imported`);
+    expect(s.unsupported).toContain(`${theme}:8 edge_attr_test_input (?attr/colorPrimary): a reference to another resource, not a value; not imported`);
+    expect(s.unsupported).toContainEqual(expect.stringMatching(new RegExp(`^${ERES}/values/broken\\.xml:\\d+ not well-formed XML \\(.+\\); nothing in it read$`)));
+    expect(s.values.some((v) => v.file === `${ERES}/values/broken.xml`)).toBe(false);
+  });
+
+  it('A20: lists values-night and other qualified alternates as unsupported, never merged with the base value', async () => {
+    const s = await scanAndroid(fixture('adopt-edge'));
+    expect(s.values.filter((v) => v.name === 'edge_bg_test_input')).toEqual([
+      { type: 'color', value: '#f0f0f0', name: 'edge_bg_test_input', file: `${ERES}/values/colors.xml`, line: 3 },
+    ]);
+    expect(s.values.some((v) => v.file.includes('/values-'))).toBe(false);
+    expect(s.unsupported).toContain(
+      `${ERES}/values-night/colors.xml:3 edge_bg_test_input (#FF101010): dark appearance (values-night): the adoption proposal can't carry a value's appearance yet; not imported`,
+    );
+    expect(s.unsupported).toContain(
+      `${ERES}/values-sw600dp/dimens.xml:3 edge_gap_test_input (24dp): qualifier sw600dp (values-sw600dp): the adoption proposal can't carry qualified alternates; not imported`,
+    );
+  });
+
+  it('A21: reads detekt baselines at config/baseline.xml too, counts real CurrentIssues ID elements and reports an unreadable one', async () => {
+    const app = await scanAndroid(fixture('adopt-app'));
+    expect(app.markdown).toContain('detekt-baseline.xml (2 entries)'); // the <ID> in an XML comment is not counted
+    const s = await scanAndroid(fixture('adopt-edge'));
+    expect(s.markdown).toContain('- app/config/baseline.xml (1 entry)');
+    expect(s.markdown).toMatch(/- Unreadable baseline: lib\/config\/baseline\.xml \(line \d+: .+\)/);
+    expect(s.markdown).not.toContain('- lib/config/baseline.xml (');
   });
 });
