@@ -28,7 +28,7 @@ import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js
 import { REVIEW_HEADING, renderApprovalPage } from '../../lifecycle/adopt/page.js';
 import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
 import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, parseProposal, proposeAgain, scanMembers } from '../../lifecycle/adopt/proposal.js';
-import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type ScanResult } from '../../lifecycle/adopt/scan.js';
+import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type PrefixAdvice, type ScanResult } from '../../lifecycle/adopt/scan.js';
 import { readTextOptional } from '../../lifecycle/errno.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
@@ -41,6 +41,7 @@ import { assertRepoTop } from '../../lifecycle/repo-top.js';
 import { A11Y_LEVELS } from '../../lifecycle/scaffold-flags.js';
 import { ADOPT_PHASES, flagOf, phasesTaking, proposalRoute, setupLine } from '../../lifecycle/adopt/phases.js';
 import { defaultPrefix, planSetup } from '../../lifecycle/setup.js';
+import { findWebPackageDirs } from '../../adapters/web/project.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
 import { nextLines, noteLine, printedTexts, report } from './init.js';
@@ -120,6 +121,18 @@ async function packageDirOf(root: string): Promise<string> {
   }
 }
 
+// The package folders the scan's prefix advice is for: [null] (the one the printed commands already name) with a config,
+// or with no web app below the root; otherwise each web app folder findWebPackageDirs detects, for --package-dir.
+async function packagesToAdvise(root: string): Promise<(string | null)[]> {
+  try {
+    await loadConfig(root);
+    return [null];
+  } catch {
+    const apps = (await findWebPackageDirs(root).catch(() => [])).filter((d) => d !== '.');
+    return apps.length === 0 ? [null] : apps;
+  }
+}
+
 // Review D02: the proposal and its page are written as a pair, so each destination is checked first: absent or a regular
 // file spelled exactly (writeFileSafe refuses a link only when it reaches it, after the first was replaced). A crash
 // between the two writes leaves a new proposal beside the old page; running --propose again renders the page from it
@@ -135,8 +148,11 @@ async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter
   // terminal line is the reader's form (printedCli), which names this root where the reader needs it
   // the prefix adopt --import would take with no --prefix (issue #97 finding 5), or null where it can't derive one: the
   // read-only scan only advises on it, so a registry or package.json it can't read never stops the report
-  const prefix = await defaultPrefix(root, packageDir).catch(() => null);
-  const report = renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot), prefix);
+  // review codex-1 F09: for the package being adopted: the config's, else each web app the scan detects (a monorepo's
+  // `apps/web`, named in the advice by --package-dir), else the root
+  const prefixes: PrefixAdvice[] = [];
+  for (const dir of await packagesToAdvise(root)) prefixes.push({ ...(dir === null ? {} : { packageDir: dir }), prefix: await defaultPrefix(root, dir ?? packageDir).catch(() => null) });
+  const report = renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot), prefixes);
   await assertOwnPath(root, REPORT_PATH, 'file', 'writes the adoption report'); // review D01: just before the write
   await writeFileSafe(root, REPORT_PATH, report);
   io.out(line(`Read ${await readerPath(root, deps.cwd, REPORT_PATH)}, then run ${await printedCli(root, packageDir, deps.pkgRoot, deps.cwd)} adopt --propose`));

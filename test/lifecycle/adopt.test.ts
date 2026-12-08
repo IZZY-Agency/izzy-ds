@@ -135,6 +135,29 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
     }
   });
 
+  // review codex-1 F09: in a monorepo the advice is for the package being adopted: the app the scan detects (its
+  // package.json's name), not the root's; with several apps, one clause per app. Names and packages are test inputs.
+  it('computes the prefix advice for the detected app package, per package when there are several', async () => {
+    const app = (name: string) => JSON.stringify({ name, private: true, dependencies: { react: '18.3.1', 'react-dom': '18.3.1' } }, null, 2) + '\n';
+    const report = async (files: Record<string, string>) => {
+      const r = repo({ 'package.json': JSON.stringify({ name: 'workspace', private: true }, null, 2) + '\n', ...files });
+      const values = [{ type: 'color' as const, value: '#3366ff', name: '--workspace-color-ink', file: 'apps/web/src/app.css', line: 1 }];
+      const o = io(r.root, r.env);
+      expect(await adoptCommand({}, o, { adapters: [stub('web', { detect: true, scan: { values } })] })).toBe(0);
+      return read(r.root, REPORT_PATH);
+    };
+    const cli = `npx izzy-ds@${VERSION} adopt --import`;
+    const keep = ': to keep `--workspace-…`, give it `--prefix workspace`.';
+    expect(await report({ 'apps/web/package.json': app('storefront') })).toContain(
+      `- The custom properties this scan found all start with \`--workspace-\`. By default, \`${cli} --package-dir apps/web\` names the generated ones \`--storefront-…\`${keep}`,
+    );
+    expect(await report({ 'apps/web/package.json': app('storefront'), 'apps/admin/package.json': app('backoffice') })).toContain(
+      `- The custom properties this scan found all start with \`--workspace-\`. By default, \`${cli} --package-dir apps/admin\` names the generated ones \`--backoffice-…\`; \`${cli} --package-dir apps/web\` names them \`--storefront-…\`${keep}`,
+    );
+    // an app whose own name gives the shared prefix needs no advice
+    expect(await report({ 'apps/web/package.json': app('workspace') })).not.toContain('--prefix');
+  });
+
   it('writes only the adoption report, and names the pinned adopt --propose in the report and the printed line', async () => {
     const r = repo({ 'src/app.css': ':root { --brand: #3366ff; }\n' });
     const before = digestTree(r.root);

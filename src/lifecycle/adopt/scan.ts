@@ -18,6 +18,7 @@ import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
 import { byCodePoint } from '../../core/order.js';
+import { shellWord } from '../shell.js';
 
 export const REPORT_PATH = '.izzy-ds/adoption-report.md';
 
@@ -259,7 +260,14 @@ export function sharedCustomPropertyPrefix(scan: Pick<ScanResult, 'sections'>): 
  * with no --prefix (setup's defaultPrefix; null when it can't derive one): when the scanned custom properties all share
  * another prefix, the next steps say so and name --prefix (issue #97 finding 5).
  */
-export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string, defaultPrefix?: string | null): string {
+/** The prefix `adopt --import` takes with no --prefix for one package (null: it can't derive one); `packageDir` when the
+ * advice names it with --package-dir (review codex-1 F09: a monorepo's app, before a config records it). */
+export interface PrefixAdvice {
+  packageDir?: string;
+  prefix: string | null;
+}
+
+export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string, defaultPrefix?: string | null | readonly PrefixAdvice[]): string {
   const md = markdownText;
   const out: string[] = [];
   // A version or date is mid-sentence, so markdownInline's line-start escapes (`0\.1.0`) would only show; one with
@@ -337,10 +345,16 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
 
   out.push('## Next steps', '', `- Run ${codeSpan(`${cli} adopt --propose`)} to propose tokens from these values.`);
   const shared = sharedCustomPropertyPrefix(scan);
-  if (shared !== null && defaultPrefix !== undefined && shared !== defaultPrefix) {
-    const now = defaultPrefix === null
-      ? `${codeSpan(`${cli} adopt --import`)} can't derive a token prefix here`
-      : `By default, ${codeSpan(`${cli} adopt --import`)} names the generated ones ${codeSpan(`--${defaultPrefix}-…`)}`;
+  const advice: readonly PrefixAdvice[] = defaultPrefix === undefined ? [] : typeof defaultPrefix === 'string' || defaultPrefix === null ? [{ prefix: defaultPrefix }] : defaultPrefix;
+  const differing = shared === null ? [] : advice.filter((a) => a.prefix !== shared).sort((a, b) => byCodePoint(a.packageDir ?? '', b.packageDir ?? ''));
+  if (shared !== null && differing.length > 0) {
+    const now = differing
+      .map((a, i) => {
+        const command = codeSpan(`${cli} adopt --import${a.packageDir === undefined ? '' : ` --package-dir ${shellWord(a.packageDir)}`}`);
+        if (a.prefix === null) return `${command} can't derive a token prefix here`;
+        return i === 0 ? `By default, ${command} names the generated ones ${codeSpan(`--${a.prefix}-…`)}` : `${command} names them ${codeSpan(`--${a.prefix}-…`)}`;
+      })
+      .join('; ');
     out.push(`- The custom properties this scan found all start with ${codeSpan(`--${shared}-`)}. ${now}: to keep ${codeSpan(`--${shared}-…`)}, give it ${codeSpan(`--prefix ${shared}`)}.`);
   }
   out.push('');
