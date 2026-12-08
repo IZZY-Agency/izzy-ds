@@ -53,6 +53,7 @@ export function prepareAdapters(input: {
   adapters: readonly Adapter[];
   platforms?: readonly Platform[];
   host?: NodeJS.Platform;
+  run?: object; // the check run's own object, handed to every adapter context (AdapterContext.run)
 }): { ready: PreparedAdapter[]; errors: CheckUnitResult[] } {
   const host = input.host ?? process.platform;
   const ready: PreparedAdapter[] = [];
@@ -93,6 +94,7 @@ export function prepareAdapters(input: {
         specs: input.specs,
         tier: input.tier,
         scope: input.scope,
+        ...(input.run !== undefined ? { run: input.run } : {}),
       },
     });
   }

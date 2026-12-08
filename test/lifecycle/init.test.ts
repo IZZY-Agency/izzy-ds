@@ -39,7 +39,8 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
-import { plannedContents, planSetup, PRODUCT_MISSING, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { plannedContents, planSetup, productMissing, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { setupRetry } from '../../src/lifecycle/adopt/phases.js';
 import { localeDirection, productFactsBlock, PRODUCT_FACTS_MARKER } from '../../src/lifecycle/wire/product-facts.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { REGISTRY_PATH } from '../../src/core/registry.js';
@@ -357,8 +358,27 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(err).toBeInstanceOf(PlanError);
     expect((err as PlanError).code).toBe('invalid');
     // example finding 7: true at a terminal too: /impeccable init is typed in the agent's chat, never in a shell
-    expect((err as PlanError).message).toBe(PRODUCT_MISSING);
+    expect((err as PlanError).message).toBe(productMissing(setupRetry(`npx izzy-ds@${VERSION}`, 'init', base())));
     expect((err as PlanError).message).toContain("in your AI agent's chat (not in a terminal)");
+    // issue #97 finding 2: the stored command (the terminal prints the reader's launcher) is init --scaffold with the
+    // flags given, and adopt's is adopt --import with its own
+    expect((err as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} init --scaffold --role both --locales en,fr,ar --source-locale en --a11y AA --prefix fx --owners ${OWNER} again`);
+    const adopt = await setup(r, { mode: 'adopt', role: 'home' }).catch((e: unknown) => e);
+    expect((adopt as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} adopt --import --role home --locales en,fr,ar --source-locale en --a11y AA --prefix fx --owners ${OWNER} again`);
+    expect((adopt as PlanError).message).not.toContain('init --scaffold');
+  });
+
+  it('refuses --home for itself and for its role before the PRODUCT.md refusal quotes it (review codex-1 F08)', async () => {
+    const r = await fixtureRepo();
+    fs.rmSync(path.join(r.root, 'PRODUCT.md'));
+    // test input: a home URL holding a user and a password, and an invalid ref
+    const secret = await setup(r, { home: 'https://ana:s3cret-pass@example.invalid/home.git#not a tag' }).catch((e: unknown) => e);
+    expect(secret).toBeInstanceOf(PlanError);
+    expect((secret as PlanError).message).not.toMatch(/ana|s3cret-pass/);
+    expect((secret as PlanError).message).not.toContain('PRODUCT.md is missing');
+    // a well-formed --home in a home repository: refused for its role, never recommended in a retry
+    const role = await setup(r, { home: 'https://example.invalid/home.git#izzy-ds-home@1.0.0' }).catch((e: unknown) => e);
+    expect((role as PlanError).message).toBe('--home is for a consumer; a both repository has no home');
   });
 
   it('plans the config, templates, install steps, workflow, owners, hooks, product facts and the build on the fixture source', async () => {
@@ -1637,6 +1657,34 @@ describe("a plan's texts for the reader", { timeout: SLOW }, () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
+  // issue #97 finding 6: an adopted project drafts specs for the components it already has (design §9.2 step 4), never
+  // Button on every platform; init, in a new project, keeps its Button line
+  it.each([
+    ['adopt --import', false],
+    ['adopt --home', true],
+  ])('%s names drafting specs for the components the project has, not Button', async (_name, consumer) => {
+    const r = consumer ? consumerRepo() : await fixtureRepo();
+    const plan = await setup(r, consumer ? consumerOpts({ mode: 'adopt' }) : { mode: 'adopt' });
+    expect(plan.next.filter((n) => n.includes('Button'))).toEqual([]);
+    const specs = plan.next.filter((n) => n.includes('component.md'));
+    expect(specs).toHaveLength(1);
+    expect(specs[0]).toContain('Draft a spec for each component this project already has, from its code, and review it with the developer');
+    expect(specs[0]).toContain('.izzy-ds/templates/specs/component.md to specs/components/<component>.md');
+    if (consumer) {
+      expect(specs[0]).toContain('in the home repository');
+      expect(specs[0]).toMatch(/sync --ref '?izzy-ds-home@<version>'?/);
+      expect(specs[0]).toContain('.izzy-ds/home/specs');
+      // the order PR #96 review P10 gave Button's line: the home's check, the developer's tag, the approved sync apply
+      const order = ['in the home repository', 'if the home builds web itself', 'its build, then its check', 'tag the release izzy-ds-home@<version>', 'sync --ref', 'after the developer approves', 'run the apply line it prints'];
+      const at = order.map((o) => specs[0]!.indexOf(o));
+      expect(at, specs[0]).not.toContain(-1);
+      expect([...at].sort((x, y) => x - y)).toEqual(at);
+    }
+    expect(deadPointers(specs)).toEqual([]);
+    const init = await setup(consumer ? consumerRepo() : await fixtureRepo(), consumer ? consumerOpts() : {});
+    expect(init.next.filter((n) => BUTTON_INSTRUCTION.test(n))).toHaveLength(1);
+  });
+
   it("the setup plan's Button line points at the new-component playbook and the component spec template it writes", async () => {
     const plan = await setup(await fixtureRepo());
     const button = plan.next.find((n) => n.includes('Button'));
@@ -1677,7 +1725,9 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     const launcher = `npx izzy-ds@${VERSION}`;
     expect(note).toContain(`run ${launcher} check over the whole repository`);
     // review 2 C08: and the one that sets the platform up again (the stored reason names the subcommand in words)
-    expect(note).toContain(`run ${launcher} init --scaffold again with the flags you gave it`);
+    // review codex-1 F10: the retry is setupRetry's, with the real options, never "the flags you gave it"
+    expect(note).toContain(`run ${setupRetry(launcher, 'init', base())} again and apply its plan`);
+    expect(note).not.toContain('the flags you gave it');
     expect(note!.split('init --scaffold').length).toBe(note!.split(`${launcher} init --scaffold`).length); // none bare
     const printed = /run (\S+ \S+) adopt --level (\S+) --reason "([^"]+)"/.exec(note!);
     expect(printed?.[1]).toBe(launcher);
@@ -1685,6 +1735,36 @@ describe('a platform with a unit it cannot run is set up at baseline with a stat
     expect(printed?.[3]!.replace('<who>: <why>', 'Ana: the gallery renders')).toMatch(REASON);
     // setup consumed the report: the plan's steps (plan.json) never carry it
     expect(JSON.stringify(plan.steps)).not.toContain('uncovered');
+    expect(deadPointers(readerTexts(plan))).toEqual([]);
+  });
+
+  // issue #97 finding 4: adopt --import (and adopt --home) plan the same gap and note through the same function, at the
+  // level adopt starts at: observe takes gaps, and adopt --baseline keeps them, so the check passes at baseline too
+  it.each([
+    ['adopt --import', false, '--import'],
+    ['adopt --home', true, '--home'],
+  ])('%s writes the gap at observe and the note, naming its own command', async (_name, consumer, flag) => {
+    const r = consumer ? consumerRepo() : await fixtureRepo();
+    const plan = await setup(r, consumer ? consumerOpts({ mode: 'adopt' }) : { mode: 'adopt' }, [webStub(uncoveredSteps), iosStub()]);
+    const config = createdConfig(plan);
+    expect(config.platforms.web).toMatchObject({ level: 'observe', gaps: [{ unit: UNCOVERED.unit, reason: UNCOVERED.reason }] });
+    expect(config.platforms.ios).toMatchObject({ level: 'observe', gaps: [] });
+    expect(config.core).toMatchObject({ level: 'observe', gaps: [] });
+    const note = plan.notes.find((n) => n.includes(UNCOVERED.note));
+    expect(note, plan.notes.join('\n')).toBeDefined();
+    expect(note).toContain(UNCOVERED.unit);
+    expect(note).not.toContain('init');
+    const launcher = `npx izzy-ds@${VERSION}`;
+    // review codex-1 F10: the retry with the real options (the home pin, or the import flags), and a baseline line that runs
+    const opts = base(consumer ? consumerOpts({ mode: 'adopt' }) : { mode: 'adopt' });
+    expect(note).toContain(`run ${setupRetry(launcher, 'adopt', opts)} again and apply its plan`);
+    expect(note).toContain(`${launcher} adopt ${flag}`);
+    expect(note).not.toContain('the flags you gave it');
+    expect(note).toContain(`${launcher} adopt --baseline --reason "<who>: <why>" keeps`);
+    const printed = /run (\S+ \S+) adopt --level (\S+) --reason "([^"]+)"/.exec(note!);
+    expect(printed?.[1]).toBe(launcher);
+    expect(printed?.[2]).toBe('web=strict');
+    expect(await renderPlanDiff(r.root, plan)).toContain(UNCOVERED.note);
     expect(deadPointers(readerTexts(plan))).toEqual([]);
   });
 

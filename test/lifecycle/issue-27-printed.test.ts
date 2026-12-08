@@ -46,11 +46,14 @@ describe('U3-3: init from another folder, refused over a --home value holding " 
     // test input: a home given as a path, the one part of a home that may hold a space (a ref holding one is refused
     // for itself before it is compared, PR #46 review D09)
     const given = 'vendor/home --root /elsewhere#v1';
-    const code = await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', home: given }, io, { adapters: [], cwd: elsewhere });
+    const code = await initCommand({ scaffold: true, role: 'consumer', locales: 'en', sourceLocale: 'en', a11y: 'AA', home: given }, io, { adapters: [], cwd: elsewhere });
     const err = io.stderr.join('');
     expect(code).toBe(2);
-    expect(err).toContain(`--home ${JSON.stringify(given)} contradicts`);
-    expect(err).toContain(`to move it, run npx --prefix=/ izzy-ds@${kitVersion()} --root ${root} sync --ref <tag>`);
+    // review codex-1 F08: --role both with --home is refused before the home is compared, so the consumer role is the one
+    // that reaches the config's contradiction; its retry names the configured role and drops --home, a combination
+    // setup would refuse (the value holding " --root " is rendered by asPrinted above)
+    expect(err).toContain(`--role "consumer" contradicts "both" in .izzy-ds/config.json; init plans from the config it finds, so pass --role both and drop --home, then run npx --prefix=/ izzy-ds@${kitVersion()} --root ${root} init --scaffold --role both --locales en --source-locale en --a11y AA`);
+    expect(err).not.toContain('vendor/home');
   });
 });
 

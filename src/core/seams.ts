@@ -52,8 +52,9 @@ export interface PlatformTokenOutput {
 export type Owner = 'project' | 'generated' | 'kit';
 /**
  * A check unit the adapter finds, while it plans the install, that this project can't run (a web app with nothing to
- * render component states with). Setup owns the level: for a config it creates it sets the platform to `baseline` with
- * this gap (design §7.1), so the first `check` passes and says what is not covered; `strict` refuses gaps.
+ * render component states with). Setup owns the level: for a config it creates it gives the platform this gap (design
+ * §7.1), so a check passes and says what is not covered: `init` sets it up at `baseline`, since `strict` refuses gaps, and
+ * `adopt` keeps `observe`, whose gaps `adopt --baseline` keeps (issue #97 finding 4).
  * `unit` and `reason` become the gap in the config; `note` is the plan's text for the reader (what is and isn't checked,
  * and what to change in the config to cover it).
  */
@@ -134,6 +135,9 @@ export interface CoreCheckContext {
   specs: Spec[];
   tier: Tier;
   scope: CheckScope;
+  // the check run this context belongs to (checkRun's own object): what one run verifies once is keyed on it, and a
+  // context without it shares nothing (review codex-1 F01)
+  run?: object;
 }
 export interface CoreCheck {
   name: string;
