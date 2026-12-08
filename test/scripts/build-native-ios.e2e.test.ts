@@ -1,33 +1,51 @@
 // The real build of the iOS native payload (Plan 5 Task 4): needs Swift and lipo, so it runs only on request, on a Mac:
 //   IZZY_DS_IOS_E2E=1 npx vitest run test/scripts/build-native-ios.e2e.test.ts
 // It builds in a disposable git checkout (this working tree's tracked files, in a temp folder), so it never touches
-// this repository's native-dist/ or build folders, and an interrupted run leaves only that folder. Each run is a cold
-// build: several minutes.
+// this repository's native-dist/ or build folders. An interrupted run can leave that folder behind: its path is printed
+// first. Each run is a cold build: several minutes.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defaultIosDeps } from '../../src/adapters/ios/deps.js';
+import { execFileExec } from '../../src/adapters/ios/exec.js';
 import { CHECKER_BIN, resolveChecker } from '../../src/adapters/ios/toolchain.js';
 import { tempDir } from '../helpers/temp.js';
 
 const SOURCE = path.resolve(import.meta.dirname, '../..');
 const KIT = 'native/ios/IzzyDSTestKit';
 const CHECKER_PACKAGE = 'native/ios/IzzyDSSwiftCheck';
-const BUILD_MS = 1_800_000;
+// Past these a SwiftPM command counts as stalled. The first is twice a whole run of this file on a shared Mac (469 s).
+const BUILD_DEADLINE_MS = 938_000;
+const DESCRIBE_DEADLINE_MS = 120_000;
+// What a vitest limit adds to the deadlines under it, so the deadline fires first and the runner has time to end the run.
+const MARGIN_MS = 60_000;
 const ON_REQUEST = process.platform === 'darwin' && process.env.IZZY_DS_IOS_E2E === '1';
 
 // Untracked test inputs in the kit folder: none of them may ship.
 const STRAYS = [`${KIT}/Sources/IzzyDSGallery/test-input-untracked.swift`, `${KIT}/test-input-untracked/.DS_Store`, `${KIT}/xcuserdata/test-input.txt`];
 
 // a git hook's variables would point git, and the script, at another repository
-const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => !e[0].startsWith('GIT_') && e[1] !== undefined));
 const sh = (cwd: string, file: string, args: string[]) => execFileSync(file, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 const trackedUnder = (cwd: string, ...paths: string[]) => sh(cwd, 'git', ['ls-files', '-z', '--', ...paths]).split('\0').filter((f) => f !== '');
+
+/**
+ * A command that may stall, run by the kit's own runner: past the deadline it ends the command's process group, and it
+ * answers only once the command has exited, so nothing is removed under a running build. A synchronous call has no such
+ * limit: vitest's own cannot interrupt it.
+ */
+async function bounded(cwd: string, file: string, args: string[], timeoutMs: number): Promise<string> {
+  const r = await execFileExec(file, args, { cwd, env, timeoutMs });
+  if (r.code === 0 && !r.timedOut && !r.overflowed) return r.stdout;
+  const why = r.timedOut ? `was ended after ${timeoutMs} ms` : `failed (code ${r.code}, signal ${r.signal})`;
+  throw new Error(`${file} ${args.join(' ')} ${why}\n${r.stdout.slice(-4000)}${r.stderr.slice(-4000)}`);
+}
 
 /** A git checkout in a temp folder holding the working tree's version of every tracked file. */
 function disposableCheckout(): string {
   const root = tempDir('izzy-ds-build-native-e2e-');
+  process.stderr.write(`build-native-ios e2e: building in ${root} (delete it by hand if this run is interrupted)\n`);
   for (const rel of trackedUnder(SOURCE)) {
     const from = path.join(SOURCE, rel);
     const st = lstatSync(from, { throwIfNoEntry: false });
@@ -54,8 +72,8 @@ interface Described {
 }
 
 /** What SwiftPM makes of the package in `dir`; its build state goes to a temp folder, never into `dir`. */
-const describePackage = (dir: string) =>
-  JSON.parse(sh(dir, 'swift', ['package', '--package-path', dir, '--scratch-path', tempDir('izzy-ds-describe-'), 'describe', '--type', 'json'])) as Described;
+const describePackage = async (dir: string) =>
+  JSON.parse(await bounded(dir, 'swift', ['package', '--package-path', dir, '--scratch-path', tempDir('izzy-ds-describe-'), 'describe', '--type', 'json'], DESCRIBE_DEADLINE_MS)) as Described;
 
 describe.runIf(ON_REQUEST)('scripts/build-native-ios.sh on this Mac', () => {
   let root = '';
@@ -68,9 +86,9 @@ describe.runIf(ON_REQUEST)('scripts/build-native-ios.sh on this Mac', () => {
   const writeManifest = () => sh(root, 'node', [at('scripts/write-native-manifest.mjs')]);
   const status = () => sh(root, 'git', ['status', '--porcelain', '--ignored']).split('\n').filter((line) => line !== '');
   const trackedKitFiles = () => trackedUnder(root, KIT).filter((f) => !f.startsWith(`${KIT}/Tests/`));
-  const build = (cwd: string, args: string[]) => sh(cwd, at('scripts/build-native-ios.sh'), args);
+  const build = (cwd: string, args: string[]) => bounded(cwd, at('scripts/build-native-ios.sh'), args, BUILD_DEADLINE_MS);
 
-  beforeAll(() => {
+  beforeAll(async () => {
     root = disposableCheckout();
     for (const stray of STRAYS) {
       mkdirSync(path.dirname(at(stray)), { recursive: true });
@@ -82,11 +100,11 @@ describe.runIf(ON_REQUEST)('scripts/build-native-ios.sh on this Mac', () => {
     mkdirSync(path.join(elsewhere, 'native-dist/ios'), { recursive: true });
     writeFileSync(path.join(elsewhere, 'native-dist/ios/keep.txt'), 'test input\n');
     statusBefore = status();
-    build(elsewhere, ['--no-manifest']);
+    await build(elsewhere, ['--no-manifest']);
     statusAfter = status();
     // they had their turn at shipping; left in place, SwiftPM would count them among the repository kit's sources
     for (const stray of STRAYS) rmSync(at(stray));
-  }, BUILD_MS);
+  }, BUILD_DEADLINE_MS + MARGIN_MS);
 
   // the build folders are large: removed here, with time for it, ahead of the temp folders' own cleanup
   afterAll(() => {
@@ -126,12 +144,12 @@ describe.runIf(ON_REQUEST)('scripts/build-native-ios.sh on this Mac', () => {
     expect(sh(root, 'arch', ['-x86_64', bin(), '--version']).trim()).toBe('1');
   });
 
-  it('ships a kit SwiftPM reads with the same products and libraries as the repository\'s, and no test target', () => {
+  it('ships a kit SwiftPM reads with the same products and libraries as the repository\'s, and no test target', async () => {
     // a copy, so SwiftPM writes nothing into the folder that ships
     const copy = path.join(tempDir('izzy-ds-shipped-kit-'), 'IzzyDSTestKit');
     cpSync(at('native-dist/ios/IzzyDSTestKit'), copy, { recursive: true });
-    const repository = describePackage(at(KIT));
-    const shipped = describePackage(copy);
+    const repository = await describePackage(at(KIT));
+    const shipped = await describePackage(copy);
     const libraries = (d: Described) => d.targets.filter((t) => t.type !== 'test')
       .map((t) => ({ name: t.name, type: t.type, sources: [...t.sources].sort(), targets: t.target_dependencies, products: t.product_dependencies }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -141,7 +159,7 @@ describe.runIf(ON_REQUEST)('scripts/build-native-ios.sh on this Mac', () => {
     expect(libraries(shipped).map((t) => t.name)).toEqual(['IzzyDSGallery', 'IzzyDSUITestKit']);
     expect(libraries(shipped)).toEqual(libraries(repository));
     expect(shipped.products).toEqual(repository.products);
-  }, 120_000);
+  }, 2 * DESCRIBE_DEADLINE_MS + MARGIN_MS);
 
   it('gives resolveChecker a binary it accepts, and refuses once a byte changes', async () => {
     writeManifest();
@@ -159,14 +177,14 @@ describe.runIf(ON_REQUEST)('scripts/build-native-ios.sh on this Mac', () => {
     }
   });
 
-  it('gives the same file list and manifest on a second run, and keeps a manifest with --no-manifest', () => {
+  it('gives the same file list and manifest on a second run, and keeps a manifest with --no-manifest', async () => {
     writeManifest();
     const state = () => ({ files: filesUnder(at('native-dist/ios')), manifest: readFileSync(manifest(), 'utf8') });
     const first = state();
-    build(root, ['--no-manifest']);
+    await build(root, ['--no-manifest']);
     expect(state()).toEqual(first);
-    build(root, []);
+    await build(root, []);
     expect(state()).toEqual(first);
     sh(root, 'node', [at('scripts/write-native-manifest.mjs'), '--check']);
-  }, BUILD_MS);
+  }, 2 * BUILD_DEADLINE_MS + MARGIN_MS);
 });
