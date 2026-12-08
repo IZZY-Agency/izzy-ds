@@ -7,6 +7,7 @@ import {
   chooseEmulator,
   collectEmulatorResults,
   hasOnlineDevice,
+  isEmulatorSerial,
   parseAdbDevices,
 } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
@@ -17,11 +18,11 @@ const ADB = path.resolve(import.meta.dirname, '../../fixtures/android/rendered/a
 const stdout = (name: string) => readFileSync(path.join(ADB, name), 'utf8');
 const ok = (out: string): ProcessResult => ({ code: 0, stdout: out, stderr: '', timedOut: false });
 
-function fakeAdb(devices: string, sdk: Record<string, string> = {}) {
+function fakeAdb(devices: string, sdk: Record<string, string> = {}, stderr = '') {
   const calls: { cmd: string; args: string[]; env?: NodeJS.ProcessEnv }[] = [];
   const run: Runner = async (cmd, args, opts) => {
     calls.push({ cmd, args, env: opts.env });
-    if (args[0] === 'devices') return ok(devices);
+    if (args[0] === 'devices') return { ...ok(devices), stderr };
     if (args[0] === '-s' && args[2] === 'shell') return ok(`${sdk[args[1]!] ?? '35'}\n`); // test input: getprop prints the value and a newline
     throw new Error(`unexpected call ${cmd} ${args.join(' ')}`);
   };
@@ -52,7 +53,7 @@ describe('adb', () => {
 
   it('chooses the one online API 35 emulator and never starts one', async () => {
     const adb = fakeAdb(stdout('devices-emulator.stdout'));
-    expect(await chooseEmulator(adb.run, { ANDROID_HOME: '/sdk' }, '.', 1000)).toEqual({ kind: 'device', serial: 'emulator-5554' });
+    expect(await chooseEmulator(adb.run, { ANDROID_HOME: '/sdk' }, '.', 1000)).toEqual({ kind: 'device', serial: 'emulator-5554', serverStarted: null });
     expect(adb.calls.map((c) => [c.cmd, ...c.args])).toEqual([
       ['/sdk/platform-tools/adb', 'devices'],
       ['/sdk/platform-tools/adb', '-s', 'emulator-5554', 'shell', 'getprop', 'ro.build.version.sdk'],
@@ -65,9 +66,28 @@ describe('adb', () => {
     const two = await chooseEmulator(fakeAdb(stdout('devices-two.stdout')).run, {}, '.', 1000);
     expect(two).toMatchObject({ kind: 'none', detail: expect.stringMatching(/emulator-5554, emulator-5556.*ANDROID_SERIAL/) });
     const picked = await chooseEmulator(fakeAdb(stdout('devices-two.stdout')).run, { ANDROID_SERIAL: 'emulator-5556' }, '.', 1000);
-    expect(picked).toEqual({ kind: 'device', serial: 'emulator-5556' });
+    expect(picked).toEqual({ kind: 'device', serial: 'emulator-5556', serverStarted: null });
     const old = await chooseEmulator(fakeAdb(stdout('devices-emulator.stdout'), { 'emulator-5554': '34' }).run, {}, '.', 1000);
     expect(old).toMatchObject({ kind: 'none', detail: expect.stringMatching(/API 34.*API 35/) });
+  });
+
+  it('a physical device at API 35 is not an emulator: not-run, and no getprop is asked (R10)', async () => {
+    const adb = fakeAdb(stdout('devices-physical.stdout'), { R58M123ABC: '35' });
+    const got = await chooseEmulator(adb.run, {}, '.', 1000);
+    expect(got).toMatchObject({ kind: 'not-emulator', detail: expect.stringMatching(/R58M123ABC is not an emulator.*emulator-<port>.*API 35 emulator/s) });
+    expect(adb.calls).toHaveLength(1);
+    expect(isEmulatorSerial('emulator-5554')).toBe(true);
+    for (const s of ['R58M123ABC', '192.168.1.5:5555', 'emulator-', 'emulator-55a4', 'xemulator-5554']) expect(isEmulatorSerial(s)).toBe(false);
+  });
+
+  it('when adb devices started the adb server, the choice says so and that it is left running (R16)', async () => {
+    const started = stdout('devices-server-started.stderr'); // the real stderr of a call that started it
+    const found = await chooseEmulator(fakeAdb(stdout('devices-emulator.stdout'), {}, started).run, {}, '.', 1000);
+    expect(found).toMatchObject({ kind: 'device', serial: 'emulator-5554', serverStarted: expect.stringMatching(/started the adb server.*left running.*set-up/s) });
+    const none = await chooseEmulator(fakeAdb(stdout('devices-none.stdout'), {}, started).run, {}, '.', 1000);
+    expect(none).toMatchObject({ kind: 'none', detail: expect.stringMatching(/no device is online.*started the adb server.*left running/s) });
+    const quiet = await chooseEmulator(fakeAdb(stdout('devices-emulator.stdout')).run, {}, '.', 1000);
+    expect(quiet).toEqual({ kind: 'device', serial: 'emulator-5554', serverStarted: null });
   });
 
   it('adb failing is none, with its output', async () => {

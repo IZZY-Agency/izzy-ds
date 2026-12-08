@@ -20,6 +20,9 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
   names it after the device, and `ANDROID_SERIAL` limits the run to the device the stage chose); more is an error.
   A result counts only with a plan in its own folder.
   - Results follow the same file name rule, `izzy-ds/<izzyds.run>/results/<h>.json`.
+  - The device is the one online `emulator-<port>` at API 35; a physical device leaves the emulator units `not-run`.
+    CI starts the adb server in its set-up (`adb start-server`), before the emulator boots. When `adb devices` has to
+    start it, the units say so; izzy-ds never stops a server, since another tool may share it.
   - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
     (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
     wrong pass.

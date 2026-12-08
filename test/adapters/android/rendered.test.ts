@@ -46,6 +46,7 @@ interface Scenario {
   emuExit?: number;
   emuTimedOut?: boolean;
   devices?: string;
+  devicesStderr?: string;
 }
 
 const writeJson = (file: string, value: unknown) => {
@@ -92,7 +93,7 @@ function fakeRunner(root: string, s: Scenario) {
   const calls: { cmd: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }[] = [];
   const run: Runner = async (cmd, args, opts) => {
     calls.push({ cmd, args, cwd: opts.cwd, env: opts.env });
-    if (args[0] === 'devices') return ok(s.devices ?? 'List of devices attached\nemulator-5554\tdevice\n\n'); // adb's short listing format
+    if (args[0] === 'devices') return { ...ok(s.devices ?? 'List of devices attached\nemulator-5554\tdevice\n\n'), stderr: s.devicesStderr ?? '' }; // adb's short listing format
     if (args.includes('getprop')) return ok('35\n');
     const runId = arg(args, '-Pizzyds.run') ?? arg(args, '-Pandroid.testInstrumentationRunnerArguments.izzyds.run')!;
     if (args.some((a) => a.includes(':compareRoborazzi'))) {
@@ -177,6 +178,29 @@ describe('runAndroidRendered', () => {
     expect(out.get(shot.replace(/#screenshot$/, '#a11y'))).toMatchObject({ outcome: 'pass', requires: 'ci-environment' });
     expect(out.size).toBe(units.length * 2);
     expect([...out.values()].every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  it('a physical device at API 35: the emulator units are not-run with why, and the JVM units still answer (R10)', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const devices = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/rendered/adb/devices-physical.stdout'), 'utf8');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, devices });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+    const a11y = id('Button', 'disabled', PR_KEY, 'a11y');
+    expect(out.get(a11y)).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/R58M123ABC is not an emulator/) });
+    expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'pass' });
+    expect(out.has(EMULATOR_UNIT)).toBe(false);
+    expect(f.calls.some((c) => c.args.some((a) => a.includes(':connected')))).toBe(false);
+  });
+
+  it('when adb devices started the adb server, the emulator units say it is left running (R16)', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const devicesStderr = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/rendered/adb/devices-server-started.stderr'), 'utf8');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, devicesStderr });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+    expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'pass', detail: expect.stringMatching(/started the adb server.*left running/s) });
+    expect(f.calls.filter((c) => c.cmd.endsWith('adb')).map((c) => c.args.includes('kill-server'))).not.toContain(true);
   });
 
   it('past the run budget, one error unit names the cap and no unit it cut short passes (R17)', async () => {

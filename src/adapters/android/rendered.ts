@@ -566,14 +566,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
       if (!inCi) return notRun(check === 'a11y' ? localAtf(jvm.results.get(key)) : 'emulator-only configuration');
       if (choice?.kind === 'none') return err(choice.detail);
+      if (choice?.kind === 'not-emulator') return notRun(choice.detail);
       if (emuFailure !== null) return err(emuFailure);
+      const emuPass = (): CheckUnitResult => (choice?.kind === 'device' && choice.serverStarted !== null ? { ...pass(), detail: choice.serverStarted } : pass());
       const r = resultFrom(emu, 'emulator');
       if (typeof r === 'string') return err(r);
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
         const folder = emu.folder!;
         const shot = await screenshotFile(root, folder, r.screenshot.path, budget);
-        return shot.ok ? pass() : err(shot.detail);
+        return shot.ok ? emuPass() : err(shot.detail);
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       if (r.a11y === null) return err('the emulator run wrote no ATF results (a11y is null), so nothing was checked');
@@ -586,7 +588,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (r.a11y.length > 0 && r.a11y.every((a) => a.type === 'SUPPRESSED')) {
         return notRun(`every result ATF reported on the screen was suppressed (${r.a11y.length}), so nothing on it is verified; review the kit's ATF suppressions`);
       }
-      return pass();
+      return emuPass();
     };
 
     const out: CheckUnitResult[] = [];

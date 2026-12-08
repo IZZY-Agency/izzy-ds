@@ -8,6 +8,13 @@
 //   packages/modules/adb/transport.cpp); an online device's state is `device`.
 // - `adb -s <serial> shell getprop ro.build.version.sdk` prints the API level and a newline (to be proven by Task 20's
 //   spike on a device; a CRLF is tolerated).
+// - An emulator's serial is `emulator-<port>` (adb's docs/dev/services.md, `<host-prefix>:get-serialno`: "emulator
+//   serial numbers are of the form \"emulator-5554\""; client/console.cpp, adb_get_emulator_console_port, tells an
+//   emulator by `sscanf(serial, "emulator-%d")`). No device property is used: none is documented to tell one apart.
+// - When no adb server runs, `adb devices` starts one and prints `* daemon not running; starting now at <socket>` and
+//   `* daemon started successfully` on stderr (__adb_check_server_version in client/adb_client.cpp; the real capture
+//   is test/fixtures/android/rendered/adb/devices-server-started.stderr). izzy-ds never stops a server: another tool
+//   may share it. CI starts it in its set-up (`adb start-server`).
 // - AGP honours ANDROID_SERIAL (a comma-separated list since AGP 8) to pick the devices a connected run uses.
 // - `TestStorage` files land under `<module>/build/outputs/connected_android_test_additional_output/<variant>AndroidTest/
 //   connected/<device>/` with their subfolders kept (to be proven by Task 20's spike).
@@ -56,7 +63,17 @@ export async function hasOnlineDevice(run: Runner, env: NodeJS.ProcessEnv, cwd: 
   return r.code === 0 && parseAdbDevices(r.stdout).some((d) => d.state === 'device');
 }
 
-export type EmulatorChoice = { kind: 'device'; serial: string } | { kind: 'none'; detail: string };
+export type EmulatorChoice =
+  | { kind: 'device'; serial: string; serverStarted: string | null } // serverStarted: the note to show, when adb devices started the server
+  | { kind: 'none'; detail: string } // no device to use: an error
+  | { kind: 'not-emulator'; detail: string }; // the one online device is not an emulator: not-run
+
+/** Whether `serial` names an emulator: `emulator-<port>`, as adb names one (see the formats above). */
+export const isEmulatorSerial = (serial: string): boolean => /^emulator-[0-9]+$/.test(serial);
+
+const SERVER_STARTED = /^\* daemon started successfully\r?$/m;
+const startedNote = (adb: string) =>
+  `${adb} devices started the adb server, and it is left running (another tool may share it): start it in CI's set-up (adb start-server) before izzy-ds check`;
 
 const BOOT = 'boot the API 35 emulator before izzy-ds check runs (in GitHub Actions: ReactiveCircus/android-emulator-runner); izzy-ds never starts one';
 
@@ -71,24 +88,29 @@ export async function chooseEmulator(run: Runner, env: NodeJS.ProcessEnv, cwd: s
     return { kind: 'none', detail: `${adb} devices failed (${listed.timedOut ? 'timed out' : `exit ${listed.code ?? 'none'}`}): ${tail(listed.stderr || listed.stdout)}; install the Android SDK platform-tools and set ANDROID_HOME` };
   }
   const devices = parseAdbDevices(listed.stdout);
+  const started = SERVER_STARTED.test(listed.stderr) ? startedNote(adb) : null;
+  const withStarted = (detail: string) => (started === null ? detail : `${detail}\n${started}`);
   const wanted = (env['ANDROID_SERIAL'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const online = devices.filter((d) => d.state === 'device' && (wanted.length === 0 || wanted.includes(d.serial)));
   if (online.length === 0) {
     const seen = devices.length === 0 ? 'adb lists no device' : `adb lists ${devices.map((d) => `${d.serial} ${d.state}`).join(', ')}`;
     const narrowed = wanted.length > 0 ? ` (ANDROID_SERIAL=${wanted.join(',')})` : '';
-    return { kind: 'none', detail: `no device is online for the accessibility run${narrowed}: ${seen}; ${BOOT}` };
+    return { kind: 'none', detail: withStarted(`no device is online for the accessibility run${narrowed}: ${seen}; ${BOOT}`) };
   }
   if (online.length > 1) {
-    return { kind: 'none', detail: `${online.length} devices are online (${online.map((d) => d.serial).join(', ')}); set ANDROID_SERIAL to the API 35 emulator's serial` };
+    return { kind: 'none', detail: withStarted(`${online.length} devices are online (${online.map((d) => d.serial).join(', ')}); set ANDROID_SERIAL to the API 35 emulator's serial`) };
   }
   const serial = online[0]!.serial;
+  if (!isEmulatorSerial(serial)) {
+    return { kind: 'not-emulator', detail: withStarted(`${serial} is not an emulator (adb names an emulator emulator-<port>); the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}`) };
+  }
   const api = await run(adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.sdk'], { cwd, timeoutMs, env });
   const level = api.stdout.trim();
-  if (api.code !== 0) return { kind: 'none', detail: `${adb} -s ${serial} shell getprop failed: ${tail(api.stderr || api.stdout)}` };
+  if (api.code !== 0) return { kind: 'none', detail: withStarted(`${adb} -s ${serial} shell getprop failed: ${tail(api.stderr || api.stdout)}`) };
   if (level !== EMULATOR_API) {
-    return { kind: 'none', detail: `${serial} runs API ${level || '(none reported)'}; the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}` };
+    return { kind: 'none', detail: withStarted(`${serial} runs API ${level || '(none reported)'}; the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}`) };
   }
-  return { kind: 'device', serial };
+  return { kind: 'device', serial, serverStarted: started };
 }
 
 export interface EmulatorRead extends RunFolderRead {
