@@ -7,11 +7,14 @@
 //   SwiftLint finding on a line the checker reports is dropped: the checker is the authority (spec §7.3);
 // - one unit per in-scope file, `ios:source:<file>`: `fail` with its findings, else `pass`. Suppression findings stay
 //   in their unit; Plan 2 moves the reasoned ones out.
+// - at `pr` and `nightly`, the String Catalog gate's units (catalog/gate.ts), once per run, whatever the tools above
+//   gave: the gate reports its own refusals (no macOS, no Xcode, packages not resolved) as units in its own words.
 // At `edit` nothing else runs, and only SwiftLint and the checker are spawned (never xcode-select, xcodebuild or xcrun).
 // Off macOS nothing is spawned: the stage reports itself `not-run`, as runCheck does for a darwin-only adapter.
 import { realpath } from 'node:fs/promises';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
+import { runCatalogGate } from '../catalog/gate.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
 import { IosToolError, resolveChecker, resolveDeveloperDir } from '../toolchain.js';
@@ -59,12 +62,19 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
   }
 }
 
-export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
+/** What the stage calls besides the tools, so a test can stand in for it. */
+export interface IosSourceSeams {
+  catalogGate?: (ctx: AdapterContext<IosOptions>, deps: IosDeps) => Promise<CheckUnitResult[]>;
+}
+
+export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDeps, seams: IosSourceSeams = {}): Promise<CheckUnitResult[]> {
   if (deps.os !== 'darwin') {
     return [{
       unit: 'ios:source', scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], requires: 'ci-environment',
       detail: `the iOS source stage runs SwiftLint and the Swift checker, which run only on macOS (this host is ${deps.os})`,
     }];
   }
-  return [...(await iosCopyUnits(ctx)), ...(await toolUnits(ctx, deps))];
+  const units = [...(await iosCopyUnits(ctx)), ...(await toolUnits(ctx, deps))];
+  if (ctx.tier === 'edit') return units;
+  return [...units, ...(await (seams.catalogGate ?? runCatalogGate)(ctx, deps))];
 }
