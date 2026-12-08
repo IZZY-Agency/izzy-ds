@@ -1,0 +1,149 @@
+import IzzyDSGallery
+import SwiftUI
+import UIKit
+
+// test input: the app the test kit's real simulator run drives. Its gallery states give the accessibility
+// audit, the target-size check, the direction and the canvas checks something to pass and something to find.
+// Nothing here ships.
+@main
+struct IzzyDSSampleApp: App {
+    #if DEBUG
+    // test input: `-izzy-ds-sample-crash YES` ends the app as it launches, the failure the run report must
+    // name (U13).
+    init() {
+        if UserDefaults.standard.bool(forKey: "izzy-ds-sample-crash") { fatalError("test input: crash at launch") }
+    }
+    #endif
+
+    var body: some Scene {
+        WindowGroup {
+            // A release build holds nothing of the gallery side, its registry selection included (U11).
+            #if DEBUG
+            // test input: `-izzy-ds-sample-registry empty-font` swaps in a registry whose canvas reports a
+            // missing font with an empty name, the truncated receipt the runner must refuse (T07).
+            if UserDefaults.standard.string(forKey: "izzy-ds-sample-registry") == "empty-font" {
+                Text("test input: sample app").izzyDSGallery(SampleEmptyFontGallery.self)
+            } else {
+                Text("test input: sample app").izzyDSGallery(SampleGallery.self)
+            }
+            #else
+            Text("test input: sample app")
+            #endif
+        }
+    }
+}
+
+// The documented form: the states exist only in debug builds, so a release binary holds none of them (T12),
+// and they are a stored `static let` (T03).
+enum SampleGallery: IzzyGalleryRegistry {
+    #if DEBUG
+    static let states: [IzzyGalleryState] = [
+        IzzyGalleryState("Sample", "passing") {
+            Button {} label: {
+                Text(verbatim: "test input: passing")
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        },
+        IzzyGalleryState("Sample", "failing") {
+            VStack(spacing: 24) {
+                // a 30×44 pt button: under the 44×44 pt minimum
+                Button {} label: {
+                    Text(verbatim: "+")
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 30, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: "test input: narrow"))
+                // a low-contrast label: light grey on the light background
+                Text(verbatim: "test input: low contrast")
+                    .foregroundStyle(Color(white: 0.85))
+            }
+        },
+        // the Dynamic Type audit's control pair: a fixed point size, which doesn't scale, and a text style, which does
+        IzzyGalleryState("Sample", "type-sizes") {
+            VStack(spacing: 24) {
+                Text(verbatim: "test input: fixed size")
+                    .font(.system(size: 14))
+                Text(verbatim: "test input: text style")
+                    .font(.body)
+            }
+            .foregroundStyle(Color.primary)
+        },
+        // T04: a SwiftUI and a UIKit control that name the layout direction they see. Each is 30×30 pt, so the
+        // target-size issue puts its identifier, and so the direction, into the report.
+        IzzyGalleryState("Sample", "direction") {
+            DirectionProbe()
+        },
+        // T06: a second element carrying the canvas identifier, so the runner can't tell which one is the canvas
+        IzzyGalleryState("Sample", "two-canvases") {
+            CanvasImpostor(key: "Sample/two-canvases")
+        },
+    ]
+    #else
+    static let states: [IzzyGalleryState] = []
+    #endif
+}
+
+#if DEBUG
+enum SampleEmptyFontGallery: IzzyGalleryRegistry {
+    static let states: [IzzyGalleryState] = [
+        IzzyGalleryState("Sample", "passing") { Text(verbatim: "test input: empty font name") },
+    ]
+    static let requiredFonts = [""]
+}
+
+struct DirectionProbe: View {
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Button {} label: {
+                Text(verbatim: "S").frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("test-input.swiftui.dir=\(direction == .rightToLeft ? "rtl" : "ltr")")
+            UIKitDirectionButton().frame(width: 30, height: 30)
+        }
+    }
+}
+
+/// A UIKit button whose identifier is the direction UIKit resolves for it.
+struct UIKitDirectionButton: UIViewRepresentable {
+    final class Probe: UIButton {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let name = effectiveUserInterfaceLayoutDirection == .rightToLeft ? "rtl" : "ltr"
+            accessibilityIdentifier = "test-input.uikit.dir=\(name)"
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let button = Probe(type: .system)
+        button.setTitle("U", for: .normal)
+        return button
+    }
+
+    func updateUIView(_ uiView: Probe, context: Context) {
+        uiView.setNeedsLayout()
+    }
+}
+
+/// Carries the same identifier the gallery gives the canvas.
+struct CanvasImpostor: View {
+    let key: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        Text(verbatim: "test input: impostor")
+            .accessibilityIdentifier(CanvasIdentifier.make(key: key, scheme: scheme, contrast: contrast, size: size, direction: direction, missingFonts: []))
+    }
+}
+#endif

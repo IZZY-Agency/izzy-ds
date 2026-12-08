@@ -18,7 +18,7 @@
 // in a child process with cwd = the package directory, through the project's own @playwright/test, the copy the
 // runner uses; so no browser starts in izzy-ds's own process, and the child gets the environment it is given.
 import { spawn } from 'node:child_process';
-import { terminateGroup, track } from '../process-guard.js';
+import { terminateGroup, track } from '../../../core/process-guard.js';
 import { resolveFromProject } from '../tools.js';
 import { playwrightInstallCommand } from './browser.js';
 
@@ -46,7 +46,7 @@ const firstLine = (s: string) => s.split('\n').map((l) => l.trim()).find((l) => 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 // argv array, no shell, its own process group, ended on timeout (SIGTERM, then SIGKILL) and when izzy-ds is stopped
-// (process-guard.ts); resolves once the child is gone.
+// (src/core/process-guard.ts); resolves once the child is gone.
 function ask(entry: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ path: string } | { error: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', ASK, entry], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });

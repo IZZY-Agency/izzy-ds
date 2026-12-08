@@ -1,9 +1,9 @@
 // The process runner the iOS adapter spawns every tool through (Plan 5 Task 1): an argument array, never a shell; the
 // environment given, nothing merged in; bounded in time and in output. The child leads its own process group and is
-// tracked by the web adapter's process guard (src/adapters/web/process-guard.ts), so a timeout, an output overflow or
+// tracked by core's process guard (src/core/process-guard.ts), so a timeout, an output overflow or
 // izzy-ds being stopped ends the child and everything it started.
 import { spawn } from 'node:child_process';
-import { terminateGroup, track } from '../web/process-guard.js';
+import { terminateGroup, track } from '../../core/process-guard.js';
 
 export interface ExecResult {
   code: number | null; // null when the child was ended by a signal or never started
