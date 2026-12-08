@@ -7,8 +7,18 @@ import UIKit
 // Nothing here ships.
 @main
 struct IzzyDSSampleApp: App {
+    #if DEBUG
+    // test input: `-izzy-ds-sample-crash YES` ends the app as it launches, the failure the run report must
+    // name (U13).
+    init() {
+        if UserDefaults.standard.bool(forKey: "izzy-ds-sample-crash") { fatalError("test input: crash at launch") }
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
+            // A release build holds nothing of the gallery side, its registry selection included (U11).
+            #if DEBUG
             // test input: `-izzy-ds-sample-registry empty-font` swaps in a registry whose canvas reports a
             // missing font with an empty name, the truncated receipt the runner must refuse (T07).
             if UserDefaults.standard.string(forKey: "izzy-ds-sample-registry") == "empty-font" {
@@ -16,6 +26,9 @@ struct IzzyDSSampleApp: App {
             } else {
                 Text("test input: sample app").izzyDSGallery(SampleGallery.self)
             }
+            #else
+            Text("test input: sample app")
+            #endif
         }
     }
 }
@@ -76,18 +89,14 @@ enum SampleGallery: IzzyGalleryRegistry {
     #endif
 }
 
+#if DEBUG
 enum SampleEmptyFontGallery: IzzyGalleryRegistry {
-    #if DEBUG
     static let states: [IzzyGalleryState] = [
         IzzyGalleryState("Sample", "passing") { Text(verbatim: "test input: empty font name") },
     ]
-    #else
-    static let states: [IzzyGalleryState] = []
-    #endif
     static let requiredFonts = [""]
 }
 
-#if DEBUG
 struct DirectionProbe: View {
     @Environment(\.layoutDirection) private var direction
 
