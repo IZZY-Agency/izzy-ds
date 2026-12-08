@@ -1917,6 +1917,13 @@ git commit -m "feat(native-android): add the detekt 2.0 engine for files 1.23.8 
 > - **Roborazzi:** the kit only prefers its version, so a project that declares Roborazzi keeps its own. A project that already uses Roborazzi must be on at least the kit's version for rendered runs; a run on an older one fails before any task, naming both versions and the line to change.
 > - **Task 22 ships the tester** (`IzzyDsPreviewTester`) a run's generated preview tests name; from then an unfiltered `testDebugUnitTest -Pizzyds.run=<id>` on the fixture must pass.
 
+> **2026-12-08 (second review of PR #112, K01): where Task 11 may request the kit.**
+> - The install requests `agency.izzy.ds.android` only in the `plugins {}` of each module that uses it, never in a parent project, not even with `apply false`. The kit's Roborazzi is on the classpath of whatever project requests it, and Gradle then refuses a child's versioned Roborazzi request in an ordinary build.
+> - Gradle's error names Roborazzi and never izzy-ds, so Task 11's install check must find the kit's id requested in a build file of a project that has child projects and say so with the fix, before a developer meets Gradle's message.
+> - Where the application is the root project and has child modules, the fix is to declare Roborazzi at that root (`id("io.github.takahirom.roborazzi") version "<theirs>" apply false`) and drop the version from the children's requests.
+>
+> **2026-12-08 (second review of PR #112, K03 and K08): the Lint audit.** In an audit the variant's Lint report task always runs, and `izzyDsLintClean<Variant>` removes an earlier export and its record before the variant's build and Lint analysis.
+
 **Files:**
 - Create: `native/android/kit/{settings.gradle.kts,build.gradle.kts,gradle/libs.versions.toml,kit-files.json}`
   - `kit-files.json` is `["settings.gradle.kts","build.gradle.kts","kit-files.json","src/main/**","sources/**"]`.

@@ -16,6 +16,10 @@ import org.junit.Test
 class IzzyDsInstallShapeTest : KitFixtureTest() {
     private val kitDir = File(System.getProperty("izzyds.kitTest.kitDir"))
 
+    private companion object {
+        const val FEATURE_PLUGIN = "FEATURE-ROBORAZZI "
+    }
+
     // kit-files.json's globs are file paths or `<folder>/**`; the test copies what they name.
     private fun installKit(project: File) {
         val target = File(project, ".izzy-ds/android")
@@ -113,6 +117,100 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
         assertEquals(emptyList<String>(), roborazziClasses(log))
     }
 
+    private fun withoutKit(module: File) {
+        val build = File(module, "build.gradle.kts")
+        build.writeText(
+            build.readText().replace(Regex("\\n\\s*id\\(\"agency.izzy.ds.android\"\\)"), "").replace(Regex("\\nizzyDs \\{[^}]*\\}"), ""),
+        )
+        File(module, "src/debug").deleteRecursively() // the fixture's AppGallery compiles against the kit
+    }
+
+    // test input: :app with the kit and a sibling library :feature with its own Roborazzi 1.60.0. Android's and Compose's
+    // versions, Roborazzi's and the kit's request are each in the modules or in the root's plugins block.
+    private fun siblingProject(
+        case: String,
+        kit: Boolean = true,
+        androidAtRoot: Boolean = false,
+        roborazziAtRoot: Boolean = false,
+        kitAtRoot: Boolean = false,
+    ): File {
+        val root = File(work, "install-sibling-$case-$kit").apply { deleteRecursively() }
+        val project = consumer(root, "app" to false, "feature" to true)
+        if (!kit) withoutKit(File(project, "app"))
+        withoutKit(File(project, "feature"))
+        val roborazzi = "id(\"io.github.takahirom.roborazzi\")"
+        val older = "$roborazzi version \"1.60.0\""
+        val feature = File(project, "feature/build.gradle.kts")
+        feature.writeText(
+            feature.readText().replaceFirst("plugins {", "plugins {\n    ${if (roborazziAtRoot) roborazzi else older}") +
+                "\ndependencies { testImplementation(\"io.github.takahirom.roborazzi:roborazzi:1.60.0\") }\n" +
+                "// test input: the JAR the applied Roborazzi plugin's class came from\n" +
+                "println(\"$FEATURE_PLUGIN\" + plugins.getPlugin(\"io.github.takahirom.roborazzi\")" +
+                ".javaClass.protectionDomain.codeSource.location.path.substringAfterLast('/'))\n",
+        )
+        if (androidAtRoot) {
+            for (module in listOf("app", "feature")) {
+                val build = File(project, "$module/build.gradle.kts")
+                build.writeText(build.readText().replace(" version \"9.4.1\"", "").replace(" version \"2.4.21\"", ""))
+            }
+            val declared = listOfNotNull(
+                "id(\"com.android.application\") version \"9.4.1\"",
+                "id(\"com.android.library\") version \"9.4.1\"",
+                "id(\"org.jetbrains.kotlin.plugin.compose\") version \"2.4.21\"",
+                older.takeIf { roborazziAtRoot },
+                "id(\"agency.izzy.ds.android\")".takeIf { kitAtRoot },
+            )
+            File(project, "build.gradle.kts").writeText("plugins {\n" + declared.joinToString("") { "    $it apply false\n" } + "}\n")
+        }
+        return project
+    }
+
+    // :feature's Roborazzi: the plugin JAR its build script sees, and the libraries on its unit test classpath
+    private fun featureRoborazzi(project: File): Pair<String, Set<String>> {
+        val help = installed(project, ":feature:help").build().output
+        val plugin = help.lines().single { it.startsWith(FEATURE_PLUGIN) }.removePrefix(FEATURE_PLUGIN)
+        val report = installed(project, ":feature:dependencies", "--configuration", "debugUnitTestRuntimeClasspath").build().output
+        return plugin to modules(report).filter { it.startsWith("io.github.takahirom.roborazzi:") }.toSet()
+    }
+
+    private fun assertFeatureKeepsItsRoborazzi(case: String, androidAtRoot: Boolean, roborazziAtRoot: Boolean) {
+        fun measure(kit: Boolean) =
+            featureRoborazzi(siblingProject(case, kit, androidAtRoot = androidAtRoot, roborazziAtRoot = roborazziAtRoot))
+        val with = measure(kit = true)
+        assertEquals(measure(kit = false), with)
+        assertEquals("roborazzi-gradle-plugin-1.60.0.jar", with.first)
+        assertTrue(with.second.toString(), "io.github.takahirom.roborazzi:roborazzi:1.60.0" in with.second)
+        assertEquals(emptyList<String>(), with.second.filterNot { it.endsWith(":1.60.0") })
+    }
+
+    /** K01: a module that does not use the kit keeps its own Roborazzi, wherever the versions are declared. */
+    @Test
+    fun aSiblingModulesOwnRoborazziIsUntouchedByTheKitInTheApp() {
+        assertFeatureKeepsItsRoborazzi("own-versions", androidAtRoot = false, roborazziAtRoot = false)
+        assertFeatureKeepsItsRoborazzi("all-at-root", androidAtRoot = true, roborazziAtRoot = true)
+        // the usual template: the root declares Android's plugins, :feature its own Roborazzi
+        assertFeatureKeepsItsRoborazzi("android-at-root", androidAtRoot = true, roborazziAtRoot = false)
+    }
+
+    /**
+     * Known limit (review K01): a parent project that requests the kit, even with `apply false`, has the kit's Roborazzi
+     * on its classpath, and Gradle then refuses a child's versioned request. So the install requests the kit only in the
+     * modules that use it. This pins Gradle's own message: a Gradle that behaves otherwise shows up here.
+     */
+    @Test
+    fun knownLimitTheKitInAParentProjectRefusesAChildsVersionedRoborazzi() {
+        val project = siblingProject("kit-at-root", androidAtRoot = true, kitAtRoot = true)
+        val output = installed(project, ":feature:help").buildAndFail().output
+        assertTrue(output, output.contains("Error resolving plugin [id: 'io.github.takahirom.roborazzi', version: '1.60.0']"))
+        assertTrue(
+            output,
+            output.contains(
+                "The request for this plugin could not be satisfied because the plugin is already on the classpath with " +
+                    "an unknown version, so compatibility cannot be checked.",
+            ),
+        )
+    }
+
     // test input: a project that already applies Roborazzi 1.60.0, with its runtime library, declared by the module or
     // by the root; with the kit, or the same project without it
     private fun olderRoborazziProject(declaredAtRoot: Boolean, kit: Boolean): File {
@@ -120,11 +218,8 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
         val root = File(work, "install-roborazzi-$declaredAtRoot-$kit").apply { deleteRecursively() }
         val project = consumer(root, "app" to false)
         val build = File(project, "app/build.gradle.kts")
+        if (!kit) withoutKit(File(project, "app"))
         var text = build.readText()
-        if (!kit) {
-            text = text.replace(Regex("\\n\\s*id\\(\"agency.izzy.ds.android\"\\)"), "").replace(Regex("\\nizzyDs \\{[^}]*\\}"), "")
-            File(project, "app/src/debug").deleteRecursively() // the project's AppGallery compiles against the kit
-        }
         if (declaredAtRoot) {
             text = text.replace(" version \"9.4.1\"", "").replace(" version \"2.4.21\"", "")
             File(project, "build.gradle.kts").writeText(

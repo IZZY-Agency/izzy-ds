@@ -36,7 +36,9 @@ val fixturePlugins = configurations.create("fixturePlugins") {
 dependencies {
     compileOnly(libs.android.gradle.plugin.api)
     // Preferred, not required: a project that declares Roborazzi itself keeps its version in every build (P04); a run
-    // checks that version (RunModes.kt).
+    // checks that version (RunModes.kt). It is still on the classpath of whatever project requests the kit, so the kit is
+    // requested only by the modules that use it: from a parent project it makes Gradle refuse a child's versioned request
+    // (K01, IzzyDsInstallShapeTest).
     implementation(libs.roborazzi.gradle.plugin.get().module.toString()) {
         version { prefer(libs.versions.roborazzi.get()) }
     }
