@@ -100,8 +100,13 @@ struct SourceFile {
         } catch {
             throw CheckError("can't read \(path): \(error.localizedDescription)")
         }
+        self.init(path: path, text: String(decoding: data, as: UTF8.self))
+    }
+
+    /// A source already read and decoded (`scan` decodes strictly; see Scan.swift).
+    init(path: String, text: String) {
         self.path = path
-        tree = Parser.parse(source: String(decoding: data, as: UTF8.self))
+        tree = Parser.parse(source: text)
         converter = SourceLocationConverter(fileName: path, tree: tree)
         declarations = FileDeclarations(tree)
     }

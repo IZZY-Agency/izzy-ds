@@ -1,6 +1,6 @@
 import Color from 'colorjs.io';
 import { describe, expect, it } from 'vitest';
-import { composite, contrastRatio, cssColor, toHex, toSrgb, type DtcgColor } from '../../src/tokens/color.js';
+import { composite, contrastRatio, cssColor, inSrgbGamut, toHex, toSrgb, type DtcgColor } from '../../src/tokens/color.js';
 
 // Expected numbers measured with colorjs.io 0.7.1; colours here are test inputs.
 const hex = (h: string) =>
@@ -172,5 +172,24 @@ describe('the 8-bit grid', () => {
         const components = ranges.map(([lo, hi]) => between(lo, hi));
         expectOnGrid({ colorSpace: s, components, ...(i % 3 === 0 ? { alpha: rand() } : {}) });
       }
+  });
+});
+
+// review codex-1 N07: the gamut test has no tolerance beyond the conversion's floating-point noise. Test inputs; the
+// sRGB red each converts to was measured with colorjs.io 0.7.1.
+describe('inSrgbGamut', () => {
+  const p3 = (components: [number, number, number]): DtcgColor => ({ colorSpace: 'display-p3', components });
+  it('Display P3 white, black and a mid grey are inside sRGB (white converts to 1.0000000000000002 in blue)', () => {
+    expect(inSrgbGamut(p3([1, 1, 1]))).toBe(true);
+    expect(inSrgbGamut(p3([0, 0, 0]))).toBe(true);
+    expect(inSrgbGamut(p3([0.5, 0.5, 0.5]))).toBe(true);
+  });
+  it('a colour outside by any measurable amount is outside: red -3.7e-5 and red -9.9e-10', () => {
+    expect(inSrgbGamut(p3([0.07083, 0.2, 0.4]))).toBe(false);
+    expect(new Color('p3', [0.07085010298, 0.2, 0.4]).to('srgb').coords[0]).toBeCloseTo(-9.891e-10, 12);
+    expect(inSrgbGamut(p3([0.07085010298, 0.2, 0.4]))).toBe(false);
+  });
+  it('a colour just inside is inside (red +1.2e-8)', () => {
+    expect(inSrgbGamut(p3([0.07085011, 0.2, 0.4]))).toBe(true);
   });
 });
