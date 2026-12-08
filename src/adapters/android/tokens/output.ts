@@ -3,6 +3,7 @@
 // only outputOptions.android; it runs in a home. Readers resolve the JSON files through androidDistDir, so an app
 // reads them in a home and in a consumer alike.
 import { posix } from 'node:path';
+import { z } from 'zod';
 import type { Config } from '../../../core/config.js';
 import type { DtcgType } from '../../../core/names.js';
 import { byCodePoint } from '../../../core/order.js';
@@ -76,10 +77,54 @@ export async function loadRenderMatrix(root: string, config: Config): Promise<Re
   const file = posix.join(androidDistDir(config), RENDER_MATRIX_FILE);
   const m = await readJson(root, file);
   if (m === undefined) return null;
-  if (!isRecord(m) || m.version !== 1 || typeof m.defaultBrand !== 'string' || !isStrings(m.brands) || !isStrings(m.appearances) || !Array.isArray(m.configs)) {
-    throw new Error(`${file}: not an izzy-ds render matrix (version 1); regenerate the Android token output in the home`);
+  const parsed = renderMatrixSchema.safeParse(m);
+  const fault = parsed.success ? matrixFault(parsed.data) : (() => {
+    const issue = parsed.error.issues[0]!;
+    return `${issue.path.join('.') || '(root)'}: ${issue.message}`;
+  })();
+  if (fault !== null) {
+    throw new Error(`${file}: not an izzy-ds render matrix (version 1) that establishes its units (${fault}); regenerate the Android token output in the home`);
   }
-  return m as unknown as RenderMatrix;
+  return parsed.data as RenderMatrix;
+}
+
+// The whole file: every row, tier and engine, so that what the rendered stage asks for comes from a matrix it can trust.
+const matrixConfigSchema = z.object({
+  key: z.string().min(1),
+  config: z.object({
+    brand: z.string().min(1),
+    appearance: z.string().min(1),
+    direction: z.enum(['ltr', 'rtl']),
+    textSize: z.enum(['default', 'largest']),
+    locale: z.string().min(1),
+  }),
+  qualifier: z.string(),
+  note: z.string().optional(),
+  fontScale: z.union([z.literal(1), z.literal(2)]),
+  night: z.boolean(),
+  tiers: z.array(z.enum(['pr', 'nightly'])).min(1),
+  screenshotEngine: z.enum(['jvm', 'emulator']),
+});
+const renderMatrixSchema = z.object({
+  version: z.literal(1),
+  defaultBrand: z.string().min(1),
+  brands: z.array(z.string().min(1)).min(1),
+  appearances: z.array(z.string().min(1)).min(1),
+  configs: z.array(matrixConfigSchema),
+});
+
+function matrixFault(m: z.infer<typeof renderMatrixSchema>): string | null {
+  if (m.configs.length === 0) return 'it holds no configuration; a matrix needs at least one configuration';
+  const keys = new Set<string>();
+  for (const c of m.configs) {
+    const { brand, appearance, direction, textSize, locale } = c.config;
+    if (!m.brands.includes(brand)) return `${c.key}: the brand ${JSON.stringify(brand)} is not in brands`;
+    if (!m.appearances.includes(appearance)) return `${c.key}: the appearance ${JSON.stringify(appearance)} is not in appearances`;
+    if (keys.has(c.key)) return `the key ${JSON.stringify(c.key)} is there twice`;
+    keys.add(c.key);
+    if (c.key !== `${brand}.${appearance}.${direction}.${textSize}.${locale}`) return `the key ${JSON.stringify(c.key)} does not name its configuration`;
+  }
+  return null;
 }
 
 /** The resolved Material role mapping at `<androidDistDir(config)>/MATERIAL_ROLES_FILE`; null before the first build. */

@@ -651,7 +651,7 @@ describe('runAndroidSource: Lint', () => {
     withGradle();
     const { run, calls } = fake();
     const units = await runAndroidSource(ctx({ tier: 'pr', scope: { all: false, files: ['app/src/main/res/layout/a.xml'], components: [] } }), deps(run, { platform: 'win32' }));
-    const refusal = gradleLaunch(root, 'win32');
+    const refusal = await gradleLaunch(root, 'win32');
     expect(refusal.ok).toBe(false);
     expect(byUnit(units, 'android:source:lint::app:debug')).toMatchObject({ outcome: 'error' });
     expect(JSON.stringify(byUnit(units, 'android:source:lint::app:debug'))).toContain(JSON.stringify(refusal.ok ? '' : refusal.problem).slice(1, -1));

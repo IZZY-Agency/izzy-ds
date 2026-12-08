@@ -1,0 +1,528 @@
+// The files the kit writes for one rendered run (Plan 6 Task 9; written by Tasks 22 and 24), and the one reader for
+// them. The format is defined here and nowhere else; test/fixtures/android/rendered/example/ holds one of each file,
+// for the kit's Kotlin to be tested against.
+//
+// A run's folder holds only what that run wrote:
+// - the JVM run: `<izzyds.out>/<izzyds.run>/`, a folder the rendered stage makes fresh before Gradle starts;
+// - the emulator run: `…/connected_android_test_additional_output/**/izzy-ds/<izzyds.run>/`, as AGP pulls it.
+// In it: `planned-<anything>.json` and `gallery-<anything>.json` at the top, and one result per unit at
+// `results/<resultFile name>.json`. A result is believed only when it parses, matches the strict schema, names this run
+// and this engine and lies at the name its own identity gives; anything else is an error for the unit it names (or for
+// the run, when it names none). Paths in a result are
+// untrusted text, used only once they resolve inside the folder they must be in (screenshotFile, reportedRepoFile).
+import type { Dirent } from 'node:fs';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { readBytesCapped, readTextCapped, resolveInside, sha256 } from '../../core/safe-fs.js';
+import { reportedToAbsolute, resolveToolPath } from './paths.js';
+
+/** A run id: what -Pizzyds.run carries and the run folder's name. */
+export const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+/** An ATF check's class name: the last part of the rule id `android/a11y.<check>`. */
+export const ATF_CHECK = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+const MAX_FILE = 4 * 1024 * 1024;
+
+/** The caps of one run's reads, over every folder it reads and every screenshot it checks. */
+export interface ReadLimits {
+  entries: number; // files and folders walked
+  bytes: number; // bytes read: result, plan and gallery JSON, and screenshots
+  diagnostics: number; // problem texts kept
+}
+/**
+ * Sized from the largest run Plan 6 foresees: its largest worked matrix is 42 configurations (plan, Task 7), and a run
+ * of a large design system is taken as 500 component states, so 21,000 units per engine. Both engines write a result
+ * and a PNG per unit: 84,000 files, plus their folders, under 100,000 entries. A result is a few KiB and a capture of a
+ * phone screen well under 40 KiB on average: 84,000 × 48 KiB ≈ 3.9 GiB, under 4 GiB. One problem per walked file is
+ * possible, but past 1,000 kept texts more say nothing new.
+ */
+export const RUN_LIMITS: ReadLimits = { entries: 100_000, bytes: 4 * 1024 ** 3, diagnostics: 1_000 };
+
+/** What a run has read so far; past a cap, nothing more is read and `exceeded()` names the cap. */
+export class ReadBudget {
+  private entries = 0;
+  private bytes = 0;
+  private notes = 0;
+  private over: 'entries' | 'bytes' | null = null;
+  dropped = 0; // problem texts not kept
+  readonly limits: ReadLimits;
+  constructor(limits: ReadLimits = RUN_LIMITS) {
+    this.limits = limits;
+  }
+  /** One more file or folder walked; false once the cap is passed. */
+  entry(): boolean {
+    if (this.over !== null) return false;
+    this.entries += 1;
+    if (this.entries > this.limits.entries) this.over = 'entries';
+    return this.over === null;
+  }
+  /** The most a read may take now (0: none); a read past it is too large for the run. */
+  allowance(): number {
+    if (this.over !== null) return 0;
+    return Math.max(0, this.limits.bytes - this.bytes);
+  }
+  /** `n` bytes read; `pastIt`: the read wanted more than the allowance gave. */
+  spend(n: number, pastIt = false): void {
+    this.bytes += n;
+    if (pastIt || this.bytes > this.limits.bytes) this.over ??= 'bytes';
+  }
+  /** Whether one more problem text may be kept. */
+  note(): boolean {
+    this.notes += 1;
+    if (this.notes > this.limits.diagnostics) this.dropped += 1;
+    return this.notes <= this.limits.diagnostics;
+  }
+  /** Which caps were passed, as the run's error text; null when none was. */
+  exceeded(): string | null {
+    const out: string[] = [];
+    if (this.over === 'entries') out.push(`more than ${this.limits.entries} files and folders`);
+    if (this.over === 'bytes') out.push(`more than ${this.limits.bytes} bytes`);
+    if (this.dropped > 0) out.push(`more than ${this.limits.diagnostics} problems (${this.dropped} not kept)`);
+    return out.length === 0 ? null : `the run's files passed izzy-ds's read budget: ${out.join('; ')}; what was not read is an error for its units`;
+  }
+}
+const BUDGET_NOTE = 'one of more problems than izzy-ds keeps for a run';
+const MAX_DEPTH = 8;
+const text = z.string().min(1);
+/**
+ * Whether `s` can be a part of a unit's identity: well-formed Unicode (a lone surrogate can't be in a unit id, and two
+ * of them hash to the same UTF-8) without NUL, the separator of resultFile's hash input.
+ */
+export const identityText = (s: string): boolean => s.isWellFormed() && !s.includes('\u0000');
+const identity = text.refine(identityText, 'contains NUL or a lone surrogate');
+
+/**
+ * Where a result goes below its run folder, the same on both engines: `results/<h>.json`, where `<h>` is the first 16
+ * lowercase hex digits of SHA-256 over the UTF-8 bytes of `component NUL state NUL matrixKey`. The name is bounded and
+ * portable (no case clash, no length limit, no separator); the identity itself is read from the JSON only.
+ */
+export const resultFile = (component: string, state: string, matrixKey: string): string =>
+  `results/${sha256(`${component}\u0000${state}\u0000${matrixKey}`).slice('sha256:'.length, 'sha256:'.length + 16)}.json`;
+
+export interface AtfResult {
+  check: string;
+  type: 'ERROR' | 'WARNING' | 'INFO' | 'NOT_RUN' | 'RESOLVED' | 'SUPPRESSED';
+  element: string;
+  message: string;
+}
+/** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
+export interface RoborazziVerdict {
+  type: 'added' | 'changed' | 'unchanged' | 'recorded';
+  diffPercentage: number | null; // CaptureResult.Changed.diffPercentage; null otherwise
+  golden: string | null; // goldenFile, actualFile, compareFile as Roborazzi reports them (absolute, or relative to the module)
+  actual: string | null;
+  compare: string | null;
+}
+export interface RenderUnitResult {
+  version: 1;
+  run: string;
+  engine: 'jvm' | 'emulator';
+  component: string;
+  state: string;
+  // always MatrixConfig.key (`<brand>.<appearance>.<direction>.<textSize>.<locale>`), never Plan 2's comma-separated configKey
+  matrixKey: string;
+  // `path`: this run's capture, relative to the run folder; `roborazzi`: the JVM run's verdict, null on the emulator
+  screenshot: { path: string; roborazzi: RoborazziVerdict | null } | null;
+  a11y: AtfResult[] | null; // null: ATF did not run (izzyds.a11y=off, or unavailable)
+  // ATF's own evidence that it ran on the screen: whether its run over the view hierarchy completed, and how many checks
+  // it ran there (the applicable checks it evaluated, suppressed ones included). Both null exactly when a11y is null.
+  a11yCompleted: boolean | null;
+  a11yChecksRun: number | null;
+  pseudoApplied: boolean | null; // for en-XA / ar-XB configs: whether the pseudo-locale canary resolved; null otherwise
+  error: string | null; // the throwable's text when rendering this unit failed
+}
+export interface PlannedRun {
+  version: 1;
+  run: string;
+  engine: 'jvm' | 'emulator';
+  planned: { component: string; state: string; matrixKey: string }[];
+}
+export interface GalleryList {
+  version: 1;
+  run: string;
+  entries: { component: string; state: string }[];
+}
+
+export const atfResultSchema = z.strictObject({
+  check: z.string().regex(ATF_CHECK),
+  type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
+  element: text,
+  message: z.string(),
+}) satisfies z.ZodType<AtfResult>;
+
+const verdictSchema = z.strictObject({
+  type: z.enum(['added', 'changed', 'unchanged', 'recorded']),
+  diffPercentage: z.number().finite().min(0).max(100).nullable(),
+  golden: text.nullable(),
+  actual: text.nullable(),
+  compare: text.nullable(),
+}) satisfies z.ZodType<RoborazziVerdict>;
+
+const engineSchema = z.enum(['jvm', 'emulator']);
+const runSchema = z.string().regex(RUN_ID);
+
+export const renderUnitResultSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  engine: engineSchema,
+  component: identity,
+  state: identity,
+  matrixKey: identity,
+  screenshot: z.strictObject({ path: text, roborazzi: verdictSchema.nullable() }).nullable(),
+  a11y: z.array(atfResultSchema).nullable(),
+  a11yCompleted: z.boolean().nullable(),
+  a11yChecksRun: z.number().int().min(0).nullable(),
+  pseudoApplied: z.boolean().nullable(),
+  error: z.string().nullable(),
+}).refine((r) => (r.a11y === null) === (r.a11yCompleted === null) && (r.a11y === null) === (r.a11yChecksRun === null), {
+  message: 'a11y, a11yCompleted and a11yChecksRun are null together or not at all',
+  path: ['a11y'],
+}) satisfies z.ZodType<RenderUnitResult>;
+
+export const plannedRunSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  engine: engineSchema,
+  planned: z.array(z.strictObject({ component: identity, state: identity, matrixKey: identity })),
+}) satisfies z.ZodType<PlannedRun>;
+
+export const galleryListSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  entries: z.array(z.strictObject({ component: identity, state: identity })),
+}) satisfies z.ZodType<GalleryList>;
+
+/** The identity of one rendered unit (without its check), as a map key. */
+export const unitKey = (component: string, state: string, matrixKey: string): string => JSON.stringify([component, state, matrixKey]);
+/** The identity of one gallery entry, as a map key. */
+export const entryKey = (component: string, state: string): string => JSON.stringify([component, state]);
+
+export interface RunFolderRead {
+  written: boolean; // the folder exists
+  results: Map<string, RenderUnitResult>; // unitKey → the one result this run wrote for it
+  unitProblems: Map<string, string[]>; // unitKey → why what was found for it is not believed
+  problems: string[]; // what can't be tied to a unit
+  planned: Set<string> | null; // unitKeys; null when no planned file of this run was found
+  gallery: Set<string> | null; // entryKeys; null when no gallery file of this run was found
+  cut: boolean; // the read budget stopped the scan: a file for any unit may be unseen, so none of these answers passes
+}
+
+export const emptyRead = (): RunFolderRead => ({ written: false, results: new Map(), unitProblems: new Map(), problems: [], planned: null, gallery: null, cut: false });
+
+const addTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => m.set(k, [...(m.get(k) ?? []), v]);
+const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
+
+// The unit a file names, when it names one (even a file the schema refuses), so its problem lands on that unit. A name
+// that can't be an identity names none: the problem is then the file's alone, and no id is built from it.
+function namedUnit(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  const part = (x: unknown): x is string => typeof x === 'string' && identityText(x);
+  return part(v.component) && part(v.state) && part(v.matrixKey) ? unitKey(v.component, v.state, v.matrixKey) : null;
+}
+
+/**
+ * Reads the run folder `dir` (repo-relative to `root`). Provenance is the folder, never a clock: the JVM run's folder is
+ * made by this run alone (it fails if it exists) under a fresh run id, and every file must name that id. A folder that
+ * is a link is not read.
+ */
+export async function readRunFolder(
+  root: string,
+  dir: string,
+  runId: string,
+  engine: 'jvm' | 'emulator',
+  budget: ReadBudget = new ReadBudget(),
+): Promise<RunFolderRead> {
+  const read = emptyRead();
+  let top: string;
+  try {
+    if ((await lstat(path.join(root, dir))).isSymbolicLink()) {
+      read.problems.push(`${dir} is a link, not the run's folder; nothing in it is read`);
+      return read;
+    }
+    top = await resolveInside(root, dir);
+    await readdir(top);
+  } catch (err) {
+    if (errCode(err) === 'ENOENT' || errCode(err) === 'ENOTDIR') return read;
+    throw err;
+  }
+  read.written = true;
+  const seen = new Map<string, string>(); // unitKey → the file that answered it
+  const twice = new Set<string>();
+
+  const visit = async (relDir: string, depth: number): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(path.join(top, ...relDir.split('/').filter(Boolean)), { withFileTypes: true });
+    } catch (err) {
+      problem('run', null, `${relDir || '.'}: can't be listed (${errCode(err) ?? (err as Error).message})`);
+      return;
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (!budget.entry()) {
+        read.cut = true;
+        return;
+      }
+      const rel = relDir === '' ? e.name : `${relDir}/${e.name}`;
+      if (e.isSymbolicLink()) {
+        problem('run', null, `${rel}: a link in the run folder; the kit writes files, never links, so it is not read`);
+        continue;
+      }
+      if (e.isDirectory()) {
+        if (depth >= MAX_DEPTH) problem('run', null, `${rel}: deeper than ${MAX_DEPTH} folders; not read`);
+        else await visit(rel, depth + 1);
+        continue;
+      }
+      if (!e.isFile() || !e.name.endsWith('.json') || (depth === 0 && e.name === MODULE_RECORD)) continue;
+      await readOne(rel, depth === 0);
+    }
+  };
+
+  const readOne = async (rel: string, atTop: boolean): Promise<void> => {
+    const kind = atTop && /^planned-.*\.json$/.test(path.posix.basename(rel)) ? 'planned' : atTop && /^gallery-.*\.json$/.test(path.posix.basename(rel)) ? 'gallery' : 'result';
+    const where = `${dir}/${rel}`;
+    let value: unknown;
+    try {
+      const cap = Math.min(MAX_FILE, budget.allowance());
+      if (cap === 0) {
+        read.cut = true;
+        return budget.spend(0, true);
+      }
+      const { text: body, tooLarge } = await readTextCapped(root, where, cap);
+      budget.spend(tooLarge ? cap + 1 : Buffer.byteLength(body), tooLarge && cap < MAX_FILE);
+      if (tooLarge && cap < MAX_FILE) {
+        read.cut = true;
+        return;
+      }
+      if (tooLarge) return problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
+      value = JSON.parse(body) as unknown;
+    } catch (err) {
+      return problem(kind, null, `${rel}: not valid JSON or not readable (${(err as Error).message})`);
+    }
+    const unit = namedUnit(value);
+    if (kind === 'result') {
+      const parsed = renderUnitResultSchema.safeParse(value);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0]!;
+        return problem(kind, unit, `${rel}: not an izzy-ds render result of version 1 (${issue.path.join('.') || '(root)'}: ${issue.message})`);
+      }
+      const r = parsed.data;
+      if (r.run !== runId) return problem(kind, unit, `${rel}: written by run "${r.run}", not this run "${runId}"`);
+      if (r.engine !== engine) return problem(kind, unit, `${rel}: written by engine "${r.engine}", not "${engine}"`);
+      const key = unitKey(r.component, r.state, r.matrixKey);
+      const name = resultFile(r.component, r.state, r.matrixKey);
+      if (rel !== name) return problem(kind, key, `${rel}: not where the kit writes this unit's result (${name}, from its identity)`);
+      const first = seen.get(key);
+      if (first !== undefined) {
+        twice.add(key);
+        return problem(kind, key, `two results for one unit: ${first} and ${rel}`);
+      }
+      seen.set(key, rel);
+      read.results.set(key, r);
+      return;
+    }
+    const parsed = (kind === 'planned' ? plannedRunSchema : galleryListSchema).safeParse(value);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]!;
+      return problem(kind, null, `${rel}: not an izzy-ds ${kind} file of version 1 (${issue.path.join('.') || '(root)'}: ${issue.message})`);
+    }
+    const data = parsed.data;
+    if (data.run !== runId) return problem(kind, null, `${rel}: written by run "${data.run}", not this run "${runId}"`);
+    if ('planned' in data) {
+      if (data.engine !== engine) return problem(kind, null, `${rel}: written by engine "${data.engine}", not "${engine}"`);
+      read.planned ??= new Set();
+      for (const p of data.planned) read.planned.add(unitKey(p.component, p.state, p.matrixKey));
+    } else {
+      read.gallery ??= new Set();
+      for (const g of data.entries) read.gallery.add(entryKey(g.component, g.state));
+    }
+  };
+
+  // past the diagnostics cap a unit still gets its error (a short shared text); a run problem is only counted
+  const problem = (kind: string, unit: string | null, why: string): void => {
+    const keep = budget.note();
+    if (kind === 'result' && unit !== null) addTo(read.unitProblems, unit, keep ? why : BUDGET_NOTE);
+    else if (keep) read.problems.push(why);
+  };
+
+  await visit('', 0);
+  for (const key of twice) read.results.delete(key);
+  for (const key of read.unitProblems.keys()) read.results.delete(key); // a unit with a file not believed has no answer
+  return read;
+}
+
+/** The kit's run record, written at the top of the run folder by a task that runs before the tests, in both run modes. */
+export const MODULE_RECORD = 'module.json';
+export interface ModuleRecord {
+  version: 1;
+  run: string;
+  module: string; // the Gradle project path, as -P/the task path names it (":app")
+  projectDir: string; // absolute: Project.projectDir
+  buildDir: string; // absolute: Project.layout.buildDirectory
+}
+export const moduleRecordSchema = z.strictObject({
+  version: z.literal(1),
+  run: runSchema,
+  module: text,
+  projectDir: text,
+  buildDir: text,
+}) satisfies z.ZodType<ModuleRecord>;
+
+export type RecordRead = { ok: true; projectDir: string; buildDir: string } | { ok: false; missing: boolean; detail: string };
+
+// An absolute folder the kit reported, as the repo-relative POSIX path of where it really is: resolved as reported (the
+// system follows a link before a ".." after it, which normalising the text first would not), an existing folder, below
+// the real repository root.
+async function repoFolder(root: string, abs: string): Promise<string | null> {
+  if (!path.isAbsolute(abs)) return null;
+  try {
+    const real = await realpath(abs);
+    const rel = path.relative(await realpath(root), real);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+    return (await stat(real)).isDirectory() ? rel.split(path.sep).join('/') : null;
+  } catch {
+    return null; // missing, or not to be resolved
+  }
+}
+
+/**
+ * The run record in the run folder `dir`: this run's, for the module asked, with both folders inside the repository.
+ * Where the module and its build output live is taken from it, never from the module path.
+ */
+export async function readModuleRecord(root: string, dir: string, runId: string, module: string): Promise<RecordRead> {
+  const rel = `${dir}/${MODULE_RECORD}`;
+  let value: unknown;
+  try {
+    if ((await lstat(path.join(root, rel))).isSymbolicLink()) return { ok: false, missing: false, detail: `${rel} is a link; the kit writes files, never links` };
+    const { text: body, tooLarge } = await readTextCapped(root, rel, 64 * 1024);
+    if (tooLarge) return { ok: false, missing: false, detail: `${rel} is larger than 64 KiB` };
+    value = JSON.parse(body) as unknown;
+  } catch (err) {
+    if (errCode(err) === 'ENOENT') return { ok: false, missing: true, detail: `the run wrote no ${rel}` };
+    return { ok: false, missing: false, detail: `${rel}: not valid JSON or not readable (${(err as Error).message})` };
+  }
+  const parsed = moduleRecordSchema.safeParse(value);
+  if (!parsed.success) return { ok: false, missing: false, detail: `${rel}: not an izzy-ds run record of version 1` };
+  const r = parsed.data;
+  if (r.run !== runId) return { ok: false, missing: false, detail: `${rel}: written by run "${r.run}", not this run "${runId}"` };
+  if (r.module !== module) return { ok: false, missing: false, detail: `${rel}: names the module ${r.module}, not ${module}` };
+  const projectDir = await repoFolder(root, r.projectDir);
+  const buildDir = await repoFolder(root, r.buildDir);
+  if (projectDir === null) return { ok: false, missing: false, detail: `${rel}: the module folder ${JSON.stringify(r.projectDir)} is not a folder inside the repository` };
+  if (buildDir === null) return { ok: false, missing: false, detail: `${rel}: the build folder ${JSON.stringify(r.buildDir)} is not a folder inside the repository` };
+  return { ok: true, projectDir, buildDir };
+}
+
+export type Checked = { ok: true; file: string } | { ok: false; detail: string; missing?: true };
+
+/** A screenshot path from a result: a PNG file inside the run folder `dir`; `file` is relative to that folder. A file
+ * or folder the system refuses (EACCES, say) is this screenshot's failure, never a throw. */
+export async function screenshotFile(root: string, dir: string, reported: string, budget: ReadBudget = new ReadBudget()): Promise<Checked> {
+  try {
+    return await checkScreenshot(root, dir, reported, budget);
+  } catch (err) {
+    return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} can't be read (${(err as Error).message})` };
+  }
+}
+
+async function checkScreenshot(root: string, dir: string, reported: string, budget: ReadBudget): Promise<Checked> {
+  const top = await resolveInside(root, dir);
+  const abs = reportedToAbsolute(reported, top);
+  if (abs.kind === 'unresolvable') return { ok: false, detail: `the screenshot path ${abs.detail}` };
+  const found = await resolveToolPath(top, abs.path);
+  if (found.kind === 'outside-root') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is outside the run folder ${dir}` };
+  if (found.kind === 'missing') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is missing` };
+  if (found.kind === 'unresolvable') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} can't be resolved: ${found.detail}` };
+  if (!/\.png$/i.test(found.file)) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a .png file` };
+  const cap = Math.min(MAX_PNG, budget.allowance());
+  const overBudget = { ok: false as const, detail: `the screenshot ${JSON.stringify(reported)} was not read: the run's read budget is spent` };
+  if (cap === 0) {
+    budget.spend(0, true);
+    return overBudget;
+  }
+  const png = await readBytesCapped(root, `${dir}/${found.file}`, cap);
+  budget.spend(png.tooLarge ? cap + 1 : png.bytes.length, png.tooLarge && cap < MAX_PNG);
+  if (png.tooLarge && cap < MAX_PNG) return overBudget;
+  if (png.tooLarge) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is larger than ${MAX_PNG} bytes; not read` };
+  const why = notPng(png.bytes);
+  if (why !== null) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a PNG image (${why})` };
+  return { ok: true, file: found.file };
+}
+
+/** The largest capture read (a full-screen capture at the largest text size is well under it). */
+export const MAX_PNG = 16 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const IEND_CRC = 0xae426082; // the CRC of the empty IEND chunk, the same in every PNG
+
+/**
+ * Why `b` is not a whole PNG file, or null: the signature, then chunk after chunk (length, type, data, CRC) to the end
+ * of the file: IHDR first (length 13, non-zero width and height), at least one IDAT with data, and the empty IEND last,
+ * with nothing after it (PNG spec, ISO/IEC 15948 §5.2, §5.3, §11.2), so a file cut short anywhere is caught. No CRC is
+ * computed and the pixels are not decoded: the kit has no PNG library and the check needs none. Each step moves at least
+ * 12 bytes on, so the walk is bounded by the file's size (MAX_PNG).
+ */
+export function notPng(b: Uint8Array): string | null {
+  if (b.length === 0) return 'an empty file';
+  if (!PNG_SIGNATURE.every((x, i) => b[i] === x)) return 'no PNG signature';
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let image = false;
+  for (let at = 8; b.length - at >= 12; ) {
+    const length = view.getUint32(at);
+    const type = String.fromCharCode(...b.subarray(at + 4, at + 8));
+    if (at === 8 && (type !== 'IHDR' || length !== 13)) return 'no IHDR chunk first';
+    if (!/^[A-Za-z]{4}$/.test(type)) return 'a chunk whose type is not four letters';
+    if (length > b.length - at - 12) return `cut short inside the ${type} chunk`;
+    if (at === 8 && (view.getUint32(16) === 0 || view.getUint32(20) === 0)) return 'a width or height of 0';
+    if (type === 'IDAT' && length > 0) image = true;
+    if (type === 'IEND') {
+      if (length !== 0 || view.getUint32(at + 8) !== IEND_CRC) return 'a damaged IEND chunk';
+      if (at + 12 !== b.length) return 'bytes after the IEND chunk';
+      return image ? null : 'no IDAT chunk with data, so no image';
+    }
+    at += 12 + length;
+  }
+  return 'cut short: it does not end with the IEND chunk';
+}
+
+/**
+ * Why a path that does not exist could not become a file of the repository, or null when it could: its deepest existing
+ * ancestor, resolved, is the real repository root or below it (so the root may be spelled through a link), and nothing
+ * past that ancestor is ".." or a link, which would lead somewhere the ancestor does not say.
+ */
+async function missingElsewhere(root: string, abs: string): Promise<string | null> {
+  const rootReal = await realpath(root);
+  let at = abs;
+  for (;;) {
+    try {
+      const rel = path.relative(rootReal, await realpath(at));
+      return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? 'is outside the repository' : null;
+    } catch (err) {
+      if (errCode(err) !== 'ENOENT' && errCode(err) !== 'ENOTDIR') return `can't be resolved (${errCode(err) ?? (err as Error).message})`;
+    }
+    if (path.basename(at) === '..' || path.dirname(at) === at) return 'is outside the repository, or may be: ".." follows a folder that does not exist';
+    if (await lstat(at).then(() => true, () => false)) return 'goes through a link that leads nowhere';
+    at = path.dirname(at);
+  }
+}
+
+/** A path Roborazzi reported (absolute, or relative to the module folder `moduleAbs`): a file in the repository. A
+ * folder the system refuses to list is this path's failure, never a throw. */
+export async function reportedRepoFile(root: string, moduleAbs: string, reported: string): Promise<Checked> {
+  try {
+    return await checkReported(root, moduleAbs, reported);
+  } catch (err) {
+    return { ok: false, detail: `${JSON.stringify(reported)} can't be read (${(err as Error).message})` };
+  }
+}
+
+async function checkReported(root: string, moduleAbs: string, reported: string): Promise<Checked> {
+  const abs = reportedToAbsolute(reported, moduleAbs);
+  if (abs.kind === 'unresolvable') return { ok: false, detail: abs.detail };
+  const found = await resolveToolPath(root, abs.path);
+  if (found.kind === 'file') return { ok: true, file: found.file };
+  if (found.kind === 'unresolvable') return { ok: false, detail: found.detail };
+  const elsewhere = found.kind === 'outside-root' ? 'is outside the repository' : await missingElsewhere(root, abs.path);
+  if (elsewhere !== null) return { ok: false, detail: `${JSON.stringify(reported)} ${elsewhere}` };
+  return { ok: false, detail: `${JSON.stringify(reported)} is missing`, missing: true };
+}

@@ -1162,6 +1162,32 @@ git commit -m "feat(android): run detekt v1 with v2 fallback and Lint, unsuppres
 
 ### Task 9: Rendered stage
 
+> **2026-12-08 (review 2 of PR #113).** This replaces the notes below where they differ:
+> - **Pass.** A PNG is walked chunk by chunk (`IHDR` first, an `IDAT` with data, the empty `IEND` at the end of the file). An `unchanged` golden that resolves inside the run folder is an error. When the read budget stops the scan of an engine's files, no unit of that engine passes.
+> - **Paths.** A missing Roborazzi path is judged by its deepest existing ancestor against the real repository root, so a root reached through a link gives the missing-golden finding. The run record's folders are resolved as written and must exist. An unreadable capture or golden is that unit's error.
+> - **Identities.** `component`, `state`, brands and matrix keys must be well-formed Unicode without NUL; anything else is an error of that file (or of the matrix), never a throw.
+> - **Emulator.** With nothing in the gallery that the check asks for, there is no adb call, no connected run and no emulator error. The JVM run folder is checked again after the connected run returns. A started adb server is said once, in one unit's detail.
+> - **Filed, not fixed (issue #117).** `a11yChecksRun` below the number of distinct checks listed; an emulator screenshot for a JVM-screenshot configuration; a run folder the build made read-only; device discovery and the record's read outside the read budget.
+
+> **2026-12-08 (review 1 of PR #113; the format is `test/fixtures/android/rendered/example/README.md`).** This replaces the earlier note where they differ:
+> - **Expected units.** They come from the specs in scope and the validated gallery, never from a plan or a result. A result or problem an engine gives for a unit it was not asked for is an error for that unit. `loadRenderMatrix` validates the whole file; a bad one is an `android:rendered:matrix` error.
+> - **What a pass needs.** a11y: `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN`; only `SUPPRESSED` is `not-run`. Screenshot: a whole PNG (signature, `IHDR`, `IEND`; at most 16 MiB). `unchanged` passes only with its golden present in the repository, and every Roborazzi path must lie in the repository. A completed JVM run must write its gallery manifest.
+> - **Whose files.** Provenance is the run folder, never a clock. The folder is made exclusively under a fresh id, its device and inode are checked before reading and before removal, and a clean-up that fails is an `android:rendered:run-folder` error. The module and build folders come from the kit's run record `module.json` (Task 17); the module build-file check (`maskComments`) is gone, and only the installed kit gives `not-run`. The emulator collector reads only the selected variant and exactly one device folder.
+> - **File names and budget.** A result is `results/<h>.json`, `<h>` = 16 hex of SHA-256 over `component NUL state NUL matrixKey`, on both engines. One read budget covers a run: 100,000 entries, 4 GiB, 1,000 problem texts. Past it, an `android:rendered:budget` error names the cap.
+> - **Devices.** Only an `emulator-<port>` serial counts as the emulator; a physical device makes the emulator units `not-run`. When `adb devices` starts the adb server, the units say it is left running. izzy-ds never stops a server.
+> - **Gradle.** `gradleLaunch(gradleDir, platform?, root?)` is now async. It proves `gradlew` (a regular file, not a link, executable, the Gradle root inside the repository) before the run folder or adb, with the Windows refusal first. Its fixed arguments are unchanged (`--no-daemon --console=plain`). The Kotlin compiler keeps its default `daemon` strategy: measured gone within 10 s after a build ends, completed or at its deadline. The real builds are in `test/adapters/android/gradle.slow.test.ts` (`IZZY_DS_SLOW_TESTS=1`).
+
+> **2026-12-08 (Task 9 as built, coordinator rulings):**
+> - **Freshness.** The JVM run reads only `.izzy-ds/cache/android/rendered/<run>/`. The stage makes that folder fresh before Gradle starts (an existing one is an error) and removes it once read. Any file in it that names another run, another engine, or is older than the run, fails the schema or is a link is an `error` for the unit it names. If it names no unit, it is an error for `android:rendered:jvm`.
+> - **Screenshot verdict.** It comes from the result file, not from `results-summary.json`. In Roborazzi 1.77.0 that summary and its results folder are fixed under the module's build dir, and the plugin overwrites `roborazzi.result.dir`. The summary is also a cacheable test output, so an UP-TO-DATE or FROM-CACHE task returns an earlier run's file. `screenshot` is therefore `{ path, roborazzi: { type, diffPercentage, golden, actual, compare } | null }`, and `roborazziSummarySchema` is not built.
+> - **Emulator layout.** Emulator files go under `izzy-ds/<run>/`, not flat `izzy-ds/`, so an earlier run's files are never read.
+> - **Errors.** A Gradle failure or timeout gives an `error` for every unit the engine was to produce, with the last 40 lines of output and what to do, instead of one unit. If Gradle succeeds but writes no `planned-*.json`, every unit is an error saying "the test task did not run for this run id". In CI, the device is chosen with `adb devices` (exactly one online, after ANDROID_SERIAL narrows the list) and `getprop ro.build.version.sdk` = 35, and it is passed to the connected run as `ANDROID_SERIAL`. izzy-ds never starts a device.
+> - **Format.** The result format and an example run are in `test/fixtures/android/rendered/example/` (README).
+> - **Starting Gradle.** `gradleLaunch(gradleDir, platform?)` in `src/adapters/android/gradle.ts` gives the command and its leading `--no-daemon --console=plain`; every stage that runs Gradle uses it, Task 8's Lint run included. With `--no-daemon` Gradle still forks a single-use build process, which the tree kill does not reach and which stops by itself: for up to about 2 s after a deadline or Ctrl-C it is still alive, and it holds no izzy-ds result that is read.
+> - **Windows.** Node starts `gradlew.bat` only through a shell, so on `win32` nothing is spawned and the units are errors saying the Android checks that run Gradle do not run on Windows in this version. Whether and how to support Windows is the owner's decision.
+> - **Run folders.** A run id is host hash, process id and random part. Each run first removes the folders of this host whose process is gone (plain folders only, never through a link).
+> - **Gallery check.** The module build file names the plugin when a string that is exactly `agency.izzy.ds.android` stands outside comments (`maskComments`).
+
 **Files:**
 - Create: `src/adapters/android/render-results.ts`, `src/adapters/android/emulator.ts`, `src/adapters/android/rendered.ts`
 - Test: `test/adapters/android/rendered.test.ts`, fixtures `test/fixtures/android/rendered/`
@@ -1329,6 +1355,8 @@ git commit -m "feat(android): scan colours, dimensions, literals and tool baseli
 ```
 
 ### Task 11: Install steps, kit catalog, compat entries and adapter registration
+
+> **2026-12-08 (from Task 9, review 1 of PR #113):** the rendered stage no longer reads the module's build file. With the kit installed (`.izzy-ds/android/settings.gradle.kts`) it runs Gradle, and a run that writes no run record (`module.json`) is an `error` at every tier the stage runs, `pr` included. Its hint: "may not apply agency.izzy.ds.android, or the installed kit is older than the CLI". So registration and install must never leave a project with the kit installed and the plugin not applied to `platforms.android.options.module` without telling the developer: either apply the plugin in the same step, or say that the `pr` check will error until it is applied. `gradleLaunch` is async and takes the repository root (`await gradleLaunch(gradleDir, platform, root)`).
 
 **Files:**
 - Create: `src/adapters/android/kit-catalog.ts`, `src/adapters/android/install.ts`, `src/adapters/android/workflow.ts`, `src/adapters/android/trust.ts`, `src/adapters/android/index.ts`
@@ -1898,6 +1926,10 @@ git commit -m "feat(native-android): add the detekt 2.0 engine for files 1.23.8 
 
 ### Task 17: Kit Gradle plugin and gallery sources
 
+> **2026-12-08 (from Task 9, review 1 of PR #113): the run record.** The plugin writes `<izzyds.out>/<izzyds.run>/module.json`, `{ "version": 1, "run", "module", "projectDir", "buildDir" }`. `module` is the Gradle path; `projectDir` is `Project.projectDir` and `buildDir` is `Project.layout.buildDirectory`, both absolute. It writes the record from a task that runs before the tests, in both run modes: before the unit-test task of `compareRoborazzi<Variant>`, and before `connected<Variant>AndroidTest`. The stage now passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run too. It removes the JVM run's record before that run and requires a fresh one after it. Unknown keys are refused, and both folders must resolve inside the repository. A run without the record is an error.
+
+> **2026-12-08 (from Task 9):** On the variant's unit-test task, the plugin must declare `inputs.property(...)` for `izzyds.run`, `izzyds.out`, `izzyds.tier`, `izzyds.components`, `izzyds.brands` and `izzyds.a11y`, each read from the Gradle property of the same name (`-Pizzyds.run=…`). It must pass each to the test JVM as a system property of the same name. With `izzyds.run` as an input, a new run id always runs the tests, and the build cache never answers for it.
+
 **Files:**
 - Create: `native/android/kit/{settings.gradle.kts,build.gradle.kts,gradle/libs.versions.toml,kit-files.json}`
   - `kit-files.json` is `["settings.gradle.kts","build.gradle.kts","kit-files.json","src/main/**","sources/**"]`.
@@ -2293,6 +2325,22 @@ git commit -m "feat(example-android): add the five components, their previews an
 
 ### Task 22: Kit JVM preview tester
 
+> **2026-12-08 (review 2 of PR #113):** the stage now walks every PNG chunk (an `IDAT` with data is required, nothing after `IEND`); `component`, `state` and `matrixKey` in results, plans and the gallery must be well-formed Unicode without NUL; an `unchanged` golden must be outside the run folder (the capture or a link to it is an error); the run record's `projectDir` and `buildDir` must exist as folders when the run ends.
+
+> **2026-12-08 (review 1 of PR #113; the format is `test/fixtures/android/rendered/example/README.md`): format changes, still `version: 1`.**
+> - **Result fields.** Each result has `a11yCompleted` (boolean) and `a11yChecksRun` (integer ≥ 0), both `null` exactly when `a11y` is. `component`, `state` and `matrixKey` hold no NUL.
+> - **File names.** A result goes at `results/<h>.json`: `<h>` is the first 16 lowercase hex digits of SHA-256 over the UTF-8 of `component` NUL `state` NUL `matrixKey`. Example: `results/2dd75bcc82680353.json`. Any other place is an error for the unit. The PNG goes anywhere in the run folder (suggested: `screenshots/<h>.png`).
+> - **Screenshots.** The PNG must be whole: signature, `IHDR` first with non-zero size, `IEND` last, at most 16 MiB.
+> - **Roborazzi paths.** Every Roborazzi path given must lie in the repository. `unchanged` needs its `golden`.
+> - **Gallery.** `gallery-<uuid>.json` is required after a completed run; an empty `entries` is valid.
+> - **Provenance.** Only files naming this run are read, from the folder the stage made; modification times are not read.
+> - **Run record and budget.** The run record comes from Task 17. A run's files fall under a read budget, so write nothing but the plan, the gallery, one result and one PNG per unit.
+
+> **2026-12-08 (from Task 9; the format is `test/fixtures/android/rendered/example/README.md`):**
+> - **Where the files go.** The tester writes everything under `<izzyds.out>/<izzyds.run>/`: `planned-<uuid>.json` when the test task starts, `gallery-<uuid>.json`, one result per unit, and a PNG copy of this run's capture, referenced by `screenshot.path` relative to that folder. The golden stays wherever the kit keeps goldens, never in the run folder.
+> - **The verdict.** It comes from Roborazzi through `RoborazziOptions(reportOptions = RoborazziOptions.ReportOptions(captureResultReporter = …))`. The reporter is `@ExperimentalRoborazziApi`. It delegates to `RoborazziOptions.CaptureResultReporter.DefaultCaptureResultReporter()`, so Roborazzi's own files stay, and it copies from the `CaptureResult` (`Added`, `Changed`, `Unchanged`, `Recorded`): `type`, `Changed.diffPercentage`, `goldenFile`, `actualFile` and `compareFile` into `screenshot.roborazzi`.
+> - **Guard test.** Add a self-test that names each of these Roborazzi symbols. It must fail to compile, or fail with a message naming Roborazzi, when an upgrade renames or removes one.
+
 **Files:**
 - Create: `native/android/kit/sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt`
 - Create: `native/android/kit/sources/shared/kotlin/agency/izzy/ds/kit/{RenderModel.kt,ResultWriter.kt,RenderMatrixReader.kt}`. They are in `sources/shared` because Task 17 adds that set to both unit tests and androidTest, so Task 24 can use them.
@@ -2414,6 +2462,19 @@ git commit -m "test(android): prove two brands and high contrast render through 
 ```
 
 ### Task 24: Kit emulator gallery accessibility test
+
+> **2026-12-08 (review 2 of PR #113):** the same PNG and identity rules as Task 22. With an empty gallery the stage starts no connected test, so the writer is not run. A started adb server is said once, in one unit's detail.
+
+> **2026-12-08 (review 1 of PR #113; the format is `test/fixtures/android/rendered/example/README.md`): format changes, still `version: 1`.**
+> - **Fields and file names.** The same result fields and file name rule as Task 22: `izzy-ds/<izzyds.run>/results/<h>.json`, with the plan in the same folder. An answer counts only with a plan in its own folder.
+> - **a11y pass.** It needs `a11yCompleted: true` and `a11yChecksRun > 0`, set from ATF's own run on the screen (the number of applicable checks evaluated, suppressed ones included). The list holds no `NOT_RUN` entry.
+> - **Screenshots.** Emulator-engine screenshots are whole PNGs.
+> - **Device.** The stage reads only the selected variant's `connected/<device>/` folder holding this run, and exactly one may. AGP 9.4.1 names it `sanitizeFileName(<avd>(AVD) - <release>)`. Only an `emulator-<port>` device is used.
+> - **Run record.** The emulator run gets `-Pizzyds.out` and `-Pizzyds.run` and writes the run record again (Task 17).
+> - **One check at a time.** Run one emulator check per checkout at a time: two Gradle builds of one checkout share the module's build folder, and the kit cannot isolate it. An overlap gives an error, never a wrong pass.
+> - **CI set-up.** CI starts the adb server in its set-up (`adb start-server`, before the emulator runner). When `adb devices` has to start it, the units say so. izzy-ds never stops it.
+
+> **2026-12-08 (from Task 9):** Files go under `izzy-ds/<izzyds.run>/` (results, `planned-<uuid>.json`, and PNGs for emulator-engine configs), not flat under `izzy-ds/`. `screenshot.roborazzi` is `null` on the emulator.
 
 **Files:**
 - Create: `native/android/kit/sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt`

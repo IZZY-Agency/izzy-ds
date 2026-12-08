@@ -1,0 +1,399 @@
+import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  RUN_ID,
+  RUN_LIMITS,
+  ReadBudget,
+  entryKey,
+  galleryListSchema,
+  notPng,
+  plannedRunSchema,
+  readModuleRecord,
+  readRunFolder,
+  renderUnitResultSchema,
+  reportedRepoFile,
+  resultFile,
+  screenshotFile,
+  unitKey,
+  type RenderUnitResult,
+} from '../../../src/adapters/android/render-results.js';
+import { tempDir } from '../../helpers/temp.js';
+
+const FIXTURE = path.resolve(import.meta.dirname, '../../fixtures/android/rendered/example');
+const EXAMPLE_RESULT = 'results/2dd75bcc82680353.json'; // Button / disabled / izzy.dark.rtl.largest.ar-XB
+const readFixture = (rel: string): unknown => JSON.parse(readFileSync(path.join(FIXTURE, rel), 'utf8'));
+
+// test input: a result for the run `r1`
+const result = (over: Partial<RenderUnitResult> = {}): RenderUnitResult => ({
+  version: 1,
+  run: 'r1',
+  engine: 'jvm',
+  component: 'Button',
+  state: 'default',
+  matrixKey: 'izzy.dark.ltr.default.en',
+  screenshot: { path: 'screenshots/Button/default/izzy.dark.ltr.default.en.png', roborazzi: { type: 'unchanged', diffPercentage: null, golden: null, actual: null, compare: null } },
+  a11y: [],
+  a11yCompleted: true,
+  a11yChecksRun: 12,
+  pseudoApplied: null,
+  error: null,
+  ...over,
+});
+
+// where the kit writes the result for an identity, below the run folder `run`
+const at = (state = 'default', key = 'izzy.dark.ltr.default.en') => `run/${resultFile('Button', state, key)}`;
+
+function put(root: string, rel: string, value: unknown) {
+  mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  writeFileSync(path.join(root, rel), typeof value === 'string' ? value : JSON.stringify(value));
+}
+
+describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin against)', () => {
+  it('the committed example files parse with the strict schemas', () => {
+    expect(renderUnitResultSchema.safeParse(readFixture(EXAMPLE_RESULT)).success).toBe(true);
+    expect(plannedRunSchema.safeParse(readFixture('planned-3f2b8c1e-0d4a-4c3e-9a51-2b7d6e8f9a10.json')).success).toBe(true);
+    expect(galleryListSchema.safeParse(readFixture('gallery-3f2b8c1e-0d4a-4c3e-9a51-2b7d6e8f9a10.json')).success).toBe(true);
+  });
+
+  it('refuses an unknown version, an unknown key, a bad check name and a bad ATF type', () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    expect(renderUnitResultSchema.safeParse({ ...ok, version: 2 }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', element: 'x', message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', element: 'x', message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, screenshot: { path: 'a.png' } }).success).toBe(false);
+    expect(plannedRunSchema.safeParse({ version: 1, run: 'r', engine: 'jvm', planned: [], more: true }).success).toBe(false);
+  });
+
+  it('run ids are letters, digits and dashes', () => {
+    expect(RUN_ID.test('1765200000000-a1b2')).toBe(true);
+    for (const bad of ['', '-x', 'a/b', 'a b', '..', 'a'.repeat(65)]) expect(RUN_ID.test(bad)).toBe(false);
+  });
+});
+
+describe('readRunFolder', () => {
+  it('reads results, planned entries and the gallery of this run', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, 'run/planned-a.json', { version: 1, run: 'r1', engine: 'jvm', planned: [{ component: 'Button', state: 'default', matrixKey: 'izzy.dark.ltr.default.en' }] });
+    put(root, 'run/gallery-a.json', { version: 1, run: 'r1', entries: [{ component: 'Button', state: 'default' }] });
+    put(root, at(), result());
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.problems).toEqual([]);
+    expect([...read.results.keys()]).toEqual([unitKey('Button', 'default', 'izzy.dark.ltr.default.en')]);
+    expect(read.planned).toEqual(new Set([unitKey('Button', 'default', 'izzy.dark.ltr.default.en')]));
+    expect(read.gallery).toEqual(new Set([entryKey('Button', 'default')]));
+  });
+
+  it("a stale result of an earlier run in the same place is an error for its unit, never its answer", async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, at(), result({ run: 'r0' }));
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.results.size).toBe(0);
+    expect(read.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.[0]).toMatch(/run "r0", not this run "r1"/);
+  });
+
+  it('a file of this run is believed whatever its modification time: provenance is the run folder, not a clock (R12)', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, at(), result());
+    const old = new Date(Date.now() - 3_600_000); // test input: a clock that stepped back, or a coarse timestamp
+    utimesSync(path.join(root, at()), old, old);
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.results.size).toBe(1);
+    expect(read.unitProblems.size).toBe(0);
+  });
+
+  it('a run folder that is a link is not read (R07)', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, `elsewhere/${resultFile('Button', 'default', 'izzy.dark.ltr.default.en')}`, result());
+    symlinkSync(path.join(root, 'elsewhere'), path.join(root, 'run'));
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.results.size).toBe(0);
+    expect(read.problems.join('\n')).toMatch(/is a link/);
+  });
+
+  it('a result that does not match the schema is an error for the unit it names; an unreadable one for the run', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, at(), { ...result(), version: 2 });
+    put(root, 'run/results/0123456789abcdef.json', '{ not json');
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.results.size).toBe(0);
+    expect(read.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.[0]).toMatch(/results\/[0-9a-f]{16}\.json.*not an izzy-ds render result/);
+    expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*not valid JSON/);
+  });
+
+  it('two results for one unit, another engine, a planned file of another run, a link: each is reported', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, at(), result());
+    put(root, 'run/results/b/c.json', result());
+    put(root, at('disabled'), result({ state: 'disabled', engine: 'emulator' }));
+    put(root, 'run/planned-x.json', { version: 1, run: 'r0', engine: 'jvm', planned: [] });
+    put(root, 'outside.json', result({ state: 'focused' }));
+    symlinkSync(path.join(root, 'outside.json'), path.join(root, 'run/results/e.json'));
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.results.size).toBe(0);
+    expect(read.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.join('\n')).toMatch(/results\/b\/c\.json.*not where the kit writes/);
+    expect(read.unitProblems.get(unitKey('Button', 'disabled', 'izzy.dark.ltr.default.en'))?.join('\n')).toMatch(/engine "emulator"/);
+    expect(read.problems.join('\n')).toMatch(/planned-x\.json.*run "r0"/);
+    expect(read.problems.join('\n')).toMatch(/e\.json.*link/);
+    expect(read.planned).toBeNull();
+  });
+
+  it('a result is found only at results/<hash of its identity>.json; the identity is read from the JSON (R18)', async () => {
+    const root = tempDir('izzy-rr-');
+    // test inputs: two identities that differ only in case, and one too long for a file name
+    const long = 'S'.repeat(400);
+    put(root, `run/${resultFile('Button', 'default', 'k')}`, result({ matrixKey: 'k' }));
+    put(root, `run/${resultFile('BUTTON', 'default', 'k')}`, result({ component: 'BUTTON', matrixKey: 'k' }));
+    put(root, `run/${resultFile('Button', long, 'k')}`, result({ state: long, matrixKey: 'k' }));
+    put(root, 'run/results/Button.focused.k.json', result({ state: 'focused', matrixKey: 'k' })); // the old naming
+    put(root, `run/${resultFile('Button', 'pressed', 'k')}`, result({ state: 'hovered', matrixKey: 'k' })); // another identity's name
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect([...read.results.keys()].sort()).toEqual([unitKey('BUTTON', 'default', 'k'), unitKey('Button', 'default', 'k'), unitKey('Button', long, 'k')].sort());
+    expect(read.unitProblems.get(unitKey('Button', 'focused', 'k'))?.join('\n')).toMatch(/not where the kit writes.*results\/[0-9a-f]{16}\.json/);
+    expect(read.unitProblems.get(unitKey('Button', 'hovered', 'k'))?.join('\n')).toMatch(/not where the kit writes/);
+    expect(read.problems).toEqual([]);
+  });
+
+  it('the file name rule: 16 lowercase hex digits of SHA-256 over the NUL-joined UTF-8 identity', () => {
+    // the value Tasks 22 and 24 must reproduce in Kotlin (also the example fixture's name)
+    expect(resultFile('Button', 'disabled', 'izzy.dark.rtl.largest.ar-XB')).toBe(EXAMPLE_RESULT);
+    expect(resultFile('Button', 'default', 'k')).not.toBe(resultFile('BUTTON', 'default', 'k'));
+    // NUL can't be in an identity: the join would be ambiguous
+    expect(renderUnitResultSchema.safeParse({ ...result(), state: 'b\u0000c' }).success).toBe(false);
+  });
+
+  it('a missing folder reads as nothing written', async () => {
+    const root = tempDir('izzy-rr-');
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.written).toBe(false);
+    expect(read.results.size).toBe(0);
+  });
+});
+
+describe('one budget for a run (R17)', () => {
+  // test inputs: n results of this run, one per state
+  const many = (root: string, n: number) => {
+    for (let i = 0; i < n; i += 1) put(root, at(`s${i}`), result({ state: `s${i}` }));
+  };
+
+  it('the default caps', () => {
+    expect(RUN_LIMITS).toEqual({ entries: 100_000, bytes: 4 * 1024 ** 3, diagnostics: 1_000 });
+  });
+
+  it('past the entry cap the walk stops and the budget names the cap', async () => {
+    const root = tempDir('izzy-rr-');
+    many(root, 6);
+    const budget = new ReadBudget({ ...RUN_LIMITS, entries: 4 });
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm', budget);
+    expect(read.results.size).toBeLessThan(6);
+    expect(budget.exceeded()).toMatch(/more than 4 files and folders/);
+  });
+
+  it('past the byte cap no more is read, and the budget spans every folder of the run', async () => {
+    const root = tempDir('izzy-rr-');
+    many(root, 3);
+    const size = Buffer.byteLength(JSON.stringify(result({ state: 's0' })));
+    const budget = new ReadBudget({ ...RUN_LIMITS, bytes: size * 4 });
+    expect((await readRunFolder(root, 'run', 'r1', 'jvm', budget)).results.size).toBe(3);
+    expect(budget.exceeded()).toBeNull();
+    const second = await readRunFolder(root, 'run', 'r1', 'jvm', budget);
+    expect(second.results.size).toBeLessThan(3);
+    expect(budget.exceeded()).toMatch(new RegExp(`more than ${size * 4} bytes`));
+  });
+
+  it('a screenshot read counts against the same bytes, and one past them is not believed', async () => {
+    const root = tempDir('izzy-rr-');
+    const png = readFileSync(path.join(FIXTURE, 'capture.png'));
+    mkdirSync(path.join(root, 'run/shots'), { recursive: true });
+    writeFileSync(path.join(root, 'run/shots/a.png'), png);
+    const budget = new ReadBudget({ ...RUN_LIMITS, bytes: png.length + 10 });
+    expect(await screenshotFile(root, 'run', 'shots/a.png', budget)).toEqual({ ok: true, file: 'shots/a.png' });
+    expect(await screenshotFile(root, 'run', 'shots/a.png', budget)).toMatchObject({ ok: false, detail: expect.stringMatching(/budget/) });
+    expect(budget.exceeded()).toMatch(/bytes/);
+  });
+
+  it('past the diagnostics cap a unit still keeps its error, and the text kept stops at the cap', async () => {
+    const root = tempDir('izzy-rr-');
+    for (let i = 0; i < 5; i += 1) put(root, at(`s${i}`), result({ state: `s${i}`, run: 'r0' }));
+    for (let i = 0; i < 5; i += 1) put(root, `run/results/b${i}.json`, '{');
+    const budget = new ReadBudget({ ...RUN_LIMITS, diagnostics: 3 });
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm', budget);
+    expect(read.unitProblems.size).toBe(5); // every unit is an error
+    expect(read.results.size).toBe(0);
+    const kept = [...read.unitProblems.values()].flat().filter((t) => t.includes('run "r0"')).length + read.problems.length;
+    expect(kept).toBe(3);
+    expect(budget.exceeded()).toMatch(/more than 3 problems/);
+  });
+});
+
+describe('screenshotFile', () => {
+  it('accepts a PNG inside the run folder', async () => {
+    const root = tempDir('izzy-rr-');
+    mkdirSync(path.join(root, 'run/shots'), { recursive: true });
+    writeFileSync(path.join(root, 'run/shots/a.png'), readFileSync(path.join(FIXTURE, 'capture.png')));
+    expect(await screenshotFile(root, 'run', 'shots/a.png')).toEqual({ ok: true, file: 'shots/a.png' });
+  });
+
+  it('refuses a path outside, a link that leaves, a missing file and a non-PNG', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, 'outside.png', 'png');
+    put(root, 'run/x.txt', 'x');
+    mkdirSync(path.join(root, 'run/shots'), { recursive: true });
+    symlinkSync(path.join(root, 'outside.png'), path.join(root, 'run/shots/link.png'));
+    expect(await screenshotFile(root, 'run', '../outside.png')).toMatchObject({ ok: false, detail: expect.stringMatching(/outside the run folder/) });
+    expect(await screenshotFile(root, 'run', path.join(root, 'outside.png'))).toMatchObject({ ok: false, detail: expect.stringMatching(/outside the run folder/) });
+    expect(await screenshotFile(root, 'run', 'shots/link.png')).toMatchObject({ ok: false, detail: expect.stringMatching(/outside the run folder/) });
+    expect(await screenshotFile(root, 'run', 'shots/none.png')).toMatchObject({ ok: false, detail: expect.stringMatching(/missing/) });
+    expect(await screenshotFile(root, 'run', 'x.txt')).toMatchObject({ ok: false, detail: expect.stringMatching(/not a \.png/) });
+  });
+});
+
+describe('reportedRepoFile for a path that does not exist (Q08)', () => {
+  // test input: a repository reached through a link the test makes, as /tmp is on macOS
+  const linkedRepo = () => {
+    const base = tempDir('izzy-rr-');
+    mkdirSync(path.join(base, 'repo/app'), { recursive: true });
+    mkdirSync(path.join(base, 'elsewhere'));
+    symlinkSync(path.join(base, 'repo'), path.join(base, 'linked'));
+    return { real: realpathSync(path.join(base, 'repo')), linked: path.join(base, 'linked'), elsewhere: realpathSync(path.join(base, 'elsewhere')) };
+  };
+
+  it('is missing, not outside, whichever spelling of the repository root and of the path is used', async () => {
+    const { real, linked } = linkedRepo();
+    for (const [root, reported] of [
+      [linked, path.join(real, 'app/src/test/screenshots/a.png')],
+      [real, path.join(linked, 'app/src/test/screenshots/a.png')],
+      [linked, 'src/test/screenshots/a.png'],
+    ] as const) {
+      expect(await reportedRepoFile(root, path.join(root, 'app'), reported)).toMatchObject({ ok: false, missing: true });
+    }
+  });
+
+  it('is refused when what exists of it leads out of the repository, or could once the rest is made', async () => {
+    const { real, linked, elsewhere } = linkedRepo();
+    symlinkSync(elsewhere, path.join(real, 'app/out'));
+    symlinkSync(path.join(elsewhere, 'none'), path.join(real, 'app/dangling'));
+    for (const reported of ['out/a.png', 'out/more/a.png', 'dangling/a.png', 'dangling', 'none/../../../elsewhere/a.png', path.join(elsewhere, 'a.png')]) {
+      const found = await reportedRepoFile(linked, path.join(linked, 'app'), reported);
+      expect(found, reported).toMatchObject({ ok: false });
+      expect(found, reported).not.toHaveProperty('missing');
+    }
+  });
+});
+
+describe('notPng: a capture cut short or without its image is caught (Q02)', () => {
+  const png = readFileSync(path.join(FIXTURE, 'capture.png'));
+  const ihdr = png.subarray(0, 33); // signature + IHDR
+  const idat = png.subarray(33, png.length - 12);
+  const iend = png.subarray(png.length - 12);
+
+  it('the fixture is a whole PNG: IHDR, IDAT, IEND', () => {
+    expect(idat.subarray(4, 8).toString('latin1')).toBe('IDAT');
+    expect(notPng(png)).toBeNull();
+    expect(notPng(Buffer.concat([ihdr, idat, idat, iend]))).toBeNull(); // an image split over two IDAT chunks
+  });
+
+  it.each([
+    ['IDAT removed', Buffer.concat([ihdr, iend]), /no IDAT chunk/],
+    ['cut after IHDR', Buffer.from(ihdr), /cut short/],
+    ['cut inside IDAT', Buffer.from(png.subarray(0, 33 + 14)), /cut short/],
+    ['cut inside IDAT, then an IEND', Buffer.concat([ihdr, idat.subarray(0, 14), iend]), /cut short|IEND/],
+    ['bytes after IEND', Buffer.concat([png, Buffer.from([0])]), /after the IEND chunk/],
+    ['bytes after IEND that end like one', Buffer.concat([png, iend]), /after the IEND chunk/],
+    ['an IEND that holds data', Buffer.concat([ihdr, idat, Buffer.from([0, 0, 0, 1]), Buffer.from('IEND'), Buffer.alloc(5)]), /IEND/],
+    ['a chunk type that is not four letters', Buffer.concat([ihdr, Buffer.alloc(12), idat, iend]), /chunk/],
+  ])('%s', (_name, bytes, why) => {
+    expect(notPng(bytes)).toMatch(why);
+  });
+});
+
+// file modes do not stop root, and Windows has none
+const MODES = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+describe('a file the user may not read is that file\'s error, never a throw (Q11)', () => {
+  it.skipIf(!MODES)('a capture of mode 000', async () => {
+    const root = tempDir('izzy-rr-');
+    mkdirSync(path.join(root, 'run'));
+    writeFileSync(path.join(root, 'run/a.png'), readFileSync(path.join(FIXTURE, 'capture.png')), { mode: 0o000 });
+    expect(await screenshotFile(root, 'run', 'a.png')).toMatchObject({ ok: false, detail: expect.stringMatching(/"a\.png" can't be read.*EACCES/s) });
+  });
+
+  it.skipIf(!MODES)('a golden in a folder that cannot be listed', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, 'app/shots/a.png', 'png');
+    chmodSync(path.join(root, 'app/shots'), 0o300);
+    try {
+      const found = await reportedRepoFile(root, path.join(root, 'app'), 'shots/a.png');
+      expect(found).toMatchObject({ ok: false, detail: expect.stringMatching(/"shots\/a\.png".*EACCES/s) });
+      expect(found).not.toHaveProperty('missing');
+    } finally {
+      chmodSync(path.join(root, 'app/shots'), 0o700);
+    }
+  });
+});
+
+describe('an identity is well-formed Unicode without NUL (Q12)', () => {
+  const bad = ['a\uD800', '\uDC00', 'a\u0000b']; // test inputs: two lone surrogates and NUL
+
+  it('the schemas of the result, the plan and the gallery refuse it', () => {
+    for (const value of bad) {
+      for (const field of ['component', 'state', 'matrixKey'] as const) {
+        expect(renderUnitResultSchema.safeParse(result({ [field]: value })).success).toBe(false);
+        const planned = { component: 'Button', state: 'default', matrixKey: 'k', [field]: value };
+        expect(plannedRunSchema.safeParse({ version: 1, run: 'r1', engine: 'jvm', planned: [planned] }).success).toBe(false);
+        if (field !== 'matrixKey') expect(galleryListSchema.safeParse({ version: 1, run: 'r1', entries: [{ component: 'Button', state: 'default', [field]: value }] }).success).toBe(false);
+      }
+    }
+    expect(renderUnitResultSchema.safeParse(result({ state: 'a\uD83D\uDE00' })).success).toBe(true); // a surrogate pair is text
+  });
+
+  it('a file that holds one is an error of that file, tied to no unit', async () => {
+    const root = tempDir('izzy-rr-');
+    put(root, 'run/results/0123456789abcdef.json', result({ state: 'a\uD800' }));
+    put(root, 'run/gallery-a.json', { version: 1, run: 'r1', entries: [{ component: 'Button', state: '\uDC00' }] });
+    const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+    expect(read.unitProblems.size).toBe(0);
+    expect(read.results.size).toBe(0);
+    expect(read.gallery).toBeNull();
+    expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*state/);
+    expect(read.problems.join('\n')).toMatch(/gallery-a\.json.*entries\.0\.state/);
+  });
+});
+
+describe('the run record names existing folders of the repository, resolved as reported (Q01)', () => {
+  // test input: a repository with a module, and a folder beside it that holds folders of the same names
+  const repo = () => {
+    const base = tempDir('izzy-rr-');
+    const root = path.join(base, 'repo');
+    mkdirSync(path.join(root, 'app/build'), { recursive: true });
+    mkdirSync(path.join(base, 'elsewhere/dir'), { recursive: true });
+    mkdirSync(path.join(base, 'elsewhere/app/build'), { recursive: true });
+    return { base, root };
+  };
+  const record = (root: string, projectDir: string, buildDir: string) => {
+    put(root, 'run/module.json', { version: 1, run: 'r1', module: ':app', projectDir, buildDir });
+    return readModuleRecord(root, 'run', 'r1', ':app');
+  };
+
+  it('a file or a missing folder is not a folder of the module', async () => {
+    const { root } = repo();
+    put(root, 'app/file', 'x');
+    for (const bad of [path.join(root, 'app/file'), path.join(root, 'app/none'), path.join(root, 'app/file/build')]) {
+      expect(await record(root, path.join(root, 'app'), bad), bad).toMatchObject({ ok: false, detail: expect.stringMatching(/build folder .* is not a folder/) });
+      expect(await record(root, bad, path.join(root, 'app/build')), bad).toMatchObject({ ok: false, detail: expect.stringMatching(/module folder .* is not a folder/) });
+    }
+  });
+
+  it('".." after a link is where the link leads, not the folder the text would name', async () => {
+    const { base, root } = repo();
+    symlinkSync(path.join(base, 'elsewhere/dir'), path.join(root, 'out'));
+    // as text this is repo/app/build; the system resolves it to elsewhere/app/build
+    expect(await record(root, path.join(root, 'app'), `${root}/out/../app/build`)).toMatchObject({ ok: false, detail: expect.stringMatching(/build folder/) });
+    // a link that stays inside: the folder it leads to is the one used
+    mkdirSync(path.join(root, 'mobile/dir'), { recursive: true });
+    mkdirSync(path.join(root, 'mobile/app'), { recursive: true });
+    symlinkSync(path.join(root, 'mobile/dir'), path.join(root, 'in'));
+    expect(await record(root, `${root}/in/../app`, path.join(root, 'app/build'))).toEqual({ ok: true, projectDir: 'mobile/app', buildDir: 'app/build' });
+  });
+});
