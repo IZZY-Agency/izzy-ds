@@ -473,7 +473,9 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
       ? `keep the pin (to move it, run ${cli} sync --ref <tag>)`
       : flag === '--package-dir'
         ? packageDirWayOut(given)
-        : REQUIRED_FLAGS.has(flag) ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}` : `drop ${flag}`;
+        : REQUIRED_FLAGS.has(flag)
+          ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}${flag === '--role' && current !== 'consumer' && opts.home !== undefined ? ' and drop --home' : ''}`
+          : `drop ${flag}`;
   throw new PlanError(
     'invalid',
     `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; ${opts.mode} plans from the config it finds, so ${wayOut}, then run ${setupRetry(cli, opts.mode, withConfigured(opts, flag, current))}`, // D07: the whole retry

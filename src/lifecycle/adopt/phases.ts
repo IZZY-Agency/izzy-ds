@@ -98,12 +98,14 @@ export function adoptNextSteps(cli: string, carried: string, unscannable: readon
 
 /**
  * `values` as a re-run gives them once `flag` agrees with the config (review D07): a required flag or --home takes the
- * configured `current`, any other flag is dropped.
+ * configured `current`, any other flag is dropped; --home goes too when the role becomes home or both.
  */
 export function withConfigured<T extends SetupValues>(values: T, flag: string, current: string): T {
   const key = flag.slice(2).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()) as keyof SetupValues;
   const keep = key === 'home' || (SCAFFOLD_REQUIRED as readonly { option: string }[]).some((f) => f.option === key);
   const value = !keep ? undefined : key === 'locales' ? current.split(',') : current;
+  // review codex-1 F08: a home or both repository has no home, so a retry back to that role drops --home (setup refuses it)
+  if (key === 'role' && current !== 'consumer') return { ...values, role: value, home: undefined };
   return { ...values, [key]: value };
 }
 
