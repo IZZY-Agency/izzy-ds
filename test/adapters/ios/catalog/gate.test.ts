@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CATALOG_DERIVED_DATA, runCatalogGate } from '../../../../src/adapters/ios/catalog/gate.js';
+import {
+  CATALOG_GATE_DIR, CATALOG_SOURCE_PACKAGES, buildFailure, catalogOwners, runCatalogGate,
+} from '../../../../src/adapters/ios/catalog/gate.js';
 import type { IosDeps } from '../../../../src/adapters/ios/deps.js';
 import type { Exec, ExecResult } from '../../../../src/adapters/ios/exec.js';
 import { iosOptionsSchema, type IosOptions } from '../../../../src/adapters/ios/options.js';
@@ -11,11 +13,14 @@ import { tempDir } from '../../../helpers/temp.js';
 
 // Test inputs: a temp repo holding the real xcstringstool output (test/fixtures/ios/catalogs/synced.xcstrings) as its
 // committed catalog, a temp tree shaped like Xcode 27.0's developer dir, and a fake Exec standing in for xcodebuild and
-// xcstringstool: its "build" writes the real swiftc .stringsdata (fixtures) with Xcode's absolute source paths.
+// xcstringstool. Its "build" prints the `xcstringstool compile --dry-run` lines Xcode 27.0 prints for each catalog
+// (the real ones are in test/fixtures/ios/catalogs/build-log.txt; Xcode does not escape spaces in them) and writes the real swiftc .stringsdata (fixtures)
+// with Xcode's absolute source paths into the target folders those lines name, under the -derivedDataPath it was given.
 const FIXTURES = path.resolve('test/fixtures/ios/catalogs');
 const CATALOG = 'ios/App/Localizable.xcstrings';
 const UNIT = `ios:source:catalog:${CATALOG}`;
-const INTERMEDIATES = `${CATALOG_DERIVED_DATA}/Build/Intermediates.noindex/App.build/Debug-iphonesimulator/App.build/Objects-normal/arm64`;
+const BUILD_UNIT = 'ios:source:catalog-build';
+const XCSTRINGSTOOL = '/Applications/Xcode.app/Contents/Developer/usr/bin/xcstringstool';
 
 function fakeXcode(): string {
   const dev = path.join(tempDir('izzy-ds-ios-xcode-'), 'Xcode.app', 'Contents', 'Developer');
@@ -28,6 +33,8 @@ function fakeXcode(): string {
 function repo(catalog = true): string {
   const root = tempDir('izzy-ds-ios-gate-');
   mkdirSync(path.join(root, 'ios/App'), { recursive: true });
+  mkdirSync(path.join(root, 'ios/App.xcodeproj'), { recursive: true });
+  writeFileSync(path.join(root, 'ios/App.xcodeproj/project.pbxproj'), '// test input\n');
   writeFileSync(path.join(root, 'ios/App/App.swift'), '// test input\n');
   if (catalog) writeFileSync(path.join(root, CATALOG), readFileSync(path.join(FIXTURES, 'synced.xcstrings')));
   return root;
@@ -35,26 +42,35 @@ function repo(catalog = true): string {
 
 const ok = (stdout = ''): ExecResult => ({ code: 0, signal: null, stdout, stderr: '', timedOut: false, overflowed: false });
 interface Call { file: string; args: string[]; cwd: string; env: Record<string, string>; timeoutMs: number }
+/** One target of the fake build: the catalogs Xcode compiles for it and the .stringsdata it extracts (name → source). */
+interface Target { name: string; catalogs: string[]; stringsdata: Record<string, string> }
+const real = () => JSON.parse(readFileSync(path.join(FIXTURES, 'App.stringsdata'), 'utf8')) as Record<string, unknown>;
 
 /** The fake tools. `sync` edits the temp catalog copies xcstringstool was given. */
-function tools(root: string, opts: { build?: ExecResult; sync?: (catalog: Record<string, unknown>) => void; stringsdata?: boolean } = {}) {
+function tools(root: string, opts: { build?: ExecResult; sync?: (catalog: Record<string, unknown>, copy: string) => void; targets?: Target[]; log?: boolean } = {}) {
   const calls: Call[] = [];
+  const targets = opts.targets ?? [{ name: 'App', catalogs: [CATALOG], stringsdata: { App: 'ios/App/App.swift', Gone: 'ios/App/Gone.swift' } }];
   const exec: Exec = async (file, args, o) => {
     calls.push({ file, args, cwd: o.cwd, env: o.env, timeoutMs: o.timeoutMs });
     if (path.basename(file) === 'xcodebuild') {
-      if (opts.stringsdata !== false) {
-        const real = JSON.parse(readFileSync(path.join(FIXTURES, 'App.stringsdata'), 'utf8')) as Record<string, unknown>;
-        mkdirSync(path.join(root, INTERMEDIATES), { recursive: true });
-        writeFileSync(path.join(root, INTERMEDIATES, 'App.stringsdata'), JSON.stringify({ ...real, source: path.join(root, 'ios/App/App.swift') }));
-        writeFileSync(path.join(root, INTERMEDIATES, 'Gone.stringsdata'), JSON.stringify({ ...real, source: path.join(root, 'ios/App/Gone.swift') }));
+      const dd = args[args.indexOf('-derivedDataPath') + 1]!;
+      const lines: string[] = [];
+      for (const t of targets) {
+        const dir = path.join(dd, 'Build/Intermediates.noindex/App.build/Debug-iphonesimulator', `${t.name}.build`);
+        for (const c of t.catalogs) lines.push(`ExecuteExternalTool ${XCSTRINGSTOOL} compile --dry-run --output-directory ${dir} ${path.join(root, c)}`, '');
+        mkdirSync(path.join(dir, 'Objects-normal/arm64'), { recursive: true });
+        for (const [name, source] of Object.entries(t.stringsdata)) {
+          writeFileSync(path.join(dir, 'Objects-normal/arm64', `${name}.stringsdata`), JSON.stringify({ ...real(), source: path.join(root, source) }));
+        }
       }
-      return opts.build ?? ok();
+      const r = opts.build ?? ok();
+      return { ...r, stdout: opts.log === false ? r.stdout : `${lines.join('\n')}\n${r.stdout}` };
     }
     if (args[0] === 'xcstringstool') {
       const end = args.indexOf('--stringsdata');
       for (const copy of args.slice(2, end)) {
         const doc = JSON.parse(readFileSync(copy, 'utf8')) as Record<string, unknown>;
-        opts.sync?.(doc);
+        opts.sync?.(doc, copy);
         writeFileSync(copy, JSON.stringify(doc, null, 2));
       }
       return ok();
@@ -76,13 +92,18 @@ function ctx(root: string, locales = ['en'], options: IosOptions = OPTIONS): Ada
   } as unknown as Config;
   return { root, config, options, registry: { tokens: [] } as never, specs: [], tier: 'pr', scope: { kind: 'all' } as never };
 }
-const deps = (exec: Exec): IosDeps => ({ exec, env: { DEVELOPER_DIR: fakeXcode(), PATH: '/usr/bin' }, os: 'darwin', pkgRoot: tempDir('izzy-ds-ios-pkg-'), defaultDeveloperDir: '/nonexistent' });
+const deps = (exec: Exec, os: NodeJS.Platform = 'darwin'): IosDeps => ({ exec, env: { DEVELOPER_DIR: fakeXcode(), PATH: '/usr/bin' }, os, pkgRoot: tempDir('izzy-ds-ios-pkg-'), defaultDeveloperDir: '/nonexistent' });
+const builds = (calls: Call[]) => calls.filter((c) => path.basename(c.file) === 'xcodebuild');
+const syncs = (calls: Call[]) => calls.filter((c) => c.args[0] === 'xcstringstool');
+const syncedData = (c: Call) => c.args.slice(c.args.indexOf('--stringsdata') + 1).map((p) => path.basename(p)).sort();
+const runFolders = (root: string) => (existsSync(path.join(root, CATALOG_GATE_DIR)) ? readdirSync(path.join(root, CATALOG_GATE_DIR)).filter((n) => n.startsWith('run-')) : []);
 
 describe('runCatalogGate', () => {
-  it('(a) a sync that leaves the temp copy unchanged passes', async () => {
+  it('(a) a sync that leaves the temp copy unchanged passes, and the run folder is gone afterwards', async () => {
     const root = repo();
     const units = await runCatalogGate(ctx(root), deps(tools(root).exec));
     expect(units).toEqual([{ unit: UNIT, scope: 'ios', stage: 'source', outcome: 'pass', findings: [] }]);
+    expect(runFolders(root)).toEqual([]);
   });
 
   it('(b) a sync that adds a key is out of date, and the committed catalog is untouched', async () => {
@@ -98,70 +119,75 @@ describe('runCatalogGate', () => {
     expect(readFileSync(path.join(root, CATALOG))).toEqual(before);
   });
 
-  it('(c) a build that exits 65 is one error unit with the last output lines', async () => {
+  it('(c) a build that exits 65 is one error unit with the last output lines, and the run folder is removed', async () => {
     const root = repo();
     const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n');
     const { exec, calls } = tools(root, { build: { code: 65, signal: null, stdout: lines, stderr: '** BUILD FAILED **', timedOut: false, overflowed: false } });
     const units = await runCatalogGate(ctx(root), deps(exec));
     expect(units).toHaveLength(1);
-    expect(units[0]).toMatchObject({ unit: 'ios:source:catalog-build', scope: 'ios', stage: 'source', outcome: 'error', findings: [] });
+    expect(units[0]).toMatchObject({ unit: BUILD_UNIT, scope: 'ios', stage: 'source', outcome: 'error', findings: [] });
     expect(units[0]!.detail).toContain('** BUILD FAILED **');
     expect(units[0]!.detail).toContain('line 30');
     expect(units[0]!.detail).not.toContain('line 10\n');
-    expect(calls.some((c) => c.args[0] === 'xcstringstool')).toBe(false);
+    expect(syncs(calls)).toEqual([]);
+    expect(runFolders(root)).toEqual([]);
   });
 
-  it('(d) builds with its own DerivedData and syncs only the temp copies', async () => {
+  it('a timed-out build removes the run folder too', async () => {
+    const root = repo();
+    const { exec } = tools(root, { build: { code: null, signal: 'SIGKILL', stdout: '', stderr: '', timedOut: true, overflowed: false } as unknown as ExecResult });
+    const [u] = await runCatalogGate(ctx(root), deps(exec));
+    expect(u!.detail).toContain('timed out after 20 min');
+    expect(runFolders(root)).toEqual([]);
+  });
+
+  it('(d) builds the real project path into a fresh DerivedData of its own run folder, and syncs only the copies there', async () => {
     const root = repo();
     const { exec, calls } = tools(root);
     const d = deps(exec);
     await runCatalogGate(ctx(root), d);
-    const build = calls.find((c) => path.basename(c.file) === 'xcodebuild')!;
-    expect(build.file).toBe(path.join(realpathSync(d.env.DEVELOPER_DIR!), 'usr/bin/xcodebuild'));
-    expect(build.args).toEqual([
-      'build', '-project', 'ios/App.xcodeproj', '-scheme', 'App', '-destination', 'generic/platform=iOS Simulator',
-      '-derivedDataPath', '.izzy-ds/cache/ios/CatalogDerivedData', '-skipPackagePluginValidation', '-onlyUsePackageVersionsFromResolvedFile',
+    const [build] = builds(calls);
+    const realRoot = realpathSync(root);
+    expect(build!.file).toBe(path.join(realpathSync(d.env.DEVELOPER_DIR!), 'usr/bin/xcodebuild'));
+    const dd = build!.args[build!.args.indexOf('-derivedDataPath') + 1]!;
+    expect(path.dirname(path.dirname(dd))).toBe(path.join(realRoot, CATALOG_GATE_DIR));
+    expect(path.basename(path.dirname(dd))).toMatch(/^run-[0-9a-f]{8}-[0-9]+-[0-9a-f]{8}$/);
+    expect(build!.args).toEqual([
+      'build', '-project', path.join(realRoot, 'ios/App.xcodeproj'), '-scheme', 'App', '-destination', 'generic/platform=iOS Simulator',
+      '-derivedDataPath', dd, '-clonedSourcePackagesDirPath', path.join(realRoot, CATALOG_SOURCE_PACKAGES),
+      '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile', '-skipPackageUpdates', '-skipPackagePluginValidation',
       'SWIFT_EMIT_LOC_STRINGS=YES', 'CODE_SIGNING_ALLOWED=NO',
     ]);
-    expect(build.cwd).toBe(root);
-    expect(build.env.DEVELOPER_DIR).toBe(realpathSync(d.env.DEVELOPER_DIR!));
-    expect(build.timeoutMs).toBe(20 * 60_000);
-    const sync = calls.find((c) => c.args[0] === 'xcstringstool')!;
-    expect(sync.file).toBe('/usr/bin/xcrun');
-    expect(sync.args.slice(0, 3)).toEqual(['xcstringstool', 'sync', path.join(root, '.izzy-ds/cache/ios/catalog-gate/0/Localizable.xcstrings')]);
-    expect(sync.args.join(' ')).not.toContain(path.join(root, CATALOG));
-    expect(sync.env.DEVELOPER_DIR).toBe(realpathSync(d.env.DEVELOPER_DIR!));
+    expect(build!.timeoutMs).toBe(20 * 60_000);
+    const [sync] = syncs(calls);
+    expect(sync!.file).toBe('/usr/bin/xcrun');
+    expect(sync!.args.slice(0, 3)).toEqual(['xcstringstool', 'sync', path.join(path.dirname(dd), 'copies/0/Localizable.xcstrings')]);
+    expect(sync!.args.join(' ')).not.toContain(path.join(realRoot, CATALOG));
+    expect(sync!.env.DEVELOPER_DIR).toBe(realpathSync(d.env.DEVELOPER_DIR!));
   });
 
-  it('(d) builds a workspace when one is set', async () => {
+  it('(d) builds the real workspace path when one is set', async () => {
     const root = repo();
+    mkdirSync(path.join(root, 'ios/App.xcworkspace'));
     const { exec, calls } = tools(root);
     await runCatalogGate(ctx(root, ['en'], { ...OPTIONS, workspace: 'ios/App.xcworkspace' }), deps(exec));
-    expect(calls[0]!.args.slice(0, 3)).toEqual(['build', '-workspace', 'ios/App.xcworkspace']);
+    expect(calls[0]!.args.slice(0, 3)).toEqual(['build', '-workspace', path.join(realpathSync(root), 'ios/App.xcworkspace')]);
   });
 
   it('(e) a .stringsdata whose source no longer exists is not synced; one whose source exists is', async () => {
     const root = repo();
     const { exec, calls } = tools(root);
     await runCatalogGate(ctx(root), deps(exec));
-    const sync = calls.find((c) => c.args[0] === 'xcstringstool')!;
-    const data = sync.args.slice(sync.args.indexOf('--stringsdata') + 1);
-    expect(data).toEqual([path.join(root, INTERMEDIATES, 'App.stringsdata')]);
+    expect(syncedData(syncs(calls)[0]!)).toEqual(['App.stringsdata']);
   });
 
-  it('no .stringsdata kept is a catalog-build error', async () => {
-    const root = repo();
-    const { exec } = tools(root, { stringsdata: false });
-    const units = await runCatalogGate(ctx(root), deps(exec));
-    expect(units).toHaveLength(1);
-    expect(units[0]).toMatchObject({ unit: 'ios:source:catalog-build', outcome: 'error' });
-  });
-
-  it('(f) no catalog matches translations: no units and nothing spawned', async () => {
+  it('(f) no catalog matches translations: no units and nothing spawned, on any OS', async () => {
     const root = repo(false);
-    const { exec, calls } = tools(root);
-    expect(await runCatalogGate(ctx(root), deps(exec))).toEqual([]);
-    expect(calls).toEqual([]);
+    for (const os of ['darwin', 'linux'] as const) {
+      const { exec, calls } = tools(root);
+      expect(await runCatalogGate(ctx(root), deps(exec, os))).toEqual([]);
+      expect(calls).toEqual([]);
+    }
   });
 
   it('reports untranslated keys and stale keys of the committed catalog', async () => {
@@ -173,24 +199,277 @@ describe('runCatalogGate', () => {
     expect(rules).toContain('ios/catalog-stale stale.key');
     expect(rules).toContain('ios/catalog-untranslated missing.fr');
     expect(unit!.findings.find((f) => f.symbol === 'missing.fr')!.message).toBe('missing.fr has no translated fr unit at localizations.fr');
-    expect(rules.filter((r) => r.startsWith('ios/catalog-out-of-date'))).toEqual([]);
+  });
+
+  it('(I23) a catalog whose sourceLanguage is not the configured source locale is reported as that, before any translation verdict', async () => {
+    const root = repo();
+    const doc = JSON.parse(readFileSync(path.join(FIXTURES, 'cases.xcstrings'), 'utf8')) as Record<string, unknown>;
+    writeFileSync(path.join(root, CATALOG), JSON.stringify({ ...doc, sourceLanguage: 'fr' }));
+    const [unit] = await runCatalogGate(ctx(root, ['en', 'fr']), deps(tools(root).exec));
+    expect(unit!.findings.map((f) => f.rule)).toContain('ios/catalog-source-language');
+    expect(unit!.findings.find((f) => f.rule === 'ios/catalog-source-language')!.message).toBe('the catalog\'s sourceLanguage is fr, but the project\'s sourceLocale is en');
+    expect(unit!.findings.filter((f) => f.rule === 'ios/catalog-untranslated')).toEqual([]);
   });
 
   it('writes the summed build time', async () => {
     const root = repo();
     await runCatalogGate(ctx(root), deps(tools(root).exec));
-    const timings = JSON.parse(readFileSync(path.join(root, '.izzy-ds/cache/ios/catalog-gate/timings.json'), 'utf8')) as { buildSeconds: unknown };
+    const timings = JSON.parse(readFileSync(path.join(root, CATALOG_GATE_DIR, 'timings.json'), 'utf8')) as { buildSeconds: unknown };
     expect(typeof timings.buildSeconds).toBe('number');
   });
 
-  it('no full Xcode is one catalog-build error naming DEVELOPER_DIR, and nothing is spawned', async () => {
+  it('no full Xcode is one catalog-build error naming DEVELOPER_DIR, and nothing is spawned or made', async () => {
     const root = repo();
     const { exec, calls } = tools(root);
     const units = await runCatalogGate(ctx(root), { ...deps(exec), env: {} });
     expect(units).toHaveLength(1);
-    expect(units[0]).toMatchObject({ unit: 'ios:source:catalog-build', outcome: 'error' });
+    expect(units[0]).toMatchObject({ unit: BUILD_UNIT, outcome: 'error' });
     expect(units[0]!.detail).toContain('DEVELOPER_DIR');
     expect(calls).toEqual([]);
-    expect(existsSync(path.join(root, '.izzy-ds/cache/ios/catalog-gate/0'))).toBe(false);
+    expect(runFolders(root)).toEqual([]);
+  });
+});
+
+describe('fresh intermediates (I01)', () => {
+  it('two consecutive runs with changed membership: the second never sees the first run\'s extraction', async () => {
+    const root = repo();
+    writeFileSync(path.join(root, 'ios/App/Extra.swift'), '// test input\n');
+    const first = tools(root, { targets: [{ name: 'App', catalogs: [CATALOG], stringsdata: { App: 'ios/App/App.swift', Extra: 'ios/App/Extra.swift' } }] });
+    await runCatalogGate(ctx(root), deps(first.exec));
+    expect(syncedData(syncs(first.calls)[0]!)).toEqual(['App.stringsdata', 'Extra.stringsdata']);
+    // Extra.swift is still on disk, but no longer in the target: the second build extracts App only.
+    const second = tools(root, { targets: [{ name: 'App', catalogs: [CATALOG], stringsdata: { App: 'ios/App/App.swift' } }] });
+    await runCatalogGate(ctx(root), deps(second.exec));
+    expect(syncedData(syncs(second.calls)[0]!)).toEqual(['App.stringsdata']);
+    const dd = (c: Call[]) => builds(c)[0]!.args[builds(c)[0]!.args.indexOf('-derivedDataPath') + 1];
+    expect(dd(second.calls)).not.toBe(dd(first.calls));
+    expect(runFolders(root)).toEqual([]);
+  });
+
+  it('sweeps the run folders of dead runs on this host at start, and keeps a live run\'s and anything else', async () => {
+    const root = repo();
+    const { exec, calls } = tools(root);
+    await runCatalogGate(ctx(root), deps(exec));
+    const host = path.basename(path.dirname(builds(calls)[0]!.args[builds(calls)[0]!.args.indexOf('-derivedDataPath') + 1]!)).split('-')[1];
+    const gateDir = path.join(root, CATALOG_GATE_DIR);
+    const dead = `run-${host}-999999999-00000000`;
+    const live = `run-${host}-${process.ppid}-00000000`;
+    const other = `run-0badc0de-999999999-00000000`;
+    for (const n of [dead, live, other, 'mine']) mkdirSync(path.join(gateDir, n, 'copies'), { recursive: true });
+    await runCatalogGate(ctx(root), deps(tools(root).exec));
+    expect(readdirSync(gateDir).sort()).toEqual([live, other, 'mine', 'timings.json'].sort());
+  });
+});
+
+describe('ownership (I02)', () => {
+  const WIDGET = 'ios/Widget/Localizable.xcstrings';
+  function twoTargets(): string {
+    const root = repo();
+    mkdirSync(path.join(root, 'ios/Widget'), { recursive: true });
+    writeFileSync(path.join(root, 'ios/Widget/Widget.swift'), '// test input\n');
+    writeFileSync(path.join(root, WIDGET), readFileSync(path.join(FIXTURES, 'synced.xcstrings')));
+    return root;
+  }
+
+  it('an app and a widget with tables of the same name are each synced with their own target\'s extraction only', async () => {
+    const root = twoTargets();
+    const { exec, calls } = tools(root, {
+      targets: [
+        { name: 'App', catalogs: [CATALOG], stringsdata: { App: 'ios/App/App.swift' } },
+        { name: 'Widget', catalogs: [WIDGET], stringsdata: { Widget: 'ios/Widget/Widget.swift' } },
+      ],
+      sync: (doc, copy) => { if (copy.includes(`${path.sep}0${path.sep}`)) (doc.strings as Record<string, unknown>)['app.only'] = {}; },
+    });
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    const s = syncs(calls);
+    expect(s).toHaveLength(2);
+    expect(s.map((c) => [path.basename(path.dirname(c.args[2]!)), syncedData(c)])).toEqual([['0', ['App.stringsdata']], ['1', ['Widget.stringsdata']]]);
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([[UNIT, 'fail'], [`ios:source:catalog:${WIDGET}`, 'pass']]);
+  });
+
+  it('two catalogs of one table in one target is an error unit naming both', async () => {
+    const root = twoTargets();
+    const { exec, calls } = tools(root, { targets: [{ name: 'App', catalogs: [CATALOG, WIDGET], stringsdata: { App: 'ios/App/App.swift' } }] });
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    const errs = units.filter((u) => u.outcome === 'error');
+    expect(errs).toHaveLength(2);
+    for (const e of errs) expect(e.detail).toContain(`${CATALOG} and ${WIDGET}`);
+    expect(syncs(calls)).toEqual([]);
+  });
+
+  it('a catalog no target compiles is an error unit naming it and the Xcode the gate knows; the others go on', async () => {
+    const root = twoTargets();
+    const { exec, calls } = tools(root, { targets: [{ name: 'App', catalogs: [CATALOG], stringsdata: { App: 'ios/App/App.swift' } }] });
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([[UNIT, 'pass'], [`ios:source:catalog:${WIDGET}`, 'error']]);
+    expect(units[1]!.detail).toContain(WIDGET);
+    expect(units[1]!.detail).toContain('27.0');
+    expect(syncs(calls)).toHaveLength(1);
+  });
+
+  it('a build log without compile lines fails closed', async () => {
+    const root = repo();
+    const { exec, calls } = tools(root, { log: false });
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(syncs(calls)).toEqual([]);
+  });
+
+  it('catalogOwners reads the real Xcode 27.0 log lines, with unescaped spaces', () => {
+    const log = readFileSync(path.join(FIXTURES, 'build-log.txt'), 'utf8');
+    const owners = catalogOwners(log);
+    expect([...owners.keys()].map((c) => c.split('/').slice(-2).join('/')).sort()).toEqual(['App/Localizable.xcstrings', 'Kit/Localizable.xcstrings']);
+    for (const [catalog, dirs] of owners) {
+      expect(catalog).toContain('probe space/');
+      expect(dirs.map((d) => path.basename(d))).toEqual([`${catalog.split('/').at(-2)}.build`]);
+    }
+  });
+});
+
+describe('the extraction files (I09, I21)', () => {
+  it('a .stringsdata whose source leads outside the repository through a link is skipped', async () => {
+    const root = repo();
+    const outside = tempDir('izzy-ds-ios-outside-');
+    writeFileSync(path.join(outside, 'Out.swift'), '// test input\n');
+    symlinkSync(outside, path.join(root, 'ios/Linked'));
+    const { exec, calls } = tools(root, { targets: [{ name: 'App', catalogs: [CATALOG], stringsdata: { App: 'ios/App/App.swift', Out: 'ios/Linked/Out.swift' } }] });
+    await runCatalogGate(ctx(root), deps(exec));
+    expect(syncedData(syncs(calls)[0]!)).toEqual(['App.stringsdata']);
+  });
+
+  it.each([
+    ['malformed', '{'],
+    ['without a source', '{"tables":{}}'],
+  ])('a %s .stringsdata in an owner target is an error naming the file', async (_n, text) => {
+    const root = repo();
+    const base = tools(root);
+    const exec: Exec = async (file, args, o) => {
+      const r = await base.exec(file, args, o);
+      if (path.basename(file) === 'xcodebuild') {
+        const dd = args[args.indexOf('-derivedDataPath') + 1]!;
+        writeFileSync(path.join(dd, 'Build/Intermediates.noindex/App.build/Debug-iphonesimulator/App.build/Objects-normal/arm64/Bad.stringsdata'), text);
+      }
+      return r;
+    };
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(units[0]!.detail).toContain('Bad.stringsdata');
+    expect(syncs(base.calls)).toEqual([]);
+  });
+
+  it('an owner target that left no .stringsdata fails closed, naming the catalog and the target folder', async () => {
+    const root = repo();
+    const { exec, calls } = tools(root, { targets: [{ name: 'App', catalogs: [CATALOG], stringsdata: {} }] });
+    const [u] = await runCatalogGate(ctx(root), deps(exec));
+    expect(u).toMatchObject({ unit: UNIT, outcome: 'error' });
+    expect(u!.detail).toContain('App.build');
+    expect(u!.detail).toContain('no .stringsdata');
+    expect(syncs(calls)).toEqual([]);
+  });
+});
+
+describe('containment and platform (I09, I11)', () => {
+  it('off macOS: one error unit after listing the catalogs, before any discovery or spawn', async () => {
+    const root = repo();
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root), deps(exec, 'linux'));
+    expect(units).toEqual([{ unit: BUILD_UNIT, scope: 'ios', stage: 'source', outcome: 'error', findings: [], detail: expect.stringContaining('macOS') }]);
+    expect(calls).toEqual([]);
+    expect(existsSync(path.join(root, '.izzy-ds'))).toBe(false);
+  });
+
+  it('a project that leads outside the repository through a link is refused before anything is spawned', async () => {
+    const root = repo();
+    const outside = tempDir('izzy-ds-ios-outside-');
+    mkdirSync(path.join(outside, 'App.xcodeproj'));
+    symlinkSync(outside, path.join(root, 'ext'));
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root, ['en'], { ...OPTIONS, project: 'ext/App.xcodeproj' }), deps(exec));
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: BUILD_UNIT, outcome: 'error' });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('offline packages (I07)', () => {
+  const RESOLVED = 'ios/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved';
+  const pin = { identity: 'swift-tagged', kind: 'remoteSourceControl', location: 'https://github.com/pointfreeco/swift-tagged', state: { revision: '3907a9438f5b57d317001dc99f3f11b46882272b', version: '0.10.0' } };
+  function pinned(): string {
+    const root = repo();
+    mkdirSync(path.dirname(path.join(root, RESOLVED)), { recursive: true });
+    writeFileSync(path.join(root, RESOLVED), JSON.stringify({ originHash: 'x', pins: [pin], version: 3 }));
+    return root;
+  }
+  function resolved(root: string, revision = pin.state.revision): void {
+    const sp = path.join(root, CATALOG_SOURCE_PACKAGES);
+    mkdirSync(path.join(sp, 'checkouts/swift-tagged'), { recursive: true });
+    writeFileSync(path.join(sp, 'workspace-state.json'), JSON.stringify({
+      object: { artifacts: [], dependencies: [{ basedOn: null, packageRef: { identity: 'swift-tagged', kind: 'remoteSourceControl', location: pin.location, name: 'swift-tagged' }, state: { checkoutState: { revision, version: '0.10.0' }, name: 'sourceControlCheckout' }, subpath: 'swift-tagged' }], prebuilts: [] },
+      version: 7,
+    }));
+  }
+
+  it('a pinned package not resolved in the gate\'s package folder is refused with the command to run, and nothing is spawned', async () => {
+    const root = pinned();
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: BUILD_UNIT, outcome: 'error' });
+    expect(units[0]!.detail).toContain('swift-tagged');
+    expect(units[0]!.detail).toContain(`xcodebuild -resolvePackageDependencies -project ios/App.xcodeproj -clonedSourcePackagesDirPath ${CATALOG_SOURCE_PACKAGES}`);
+    expect(calls).toEqual([]);
+  });
+
+  it('a checkout at another revision is refused', async () => {
+    const root = pinned();
+    resolved(root, '0000000000000000000000000000000000000000');
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(units[0]!.detail).toContain('swift-tagged');
+    expect(calls).toEqual([]);
+  });
+
+  it('every pin resolved on disk: the build runs', async () => {
+    const root = pinned();
+    resolved(root);
+    const units = await runCatalogGate(ctx(root), deps(tools(root).exec));
+    expect(units.map((u) => u.outcome)).toEqual(['pass']);
+  });
+
+  it('a remote package reference without a Package.resolved is refused', async () => {
+    const root = repo();
+    writeFileSync(path.join(root, 'ios/App.xcodeproj/project.pbxproj'), '/* test input */ isa = XCRemoteSwiftPackageReference;\n');
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(units[0]!.detail).toContain('Package.resolved');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('bounded reads and output (I20, I22)', () => {
+  it('a failed build with huge, newline-heavy output and one endless line gives a bounded tail', () => {
+    const many = 'x\n'.repeat(2_000_000);
+    const endless = 'y'.repeat(5_000_000);
+    const detail = buildFailure('xcodebuild build', { code: 65, signal: null, stdout: many + endless, stderr: `${many}** BUILD FAILED **`, timedOut: false, overflowed: false }, 20);
+    expect(detail.length).toBeLessThan(10_000);
+    expect(detail).toContain('** BUILD FAILED **');
+    expect(detail).toContain('yyy');
+  });
+
+  it('an oversized or too deeply nested committed catalog is its own error unit naming it; the other catalog goes on', async () => {
+    const root = repo();
+    const BIG = 'ios/Big/Localizable.xcstrings';
+    const DEEP = 'ios/Deep/Localizable.xcstrings';
+    mkdirSync(path.join(root, 'ios/Big'));
+    mkdirSync(path.join(root, 'ios/Deep'));
+    writeFileSync(path.join(root, BIG), `{"sourceLanguage":"en","strings":{},"version":"1.0","pad":"${'p'.repeat(65 * 1024 * 1024)}"}`);
+    writeFileSync(path.join(root, DEEP), `{"sourceLanguage":"en","strings":{"k":${'{"a":'.repeat(100)}1${'}'.repeat(100)}},"version":"1.0"}`);
+    const units = await runCatalogGate(ctx(root), deps(tools(root).exec));
+    const byUnit = Object.fromEntries(units.map((u) => [u.unit, u]));
+    expect(byUnit[UNIT]!.outcome).toBe('pass');
+    expect(byUnit[`ios:source:catalog:${BIG}`]).toMatchObject({ outcome: 'error', detail: expect.stringContaining(BIG) });
+    expect(byUnit[`ios:source:catalog:${DEEP}`]).toMatchObject({ outcome: 'error', detail: expect.stringContaining('nested') });
   });
 });
