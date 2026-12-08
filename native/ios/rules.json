@@ -53,7 +53,7 @@
     { "kind": "modifier", "names": ["toolbarBackground"], "arguments": [
       { "unlabeled": "first", "category": "color", "ignore": [".visible", ".hidden", ".automatic", "Visibility.visible", "Visibility.hidden", "Visibility.automatic"] }
     ] },
-    { "kind": "modifier", "names": ["border", "stroke"], "arguments": [
+    { "kind": "modifier", "names": ["border", "stroke", "strokeBorder"], "arguments": [
       { "unlabeled": "first", "category": "color" },
       { "label": "width", "category": "size" },
       { "label": "lineWidth", "category": "size" }

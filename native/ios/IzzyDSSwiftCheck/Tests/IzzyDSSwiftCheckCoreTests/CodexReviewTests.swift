@@ -113,4 +113,22 @@ import IzzyDSSwiftCheckCore
         // The range case the round-9 fixture covered through a method that doesn't exist.
         #expect(try found("Ranges.swift") == ["5 ios/registry-only CGFloat.random(in: 280...400)"])
     }
+
+    @Test func strokeBorderIsCheckedLikeStroke() throws {
+        // A raw width is reported on every call that takes one (8–11, 16–18, 21, 25, 27); a token and 0 pass
+        // (12–14, 22). The colour argument of `strokeBorder` is a colour position, as in `stroke` (15).
+        #expect(try found("StrokeBorder.swift") == [
+            "8 ios/registry-only 3",
+            "9 ios/registry-only 4",
+            "10 ios/registry-only 5",
+            "11 ios/registry-only 6",
+            "15 ios/registry-only .red",
+            "16 ios/registry-only 7",
+            "17 ios/registry-only 8",
+            "18 ios/registry-only 9",
+            "21 ios/registry-only 10",
+            "25 ios/registry-only 11",
+            "27 ios/registry-only 12",
+        ])
+    }
 }
