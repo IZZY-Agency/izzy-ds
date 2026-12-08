@@ -65,7 +65,7 @@ public func compareSnapshot(
     } catch CocoaError.fileNoSuchFile {
         // Nothing left from an earlier run.
     } catch {
-        failures.append("an older actual image at \(failedImage) could not be removed: \(error.localizedDescription)")
+        failures.append("an older actual image at \(failedImage) could not be removed: \(systemReason(error))")
     }
 
     func done(_ snapshot: String, _ issue: Issue? = nil) -> SnapshotOutcome {
@@ -83,7 +83,7 @@ public func compareSnapshot(
             kept = "the actual image is \(failedImage)"
         } catch {
             kept = "the actual image could not be kept"
-            failures.append("the actual image could not be saved at \(failedImage): \(error.localizedDescription)")
+            failures.append("the actual image could not be saved at \(failedImage): \(systemReason(error))")
         }
         // With nothing saved and nothing compared, the unit did no snapshot work.
         let happened = snapshot == "compared" || failures.isEmpty
@@ -94,7 +94,7 @@ public func compareSnapshot(
             try write(reference)
             return done("recorded")
         } catch {
-            failures.append("reference \(reference) could not be recorded: \(error.localizedDescription)")
+            failures.append("reference \(reference) could not be recorded: \(systemReason(error))")
             return done("skipped")
         }
     }
@@ -106,7 +106,7 @@ public func compareSnapshot(
     } catch CocoaError.fileReadNoSuchFile {
         return record == .missing ? recorded() : issue("skipped", "ios/snapshot-missing", "no reference at \(reference), and recording is off")
     } catch {
-        failures.append("reference \(reference) could not be read: \(error.localizedDescription)")
+        failures.append("reference \(reference) could not be read: \(systemReason(error))")
         return done("skipped")
     }
     guard let decoded = UIImage(data: data, scale: image.scale), let old = decoded.cgImage else {
@@ -127,6 +127,13 @@ public func compareSnapshot(
     }
     guard let (failure, _) = diffing.diffV2(packedOld, packedNew) else { return done("compared") }
     return mismatch(failure.trimmingCharacters(in: .whitespacesAndNewlines))
+}
+
+/// Foundation's description of a file error, with the POSIX reason under it: some of Foundation's give none.
+private func systemReason(_ error: any Error) -> String {
+    let text = error.localizedDescription
+    guard let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError, cause.domain == NSPOSIXErrorDomain else { return text }
+    return "\(text) (\(String(cString: strerror(Int32(cause.code)))))"
 }
 
 /// `image` redrawn at its own pixel size as 8-bit sRGB RGBA with packed rows (4 × width bytes).

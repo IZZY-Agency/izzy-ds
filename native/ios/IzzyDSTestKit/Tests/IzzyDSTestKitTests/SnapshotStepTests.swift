@@ -198,6 +198,7 @@ private struct Row {
                 let outcome = compare(solid(.red), reference.path, dir.appendingPathComponent("failed.png").path, record)
                 #expect(outcome.snapshot == "skipped" && outcome.issue == nil, "\(record): \(outcome)")
                 #expect(outcome.error?.hasPrefix("reference \(reference.path) could not be read: ") == true, "\(record): \(outcome.error ?? "nil")")
+                #expect(outcome.error?.hasSuffix("(Is a directory)") == true, "the system's reason: \(outcome.error ?? "nil")")
             }
         }
     }
