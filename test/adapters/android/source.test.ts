@@ -944,6 +944,34 @@ describe('runAndroidSource: what a detekt report must prove (review codex-1)', (
     }
   });
 
+  it('T02: a malformed result entry makes the chunk\'s report invalid; none is skipped', async () => {
+    project();
+    const only = (entry: unknown) => {
+      const doc = JSON.parse(sarif([])) as { runs: { results: unknown[] }[] };
+      doc.runs[0]!.results = [entry]; // test input: not what detekt writes
+      return JSON.stringify(doc);
+    };
+    for (const entry of [null, 'text', { message: { text: 'm' } }, { ruleId: '', message: { text: 'm' } }, { ruleId: 'detekt.style.MagicNumber' }]) {
+      const { run } = fake({ detekt: () => ({ sarif: only(entry) }) });
+      const units = await runAndroidSource(ctx(), deps(run));
+      expect(byUnit(units, `android:source:detekt:${CLEAN}`), JSON.stringify(entry)).toMatchObject({ outcome: 'error' });
+      expect(byUnit(units, 'android:source:detekt')?.detail, JSON.stringify(entry)).toMatch(/result 1 is not one detekt writes/);
+    }
+  });
+
+  it('T02: a result of a rule the kit does not report still has to be of a file of the chunk', async () => {
+    project();
+    const foreign = fake({ detekt: () => ({ code: 2, sarif: sarif([{ rule: 'style.MagicNumber', file: 'app/src/main/kotlin/gen/Gen.kt' }]) }) });
+    let units = await runAndroidSource(ctx(), deps(foreign.run));
+    expect(byUnit(units, `android:source:detekt:${CLEAN}`)).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, 'android:source:detekt')?.detail).toContain('names app/src/main/kotlin/gen/Gen.kt, which was not in that chunk (style.MagicNumber)');
+
+    const gone = fake({ detekt: () => ({ code: 2, sarif: sarif([{ rule: 'style.MagicNumber', file: 'app/src/main/kotlin/demo/Gone.kt' }]) }) });
+    units = await runAndroidSource(ctx(), deps(gone.run));
+    expect(byUnit(units, `android:source:detekt:${CLEAN}`)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/could not be placed.*Gone\.kt/s) });
+    expect(byUnit(units, 'android:source:paths')).toMatchObject({ outcome: 'error' });
+  });
+
   it('S04: eligibility is judged on the argument as passed, ./<path>: a root-level " Screen.kt" goes to 1.23.8', async () => {
     roles();
     cacheTools();

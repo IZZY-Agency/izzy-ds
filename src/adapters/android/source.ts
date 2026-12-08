@@ -405,7 +405,7 @@ class Stage {
     }
     const shape = detektReportProblem(text, engine, engineVersion(this, engine));
     if (shape !== null) return { files: chunk, problem: `${where}: its report ${sarif} is not a report detekt ${engineVersion(this, engine)} writes: ${shape}` };
-    let parsed: Parsed;
+    let parsed: Awaited<ReturnType<typeof parseDetektSarif>>;
     try {
       parsed = await parseDetektSarif(text, { realRoot: this.realRoot, analysisBase: this.realRoot });
     } catch (err) {
@@ -413,7 +413,7 @@ class Stage {
     }
     this.collectPaths(o.label, parsed);
     const given = new Set(chunk);
-    const foreign = parsed.findings.find((f) => !given.has(f.file));
+    const foreign = parsed.named.find((f) => !given.has(f.file));
     if (foreign !== undefined) return { files: chunk, problem: `${where}: its report ${sarif} names ${foreign.file}, which was not in that chunk (${foreign.ruleId}), so the report is not this chunk's` };
     const lost = [...parsed.unresolved.map((u) => `${u.detail} (${u.ruleId})`), ...parsed.outsideRoot.map((p) => `${p} (outside the repository)`)];
     return { files: chunk, findings: parsed.findings, lost };

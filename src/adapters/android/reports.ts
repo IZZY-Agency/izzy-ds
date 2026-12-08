@@ -137,10 +137,13 @@ export async function locateSarifResults(sarif: string, ctx: ReportContext): Pro
   const out: { ruleId: string; text: string; result: Record<string, unknown>; place: Place }[] = [];
   for (const run of doc.runs) {
     if (!isRecord(run)) continue;
-    for (const result of asArray(run.results)) {
-      if (!isRecord(result) || typeof result.ruleId !== 'string') continue;
+    for (const [n, result] of asArray(run.results).entries()) {
+      // Both engines give every result a ruleId and a message text; an entry without them is never skipped (T02).
+      if (!isRecord(result) || typeof result.ruleId !== 'string' || result.ruleId === '' || !isRecord(result.message) || typeof result.message.text !== 'string') {
+        throw new Error(`detekt SARIF report's result ${n + 1} is not one detekt writes: it needs a ruleId and a message text`);
+      }
       const ruleId = result.ruleId.replace(/^detekt\./, '');
-      const text = isRecord(result.message) && typeof result.message.text === 'string' ? result.message.text : '';
+      const text = result.message.text;
       const physical = asArray(result.locations).map((l) => (isRecord(l) ? l.physicalLocation : undefined)).find(isRecord);
       const artifact = physical && isRecord(physical.artifactLocation) ? physical.artifactLocation : undefined;
       const where: Place =
@@ -160,13 +163,15 @@ function record(out: Parsed, ruleId: string, where: Place): string | null {
   return null;
 }
 
-export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promise<Parsed> {
-  const out: Parsed = { findings: [], outsideRoot: [], unresolved: [] };
+/** `named`: every repository file a result names, whatever its rule, so the caller can hold the report to what it asked. */
+export async function parseDetektSarif(sarif: string, ctx: ReportContext): Promise<Parsed & { named: { file: string; ruleId: string }[] }> {
+  const out: Parsed & { named: { file: string; ruleId: string }[] } = { findings: [], outsideRoot: [], unresolved: [], named: [] };
   for (const { ruleId, text, result, place: where } of await locateSarifResults(sarif, ctx)) {
-    // Rules that are not ours (a stray detekt rule) are dropped, so they can't abort mapping.
-    if (!ruleId.startsWith('IzzyDs.') && !ruleId.startsWith('Compose.')) continue;
     const file = record(out, ruleId, where);
     if (file === null) continue;
+    out.named.push({ file, ruleId });
+    // Rules that are not ours (a stray detekt rule) give no finding, so they can't abort mapping.
+    if (!ruleId.startsWith('IzzyDs.') && !ruleId.startsWith('Compose.')) continue;
     const physical = asArray(result.locations).map((l) => (isRecord(l) ? l.physicalLocation : undefined)).find(isRecord);
     const region = physical && isRecord(physical.region) ? physical.region : undefined;
     const finding: ToolFinding = { tool: 'detekt', ruleId, file, ...decodeIzzySuffix(text) };

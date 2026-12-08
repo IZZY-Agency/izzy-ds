@@ -158,8 +158,11 @@ describe('parseDetektSarif on real reports', () => {
     expect(parsed.findings.every((f) => f.line !== undefined && f.column !== undefined)).toBe(true);
   });
 
-  it('drops the stray detekt rules of the real v1 run', async () => {
-    expect(await parseDetektSarif(real('detekt-v1-root-basepath.sarif'), { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [] });
+  it('drops the findings of the stray detekt rules of the real v1 run, but names their files (T02)', async () => {
+    const parsed = await parseDetektSarif(real('detekt-v1-root-basepath.sarif'), { realRoot: REPO });
+    expect(parsed).toMatchObject({ findings: [], outsideRoot: [], unresolved: [] });
+    expect([...new Set(parsed.named.map((n) => n.file))].sort()).toEqual(FINDING_FILES);
+    expect(parsed.named.map((n) => n.ruleId)).toContain('naming.FunctionNaming');
   });
 
   it('reads an empty run inside a merged report', async () => {
