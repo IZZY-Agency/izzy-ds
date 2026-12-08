@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -924,6 +924,17 @@ describe('runAndroidRendered', () => {
       expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.findings[0]?.rule).toBe('android/screenshot-missing-golden');
     });
   });
+  it('a repository reached through a link, on its first run: a missing golden is the missing-golden finding (Q08)', async () => {
+    const real = realpathSync(project());
+    const linked = path.join(tempDir('izzy-android-linked-'), 'linked');
+    symlinkSync(real, linked); // test input: another spelling of the repository root; Gradle reports the real one
+    const golden = path.join(real, 'app/src/test/screenshots/none/first.png');
+    const units = fullUnits('pr').map((u) => ({ ...u, over: { screenshot: { path: `shots/${u.component}/${u.state}/${u.key}.png`, roborazzi: { ...robo('added'), golden } } } }));
+    const f = fakeRunner(real, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+    const out = byId(await runAndroidRendered(ctx(linked), { run: f.run, env: CI, runId: 'r1' }));
+    expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/screenshot-missing-golden' }] });
+  });
+
   describe('whose files these are (R12, R07)', () => {
     it("a file this run wrote is believed whatever its modification time", async () => {
       const root = project();

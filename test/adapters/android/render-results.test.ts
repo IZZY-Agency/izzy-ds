@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -10,6 +10,7 @@ import {
   plannedRunSchema,
   readRunFolder,
   renderUnitResultSchema,
+  reportedRepoFile,
   resultFile,
   screenshotFile,
   unitKey,
@@ -243,5 +244,38 @@ describe('screenshotFile', () => {
     expect(await screenshotFile(root, 'run', 'shots/link.png')).toMatchObject({ ok: false, detail: expect.stringMatching(/outside the run folder/) });
     expect(await screenshotFile(root, 'run', 'shots/none.png')).toMatchObject({ ok: false, detail: expect.stringMatching(/missing/) });
     expect(await screenshotFile(root, 'run', 'x.txt')).toMatchObject({ ok: false, detail: expect.stringMatching(/not a \.png/) });
+  });
+});
+
+describe('reportedRepoFile for a path that does not exist (Q08)', () => {
+  // test input: a repository reached through a link the test makes, as /tmp is on macOS
+  const linkedRepo = () => {
+    const base = tempDir('izzy-rr-');
+    mkdirSync(path.join(base, 'repo/app'), { recursive: true });
+    mkdirSync(path.join(base, 'elsewhere'));
+    symlinkSync(path.join(base, 'repo'), path.join(base, 'linked'));
+    return { real: realpathSync(path.join(base, 'repo')), linked: path.join(base, 'linked'), elsewhere: realpathSync(path.join(base, 'elsewhere')) };
+  };
+
+  it('is missing, not outside, whichever spelling of the repository root and of the path is used', async () => {
+    const { real, linked } = linkedRepo();
+    for (const [root, reported] of [
+      [linked, path.join(real, 'app/src/test/screenshots/a.png')],
+      [real, path.join(linked, 'app/src/test/screenshots/a.png')],
+      [linked, 'src/test/screenshots/a.png'],
+    ] as const) {
+      expect(await reportedRepoFile(root, path.join(root, 'app'), reported)).toMatchObject({ ok: false, missing: true });
+    }
+  });
+
+  it('is refused when what exists of it leads out of the repository, or could once the rest is made', async () => {
+    const { real, linked, elsewhere } = linkedRepo();
+    symlinkSync(elsewhere, path.join(real, 'app/out'));
+    symlinkSync(path.join(elsewhere, 'none'), path.join(real, 'app/dangling'));
+    for (const reported of ['out/a.png', 'out/more/a.png', 'dangling/a.png', 'dangling', 'none/../../../elsewhere/a.png', path.join(elsewhere, 'a.png')]) {
+      const found = await reportedRepoFile(linked, path.join(linked, 'app'), reported);
+      expect(found, reported).toMatchObject({ ok: false });
+      expect(found, reported).not.toHaveProperty('missing');
+    }
   });
 });

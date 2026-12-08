@@ -443,15 +443,35 @@ export function notPng(b: Uint8Array): string | null {
   return null;
 }
 
+/**
+ * Why a path that does not exist could not become a file of the repository, or null when it could: its deepest existing
+ * ancestor, resolved, is the real repository root or below it (so the root may be spelled through a link), and nothing
+ * past that ancestor is ".." or a link, which would lead somewhere the ancestor does not say.
+ */
+async function missingElsewhere(root: string, abs: string): Promise<string | null> {
+  const rootReal = await realpath(root);
+  let at = abs;
+  for (;;) {
+    try {
+      const rel = path.relative(rootReal, await realpath(at));
+      return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? 'is outside the repository' : null;
+    } catch (err) {
+      if (errCode(err) !== 'ENOENT' && errCode(err) !== 'ENOTDIR') return `can't be resolved (${errCode(err) ?? (err as Error).message})`;
+    }
+    if (path.basename(at) === '..' || path.dirname(at) === at) return 'is outside the repository, or may be: ".." follows a folder that does not exist';
+    if (await lstat(at).then(() => true, () => false)) return 'goes through a link that leads nowhere';
+    at = path.dirname(at);
+  }
+}
+
 /** A path Roborazzi reported (absolute, or relative to the module folder `moduleAbs`): a file in the repository. */
 export async function reportedRepoFile(root: string, moduleAbs: string, reported: string): Promise<Checked> {
   const abs = reportedToAbsolute(reported, moduleAbs);
   if (abs.kind === 'unresolvable') return { ok: false, detail: abs.detail };
   const found = await resolveToolPath(root, abs.path);
   if (found.kind === 'file') return { ok: true, file: found.file };
-  const rel = path.relative(root, abs.path);
-  const outside = rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
-  if (found.kind === 'outside-root' || (found.kind === 'missing' && outside)) return { ok: false, detail: `${JSON.stringify(reported)} is outside the repository` };
-  if (found.kind === 'missing') return { ok: false, detail: `${JSON.stringify(reported)} is missing`, missing: true };
-  return { ok: false, detail: found.detail };
+  if (found.kind === 'unresolvable') return { ok: false, detail: found.detail };
+  const elsewhere = found.kind === 'outside-root' ? 'is outside the repository' : await missingElsewhere(root, abs.path);
+  if (elsewhere !== null) return { ok: false, detail: `${JSON.stringify(reported)} ${elsewhere}` };
+  return { ok: false, detail: `${JSON.stringify(reported)} is missing`, missing: true };
 }
