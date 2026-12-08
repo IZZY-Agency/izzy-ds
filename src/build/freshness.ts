@@ -131,6 +131,13 @@ async function generatedUnits(root: string, config: Config, gens: readonly Gener
       }
       const rule = ignored?.get(f.path);
       if (rule !== undefined) findings.push(ignoredOutput(f.path, rule));
+      // The package mirror is generated output the web check vouches for (review codex-1 F04): an edited, missing or
+      // linked mirror is an error, never a finding a baseline could record.
+      const stale = findings.find((x) => x.rule === 'core/stale-output');
+      if (home !== undefined && stale !== undefined) {
+        out.push({ ...unit(`${UNIT}:${f.path}`, findings.filter((x) => x !== stale), 'error'), detail: stale.message });
+        continue;
+      }
       out.push(unit(`${UNIT}:${f.path}`, findings, findings.length === 0 ? 'pass' : 'fail'));
     }
     // a checked-elsewhere generator's output: its staleness is that check's, whether git ignores it is this one's

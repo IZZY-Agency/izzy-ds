@@ -9,7 +9,7 @@
 // the basic token fixture with a PRODUCT.md written below, released as a git tag; the consumer is the web-install-react
 // fixture (a React/Vite app without Storybook, see its README.md), holding its copy of the home's repository at
 // HOME_URL, which its .gitignore leaves out.
-import { cpSync, appendFileSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, appendFileSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { generators } from '../../../src/build/generators.js';
@@ -17,7 +17,8 @@ import { runBuild } from '../../../src/build/run-build.js';
 import { REASON } from '../../../src/check/baseline.js';
 import { adoptCommand } from '../../../src/cli/commands/adopt.js';
 import { applyCommand } from '../../../src/cli/commands/apply.js';
-import { checkCommand } from '../../../src/cli/commands/check.js';
+import { checkCommand, type CheckCliOptions } from '../../../src/cli/commands/check.js';
+import { syncCommand } from '../../../src/cli/commands/sync.js';
 import { initCommand } from '../../../src/cli/commands/init.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { HOME_DIR } from '../../../src/core/layout.js';
@@ -74,9 +75,9 @@ async function applied(c: Consumer): Promise<void> {
   const io = fakeIO(c.root, c.env);
   expect(await applyCommand({}, io, { confirm: noTTY, runner: fakeRunner().runner }), said(io)).toBe(0);
 }
-async function checked(c: Consumer): Promise<{ code: number; out: string }> {
+async function checked(c: Consumer, opts: CheckCliOptions = { tier: 'pr' }): Promise<{ code: number; out: string }> {
   const io = fakeIO(c.root, c.env);
-  const code = await checkCommand({ tier: 'pr' }, io);
+  const code = await checkCommand(opts, io);
   return { code, out: said(io) };
 }
 const bytes = (c: Consumer, rel: string) => readFileSync(path.join(c.root, rel));
@@ -98,19 +99,51 @@ describe('a web consumer set up by init --scaffold --role consumer', { timeout: 
     expect(r.out).not.toContain('design-md');
   });
 
-  it.each(COPIES)('fails its check on the root copy %s edited by one byte, naming it and the sync to run', async (copy) => {
+  // Review codex-1 F01: every selection the web source stage runs in vouches for a copy only when the run verified it,
+  // so an edited copy is an error unit naming the file in each; F05: the way out it prints is the one that restores it.
+  const SELECTIONS: [string, CheckCliOptions][] = [
+    ['the whole check', { tier: 'pr' }],
+    ['check --platform web', { tier: 'pr', platform: ['web'] }],
+    ['check --stage source', { tier: 'pr', stage: ['source'] }],
+    ['check --tier edit', { tier: 'edit', files: ['src/skip-link.css'] }],
+  ];
+  it.each(COPIES)('fails every selection on the root copy %s edited by one byte, naming it and what restores it', async (copy) => {
     const original = bytes(c, copy);
     const edited = Buffer.from(original);
     edited[edited.length - 2] ^= 0x01; // test input: one bit of one byte flipped
     writeFileSync(path.join(c.root, copy), edited);
     try {
-      const r = await checked(c);
-      expect(r.code, r.out).toBe(2); // an error unit: the check can't vouch for the mounted home
       const sync = `${await printedCli(c.root, '.', undefined, c.root)} sync`;
-      expect(r.out).toContain(`core:freshness:home-artifact  1 file(s) of the mounted home don't match its artifact: ${copy}; run ${sync} to restore them (never edit them by hand)`);
+      const way = `keep any text you need from ${copy} elsewhere, delete it, then run ${sync} and apply its plan (never edit them by hand)`;
+      for (const [name, opts] of SELECTIONS) {
+        const r = await checked(c, opts);
+        expect(r.code, `${name}: ${r.out}`).toBe(2); // an error unit: the check can't vouch for the copy
+        if (opts.stage === undefined && opts.tier === 'pr') {
+          expect(r.out, name).toContain(`core:freshness:home-artifact  1 file(s) of the mounted home don't match its artifact: ${copy}; ${way}`);
+          expect(r.out, name).not.toContain(`web:source:design-md:${copy}`); // reported once, by the home check
+        } else {
+          expect(r.out, name).toContain(`web:source:design-md:${copy}  ${copy} is a copy of the home's ${path.posix.basename(copy)} that this run can't vouch for: it doesn't match the pinned home's artifact; ${way}`);
+        }
+      }
     } finally {
       writeFileSync(path.join(c.root, copy), original);
     }
+    // the same process, a later run: it reads the disk again (one verdict per run, never per process)
+    const r = await checked(c, { tier: 'pr', stage: ['source'] });
+    expect(r.code, r.out).toBe(0);
+  });
+
+  it('restores an edited copy by the steps its error prints: delete it, sync, apply; the next check passes', async () => {
+    const copy = 'DESIGN.md';
+    const original = bytes(c, copy);
+    appendFileSync(path.join(c.root, copy), '\nEdited by hand: test input.\n');
+    expect((await checked(c)).code).toBe(2);
+    rmSync(path.join(c.root, copy));
+    await planned(c, (io) => syncCommand({}, io));
+    await applied(c);
+    expect(bytes(c, copy)).toEqual(original);
+    const r = await checked(c);
+    expect(r.code, r.out).toBe(0);
   });
 });
 

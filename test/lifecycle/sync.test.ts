@@ -234,7 +234,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     fs.writeFileSync(path.join(c.root, copy), edited);
     const sync = `${await cliCommand(c.root, '.')} sync`;
     expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([
-      expect.objectContaining({ unit: 'core:freshness:home-artifact', outcome: 'error', detail: `1 file(s) of the mounted home don't match its artifact: ${copy}; run ${sync} to restore them (never edit them by hand)` }),
+      expect.objectContaining({ unit: 'core:freshness:home-artifact', outcome: 'error', detail: `1 file(s) of the mounted home don't match its artifact: ${copy}; keep any text you need from ${copy} elsewhere, delete it, then run ${sync} and apply its plan (never edit them by hand)` }),
     ]);
     fs.writeFileSync(path.join(c.root, copy), original);
     expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([expect.objectContaining({ outcome: 'pass' })]);

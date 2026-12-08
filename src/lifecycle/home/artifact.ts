@@ -192,6 +192,11 @@ async function inspect(root: string, rel: string, leaf: 'file' | 'dir'): Promise
   return { kind: 'missing' };
 }
 
+/** True when `rel` is a regular file reached from the repo root through real folders only, no link on the way. */
+export async function isPlainFileAt(root: string, rel: string): Promise<boolean> {
+  return (await inspect(root, rel, 'file')).kind === 'plain';
+}
+
 const refusedInput = (seen: { kind: 'link' | 'other'; at: string }) =>
   new ArtifactError(
     seen.at,
@@ -513,21 +518,106 @@ async function enumeratedExactly(root: string, rel: string, listings: Listings):
 // (issue #97 finding 1: a consumer's copies, which the web check accepts, are judged here).
 const syncCommand = async (root: string, config: Config) => `${await cliCommand(root, config.packageDir)} sync`;
 
-async function verify(root: string, config: Config, pinned: string): Promise<CheckUnitResult[]> {
+/**
+ * What a consumer's copies outside HOME_DIR (consumerCopies) are, judged against the pinned artifact (review codex-1
+ * F01-F02): `match` only when the mounted artifact is the pinned one and the copy is a plain file at its plain path
+ * with the bytes the artifact lists. `refused` is set when the mounted artifact itself can't be trusted (then no copy
+ * matches). A copy the artifact doesn't list is `unlisted`: nothing verifies it.
+ */
+export type CopyState = 'match' | 'differs' | 'missing' | 'not-plain' | 'unlisted';
+export interface CopyVerdict {
+  at: string; // the copy's repo path, as written (lexical)
+  from: string; // the artifact path it copies
+  state: CopyState;
+  link?: string; // for not-plain: the first path on the way that is a link or not a plain file or folder
+}
+export interface CopyIntegrity {
+  refused: string | null;
+  artifact: HomeArtifact | null;
+  copies: CopyVerdict[];
+}
+
+async function integrity(root: string, config: Config): Promise<CopyIntegrity> {
   const mounted = `${HOME_DIR}/${ARTIFACT_PATH}`;
+  const unverified = (refused: string): CopyIntegrity => ({ refused, artifact: null, copies: [] });
+  const pinned = config.home?.digest;
+  if (pinned === undefined) return unverified(`config.home is missing, so ${mounted} can't be verified`);
   const sync = await syncCommand(root, config);
   // The artifact's own digest is checked here and nowhere else: it can't list itself.
   const seen = await inspect(root, mounted, 'file');
-  if (seen.kind === 'missing') return refuse(`${mounted} is missing; run ${sync}`);
-  if (seen.kind !== 'plain') return refuse(`${seen.at} is ${seen.kind === 'link' ? 'a symlink' : 'not a plain file or folder'}; ${mounted} must be a plain file under a plain folder; run ${sync}`);
+  if (seen.kind === 'missing') return unverified(`${mounted} is missing; run ${sync}`);
+  if (seen.kind !== 'plain') return unverified(`${seen.at} is ${seen.kind === 'link' ? 'a symlink' : 'not a plain file or folder'}; ${mounted} must be a plain file under a plain folder; run ${sync}`);
   const bytes = await readBytesSafe(root, mounted);
-  if (sha256(bytes) !== pinned) return refuse(`${mounted} differs from the digest pinned in config.home.digest; run ${sync} again`);
+  if (sha256(bytes) !== pinned) return unverified(`${mounted} differs from the digest pinned in config.home.digest; run ${sync} again`);
   let artifact: HomeArtifact;
   try {
     artifact = parseArtifact(Buffer.from(bytes).toString('utf8'));
   } catch (err) {
-    return refuse(`${mounted}: ${err instanceof Error ? err.message : String(err)}`);
+    return unverified(`${mounted}: ${err instanceof Error ? err.message : String(err)}`);
   }
+  const copies: CopyVerdict[] = [];
+  // the copies outside HOME_DIR, then the mounted DESIGN.md and sidecar the web stage meets in the work tree
+  const mountedDesign = ['DESIGN.md', SIDECAR_PATH].map((p) => ({ at: `${HOME_DIR}/${p}`, from: p }));
+  for (const { at, from } of [...consumerCopies(config), ...mountedDesign]) {
+    const want = artifact.files[from];
+    const on = await inspect(root, at, 'file');
+    if (want === undefined) {
+      if (on.kind !== 'missing') copies.push({ at, from, state: 'unlisted' });
+      continue;
+    }
+    if (on.kind === 'missing') copies.push({ at, from, state: 'missing' });
+    else if (on.kind !== 'plain') copies.push({ at, from, state: 'not-plain', link: on.at });
+    else {
+      let same = false;
+      try {
+        same = sha256(await readBytesSafe(root, at)) === want;
+      } catch {
+        // unreadable: it isn't the published file
+      }
+      copies.push({ at, from, state: same ? 'match' : 'differs' });
+    }
+  }
+  return { refused: null, artifact, copies };
+}
+
+// One verdict per check run, keyed on the run's own object (CoreCheckContext.run / AdapterContext.run, which checkRun
+// creates once per run and hands to every core check and adapter), so the home check and the web stage share it and
+// each file is hashed once; the next run, or a caller with no run, reads the disk again.
+const RUNS = new WeakMap<object, { verdict: Promise<CopyIntegrity>; judged: boolean }>();
+const runOf = (root: string, config: Config, run: object | undefined) => {
+  const fresh = () => ({ verdict: integrity(root, config), judged: false });
+  if (run === undefined) return fresh();
+  let entry = RUNS.get(run);
+  if (entry === undefined) {
+    entry = fresh();
+    RUNS.set(run, entry);
+  }
+  return entry;
+};
+
+/**
+ * The consumer copies' integrity for this check run (`run`: the context's run object; each file read and hashed once
+ * per run), shared by the home check below and the web source stage, which accepts a copy only when it is `match` here.
+ */
+export function consumerCopyIntegrity(root: string, config: Config, run: object | undefined): Promise<CopyIntegrity> {
+  return runOf(root, config, run).verdict;
+}
+
+/** True when this run's home check reports the copies that don't match (so the web stage needn't report them again). */
+export function copiesJudgedByHomeCheck(run: object | undefined): boolean {
+  return run === undefined ? false : (RUNS.get(run)?.judged ?? false);
+}
+
+/** The way out for a copy that isn't the pinned home's: delete it (keeping its text elsewhere if needed), then sync. */
+export async function restoreCopies(root: string, config: Config, files: readonly string[]): Promise<string> {
+  return `keep any text you need from ${files.join(', ')} elsewhere, delete ${files.length === 1 ? 'it' : 'them'}, then run ${await syncCommand(root, config)} and apply its plan (never edit them by hand)`;
+}
+
+async function verify(root: string, config: Config, run: object | undefined): Promise<CheckUnitResult[]> {
+  const mounted = `${HOME_DIR}/${ARTIFACT_PATH}`;
+  const sync = await syncCommand(root, config);
+  const { refused, artifact, copies } = await consumerCopyIntegrity(root, config, run);
+  if (refused !== null || artifact === null) return refuse(refused ?? `${mounted} can't be verified`);
 
   const problems = new Set<string>();
   const mirrored = new Set<string>([mounted]);
@@ -544,11 +634,17 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
   for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold, listings))) problems.add(rel);
   // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
   const committed = [...mirrored];
-  for (const { at, from } of consumerCopies(config)) {
-    const want = artifact.files[from];
-    if (want === undefined) continue;
-    await matches(root, at, want, problems);
-    committed.push(at);
+  // A copy sync can't restore while it is in the way (home/sync.ts keeps a file that differs from the home's): its way
+  // out says to delete it first (review codex-1 F05).
+  const inTheWay = new Set<string>();
+  for (const c of copies) {
+    if (c.state === 'unlisted' || c.at.startsWith(`${HOME_DIR}/`)) continue; // HOME_DIR's files: judged above
+    committed.push(c.at);
+    if (c.state === 'match') continue;
+    problems.add(c.at);
+    if (c.state === 'missing') continue;
+    inTheWay.add(c.at);
+    if (c.link !== undefined) problems.add(c.link);
   }
   // Review 1 H03. Every file this check expects in the checkout, the mounted artifact, the mirror and the copies
   // outside it, is one the consumer commits: a CI checkout lacks one git ignores. Asked in one batch.
@@ -565,18 +661,18 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
   const sorted = [...problems].sort(byCodePoint);
   const named = sorted.slice(0, MAX_NAMED).join(', ');
   const more = sorted.length > MAX_NAMED ? `, and ${sorted.length - MAX_NAMED} more` : '';
-  return [{ ...verdict('error', `${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; run ${sync} to restore them (never edit them by hand)`), findings }];
+  const way = inTheWay.size === 0 ? `run ${sync} to restore them (never edit them by hand)` : await restoreCopies(root, config, [...inTheWay].sort(byCodePoint));
+  return [{ ...verdict('error', `${sorted.length} file(s) of the mounted home don't match its artifact: ${named}${more}; ${way}`), findings }];
 }
 
 export const homeArtifactCheck: CoreCheck = {
   name: 'home-artifact',
   stage: 'freshness',
-  async run({ root, config }) {
+  async run({ root, config, run }) {
     if (config.role !== 'consumer') return [];
-    const pinned = config.home?.digest;
-    if (pinned === undefined) return refuse(`config.home is missing, so ${HOME_DIR}/${ARTIFACT_PATH} can't be verified`);
+    if (run !== undefined) runOf(root, config, run).judged = true; // the copies this run's web stage meets are reported here
     try {
-      return await verify(root, config, pinned);
+      return await verify(root, config, run);
     } catch (err) {
       // Whatever the file system refuses (a folder that can't be listed, a loop, a name too long) keeps this unit's name.
       const why = codeOf(err);

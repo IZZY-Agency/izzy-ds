@@ -143,6 +143,8 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state }).then((report) => ({ report, packageDir: state.config?.packageDir ?? null }));
   if (config === null) return done({ config, selection: [], unrun: [] });
 
+  // this run's own object: what a core check and an adapter verify once per run is keyed on it (CoreCheckContext.run)
+  const run = {};
   const layout = homeLayout(config);
   const { registry, error: registryError } = await readRegistry(root, layout.registryRoot);
   if (registryError) results.push(registryError);
@@ -172,7 +174,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   let ready: PreparedAdapter[] = [];
   if (has('spec') || has('source') || has('rendered')) {
     const prepared = prepareAdapters({
-      root, cli: await cliCommand(root, config.packageDir), config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host,
+      root, cli: await cliCommand(root, config.packageDir), config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
     });
     ready = prepared.ready;
     results.push(...prepared.errors);
@@ -217,7 +219,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
 
   // 5. Core checks: freshness, then spec. A unit for a platform outside opts.platforms is dropped.
-  const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host } };
+  const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host }, run };
   const isSelected = (r: CheckUnitResult) => opts.platforms === undefined || r.scope === 'core' || opts.platforms.includes(r.scope);
   for (const stage of CORE_STAGES) {
     if (!has(stage)) continue;

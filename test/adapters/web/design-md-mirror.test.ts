@@ -69,11 +69,12 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     const scale = path.join(root, 'tokens/foundation/scale.tokens.json');
     writeFileSync(scale, readFileSync(scale, 'utf8').replace('"3": { "$value": { "value": 12, "unit": "px" } }', '"3": { "$value": { "value": 13, "unit": "px" } }'));
     const report = await check();
+    // review codex-1 F04: the package mirror is generated output the web check vouches for, so a stale one is an error,
+    // never a finding a baseline could record
     const stale = report.results.find((r) => r.unit === 'core:freshness:app/DESIGN.md');
-    expect(stale).toMatchObject({ outcome: 'fail' });
-    expect(stale!.findings.map((f) => [f.rule, f.message])).toEqual([['core/stale-output', `app/DESIGN.md is out of date; run ${CLI} build`]]);
+    expect(stale).toMatchObject({ outcome: 'error', findings: [], detail: `app/DESIGN.md is out of date; run ${CLI} build` });
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
-    expect(report.evaluation.exitCode).toBe(1);
+    expect(report.evaluation.exitCode).toBe(2);
   }, 120_000);
 
   it("rebuilds over the mirror after the token change: it still held the home's committed bytes", async () => {
@@ -88,19 +89,19 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     appendFileSync(sidecar, '\n'); // test input: a hand edit
     const report = await check();
     expect(outcomes(report.results, 'core:freshness:app/')).toEqual([
-      ['core:freshness:app/DESIGN.md', 'fail'],
-      ['core:freshness:app/.impeccable/design.json', 'fail'],
+      ['core:freshness:app/DESIGN.md', 'error'],
+      ['core:freshness:app/.impeccable/design.json', 'error'],
     ]);
-    const message = (unit: string) => report.results.find((r) => r.unit === unit)!.findings.map((f) => [f.rule, f.message]);
-    expect(message('core:freshness:app/DESIGN.md')).toEqual([
-      ['core/stale-output', `app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run ${CLI} build`],
-    ]);
-    expect(message('core:freshness:app/.impeccable/design.json')).toEqual([
-      ['core/stale-output', `app/.impeccable/design.json was edited by hand, so izzy-ds build won't overwrite it: move your changes into .impeccable/design.json, delete app/.impeccable/design.json, then run ${CLI} build`],
-    ]);
+    const detail = (unit: string) => report.results.find((r) => r.unit === unit)!.detail;
+    expect(detail('core:freshness:app/DESIGN.md')).toBe(
+      `app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run ${CLI} build`,
+    );
+    expect(detail('core:freshness:app/.impeccable/design.json')).toBe(
+      `app/.impeccable/design.json was edited by hand, so izzy-ds build won't overwrite it: move your changes into .impeccable/design.json, delete app/.impeccable/design.json, then run ${CLI} build`,
+    );
     expect(outcomes(report.results, 'core:freshness:DESIGN.md')).toEqual([['core:freshness:DESIGN.md', 'pass']]);
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
-    expect(report.evaluation.exitCode).toBe(1);
+    expect(report.evaluation.exitCode).toBe(2);
   }, 120_000);
 
   it('refuses to rebuild over the hand-edited mirror; once it is deleted, still fails any other copy impeccable would load', async () => {

@@ -6,7 +6,8 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
-import { isRepoPath } from '../../../src/core/safe-fs.js';
+import { isRepoPath, sha256 } from '../../../src/core/safe-fs.js';
+import { prettyJson } from '../../../src/lifecycle/json.js';
 import type { CheckScope } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Finding } from '../../../src/core/types.js';
 import { fingerprintAll } from '../../../src/check/baseline.js';
@@ -263,7 +264,18 @@ describe('runSource on changed copies of the fixture', () => {
   // pinned artifact by core:freshness:home-artifact (test/adapters/web/consumer-design-md.test.ts runs the whole check).
   // test input: a consumer's home pin (not a real repository), and the sidecar's text
   const SIDECAR = '{ "schemaVersion": 1, "note": "test input sidecar" }\n';
-  const consumerOf = (copies: boolean, edit: (root: string) => void = () => {}) =>
+  // The mounted artifact sync writes (lifecycle/home/artifact.ts's format), listing `listed` of the home's files with
+  // their digests, and its digest as the config's pin (test input: no home built it).
+  const pinArtifact = (r: string, listed: readonly string[]): string => {
+    const files: Record<string, string> = {};
+    for (const f of [...listed].sort()) files[f] = sha256(readFileSync(path.join(r, '.izzy-ds/home', f)));
+    const artifact = { version: 1, kit: '0.0.0', tools: {}, generators: [], sourceCommit: null, inputsDigest: sha256(prettyJson(files)), files };
+    const text = prettyJson(artifact);
+    write(r, '.izzy-ds/home/tokens-dist/artifact.json', text);
+    return sha256(text);
+  };
+  const HOME_FILES = ['DESIGN.md', '.impeccable/design.json'];
+  const consumerOf = (copies: boolean, edit: (root: string) => void = () => {}, listed: readonly string[] = HOME_FILES) =>
     copyOf((r) => {
       const config = JSON.parse(readFileSync(path.join(r, '.izzy-ds/config.json'), 'utf8')) as Record<string, unknown>;
       mkdirSync(path.join(r, '.izzy-ds/home/.impeccable'), { recursive: true });
@@ -276,9 +288,7 @@ describe('runSource on changed copies of the fixture', () => {
       }
       config.role = 'consumer';
       config.outputs = []; // a consumer builds no token outputs
-      config.home = {
-        url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}`,
-      };
+      config.home = { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: pinArtifact(r, listed) };
       write(r, '.izzy-ds/config.json', JSON.stringify(config));
       edit(r);
       // a real work tree: the DESIGN.md units also list the design-system documents git sees
@@ -313,6 +323,79 @@ describe('runSource on changed copies of the fixture', () => {
       ['web:source:design-md:src/kit/.impeccable/design.json', 'fail'],
       ['web:source:design-md:src/kit/DESIGN.md', 'fail'],
     ]);
+  }, 60_000);
+
+  // Review codex-1 F01-F03, F06. The web stage vouches for a consumer copy only when this run verified it against the
+  // pinned artifact; a run without the home check (here: runSource alone, as `check --stage source` runs it) reports it.
+  const flip = (r: string, rel: string) => {
+    const b = readFileSync(path.join(r, rel));
+    b[b.length - 2]! ^= 0x01;
+    writeFileSync(path.join(r, rel), b);
+  };
+  it.each(['DESIGN.md', '.impeccable/design.json'])('in a consumer, an edited root copy %s is an error the web stage reports itself', async (rel) => {
+    const root = consumerOf(true, (r) => flip(r, rel));
+    const units = designMdUnits(await runSource(await ctxOf(root, { all: false, files: ['src/a.css'], components: [] })));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([[`web:source:design-md:${rel}`, 'error']]);
+    expect(units[0]!.detail).toBe(
+      `${rel} is a copy of the home's ${path.posix.basename(rel)} that this run can't vouch for: it doesn't match the pinned home's artifact; ` +
+        `keep any text you need from ${rel} elsewhere, delete it, then run ${CLI} sync and apply its plan (never edit them by hand)`,
+    );
+  }, 60_000);
+
+  it('in a consumer whose mounted artifact is not the pinned one, no copy is vouched for', async () => {
+    const root = consumerOf(true, (r) => write(r, '.izzy-ds/home/tokens-dist/artifact.json', '{}\n'));
+    const units = designMdUnits(await runSource(await ctxOf(root, { all: false, files: ['src/a.css'], components: [] })));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([
+      ['web:source:design-md:.impeccable/design.json', 'error'],
+      ['web:source:design-md:.izzy-ds/home/.impeccable/design.json', 'error'],
+      ['web:source:design-md:.izzy-ds/home/DESIGN.md', 'error'],
+      ['web:source:design-md:DESIGN.md', 'error'],
+    ]);
+    expect(units[0]!.detail).toContain('.izzy-ds/home/tokens-dist/artifact.json differs from the digest pinned in config.home.digest');
+  }, 60_000);
+
+  it.each([
+    ['the sidecar', ['DESIGN.md'], '.impeccable/design.json'],
+    ['DESIGN.md', ['.impeccable/design.json'], 'DESIGN.md'],
+  ])('in a consumer whose pinned artifact omits %s, the root file is not vouched for', async (_what, listed, stray) => {
+    const root = consumerOf(true, () => {}, listed);
+    const units = designMdUnits(await runSource(await ctxOf(root, { all: false, files: ['src/a.css'], components: [] })));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([[`web:source:design-md:${stray}`, 'fail']]);
+    expect(units[0]!.findings[0]!.message).toBe(`${stray} isn't generated by izzy-ds any more (or never was); delete it`);
+  }, 60_000);
+
+  const linkedFeature = (r: string) => {
+    write(r, 'src/feature/x.css', '/* Test input */\n.x {\n  color: var(--izzy-color-text);\n}\n');
+    symlinkSync('../../DESIGN.md', path.join(r, 'src/feature/DESIGN.md'));
+    write(r, '.gitignore', 'src/feature/DESIGN.md\n');
+  };
+  it('in a consumer, a link named like a DESIGN.md is judged by its own path, never by what it points at', async () => {
+    const root = consumerOf(true, linkedFeature);
+    const units = designMdUnits(await runSource(await ctxOf(root, { all: false, files: ['src/feature/x.css'], components: [] })));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['web:source:design-md:src/feature/DESIGN.md', 'fail']]);
+  }, 60_000);
+
+  it('in a home, a link named like a DESIGN.md is judged by its own path, never by what it points at', async () => {
+    const root = copyOf((r) => {
+      linkedFeature(r);
+      rmSync(path.join(r, '.git'), { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: r });
+    });
+    const units = designMdUnits(await runSource(await ctxOf(root, { all: false, files: ['src/feature/x.css'], components: [] })));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['web:source:design-md:src/feature/DESIGN.md', 'fail']]);
+  }, 60_000);
+
+  it.each([
+    ['the fallback pairing', 'src/feature/docs/DESIGN.md', 'src/feature/.impeccable/design.json'],
+    ['the DESIGN.json spelling', 'src/feature/DESIGN.md', 'src/feature/DESIGN.json'],
+  ])('reports the sidecar impeccable pairs with a stray DESIGN.md by %s', async (_how, md, sidecar) => {
+    const root = consumerOf(true, (r) => {
+      cpSync(path.join(r, 'DESIGN.md'), path.join(r, md));
+      write(r, sidecar, SIDECAR);
+      write(r, 'src/feature/x.css', '/* Test input */\n.x {\n  color: var(--izzy-color-text);\n}\n');
+    });
+    const units = designMdUnits(await runSource(await ctxOf(root, { all: false, files: ['src/feature/x.css'], components: [] })));
+    expect(units.map((u) => [u.unit, u.outcome]).sort()).toEqual([[`web:source:design-md:${md}`, 'fail'], [`web:source:design-md:${sidecar}`, 'fail']].sort());
   }, 60_000);
 
   it('gives a unit to an impeccable config file a finding lands on', async () => {
