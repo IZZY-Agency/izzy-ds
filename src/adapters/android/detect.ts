@@ -33,29 +33,74 @@ export async function findGradleRoot(root: string): Promise<string | null> {
   return null;
 }
 
-const PLUGIN = /com\.android\.(application|library)/;
-const SCAN_DEPTH = 4;
+// Comments blanked (same length): `//` and `/* */` in Gradle scripts (Kotlin and Groovy), `#` in TOML. A quoted string
+// is read whole, so a `//` or `#` inside one is no comment, and its content is blanked too unless it is exactly an
+// Android plugin id (`com.android.application`, optionally `:<version>`): text quoted in a string declares nothing.
+const PLUGIN_ID = /^com\.android\.(?:application|library)(?::[^"'\s]*)?$/;
+export function maskComments(src: string, toml: boolean): string {
+  const out = src.split('');
+  const blank = (from: number, to: number) => {
+    for (let k = from; k < to; k++) if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
+  };
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i]!;
+    if (c === '"' || c === "'") {
+      const triple = src.startsWith(c.repeat(3), i);
+      const close = triple ? c.repeat(3) : c;
+      let j = i + close.length;
+      while (j < src.length && !src.startsWith(close, j) && (triple || src[j] !== '\n')) j += src[j] === '\\' && !triple ? 2 : 1;
+      if (!PLUGIN_ID.test(src.slice(i + close.length, j))) blank(i + close.length, Math.min(j, src.length));
+      i = Math.min(src.length, j + close.length);
+    } else if (toml && c === '#') {
+      const end = src.indexOf('\n', i);
+      blank(i, end < 0 ? src.length : end);
+      i = end < 0 ? src.length : end;
+    } else if (!toml && src.startsWith('//', i)) {
+      const end = src.indexOf('\n', i);
+      blank(i, end < 0 ? src.length : end);
+      i = end < 0 ? src.length : end;
+    } else if (!toml && src.startsWith('/*', i)) {
+      const end = src.indexOf('*/', i + 2);
+      const stop = end < 0 ? src.length : end + 2;
+      blank(i, stop);
+      i = stop;
+    } else i++;
+  }
+  return out.join('');
+}
 
-async function gradleFiles(root: string, rel: string, depth: number, out: string[]): Promise<void> {
+const ANDROID_ID = String.raw`["']com\.android\.(?:application|library)`;
+// An applied plugin: `id("…")`, `id '…'`, `apply plugin: '…'`, `apply(plugin = "…")`.
+const GRADLE_DECL = new RegExp(String.raw`(?:\bid\s*\(?\s*|\bapply\s*\(?\s*plugin\s*[:=]\s*)${ANDROID_ID}["']`);
+// A version-catalog plugin entry: `id = "…"`, or the `"<id>:<version>"` shorthand.
+const CATALOG_ID = new RegExp(String.raw`(?:\bid\s*=\s*${ANDROID_ID}["']|=\s*${ANDROID_ID}:)`);
+
+// Every Gradle script and version catalog under the Gradle root, at any depth (the depth limit is findGradleRoot's).
+async function gradleFiles(root: string, rel: string, out: string[]): Promise<void> {
   const join = (n: string) => (rel === '.' ? n : `${rel}/${n}`);
   for (const e of await entries(path.join(root, rel))) {
-    if (e.file && (e.name.endsWith('.gradle') || e.name.endsWith('.gradle.kts') || (e.name === 'libs.versions.toml' && rel.endsWith('gradle')))) {
+    if (e.file && (e.name.endsWith('.gradle') || e.name.endsWith('.gradle.kts') || e.name.endsWith('.versions.toml'))) {
       out.push(join(e.name));
-    } else if (e.dir && depth < SCAN_DEPTH && !SKIP.has(e.name)) await gradleFiles(root, join(e.name), depth + 1, out);
+    } else if (e.dir && !SKIP.has(e.name)) await gradleFiles(root, join(e.name), out);
   }
 }
 
+/** An Android project: an active com.android.application/library plugin declaration or catalog id under the Gradle root. */
 export async function detectAndroid(root: string): Promise<boolean> {
   const gradleRoot = await findGradleRoot(root);
   if (gradleRoot === null) return false;
   const files: string[] = [];
-  await gradleFiles(root, gradleRoot, 0, files);
+  await gradleFiles(root, gradleRoot, files);
   for (const f of files) {
+    let text: string;
     try {
-      if (PLUGIN.test(await readTextSafe(root, f))) return true;
+      text = await readTextSafe(root, f);
     } catch {
-      // unreadable file: not evidence
+      continue; // unreadable file: not evidence
     }
+    const toml = f.endsWith('.toml');
+    if ((toml ? CATALOG_ID : GRADLE_DECL).test(maskComments(text, toml))) return true;
   }
   return false;
 }

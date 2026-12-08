@@ -51,6 +51,15 @@ function roleMap<R extends string>(roles: readonly R[]): ZodType<RoleMap<R>> {
     .unknown()
     .transform((value, ctx): RoleMap<R> => {
       if (value === 'auto') return 'auto';
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        ctx.addIssue({ code: 'custom', path: [], message: 'must be "auto" or a map that names every role' });
+        return z.NEVER;
+      }
+      const missing = roles.filter((r) => !Object.hasOwn(value, r));
+      if (missing.length > 0) {
+        ctx.addIssue({ code: 'custom', path: [], message: `an explicit map must name every role (or use "auto"); missing: ${missing.join(', ')}` });
+        return z.NEVER;
+      }
       const result = object.safeParse(value);
       if (!result.success) {
         for (const issue of result.error.issues) {
@@ -104,7 +113,17 @@ const positiveInt = z.number().int().positive();
 export const androidOptionsSchema = z.strictObject({
   gradleRoot: z
     .string()
-    .refine((p) => p === '.' || isRepoPath(p), { message: 'must be "." or a repo-relative POSIX directory' })
+    .superRefine((p, ctx) => {
+      if (p === '.' || isRepoPath(p)) return;
+      // stored paths are canonical, so a harmless spelling is refused with the form to write, never normalised
+      let canonical = p.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+      if (canonical === '') canonical = '.';
+      const message =
+        canonical !== p && (canonical === '.' || isRepoPath(canonical))
+          ? `write ${JSON.stringify(canonical)}: stored paths are canonical (no leading "./", no trailing "/")`
+          : 'must be "." or a canonical repo-relative POSIX directory such as "android" (no "./", "..", "\\" or trailing "/")';
+      ctx.addIssue({ code: 'custom', message });
+    })
     .default('.'),
   module: z.string().min(1).default(':app'),
   variant: z.string().min(1).default('debug'),

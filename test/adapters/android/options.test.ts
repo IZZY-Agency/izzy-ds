@@ -42,7 +42,7 @@ describe('android options', () => {
     const full = Object.fromEntries(M3_COLOR_ROLES.map((r) => [r, 'color.text.default']));
     delete full.surfaceDim;
     const out = (o: unknown) => () => androidOutputOptionsFrom(config({ output: o }));
-    expect(fieldOf(out({ colorScheme: full }))).toBe('outputOptions.android.colorScheme.surfaceDim');
+    expect(fieldOf(out({ colorScheme: full }))).toBe('outputOptions.android.colorScheme'); // the map: it lists every missing role (A22)
     expect(fieldOf(out({ rClass: 'x' }))).toBe('outputOptions.android.rClass');
     expect(fieldOf(out({ fonts: {} }))).toBe('outputOptions.android.fonts');
     expect(fieldOf(out({ packageName: 'agency.object' }))).toBe('outputOptions.android.packageName');
@@ -67,5 +67,24 @@ describe('android options', () => {
     expect(androidDistDir({ role: 'home' })).toBe('tokens-dist/android');
     expect(androidDistDir({ role: 'both' })).toBe('tokens-dist/android');
     expect(androidDistDir({ role: 'consumer' })).toBe('.izzy-ds/home/tokens-dist/android');
+  });
+
+  it('a partial colorScheme says an explicit map must name every role, and which are missing (A22)', () => {
+    const partial = Object.fromEntries(M3_COLOR_ROLES.map((r) => [r, 'color.text.default']));
+    delete partial.surfaceDim;
+    delete partial.primary;
+    expect(() => androidOutputOptionsFrom(config({ output: { colorScheme: partial } }))).toThrow(
+      /an explicit map must name every role \(or use "auto"\); missing: primary, surfaceDim|missing: surfaceDim, primary/,
+    );
+    expect(() => androidOutputOptionsFrom(config({ output: { colorScheme: 'some' } }))).toThrow(/must be "auto" or a map that names every role/);
+  });
+
+  it('gradleRoot is stored canonical: a harmless spelling is refused with the form to write (A22)', () => {
+    const opt = (gradleRoot: string) => () => androidOptionsFrom(config({ options: { gradleRoot } }));
+    expect(opt('./android')).toThrow(/write "android": stored paths are canonical/);
+    expect(opt('android/')).toThrow(/write "android": stored paths are canonical/);
+    expect(opt('./')).toThrow(/write "\.": stored paths are canonical/);
+    expect(opt('../android')).toThrow(/must be "\." or a canonical repo-relative POSIX directory such as "android"/);
+    expect(androidOptionsFrom(config({ options: { gradleRoot: 'android' } })).gradleRoot).toBe('android');
   });
 });
