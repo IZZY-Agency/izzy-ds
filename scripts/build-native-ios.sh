@@ -114,6 +114,8 @@ discard_unfinished() {
 trap discard_unfinished EXIT
 
 # One build per architecture, each in its own scratch folder: sharing one, the second build overwrites the first.
+# SwiftPM puts compile jobs in process groups of their own, so ending this script's group does not end them. The
+# end-to-end test's runner ends one group only, which is why that test then sweeps what still names its checkout.
 binaries=()
 for arch in arm64 x86_64; do
   build=(swift build -c release --package-path "$checker" --triple "$arch-apple-macosx14.0"
