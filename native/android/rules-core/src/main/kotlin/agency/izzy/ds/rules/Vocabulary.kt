@@ -56,6 +56,12 @@ val ANDROID_COLOR_NEUTRAL = setOf("TRANSPARENT")
 /** Factory functions on an owner that build a value from raw parts: `Color.hsv(…)`, `Color.hsl(…)`. */
 val RAW_VALUE_FACTORIES = mapOf("Color" to setOf("hsv", "hsl"))
 
+/**
+ * The most segments a dotted name the rules read may have. The longest owner path is
+ * `androidx.compose.ui.text.font.FontWeight.Companion` (7); colour tokens (`DsColor.group.name`) are shorter.
+ */
+const val MAX_NAME_SEGMENTS = 12
+
 /** An owner's companion object: `Color.Companion.Red` is `Color.Red`, and `Color.Companion` alone is no value. */
 const val COMPANION = "Companion"
 

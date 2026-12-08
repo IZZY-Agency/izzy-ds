@@ -456,4 +456,12 @@ class RawValueAnalyzerTest {
 
         assertEquals(listOf("0.5f", "0.6f", "0.7f"), flagged(code))
     }
+
+    @Test
+    fun `returns nothing for a selector chain of 2000 links`() {
+        // test input: valid code with no design value in it
+        val code = "val x = root" + ".child".repeat(2000)
+
+        assertEquals(emptyList(), flagged(code))
+    }
 }

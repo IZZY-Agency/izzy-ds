@@ -16,7 +16,6 @@ import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPackageDirective
 import org.jetbrains.kotlin.psi.KtPrefixExpression
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
-import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtValueArgumentList
 
@@ -30,53 +29,48 @@ object RawValueAnalyzer {
         fun flag(element: PsiElement) {
             found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text))
         }
-        val colors by lazy { ColorSources(namedDeclarations(file)) }
+        val colorSources = lazy { ColorSources(namedDeclarations(file)) }
+        val colors = { colorSources.value }
         val androidColorImported = file.importDirectives.any {
             it.importedFqName?.asString() == ANDROID_COLOR && it.aliasName == null
         }
 
-        file.accept(object : CodeVisitor() {
-            override fun visitQualifiedExpression(expression: KtQualifiedExpression) {
-                if (isRawUnit(expression) || isNamedValue(expression, androidColorImported) ||
-                    isRawFactoryCall(expression)
-                ) {
-                    flag(expression)
-                }
-                super.visitQualifiedExpression(expression)
-            }
-
-            override fun visitCallExpression(expression: KtCallExpression) {
-                val name = calleeName(expression)
-                when {
-                    name != null && name in RAW_VALUE_CONSTRUCTORS -> {
-                        if (!isZeroConstruction(expression, name)) flag(expression)
+        forEachCodeElement(file) { element ->
+            when (element) {
+                is KtQualifiedExpression ->
+                    if (isRawUnit(element) || isNamedValue(element, androidColorImported) || isRawFactoryCall(element)) {
+                        flag(element)
                     }
-                    name in LITERAL_ARGUMENT_CALLS -> expression.valueArguments
-                        .mapNotNull { it.getArgumentExpression() }
-                        .filter(::isRawNumber)
-                        .forEach(::flag)
-                    name == "copy" && isMemberCall(expression) -> {
-                        val receiver = (expression.parent as KtQualifiedExpression).receiverExpression
-                        val colorReceiver by lazy { colors.isColor(receiver) }
-                        expression.valueArguments
-                            .filterIndexed { index, argument ->
-                                val parameter = argument.getArgumentName()?.asName?.asString()
-                                    ?: COPY_CHANNEL_PARAMETERS.getOrNull(index)?.takeIf { colorReceiver }
-                                parameter in COPY_CHANNEL_PARAMETERS && isRawNumber(argument.getArgumentExpression())
-                            }
-                            .forEach(::flag)
-                    }
-                }
-                super.visitCallExpression(expression)
+                is KtCallExpression -> rawArguments(element, colors, ::flag)
+                is KtBinaryExpression -> element.right?.takeIf { isKeyframesTiming(element) }?.let(::flag)
             }
-
-            override fun visitBinaryExpression(expression: KtBinaryExpression) {
-                val value = expression.right
-                if (isKeyframesTiming(expression) && value != null) flag(value)
-                super.visitBinaryExpression(expression)
-            }
-        })
+        }
         return found
+    }
+
+    /** What a call flags: itself for a raw-value constructor, else the raw amounts among its arguments. */
+    private fun rawArguments(expression: KtCallExpression, colors: () -> ColorSources, flag: (PsiElement) -> Unit) {
+        val name = calleeName(expression)
+        when {
+            name != null && name in RAW_VALUE_CONSTRUCTORS -> {
+                if (!isZeroConstruction(expression, name)) flag(expression)
+            }
+            name in LITERAL_ARGUMENT_CALLS -> expression.valueArguments
+                .mapNotNull { it.getArgumentExpression() }
+                .filter(::isRawNumber)
+                .forEach(flag)
+            name == "copy" && isMemberCall(expression) -> {
+                val receiver = (expression.parent as KtQualifiedExpression).receiverExpression
+                val colorReceiver by lazy { colors().isColor(receiver) }
+                expression.valueArguments
+                    .filterIndexed { index, argument ->
+                        val parameter = argument.getArgumentName()?.asName?.asString()
+                            ?: COPY_CHANNEL_PARAMETERS.getOrNull(index)?.takeIf { colorReceiver }
+                        parameter in COPY_CHANNEL_PARAMETERS && isRawNumber(argument.getArgumentExpression())
+                    }
+                    .forEach(flag)
+            }
+        }
     }
 
     /** `<x>.dp`, `<x>.sp` or `<x>.em`, unless `<x>` is a zero literal (`0.dp`, `0.0F.em`). */
@@ -133,12 +127,11 @@ object RawValueAnalyzer {
     /** Every named declaration in [file], by name, for resolving a receiver by its same-file declarations. */
     private fun namedDeclarations(file: KtFile): Map<String, List<KtNamedDeclaration>> {
         val byName = mutableMapOf<String, MutableList<KtNamedDeclaration>>()
-        file.accept(object : CodeVisitor() {
-            override fun visitNamedDeclaration(declaration: KtNamedDeclaration) {
-                declaration.name?.let { byName.getOrPut(it) { mutableListOf() } += declaration }
-                super.visitNamedDeclaration(declaration)
+        forEachCodeElement(file) { element ->
+            if (element is KtNamedDeclaration) {
+                element.name?.let { byName.getOrPut(it) { mutableListOf() } += element }
             }
-        })
+        }
         return byName
     }
 
@@ -162,27 +155,43 @@ object RawValueAnalyzer {
 }
 
 /**
- * Visits a file's code in document order, skipping its package directive and imports: those name packages and
- * declarations (`import androidx.compose.ui.unit.dp`) and use no value.
+ * Calls [visit] on every element of the code under [root] in document order, skipping the package directive and
+ * imports: those name packages and declarations (`import androidx.compose.ui.unit.dp`) and use no value. It keeps its
+ * own stack, so a selector chain thousands of links long cannot overflow the thread's.
  */
-internal abstract class CodeVisitor : KtTreeVisitorVoid() {
-    override fun visitPackageDirective(directive: KtPackageDirective) = Unit
-    override fun visitImportList(importList: KtImportList) = Unit
+internal fun forEachCodeElement(root: PsiElement, visit: (PsiElement) -> Unit) {
+    val pending = ArrayList<PsiElement>()
+    pending.add(root)
+    while (pending.isNotEmpty()) {
+        val element = pending.removeAt(pending.lastIndex)
+        if (element is KtPackageDirective || element is KtImportList) continue
+        visit(element)
+        var child = element.lastChild
+        while (child != null) {
+            pending.add(child)
+            child = child.prevSibling
+        }
+    }
 }
 
 /** The simple name a call is made by (`Color` in `Color(…)` and in `a.b.Color(…)`), or null for other callees. */
 internal fun calleeName(call: KtCallExpression?): String? =
     (call?.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
 
-/** The dotted name an expression spells (`androidx.compose.ui.graphics.Color`), unquoted; null for anything else. */
-internal fun qualifiedName(expression: KtExpression?): String? = when (expression) {
-    is KtNameReferenceExpression -> expression.getReferencedName()
-    is KtDotQualifiedExpression -> {
-        val selector = expression.selectorExpression as? KtNameReferenceExpression
-        val receiver = qualifiedName(expression.receiverExpression)
-        if (selector == null || receiver == null) null else "$receiver.${selector.getReferencedName()}"
+/**
+ * The dotted name an expression spells (`androidx.compose.ui.graphics.Color`), unquoted; null for anything else, and
+ * for a name longer than any the rules match ([MAX_NAME_SEGMENTS]), so a long selector chain costs a bounded walk.
+ */
+internal fun qualifiedName(expression: KtExpression?): String? {
+    val parts = ArrayList<String>()
+    var current = expression
+    while (current is KtDotQualifiedExpression) {
+        parts.add((current.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return null)
+        if (parts.size >= MAX_NAME_SEGMENTS) return null
+        current = current.receiverExpression
     }
-    else -> null
+    parts.add((current as? KtNameReferenceExpression)?.getReferencedName() ?: return null)
+    return parts.asReversed().joinToString(".")
 }
 
 /**
