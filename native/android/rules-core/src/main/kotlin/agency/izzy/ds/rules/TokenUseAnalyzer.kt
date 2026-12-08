@@ -12,6 +12,8 @@ import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtClassBody
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtConstantExpression
+import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -483,6 +485,13 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
 
     private fun isAllowedDeclaration(declaration: KtNamedDeclaration, lookup: (String) -> Boolean): Boolean {
         if (declaration is KtParameter) return true
+        if (declaration is KtDestructuringDeclarationEntry) {
+            // `{ (a, b) -> … }` and `for ((a, b) in …)`: parameters; `val (a, b) = x`: judged by `x`, as `val a = x`.
+            val destructuring = declaration.parent as? KtDestructuringDeclaration ?: return false
+            if (destructuring.parent is KtParameter) return true
+            if (destructuring.isVar) return false
+            return destructuring.initializer?.let { badValues(it, "", lookup).isEmpty() } == true
+        }
         if (declaration !is KtProperty || declaration.isVar) return false
         val getter = declaration.getter?.takeIf { !it.hasBlockBody() }?.bodyExpression
         return when {

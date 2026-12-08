@@ -273,4 +273,44 @@ class TokenUseResolutionTest {
 
         assertEquals(listOf("brand", "boxed", "gap"), found)
     }
+
+    @Test
+    fun `N12 reads destructured lambda and loop parameters as runtime values, a destructured local by its value`() {
+        // test input
+        val found = flagged(
+            """
+            import androidx.compose.foundation.lazy.LazyColumn
+            import androidx.compose.foundation.lazy.items
+
+            @Composable
+            fun Rows(rows: List<Pair<Dp, String>>) {
+                rows.forEach { (gap, title) -> Text(title, Modifier.padding(gap)) }
+            }
+
+            @Composable
+            fun Items(list: List<Pair<Dp, Dp>>) {
+                LazyColumn { items(list) { (start, end) -> Box(Modifier.padding(start).padding(end)) } }
+            }
+
+            @Composable
+            fun Loop(rows: List<Pair<Dp, String>>) {
+                for ((inset, _) in rows) Box(Modifier.padding(inset))
+            }
+
+            @Composable
+            fun Local(pair: Pair<Dp, Dp>) {
+                val (top, bottom) = pair
+                Box(Modifier.padding(top).padding(bottom))
+            }
+
+            @Composable
+            fun Loaded() {
+                val (loadedTop, _) = loadPair()
+                Box(Modifier.padding(loadedTop))
+            }
+            """,
+        )
+
+        assertEquals(listOf("loadedTop"), found)
+    }
 }
