@@ -9,7 +9,7 @@ import { permutationLiterals } from '../../../src/adapters/android/tokens/sd.js'
 import { TokenValueError, floatLiteral, unitLiteral } from '../../../src/adapters/android/tokens/kotlin-values.js';
 import { fontFamiliesFor, textStyleLiteral } from '../../../src/adapters/android/tokens/typography.js';
 import type { ResolvedSet } from '../../../src/core/seams.js';
-import { androidConfig, fixtureRoles, fixtureSet, px, typographyTokens, type FixtureOptions } from './fixtures.js';
+import { androidConfig, fixtureRoles, fixtureSet, px, rem, tok, typographyTokens, type FixtureOptions } from './fixtures.js';
 
 const PREFIX = 'ds';
 const options = (over: Record<string, unknown> = {}): AndroidOutputOptions => androidOutputOptionsSchema.parse(over);
@@ -116,5 +116,26 @@ describe('K07: system appearance follows appearanceMode', () => {
     const kt = renderThemeKt(await modelOf(fixtureSet({ brands: ['izzy'], appearances: ['dark', 'high-contrast'] })));
     expect(kt).toContain('fun dsSystemAppearance(): DsAppearance = DsAppearance.Dark');
     expect(kt).not.toContain('isSystemInDarkTheme');
+  });
+});
+
+// The second review of PR #101 (M07, M09).
+describe('M07: a refusal inside one permutation names it', () => {
+  // test input: one value that only beta / dark gets wrong
+  const inBetaDark = (name: string, type: 'typography' | 'number', good: unknown, bad: unknown) =>
+    fixtureSet({ extra: (p) => [tok(name, type, p.brand === 'beta' && p.appearance === 'dark' ? bad : good)] });
+
+  it.each([
+    ['a negative line height', inBetaDark('typography.body', 'typography', style({}), style({ lineHeight: -1 })), /^typography\.body: .*lineHeight -1 .*0 or more.*beta \/ dark/],
+    ['a font size of zero', inBetaDark('typography.body', 'typography', style({}), style({ fontSize: rem(0) })), /^typography\.body: .*fontSize .*greater than 0.*beta \/ dark/],
+    ['a Float out of range', inBetaDark('opacity.huge', 'number', 1, 1e39), /^opacity\.huge: .*Float range.*beta \/ dark/],
+  ])('%s', async (_name, set, message) => {
+    const err = await permutationLiterals(set, options(), PREFIX).then(
+      () => undefined,
+      (e: unknown) => e as TokenValueError,
+    );
+    expect(err).toBeInstanceOf(TokenValueError);
+    expect(err!.message).toMatch(message);
+    expect(err!.token).toBe(err!.message.slice(0, err!.message.indexOf(':')));
   });
 });

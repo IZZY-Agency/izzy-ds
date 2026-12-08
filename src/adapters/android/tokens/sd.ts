@@ -57,7 +57,12 @@ export async function permutationLiterals(set: ResolvedSet, options: AndroidOutp
         buildPath: 'literals/',
         files: objects.map((object) => ({ destination: `${object}.json`, format: LITERALS_FORMAT, filter: inObject(object, prefix) })),
       };
-      for (const file of await runStyleDictionary(withResolvedValues(entry.tokens), platform, hooks)) {
+      const files = await runStyleDictionary(withResolvedValues(entry.tokens), platform, hooks).catch((err: unknown) => {
+        // The token alone does not say which of its values is wrong.
+        if (err instanceof TokenValueError) throw new TokenValueError(err.token, `${err.message.slice(err.token.length + 2)} (in ${p.brand} / ${p.appearance})`);
+        throw err;
+      });
+      for (const file of files) {
         for (const [name, literal] of Object.entries(JSON.parse(String(file.contents)) as Record<string, string>)) literals.set(name, literal);
       }
     }
