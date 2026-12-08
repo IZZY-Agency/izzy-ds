@@ -318,9 +318,6 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     const variant = capitalized(options.variant);
     const budget = new ReadBudget(deps.limits); // one for the run: both engines' folders and every screenshot
 
-    let choice: EmulatorChoice | null = null;
-    if (inCi) choice = await chooseEmulator(deps.run, deps.env, gradleDir);
-
     const jvmArgs = [
       ...gradle.args,
       `${options.module}:compareRoborazzi${variant}`,
@@ -358,6 +355,28 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       } else if (jvm.gallery === null) {
         jvmFailure = `the JVM run wrote no gallery-*.json for run "${runId}", so the gallery entries are unknown (a kit with an empty gallery writes an empty list); update the kit (izzy-ds adopt proposes it) and run the check again`;
       }
+    }
+
+    // ---- what is expected: the specs in scope, and at scope.all the gallery's spec-less entries (screens) ----
+    // Never a plan or a result: those are what the runs did, judged against what each engine was asked for.
+    const galleryEntries = (jvm.gallery === null ? [] : [...jvm.gallery]).map((g) => JSON.parse(g) as [string, string]);
+    const galleryProblems: string[] = [];
+    if (scope.all && jvmFailure === null) {
+      for (const [component, state] of galleryEntries) {
+        if (specByName.has(component)) continue; // a spec's states are expected from the spec; a state it lacks is judged below
+        if (SPEC_NAME.test(component)) add(component, state);
+        else galleryProblems.push(`${component}/${state}: the gallery lists a screen whose name can't be a unit id (letters, digits, "-" and "_")`);
+      }
+    }
+    const inGalleryKey = (k: string) => {
+      const [component, state] = JSON.parse(k) as [string, string, string];
+      return jvm.gallery?.has(entryKey(component, state)) ?? false;
+    };
+    // The emulator is asked for every expected unit the gallery lists. With none, no adb and no connected run; after a
+    // failed JVM run the gallery is unknown, so a missing device is still reported.
+    let choice: EmulatorChoice | null = null;
+    if (inCi && (jvmFailure !== null || [...expected.keys()].some(inGalleryKey))) {
+      choice = await chooseEmulator(deps.run, deps.env, gradleDir);
     }
 
     let emuFailure: string | null = null;
@@ -403,22 +422,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       emuFailure = 'not run, because the JVM render run failed and the gallery list comes from it';
     }
 
-    // ---- what is expected: the specs in scope, and at scope.all the gallery's spec-less entries (screens) ----
-    // Never a plan or a result: those are what the runs did, judged against what each engine was asked for.
     const extraUnits = new Map<string, CheckUnitResult>();
-    const engineProblems = { jvm: [...jvm.problems], emulator: [...emu.problems] };
-    const galleryEntries = (jvm.gallery === null ? [] : [...jvm.gallery]).map((g) => JSON.parse(g) as [string, string]);
-    if (scope.all && jvmFailure === null) {
-      for (const [component, state] of galleryEntries) {
-        if (specByName.has(component)) continue; // a spec's states are expected from the spec; a state it lacks is judged below
-        if (SPEC_NAME.test(component)) add(component, state);
-        else engineProblems.jvm.push(`${component}/${state}: the gallery lists a screen whose name can't be a unit id (letters, digits, "-" and "_")`);
-      }
-    }
-    const inGalleryKey = (k: string) => {
-      const [component, state] = JSON.parse(k) as [string, string, string];
-      return jvm.gallery?.has(entryKey(component, state)) ?? false;
-    };
+    const engineProblems = { jvm: [...jvm.problems, ...galleryProblems], emulator: [...emu.problems] };
     // what each engine was asked to produce: the JVM every expected unit of a jvm-engine configuration; the emulator
     // every expected unit the gallery lists
     const asked = {

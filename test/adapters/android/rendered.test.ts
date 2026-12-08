@@ -856,6 +856,19 @@ describe('runAndroidRendered', () => {
       expect(out.filter((u) => u.outcome === 'error')).toEqual([]);
     });
 
+    it('in CI with an empty gallery nothing is asked of the emulator: no adb, no connected run, no emulator error (Q09)', async () => {
+      const devices = 'List of devices attached\n\n'; // adb's listing with no device
+      for (const specs of [[], [BUTTON]]) {
+        const root = project();
+        const units = specs.length === 0 ? [] : fullUnits('pr');
+        const f = fakeRunner(root, { jvm: { units, gallery: [] }, devices });
+        const out = await runAndroidRendered(ctx(root, { specs }), { run: f.run, env: CI, runId: 'r1' });
+        expect(f.calls.map((c) => c.args.find((a) => a.includes(':'))?.split(':').pop())).toEqual(['compareRoborazziDebug']);
+        expect(out.filter((u) => u.outcome === 'error')).toEqual([]);
+        expect(out.filter((u) => u.outcome === 'pass')).toHaveLength(units.length);
+      }
+    });
+
     it('a plan that leaves out one configuration of a preview it rendered is an error, not the no-preview gap', async () => {
       const root = project();
       const units = fullUnits('pr').filter((u) => !(u.state === 'disabled' && u.key === PR_KEY));
