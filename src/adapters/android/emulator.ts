@@ -63,10 +63,12 @@ export async function hasOnlineDevice(run: Runner, env: NodeJS.ProcessEnv, cwd: 
   return r.code === 0 && parseAdbDevices(r.stdout).some((d) => d.state === 'device');
 }
 
-export type EmulatorChoice =
-  | { kind: 'device'; serial: string; serverStarted: string | null } // serverStarted: the note to show, when adb devices started the server
+/** Whatever the choice, `serverStarted` is the note to show once when `adb devices` started the server, else null. */
+export type EmulatorChoice = { serverStarted: string | null } & (
+  | { kind: 'device'; serial: string }
   | { kind: 'none'; detail: string } // no device to use: an error
-  | { kind: 'not-emulator'; detail: string }; // the one online device is not an emulator: not-run
+  | { kind: 'not-emulator'; detail: string } // the one online device is not an emulator: not-run
+);
 
 /** Whether `serial` names an emulator: `emulator-<port>`, as adb names one (see the formats above). */
 export const isEmulatorSerial = (serial: string): boolean => /^emulator-[0-9]+$/.test(serial);
@@ -84,33 +86,33 @@ const BOOT = 'boot the API 35 emulator before izzy-ds check runs (in GitHub Acti
 export async function chooseEmulator(run: Runner, env: NodeJS.ProcessEnv, cwd: string, timeoutMs: number = ADB_TIMEOUT_MS): Promise<EmulatorChoice> {
   const adb = adbCommand(env);
   const listed = await run(adb, ['devices'], { cwd, timeoutMs, env });
+  const serverStarted = SERVER_STARTED.test(listed.stderr) ? startedNote(adb) : null;
+  const none = (detail: string): EmulatorChoice => ({ kind: 'none', detail, serverStarted });
   if (listed.code !== 0) {
-    return { kind: 'none', detail: `${adb} devices failed (${listed.timedOut ? 'timed out' : `exit ${listed.code ?? 'none'}`}): ${tail(listed.stderr || listed.stdout)}; install the Android SDK platform-tools and set ANDROID_HOME` };
+    return { kind: 'none', serverStarted, detail: `${adb} devices failed (${listed.timedOut ? 'timed out' : `exit ${listed.code ?? 'none'}`}): ${tail(listed.stderr || listed.stdout)}; install the Android SDK platform-tools and set ANDROID_HOME` };
   }
   const devices = parseAdbDevices(listed.stdout);
-  const started = SERVER_STARTED.test(listed.stderr) ? startedNote(adb) : null;
-  const withStarted = (detail: string) => (started === null ? detail : `${detail}\n${started}`);
   const wanted = (env['ANDROID_SERIAL'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const online = devices.filter((d) => d.state === 'device' && (wanted.length === 0 || wanted.includes(d.serial)));
   if (online.length === 0) {
     const seen = devices.length === 0 ? 'adb lists no device' : `adb lists ${devices.map((d) => `${d.serial} ${d.state}`).join(', ')}`;
     const narrowed = wanted.length > 0 ? ` (ANDROID_SERIAL=${wanted.join(',')})` : '';
-    return { kind: 'none', detail: withStarted(`no device is online for the accessibility run${narrowed}: ${seen}; ${BOOT}`) };
+    return none(`no device is online for the accessibility run${narrowed}: ${seen}; ${BOOT}`);
   }
   if (online.length > 1) {
-    return { kind: 'none', detail: withStarted(`${online.length} devices are online (${online.map((d) => d.serial).join(', ')}); set ANDROID_SERIAL to the API 35 emulator's serial`) };
+    return none(`${online.length} devices are online (${online.map((d) => d.serial).join(', ')}); set ANDROID_SERIAL to the API 35 emulator's serial`);
   }
   const serial = online[0]!.serial;
   if (!isEmulatorSerial(serial)) {
-    return { kind: 'not-emulator', detail: withStarted(`${serial} is not an emulator (adb names an emulator emulator-<port>); the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}`) };
+    return { kind: 'not-emulator', serverStarted, detail: `${serial} is not an emulator (adb names an emulator emulator-<port>); the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}` };
   }
   const api = await run(adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.sdk'], { cwd, timeoutMs, env });
   const level = api.stdout.trim();
-  if (api.code !== 0) return { kind: 'none', detail: withStarted(`${adb} -s ${serial} shell getprop failed: ${tail(api.stderr || api.stdout)}`) };
+  if (api.code !== 0) return none(`${adb} -s ${serial} shell getprop failed: ${tail(api.stderr || api.stdout)}`);
   if (level !== EMULATOR_API) {
-    return { kind: 'none', detail: withStarted(`${serial} runs API ${level || '(none reported)'}; the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}`) };
+    return none(`${serial} runs API ${level || '(none reported)'}; the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}`);
   }
-  return { kind: 'device', serial, serverStarted: started };
+  return { kind: 'device', serial, serverStarted };
 }
 
 export interface EmulatorRead extends RunFolderRead {

@@ -197,14 +197,34 @@ describe('runAndroidRendered', () => {
     expect(f.calls.some((c) => c.args.some((a) => a.includes(':connected')))).toBe(false);
   });
 
-  it('when adb devices started the adb server, the emulator units say it is left running (R16)', async () => {
+  const physical = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/rendered/adb/devices-physical.stdout'), 'utf8');
+  const a11yError = (u: Unit) => ({ ...u, over: { a11yCompleted: false } });
+  it.each<[string, Partial<Scenario>, string]>([
+    ['pass', {}, 'pass'],
+    ['are errors of the screen', { emu: { units: fullUnits('pr').map(a11yError) } }, 'error'],
+    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, element: 'x', message: 'm' }] } })) } }, 'fail'],
+    ['lose their run', { emuExit: 1 }, 'error'],
+    ['have no device', { devices: 'List of devices attached\n\n' }, 'error'],
+    ['have a physical device', { devices: physical }, 'not-run'],
+  ])('when adb devices started the adb server it is said once, when the emulator units %s (R16, Q14)', async (_name, scenario, outcome) => {
     const root = project();
     const units = fullUnits('pr');
     const devicesStderr = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/rendered/adb/devices-server-started.stderr'), 'utf8');
-    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, devicesStderr });
-    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
-    expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'pass', detail: expect.stringMatching(/started the adb server.*left running/s) });
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, devicesStderr, ...scenario });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    const said = out.filter((u) => /started the adb server.*left running/s.test(u.detail ?? ''));
+    expect(said).toHaveLength(1);
+    expect(said[0]!.outcome).toBe(outcome);
+    expect(said[0]!.unit).toMatch(/#a11y$|^android:rendered:emulator$/);
     expect(f.calls.filter((c) => c.cmd.endsWith('adb')).map((c) => c.args.includes('kill-server'))).not.toContain(true);
+  });
+
+  it('it is said once too when the JVM run failed and no emulator unit was answered (Q14)', async () => {
+    const root = project();
+    const devicesStderr = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/rendered/adb/devices-server-started.stderr'), 'utf8');
+    const f = fakeRunner(root, { jvmExit: 1, devicesStderr });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    expect(out.filter((u) => /started the adb server/.test(u.detail ?? ''))).toHaveLength(1);
   });
 
   it('a wrapper that is not a regular executable file stops the run before the run folder and adb (R19)', async () => {

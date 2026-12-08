@@ -85,7 +85,8 @@ describe('adb', () => {
     const found = await chooseEmulator(fakeAdb(stdout('devices-emulator.stdout'), {}, started).run, {}, '.', 1000);
     expect(found).toMatchObject({ kind: 'device', serial: 'emulator-5554', serverStarted: expect.stringMatching(/started the adb server.*left running.*set-up/s) });
     const none = await chooseEmulator(fakeAdb(stdout('devices-none.stdout'), {}, started).run, {}, '.', 1000);
-    expect(none).toMatchObject({ kind: 'none', detail: expect.stringMatching(/no device is online.*started the adb server.*left running/s) });
+    expect(none).toMatchObject({ kind: 'none', detail: expect.stringMatching(/no device is online/), serverStarted: expect.stringMatching(/started the adb server.*left running/s) });
+    expect((none as { detail: string }).detail).not.toMatch(/started the adb server/); // said beside the answer, once (Q14)
     const quiet = await chooseEmulator(fakeAdb(stdout('devices-emulator.stdout')).run, {}, '.', 1000);
     expect(quiet).toEqual({ kind: 'device', serial: 'emulator-5554', serverStarted: null });
   });

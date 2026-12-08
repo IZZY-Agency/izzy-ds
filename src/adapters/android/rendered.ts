@@ -483,6 +483,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
     // ---- one answer per expected unit ----
     const moduleAbs = path.join(root, record.ok ? record.projectDir : '.');
+    const emulatorUnits = new Set<string>(); // the unit ids the emulator side answers
     const answer = async (e: Expected, check: Check): Promise<CheckUnitResult> => {
       const unit = id({ ...e, config: e.config.config }, check);
       const err = (detail: string) => errorUnit(unit, `${e.component}/${e.state} at ${e.config.key}: ${detail}`, requires);
@@ -582,17 +583,17 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       // the gallery decides a11y units and emulator-engine screenshots
       if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
       if (!inCi) return notRun(check === 'a11y' ? localAtf(jvm.results.get(key)) : 'emulator-only configuration');
+      emulatorUnits.add(unit);
       if (choice?.kind === 'none') return err(choice.detail);
       if (choice?.kind === 'not-emulator') return notRun(choice.detail);
       if (emuFailure !== null) return err(emuFailure);
-      const emuPass = (): CheckUnitResult => (choice?.kind === 'device' && choice.serverStarted !== null ? { ...pass(), detail: choice.serverStarted } : pass());
       const r = resultFrom(emu, 'emulator');
       if (typeof r === 'string') return err(r);
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
         const folder = emu.folder!;
         const shot = await screenshotFile(root, folder, r.screenshot.path, budget);
-        return shot.ok ? emuPass() : err(shot.detail);
+        return shot.ok ? pass() : err(shot.detail);
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       if (r.a11y === null) return err('the emulator run wrote no ATF results (a11y is null), so nothing was checked');
@@ -605,7 +606,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (r.a11y.length > 0 && r.a11y.every((a) => a.type === 'SUPPRESSED')) {
         return notRun(`every result ATF reported on the screen was suppressed (${r.a11y.length}), so nothing on it is verified; review the kit's ATF suppressions`);
       }
-      return emuPass();
+      return pass();
     };
 
     const out: CheckUnitResult[] = [];
@@ -621,6 +622,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     runUnit(JVM_UNIT, 'JVM', jvmFailure, engineProblems.jvm);
     if (choice?.kind === 'none') out.push(errorUnit(EMULATOR_UNIT, choice.detail, requires));
     runUnit(EMULATOR_UNIT, 'emulator', emuStarted ? emuFailure : null, engineProblems.emulator);
+    // A server adb devices started is said once, whatever the emulator checks answered. A report has no other place for a
+    // note than a unit's detail, and shows it for an error or a not-run unit: the emulator run's own unit first, then one
+    // the emulator side answered, then (the JVM run failed) any.
+    const note = choice?.serverStarted;
+    if (note !== null && note !== undefined) {
+      const shown = (u: CheckUnitResult) => u.outcome === 'error' || u.outcome === 'not-run';
+      const mine = out.filter((u) => emulatorUnits.has(u.unit));
+      const at = out.find((u) => u.unit === EMULATOR_UNIT) ?? mine.find(shown) ?? mine[0] ?? out.find(shown) ?? out[0];
+      if (at !== undefined) at.detail = at.detail === undefined ? note : `${at.detail}\n${note}`;
+    }
     const over = budget.exceeded();
     if (over !== null) out.push(errorUnit(BUDGET_UNIT, withHint(over, 'remove what does not belong to the run from the module (the kit writes one result and one PNG per unit)'), requires));
     return out;
