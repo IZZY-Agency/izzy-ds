@@ -1,0 +1,194 @@
+import Foundation
+import SnapshotTesting
+import Testing
+import XCTest
+@testable import IzzyDSUITestKit
+
+// test input: every frame, identifier and label below is made up for the test.
+private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false) -> ElementInfo {
+    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl)
+}
+
+@Suite struct TargetSize {
+    @Test func aFullSizeButtonPasses() {
+        #expect(targetSizeIssues([info(.button, 44, 44)], minTarget: 44).isEmpty)
+    }
+
+    @Test func aNarrowButtonFails() {
+        let issues = targetSizeIssues([info(.button, 30, 44, label: "test input")], minTarget: 44)
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "30×44 pt is under 44×44 pt", element: "button:test input")])
+    }
+
+    @Test func staticTextIsNotActionable() {
+        #expect(targetSizeIssues([info(.staticText, 20, 20)], minTarget: 44).isEmpty)
+    }
+
+    @Test func aRegisteredCustomControlIsChecked() {
+        let issues = targetSizeIssues([info(.other, 40, 40, id: "ds.control.chip")], minTarget: 44)
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "40×40 pt is under 44×44 pt", element: "ds.control.chip")])
+    }
+
+    @Test func partsOfASystemControlAreExempt() {
+        #expect(targetSizeIssues([info(.button, 20, 20, inSystemControl: true)], minTarget: 44).isEmpty)
+    }
+
+    @Test func aLargerMinimumApplies() {
+        let issues = targetSizeIssues([info(.button, 44, 44, id: "test-input")], minTarget: 48)
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "44×44 pt is under 48×48 pt", element: "test-input")])
+    }
+
+    @Test func linksAndTextFieldsAreActionable() {
+        let types: [XCUIElement.ElementType] = [.link, .textField, .secureTextField, .searchField]
+        #expect(targetSizeIssues(types.map { info($0, 20, 20) }, minTarget: 44).count == 4)
+    }
+
+    // T01: a stock control is exempt itself, not only its parts, whatever its identifier
+    @Test func aStockSwitchIsExemptEvenWithARegisteredIdentifier() {
+        let issues = targetSizeIssues([
+            info(.switch, 51, 31, id: "ds.control.test-input-switch"),
+            info(.other, 51, 31, id: "ds.control.test-input-custom"),
+        ], minTarget: 44)
+        #expect(issues.map(\.element) == ["ds.control.test-input-custom"])
+    }
+
+    // T14: no trapping conversion, whatever the size
+    @Test func hugeAndOddSizesFormatWithoutTrapping() {
+        #expect(points(1e20) == "100000000000000000000")
+        #expect(points(-3) == "-3")
+        #expect(points(44) == "44")
+        #expect(points(0.004) == "0")
+    }
+
+    @Test func fractionalPointsKeepTwoDecimals() {
+        let issues = targetSizeIssues([info(.button, 43.5, 44.333_333, id: "test-input")], minTarget: 44)
+        #expect(issues.map(\.message) == ["43.5×44.33 pt is under 44×44 pt"])
+    }
+}
+
+/// A test double for the snapshot tree `app.snapshot()` returns.
+@MainActor
+private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
+    let elementType: XCUIElement.ElementType
+    let identifier: String
+    let label: String
+    let frame: CGRect
+    let children: [any XCUIElementSnapshot]
+    init(_ type: XCUIElement.ElementType, id: String = "", label: String = "", size: CGFloat = 20, _ children: [FakeSnapshot] = []) {
+        self.elementType = type
+        self.identifier = id
+        self.label = label
+        self.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        self.children = children
+    }
+    var value: Any? { nil }
+    var title: String { "" }
+    var isEnabled: Bool { true }
+    var horizontalSizeClass: XCUIElement.SizeClass { .unspecified }
+    var verticalSizeClass: XCUIElement.SizeClass { .unspecified }
+    var placeholderValue: String? { nil }
+    var isSelected: Bool { false }
+    var hasFocus: Bool { false }
+    var dictionaryRepresentation: [XCUIElement.AttributeName: Any] { [:] }
+}
+
+@Suite struct ElementSnapshotMapping {
+    @Test @MainActor func marksTheChildrenOfASystemControl() {
+        let tree = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.segmentedControl, size: 40, [
+                FakeSnapshot(.button, id: "test-input-a"),
+                FakeSnapshot(.button, id: "test-input-b"),
+            ]),
+            FakeSnapshot(.button, id: "test-input-c"),
+        ])
+        let infos = elementInfos(tree)
+        #expect(infos.map(\.identifier) == ["", "", "test-input-a", "test-input-b", "test-input-c"])
+        #expect(infos.map(\.inSystemControl) == [false, false, true, true, false])
+        #expect(targetSizeIssues(infos, minTarget: 44).map(\.element) == ["test-input-c"])
+    }
+
+    @Test @MainActor func everySystemControlTypeExemptsItsDescendants() {
+        let types: [XCUIElement.ElementType] = [.switch, .toggle, .slider, .stepper, .segmentedControl, .picker, .pickerWheel, .datePicker]
+        for type in types {
+            let tree = FakeSnapshot(type, size: 40, [FakeSnapshot(.other, [FakeSnapshot(.button)])])
+            #expect(elementInfos(tree).map(\.inSystemControl) == [false, true, true], "\(type.rawValue)")
+        }
+    }
+}
+
+@Suite struct AuditRuleNames {
+    @Test func namesEveryDocumentedAuditType() {
+        #expect(auditRuleName(.contrast) == "ios/a11y-contrast")
+        #expect(auditRuleName(.elementDetection) == "ios/a11y-element-detection")
+        #expect(auditRuleName(.hitRegion) == "ios/a11y-hit-region")
+        #expect(auditRuleName(.sufficientElementDescription) == "ios/a11y-sufficient-element-description")
+        #expect(auditRuleName(.dynamicType) == "ios/a11y-dynamic-type")
+        #expect(auditRuleName(.textClipped) == "ios/a11y-text-clipped")
+        #expect(auditRuleName(.trait) == "ios/a11y-trait")
+        // .action and .parentChild exist only in the macOS SDK (XCUIAccessibilityAuditTypes.h): an iOS audit never runs them
+        #expect(auditRuleName(XCUIAccessibilityAuditType(rawValue: 1 << 32)) == "ios/a11y-raw-4294967296")
+        #expect(auditRuleName(XCUIAccessibilityAuditType(rawValue: 1 << 33)) == "ios/a11y-raw-8589934592")
+    }
+
+    @Test func anUnknownTypeKeepsItsRawValue() {
+        #expect(auditRuleName(XCUIAccessibilityAuditType(rawValue: 1 << 20)) == "ios/a11y-raw-1048576")
+        #expect(auditRuleName([.contrast, .trait]) == "ios/a11y-raw-262145")
+    }
+}
+
+@Suite struct AuditSelection {
+    @Test func theSystemTextSizeGetsTheFullAudit() {
+        #expect(auditTypes(expectedCanvas: "izzy-ds.canvas|scheme=light|contrast=standard|size=large|dir=ltr|fonts=ok") == .all)
+    }
+
+    @Test func aPinnedTextSizeLeavesOutDynamicType() {
+        let types = auditTypes(expectedCanvas: "izzy-ds.canvas|scheme=dark|contrast=increased|size=accessibility5|dir=rtl|fonts=ok")
+        #expect(types == XCUIAccessibilityAuditType.all.subtracting(.dynamicType))
+        #expect(!types.contains(.dynamicType))
+        #expect(types.contains(.contrast))
+    }
+
+    @Test func everyNameInAuditsHasARuleAndEveryRuleHasAName() {
+        // one table names a type in the report's `audits` and in a finding's rule id, so the two can't drift
+        #expect(auditTypeTable.count == 7)
+        for (bit, name) in auditTypeTable {
+            let type = XCUIAccessibilityAuditType(rawValue: bit)
+            #expect(auditNames(type) == [name])
+            #expect(auditRuleName(type) == "ios/a11y-\(name)")
+        }
+        #expect(auditNames(.all) == auditTypeTable.map(\.name))
+    }
+
+    @Test func theReportNamesTheTypesThatRan() {
+        #expect(auditNames(.all) == ["contrast", "element-detection", "hit-region", "sufficient-element-description", "dynamic-type", "text-clipped", "trait"])
+        #expect(auditNames(XCUIAccessibilityAuditType.all.subtracting(.dynamicType)) == ["contrast", "element-detection", "hit-region", "sufficient-element-description", "text-clipped", "trait"])
+        #expect(auditNames([.contrast]) == ["contrast"])
+    }
+}
+
+@Suite struct CanvasMatch {
+    let expected = "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok"
+
+    @Test func theSameCanvasIsApplied() {
+        #expect(checkCanvas(expected: expected, got: expected) == .applied(missingFonts: []))
+    }
+
+    @Test func missingFontsAreAnIssueNotAMismatch() {
+        let got = "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=missing:Test Sans A,Test Sans B"
+        #expect(checkCanvas(expected: expected, got: got) == .applied(missingFonts: ["Test Sans A", "Test Sans B"]))
+        #expect(fontIssues(["Test Sans A"]) == [IzzyDSUITestKit.Issue(rule: "ios/font-not-registered", message: "Test Sans A is not in UIFont.familyNames", element: "Test Sans A")])
+    }
+
+    @Test func anotherTraitIsAMismatch() {
+        let got = "izzy-ds.canvas|state=Button/disabled|scheme=light|contrast=standard|size=accessibility5|dir=rtl|fonts=ok"
+        #expect(checkCanvas(expected: expected, got: got) == .notApplied(detail: "gallery config not applied: expected \(expected), got \(got)"))
+    }
+
+    @Test func anUnknownStateOrNoCanvasIsAMismatch() {
+        #expect(checkCanvas(expected: expected, got: "izzy-ds.canvas|unknown-state") == .notApplied(detail: "gallery config not applied: expected \(expected), got izzy-ds.canvas|unknown-state"))
+        #expect(checkCanvas(expected: expected, got: nil) == .notApplied(detail: "gallery config not applied: expected \(expected), got no canvas within 15 s"))
+    }
+
+    @Test func theWaitMatchesEverythingBeforeTheFonts() {
+        #expect(canvasPrefix(expected) == "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=")
+    }
+}
