@@ -10,7 +10,7 @@ import {
   parseAdbDevices,
 } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
-import { unitKey } from '../../../src/adapters/android/render-results.js';
+import { resultFile, unitKey } from '../../../src/adapters/android/render-results.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const ADB = path.resolve(import.meta.dirname, '../../fixtures/android/rendered/adb');
@@ -90,9 +90,9 @@ describe('collectEmulatorResults', () => {
 
   it("reads only this run's folder; an earlier run's folder beside it is never read", async () => {
     const root = tempDir('izzy-emu-');
-    put(root, `${device}/izzy-ds/e1/Button.default.izzy.dark.ltr.default.en.json`, res('e1'));
+    put(root, `${device}/izzy-ds/e1/${resultFile('Button', 'default', 'izzy.dark.ltr.default.en')}`, res('e1'));
     put(root, `${device}/izzy-ds/e1/planned-u.json`, { version: 1, run: 'e1', engine: 'emulator', planned: [{ component: 'Button', state: 'default', matrixKey: 'izzy.dark.ltr.default.en' }] });
-    put(root, `${device}/izzy-ds/e2/Button.default.izzy.dark.ltr.default.en.json`, res('e2'));
+    put(root, `${device}/izzy-ds/e2/${resultFile('Button', 'default', 'izzy.dark.ltr.default.en')}`, res('e2'));
     const got = await collectEmulatorResults(root, 'app/build', 'debug', 'e2');
     expect(got.results.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.run).toBe('e2');
     expect(got.planned).toBeNull();
@@ -121,7 +121,7 @@ describe('collectEmulatorResults reads only the chosen variant and one device fo
   it('another variant holding this run id is never read', async () => {
     const root = tempDir('izzy-emu-');
     put(root, `${conn('release', 'Pixel_API_35')}/planned-1.json`, plan);
-    put(root, `${conn('release', 'Pixel_API_35')}/results/a.json`, res);
+    put(root, `${conn('release', 'Pixel_API_35')}/${resultFile('Button', 'default', 'k')}`, res);
     const read = await collectEmulatorResults(root, 'app/build', 'debug', 'r1');
     expect(read.folder).toBeNull();
     expect(read.results.size).toBe(0);
@@ -132,7 +132,7 @@ describe('collectEmulatorResults reads only the chosen variant and one device fo
     const root = tempDir('izzy-emu-');
     for (const d of ['Pixel_API_35', 'Other_API_35']) {
       put(root, `${conn('debug', d)}/planned-1.json`, plan);
-      put(root, `${conn('debug', d)}/results/a.json`, res);
+      put(root, `${conn('debug', d)}/${resultFile('Button', 'default', 'k')}`, res);
     }
     const read = await collectEmulatorResults(root, 'app/build', 'debug', 'r1');
     expect(read.folder).toBeNull();
@@ -143,7 +143,7 @@ describe('collectEmulatorResults reads only the chosen variant and one device fo
   it("the one device folder's own plan and results are read", async () => {
     const root = tempDir('izzy-emu-');
     put(root, `${conn('debug', 'Pixel_API_35')}/planned-1.json`, plan);
-    put(root, `${conn('debug', 'Pixel_API_35')}/results/a.json`, res);
+    put(root, `${conn('debug', 'Pixel_API_35')}/${resultFile('Button', 'default', 'k')}`, res);
     const read = await collectEmulatorResults(root, 'app/build', 'debug', 'r1');
     expect(read.folder).toBe(conn('debug', 'Pixel_API_35'));
     expect(read.results.has(unitKey('Button', 'default', 'k'))).toBe(true);

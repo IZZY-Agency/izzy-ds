@@ -5,15 +5,16 @@
 // A run's folder holds only what that run wrote:
 // - the JVM run: `<izzyds.out>/<izzyds.run>/`, a folder the rendered stage makes fresh before Gradle starts;
 // - the emulator run: `…/connected_android_test_additional_output/**/izzy-ds/<izzyds.run>/`, as AGP pulls it.
-// In it: `planned-<anything>.json` and `gallery-<anything>.json` at the top, and one result `.json` per unit anywhere
-// else in the tree. A result is believed only when it parses, matches the strict schema and names this run and this
-// engine; anything else is an error for the unit it names (or for the run, when it names none). Paths in a result are
+// In it: `planned-<anything>.json` and `gallery-<anything>.json` at the top, and one result per unit at
+// `results/<resultFile name>.json`. A result is believed only when it parses, matches the strict schema, names this run
+// and this engine and lies at the name its own identity gives; anything else is an error for the unit it names (or for
+// the run, when it names none). Paths in a result are
 // untrusted text, used only once they resolve inside the folder they must be in (screenshotFile, reportedRepoFile).
 import type { Dirent } from 'node:fs';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { readBytesCapped, readTextCapped, resolveInside } from '../../core/safe-fs.js';
+import { readBytesCapped, readTextCapped, resolveInside, sha256 } from '../../core/safe-fs.js';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
 
 /** A run id: what -Pizzyds.run carries and the run folder's name. */
@@ -24,6 +25,16 @@ export const ATF_CHECK = /^[A-Za-z][A-Za-z0-9_]*$/;
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_DEPTH = 8;
 const text = z.string().min(1);
+// a part of a unit's identity: no NUL, the separator of resultFile's hash input
+const identity = text.regex(/^[^\u0000]*$/, 'contains NUL');
+
+/**
+ * Where a result goes below its run folder, the same on both engines: `results/<h>.json`, where `<h>` is the first 16
+ * lowercase hex digits of SHA-256 over the UTF-8 bytes of `component NUL state NUL matrixKey`. The name is bounded and
+ * portable (no case clash, no length limit, no separator); the identity itself is read from the JSON only.
+ */
+export const resultFile = (component: string, state: string, matrixKey: string): string =>
+  `results/${sha256(`${component}\u0000${state}\u0000${matrixKey}`).slice('sha256:'.length, 'sha256:'.length + 16)}.json`;
 
 export interface AtfResult {
   check: string;
@@ -91,9 +102,9 @@ export const renderUnitResultSchema = z.strictObject({
   version: z.literal(1),
   run: runSchema,
   engine: engineSchema,
-  component: text,
-  state: text,
-  matrixKey: text,
+  component: identity,
+  state: identity,
+  matrixKey: identity,
   screenshot: z.strictObject({ path: text, roborazzi: verdictSchema.nullable() }).nullable(),
   a11y: z.array(atfResultSchema).nullable(),
   a11yCompleted: z.boolean().nullable(),
@@ -218,6 +229,8 @@ export async function readRunFolder(
       if (r.run !== runId) return problem(kind, unit, `${rel}: written by run "${r.run}", not this run "${runId}"`);
       if (r.engine !== engine) return problem(kind, unit, `${rel}: written by engine "${r.engine}", not "${engine}"`);
       const key = unitKey(r.component, r.state, r.matrixKey);
+      const name = resultFile(r.component, r.state, r.matrixKey);
+      if (rel !== name) return problem(kind, key, `${rel}: not where the kit writes this unit's result (${name}, from its identity)`);
       const first = seen.get(key);
       if (first !== undefined) {
         twice.add(key);
@@ -248,6 +261,7 @@ export async function readRunFolder(
 
   await visit('', 0);
   for (const key of twice) read.results.delete(key);
+  for (const key of read.unitProblems.keys()) read.results.delete(key); // a unit with a file not believed has no answer
   return read;
 }
 

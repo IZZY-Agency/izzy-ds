@@ -9,16 +9,17 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
 - **JVM run** (Task 22's preview tester). The stage makes `<izzyds.out>/<izzyds.run>/` fresh before Gradle starts,
   and the kit writes only there.
   - `planned-<uuid>.json` and `gallery-<uuid>.json` go at the top of that folder.
-  - Results go at `<Component>/<state>/<matrixKey>.json`, or anywhere else below the folder. Only top-level
-    `planned-*` and `gallery-*` names are special; every other `.json` is read as a result.
-  - The PNG of this run's capture goes inside the folder too, for example
-    `screenshots/<Component>/<state>/<matrixKey>.png`.
+  - Each result goes at `results/<h>.json` (the file name rule below). Only top-level `planned-*`, `gallery-*` and
+    `module.json` names are special; every other `.json` is read as a result, and one not at its own name is an error
+    for the unit it names.
+  - The PNG of this run's capture goes inside the folder too, for example `screenshots/<h>.png`.
 - **Emulator run** (Task 24). `TestStorage` paths are `izzy-ds/<izzyds.run>/planned-<uuid>.json`, results and PNGs
   below `izzy-ds/<izzyds.run>/`. The stage reads only
   `<buildDir>/outputs/connected_android_test_additional_output/<variant>AndroidTest/connected/<device>/izzy-ds/<run>/`,
   for the selected variant, with `<buildDir>` from the run record. Exactly one `<device>` folder may hold the run (AGP
   names it after the device, and `ANDROID_SERIAL` limits the run to the device the stage chose); more is an error.
   A result counts only with a plan in its own folder.
+  - Results follow the same file name rule, `izzy-ds/<izzyds.run>/results/<h>.json`.
   - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
     (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
     wrong pass.
@@ -26,6 +27,14 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
   and every file must name that id; so no file older than the run can be in it, and no modification time is read. The
   folder's device and inode are taken when it is made and checked before it is read and before it is removed; a folder
   replaced or made a link is not read, and one that can't be removed is an `android:rendered:run-folder` error.
+
+## File name rule (both engines)
+
+A result's file is `results/<h>.json`, where `<h>` is the first 16 lowercase hex digits of the SHA-256 of the UTF-8
+bytes of `component`, a NUL (U+0000), `state`, a NUL, `matrixKey`. So the name is short, portable and the same on a
+case-insensitive file system (`Button` and `BUTTON` get different names), whatever the length of the identity. The
+identity is read from the JSON only, and an identity holding a NUL is refused. The example result is
+`results/2dd75bcc82680353.json`: `Button`, `disabled`, `izzy.dark.rtl.largest.ar-XB`.
 
 ## Run record (`module.json`)
 
@@ -50,8 +59,8 @@ the CLI. Unknown keys are refused.
 | `version` | `1` | Any other version is refused. |
 | `run` | `izzyds.run` | Must equal this run's id. It matches `^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`. |
 | `engine` | `"jvm"` or `"emulator"` | Must be the engine that wrote it. |
-| `component`, `state` | string | The `@DsState` / gallery entry. |
-| `matrixKey` | string | Always `MatrixConfig.key`. |
+| `component`, `state` | string | The `@DsState` / gallery entry. No NUL. |
+| `matrixKey` | string | Always `MatrixConfig.key`. No NUL. |
 | `screenshot` | object or `null` | `path` is this run's capture, relative to the run folder. It must resolve to a `.png` inside the folder. A link or a path outside is an error. The file must be a whole PNG: the signature, an `IHDR` chunk first with a non-zero width and height, and the `IEND` chunk at the end; at most 16 MiB. `capture.png` beside this README is a real one. |
 | `screenshot.roborazzi` | object or `null` | The JVM run's verdict, copied from Roborazzi's `CaptureResult`. It is `null` on the emulator. |
 | `roborazzi.type` | `"added"`, `"changed"`, `"unchanged"` or `"recorded"` | `CaptureResult.type`. |

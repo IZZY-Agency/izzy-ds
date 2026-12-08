@@ -11,7 +11,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { RUN_ID, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { EMULATOR_UNIT, JVM_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -76,7 +76,7 @@ function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emula
       a11y: [], a11yCompleted: true, a11yChecksRun: 12, pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
       ...u.over,
     };
-    writeJson(path.join(dir, 'results', u.component, u.state, `${u.key}.json`), result);
+    writeJson(path.join(dir, resultFile(u.component, u.state, u.key)), result);
   }
 }
 
