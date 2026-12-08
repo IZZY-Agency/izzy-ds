@@ -1407,6 +1407,15 @@ export const androidAdapter: Adapter<AndroidOptions>;
 
 `renderKitCatalog(compat)` writes a `[versions]` entry for each compat key the kit uses (`roborazzi`, `robolectric`, `accessibility-test-framework`, `composable-preview-scanner`, `compose-lint-checks`, `kotlin`, `android-gradle-plugin-api`), plus fixed constants in `kit-catalog.ts` taken from Global Constraints for the libraries `compat.json` doesn't pin: `junit` `4.13.2`, `androidx-test-ext-junit` `1.3.0`, `androidx-test-runner` `1.7.0`, `androidx-test-services` `1.6.0`. Task 7's `androidToolVersions` reads `kotlin` and `android-gradle-plugin-api` back from the installed copy, so a stale kit is a compat `error`.
 
+> **2026-12-08 (android-kit): the kit catalog, built ahead of the rest of this task.** `kit-catalog.ts` exports `KIT_COMPAT_KEYS` and `KIT_CATALOG_CONSTANTS` beside `kitFiles` and `renderKitCatalog`. The catalog also has a `[libraries]` table (one `version.ref` entry per library the kit builds against or adds to an app), which the kit build reads; `parseVersionCatalog` reads only `[versions]`. A compat value that is not a plain version, a missing key, a malformed `kit-files.json` or a glob that matches no file is an error naming it. `compose-rules` stays with Task 8's worker.
+
+> **2026-12-08 (review of PR #112): what the rest of Task 11 needs from the kit.**
+> - The install adds `androidTestImplementation(platform(<the app's Compose BOM>))` to the module, with the BOM its `implementation` dependencies use: the kit never picks the app's Compose version, and without the line an emulator run fails with the kit's message naming it.
+> - For the guide: a library module that publishes its debug variant ships the gallery classes; publish release.
+> - The kit needs the Android Gradle plugin 9.2.0 or a later 9.x; detection and the guide say so before the build does.
+> - A project that already uses Roborazzi must be on at least the kit's version for rendered runs; detection and the guide say so.
+> - Step 9's `.gitignore` block also needs `.izzy-ds/android/.kotlin/`: building the included kit writes that folder beside `build/` and `.gradle/`.
+
 **Install steps, in order:**
 1. `create` each kit file at `.izzy-ds/android/<path>` (owner `kit`, `source: 'native-dist/android/kit/<path>'`, the package-relative path Plan 3's integrity check compares against the native manifest). Also `create` `.izzy-ds/android/gradle/libs.versions.toml` = `renderKitCatalog(compat)`. It is rendered rather than copied, so it has no `source`.
 2. `integrate` `<gradleRoot>/settings.gradle.kts`, or Groovy `settings.gradle`: add `includeBuild("<rel>/.izzy-ds/android")` as the first line of `pluginManagement { }`, creating the block if it is absent. Skip the step if the line is present.
@@ -1926,6 +1935,23 @@ git commit -m "feat(native-android): add the detekt 2.0 engine for files 1.23.8 
 
 ### Task 17: Kit Gradle plugin and gallery sources
 
+> **2026-12-08 (review of PR #112): the plugin's modes as built.** They replace the always-on wiring this task describes.
+> - **Ordinary build** (no izzy-ds property): the generated tokens on every variant; the gallery's API, activity, resources and `activity-compose` on debug; the `izzyDs` extension, `izzyDsDiagnostics` and the detekt wiring. No Roborazzi, preview tests, test dependencies, test source sets, runner argument, `Test` task change or Lint change.
+> - **JVM run** (`-Pizzyds.run=<id>`): Roborazzi, preview tests, Robolectric with resources, the test libraries and sources and the run properties, for the debug unit test only, which is never up to date or cached. `pseudoLocales` is set on debug only in a run.
+> - **Emulator run** (`-Pandroid.testInstrumentationRunnerArguments.izzyds.run=<id>`): the androidTest libraries, sources, assets and test-storage argument, for debug only.
+> - **Lint audit** (`-Pizzyds.lint=true`, with `izzyds.lintChecks`, `izzyds.lintOut`, `izzyds.composeLints`): the requested ids are checked whatever the module set, and only a report of this invocation is exported.
+> - **Records:** a run with `-Pizzyds.out` writes `<izzyds.out>/<izzyds.run>/module.json` (`version`, `run`, `module`, `projectDir`, `buildDir`); an export writes `<izzyds.lintOut>.run.json` (`version`, `module`, `variant`, `checks`, `composeLints`). The exported report holds absolute paths.
+> - **Android Gradle plugin:** 9.2.0 or a later 9.x, checked when the plugin is applied.
+> - **Roborazzi:** the kit only prefers its version, so a project that declares Roborazzi keeps its own. A project that already uses Roborazzi must be on at least the kit's version for rendered runs; a run on an older one fails before any task, naming both versions and the line to change.
+> - **Task 22 ships the tester** (`IzzyDsPreviewTester`) a run's generated preview tests name; from then an unfiltered `testDebugUnitTest -Pizzyds.run=<id>` on the fixture must pass.
+
+> **2026-12-08 (second review of PR #112, K01): where Task 11 may request the kit.**
+> - The install requests `agency.izzy.ds.android` only in the `plugins {}` of each module that uses it, never in a parent project, not even with `apply false`. The kit's Roborazzi is on the classpath of whatever project requests it, and Gradle then refuses a child's versioned Roborazzi request in an ordinary build.
+> - Gradle's error names Roborazzi and never izzy-ds, so Task 11's install check must find the kit's id requested in a build file of a project that has child projects and say so with the fix, before a developer meets Gradle's message.
+> - Where the application is the root project and has child modules, the fix is to declare Roborazzi at that root (`id("io.github.takahirom.roborazzi") version "<theirs>" apply false`) and drop the version from the children's requests.
+>
+> **2026-12-08 (second review of PR #112, K03 and K08): the Lint audit.** In an audit the variant's Lint report task always runs, and `izzyDsLintClean<Variant>` removes an earlier export and its record before the variant's build and Lint analysis.
+
 > **2026-12-08 (from Task 9, review 1 of PR #113): the run record.** The plugin writes `<izzyds.out>/<izzyds.run>/module.json`, `{ "version": 1, "run", "module", "projectDir", "buildDir" }`. `module` is the Gradle path; `projectDir` is `Project.projectDir` and `buildDir` is `Project.layout.buildDirectory`, both absolute. It writes the record from a task that runs before the tests, in both run modes: before the unit-test task of `compareRoborazzi<Variant>`, and before `connected<Variant>AndroidTest`. The stage now passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run too. It removes the JVM run's record before that run and requires a fresh one after it. Unknown keys are refused, and both folders must resolve inside the repository. A run without the record is an error.
 
 > **2026-12-08 (from Task 9):** On the variant's unit-test task, the plugin must declare `inputs.property(...)` for `izzyds.run`, `izzyds.out`, `izzyds.tier`, `izzyds.components`, `izzyds.brands` and `izzyds.a11y`, each read from the Gradle property of the same name (`-Pizzyds.run=…`). It must pass each to the test JVM as a system property of the same name. With `izzyds.run` as an input, a new run id always runs the tests, and the build cache never answers for it.
@@ -1996,6 +2022,10 @@ enum class DsInteractionState { Pressed, Focused, Hovered }
   - `withPlugin("dev.detekt")` adds the v2 JAR the same way;
   - if a detekt plugin is applied and neither the Gradle property nor `izzyDs.packageDir` is set, the build fails with a message naming `izzyDs.packageDir`. It never guesses a `node_modules` location.
 - **Kit build:** `kotlin-dsl`, `compileOnly("com.android.tools.build:gradle-api:9.4.1")`, `implementation("io.github.takahirom.roborazzi:roborazzi-gradle-plugin:1.77.0")`, and TestKit for the tests.
+
+> **2026-12-08 (android-kit): Task 17 as built.** (1) The plugin finds its injected `sources/` and the library coordinates through a resource the kit build generates from the catalog (`izzy-ds-kit.properties`: `kitDir` and `lib.<alias>`), so no version is written twice. (2) A missing or unset `tokensDir`, `renderMatrix` or `previewPackages`, or a `packageDir` that is not a folder, fails in `finalizeDsl` with a message naming the `izzyDs.` property and the izzy-ds command (`izzy-ds build` for the generated files). The plugin on a module with neither Android plugin fails naming both. (3) `robolectricConfig` keeps Roborazzi's default `qualifiers` (Pixel4a) and sets only `sdk`: `MapProperty.put` drops the convention's other entries and Gradle 9.7.1 has no `insert`. (4) The tester, `sources/shared` and `sources/androidTest` go to the debug variant's unit-test and androidTest sets only; the Roborazzi plugin still generates preview tests for every variant's unit tests, which find no tester outside debug (Task 22 decides). (5) Unversioned `ui-test-junit4` and `ui-test-junit4-accessibility` on `androidTestImplementation` resolve only when the app also has `androidTestImplementation(platform(<Compose BOM>))`, as Android Studio's Compose template does; the fixture has it, and Task 18's example needs it. (6) The fixtures apply AGP, KGP, the Compose compiler plugin and both detekt Gradle plugins without a version, from the kit build's `fixturePlugins` on TestKit's plugin classpath: a versioned `plugins { }` entry loads a second class loader that can't see AGP's classes. (7) `izzyDsDiagnostics` prints `pseudoLocales` for `debug` only, and `lintBaseline` and `tokensDir` relative to the module. (8) Nothing adds `compose-lint-checks` to `lintChecks`: with `composeLints` on, `-Pizzyds.lintChecks` names ids whose checks the app must bring itself.
+
+> **2026-12-08 (android-kit): the Lint report path for the source stage.** With `-Pizzyds.lint=true`, `-Pizzyds.lintOut=<absolute file>` makes `lint<Variant>` finalized by `izzyDsLintReport<Variant>`, which copies the variant's `SingleArtifact.LINT_XML_REPORT` to that file (its declared output, so a new path runs it again); AGP 9.4.1 deprecates `lint.xmlOutput`, so the kit doesn't set it. The same run sets `absolutePaths = true` beside `checkOnly`, `baseline = null` and `abortOnError = false`. A relative `lintOut`, or one without `izzyds.lint=true`, fails the build naming the property; without `izzyds.lint=true` the kit changes nothing of Lint.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2324,6 +2354,8 @@ git commit -m "feat(example-android): add the five components, their previews an
 ```
 
 ### Task 22: Kit JVM preview tester
+
+> **2026-12-08 (review of PR #112):** the tester ships with this task, and from then an unfiltered `testDebugUnitTest -Pizzyds.run=<id>` on the kit's fixture must pass (its tests filter to their own class today, because the tester does not exist yet). Preview tests and the tester exist only in a JVM run (Task 17's note). Robolectric 4.17 has no `getActivityInfo(ComponentName, ComponentInfoFlags)`, so the gallery activity calls the `Int` overload; keep it, the tester runs that activity.
 
 > **2026-12-08 (review 2 of PR #113):** the stage now walks every PNG chunk (an `IDAT` with data is required, nothing after `IEND`); `component`, `state` and `matrixKey` in results, plans and the gallery must be well-formed Unicode without NUL; an `unchanged` golden must be outside the run folder (the capture or a link to it is an error); the run record's `projectDir` and `buildDir` must exist as folders when the run ends.
 
