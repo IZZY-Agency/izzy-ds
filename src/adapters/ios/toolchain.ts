@@ -1,0 +1,167 @@
+// Finding the tools the iOS adapter runs (Plan 5 Task 1): Xcode's developer dir, SwiftLint, and the Swift checker.
+// Nothing here spawns anything to find a tool: the developer dir comes from the option, then DEVELOPER_DIR, then the
+// fixed default, each checked by file existence; Xcode's version is read from its version.plist. The edit tier spawns
+// only SwiftLint and the checker, never xcode-select, xcodebuild or xcrun.
+import { lstat, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { NativeIntegrityError, verifiedNativePath } from '../../core/native.js';
+import { UnsafePathError, readTextSafe, resolveInside } from '../../core/safe-fs.js';
+import type { IosDeps } from './deps.js';
+import type { IosOptions } from './options.js';
+
+export class IosToolError extends Error {
+  override name = 'IosToolError';
+  readonly tool: string; // 'xcode' | 'swiftlint' | 'checker' | …
+  constructor(tool: string, message: string) {
+    super(message);
+    this.tool = tool;
+  }
+}
+
+/** The Xcode the snapshots are recorded with and compared on (spec §7.3, verified 2026-10-26 on Xcode 27.0). */
+export const PINNED_XCODE = '27.0';
+/** The pinned Xcode's developer dir on the CI image. */
+export const PINNED_DEVELOPER_DIR = `/Applications/Xcode_${PINNED_XCODE}.app/Contents/Developer`;
+export const DEFAULT_DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
+
+// The two files that tell a full Xcode from the Command Line Tools (both verified on Xcode 27.0): SwiftLint needs
+// sourcekitd, and the builds need xcodebuild.
+const XCODE_PARTS = ['usr/bin/xcodebuild', 'Toolchains/XcodeDefault.xctoolchain/usr/lib/sourcekitdInProc.framework'];
+const OPTION = 'platforms.ios.options.developerDir';
+const SET_ONE = `set DEVELOPER_DIR or ${OPTION} to a full Xcode's Contents/Developer folder`;
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The developer dir: `o.developerDir`, else `DEVELOPER_DIR`, else `deps.defaultDeveloperDir`. The first one that is set
+ * (an empty `DEVELOPER_DIR` counts as set) must be an absolute path holding a full Xcode, or this throws: a set but
+ * invalid value never falls through to the next source. The result is canonical (links resolved), so validation,
+ * version.plist and every spawn use the one installation.
+ */
+export async function resolveDeveloperDir(o: Pick<IosOptions, 'developerDir'>, deps: IosDeps): Promise<string> {
+  const env = deps.env.DEVELOPER_DIR;
+  const [source, dir] = o.developerDir !== undefined
+    ? [OPTION, o.developerDir]
+    : env !== undefined
+      ? ['DEVELOPER_DIR', env]
+      : ['the default', deps.defaultDeveloperDir];
+  if (!path.isAbsolute(dir)) throw new IosToolError('xcode', `${source} is ${dir === '' ? 'empty' : `${dir}, not an absolute path`}: ${SET_ONE}`);
+  if (source === 'the default' && !(await exists(dir))) throw new IosToolError('xcode', `no Xcode at ${dir}: ${SET_ONE}`);
+  const real = await realpath(dir).catch(() => null);
+  for (const part of XCODE_PARTS) {
+    if (real === null || !(await exists(path.join(real, part)))) {
+      throw new IosToolError('xcode', `${source} is ${dir}, which is not a full Xcode (no ${part}; the Command Line Tools can't lint or build iOS): ${SET_ONE}`);
+    }
+  }
+  return real!;
+}
+
+/** The environment a tool runs with: `env` without unset variables, and DEVELOPER_DIR. */
+export function toolEnv(developerDir: string, env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined) out[k] = v;
+  out.DEVELOPER_DIR = developerDir;
+  return out;
+}
+
+/** Xcode's version: CFBundleShortVersionString of `<developerDir>/../version.plist` (XML). */
+export async function xcodeVersion(developerDir: string): Promise<string> {
+  let text: string;
+  try {
+    text = await readTextSafe(path.dirname(developerDir), 'version.plist');
+  } catch {
+    throw new IosToolError('xcode', `can't read Xcode's version from ${path.join(path.dirname(developerDir), 'version.plist')}`);
+  }
+  const m = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(text);
+  if (m === null) throw new IosToolError('xcode', `no CFBundleShortVersionString in ${path.join(path.dirname(developerDir), 'version.plist')}`);
+  return m[1]!.trim();
+}
+
+/** The SwiftLint binary the kit-owned tools package resolves (SwiftLintPlugins 0.65.1; universal, verified). */
+export const SWIFTLINT_BIN = '.izzy-ds/ios/tools/.build/artifacts/swiftlintplugins/SwiftLintBinary/SwiftLintBinary.artifactbundle/macos/swiftlint';
+const TOOLS_PACKAGE = '.izzy-ds/ios/tools';
+const VERSION_TIMEOUT_MS = 30_000;
+
+function outcome(r: { code: number | null; signal: string | null; timedOut: boolean; overflowed: boolean }): string {
+  if (r.timedOut) return 'timed out';
+  if (r.overflowed) return 'printed more than it may';
+  return r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;
+}
+
+export async function resolveSwiftLint(root: string, developerDir: string, deps: IosDeps): Promise<{ path: string; version: string }> {
+  let bin: string;
+  try {
+    bin = await resolveInside(root, SWIFTLINT_BIN); // every folder on the way resolved: none may lead outside
+  } catch (err) {
+    if (err instanceof UnsafePathError) throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} resolves outside the repository: run swift package --package-path ${TOOLS_PACKAGE} resolve`);
+    throw err;
+  }
+  let isFile = false;
+  try {
+    isFile = (await lstat(bin)).isFile();
+  } catch {
+    // missing
+  }
+  if (!isFile) {
+    throw new IosToolError('swiftlint', `SwiftLint is not resolved (${SWIFTLINT_BIN}): run swift package --package-path ${TOOLS_PACKAGE} resolve`);
+  }
+  const r = await deps.exec(bin, ['version'], { cwd: root, env: toolEnv(developerDir, deps.env), timeoutMs: VERSION_TIMEOUT_MS });
+  const version = r.stdout.trim();
+  if (r.code !== 0 || r.timedOut || version === '') {
+    throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} version ${outcome(r)}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').at(-1)}`}`);
+  }
+  return { path: bin, version };
+}
+
+export const CHECKER_BIN = 'native-dist/ios/izzy-ds-swift-check';
+
+/** The Swift checker, only after its SHA-256 matches native-dist/manifest.json (Plan 0 verifiedNativePath). */
+export async function resolveChecker(deps: IosDeps): Promise<string> {
+  try {
+    await lstat(path.join(deps.pkgRoot, CHECKER_BIN));
+  } catch {
+    throw new IosToolError('checker', `${CHECKER_BIN} is not in this izzy-ds package`);
+  }
+  try {
+    return await verifiedNativePath(CHECKER_BIN, deps.pkgRoot);
+  } catch (err) {
+    if (err instanceof NativeIntegrityError) throw new IosToolError('checker', `the Swift checker failed its integrity check: ${err.message}`);
+    throw err;
+  }
+}
+
+const RUNNER_RESOLVED = 'Runner/IzzyDSRunner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved';
+
+async function snapshotPin(root: string, testKit: string): Promise<string | null> {
+  try {
+    const doc = JSON.parse(await readTextSafe(root, path.posix.join(testKit, RUNNER_RESOLVED))) as { pins?: { identity?: unknown; state?: { version?: unknown } }[] };
+    const pin = doc.pins?.find((p) => p.identity === 'swift-snapshot-testing');
+    return typeof pin?.state?.version === 'string' ? pin.state.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The versions Plan 2 compares with compat.json: Xcode (version.plist), SwiftLint (its `version`) and the runner's
+ * swift-snapshot-testing pin, for the developer dir `o` configures (resolveDeveloperDir). A tool that is missing is null; off macOS every key is null. Spawns only SwiftLint.
+ */
+export async function iosToolVersions(
+  root: string,
+  deps: IosDeps,
+  testKit = '.izzy-ds/ios/IzzyDSTestKit',
+  o: Pick<IosOptions, 'developerDir'> = {},
+): Promise<Record<'xcode' | 'swiftlint' | 'swift-snapshot-testing', string | null>> {
+  if (deps.os !== 'darwin') return { xcode: null, swiftlint: null, 'swift-snapshot-testing': null };
+  const developerDir = await resolveDeveloperDir(o, deps).catch(() => null);
+  const xcode = developerDir === null ? null : await xcodeVersion(developerDir).catch(() => null);
+  const swiftlint = developerDir === null ? null : await resolveSwiftLint(root, developerDir, deps).then((s) => s.version, () => null);
+  return { xcode, swiftlint, 'swift-snapshot-testing': await snapshotPin(root, testKit) };
+}
