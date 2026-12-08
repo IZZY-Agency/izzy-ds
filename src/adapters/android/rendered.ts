@@ -4,17 +4,21 @@
 // reads only the files this run wrote (render-results.ts) and turns them into one `screenshot` and one `a11y` unit per
 // (component, state, configuration). Every unit the matrix asks for gets an answer; nothing is ever a pass by default.
 import { randomBytes } from 'node:crypto';
+import { lstat, readdir } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import type { AdapterContext } from '../../core/adapter.js';
 import { isCI } from '../../core/env.js';
 import { homeFilesCommand } from '../../core/layout.js';
-import { mkdirSafe, readTextSafe, removeTreeSafe } from '../../core/safe-fs.js';
+import { mkdirSafe, readTextSafe, removeTreeSafe, sha256 } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/types.js';
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
 import { chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
+import { maskComments } from './detect.js';
 import type { ProcessResult, Runner } from './exec.js';
+import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
   RUN_ID,
@@ -45,7 +49,7 @@ export const KIT_PLUGIN_ID = 'agency.izzy.ds.android';
 export interface RenderedDeps {
   run: Runner;
   env: NodeJS.ProcessEnv;
-  runId?: string; // default `<Date.now()>-<4 random hex>`
+  runId?: string; // default newRunId()
   platform?: NodeJS.Platform;
 }
 
@@ -85,14 +89,27 @@ async function readOrNull(root: string, rel: string): Promise<string | null> {
   }
 }
 
-const stripComments = (kts: string) => kts.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+/**
+ * Whether the Gradle script names the kit's plugin: a string that is exactly its id, outside comments. maskComments
+ * blanks comments, quotes and all, and the content of every string but keeps its quotes; so the id is a whole string
+ * where its two quotes survive the mask, and is a comment's or a longer string's text where they do not.
+ */
+function namesKitPlugin(script: string): boolean {
+  const masked = maskComments(script, false);
+  for (let at = script.indexOf(KIT_PLUGIN_ID); at >= 0; at = script.indexOf(KIT_PLUGIN_ID, at + 1)) {
+    const quote = script[at - 1];
+    const end = at + KIT_PLUGIN_ID.length;
+    if ((quote === '"' || quote === "'") && script[end] === quote && masked[at - 1] === quote && masked[end] === quote) return true;
+  }
+  return false;
+}
 
 /** The installed kit (`.izzy-ds/android/settings.gradle.kts`) and the module build file applying its plugin. */
 async function galleryInstalled(root: string, moduleDir: string): Promise<boolean> {
   if ((await readOrNull(root, `${KIT_DIR}/settings.gradle.kts`)) === null) return false;
   for (const name of ['build.gradle.kts', 'build.gradle']) {
     const text = await readOrNull(root, path.posix.join(moduleDir, name));
-    if (text !== null) return stripComments(text).includes(KIT_PLUGIN_ID);
+    if (text !== null) return namesKitPlugin(text);
   }
   return false;
 }
@@ -102,7 +119,54 @@ function gradleEnv(env: NodeJS.ProcessEnv, options: AndroidOptions): NodeJS.Proc
   return javaHome === undefined || javaHome === '' ? { ...env } : { ...env, JAVA_HOME: javaHome };
 }
 
-const newRunId = () => `${Date.now()}-${randomBytes(2).toString('hex')}`;
+// ---- run folders ----
+// Named and swept by the web rendered stage's rule (hostTag, newRun and sweepRuns in ../web/rendered/run-rendered.ts,
+// written again here: that module brings the web adapter's browser code, and its sweep reads only its own folder).
+
+// A hash of the host's name, so the id keeps one length whatever the name is and always matches RUN_ID.
+const hostTag = (host: string) => sha256(host).slice('sha256:'.length, 'sha256:'.length + 8);
+const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
+
+/** A fresh run id: this host, this izzy-ds process and a random part. */
+export const newRunId = (host: string = hostname(), pid: number = process.pid): string =>
+  `${hostTag(host)}-${pid}-${randomBytes(4).toString('hex')}`;
+
+const processGone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+
+// Whether `rel` is reached through folders only: no link and no file on the way, itself included.
+async function plainFolder(root: string, rel: string): Promise<boolean> {
+  let at = root;
+  for (const part of rel.split('/')) {
+    at = path.join(at, part);
+    if (!(await lstat(at)).isDirectory()) return false;
+  }
+  return true;
+}
+
+/**
+ * Removes the run folders a stopped run left (a signal or a crash ends izzy-ds before its `finally`): only plain folders
+ * directly inside RENDERED_CACHE, only this host's, and only those whose process is gone.
+ */
+async function sweepRuns(root: string): Promise<void> {
+  const host = hostTag(hostname());
+  try {
+    if (!(await plainFolder(root, RENDERED_CACHE))) return;
+    for (const e of await readdir(path.join(root, RENDERED_CACHE), { withFileTypes: true })) {
+      const m = RUN_NAME.exec(e.name);
+      if (!e.isDirectory() || m === null || m[1] !== host || !processGone(Number(m[2]))) continue;
+      await removeTreeSafe(root, `${RENDERED_CACHE}/${e.name}`).catch(() => undefined); // another run swept it, or it can't be: left
+    }
+  } catch {
+    // no cache folder yet, or one izzy-ds can't read: nothing of its own to sweep
+  }
+}
 
 async function makeRunFolder(root: string, runDir: string): Promise<string | null> {
   const parts = runDir.split('/');
@@ -222,6 +286,13 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   // ---- the runs ----
   const inCi = isCI(deps.env);
   const requires = inCi ? ('ci-environment' as const) : undefined;
+  const gradleDir = path.join(root, options.gradleRoot);
+  const gradle = gradleLaunch(gradleDir, deps.platform);
+  if (!gradle.ok) {
+    const out = allUnits((e, check) => errorUnit(id({ ...e, config: e.config.config }, check), gradle.problem, requires));
+    return out.length > 0 ? out : [errorUnit(JVM_UNIT, gradle.problem, requires)]; // screens only: still an answer
+  }
+  await sweepRuns(root);
   const runDir = `${RENDERED_CACHE}/${runId}`;
   let folderProblem: string | null;
   try {
@@ -232,9 +303,6 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   if (folderProblem !== null) return allUnits((e, check) => errorUnit(id({ ...e, config: e.config.config }, check), folderProblem, requires));
 
   try {
-    const platform = deps.platform ?? process.platform;
-    const gradleDir = path.join(root, options.gradleRoot);
-    const gradlew = path.join(gradleDir, platform === 'win32' ? 'gradlew.bat' : 'gradlew');
     const env = gradleEnv(deps.env, options);
     const minutes = options.timeouts.gradleMinutes;
     const timeoutMs = minutes * 60_000;
@@ -245,8 +313,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     if (inCi) choice = await chooseEmulator(deps.run, deps.env, gradleDir);
 
     const jvmArgs = [
+      ...gradle.args,
       `${options.module}:compareRoborazzi${variant}`,
-      '--console=plain',
       `-Pizzyds.tier=${tier}`,
       `-Pizzyds.components=${components}`,
       `-Pizzyds.brands=${brands}`,
@@ -255,11 +323,11 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
     ];
     const started = Date.now();
-    const jvmRun = await deps.run(gradlew, jvmArgs, { cwd: gradleDir, timeoutMs, env });
+    const jvmRun = await deps.run(gradle.command, jvmArgs, { cwd: gradleDir, timeoutMs, env });
     let jvmFailure: string | null = null;
     let jvm: RunFolderRead = emptyRead();
     if (jvmRun.code !== 0 || jvmRun.timedOut) {
-      jvmFailure = gradleFailure('the JVM render run', gradlew, jvmArgs, jvmRun, minutes);
+      jvmFailure = gradleFailure('the JVM render run', gradle.command, jvmArgs, jvmRun, minutes);
     } else {
       jvm = await readRunFolder(root, runDir, runId, 'jvm', { notBefore: started - MTIME_SLACK_MS });
       if (jvm.planned === null) {
@@ -272,17 +340,17 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     if (inCi && choice?.kind === 'device' && jvmFailure === null) {
       const p = '-Pandroid.testInstrumentationRunnerArguments.';
       const emuArgs = [
+        ...gradle.args,
         `${options.module}:connected${variant}AndroidTest`,
-        '--console=plain',
         `${p}class=${GALLERY_A11Y_TEST}`,
         `${p}izzyds.tier=${tier}`,
         `${p}izzyds.components=${components}`,
         `${p}izzyds.brands=${brands}`,
         `${p}izzyds.run=${runId}`,
       ];
-      const emuRun = await deps.run(gradlew, emuArgs, { cwd: gradleDir, timeoutMs, env: { ...env, ANDROID_SERIAL: choice.serial } });
+      const emuRun = await deps.run(gradle.command, emuArgs, { cwd: gradleDir, timeoutMs, env: { ...env, ANDROID_SERIAL: choice.serial } });
       if (emuRun.code !== 0 || emuRun.timedOut) {
-        emuFailure = gradleFailure('the emulator accessibility run', gradlew, emuArgs, emuRun, minutes);
+        emuFailure = gradleFailure('the emulator accessibility run', gradle.command, emuArgs, emuRun, minutes);
       } else {
         emu = await collectEmulatorResults(moduleDir, root, runId);
         if (emu.planned === null) {
@@ -438,6 +506,6 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     if (engineProblems.emulator.length > 0) out.push(errorUnit(EMULATOR_UNIT, `the emulator run left files izzy-ds does not believe: ${engineProblems.emulator.join('; ')}`, requires));
     return out;
   } finally {
-    await removeTreeSafe(root, runDir).catch(() => undefined); // a folder left here belongs to a stopped run; it is never read again
+    await removeTreeSafe(root, runDir).catch(() => undefined); // a folder left here is never read again; a later run sweeps it
   }
 }

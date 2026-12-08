@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -10,8 +11,8 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import type { RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { RENDERED_CACHE, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { RUN_ID, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { JVM_UNIT, RENDERED_CACHE, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
@@ -164,8 +165,9 @@ describe('runAndroidRendered', () => {
     expect(gradle[0]!.cmd).toBe(path.join(root, 'gradlew'));
     expect(gradle[0]!.cwd).toBe(root);
     expect(gradle[0]!.args).toEqual([
-      ':app:compareRoborazziDebug',
+      '--no-daemon',
       '--console=plain',
+      ':app:compareRoborazziDebug',
       '-Pizzyds.tier=pr',
       '-Pizzyds.components=Button',
       '-Pizzyds.brands=izzy,beta',
@@ -174,8 +176,9 @@ describe('runAndroidRendered', () => {
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
     ]);
     expect(gradle[1]!.args).toEqual([
-      ':app:connectedDebugAndroidTest',
+      '--no-daemon',
       '--console=plain',
+      ':app:connectedDebugAndroidTest',
       '-Pandroid.testInstrumentationRunnerArguments.class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.tier=pr',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.components=Button',
@@ -518,11 +521,153 @@ describe('runAndroidRendered', () => {
     expect(f.calls).toEqual([]);
   });
 
+  it('on Windows nothing is spawned, and every unit says the checks that run Gradle do not run there', async () => {
+    const root = project();
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, platform: 'win32', runId: 'r1' });
+    expect(f.calls).toEqual([]); // not even adb
+    expect(out.length).toBe(fullUnits('pr').length * 2);
+    for (const u of out) {
+      expect(u).toMatchObject({ outcome: 'error', requires: 'ci-environment' });
+      expect(u.detail).toContain('the Android checks that run Gradle do not run on Windows in this version');
+    }
+    expect(existsSync(path.join(root, RENDERED_CACHE))).toBe(false);
+  });
+
+  it('on Windows with no spec component, scope.all still answers with an error, never with nothing', async () => {
+    const root = project();
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: LOCAL, platform: 'win32', runId: 'r1' });
+    expect(out).toEqual([expect.objectContaining({ unit: JVM_UNIT, outcome: 'error', detail: expect.stringContaining('do not run on Windows in this version') })]);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('a // or /* inside a string does not hide the line that applies the plugin', async () => {
+    for (const [name, text] of [
+      ['build.gradle.kts', 'plugins { val home = "https://example.test"; id("agency.izzy.ds.android") }\n'], // test input
+      ['build.gradle.kts', 'val kotlin = "src/**/*.kt"\nplugins { id("agency.izzy.ds.android") } /* the kit */\n'], // test input
+      ['build.gradle', "plugins {\n  id 'agency.izzy.ds.android' // the kit\n}\n"], // test input: Groovy
+    ] as const) {
+      const root = project();
+      unlinkSync(path.join(root, 'app/build.gradle.kts'));
+      writeFileSync(path.join(root, 'app', name), text);
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+      await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
+      expect(f.calls, text).toHaveLength(1);
+    }
+  });
+
+  it('the plugin id only inside a comment, or inside a longer string, applies nothing', async () => {
+    for (const text of [
+      'plugins {\n  // id("agency.izzy.ds.android")\n}\n', // test input
+      'plugins {\n  /* id("agency.izzy.ds.android") */\n}\n', // test input
+      'val note = "add id(\\"agency.izzy.ds.android\\") here"\n', // test input
+    ]) {
+      const root = project();
+      writeFileSync(path.join(root, 'app/build.gradle.kts'), text);
+      const f = fakeRunner(root, {});
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      expect(out.every((u) => u.outcome === 'not-run' && /apply the agency\.izzy\.ds\.android plugin/.test(u.detail ?? '')), text).toBe(true);
+      expect(f.calls).toEqual([]);
+    }
+  });
+
+  describe('run folders of stopped runs', () => {
+    // a real process that has ended and been reaped, so its id names no running process
+    const gonePid = () => spawnSync(process.execPath, ['-e', '']).pid;
+    const folder = (dir: string) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'planned-0001.json'), '{}'); // test input
+    };
+    const check = async (root: string) => {
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+      await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL });
+      expect(f.calls).toHaveLength(1);
+    };
+
+    it("removes this host's folders whose process is gone, and no other entry", async () => {
+      const root = project();
+      const cache = path.join(root, RENDERED_CACHE);
+      const gone = newRunId(undefined, gonePid());
+      const live = newRunId(undefined, process.ppid);
+      const mine = newRunId();
+      const otherHost = newRunId('another-host.example', gonePid()); // test input: not this machine's name
+      for (const n of [gone, live, mine, otherHost, 'r0']) folder(path.join(cache, n));
+      const file = newRunId(undefined, gonePid());
+      writeFileSync(path.join(cache, file), 'test input');
+      await check(root);
+      expect(readdirSync(cache).sort()).toEqual([live, mine, otherHost, 'r0', file].sort());
+    });
+
+    // A build process may still be ending when a deadline or a failure ends the stage's run (see gradle.ts).
+    it('after a deadline or a failed build nothing is read from the run folder, whatever it holds', async () => {
+      for (const failed of [{ code: null, timedOut: true }, { code: 1, timedOut: false }]) {
+        const root = project();
+        let dir = '';
+        const run: Runner = async (_cmd, args) => {
+          dir = path.join(arg(args, '-Pizzyds.out')!, arg(args, '-Pizzyds.run')!);
+          writeRun(dir, path.basename(dir), 'jvm', fullUnits('pr'), undefined, galleryOf()); // a whole, passing run's files
+          writeFileSync(path.join(dir, 'half-written.json'), '{"version":'); // test input
+          return { stdout: '', stderr: '', ...failed };
+        };
+        const out = await runAndroidRendered(ctx(root), { run, env: LOCAL });
+        expect(out.length).toBe(fullUnits('pr').length * 2); // no extra unit about files it did not believe
+        expect(out.every((u) => u.outcome === 'error' && /the JVM render run failed/.test(u.detail ?? ''))).toBe(true);
+        expect(existsSync(dir)).toBe(false);
+      }
+    });
+
+    it('a run folder that a late write brings back is swept by a later run, and fails none', async () => {
+      const root = project();
+      const cache = path.join(root, RENDERED_CACHE);
+      const first = newRunId(undefined, gonePid()); // the id of a run whose izzy-ds process has ended since
+      const f = fakeRunner(root, { jvmTimedOut: true });
+      await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: first });
+      expect(existsSync(path.join(cache, first))).toBe(false);
+      folder(path.join(cache, first)); // the last write of the build that outlived the removal
+      const next = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+      const out = await runAndroidRendered(ctx(root), { run: next.run, env: LOCAL });
+      expect(out.filter((u) => u.outcome === 'error')).toEqual([]);
+      expect(readdirSync(cache)).toEqual([]);
+    });
+
+    it('never follows a link: not one named like a stopped run, not the cache folder itself', async () => {
+      const root = project();
+      const cache = path.join(root, RENDERED_CACHE);
+      const kept = path.join(root, 'kept');
+      folder(kept);
+      mkdirSync(cache, { recursive: true });
+      const link = newRunId(undefined, gonePid());
+      symlinkSync(kept, path.join(cache, link));
+      await check(root);
+      expect(lstatSync(path.join(cache, link)).isSymbolicLink()).toBe(true);
+      expect(existsSync(path.join(kept, 'planned-0001.json'))).toBe(true);
+
+      const root2 = project();
+      const target = path.join(root2, 'kept');
+      const stale = newRunId(undefined, gonePid());
+      folder(path.join(target, stale));
+      mkdirSync(path.dirname(path.join(root2, RENDERED_CACHE)), { recursive: true });
+      symlinkSync(target, path.join(root2, RENDERED_CACHE));
+      const f = fakeRunner(root2, {});
+      const out = await runAndroidRendered(ctx(root2), { run: f.run, env: LOCAL });
+      expect(out.every((u) => u.outcome === 'error' && /the run folder .* can't be made/.test(u.detail ?? ''))).toBe(true); // the stage refuses the link too
+      expect(existsSync(path.join(target, stale, 'planned-0001.json'))).toBe(true);
+    });
+  });
+
+  it('a run id names this host, this process and a random part, however long the host name is', () => {
+    const long = newRunId(`${'a'.repeat(253)}.example`, 4_194_304); // test input: the longest host name and a large pid
+    expect(long).toMatch(/^[0-9a-f]{8}-4194304-[0-9a-f]{8}$/);
+    expect(long).toMatch(RUN_ID);
+    expect(newRunId()).not.toBe(newRunId());
+  });
+
   it('the default run id is fresh and valid', async () => {
     const root = project();
     const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
     await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL });
-    expect(arg(f.calls[0]!.args, '-Pizzyds.run')).toMatch(/^\d+-[0-9a-f]{4}$/);
+    expect(arg(f.calls[0]!.args, '-Pizzyds.run')).toMatch(new RegExp(`^[0-9a-f]{8}-${process.pid}-[0-9a-f]{8}$`));
     expect(readdirSync(path.join(root, RENDERED_CACHE))).toEqual([]);
   });
 

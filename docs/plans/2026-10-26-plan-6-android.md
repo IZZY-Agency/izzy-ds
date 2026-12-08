@@ -1165,6 +1165,10 @@ git commit -m "feat(android): run detekt v1 with v2 fallback and Lint, unsuppres
 > - **Emulator layout.** Emulator files go under `izzy-ds/<run>/`, not flat `izzy-ds/`, so an earlier run's files are never read.
 > - **Errors.** A Gradle failure or timeout gives an `error` for every unit the engine was to produce, with the last 40 lines of output and what to do, instead of one unit. If Gradle succeeds but writes no `planned-*.json`, every unit is an error saying "the test task did not run for this run id". In CI, the device is chosen with `adb devices` (exactly one online, after ANDROID_SERIAL narrows the list) and `getprop ro.build.version.sdk` = 35, and it is passed to the connected run as `ANDROID_SERIAL`. izzy-ds never starts a device.
 > - **Format.** The result format and an example run are in `test/fixtures/android/rendered/example/` (README).
+> - **Starting Gradle.** `gradleLaunch(gradleDir, platform?)` in `src/adapters/android/gradle.ts` gives the command and its leading `--no-daemon --console=plain`; every stage that runs Gradle uses it, Task 8's Lint run included. With `--no-daemon` Gradle still forks a single-use build process, which the tree kill does not reach and which stops by itself: for up to about 2 s after a deadline or Ctrl-C it is still alive, and it holds no izzy-ds result that is read.
+> - **Windows.** Node starts `gradlew.bat` only through a shell, so on `win32` nothing is spawned and the units are errors saying the Android checks that run Gradle do not run on Windows in this version. Whether and how to support Windows is the owner's decision.
+> - **Run folders.** A run id is host hash, process id and random part. Each run first removes the folders of this host whose process is gone (plain folders only, never through a link).
+> - **Gallery check.** The module build file names the plugin when a string that is exactly `agency.izzy.ds.android` stands outside comments (`maskComments`).
 
 **Files:**
 - Create: `src/adapters/android/render-results.ts`, `src/adapters/android/emulator.ts`, `src/adapters/android/rendered.ts`
