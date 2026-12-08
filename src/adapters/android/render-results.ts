@@ -11,7 +11,7 @@
 // the run, when it names none). Paths in a result are
 // untrusted text, used only once they resolve inside the folder they must be in (screenshotFile, reportedRepoFile).
 import type { Dirent } from 'node:fs';
-import { lstat, readdir, realpath } from 'node:fs/promises';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { readBytesCapped, readTextCapped, resolveInside, sha256 } from '../../core/safe-fs.js';
@@ -360,20 +360,19 @@ export const moduleRecordSchema = z.strictObject({
 
 export type RecordRead = { ok: true; projectDir: string; buildDir: string } | { ok: false; missing: boolean; detail: string };
 
-// an absolute folder the kit reported, as a repo-relative POSIX path once it resolves inside the repository
+// An absolute folder the kit reported, as the repo-relative POSIX path of where it really is: resolved as reported (the
+// system follows a link before a ".." after it, which normalising the text first would not), an existing folder, below
+// the real repository root.
 async function repoFolder(root: string, abs: string): Promise<string | null> {
   if (!path.isAbsolute(abs)) return null;
-  for (const base of [root, await realpath(root)]) {
-    const rel = path.relative(base, abs);
-    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
-    try {
-      await resolveInside(root, rel);
-      return rel.split(path.sep).join('/');
-    } catch {
-      return null;
-    }
+  try {
+    const real = await realpath(abs);
+    const rel = path.relative(await realpath(root), real);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+    return (await stat(real)).isDirectory() ? rel.split(path.sep).join('/') : null;
+  } catch {
+    return null; // missing, or not to be resolved
   }
-  return null;
 }
 
 /**

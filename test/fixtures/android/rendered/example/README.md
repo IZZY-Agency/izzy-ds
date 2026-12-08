@@ -43,7 +43,8 @@ The kit writes one result and one PNG per unit and nothing else in the run's fol
 A result's file is `results/<h>.json`, where `<h>` is the first 16 lowercase hex digits of the SHA-256 of the UTF-8
 bytes of `component`, a NUL (U+0000), `state`, a NUL, `matrixKey`. So the name is short, portable and the same on a
 case-insensitive file system (`Button` and `BUTTON` get different names), whatever the length of the identity. The
-identity is read from the JSON only, and an identity holding a NUL is refused. The example result is
+identity is read from the JSON only. An identity (`component`, `state`, `matrixKey`, in a result, a plan or the gallery)
+must be well-formed Unicode without NUL; a file holding another is refused. The example result is
 `results/2dd75bcc82680353.json`: `Button`, `disabled`, `izzy.dark.rtl.largest.ar-XB`.
 
 ## Run record (`module.json`)
@@ -55,7 +56,7 @@ well):
     { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out" }
 
 `module` must be the Gradle path asked for; `projectDir` (`Project.projectDir`) and `buildDir`
-(`Project.layout.buildDirectory`) are absolute and must resolve to folders inside the repository. The stage never
+(`Project.layout.buildDirectory`) are absolute and must resolve, as written, to existing folders inside the repository. The stage never
 derives a module's folder from its path: a project may remap `:feature:app` to `mobile/app` and move its build
 folder. Roborazzi's relative paths resolve against `projectDir`; the emulator output is under `buildDir`. The stage
 removes the JVM run's record before the emulator run and requires a new one after it. A run without the record (failed
@@ -69,13 +70,13 @@ the CLI. Unknown keys are refused.
 | `version` | `1` | Any other version is refused. |
 | `run` | `izzyds.run` | Must equal this run's id. It matches `^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`. |
 | `engine` | `"jvm"` or `"emulator"` | Must be the engine that wrote it. |
-| `component`, `state` | string | The `@DsState` / gallery entry. No NUL. |
-| `matrixKey` | string | Always `MatrixConfig.key`. No NUL. |
-| `screenshot` | object or `null` | `path` is this run's capture, relative to the run folder. It must resolve to a `.png` inside the folder. A link or a path outside is an error. The file must be a whole PNG: the signature, an `IHDR` chunk first with a non-zero width and height, and the `IEND` chunk at the end; at most 16 MiB. `capture.png` beside this README is a real one. |
+| `component`, `state` | string | The `@DsState` / gallery entry. Well-formed Unicode, no NUL. |
+| `matrixKey` | string | Always `MatrixConfig.key`. Well-formed Unicode, no NUL. |
+| `screenshot` | object or `null` | `path` is this run's capture, relative to the run folder. It must resolve to a `.png` inside the folder. A link or a path outside is an error. The file must be a whole PNG: the signature, then whole chunks to the end of the file, `IHDR` first with a non-zero width and height, at least one `IDAT` with data, and the empty `IEND` last with nothing after it; at most 16 MiB. `capture.png` beside this README is a real one. |
 | `screenshot.roborazzi` | object or `null` | The JVM run's verdict, copied from Roborazzi's `CaptureResult`. It is `null` on the emulator. |
 | `roborazzi.type` | `"added"`, `"changed"`, `"unchanged"` or `"recorded"` | `CaptureResult.type`. |
 | `roborazzi.diffPercentage` | number or `null` | `CaptureResult.Changed.diffPercentage`. |
-| `roborazzi.golden`, `actual`, `compare` | string or `null` | `goldenFile`, `actualFile` and `compareFile`, absolute or relative to the module folder. Each one given must lie inside the repository, or the unit is an error. `unchanged` passes only when `golden` is given and the file exists (Roborazzi 1.77.0's `CaptureResult.Unchanged` always carries `goldenFile`); `added` expects its golden to be missing. |
+| `roborazzi.golden`, `actual`, `compare` | string or `null` | `goldenFile`, `actualFile` and `compareFile`, absolute or relative to the module folder. Each one given must lie inside the repository, or the unit is an error. `unchanged` passes only when `golden` is given and the file exists (Roborazzi 1.77.0's `CaptureResult.Unchanged` always carries `goldenFile`); `added` expects its golden to be missing. An `unchanged` golden that resolves inside the run folder (the capture, or a link to it) is an error: goldens are kept outside it. |
 | `a11y` | list or `null` | ATF results. `null` means ATF did not run. |
 | `a11yCompleted` | boolean or `null` | Whether ATF's run over the screen's view hierarchy completed. `null` exactly when `a11y` is `null`. An a11y unit passes only when it is `true`. |
 | `a11yChecksRun` | integer ≥ 0 or `null` | How many ATF checks ran on the screen (every applicable check evaluated, suppressed ones included). `null` exactly when `a11y` is `null`. `0` is an error (nothing was checked). |

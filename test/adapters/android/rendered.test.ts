@@ -103,6 +103,7 @@ function fakeRunner(root: string, s: Scenario) {
         version: 1, run: runId, module: r?.module ?? ':app', projectDir: path.join(root, r?.projectDir ?? 'app'), buildDir: path.join(root, r?.buildDir ?? 'app/build'),
       });
       rec(s.record);
+      mkdirSync(path.join(root, s.record?.buildDir ?? 'app/build'), { recursive: true }); // a build has made its folder
       if (s.jvm !== undefined && !s.jvm.skipPlanned) writeRun(root, dir, runId, 'jvm', s.jvm.units, s.jvm.planned, s.jvm.gallery, s.record?.projectDir);
       s.jvm?.extra?.(dir, runId);
       return ok('BUILD SUCCESSFUL');
@@ -987,6 +988,21 @@ describe('runAndroidRendered', () => {
         expect(f.calls).toEqual([]);
       }
     });
+  });
+
+  it('an unchanged golden inside the run folder, the capture itself or a link to it, is an error (Q04)', async () => {
+    for (const linked of [false, true]) {
+      const root = project();
+      const capture = path.join(root, RENDERED_CACHE, 'r1', `shots/Button/disabled/${PR_KEY}.png`);
+      const golden = linked ? path.join(root, 'app/golden-link.png') : capture;
+      if (linked) symlinkSync(capture, golden);
+      const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY
+        ? { ...u, over: { screenshot: { path: `shots/Button/disabled/${PR_KEY}.png`, roborazzi: { ...robo('unchanged'), golden } } } }
+        : u));
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/golden .* inside the run folder/) });
+    }
   });
 
   describe('whose files these are (R12, R07)', () => {

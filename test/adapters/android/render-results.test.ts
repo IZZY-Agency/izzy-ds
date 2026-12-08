@@ -9,6 +9,7 @@ import {
   galleryListSchema,
   notPng,
   plannedRunSchema,
+  readModuleRecord,
   readRunFolder,
   renderUnitResultSchema,
   reportedRepoFile,
@@ -357,5 +358,42 @@ describe('an identity is well-formed Unicode without NUL (Q12)', () => {
     expect(read.gallery).toBeNull();
     expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*state/);
     expect(read.problems.join('\n')).toMatch(/gallery-a\.json.*entries\.0\.state/);
+  });
+});
+
+describe('the run record names existing folders of the repository, resolved as reported (Q01)', () => {
+  // test input: a repository with a module, and a folder beside it that holds folders of the same names
+  const repo = () => {
+    const base = tempDir('izzy-rr-');
+    const root = path.join(base, 'repo');
+    mkdirSync(path.join(root, 'app/build'), { recursive: true });
+    mkdirSync(path.join(base, 'elsewhere/dir'), { recursive: true });
+    mkdirSync(path.join(base, 'elsewhere/app/build'), { recursive: true });
+    return { base, root };
+  };
+  const record = (root: string, projectDir: string, buildDir: string) => {
+    put(root, 'run/module.json', { version: 1, run: 'r1', module: ':app', projectDir, buildDir });
+    return readModuleRecord(root, 'run', 'r1', ':app');
+  };
+
+  it('a file or a missing folder is not a folder of the module', async () => {
+    const { root } = repo();
+    put(root, 'app/file', 'x');
+    for (const bad of [path.join(root, 'app/file'), path.join(root, 'app/none'), path.join(root, 'app/file/build')]) {
+      expect(await record(root, path.join(root, 'app'), bad), bad).toMatchObject({ ok: false, detail: expect.stringMatching(/build folder .* is not a folder/) });
+      expect(await record(root, bad, path.join(root, 'app/build')), bad).toMatchObject({ ok: false, detail: expect.stringMatching(/module folder .* is not a folder/) });
+    }
+  });
+
+  it('".." after a link is where the link leads, not the folder the text would name', async () => {
+    const { base, root } = repo();
+    symlinkSync(path.join(base, 'elsewhere/dir'), path.join(root, 'out'));
+    // as text this is repo/app/build; the system resolves it to elsewhere/app/build
+    expect(await record(root, path.join(root, 'app'), `${root}/out/../app/build`)).toMatchObject({ ok: false, detail: expect.stringMatching(/build folder/) });
+    // a link that stays inside: the folder it leads to is the one used
+    mkdirSync(path.join(root, 'mobile/dir'), { recursive: true });
+    mkdirSync(path.join(root, 'mobile/app'), { recursive: true });
+    symlinkSync(path.join(root, 'mobile/dir'), path.join(root, 'in'));
+    expect(await record(root, `${root}/in/../app`, path.join(root, 'app/build'))).toEqual({ ok: true, projectDir: 'mobile/app', buildDir: 'app/build' });
   });
 });

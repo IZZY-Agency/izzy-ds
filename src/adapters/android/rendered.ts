@@ -537,6 +537,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
           const g = checked.get('golden');
           if (g === undefined) return err('Roborazzi reported unchanged with no golden path, so there is nothing the capture was compared with');
           if (!g.ok) return err(`Roborazzi reported unchanged, but its golden ${g.detail}`);
+          // g.file is where the golden really is, so a link to the capture is the capture
+          if (g.file.startsWith(`${runDir}/`)) return err(`Roborazzi reported unchanged, but its golden ${JSON.stringify(verdict.golden)} is inside the run folder ${runDir}, so the capture was not compared with a kept golden`);
         }
         if (!inCi) {
           const local = verdict.type === 'unchanged' ? 'unchanged' : verdict.type === 'changed' ? `changed ${verdict.diffPercentage ?? '?'}%` : 'no golden';
