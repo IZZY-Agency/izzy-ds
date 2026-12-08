@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { runProcess, type Runner } from './exec.js';
-import { resolveJava } from './java.js';
+import { locateJava, probeJava, type JavaCandidate } from './java.js';
 import { androidOptionsFrom, androidOptionsSchema, type AndroidOptions } from './options.js';
 import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type ExternalTool } from './tools.js';
 
@@ -58,13 +58,17 @@ async function verifiedVersion(tools: ExternalTool[], env: NodeJS.ProcessEnv): P
 /** A key for every pinned tool the adapter drives; each is also a compat.json key. null = not installed / unreadable. */
 export async function androidToolVersions(
   root: string,
-  deps: { env?: NodeJS.ProcessEnv; run?: Runner } = {},
+  // `trusted`: the caller's trust check (trustExecutables, Task 8) for a launcher the repository's config named; without
+  // one, that launcher is never run and java reads null.
+  deps: { env?: NodeJS.ProcessEnv; run?: Runner; trusted?: (candidate: JavaCandidate) => Promise<boolean> } = {},
 ): Promise<Record<string, string | null>> {
   const env = deps.env ?? process.env;
   const run = deps.run ?? runProcess;
   const options = await optionsAt(root);
 
-  const java = await resolveJava(options, env, run);
+  const candidate = locateJava(options, env);
+  const cleared = 'problem' in candidate ? null : candidate.source !== 'config' || ((await deps.trusted?.(candidate)) ?? false) ? candidate : null;
+  const java = cleared === null ? { problem: 'not run' } : await probeJava(cleared, env, run);
   const wrapper = await readOrNull(root, posix.join(options.gradleRoot, 'gradle/wrapper/gradle-wrapper.properties'));
   const distribution = wrapper === null ? null : /^distributionUrl\s*=\s*(.+)$/m.exec(wrapper)?.[1];
   const gradle = distribution ? (/gradle-(\d[^/]*?)-(?:bin|all)\.zip/.exec(distribution)?.[1] ?? null) : null;

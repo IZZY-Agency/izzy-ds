@@ -1,8 +1,9 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tempDir } from '../../helpers/temp.js';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner } from '../../../src/adapters/android/exec.js';
+import { javaLauncherName } from '../../../src/adapters/android/java.js';
 import { androidToolVersions, KIT_DIR, parseVersionCatalog } from '../../../src/adapters/android/versions.js';
 
 let tmp: string;
@@ -99,12 +100,32 @@ describe('androidToolVersions', () => {
     project(true, { composeRules: true, composeLints: true });
     const home = join(tmp, 'jdk');
     mkdirSync(join(home, 'bin'), { recursive: true });
-    writeFileSync(join(home, 'bin', 'java'), '');
+    writeFileSync(join(home, 'bin', javaLauncherName()), '');
+    chmodSync(join(home, 'bin', javaLauncherName()), 0o755);
     const run: Runner = async () => ({ code: 0, stdout: '', stderr: 'openjdk version "21.0.5"', timedOut: false });
     const v = await androidToolVersions(tmp, { env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), IZZY_DS_JAVA_HOME: home }, run });
     expect(v.java).toBe('21');
     expect(Object.keys(v)).toEqual(expect.arrayContaining(['compose-rules', 'compose-rules-2', 'compose-lint-checks']));
     expect(v['compose-rules']).toBeNull();
     expect(v['compose-lint-checks']).toBeNull(); // not in this catalog
+  });
+
+  it('never runs a launcher the repository config names unless the caller trusts it (A02)', async () => {
+    const home = join(tmp, 'cfgjdk');
+    mkdirSync(join(home, 'bin'), { recursive: true });
+    writeFileSync(join(home, 'bin', javaLauncherName()), '');
+    chmodSync(join(home, 'bin', javaLauncherName()), 0o755);
+    project(true, { javaHome: home });
+    const calls: string[] = [];
+    const run: Runner = async (cmd) => {
+      calls.push(cmd);
+      return { code: 0, stdout: '', stderr: 'openjdk version "21.0.5"', timedOut: false };
+    };
+    const env = { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache') };
+    expect((await androidToolVersions(tmp, { env, run })).java).toBeNull();
+    expect((await androidToolVersions(tmp, { env, run, trusted: async () => false })).java).toBeNull();
+    expect(calls).toEqual([]);
+    expect((await androidToolVersions(tmp, { env, run, trusted: async () => true })).java).toBe('21');
+    expect(calls).toHaveLength(1);
   });
 });
