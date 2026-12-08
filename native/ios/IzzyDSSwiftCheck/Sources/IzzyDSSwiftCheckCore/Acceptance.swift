@@ -13,6 +13,11 @@ final class Acceptance {
     private(set) var resolutionCount = 0
     /// `isRuntimeValue` per declaration id and per function candidate set (J4).
     private var runtimeDeclarations: [Int: Bool] = [:]
+    /// The declarations `isRuntimeValue` is reading now. A set of the whole run rather than an argument, so a
+    /// cycle is seen however it comes back: through arithmetic, a call's arguments or `accepts`.
+    private var runtimeInProgress: Set<Int> = []
+    /// The same for `isRawChainArgument`, which comes back through the chains it finds in a value.
+    private var rawArgumentsInProgress: Set<Int> = []
     private var runtimeFunctions: [String: Bool] = [:]
     /// `functionsAccepted` per candidate key and context (L1, M9).
     private var functionVerdicts: [String: Bool] = [:]
@@ -167,13 +172,13 @@ final class Acceptance {
     /// external type with no raw argument (L3), a member read on such a call (L7), a free function declared
     /// nowhere whose arguments are accepted (`max(width, DS.x)`), a function in `contextFiles` whose results are
     /// runtime, or arithmetic that is runtime under J12. Memoised per declaration and function (J4).
-    func isRuntimeValue(_ value: ExprSyntax, resolving: Set<Int> = []) -> Bool {
+    func isRuntimeValue(_ value: ExprSyntax) -> Bool {
         let expr = unwrapped(value)
         if isNumberLiteral(expr) { return false }
-        if let prefix = expr.as(PrefixOperatorExprSyntax.self) { return isRuntimeValue(prefix.expression, resolving: resolving) }
+        if let prefix = expr.as(PrefixOperatorExprSyntax.self) { return isRuntimeValue(prefix.expression) }
         if let subscriptCall = expr.as(SubscriptCallExprSyntax.self) {
             if let array = unwrapped(subscriptCall.calledExpression).as(ArrayExprSyntax.self) {
-                return !array.elements.isEmpty && array.elements.allSatisfy { isRuntimeValue($0.expression, resolving: resolving) }
+                return !array.elements.isEmpty && array.elements.allSatisfy { isRuntimeValue($0.expression) }
             }
             return true
         }
@@ -183,12 +188,14 @@ final class Acceptance {
         if let resolution = names.resolve(expr, rawTypes: rules.rawTypes) {
             return resolution.candidates.allSatisfy { declaration in
                 if let known = runtimeDeclarations[declaration.id] { return known }
-                guard !resolving.contains(declaration.id) else { return false }   // a cycle isn't runtime
+                // A cycle isn't runtime.
+                guard runtimeInProgress.insert(declaration.id).inserted else { return false }
+                defer { runtimeInProgress.remove(declaration.id) }
                 let result: Bool
                 switch declaration.value {
                 case .runtime: result = true
                 case .expressions(let values):
-                    result = values.allSatisfy { isRuntimeValue($0, resolving: resolving.union([declaration.id])) }
+                    result = values.allSatisfy { isRuntimeValue($0) }
                 }
                 runtimeDeclarations[declaration.id] = result
                 return result
@@ -196,10 +203,10 @@ final class Acceptance {
         }
         // A member read on a call's result is runtime when the call is (`proxy.frame(in: .local).height`, L7).
         if let member = expr.as(MemberAccessExprSyntax.self), let base = member.base, nameChain(expr) == nil {
-            return isRuntimeValue(base, resolving: resolving)
+            return isRuntimeValue(base)
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
-            if let functions = names.functionCandidates(for: call) { return functionIsRuntime(functions, resolving: resolving) }
+            if let functions = names.functionCandidates(for: call) { return functionIsRuntime(functions) }
             if let type = constructedType(call) {
                 if numericConstructorTypes.contains(type) {
                     guard call.arguments.count == 1, let only = call.arguments.first else { return false }
@@ -207,9 +214,9 @@ final class Acceptance {
                     // `CGFloat(depth + 1)` is runtime although `depth + 1` has an additive literal (K3).
                     if let sequence = unwrapped(only.expression).as(SequenceExprSyntax.self),
                        let parts = operands(Array(sequence.elements), joinedBy: arithmeticOperators) {
-                        return parts.contains { isRuntimeValue($0, resolving: resolving) }
+                        return parts.contains { isRuntimeValue($0) }
                     }
-                    return isRuntimeValue(only.expression, resolving: resolving)
+                    return isRuntimeValue(only.expression)
                 }
                 if type.first?.isUppercase == true { return false }   // a constructor isn't a runtime number
                 // A function declared nowhere (`max`, `round`): runtime when its arguments are accepted.
@@ -220,7 +227,7 @@ final class Acceptance {
             // A static function on an external type (`UIFontMetrics.scale(…)`), or a method on a runtime value or
             // on a value of an external type (`label.sizeThatFits(…)`): runtime unless an argument is raw (L3, M1).
             if isTypeReference(base) { return !hasRawArgument(call) }
-            return (hasExternalType(base) || isRuntimeValue(base, resolving: resolving)) && !hasRawArgument(call)
+            return (hasExternalType(base) || isRuntimeValue(base)) && !hasRawArgument(call)
         }
         return false
     }
@@ -301,11 +308,11 @@ final class Acceptance {
     }
 
     /// A function in `contextFiles` is judged by its body, as a declaration is: runtime when every result is (J5).
-    private func functionIsRuntime(_ functions: (signatures: [FunctionSignature], key: String), resolving: Set<Int>) -> Bool {
+    private func functionIsRuntime(_ functions: (signatures: [FunctionSignature], key: String)) -> Bool {
         if let known = runtimeFunctions[functions.key] { return known }
         runtimeFunctions[functions.key] = false   // a recursive function isn't runtime
         let result = functions.signatures.allSatisfy { signature in
-            signature.results.map { $0.allSatisfy { isRuntimeValue($0, resolving: resolving) } } ?? true
+            signature.results.map { $0.allSatisfy { isRuntimeValue($0) } } ?? true
         }
         runtimeFunctions[functions.key] = result
         return result
@@ -402,17 +409,17 @@ final class Acceptance {
     /// a raw constrained value: a non-zero number, a raw-rooted value (`CGFloat(13)`, `Color(red: …)`,
     /// `Color.red`, `Font.title`), an implicit member naming a raw colour or font (`.red`, `.title`), or a
     /// name whose value is one of those. Enum-like values (`.bottom`, `.all`, `Edge.Set.top`) pass.
-    private func isRawChainArgument(_ value: ExprSyntax, implicitMembersAreRaw: Bool = true, resolving: Set<Int> = []) -> Bool {
+    private func isRawChainArgument(_ value: ExprSyntax, implicitMembersAreRaw: Bool = true) -> Bool {
         let expr = unwrapped(value)
-        func raw(_ next: ExprSyntax, _ resolving: Set<Int>) -> Bool {
-            isRawChainArgument(next, implicitMembersAreRaw: implicitMembersAreRaw, resolving: resolving)
+        func raw(_ next: ExprSyntax) -> Bool {
+            isRawChainArgument(next, implicitMembersAreRaw: implicitMembersAreRaw)
         }
         if let branches = branchExpressions(expr) {
-            return branches.contains { $0.map { raw($0, resolving) } ?? false }
+            return branches.contains { $0.map(raw) ?? false }
         }
         if let sequence = expr.as(SequenceExprSyntax.self) {
             if isRuntimeOperation(sequence) { return false }
-            return sequence.elements.contains { raw($0, resolving) }
+            return sequence.elements.contains(where: raw)
         }
         if isNumberLiteral(expr) { return !isZero(expr) }
         if isRawRooted(expr) { return true }
@@ -422,8 +429,10 @@ final class Acceptance {
         }
         guard let resolution = names.resolve(expr, rawTypes: rules.rawTypes) else { return false }
         return resolution.candidates.contains { declaration in
-            guard !resolving.contains(declaration.id), case .expressions(let values) = declaration.value else { return false }
-            return values.contains { raw($0, resolving.union([declaration.id])) }
+            guard case .expressions(let values) = declaration.value,
+                  rawArgumentsInProgress.insert(declaration.id).inserted else { return false }
+            defer { rawArgumentsInProgress.remove(declaration.id) }
+            return values.contains(where: raw)
         }
     }
 

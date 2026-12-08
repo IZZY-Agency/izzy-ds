@@ -6,7 +6,7 @@ import IzzyDSSwiftCheckCore
 private final class TestBundleToken {}
 
 /// Runs the built `izzy-ds-swift-check` binary, which sits next to the test bundle.
-private struct CLIRun {
+struct CLIRun {
     let status: Int32
     let stdout: Data
     let stderr: String

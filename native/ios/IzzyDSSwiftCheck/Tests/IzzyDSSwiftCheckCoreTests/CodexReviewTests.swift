@@ -83,4 +83,29 @@ import IzzyDSSwiftCheckCore
             "10 ios/registry-only 6",
         ])
     }
+
+    @Test func s13CyclesThroughArithmeticEndNormally() throws {
+        // A getter or helper that reaches itself through arithmetic overflowed the stack, so the built CLI runs
+        // it: a crash must not take the test runner down.
+        let files = ["codex1/Cycles.swift"]
+        let run = try CLIRun(["check", "--request", "-"], stdin: JSONEncoder().encode(CheckRequest(
+            version: 1, root: Fixtures.dir, files: files, contextFiles: files,
+            registry: Fixtures.registry, rules: Fixtures.rules
+        )))
+        try #require(run.status == 0, "exit \(run.status): \(run.stderr)")
+        let lines = try JSONDecoder().decode(CheckResponse.self, from: run.stdout).findings.map { "\($0.line) \($0.rule) \($0.snippet)" }
+        print("codex1 Cycles.swift: \(lines)")
+        // Each cycle ends as a rejected value. The recursive helper and `step` add a token per level, which is
+        // token arithmetic, a value outside the set (J12).
+        #expect(lines == [
+            "5 ios/raw-declaration gap: CGFloat { gap * 2 }",
+            "9 ios/raw-declaration wide: CGFloat { narrow * 2 }",
+            "10 ios/raw-declaration narrow: CGFloat { wide / 2 }",
+            "11 ios/raw-declaration clamped: CGFloat { max(clamped * 2, DS.Space.inlineMd) }",
+            "12 ios/raw-declaration rounded: CGFloat { (rounded + DS.Space.inlineMd).rounded() }",
+            "19 ios/raw-declaration step: CGFloat { depth == 0 ? 0 : step + DS.Space.inlineMd }",
+            "22 ios/registry-only inset(depth)",
+            "22 ios/registry-only step",
+        ])
+    }
 }
