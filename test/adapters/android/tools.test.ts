@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tempDir } from '../../helpers/temp.js';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import {
   fetchAndroidTools,
   rulesJarPath,
   ToolDigestError,
+  ToolDownloadError,
   toolCacheDir,
   toolsFor,
   verifiedToolPath,
@@ -93,7 +94,7 @@ describe('fetchAndroidTools', () => {
     await expect(
       fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: okFetch(new Uint8Array(BYTES.length).fill(7)) }),
     ).rejects.toSatisfy((e) => e instanceof ToolDigestError && e.message.includes(FAKE.url) && e.message.includes(FAKE.sha256));
-    expect(() => readdirSync(join(tmp, 'tools'))).toThrow(); // not even the directory
+    expect(readdirSync(join(tmp, 'tools'))).toEqual([]); // only the checked, empty cache folder
 
     const dir = join(tmp, 'tools');
     mkdirSync(dir, { recursive: true });
@@ -118,7 +119,7 @@ describe('fetchAndroidTools', () => {
     ).rejects.toThrow(/https/);
     const redirect = (async () => new Response(null, { status: 302, headers: { location: 'http://evil.example/x.jar' } })) as typeof fetch;
     await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: redirect })).rejects.toThrow(/https/);
-    expect(() => readdirSync(join(tmp, 'tools'))).toThrow();
+    expect(readdirSync(join(tmp, 'tools'))).toEqual([]);
   });
 
   it('follows an https redirect, and refuses a final response URL that is not https', async () => {
@@ -155,23 +156,147 @@ describe('fetch hardening', () => {
   it('a response without a body reader is refused, naming the URL', async () => {
     const noBody = (async () => new Response(null, { status: 200 })) as typeof fetch;
     await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: noBody })).rejects.toThrow(new RegExp(`${FAKE.url}.*no readable body`));
-    expect(() => readdirSync(join(tmp, 'tools'))).toThrow();
+    expect(readdirSync(join(tmp, 'tools'))).toEqual([]);
   });
 
-  it('removes .izzy-tmp-* files older than an hour, keeps fresh ones and everything else', async () => {
+  it('removes the kit\'s own temp files older than an hour, keeps fresh ones and everything else', async () => {
     const dir = join(tmp, 'tools');
     mkdirSync(dir, { recursive: true });
-    const old = join(dir, '.izzy-tmp-aaaa');
-    const fresh = join(dir, '.izzy-tmp-bbbb');
+    const old = join(dir, '.izzy-tmp-0123456789abcdef');
+    const fresh = join(dir, '.izzy-tmp-fedcba9876543210');
+    const lookalike = join(dir, '.izzy-tmp-aaaa'); // not writeFileSafe's name: someone else's
     const other = join(dir, 'unrelated.jar');
-    for (const f of [old, fresh, other]) writeFileSync(f, 'x');
+    for (const f of [old, fresh, lookalike, other]) writeFileSync(f, 'x');
     const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000);
-    utimesSync(old, twoHoursAgo, twoHoursAgo);
-    utimesSync(other, twoHoursAgo, twoHoursAgo);
+    for (const f of [old, lookalike, other]) utimesSync(f, twoHoursAgo, twoHoursAgo);
     await fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: okFetch(BYTES) });
     expect(existsSync(old)).toBe(false);
     expect(existsSync(fresh)).toBe(true);
+    expect(existsSync(lookalike)).toBe(true);
     expect(existsSync(other)).toBe(true);
+  });
+});
+
+// A stream of test-input chunks; `cancelled` counts the cancels the reader sends.
+function streamed(chunks: Uint8Array[], failAfter?: number): { body: ReadableStream<Uint8Array>; cancelled: () => number } {
+  let n = 0;
+  let cancels = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (failAfter !== undefined && n === failAfter) return c.error(new Error('connection reset'));
+      const next = chunks[n++];
+      if (next === undefined) c.close();
+      else c.enqueue(next);
+    },
+    cancel() {
+      cancels++;
+    },
+  });
+  return { body, cancelled: () => cancels };
+}
+
+describe('A12 the capped reader', () => {
+  it('an oversized chunk is refused as oversized with no digest, and the body is cancelled', async () => {
+    const s = streamed([new Uint8Array(BYTES.length + 100), new Uint8Array(10), new Uint8Array(10)]); // more to come: still open
+    const err = await fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: (async () => new Response(s.body)) as typeof fetch }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolDigestError);
+    expect((err as ToolDigestError).actual).toBeNull();
+    expect((err as Error).message).toMatch(new RegExp(`got no digest, more than ${BYTES.length} bytes`));
+    expect(s.cancelled()).toBe(1);
+    expect(readdirSync(join(tmp, 'tools'))).toEqual([]);
+  });
+
+  it('an exact body split over chunks passes; one byte more in a later chunk is oversized', async () => {
+    const half = BYTES.length >> 1;
+    const ok = streamed([BYTES.slice(0, half), BYTES.slice(half)]);
+    expect((await fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: (async () => new Response(ok.body)) as typeof fetch }))[0]?.status).toBe('downloaded');
+    rmSync(join(tmp, 'tools', FAKE.file));
+    const over = streamed([BYTES, new Uint8Array(1)]);
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: (async () => new Response(over.body)) as typeof fetch })).rejects.toBeInstanceOf(ToolDigestError);
+  });
+
+  it('a stream that fails partway names the URL and the expected digest, and writes nothing', async () => {
+    const s = streamed([BYTES.slice(0, 4), BYTES.slice(4)], 1);
+    const err = await fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: (async () => new Response(s.body)) as typeof fetch }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolDownloadError);
+    expect((err as Error).message).toContain(FAKE.url);
+    expect((err as Error).message).toContain(FAKE.sha256);
+    expect((err as Error).message).toContain('connection reset');
+    expect(readdirSync(join(tmp, 'tools'))).toEqual([]);
+  });
+
+  it('the redirect limit: six requests, then an error; every abandoned body is cancelled', async () => {
+    const bodies: ReturnType<typeof streamed>[] = [];
+    const loop = (async () => {
+      const s = streamed([new Uint8Array(3)]);
+      bodies.push(s);
+      return new Response(s.body, { status: 302, headers: { location: 'https://cdn.example/again' } });
+    }) as typeof fetch;
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: loop })).rejects.toThrow(/more than 5 redirects/);
+    expect(bodies).toHaveLength(6);
+    expect(bodies.map((b) => b.cancelled())).toEqual([1, 1, 1, 1, 1, 1]);
+  });
+
+  it('a refused status cancels its body', async () => {
+    const s = streamed([new Uint8Array(3)]);
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: (async () => new Response(s.body, { status: 503 })) as typeof fetch })).rejects.toThrow(/HTTP 503/);
+    expect(s.cancelled()).toBe(1);
+  });
+});
+
+describe('A13 diagnostics and progress', () => {
+  it('a network error names the expected sha256 and says the actual one is unavailable', async () => {
+    const boom = (async () => {
+      throw new TypeError('fetch failed');
+    }) as typeof fetch;
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: boom })).rejects.toThrow(
+      new RegExp(`${FAKE.url}.*expected ${FAKE.sha256}.*actual digest unavailable`),
+    );
+  });
+
+  it('reports each tool as it is ready, before a later one fails', async () => {
+    const seen: string[] = [];
+    const second = { ...FAKE, file: 'second.jar', url: 'https://repo1.maven.org/fake/second.jar' };
+    const fetchImpl = (async (u: string | URL | Request) => (String(u) === FAKE.url ? new Response(BYTES) : new Response('no', { status: 404 }))) as typeof fetch;
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE, second], fetchImpl, onTool: (r) => seen.push(`${r.tool.file} ${r.status}`) })).rejects.toThrow(/404/);
+    expect(seen).toEqual([`${FAKE.file} downloaded`]);
+  });
+});
+
+describe('A03 the cache folder is checked before use', () => {
+  const posixOnly = process.platform === 'win32' ? it.skip : it;
+
+  posixOnly('a cache folder that is a link is refused before anything is read or written through it', async () => {
+    const elsewhere = join(tmp, 'elsewhere');
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, '.izzy-tmp-0123456789abcdef'), 'x');
+    symlinkSync(elsewhere, join(tmp, 'tools'));
+    const calls: string[] = [];
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: okFetch(BYTES, calls) })).rejects.toThrow(/symbolic link/);
+    await expect(verifiedToolPath(FAKE, env())).rejects.toThrow(/symbolic link/);
+    expect(calls).toEqual([]);
+    expect(readdirSync(elsewhere)).toEqual(['.izzy-tmp-0123456789abcdef']);
+  });
+
+  posixOnly('a cache another uid owns is refused', async () => {
+    mkdirSync(join(tmp, 'tools'));
+    const uid = process.getuid!() + 1;
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: okFetch(BYTES), identity: { uid } })).rejects.toThrow(/belongs to uid|owned by another user/);
+    await expect(verifiedToolPath(FAKE, env(), { uid })).rejects.toThrow(/belongs to uid|owned by another user/);
+  });
+
+  posixOnly('a cache the group can write is refused when read, and made private by fetch', async () => {
+    const dir = join(tmp, 'tools');
+    mkdirSync(dir);
+    chmodSync(dir, 0o775);
+    await expect(verifiedToolPath(FAKE, env())).rejects.toThrow(/can be written by the group or others/);
+    await fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: okFetch(BYTES) });
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  posixOnly('a new cache is made 0700', async () => {
+    await fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: okFetch(BYTES) });
+    expect(statSync(join(tmp, 'tools')).mode & 0o777).toBe(0o700);
   });
 });
 

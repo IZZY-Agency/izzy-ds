@@ -11,12 +11,13 @@ import { register as registerMigrate } from './commands/migrate.js';
 import { register as registerNotBuilt } from './commands/not-built.js';
 import { register as registerRemove } from './commands/remove.js';
 import { register as registerSync } from './commands/sync.js';
-import { registerToolsCommand } from './commands/tools.js';
+import { registerToolsCommand, type ToolsDeps } from './commands/tools.js';
 import { register as registerTrust } from './commands/trust.js';
 import { register as registerUpdate } from './commands/update.js';
 import { register as registerWeb } from './commands/web.js';
 
-export function buildProgram(): Command {
+/** `deps.tools`: the tools command's transport and IO, for tests that drive the real tree. */
+export function buildProgram(deps: { tools?: ToolsDeps } = {}): Command {
   const program = new Command('izzy-ds');
   program
     .version(pkg.version)
@@ -33,7 +34,7 @@ export function buildProgram(): Command {
   registerNotBuilt(program);
   registerRemove(program);
   registerSync(program);
-  registerToolsCommand(program);
+  registerToolsCommand(program, deps.tools);
   registerTrust(program);
   registerUpdate(program);
   registerWeb(program);
