@@ -28,8 +28,10 @@ A project that can't use `init` yet can set the web checks up by hand: see [Set 
 - **`PRODUCT.md`.** It holds what your product is: its platforms, its locales and its accessibility level. You don't write it. Type `/impeccable init` in your AI agent's chat (not in a terminal) after step 1 installs impeccable. `init --scaffold` refuses to plan without it:
 
   ```text
-  izzy-ds init: PRODUCT.md is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), answer its questions about the product, its platforms, locales and accessibility level, then run init --scaffold again
+  izzy-ds init: PRODUCT.md is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), answer its questions about the product, its platforms, locales and accessibility level, then run ./node_modules/.bin/izzy-ds init --scaffold --role home --locales en --source-locale en --a11y AA --agents claude-code,codex again
   ```
+
+  It names the command you ran, with your flags: `adopt --import` names `adopt --import`.
 
   The run could not type `/impeccable init`, because the run had no agent chat. It wrote this `PRODUCT.md` by hand, the same one the repository's acceptance test writes:
 

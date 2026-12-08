@@ -561,6 +561,17 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
     }
   });
 
+  // issue #97 finding 2: the reader ran adopt --import, so the refusal names that command again, with every flag given
+  it('--import without PRODUCT.md names adopt --import and its flags to run again, never init', async () => {
+    const r = repo();
+    const o = io(r.root, r.env);
+    expect(await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy', agents: 'claude-code' }, o, { adapters: [stub('web', { detect: true })] })).toBe(2);
+    const err = o.stderr.join('');
+    expect(err).toContain("PRODUCT.md is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal)");
+    expect(err).toContain(`then run npx --prefix=/ izzy-ds@${VERSION} --root ${printedWord(fs.realpathSync.native(r.root))} adopt --import --role home --locales en --source-locale en --a11y AA --prefix izzy --agents claude-code again`);
+    expect(err).not.toContain('init --scaffold');
+  });
+
   it("D07: the scan-not-built and missing-config messages name the setup with its required flags", async () => {
     const r = repo();
     let o = io(r.root, r.env);

@@ -529,13 +529,14 @@ function uncoveredNote(platform: Platform, uncovered: readonly UncoveredUnit[], 
 }
 
 /**
- * The refusal of a home or `both` scaffold without PRODUCT.md (design §9.1 step 3: impeccable's init writes it before the
+ * The refusal of a home or `both` setup without PRODUCT.md (design §9.1 step 3: impeccable's init writes it before the
  * scaffold). Example finding 7: true for an agent and for a person at a terminal alike, as /impeccable init is a skill
- * typed in the agent's chat, which the wire's apply installed, never a shell command.
+ * typed in the agent's chat, which the wire's apply installed, never a shell command. `retry` is the command the reader
+ * ran, with its flags (setupRetry: `init --scaffold …` or `adopt --import …`; issue #97 finding 2).
  */
-export const PRODUCT_MISSING =
+export const productMissing = (retry: string): string =>
   `${PRODUCT_PATH} is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), ` +
-  `answer its questions about the product, its platforms, locales and accessibility level, then run init --scaffold again`;
+  `answer its questions about the product, its platforms, locales and accessibility level, then run ${retry} again`;
 
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
@@ -543,7 +544,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {
-    throw new PlanError('invalid', PRODUCT_MISSING);
+    throw new PlanError('invalid', productMissing(setupRetry(await cliCommand(root, opts.packageDir ?? '.', pkgRoot), opts.mode, opts)));
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
   if (opts.home !== undefined) parseHomeSpec(opts.home); // D09: refused for itself before it is compared or quoted

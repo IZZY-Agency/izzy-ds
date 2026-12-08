@@ -39,7 +39,8 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
-import { plannedContents, planSetup, PRODUCT_MISSING, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { plannedContents, planSetup, productMissing, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { setupRetry } from '../../src/lifecycle/adopt/phases.js';
 import { localeDirection, productFactsBlock, PRODUCT_FACTS_MARKER } from '../../src/lifecycle/wire/product-facts.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { REGISTRY_PATH } from '../../src/core/registry.js';
@@ -357,8 +358,14 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(err).toBeInstanceOf(PlanError);
     expect((err as PlanError).code).toBe('invalid');
     // example finding 7: true at a terminal too: /impeccable init is typed in the agent's chat, never in a shell
-    expect((err as PlanError).message).toBe(PRODUCT_MISSING);
+    expect((err as PlanError).message).toBe(productMissing(setupRetry(`npx izzy-ds@${VERSION}`, 'init', base())));
     expect((err as PlanError).message).toContain("in your AI agent's chat (not in a terminal)");
+    // issue #97 finding 2: the stored command (the terminal prints the reader's launcher) is init --scaffold with the
+    // flags given, and adopt's is adopt --import with its own
+    expect((err as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} init --scaffold --role both --locales en,fr,ar --source-locale en --a11y AA --prefix fx --owners ${OWNER} again`);
+    const adopt = await setup(r, { mode: 'adopt', role: 'home' }).catch((e: unknown) => e);
+    expect((adopt as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} adopt --import --role home --locales en,fr,ar --source-locale en --a11y AA --prefix fx --owners ${OWNER} again`);
+    expect((adopt as PlanError).message).not.toContain('init --scaffold');
   });
 
   it('plans the config, templates, install steps, workflow, owners, hooks, product facts and the build on the fixture source', async () => {
