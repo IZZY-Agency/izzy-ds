@@ -53,14 +53,18 @@ const tree = (parent?: string, name?: string) => track(files(parent, name));
 const scriptIn = (root: string) => path.join(root, 'scripts/build-native-ios.sh');
 const staleIn = (root: string) => write(path.join(root, 'native-dist/ios/stale.txt'));
 
-/** A PATH folder with the stand-ins; `swift` fails unless `build` is 'ok'. */
-function standIns({ os = 'Darwin', build = 'fail' as 'fail' | 'ok', lipoExit = 0 } = {}): string {
+/**
+ * A PATH folder with the stand-ins; `swift` fails unless `build` is 'ok'. `archs` is what `lipo -archs` prints of the
+ * joined checker; null makes it fail, as lipo does on a file it cannot read.
+ */
+function standIns({ os = 'Darwin', build = 'fail' as 'fail' | 'ok', lipoExit = 0, archs = 'x86_64 arm64' as string | null } = {}): string {
   const bin = tempDir('izzy-ds-build-native-bin-');
   program(path.join(bin, 'uname'), `#!/bin/sh\necho ${os}\n`);
   program(path.join(bin, 'swift'), build === 'fail'
     ? `#!/bin/sh\necho "test input swift" >&2\nexit ${SWIFT_STOP}\n`
     : `#!/bin/sh\nfor a in "$@"; do if [ "$a" = --show-bin-path ]; then echo /test-input/bin; fi; done\n`);
-  program(path.join(bin, 'lipo'), `#!/bin/sh\necho "test input binary" > "$3"\nexit ${lipoExit}\n`);
+  const answer = archs === null ? 'echo "test input lipo: not a binary" >&2; exit 1' : `echo "${archs}"; exit 0`;
+  program(path.join(bin, 'lipo'), `#!/bin/sh\nif [ "$1" = -archs ]; then ${answer}; fi\necho "test input binary" > "$3"\nexit ${lipoExit}\n`);
   return bin;
 }
 
@@ -402,6 +406,82 @@ describe.skipIf(process.platform === 'win32')('scripts/build-native-ios.sh guard
     const result = run({ script: scriptIn(root), cwd: root, args: ['--no-manifest'], path: toolbox('node') });
 
     expect(result.status, result.stderr).toBe(0);
+  });
+
+  it.each([
+    ['one slice only', 'arm64'],
+    ['a third slice', 'x86_64 arm64 arm64e'],
+    ['nothing lipo can read', null],
+  ])('C09: fails, with no payload and no manifest, when lipo -create leaves %s', (_, archs) => {
+    const root = tree();
+    write(path.join(root, 'scripts/write-native-manifest.mjs'), "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('../manifest-ran', import.meta.url), 'test input'); // test input\n");
+
+    const result = fullRun(root, { bin: standIns({ build: 'ok', archs }) });
+
+    refusedAndRemoved(root, result, 'arm64 and x86_64');
+    expect(existsSync(path.join(root, 'manifest-ran'))).toBe(false);
+  });
+
+  it('C09: takes the two slices in either order', () => {
+    const root = tree();
+
+    const result = fullRun(root, { bin: standIns({ build: 'ok', archs: 'arm64 x86_64' }) });
+
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it('C08: exits with the status of the step that failed when the clean-up fails too', () => {
+    const root = tree();
+    const bin = standIns();
+    // test inputs: swift leaves an output folder and fails; from then on rm cannot remove anything
+    const stuck = path.join(bin, 'stuck');
+    program(path.join(bin, 'swift'), `#!/bin/sh\nmkdir -p "${root}/native-dist/ios" && : > "${stuck}"\nexit ${SWIFT_STOP}\n`);
+    program(path.join(bin, 'rm'), `#!/bin/sh\nif [ -e "${stuck}" ]; then echo "test input rm" >&2; exit 1; fi\nexec /bin/rm "$@"\n`);
+
+    const result = run({ script: scriptIn(root), cwd: root, bin });
+
+    expect(result.status, result.stderr).toBe(SWIFT_STOP);
+    expect(result.stderr).toContain('could not remove');
+    expect(existsSync(path.join(root, 'native-dist/ios'))).toBe(true);
+  });
+
+  const CHECKER = 'native/ios/IzzyDSSwiftCheck';
+  it.each(['native', 'native/ios', CHECKER, `${CHECKER}/.build-arm64`, `${CHECKER}/.build-x86_64`, 'scripts/write-native-manifest.mjs'])(
+    'C01, C02: refuses a link at %s before it deletes anything', (rel) => {
+      const root = tree();
+      const other = tree();
+      if (rel.includes('.build-')) mkdirSync(path.join(other, rel));
+      rmSync(path.join(root, rel), { recursive: true, force: true });
+      symlinkSync(path.join(other, rel), path.join(root, rel));
+      const stale = staleIn(root);
+
+      const result = run({ script: scriptIn(root), cwd: root, bin: standIns({ build: 'ok' }) });
+
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain(`/${rel} is a symbolic link`);
+      expect(existsSync(stale)).toBe(true);
+    });
+
+  it.each(['native/ios/RULES.JSON', 'native/ios/izzydstestkit/Extra.swift'])('C05: stops on %s, which git can return for the rules or the kit', (rel) => {
+    const root = tree();
+    write(path.join(root, rel));
+    git(root, ['update-index', '--add', '--cacheinfo', `100644,${blob(root, 'test input\n')},${rel}`]);
+
+    // git then matches the two pathspecs without regard to case
+    refusedAndRemoved(root, fullRun(root, { env: { GIT_ICASE_PATHSPECS: '1' } }), `${rel} is neither`);
+  });
+
+  it('C07: refuses to be sourced by a shell whose $0 is the script, and leaves it as it was', () => {
+    const root = tree();
+    const stale = staleIn(root);
+    // bash -c 'source "$0"' <script>: bash 3.2 gives BASH_SOURCE[0] and $0 the same value
+    const caller = 'source "$0"; echo "returned $?"; case $- in *e*|*u*) echo changed ;; *) echo unchanged ;; esac; shopt -qo pipefail && echo pipefail; true';
+
+    const result = spawnSync('/bin/bash', ['-c', caller, 'scripts/build-native-ios.sh'], { cwd: root, encoding: 'utf8', env: { ...cleanEnv(), PATH: `${standIns()}:${process.env.PATH}` } });
+
+    expect(result.stdout, result.stderr).toBe('returned 1\nunchanged\n');
+    expect(result.stderr).toContain('do not source');
+    expect(existsSync(stale)).toBe(true);
   });
 
   it('is executable', () => {

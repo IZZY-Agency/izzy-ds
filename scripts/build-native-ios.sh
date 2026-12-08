@@ -17,7 +17,9 @@
 # the kit does not linger. That folder is always the one of the repository this script is in, never one named by the
 # caller, the working directory or the environment, and a symbolic link on the way to it is refused.
 # Sourced, it would set options in the caller's shell and its failures would exit that shell: refuse first.
-if [ "${BASH_SOURCE[0]:-}" != "$0" ]; then
+# Comparing the names is not enough: after `bash -c 'source "$0"' scripts/build-native-ios.sh`, bash 3.2 gives
+# BASH_SOURCE[0] and $0 the same value. `return` succeeds only in a sourced file, and the subshell contains it.
+if [ "${BASH_SOURCE[0]:-}" != "$0" ] || (return 0 2>/dev/null); then
   printf 'build-native-ios: run this script, do not source it\n' >&2
   return 1
 fi
@@ -82,15 +84,17 @@ top="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" && [ "$top" -ef "$
 git -C "$root" ls-files --error-unmatch -- scripts/build-native-ios.sh >/dev/null 2>&1 || die "git does not track scripts/build-native-ios.sh in $root"
 
 checker="$root/native/ios/IzzyDSSwiftCheck"
-[ -f "$checker/Package.swift" ] && [ -f "$root/scripts/write-native-manifest.mjs" ] || die "$root is not the izzy-ds repository"
-
+manifest_script="$root/scripts/write-native-manifest.mjs"
 out="$root/native-dist/ios"
 real_output_path() {
   [ ! -L "$root/native-dist" ] && [ ! -L "$out" ]
 }
-for dir in "$root/native-dist" "$out"; do
-  [ ! -L "$dir" ] || die "$dir is a symbolic link; remove it, the build only writes into real folders"
+# Every path the run deletes, builds in or runs: a link left at one would lead it somewhere else.
+for used in "$root/native-dist" "$out" "$root/native" "$root/native/ios" "$checker" "$checker/.build-arm64" \
+  "$checker/.build-x86_64" "$manifest_script"; do
+  [ ! -L "$used" ] || die "$used is a symbolic link; remove it, the build follows no link there"
 done
+[ -f "$checker/Package.swift" ] && [ -f "$manifest_script" ] || die "$root is not the izzy-ds repository"
 rm -rf -- "$out"
 
 # From here on a run that fails, for any reason, leaves no native-dist/ios: never half a payload.
@@ -99,7 +103,10 @@ discard_unfinished() {
   status=$?
   trap - EXIT
   if [ "$complete" != yes ]; then
-    if real_output_path; then rm -rf -- "$out"; fi
+    # in a condition: under errexit a failing rm would end the trap here, with its own status
+    if real_output_path && ! rm -rf -- "$out"; then
+      printf 'build-native-ios: could not remove %s; what it holds is unfinished\n' "$out" >&2
+    fi
     [ "$status" -ne 0 ] || status=1 # bash 3.2 can report 0 here after an unset variable
   fi
   exit "$status"
@@ -118,6 +125,12 @@ done
 
 mkdir -p -- "$out"
 lipo -create -output "$out/izzy-ds-swift-check" "${binaries[@]}"
+# lipo's status alone does not prove it: ask the file for its slices, which it lists in no promised order.
+archs="$(lipo -archs "$out/izzy-ds-swift-check")" || die 'lipo cannot read the joined checker; it must hold arm64 and x86_64'
+case "$archs" in
+  'arm64 x86_64' | 'x86_64 arm64') ;;
+  *) die "the joined checker holds '$archs'; it must hold arm64 and x86_64 and nothing else" ;;
+esac
 
 # What ships is copied from git's list, so nothing untracked or ignored can; and only regular files, as git records
 # them and as they are on disk, reached through real folders.
@@ -136,7 +149,9 @@ git -C "$root" ls-files -s -z -- "$rules" "$kit" | while IFS= read -r -d '' entr
   case "$file" in
     "$rules") target="$out/rules.json" ;;
     "$kit"/Tests/*) continue ;;
-    *) target="$out/IzzyDSTestKit/${file#"$kit"/}" ;;
+    "$kit"/*) target="$out/IzzyDSTestKit/${file#"$kit"/}" ;;
+    # git can match without regard to case (GIT_ICASE_PATHSPECS)
+    *) die "$file is neither $rules nor under $kit/" ;;
   esac
   walked='' rest="$file"
   while [ "$rest" != "${rest#*/}" ]; do
@@ -152,6 +167,6 @@ done
 [ -f "$out/rules.json" ] && [ -f "$out/IzzyDSTestKit/Package.swift" ] || die "git lists no $rules or no $kit/Package.swift"
 
 if [ "$manifest" = yes ]; then
-  node "$root/scripts/write-native-manifest.mjs"
+  node "$manifest_script"
 fi
 complete=yes
