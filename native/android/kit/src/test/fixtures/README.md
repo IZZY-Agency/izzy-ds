@@ -12,3 +12,7 @@ These folders are test inputs, not real projects. Each test copies the fixture i
   a second copy that can't see AGP's classes).
 - `detekt-app` applies the detekt 1.23.8 Gradle plugin, which needs AGP's built-in Kotlin off and the Kotlin Android
   plugin on: a fixture-only exception. `detekt2-app` applies detekt 2.0.0-alpha.6.
+
+`gallery/` (test inputs): laid over a copy of `minimal-app` and `tokens` by IzzyDsGalleryTest: the generated theme
+bridge's shape with ids that throw for an unknown value, a gallery with one entry, and a Robolectric test of the kit's
+gallery activity.
