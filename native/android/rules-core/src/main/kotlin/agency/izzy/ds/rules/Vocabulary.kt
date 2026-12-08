@@ -191,6 +191,14 @@ const val COMPOSITION_LOCAL_VALUE = "current"
 
 /** System window insets, `WindowInsets.systemBars.asPaddingValues()`: runtime values, like a parameter. */
 const val WINDOW_INSETS = "WindowInsets"
+const val WINDOW_INSETS_PACKAGE = "androidx.compose.foundation.layout"
+
+/** A same-file `val LocalGap = compositionLocalOf { … }` makes `LocalGap.current` a runtime value. */
+val COMPOSITION_LOCAL_FACTORIES = setOf("compositionLocalOf", "staticCompositionLocalOf")
+const val COMPOSE_RUNTIME = "androidx.compose.runtime"
+
+/** The package prefix of Compose's own declarations: an import from elsewhere makes a modifier name another one. */
+const val COMPOSE_PREFIX = "androidx.compose."
 
 /** `Brush` gradient factories and `SolidColor(…)`, whose colour arguments are judged like a value call's. */
 val BRUSH_OWNER = "androidx.compose.ui.graphics" to "Brush"
@@ -244,6 +252,13 @@ const val MAKE_TEXT = "makeText"
 /** `append(…)` shows text only inside this builder's lambda. */
 const val APPEND = "append"
 const val ANNOTATED_STRING_BUILDER = "buildAnnotatedString"
+const val ANNOTATED_STRING_PACKAGE = "androidx.compose.ui.text"
+
+/** `AnnotatedString.Builder` scopes whose lambda keeps the builder as its receiver: `withStyle(…) { append(…) }`. */
+val ANNOTATED_STRING_SCOPES = setOf("withStyle", "withLink", "withAnnotation")
+
+/** `showSnackbar(…)`, on `SnackbarHostState`, explicit or implicit. */
+const val SHOW_SNACKBAR = "showSnackbar"
 
 /** Named arguments that show text on any call. A lambda value (`label = { Text(…) }`) is judged inside. */
 val TEXT_PARAMETERS = setOf("contentDescription", "onClickLabel", "stateDescription", "label", "placeholder", "title")
@@ -251,6 +266,7 @@ val TEXT_PARAMETERS = setOf("contentDescription", "onClickLabel", "stateDescript
 /** Semantics properties that are read aloud, assigned inside a [SEMANTICS_CALLS] lambda. */
 val SEMANTICS_TEXT_PROPERTIES = setOf("contentDescription", "stateDescription", "paneTitle")
 val SEMANTICS_CALLS = setOf("semantics", "clearAndSetSemantics")
+const val SEMANTICS_PACKAGE = "androidx.compose.ui.semantics"
 
 /** A function annotated with a preview annotation (`@Preview`, `@PreviewLightDark`, `@ThemePreviews`) shows samples. */
 const val PREVIEW_MARK = "Preview"

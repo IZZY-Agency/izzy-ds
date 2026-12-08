@@ -26,14 +26,14 @@ class TokenUseAnalyzerTest {
     fun `allows`() {
         // test input
         val code = """
-            fun A() { Box(Modifier.padding(DsSpace.inlineMd)); Box(Modifier.padding(horizontal = DsSpace.inlineMd)) }
+            @Composable fun A() { Box(Modifier.padding(DsSpace.inlineMd)); Box(Modifier.padding(horizontal = DsSpace.inlineMd)) }
             fun B() { val gap = DsSpace.inlineMd; Box(Modifier.padding(gap)) }
-            fun X(gap: Dp) { Box(Modifier.padding(gap)) }
+            @Composable fun X(gap: Dp) { Box(Modifier.padding(gap)) }
             fun C(t: String) { Text(t, color = MaterialTheme.colorScheme.primary) }
-            fun D() { Box(Modifier.background(DsColor.`is`)) }
-            fun E(c: Boolean) { Box(Modifier.padding(if (c) DsSpace.inlineMd else 0.dp)) }
+            @Composable fun D() { Box(Modifier.background(DsColor.`is`)) }
+            @Composable fun E(c: Boolean) { Box(Modifier.padding(if (c) DsSpace.inlineMd else 0.dp)) }
             fun F(t: String) { val c by animateColorAsState(DsColor.textDefault); Text(t, color = c) }
-            fun G() { Button(onClick = {}, shape = RoundedCornerShape(DsRadius.control)) {} }
+            @Composable fun G() { Button(onClick = {}, shape = RoundedCornerShape(DsRadius.control)) {} }
             fun H() { Box(Modifier.clip(RoundedCornerShape(DsRadius.control))); LazyColumn(contentPadding = PaddingValues(DsSpace.inlineMd)) {} }
         """.trimIndent()
 
@@ -44,11 +44,11 @@ class TokenUseAnalyzerTest {
     fun `flags`() {
         // test input
         val code = """
-            fun A() { Box(Modifier.padding(DsSpace.unknownGap)) }
+            @Composable fun A() { Box(Modifier.padding(DsSpace.unknownGap)) }
             fun B(t: String) { Text(t, color = MaterialTheme.colorScheme.tertiary) }
-            fun C() { Box(Modifier.background(brandColor())) }
+            @Composable fun C() { Box(Modifier.background(brandColor())) }
             fun D() { val g = other.gap; Box(Modifier.padding(g)) }
-            fun E() { Box(Modifier.clip(RoundedCornerShape(DsRadius.unknown))) }
+            @Composable fun E() { Box(Modifier.clip(RoundedCornerShape(DsRadius.unknown))) }
         """.trimIndent()
 
         assertEquals(
@@ -61,7 +61,7 @@ class TokenUseAnalyzerTest {
     fun `does not double-report raw literals`() {
         // test input: every one is DsRawValue's (flagged or neutral), so this rule leaves it alone
         val code = """
-            fun A(c: Boolean) {
+            @Composable fun A(c: Boolean) {
                 Box(Modifier.padding(13.dp).size(g.dp).background(Color(0xFF0A0B10)).border(1.dp, Color.Red))
                 Text("x", fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                 Text("x", style = TextStyle(fontSize = 3.sp), color = Color.hsv(1f, 1f, 1f))
@@ -141,7 +141,7 @@ class TokenUseAnalyzerTest {
             import agency.izzy.ds.tokens.DsColor as C
             import androidx.compose.material3.MaterialTheme as M3
 
-            fun A() {
+            @Composable fun A() {
                 Box(Modifier.padding(inlineMd).clip(RoundedCornerShape(corner)).background(C.textDefault))
                 Text("x", color = M3.colorScheme.primary)
                 Box(Modifier.padding(agency.izzy.ds.tokens.DsSpace.inlineMd))
@@ -158,7 +158,7 @@ class TokenUseAnalyzerTest {
         val code = """
             import com.example.layout.Modifier
 
-            fun A(other: Painter) {
+            @Composable fun A(other: Painter) {
                 other.padding(brandGap())
                 Box(Modifier.padding(brandGap()))
                 val s = com.example.shapes.RoundedCornerShape(brandGap())
@@ -174,7 +174,7 @@ class TokenUseAnalyzerTest {
     fun `reports what is written, through parentheses and signs`() {
         // test input
         val code = """
-            fun A() { Box(Modifier.padding((other.gap)).offset(x = -(other.x))) }
+            @Composable fun A() { Box(Modifier.padding((other.gap)).offset(x = -(other.x))) }
             fun B() { Text("x", color = (DsColor.textDefault)) }
         """.trimIndent()
 
@@ -185,7 +185,7 @@ class TokenUseAnalyzerTest {
     fun `reads names from the PSI, not the text`() {
         // test input
         val code = """
-            fun A() { Box(Modifier.padding(DsSpace . /* gap */ inlineMd).background(DsColor
+            @Composable fun A() { Box(Modifier.padding(DsSpace . /* gap */ inlineMd).background(DsColor
                 .textDefault)) }
         """.trimIndent()
 
@@ -196,7 +196,7 @@ class TokenUseAnalyzerTest {
     fun `reports each violation with its rule, message and enclosing symbol`() {
         // test input
         val code = """
-            fun A() { Box(Modifier.padding(DsSpace.unknownGap)) }
+            @Composable fun A() { Box(Modifier.padding(DsSpace.unknownGap)) }
             fun B(t: String) { Text(t, color = brandColor()) }
         """.trimIndent()
 
@@ -213,7 +213,7 @@ class TokenUseAnalyzerTest {
     fun `gives overloads different identities and keeps them when a function is added above`() {
         // test input
         val before = """
-            fun pad(gap: Int) = Box(Modifier.padding(brandGap()))
+            @Composable fun pad(gap: Int) = Box(Modifier.padding(brandGap()))
             fun pad(gap: String) = Box(Modifier.padding(brandGap()))
         """.trimIndent()
         val after = "fun unrelated() = Unit\n$before"
@@ -228,9 +228,9 @@ class TokenUseAnalyzerTest {
     fun `leaves a file this parser cannot read to the engine that runs it again`() {
         // test input: one broken function between two that the parser recovers
         val code = """
-            fun ok() = Box(Modifier.padding(brandGap()))
+            @Composable fun ok() = Box(Modifier.padding(brandGap()))
             fun broken() { val x = }
-            fun later() = Text("x", color = brandColor())
+            @Composable fun later() = Text("x", color = brandColor())
         """.trimIndent()
         val file = parse(code)
 
@@ -241,8 +241,8 @@ class TokenUseAnalyzerTest {
     @Test
     fun `returns one finding for a selector chain of 2000 links`() {
         // test input: a long argument and a long modifier chain
-        val argument = "fun a() = Box(Modifier.padding(root" + ".child".repeat(2000) + "))"
-        val chain = "fun b() = Box(Modifier" + ".padding(DsSpace.inlineMd)".repeat(2000) + ".padding(other.gap))"
+        val argument = "@Composable fun a() = Box(Modifier.padding(root" + ".child".repeat(2000) + "))"
+        val chain = "@Composable fun b() = Box(Modifier" + ".padding(DsSpace.inlineMd)".repeat(2000) + ".padding(other.gap))"
 
         val found = assertTimeoutPreemptively(Duration.ofSeconds(30), ThrowingSupplier { flagged("$argument\n$chain") })
 
@@ -252,11 +252,15 @@ class TokenUseAnalyzerTest {
     @Test
     fun `resolves long alias chains declared in two functions once`() {
         // test input: every name is declared twice, so resolving it again at each level would be exponential
+        // Locals are declared in order, as Kotlin requires. A class's getters may name properties declared after them,
+        // so the class lists the bad chain backwards, the worst order for a resolver that walks the file in order.
         val good = (1..200).joinToString("\n") { "    val a$it = a${it - 1}" }
-        val bad = (1..200).reversed().joinToString("\n") { "    val b$it = b${it - 1}" }
-        val body = "    val a0 = DsSpace.inlineMd\n$good\n    val b0 = other.gap\n$bad\n" +
-            "    Box(Modifier.padding(a200).offset(b200))\n"
-        val code = "fun f() {\n$body}\nfun g() {\n$body}\n"
+        val bad = (1..200).map { "    val b$it = b${it - 1}" }
+        val badGetters = (1..200).reversed().joinToString("\n") { "    val b$it get() = b${it - 1}" }
+        val head = "    val a0 = DsSpace.inlineMd\n$good\n    val b0 = other.gap\n"
+        val use = "Box(Modifier.padding(a200).offset(b200))"
+        val code = "@Composable fun f() {\n$head${bad.joinToString("\n")}\n    $use\n}\n" +
+            "class G {\n$head$badGetters\n    @Composable fun g() = $use\n}\n"
 
         val found = assertTimeoutPreemptively(Duration.ofSeconds(30), ThrowingSupplier { flagged(code) })
 
@@ -268,9 +272,9 @@ class TokenUseAnalyzerTest {
         // test input: names that only name each other are no token, whichever is asked first
         val code = """
             class Cycle {
-                val a: Dp = if (on) b else DsSpace.inlineMd
-                val b: Dp = a
-                fun f() = Box(Modifier.padding(a).padding(b))
+                val a: Dp get() = if (on) b else DsSpace.inlineMd
+                val b: Dp get() = a
+                @Composable fun f() = Box(Modifier.padding(a).padding(b))
             }
         """.trimIndent()
 
@@ -281,7 +285,7 @@ class TokenUseAnalyzerTest {
     fun `judges gradient colours and the Color parameters of Defaults Colors calls`() {
         // test input
         val code = """
-            fun A() {
+            @Composable fun A() {
                 Box(Modifier.background(Brush.verticalGradient(listOf(DsColor.textDefault, brandColor()), tileMode = TileMode.Clamp)))
                 Box(Modifier.background(Brush.linearGradient(0f to brandStart(), 1f to DsColor.textDefault, start = Offset.Zero)))
                 Box(Modifier.border(BorderStroke(Dp.Hairline, SolidColor(brandEdge()))))
@@ -294,15 +298,17 @@ class TokenUseAnalyzerTest {
     }
 
     @Test
-    fun `flags a var, a name with a non-token declaration and a remembered value`() {
-        // test input
+    fun `flags a var, a name with a non-token declaration, an animated non-token and a remembered value`() {
+        // test input: `remember { … }` is not read through (only value calls and animate*AsState targets are), so a
+        // remembered token is flagged like any other call's result
         val code = """
-            fun A() { var gap = DsSpace.inlineMd; Box(Modifier.padding(gap)) }
+            @Composable fun A() { var gap = DsSpace.inlineMd; Box(Modifier.padding(gap)) }
             fun B(pad: Dp) { Box(Modifier.padding(pad)) }
-            fun C() { val pad = brandGap(); Box(Modifier.padding(pad)) }
+            @Composable fun C() { val pad = brandGap(); Box(Modifier.padding(pad)) }
             fun D() { val c by animateColorAsState(brandColor()); Text("x", color = c) }
+            @Composable fun E() { val inset = remember { DsSpace.inlineMd }; Box(Modifier.padding(inset)) }
         """.trimIndent()
 
-        assertEquals(listOf("gap", "pad", "pad", "c"), flagged(code))
+        assertEquals(listOf("gap", "pad", "pad", "c", "inset"), flagged(code))
     }
 }

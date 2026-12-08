@@ -1,0 +1,50 @@
+package agency.izzy.ds.rules
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/** `DsRawValue` and `DsTokenUse` share every value between them: each is reported by exactly one of the two. */
+class RuleHandOverTest {
+    private val settings = TokenSettings(setOf("DsSpace.inlineMd", "DsRadius.control"), emptySet())
+
+    /** Both rules' findings on [code], in document order, as (rule, text). */
+    private fun combined(code: String): List<Pair<String, String>> {
+        val file = parse(code.trimIndent())
+        assertEquals(emptyList(), ParseHealthAnalyzer.analyze(file).map { it.message }, "the fixture must parse")
+        return (RawValueAnalyzer.analyze(file) + TokenUseAnalyzer.analyze(file, settings))
+            .sortedBy { it.element.textRange.startOffset }
+            .map { it.ruleId to it.element.text }
+    }
+
+    @Test
+    fun `R13 follows an immutable alias to a raw number at a numeric site and reports it once`() {
+        // test input
+        val found = combined(
+            """
+            @Composable fun a() { val percent = 50; Box(Modifier.clip(RoundedCornerShape(percent))) }
+            @Composable fun b() { val none = 0; Box(Modifier.clip(RoundedCornerShape(none))) }
+            @Composable fun c() { val base = 8; val radius = base; Box(Modifier.clip(RoundedCornerShape(radius)).clip(CutCornerShape(radius))) }
+            @Composable fun d() { var mutable = 12; Box(Modifier.clip(RoundedCornerShape(mutable))) }
+            @Composable fun e() { val token = DsRadius.control; Box(Modifier.clip(RoundedCornerShape(token))) }
+            """,
+        )
+
+        assertEquals(
+            listOf(RuleIds.RAW_VALUE to "50", RuleIds.RAW_VALUE to "8", RuleIds.TOKEN_USE to "mutable"),
+            found,
+        )
+    }
+
+    @Test
+    fun `R14 leaves a unit read through a safe call to the raw rule alone`() {
+        // test input
+        val found = combined(
+            """
+            fun row(n: Int?) = Modifier.padding(n?.dp ?: DsSpace.inlineMd)
+            fun col(n: Int) = Modifier.padding(n.dp)
+            """,
+        )
+
+        assertEquals(listOf(RuleIds.RAW_VALUE to "n?.dp", RuleIds.RAW_VALUE to "n.dp"), found)
+    }
+}
