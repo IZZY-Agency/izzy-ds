@@ -211,3 +211,18 @@ describe('expandRepoGlobs', () => {
     expect(await expandRepoGlobs(path.join(tmp, 'missing'), ['**'])).toEqual([]);
   });
 });
+
+describe('expandRepoGlobs: options.links', () => {
+  it('lists the links the globs match, apart from the files, and follows none', async () => {
+    const root = tempDir('izzy-glob-links-');
+    fs.mkdirSync(path.join(root, 'src/real'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src/real/A.swift'), '// test input\n');
+    fs.symlinkSync('real/A.swift', path.join(root, 'src/B.swift'));
+    fs.symlinkSync('real', path.join(root, 'src/dir.swift'));
+    fs.symlinkSync('real/A.swift', path.join(root, 'src/Gen.swift'));
+    const links: string[] = [];
+    const files = await expandRepoGlobs(root, ['src/**/*.swift'], ['src/Gen.swift'], { links });
+    expect(files).toEqual(['src/real/A.swift']);
+    expect(links).toEqual(['src/B.swift', 'src/dir.swift']);
+  });
+});

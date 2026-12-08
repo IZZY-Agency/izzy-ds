@@ -9,6 +9,9 @@ export interface IosDeps {
   os: NodeJS.Platform;
   pkgRoot: string; // the izzy-ds package: native-dist/ lives here
   defaultDeveloperDir: string;
+  // the SwiftLint executable's sha256; unset means SWIFTLINT_SHA256 (toolchain.ts). Only tests set it, for their
+  // test-input binary.
+  swiftlintSha256?: string;
 }
 
 export function defaultIosDeps(): IosDeps {

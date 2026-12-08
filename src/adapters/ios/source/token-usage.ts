@@ -1,0 +1,33 @@
+// Token usage on iOS (Plan 5 Task 5): the checker's `usage` (file → the registry symbols it references) mapped to token
+// names through indexRegistry. A symbol the registry does not know is dropped.
+import type { AdapterContext } from '../../../core/adapter.js';
+import { indexRegistry } from '../../../core/registry.js';
+import type { IosDeps } from '../deps.js';
+import type { IosOptions } from '../options.js';
+import { IosToolError } from '../toolchain.js';
+import { runChecker } from './checker.js';
+import { iosSourceFiles } from './files.js';
+
+export function usageToTokens(ctx: Pick<AdapterContext<IosOptions>, 'registry'>, usage: Record<string, string[]>): Record<string, string[]> {
+  const index = indexRegistry(ctx.registry);
+  const out: Record<string, string[]> = {};
+  for (const [file, symbols] of Object.entries(usage)) {
+    const names = new Set<string>();
+    for (const s of symbols) {
+      const t = index.get(s);
+      if (t !== undefined && t.names.ios === s) names.add(t.name);
+    }
+    out[file] = [...names].sort();
+  }
+  return out;
+}
+
+/** file → token names, for `files` that are in the iOS source set (the others are not iOS source and get no entry). */
+export async function iosTokenUsage(ctx: AdapterContext<IosOptions>, files: string[], deps: IosDeps): Promise<Record<string, string[]>> {
+  if (deps.os !== 'darwin') throw new IosToolError('checker', 'the Swift checker runs only on macOS');
+  const { all } = await iosSourceFiles({ ...ctx, scope: { all: true } });
+  const set = new Set(all);
+  const inScope = [...new Set(files)].filter((f) => set.has(f)).sort();
+  if (inScope.length === 0) return {};
+  return usageToTokens(ctx, (await runChecker(ctx, { inScope, all }, deps)).usage);
+}

@@ -1,0 +1,66 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { checkerRequestSchema, checkerResponseSchema, spawnChecker } from '../../../../src/adapters/ios/source/checker.js';
+import { iosTokenUsage } from '../../../../src/adapters/ios/source/token-usage.js';
+import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
+import { checkerAnswer, ctx, deps, isChecker, repo, tools } from './support.js';
+
+const CONTRACT = 'native/ios/IzzyDSSwiftCheck/Tests/IzzyDSSwiftCheckCoreTests/Fixtures/contract';
+
+describe('the checker contract', () => {
+  it('checkerResponseSchema parses the contract response, and checkerRequestSchema the request', () => {
+    const response = JSON.parse(readFileSync(`${CONTRACT}/response.json`, 'utf8')) as unknown;
+    const parsed = checkerResponseSchema.parse(response);
+    expect(parsed.findings.length).toBeGreaterThan(0);
+    expect(parsed.findings.some((f) => f.suppression?.reason !== undefined)).toBe(true);
+    expect(parsed.gallery.length).toBeGreaterThan(0);
+    expect(checkerRequestSchema.parse(JSON.parse(readFileSync(`${CONTRACT}/request.json`, 'utf8')))).toMatchObject({ version: 1 });
+  });
+
+  it('both schemas are strict', () => {
+    const response = JSON.parse(readFileSync(`${CONTRACT}/response.json`, 'utf8')) as Record<string, unknown>;
+    expect(checkerResponseSchema.safeParse({ ...response, extra: 1 }).success).toBe(false);
+    const request = JSON.parse(readFileSync(`${CONTRACT}/request.json`, 'utf8')) as Record<string, unknown>;
+    expect(checkerRequestSchema.safeParse({ ...request, extra: 1 }).success).toBe(false);
+    expect(checkerRequestSchema.safeParse({ ...request, files: ['../x.swift'] }).success).toBe(false);
+  });
+});
+
+describe('spawnChecker', () => {
+  it('sends the input on stdin, with the subcommand first, and parses stdout', async () => {
+    const root = await repo({});
+    const { exec, calls } = tools({ checker: () => ({ stdout: '{"ok":true}' }) });
+    expect(await spawnChecker('scan', ['--root', root], deps(exec), root, 'test input')).toEqual({ ok: true });
+    expect(calls[0]!.args).toEqual(['scan', '--root', root]);
+    expect(calls[0]!.opts.input).toBe('test input');
+  });
+
+  it('turns exit 2 into IosToolError(checker) with the first stderr line', async () => {
+    const root = await repo({});
+    const { exec } = tools({ checker: () => ({ code: 2, stderr: '\nizzy-ds-swift-check: usage\nmore\n' }) });
+    const err = await spawnChecker('check', [], deps(exec), root).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosToolError);
+    expect((err as IosToolError).tool).toBe('checker');
+    expect((err as IosToolError).message).toBe('the Swift checker exited 2: izzy-ds-swift-check: usage');
+  });
+});
+
+describe('iosTokenUsage', () => {
+  it("maps 'Color.ds.textDefault' to 'color.text.default' and drops 'Color.ds.typo'", async () => {
+    const root = await repo({ 'ios/App/A.swift': '// test input\n', 'ios/App/B.swift': '// test input\n' });
+    const { exec, calls } = tools({ checker: checkerAnswer((req) => ({ usage: Object.fromEntries(req.files.map((f) => [f, ['Color.ds.textDefault', 'Color.ds.typo']])) })) });
+    const usage = await iosTokenUsage(ctx(root), ['ios/App/A.swift', 'web/x.css'], deps(exec));
+    expect(usage).toEqual({ 'ios/App/A.swift': ['color.text.default'] });
+    const req = JSON.parse(calls.find(isChecker)!.opts.input!) as { files: string[]; contextFiles: string[] };
+    expect(req.files).toEqual(['ios/App/A.swift']);
+    expect(req.contextFiles).toEqual(['ios/App/A.swift', 'ios/App/B.swift']);
+  });
+
+  it('spawns nothing for files outside the source set, and refuses off macOS', async () => {
+    const root = await repo({ 'ios/App/A.swift': '// test input\n' });
+    const { exec, calls } = tools();
+    expect(await iosTokenUsage(ctx(root), ['web/x.css'], deps(exec))).toEqual({});
+    await expect(iosTokenUsage(ctx(root), ['ios/App/A.swift'], deps(exec, { os: 'linux' }))).rejects.toBeInstanceOf(IosToolError);
+    expect(calls).toEqual([]);
+  });
+});
