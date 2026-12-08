@@ -112,22 +112,15 @@ const CHECK_LINE = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (?:missing|([a-z]+) (\d+))$
 const defaultRunner: GitRunner = (args, opts) => remoteGit(args, opts);
 const invalid = (message: string) => new PlanError('invalid', message);
 
-/**
- * `text` with the user information of every URL in it replaced by `***` (review D09): `https://user:pass@host/…` and
- * the scp form `user:pass@host:path`. A home argument is quoted only through this until it has passed assertHomeUrl,
- * which refuses credentials, so no diagnostic prints a password typed into --home.
- */
-export function redactCredentials(text: string): string {
-  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"]*@/gi, '$1***@').replace(/(^|[\s"])[^\s"/@:]+(?::[^\s"/@]*)?@(?=[^\s"@/]+:)/g, '$1***@');
-}
-const quoted = (s: string) => JSON.stringify(redactCredentials(s));
+// A --home value (or ref) that was refused is never quoted: its message names the rule it broke, never what was typed
+// (review D09; codex-2 H12: user information with a raw space got past a redaction pattern).
 
 /** PlanError('invalid') unless `url` is HomePin.url's rule (Plan 0) and, as a path, relative with no '..' segment. */
 export function assertHomeUrl(url: string): void {
-  if (url.startsWith('-')) throw invalid(`the home URL ${quoted(url)} starts with '-', which git would read as an option`);
-  if (!isHomeUrl(url)) throw invalid(`the home URL ${quoted(url)} must be an https:// URL with a host and no credentials, or a relative path inside this repository`);
+  if (url.startsWith('-')) throw invalid("the home URL starts with '-', which git would read as an option");
+  if (!isHomeUrl(url)) throw invalid('the home URL must be an https:// URL with a host and no credentials, or a relative path inside this repository');
   if (!url.startsWith('https://') && (url.startsWith('/') || url.split('/').includes('..')))
-    throw invalid(`the home path ${quoted(url)} must be relative and stay inside this repository (no leading '/', no '..')`);
+    throw invalid("the home path must be relative and stay inside this repository (no leading '/', no '..')");
 }
 
 /**
@@ -136,17 +129,17 @@ export function assertHomeUrl(url: string): void {
  * component starting with '.'), since the ref is pinned there.
  */
 export function assertHomeRef(ref: string): void {
-  if (ref.startsWith('-')) throw invalid(`the home ref ${quoted(ref)} starts with '-', which git would read as an option`);
+  if (ref.startsWith('-')) throw invalid("the home ref starts with '-', which git would read as an option");
   if (!REF_RULE.test(ref) || ref.includes('..') || ref.includes('//') || ref.endsWith('.lock'))
-    throw invalid(`the home ref ${quoted(ref)} must be a tag name of letters, digits and . _ @ / + -, starting with a letter or digit, with no '..' or '//' and no '.lock' at the end`);
-  if (!isGitRef(ref)) throw invalid(`the home ref ${quoted(ref)} can't be pinned: config.home.ref takes letters, digits and . _ / @ - only, and no part starting with '.'`);
+    throw invalid(`the home ref must be a tag name of letters, digits and . _ @ / + -, starting with a letter or digit, with no '..' or '//' and no '.lock' at the end`);
+  if (!isGitRef(ref)) throw invalid(`the home ref can't be pinned: config.home.ref takes letters, digits and . _ / @ - only, and no part starting with '.'`);
 }
 
 /** `<url>#<ref>`, split at the last '#'. PlanError('invalid') for anything assertHomeUrl or assertHomeRef refuses. */
 export function parseHomeSpec(spec: string): HomeSource {
-  if (spec.startsWith('-')) throw invalid(`the home ${quoted(spec)} starts with '-', which git would read as an option`);
+  if (spec.startsWith('-')) throw invalid("the home starts with '-', which git would read as an option");
   const at = spec.lastIndexOf('#');
-  if (at <= 0 || at === spec.length - 1) throw invalid(`the home ${quoted(spec)} must be <url>#<tag>, for example https://example.com/org/home.git#izzy-ds-home@0.1.0`);
+  if (at <= 0 || at === spec.length - 1) throw invalid(`the home must be <url>#<tag>, for example https://example.com/org/home.git#izzy-ds-home@0.1.0`);
   const src = { url: spec.slice(0, at), ref: spec.slice(at + 1) };
   assertHomeUrl(src.url);
   assertHomeRef(src.ref);
@@ -159,7 +152,7 @@ async function remoteOf(root: string, url: string): Promise<string> {
   try {
     return await resolveInside(root, url);
   } catch (err) {
-    if (err instanceof UnsafePathError) throw invalid(`the home path ${JSON.stringify(url)}: ${err.message}`);
+    if (err instanceof UnsafePathError) throw invalid("the home path doesn't stay inside this repository: a folder on its way is a link that leads out of it, or isn't a folder; make it a plain folder inside this repository");
     throw err;
   }
 }

@@ -59,6 +59,9 @@ export interface GlobOptions {
   // Folder names pruned at every depth during the walk, never listed: what is under one (dot entries included) is never
   // returned (PR #44 review 2, T18).
   skipNames?: readonly string[];
+  // When given, the symbolic links the globs match (and no exclude removes) are pushed here, sorted: never followed,
+  // never among the files returned, so a caller can say it did not check them.
+  links?: string[];
 }
 
 /**
@@ -116,6 +119,7 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
   const walkFrom = starts.filter((s) => !starts.some((o) => o !== s && under(s, o)));
 
   const files: string[] = [];
+  const linkEntries: string[] = [];
   const walk = async (dir: string, isStart: boolean): Promise<void> => {
     for (const e of (await list(dir, isStart)) ?? []) {
       const rel = dir === '' ? e.name : `${dir}/${e.name}`;
@@ -124,6 +128,8 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
         if (!skipDir(rel, e.name)) await walk(rel, startSet.has(rel)); // a nested start still throws when unreadable
       } else if (e.isFile()) {
         files.push(rel); // a symlink is neither: never followed, never returned
+      } else if (e.isSymbolicLink()) {
+        linkEntries.push(rel);
       }
     }
   };
@@ -143,12 +149,16 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
     return suffixes.some((s) => name.endsWith(s)) && path.posix.matchesGlob(rel, g);
   };
   const excludePlans = matchedExcludes.map((g) => ({ g, suffixes: suffixesOf(g) }));
-  const out = new Set<string>();
-  for (const rel of files) {
-    if (!isRepoPath(rel)) continue;
-    if (!plans.some((p) => under(rel, p.start) && passes(rel, p.glob, p.suffixes))) continue;
-    if (excludePlans.some((x) => passes(rel, x.g, x.suffixes))) continue;
-    out.add(rel);
-  }
-  return [...out].sort();
+  const matched = (list: string[]): string[] => {
+    const out = new Set<string>();
+    for (const rel of list) {
+      if (!isRepoPath(rel)) continue;
+      if (!plans.some((p) => under(rel, p.start) && passes(rel, p.glob, p.suffixes))) continue;
+      if (excludePlans.some((x) => passes(rel, x.g, x.suffixes))) continue;
+      out.add(rel);
+    }
+    return [...out].sort();
+  };
+  options.links?.push(...matched(linkEntries));
+  return matched(files);
 }

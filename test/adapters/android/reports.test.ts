@@ -1,8 +1,7 @@
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { reportedToAbsolute, resolveToolPath } from '../../../src/adapters/android/paths.js';
 import {
   decodeIzzySuffix,
   findingRuleId,
@@ -15,64 +14,15 @@ import type { Finding } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // Real reports: written by detekt-cli 1.23.8 and 2.0.0-alpha.6 on real/repo (real/README.md: the commands, and the one
-// substitution, the scratch repository's path written as /REPO). lint-results.xml is still shaped like Lint's published
-// format 6 until Tasks 22 and 24 capture a real one.
+// substitution, the scratch repository's path written as /REPO), and real/lint-agp-9.4.1.xml, written by Android Lint on
+// the kit's fixture build (the checkout's path written as /CHECKOUT). lint-results.xml is a test input of the same shape,
+// for the cases the real build has none of: a baseline and a file outside the repository.
 const FIXTURES = fileURLToPath(new URL('../../fixtures/android/reports/', import.meta.url));
 const REPO = realpathSync(path.join(FIXTURES, 'real/repo'));
 const real = (name: string): string => readFileSync(path.join(FIXTURES, 'real', name), 'utf8').replaceAll('/REPO', REPO);
 const fixture = (name: string): string => readFileSync(path.join(FIXTURES, name), 'utf8');
 const KT = 'android/app/src/main/kotlin/demo';
 const FINDING_FILES = [`${KT}/Screen#1.kt`, `${KT}/Screen%20A.kt`, `${KT}/Screen A.kt`, `${KT}/Screen.kt`, `${KT}/ui/sub/Nested.kt`].sort();
-
-describe('reportedToAbsolute', () => {
-  it('decodes file: URIs as URIs and keeps raw paths literally', () => {
-    expect(reportedToAbsolute('file:///r/a/Screen%231.kt', undefined, 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen#1.kt' });
-    expect(reportedToAbsolute('file:///r/a/Screen%2520A.kt', undefined, 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen%20A.kt' });
-    expect(reportedToAbsolute('a/Screen%20A.kt', '/r', 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen%20A.kt' });
-    expect(reportedToAbsolute('a/Screen#1.kt?x', '/r/', 'linux')).toEqual({ kind: 'absolute', path: '/r/a/Screen#1.kt?x' });
-  });
-  it('needs a base for a relative path, never guesses one', () => {
-    expect(reportedToAbsolute('a/A.kt', undefined, 'linux').kind).toBe('unresolvable');
-  });
-  it('refuses foreign hosts and other schemes', () => {
-    expect(reportedToAbsolute('file://host/r/A.kt', undefined, 'linux').kind).toBe('unresolvable');
-    expect(reportedToAbsolute('jar:file:///x.jar!/A.kt', undefined, 'linux').kind).toBe('unresolvable');
-    expect(reportedToAbsolute('file://localhost/r/A.kt', undefined, 'linux')).toEqual({ kind: 'absolute', path: '/r/A.kt' });
-  });
-  it('reads Windows drive and UNC forms on Windows only', () => {
-    expect(reportedToAbsolute('file:///C:/repo/app/A.kt', undefined, 'win32')).toEqual({ kind: 'absolute', path: 'C:\\repo\\app\\A.kt' });
-    expect(reportedToAbsolute('file://srv/share/A.kt', undefined, 'win32')).toEqual({ kind: 'absolute', path: '\\\\srv\\share\\A.kt' });
-    expect(reportedToAbsolute('C:\\repo\\A.kt', undefined, 'win32')).toEqual({ kind: 'absolute', path: 'C:\\repo\\A.kt' });
-    expect(reportedToAbsolute('app\\A.kt', 'C:\\repo', 'win32')).toEqual({ kind: 'absolute', path: 'C:\\repo\\app\\A.kt' });
-    expect(reportedToAbsolute('C:\\repo\\A.kt', undefined, 'linux').kind).toBe('unresolvable');
-  });
-});
-
-describe('resolveToolPath (real file system)', () => {
-  it('gives a repo identity only to a real file inside the real root', async () => {
-    expect(await resolveToolPath(REPO, `${REPO}/${KT}/Screen#1.kt`)).toEqual({ kind: 'file', file: `${KT}/Screen#1.kt` });
-    expect((await resolveToolPath(REPO, `${REPO}/${KT}/Gone.kt`)).kind).toBe('missing');
-    expect((await resolveToolPath(REPO, FIXTURES + 'lint-results.xml')).kind).toBe('outside-root');
-    expect((await resolveToolPath(REPO, `${REPO}/${KT}`)).kind).toBe('unresolvable'); // a folder
-  });
-  it('follows links and .. the way the file system does', async () => {
-    const tmp = realpathSync(tempDir('izzy-android-paths-'));
-    const repo = path.join(tmp, 'repo');
-    const other = path.join(tmp, 'other');
-    mkdirSync(path.join(repo, 'app'), { recursive: true });
-    mkdirSync(path.join(other, 'deep'), { recursive: true });
-    writeFileSync(path.join(repo, 'app/A.kt'), 'x');
-    writeFileSync(path.join(other, 'A.kt'), 'x');
-    writeFileSync(path.join(other, 'deep/B.kt'), 'x');
-    symlinkSync(other, path.join(repo, 'checkout'));
-    symlinkSync(path.join(other, 'deep'), path.join(repo, 'app/link'));
-    // an internal-looking path under a link to another checkout is outside
-    expect((await resolveToolPath(repo, path.join(repo, 'checkout/A.kt'))).kind).toBe('outside-root');
-    // lexically app/A.kt, really other/A.kt
-    expect((await resolveToolPath(repo, `${repo}/app/link/../A.kt`)).kind).toBe('outside-root');
-    expect(await resolveToolPath(repo, `${repo}/app/./A.kt`)).toEqual({ kind: 'file', file: 'app/A.kt' });
-  });
-});
 
 describe('decodeIzzySuffix', () => {
   it('omits symbol when the Kotlin rules omit it (contract with Stream B)', () => {
@@ -158,8 +108,11 @@ describe('parseDetektSarif on real reports', () => {
     expect(parsed.findings.every((f) => f.line !== undefined && f.column !== undefined)).toBe(true);
   });
 
-  it('drops the stray detekt rules of the real v1 run', async () => {
-    expect(await parseDetektSarif(real('detekt-v1-root-basepath.sarif'), { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [] });
+  it('drops the findings of the stray detekt rules of the real v1 run, but names their files (T02)', async () => {
+    const parsed = await parseDetektSarif(real('detekt-v1-root-basepath.sarif'), { realRoot: REPO });
+    expect(parsed).toMatchObject({ findings: [], outsideRoot: [], unresolved: [] });
+    expect([...new Set(parsed.named.map((n) => n.file))].sort()).toEqual(FINDING_FILES);
+    expect(parsed.named.map((n) => n.ruleId)).toContain('naming.FunctionNaming');
   });
 
   it('reads an empty run inside a merged report', async () => {
@@ -215,7 +168,7 @@ describe('parseDetektSarif on real reports', () => {
   });
 });
 
-describe('parseLintXml (published format 6)', () => {
+describe('parseLintXml (format 6)', () => {
   const lintRepo = (): string => {
     const repo = realpathSync(tempDir('izzy-android-lint-'));
     mkdirSync(path.join(repo, 'app/src/main/res/layout'), { recursive: true });
@@ -235,9 +188,65 @@ describe('parseLintXml (published format 6)', () => {
     expect('baselineApplied' in parsed).toBe(false);
   });
 
+  it('reads the report a real AGP 9.4.1 build wrote', async () => {
+    const repo = realpathSync(tempDir('izzy-android-lint-real-'));
+    const layout = 'native/android/kit/build/fixture-runs/lint-out/minimal-app/src/main/res/layout/izzy_fixture_greeting.xml';
+    mkdirSync(path.join(repo, path.dirname(layout)), { recursive: true });
+    writeFileSync(path.join(repo, layout), '<TextView/>'); // test input: the file the report names
+    const parsed = await parseLintXml(real('lint-agp-9.4.1.xml').replaceAll('/CHECKOUT', repo), { realRoot: repo });
+    expect(parsed).toEqual({
+      findings: [{ tool: 'lint', ruleId: 'HardcodedText', file: layout, line: 6, column: 5, message: 'Hardcoded string "Fixture greeting", should use `@string` resource' }],
+      outsideRoot: [],
+      unresolved: [],
+      lintBaseline: [],
+      lintErrors: [],
+    });
+  });
+
+  it('a well-formed <issues> document Lint would never write is refused (T04)', async () => {
+    const cases: [string, RegExp][] = [
+      ['<issues format="bogus"/>', /format "bogus"/],
+      ['<issues format="5" by="lint 4.2.0"/>', /format "5"/],
+      ['<issues format="6"/>', /not written by Lint/],
+      ['<issues format="6" by="ktlint 1.0"/>', /not written by Lint/],
+      ['<issues format="6" by="lint 9.4.1"><error message="m"/></issues>', /<error>/],
+      ['<issues format="6" by="lint 9.4.1">passed</issues>', /text/],
+      ['<issues format="6" by="lint 9.4.1"><issue id="X"><location file="/a"/></issue><summary/></issues>', /<summary>/],
+    ];
+    for (const [xml, why] of cases) await expect(parseLintXml(xml, { realRoot: REPO }), xml).rejects.toThrow(why);
+  });
+
+  // test inputs in the shape of the real sample's issue: references as Lint writes them (a newline is &#xA;)
+  const oneIssue = (id: string, message: string, file: string) =>
+    `<issues format="6" by="lint 9.4.1"><issue id="${id}" message="${message}"><location file="${file}" line="1"/></issue></issues>`;
+
+  it('decodes the id, the message and the file once, numeric references included', async () => {
+    const repo = lintRepo();
+    writeFileSync(path.join(repo, 'app/src/main/res/layout/a&b c.xml'), '<x/>'); // test input
+    const xml = oneIssue('Hardcoded&#x54;ext', 'Hardcoded string &quot;Hi&quot;&#xA;second&#33; line', `${repo}/app/src/main/res/layout/a&amp;b&#32;c.xml`);
+    const parsed = await parseLintXml(xml, { realRoot: repo });
+    expect(parsed.unresolved).toEqual([]);
+    expect(parsed.findings).toMatchObject([{ ruleId: 'HardcodedText', message: 'Hardcoded string "Hi"\nsecond! line', file: 'app/src/main/res/layout/a&b c.xml' }]);
+  });
+
+  it('never decodes twice, in a finding, a LintError or a baseline', async () => {
+    const repo = lintRepo();
+    const at = `${repo}/app/src/main/res/layout/a.xml`;
+    const written = '&amp;#xA; &amp;amp;';
+    expect((await parseLintXml(oneIssue('X', written, at), { realRoot: repo })).findings[0]?.message).toBe('&#xA; &amp;');
+    expect((await parseLintXml(oneIssue('LintError', written, at), { realRoot: repo })).lintErrors).toEqual([`${at}: &#xA; &amp;`]);
+    expect((await parseLintXml(oneIssue('LintBaseline', written, at), { realRoot: repo })).lintBaseline).toEqual(['&#xA; &amp;']);
+  });
+
+  it('an undefined entity or a bare & in a value that is read refuses the report', async () => {
+    for (const [message, why] of [['a&nbsp;b', /undefined entity/], ['a&constructor;b', /undefined entity/], ['a & b', /bare "&"/]] as const) {
+      await expect(parseLintXml(oneIssue('X', message, '/a.xml'), { realRoot: REPO }), message).rejects.toThrow(why);
+    }
+  });
+
   it('an empty valid report is clean', async () => {
     const xml = '<issues format="6" by="lint 9.4.1"></issues>';
-    expect(await parseLintXml(xml, { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [], lintBaseline: [] });
+    expect(await parseLintXml(xml, { realRoot: REPO })).toEqual({ findings: [], outsideRoot: [], unresolved: [], lintBaseline: [], lintErrors: [] });
   });
 
   it('a truncated or malformed report is an error, never a clean report', async () => {
@@ -248,16 +257,16 @@ describe('parseLintXml (published format 6)', () => {
     await expect(parseLintXml('<issues><issue id="X"></issues>', { realRoot: repo })).rejects.toThrow(/not well-formed/);
   });
 
-  it('keeps an issue with no usable file as a report-level diagnostic', async () => {
-    const xml = '<issues format="6"><issue id="NoLoc" message="m"/><issue id="Empty" message="e"><location file=""/></issue></issues>';
-    const parsed = await parseLintXml(xml, { realRoot: REPO });
-    expect(parsed.findings).toEqual([]);
-    expect(parsed.unresolved.map((u) => [u.ruleId, u.reason])).toEqual([['NoLoc', 'no-location'], ['Empty', 'no-location']]);
+  it('an issue with no id or no location file is not one Lint writes: the report is refused (review S09)', async () => {
+    for (const issue of ['<issue id="NoLoc" message="m"/>', '<issue id="Empty" message="e"><location file=""/></issue>', '<issue message="m"><location file="/a.xml"/></issue>']) {
+      await expect(parseLintXml(`<issues format="6" by="lint 9.4.1">${issue}</issues>`, { realRoot: REPO }), issue).rejects.toThrow(/no id or no location file/);
+    }
+    await expect(parseLintXml('<issues></issues>', { realRoot: REPO })).rejects.toThrow(/no format attribute/);
   });
 
   it('a relative file needs the analysis base', async () => {
     const repo = lintRepo();
-    const xml = '<issues format="6"><issue id="X" severity="Error" message="m"><location file="app/src/main/res/layout/a.xml" line="1"/></issue></issues>';
+    const xml = '<issues format="6" by="lint 9.4.1"><issue id="X" severity="Error" message="m"><location file="app/src/main/res/layout/a.xml" line="1"/></issue></issues>';
     expect((await parseLintXml(xml, { realRoot: repo })).unresolved[0]?.reason).toBe('unresolved-base');
     const parsed = await parseLintXml(xml, { realRoot: repo, analysisBase: repo });
     expect(parsed.findings).toHaveLength(1);

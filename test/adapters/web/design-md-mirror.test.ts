@@ -9,6 +9,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';
 import { runCheck } from '../../../src/check/run.js';
+import { planAdoptBaseline } from '../../../src/lifecycle/adopt/baseline.js';
+import { PlanError } from '../../../src/lifecycle/plan/types.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
@@ -69,11 +71,12 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     const scale = path.join(root, 'tokens/foundation/scale.tokens.json');
     writeFileSync(scale, readFileSync(scale, 'utf8').replace('"3": { "$value": { "value": 12, "unit": "px" } }', '"3": { "$value": { "value": 13, "unit": "px" } }'));
     const report = await check();
+    // review codex-1 F04: the package mirror is generated output the web check vouches for, so a stale one is an error,
+    // never a finding a baseline could record
     const stale = report.results.find((r) => r.unit === 'core:freshness:app/DESIGN.md');
-    expect(stale).toMatchObject({ outcome: 'fail' });
-    expect(stale!.findings.map((f) => [f.rule, f.message])).toEqual([['core/stale-output', `app/DESIGN.md is out of date; run ${CLI} build`]]);
+    expect(stale).toMatchObject({ outcome: 'error', findings: [], detail: `app/DESIGN.md is out of date; run ${CLI} build` });
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
-    expect(report.evaluation.exitCode).toBe(1);
+    expect(report.evaluation.exitCode).toBe(2);
   }, 120_000);
 
   it("rebuilds over the mirror after the token change: it still held the home's committed bytes", async () => {
@@ -88,19 +91,58 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     appendFileSync(sidecar, '\n'); // test input: a hand edit
     const report = await check();
     expect(outcomes(report.results, 'core:freshness:app/')).toEqual([
-      ['core:freshness:app/DESIGN.md', 'fail'],
-      ['core:freshness:app/.impeccable/design.json', 'fail'],
+      ['core:freshness:app/DESIGN.md', 'error'],
+      ['core:freshness:app/.impeccable/design.json', 'error'],
     ]);
-    const message = (unit: string) => report.results.find((r) => r.unit === unit)!.findings.map((f) => [f.rule, f.message]);
-    expect(message('core:freshness:app/DESIGN.md')).toEqual([
-      ['core/stale-output', `app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run ${CLI} build`],
-    ]);
-    expect(message('core:freshness:app/.impeccable/design.json')).toEqual([
-      ['core/stale-output', `app/.impeccable/design.json was edited by hand, so izzy-ds build won't overwrite it: move your changes into .impeccable/design.json, delete app/.impeccable/design.json, then run ${CLI} build`],
-    ]);
+    const detail = (unit: string) => report.results.find((r) => r.unit === unit)!.detail;
+    expect(detail('core:freshness:app/DESIGN.md')).toBe(
+      `app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run ${CLI} build`,
+    );
+    expect(detail('core:freshness:app/.impeccable/design.json')).toBe(
+      `app/.impeccable/design.json was edited by hand, so izzy-ds build won't overwrite it: move your changes into .impeccable/design.json, delete app/.impeccable/design.json, then run ${CLI} build`,
+    );
     expect(outcomes(report.results, 'core:freshness:DESIGN.md')).toEqual([['core:freshness:DESIGN.md', 'pass']]);
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
-    expect(report.evaluation.exitCode).toBe(1);
+    expect(report.evaluation.exitCode).toBe(2);
+
+    // review codex-1 F04: adopt --baseline never records the edited mirror: with web at observe, planning refuses over
+    // the two error units and names them (the config edit is a test input, restored after)
+    const configPath = path.join(root, '.izzy-ds/config.json');
+    const config = readFileSync(configPath, 'utf8');
+    const observing = JSON.parse(config) as { platforms: { web: { level: string } } };
+    observing.platforms.web.level = 'observe';
+    writeFileSync(configPath, JSON.stringify(observing, null, 2));
+    try {
+      const planning = planAdoptBaseline(root, { reason: 'Ana: test input', date: '2026-12-08' }, { env: {} });
+      await expect(planning).rejects.toThrow(PlanError);
+      await expect(planning).rejects.toThrow("the baseline can't be recorded while checks error: core:freshness:app/DESIGN.md, core:freshness:app/.impeccable/design.json.");
+    } finally {
+      writeFileSync(configPath, config);
+    }
+  }, 120_000);
+
+  // Review codex-2 H03 and H05: the mirror (still edited by the test above) is vouched for only when its generated
+  // content matches. A selection that leaves freshness out (source only; the edit tier with the mirror, or an unrelated
+  // file, as its filter) reports the same error units the whole check gives, under the same ids, and the web stage
+  // never reports the mirror a second time.
+  it('fails every selection without freshness on the hand-edited mirror with the whole check\'s errors, once each', async () => {
+    const selections: [string, Parameters<typeof runCheck>[0]][] = [
+      ['--stage source', { root, tier: 'pr', scope: { all: true }, stages: ['source'] }],
+      ['--tier edit --files app/DESIGN.md', { root, tier: 'edit', scope: { all: false, files: ['app/DESIGN.md'], components: [] } }],
+      ['--tier edit --files app/.impeccable/design.json', { root, tier: 'edit', scope: { all: false, files: ['app/.impeccable/design.json'], components: [] } }],
+      ['--tier edit --files app/src/a.css', { root, tier: 'edit', scope: { all: false, files: ['app/src/a.css'], components: [] } }],
+      ['--tier edit --files README.md', { root, tier: 'edit', scope: { all: false, files: ['README.md'], components: [] } }],
+    ];
+    const whole = await check();
+    const wanted = whole.results.filter((r) => r.unit.startsWith('core:freshness:app/')).map((r) => [r.unit, r.outcome, r.detail]);
+    expect(wanted.map(([u]) => u)).toEqual(['core:freshness:app/DESIGN.md', 'core:freshness:app/.impeccable/design.json']);
+    for (const [name, opts] of selections) {
+      const report = await runCheck(opts, { readOnly: true, env: {} });
+      const got = report.results.filter((r) => r.unit.startsWith('core:freshness:app/')).map((r) => [r.unit, r.outcome, r.detail]);
+      expect(got, name).toEqual(wanted);
+      expect(report.results.filter((r) => r.unit.startsWith('web:source:design-md:')).map((r) => r.unit), name).toEqual([]);
+      expect(report.evaluation.exitCode, name).toBe(2);
+    }
   }, 120_000);
 
   it('refuses to rebuild over the hand-edited mirror; once it is deleted, still fails any other copy impeccable would load', async () => {

@@ -41,6 +41,28 @@ describe('the way up from a source-only web install', () => {
     }
   });
 
+  // issue #97 finding 4: adopt plans the same gap, so its stored reason names the command that set the project up
+  it.each([
+    ['home', '--import'],
+    ['consumer', '--home'],
+  ] as const)('in an adopted %s, names the adopt subcommand with %s, never init', async (role, flag) => {
+    const root = tempDir('izzy-ds-way-up-');
+    cpSync(fixture('web-install-react'), root, { recursive: true });
+    const config = JSON.parse(FIRST) as Record<string, unknown>;
+    if (role === 'consumer') {
+      // test input: a consumer's home pin (not a real repository)
+      Object.assign(config, { role, outputs: [], home: { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` } });
+    }
+    const steps = await webInstallSteps({ root, config: parseConfig(JSON.stringify(config)), mode: 'adopt', packageManager: 'npm', plannedFiles: new Map() });
+    const [uncovered] = patchOf(steps).uncovered ?? [];
+    expect(uncovered?.unit).toBe('web:rendered:setup');
+    expect(uncovered!.reason).not.toContain('init');
+    const order = ['add Storybook', `run the adopt subcommand again with ${flag} and the flags you gave it`, 'apply', 'once web is at level baseline', 'run the check subcommand over the whole repository', '--level web=strict --reason', 'removes this gap', '"strict"'];
+    const at = order.map((step) => uncovered!.reason.indexOf(step));
+    expect(at.every((i) => i >= 0), `${uncovered!.reason}\n\nmissing: ${order.filter((_s, i) => at[i]! < 0).join(' | ')}`).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
   it('leads, followed literally on the Storybook path, to rendered options and a strict config with no gap', async () => {
     const root = tempDir('izzy-ds-way-up-');
     cpSync(fixture('web-install-react'), root, { recursive: true });

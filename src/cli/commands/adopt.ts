@@ -25,10 +25,10 @@ import { UnsafePathError, writeFileSafe } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
 import { planAdoptBaseline } from '../../lifecycle/adopt/baseline.js';
 import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js';
-import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
+import { REVIEW_HEADING, renderApprovalPage } from '../../lifecycle/adopt/page.js';
 import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
-import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, mergeProposal, parseProposal, scanMembers } from '../../lifecycle/adopt/proposal.js';
-import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type ScanResult } from '../../lifecycle/adopt/scan.js';
+import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, parseProposal, proposeAgain, scanMembers } from '../../lifecycle/adopt/proposal.js';
+import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type PrefixAdvice, type ScanResult } from '../../lifecycle/adopt/scan.js';
 import { readTextOptional } from '../../lifecycle/errno.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
@@ -40,7 +40,8 @@ import { PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.j
 import { assertRepoTop } from '../../lifecycle/repo-top.js';
 import { A11Y_LEVELS } from '../../lifecycle/scaffold-flags.js';
 import { ADOPT_PHASES, flagOf, phasesTaking, proposalRoute, setupLine } from '../../lifecycle/adopt/phases.js';
-import { planSetup } from '../../lifecycle/setup.js';
+import { defaultPrefix, planSetup } from '../../lifecycle/setup.js';
+import { findWebPackageDirs } from '../../adapters/web/project.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
 import { nextLines, noteLine, printedTexts, report } from './init.js';
@@ -120,6 +121,18 @@ async function packageDirOf(root: string): Promise<string> {
   }
 }
 
+// The package folders the scan's prefix advice is for: [null] (the one the printed commands already name) with a config,
+// or with no web app below the root; otherwise each web app folder findWebPackageDirs detects, for --package-dir.
+async function packagesToAdvise(root: string): Promise<(string | null)[]> {
+  try {
+    await loadConfig(root);
+    return [null];
+  } catch {
+    const apps = (await findWebPackageDirs(root).catch(() => [])).filter((d) => d !== '.');
+    return apps.length === 0 ? [null] : apps;
+  }
+}
+
 // Review D02: the proposal and its page are written as a pair, so each destination is checked first: absent or a regular
 // file spelled exactly (writeFileSafe refuses a link only when it reaches it, after the first was replaced). A crash
 // between the two writes leaves a new proposal beside the old page; running --propose again renders the page from it
@@ -133,7 +146,13 @@ async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter
   const packageDir = await packageDirOf(root);
   // D06: the saved report travels with the repository, so it holds the stored form (cliCommand: no checkout path); the
   // terminal line is the reader's form (printedCli), which names this root where the reader needs it
-  const report = renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot));
+  // the prefix adopt --import would take with no --prefix (issue #97 finding 5), or null where it can't derive one: the
+  // read-only scan only advises on it, so a registry or package.json it can't read never stops the report
+  // review codex-1 F09: for the package being adopted: the config's, else each web app the scan detects (a monorepo's
+  // `apps/web`, named in the advice by --package-dir), else the root
+  const prefixes: PrefixAdvice[] = [];
+  for (const dir of await packagesToAdvise(root)) prefixes.push({ ...(dir === null ? {} : { packageDir: dir }), prefix: await defaultPrefix(root, dir ?? packageDir).catch(() => null) });
+  const report = renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot), prefixes);
   await assertOwnPath(root, REPORT_PATH, 'file', 'writes the adoption report'); // review D01: just before the write
   await writeFileSafe(root, REPORT_PATH, report);
   io.out(line(`Read ${await readerPath(root, deps.cwd, REPORT_PATH)}, then run ${await printedCli(root, packageDir, deps.pkgRoot, deps.cwd)} adopt --propose`));
@@ -144,8 +163,8 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
   const scan: ScanResult = await runScan(root, naming(adapters));
   await assertPlainAdoptionFolders(root); // never through a link to a team folder
   const existing = await readTextOptional(root, PROPOSAL_PATH);
-  const proposal = mergeProposal(clusterValues(scanMembers(scan)), existing === null ? null : parseProposal(existing));
-  const html = renderApprovalPage(proposal, scan.platforms);
+  const { proposal, review } = proposeAgain(clusterValues(scanMembers(scan)), existing === null ? null : parseProposal(existing));
+  const html = renderApprovalPage(proposal, scan.platforms, review);
   await assertPlainAdoptionFolders(root); // again, just before the writes
   await assertPairDestinations(root, [PROPOSAL_PATH, PAGE_PATH], `${await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd)} adopt --propose`); // review D02: both checked before either is replaced
   await writeFileSafe(root, PROPOSAL_PATH, JSON.stringify(proposal, null, 2) + '\n');
@@ -158,9 +177,12 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
       `izzy-ds adopt: open ${page} in a browser and go through it with the developer. Record their decisions in ${await readerPath(root, deps.cwd, PROPOSAL_PATH)}: "name" (the resolver name) and "brand" (the brand context, lowercase, ` +
         `such as acme); per cluster "approved": true or "skip": true, and a "proposedName" for each approved one (a colour is a palette slot, palette.*); ` +
         `and "appearances" mapping semantic colours to palette slots. Run ${cli} adopt --propose again to render the page; ` +
-        `it keeps those decisions. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
+        `it keeps those decisions and the clusters added by hand. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
     ),
   );
+  // review codex-1 F07: what the merge found that the developer decides (a stale approval, a cluster of unknown origin, a
+  // name two clusters propose), here and on the page, before adopt --import refuses it
+  if (review.length > 0) io.out(line(`${REVIEW_HEADING}:\n${review.map((r) => `- ${r}`).join('\n')}`));
   return 0;
 }
 
@@ -299,7 +321,7 @@ export function register(program: Command): void {
     .option('--import', 'plan the project setup, every level at observe (after the wire plan is applied)')
     .option('--home <url#ref>', "plan the setup of a consumer of that home's release")
     .option('--baseline', `plan recording today's findings in .izzy-ds/baseline.json and moving every scope at observe to baseline; runs the whole check, so rendered options run the project's build, which writes its output`)
-    .option('--level <scope=level>', 'plan changing one level (scope core, web, ios or android); a raise takes one step, and only when the scope is ready')
+    .option('--level <scope=level>', 'plan changing one level (scope core, web, ios or android); a raise takes one step, and only when the scope is ready; a scope at observe takes its first baseline with --baseline, and once .izzy-ds/baseline.json exists returns to baseline with --level <scope>=baseline')
     .option('--reason <text>', `${phasesTaking('reason')}: "<who decided>: <why>"`)
     .option('--agents <list>', `${phasesTaking('agents')}: agents to wire: claude-code, codex, cursor`)
     .option('--platforms <list>', `${phasesTaking('platforms')}: platforms: web, ios, android (default: the detected ones)`)

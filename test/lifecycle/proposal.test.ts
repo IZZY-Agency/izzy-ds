@@ -12,6 +12,7 @@ import {
   clusterValues,
   mergeProposal,
   parseProposal,
+  proposeAgain,
   scanMembers,
   segmentsOf,
   standardNameFor,
@@ -315,6 +316,124 @@ describe('mergeProposal', () => {
     expect([merged.name, merged.brand]).toEqual(['IZZY', 'izzy']);
     expect(mergeProposal(fresh, null)).toEqual(fresh);
   });
+
+  // issue #97 finding 3: a cluster the developer added by hand (its id no fresh cluster has, none of its members a value
+  // the scan finds: init.md's colour with a design-md member) is kept as it was saved, its decisions with it
+  it('keeps a cluster added by hand, every field as saved, and drops a saved one whose values the scan still finds', () => {
+    const fresh = clusterValues([web('dimension', '6px', '--radius-control'), web('color', '#f5c542', '--color-accent')]);
+    const existing = structuredClone(fresh);
+    const byHand: ProposalCluster = {
+      id: 'color:#0a0b10',
+      kind: 'color',
+      section: 'palette',
+      representative: '#0a0b10',
+      members: [{ type: 'color', value: '#0a0b10', file: 'docs/brand.md', platform: 'design-md' }],
+      proposedName: 'palette.ink',
+      standardName: null,
+      tier: 'primitive',
+      approved: true,
+      skip: false,
+    };
+    const skipped: ProposalCluster = { ...structuredClone(byHand), id: 'color:#0b0b11', representative: '#0b0b11', members: [{ ...byHand.members[0]!, value: '#0b0b11' }], proposedName: null, approved: false, skip: true };
+    // a saved cluster under an id no fresh cluster has, but holding a value the scan finds: the scan's, not the developer's
+    const regrouped: ProposalCluster = { ...structuredClone(fresh.clusters.find((c) => c.kind === 'color')!), id: 'color:#f5c543', representative: '#f5c543', approved: true };
+    existing.clusters.push(byHand, skipped, regrouped);
+    const merged = mergeProposal(fresh, existing);
+    expect(merged.clusters.find((c) => c.id === byHand.id)).toEqual(byHand);
+    expect(merged.clusters.find((c) => c.id === skipped.id)).toEqual(skipped);
+    expect(merged.clusters.map((c) => c.id)).not.toContain(regrouped.id);
+    expect(merged.clusters.map((c) => c.id).sort()).toEqual([...fresh.clusters.map((c) => c.id), byHand.id, skipped.id].sort());
+    expect(() => parseProposal(JSON.stringify(merged))).not.toThrow(); // still one cluster per id
+  });
+});
+
+// Review codex-1 F07: a cluster records where it came from ("origin": "scan" or "hand"); a version-1 proposal written
+// before the key existed reads as unknown: kept like a hand-added one, reported like a scanned one. Values are test inputs.
+describe('proposeAgain and provenance (F07)', () => {
+  const ink: ProposalCluster = {
+    id: 'color:#0a0b10',
+    kind: 'color',
+    section: 'palette',
+    representative: '#0a0b10',
+    members: [{ type: 'color', value: '#0a0b10', file: 'docs/brand.md', platform: 'design-md' }],
+    proposedName: 'palette.ink',
+    standardName: null,
+    tier: 'primitive',
+    approved: true,
+    skip: false,
+    origin: 'hand',
+  };
+
+  it('a fresh scan marks every cluster as scanned, and the reader takes the key or its absence', () => {
+    const fresh = clusterValues([web('color', '#f5c542', '--color-accent')]);
+    expect(fresh.clusters.map((c) => c.origin)).toEqual(['scan']);
+    const { origin: _gone, ...older } = fresh.clusters[0]!;
+    expect(parseProposal(JSON.stringify({ ...fresh, clusters: [older] })).clusters[0]!.origin).toBeUndefined();
+    expect(() => parseProposal(JSON.stringify({ ...fresh, clusters: [{ ...older, origin: 'agent' }] }))).toThrow(PlanError);
+  });
+
+  it('a hand-added cluster keeps its members and origin when the scan now finds the same id', () => {
+    const fresh = clusterValues([web('color', '#0a0b10', '--color-ink', 4)]);
+    expect(fresh.clusters[0]!.id).toBe(ink.id);
+    const { proposal, review } = proposeAgain(fresh, { ...fresh, clusters: [ink] });
+    expect(proposal.clusters).toEqual([ink]);
+    expect(review).toEqual([]);
+  });
+
+  it('an approved scanned cluster whose value left the code is surfaced, not kept approved', () => {
+    const was = clusterValues([web('color', '#f5c542', '--color-accent')]);
+    Object.assign(was.clusters[0]!, { approved: true, proposedName: 'palette.accent' });
+    const { proposal, review } = proposeAgain(clusterValues([]), was);
+    expect(proposal.clusters).toEqual([{ ...was.clusters[0]!, approved: false }]);
+    expect(review).toEqual([expect.stringContaining('color:#f5c542')]);
+    expect(review[0]).toContain('no longer finds');
+    // an undecided or skipped one whose value left the code holds no decision to import: it goes
+    for (const decided of [{ approved: false }, { approved: false, skip: true }]) {
+      const gone = structuredClone(was);
+      Object.assign(gone.clusters[0]!, decided);
+      expect(proposeAgain(clusterValues([]), gone)).toEqual({ proposal: clusterValues([]), review: [] });
+    }
+  });
+
+  it('a scanned cluster the developer deleted comes back as a new, undecided one', () => {
+    const fresh = clusterValues([web('color', '#f5c542', '--color-accent')]);
+    const { proposal } = proposeAgain(fresh, { ...fresh, clusters: [] });
+    expect(proposal.clusters).toEqual(fresh.clusters);
+    expect(proposal.clusters[0]).toMatchObject({ approved: false, skip: false, origin: 'scan' });
+  });
+
+  it('a name a hand-added cluster shares with a scanned one is reported at the propose step', () => {
+    const fresh = clusterValues([web('color', '#f5c542', '--color-ink')]);
+    expect(fresh.clusters[0]!.proposedName).toBe('palette.ink');
+    const { review } = proposeAgain(fresh, { ...fresh, clusters: [ink] });
+    expect(review).toEqual([expect.stringContaining('"palette.ink"')]);
+    expect(review[0]).toContain('color:#0a0b10');
+    expect(review[0]).toContain('color:#f5c542');
+    // a token and a group holding another name collide too
+    const group = { ...ink, proposedName: 'palette.ink.dark' };
+    expect(proposeAgain(fresh, { ...fresh, clusters: [group] }).review).toEqual([expect.stringContaining('is a token and also a group')]);
+  });
+
+  it('a version-1 cluster without an origin keeps every member and decision, and is reported when the scan no longer finds it', () => {
+    const { origin: _o, ...older } = ink;
+    // the scan finds the same id: the saved members stay beside the scanned one, the decisions with them
+    const fresh = clusterValues([web('color', '#0a0b10', '--color-ink', 4)]);
+    const same = proposeAgain(fresh, { ...fresh, clusters: [older] });
+    expect(same.proposal.clusters).toHaveLength(1);
+    expect(same.proposal.clusters[0]).toMatchObject({ members: [...older.members, ...fresh.clusters[0]!.members], proposedName: 'palette.ink', approved: true });
+    expect('origin' in same.proposal.clusters[0]!).toBe(false); // still unknown: izzy-ds doesn't guess it
+    expect(same.review).toEqual([]);
+    // the scan doesn't find it: kept as saved, approval included, and reported
+    const gone = proposeAgain(clusterValues([]), { ...fresh, clusters: [older] });
+    expect(gone.proposal.clusters).toEqual([older]);
+    expect(gone.review).toEqual([expect.stringContaining('color:#0a0b10')]);
+    // its values regrouped under another id: still kept, and reported
+    const moved = { ...older, id: 'color:#0a0b11', representative: '#0a0b11', members: fresh.clusters[0]!.members };
+    const regrouped = proposeAgain(fresh, { ...fresh, clusters: [moved] });
+    expect(regrouped.proposal.clusters.map((c) => c.id).sort()).toEqual(['color:#0a0b10', 'color:#0a0b11']);
+    // the fresh cluster suggests the same name from --color-ink, so the clash is reported too
+    expect(regrouped.review).toEqual([expect.stringContaining('finds its values under another cluster'), expect.stringContaining('"palette.ink" is proposed by')]);
+  });
 });
 
 describe('parseProposal', () => {
@@ -477,5 +596,20 @@ describe('renderApprovalPage', () => {
     // Exactly one <style> element: ours.
     expect(html.match(/<style/g)).toHaveLength(1);
     expect(html.match(/<\/style>/g)).toHaveLength(1);
+  });
+});
+
+// Review codex-2 H11: name clashes are found on the final cluster list of every proposal, the first one included.
+describe('proposeAgain on a first proposal (H11)', () => {
+  it('reports two fresh clusters that suggest one name', () => {
+    // test inputs: one custom property name holding two colours in two files
+    const fresh = clusterValues([
+      { ...web('color', '#3366ff', '--brand', 1), file: 'src/a.css' },
+      { ...web('color', '#ff3366', '--brand', 1), file: 'src/b.css' },
+    ]);
+    const named = fresh.clusters.filter((c) => c.proposedName !== null);
+    expect(named.map((c) => c.proposedName)).toEqual([named[0]!.proposedName, named[0]!.proposedName]);
+    const { review } = proposeAgain(fresh, null);
+    expect(review).toEqual([`the name ${JSON.stringify(named[0]!.proposedName)} is proposed by ${named.map((c) => `cluster ${JSON.stringify(c.id)}`).join(' and ')}; rename or skip one`]);
   });
 });

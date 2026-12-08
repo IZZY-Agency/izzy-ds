@@ -72,10 +72,6 @@ Every row is built. Run a command as the hard rules say.
 
 The hook command the agent hooks run is a silent stub in this version: it exits 0 and prints nothing, so it checks nothing and never blocks an edit.
 
-## Until issue #97 is fixed: a web consumer's check
-
-This section goes when issue #97 is fixed. In this version a web consumer's `check` does not pass. It reports `web/design-md-copy` on the root `DESIGN.md` (and its `.impeccable/design.json`) that setup and `sync` write as the home's copies, and its `web:source:design-md` unit does not run (`impeccable can't read the home's DESIGN.md`), which blocks at `baseline` and at `strict`. Before you run `check` in a consumer, tell the developer it will report these. Keep the synced files: never delete them to pass. When the check fails on these alone, stop, tell the developer, and give no passing verdict: nothing is done by the definition of done while `check` fails. In an adopted consumer the developer may decide to hold the finding in the baseline and list the unit under the scope's `gaps` with their reason; `strict` stays out of reach until the fix.
-
 Exit codes of `init`: 0 planned or written, 1 planned with conflicts (`apply` refuses it until they are resolved), 2 an error.
 
 ## Credits
