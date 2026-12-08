@@ -59,9 +59,17 @@ internal class ColorSources(private val declarations: Map<String, List<KtNamedDe
     private fun isColorState(expression: KtExpression?): Boolean =
         when (val target = withoutThis(expression)) {
             is KtCallExpression -> calleeName(target) in COLOR_STATE_FACTORIES
+            is KtDotQualifiedExpression -> isQualifiedColorStateFactory(target)
             is KtNameReferenceExpression -> everyDeclaration(target, colorStateNames, ::isColorStateDeclaration)
             else -> false
         }
+
+    /** `androidx.compose.animation.animateColorAsState(…)`, the factory spelled without an import. */
+    private fun isQualifiedColorStateFactory(expression: KtDotQualifiedExpression): Boolean {
+        val call = expression.selectorExpression as? KtCallExpression ?: return false
+        return calleeName(call) in COLOR_STATE_FACTORIES &&
+            qualifiedName(expression.receiverExpression) == COLOR_STATE_FACTORY_PACKAGE
+    }
 
     /** `this.accent` without a label reads as `accent`; anything else is returned as it is. */
     private fun withoutThis(expression: KtExpression?): KtExpression? {

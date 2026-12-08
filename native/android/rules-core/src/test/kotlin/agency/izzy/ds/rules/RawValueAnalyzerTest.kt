@@ -509,4 +509,23 @@ class RawValueAnalyzerTest {
 
         assertEquals(listOf("alpha = (0.5f)", "(15)", "((0.4f))", "(((300)))"), flagged(code))
     }
+
+    @Test
+    fun `reads a fully qualified animateColorAsState as a colour state`() {
+        // test input
+        val code = """
+            fun a() = androidx.compose.animation.animateColorAsState(DsColor.textDefault).value.copy(0.5f)
+            fun b() {
+                val tint by androidx.compose.animation.animateColorAsState(DsColor.textDefault)
+                tint.copy(0.6f)
+            }
+            fun c() {
+                val state = androidx.compose.animation.animateColorAsState(DsColor.textDefault)
+                state.value.copy(0.7f)
+            }
+            fun d() = other.animation.animateColorAsState(Offset.Zero).value.copy(0.8f)
+        """.trimIndent()
+
+        assertEquals(listOf("0.5f", "0.6f", "0.7f"), flagged(code))
+    }
 }

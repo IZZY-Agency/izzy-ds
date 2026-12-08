@@ -104,5 +104,8 @@ val STATE_TYPE_NAMES = setOf(
 /** Calls that return a `State<Color>`: `val c by animateColorAsState(…)`, `animateColorAsState(…).value`. */
 val COLOR_STATE_FACTORIES = setOf("animateColorAsState")
 
+/** The package of [COLOR_STATE_FACTORIES], for a call spelled with its full name. */
+const val COLOR_STATE_FACTORY_PACKAGE = "androidx.compose.animation"
+
 /** The member that reads a state holder. */
 const val STATE_VALUE = "value"
