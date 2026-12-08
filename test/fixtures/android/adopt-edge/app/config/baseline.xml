@@ -1,0 +1,8 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>MagicNumber:Signs.kt$3</ID>
+    <!-- <ID>MagicNumber:Old.kt$9</ID> -->
+  </CurrentIssues>
+</SmellBaseline>
