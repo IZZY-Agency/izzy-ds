@@ -50,7 +50,11 @@ export interface ProposalCluster {
   tier: 'primitive' | 'semantic'; // colours are always 'primitive'; others default to 'semantic'
   approved: boolean;
   skip: boolean;
+  // review codex-1 F07: where the cluster came from: 'scan' (clusterValues wrote it) or 'hand' (the developer added it).
+  // Optional in version 1: a proposal written before the key existed has none, read as unknown (see proposeAgain).
+  origin?: ClusterOrigin;
 }
+export type ClusterOrigin = 'scan' | 'hand';
 export interface Proposal {
   version: 1;
   name: string | null; // the resolver name
@@ -75,6 +79,7 @@ export const CLUSTER_KEYS = [
   'tier',
   'approved',
   'skip',
+  'origin',
 ] as const satisfies readonly (keyof ProposalCluster)[];
 export const MEMBER_KEYS = ['type', 'value', 'file', 'line', 'name', 'platform'] as const satisfies readonly (keyof ProposalMember)[];
 export type ProposalKeysComplete = NoneMissing<MissingKeys<Proposal, typeof PROPOSAL_KEYS>>;
@@ -348,6 +353,7 @@ function makeCluster(kind: Kind, representative: string, members: ProposalMember
     tier: kind === 'color' ? 'primitive' : 'semantic',
     approved: false,
     skip: false,
+    origin: 'scan',
   };
 }
 
@@ -399,17 +405,34 @@ export function clusterValues(values: ProposalMember[], opts: { colorRadius?: nu
   return { version: 1, name: null, brand: null, clusters, unparsed, appearances: {} };
 }
 
+/** A fresh proposal merged with the saved one: see proposeAgain. */
+export function mergeProposal(fresh: Proposal, existing: Proposal | null): Proposal {
+  return proposeAgain(fresh, existing).proposal;
+}
+
+const q = (s: string) => JSON.stringify(s);
+
 /**
  * A fresh proposal with the developer's names, tiers, approvals, brand, name and appearances kept from the existing one,
- * and the clusters the developer added by hand kept as saved (issue #97 finding 3): a saved cluster whose id no fresh
- * cluster has and none of whose members is a value the scan finds (a colour the code doesn't hold, which the init
- * playbook writes with a `design-md` member). izzy-ds can't tell one from a scanned cluster whose every value has left
- * the code since; that one is kept too, for the developer to skip. A saved cluster holding a value the scan still finds
- * is the scan's, and follows it.
+ * and `review`: what the developer must look at before `adopt --import` (printed by `adopt --propose`, listed on the page).
+ * Each saved cluster by its `origin` (review codex-1 F07; issue #97 finding 3):
+ * - `hand`: kept as saved, members and decisions, even when the scan now finds its id (that fresh cluster gives way).
+ * - `scan`: a fresh cluster with its id takes its decisions. With no such cluster, one whose values the scan still finds
+ *   under another id is dropped (the values are there); one whose values left the code is dropped when it holds no
+ *   approval, and otherwise kept but no longer approved, and reported: an approval is never imported silently for a
+ *   value the code doesn't hold.
+ * - none (a version-1 file from before the key): read conservatively. Nothing is dropped: a fresh cluster with its id
+ *   takes its decisions and keeps its saved members beside the scanned ones; with none, it is kept as saved, approval
+ *   included, and reported, since it may be one the developer added or one whose values left the code.
+ * A scanned cluster the developer deleted from the file comes back as a fresh cluster, undecided ("not approved yet" on
+ * the page). Two clusters, not skipped, whose names are the same, or one a group holding the other, are reported.
  */
-export function mergeProposal(fresh: Proposal, existing: Proposal | null): Proposal {
-  if (existing === null) return fresh;
-  const old = new Map(existing.clusters.filter((c) => c.kind !== 'fontFamily').map((c) => [c.id, c]));
+export function proposeAgain(fresh: Proposal, existing: Proposal | null): { proposal: Proposal; review: string[] } {
+  if (existing === null) return { proposal: fresh, review: [] };
+  const review: string[] = [];
+  const hand = new Map(existing.clusters.filter((c) => c.origin === 'hand').map((c) => [c.id, c]));
+  const saved = existing.clusters.filter((c) => c.origin !== 'hand');
+  const old = new Map(saved.filter((c) => c.kind !== 'fontFamily').map((c) => [c.id, c]));
   // A font cluster's id is not its identity across versions (PR #21 re-check R4-14): before A4-15 the quoted two-family
   // stack `"Foo, Bar", serif` and the three-family `Foo, Bar, serif` shared the id `fontFamily:foo, bar, serif`, which
   // today names the three-family one only. So a saved font cluster is matched by the stack its members hold, each
@@ -418,7 +441,7 @@ export function mergeProposal(fresh: Proposal, existing: Proposal | null): Propo
   // so the developer approves again.
   // every stack a saved cluster's members hold, with each cluster holding it and whether that cluster holds it alone
   const claims = new Map<string, { cluster: ProposalCluster; whole: boolean }[]>();
-  for (const c of existing.clusters) {
+  for (const c of saved) {
     if (c.kind !== 'fontFamily') continue;
     const keys = new Set(c.members.map(keyOf));
     for (const key of keys) {
@@ -428,20 +451,62 @@ export function mergeProposal(fresh: Proposal, existing: Proposal | null): Propo
     }
   }
   for (const [id, cs] of claims) if (cs.length === 1 && cs[0]!.whole) old.set(id, cs[0]!.cluster);
+  const matched = new Set<ProposalCluster>();
+  const carried = fresh.clusters
+    .filter((c) => !hand.has(c.id))
+    .map((c) => {
+      const was = old.get(c.id);
+      if (!was) return c;
+      matched.add(was);
+      const decisions = { proposedName: was.proposedName, tier: was.tier, approved: was.approved, skip: was.skip };
+      if (was.origin === 'scan') return { ...c, ...decisions };
+      // unknown: the saved members stay, the scanned ones join them, and the origin stays unknown
+      const { origin: _unknown, ...rest } = c;
+      const keys = new Set(was.members.map(memberKey));
+      return { ...rest, ...decisions, members: [...was.members, ...c.members.filter((m) => !keys.has(memberKey(m)))] };
+    });
   const freshIds = new Set(fresh.clusters.map((c) => c.id));
   const scanned = new Set([...fresh.clusters.flatMap((c) => c.members), ...fresh.unparsed].map(memberKey));
-  const byHand = existing.clusters.filter((c) => !freshIds.has(c.id) && !c.members.some((m) => scanned.has(memberKey(m))));
-  const carried = fresh.clusters.map((c) => {
-    const was = old.get(c.id);
-    return was ? { ...c, proposedName: was.proposedName, tier: was.tier, approved: was.approved, skip: was.skip } : c;
-  });
+  const kept: ProposalCluster[] = [];
+  for (const c of saved) {
+    if (matched.has(c) || freshIds.has(c.id)) continue;
+    const found = c.members.some((m) => scanned.has(memberKey(m)));
+    if (c.origin === 'scan') {
+      if (found || !c.approved) continue;
+      kept.push({ ...c, approved: false });
+      review.push(`cluster ${q(c.id)} was approved, but the scan no longer finds its value; it is not approved now: skip it, or approve it again if the brand keeps the value`);
+    } else {
+      kept.push(c);
+      review.push(
+        `cluster ${q(c.id)} has no "origin" (an older proposal) and the scan ${found ? 'finds its values under another cluster' : 'no longer finds its value'}; ` +
+          `it is kept as saved: if you added it by hand, set "origin": "hand"; if izzy-ds proposed it, skip it or delete it`,
+      );
+    }
+  }
+  const clusters = [...carried, ...hand.values(), ...kept].sort(clusterOrder);
+  review.push(...nameClashes(clusters));
   return {
-    ...fresh,
-    name: existing.name ?? fresh.name,
-    brand: existing.brand ?? fresh.brand,
-    appearances: existing.appearances,
-    clusters: [...carried, ...byHand].sort(clusterOrder),
+    proposal: { ...fresh, name: existing.name ?? fresh.name, brand: existing.brand ?? fresh.brand, appearances: existing.appearances, clusters },
+    review,
   };
+}
+
+// The proposed names two clusters (neither skipped) share, or where one is a group holding the other: adopt --import
+// refuses both, so the propose step reports them first.
+function nameClashes(clusters: readonly ProposalCluster[]): string[] {
+  const owners = new Map<string, string[]>();
+  for (const c of clusters) if (!c.skip && c.proposedName !== null) owners.set(c.proposedName, [...(owners.get(c.proposedName) ?? []), c.id]);
+  const out: string[] = [];
+  for (const [name, ids] of owners) if (ids.length > 1) out.push(`the name ${q(name)} is proposed by ${ids.map((id) => `cluster ${q(id)}`).join(' and ')}; rename or skip one`);
+  for (const [name, ids] of owners) {
+    const parts = name.split('.');
+    for (let i = 1; i < parts.length; i++) {
+      const prefix = parts.slice(0, i).join('.');
+      const other = owners.get(prefix);
+      if (other) out.push(`${q(prefix)} (cluster ${q(other[0]!)}) is a token and also a group holding ${q(name)} (cluster ${q(ids[0]!)}); rename one`);
+    }
+  }
+  return out;
 }
 
 /** The names of the required standard tokens (for these platforms) that the proposal doesn't map yet, sorted. */
@@ -478,6 +543,7 @@ const cluster = z.strictObject({
   tier: z.enum(['primitive', 'semantic']),
   approved: z.boolean(),
   skip: z.boolean(),
+  origin: z.enum(['scan', 'hand']).optional(),
 });
 const proposalSchema = z.strictObject({
   version: z.literal(1),

@@ -25,9 +25,9 @@ import { UnsafePathError, writeFileSafe } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
 import { planAdoptBaseline } from '../../lifecycle/adopt/baseline.js';
 import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js';
-import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
+import { REVIEW_HEADING, renderApprovalPage } from '../../lifecycle/adopt/page.js';
 import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
-import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, mergeProposal, parseProposal, scanMembers } from '../../lifecycle/adopt/proposal.js';
+import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, parseProposal, proposeAgain, scanMembers } from '../../lifecycle/adopt/proposal.js';
 import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type ScanResult } from '../../lifecycle/adopt/scan.js';
 import { readTextOptional } from '../../lifecycle/errno.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
@@ -147,8 +147,8 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
   const scan: ScanResult = await runScan(root, naming(adapters));
   await assertPlainAdoptionFolders(root); // never through a link to a team folder
   const existing = await readTextOptional(root, PROPOSAL_PATH);
-  const proposal = mergeProposal(clusterValues(scanMembers(scan)), existing === null ? null : parseProposal(existing));
-  const html = renderApprovalPage(proposal, scan.platforms);
+  const { proposal, review } = proposeAgain(clusterValues(scanMembers(scan)), existing === null ? null : parseProposal(existing));
+  const html = renderApprovalPage(proposal, scan.platforms, review);
   await assertPlainAdoptionFolders(root); // again, just before the writes
   await assertPairDestinations(root, [PROPOSAL_PATH, PAGE_PATH], `${await printedCli(root, await packageDirOf(root), deps.pkgRoot, deps.cwd)} adopt --propose`); // review D02: both checked before either is replaced
   await writeFileSafe(root, PROPOSAL_PATH, JSON.stringify(proposal, null, 2) + '\n');
@@ -164,6 +164,9 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
         `it keeps those decisions and the clusters added by hand. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
     ),
   );
+  // review codex-1 F07: what the merge found that the developer decides (a stale approval, a cluster of unknown origin, a
+  // name two clusters propose), here and on the page, before adopt --import refuses it
+  if (review.length > 0) io.out(line(`${REVIEW_HEADING}:\n${review.map((r) => `- ${r}`).join('\n')}`));
   return 0;
 }
 

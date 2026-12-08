@@ -88,6 +88,7 @@ describe('adopt on a web project, through the registered web adapter', { timeout
       tier: 'primitive',
       approved: true,
       skip: false,
+      origin: 'hand',
     };
     expect(saved.clusters.map((c) => c.id)).not.toContain(byHand.id);
     saved.clusters.push(byHand);
@@ -98,6 +99,42 @@ describe('adopt on a web project, through the registered web adapter', { timeout
     expect(kept).toEqual([byHand]);
     expect(read(root, PAGE_PATH)).toContain('#101219');
     expect(again.stdout.join('')).toContain('adopt --propose again to render the page; it keeps those decisions and the clusters added by hand.');
+    expect(again.stdout.join('')).not.toContain('Review before adopt --import');
+  });
+
+  // review codex-1 F07: a hand-added cluster naming the token a scanned one proposes is reported when the page is
+  // rendered, on the terminal and on the page, not first by adopt --import
+  it('reports a name a hand-added cluster shares with a scanned one, on stdout and on the page', async () => {
+    const root = copy();
+    const first = io(root);
+    expect(await adoptCommand({ propose: true }, first)).toBe(0);
+    const saved = JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: Record<string, unknown>[] };
+    const named = saved.clusters.find((c) => c.kind === 'color' && typeof c.proposedName === 'string')!;
+    const byHand = {
+      id: 'color:#101219',
+      kind: 'color',
+      section: 'palette',
+      representative: '#101219',
+      members: [{ type: 'color', value: '#101219', file: 'docs/brand.md', platform: 'design-md' }],
+      proposedName: named.proposedName,
+      standardName: null,
+      tier: 'primitive',
+      approved: true,
+      skip: false,
+      origin: 'hand',
+    };
+    saved.clusters.push(byHand);
+    fs.writeFileSync(path.join(root, PROPOSAL_PATH), JSON.stringify(saved, null, 2) + '\n');
+    const again = io(root);
+    expect([await adoptCommand({ propose: true }, again), again.stderr.join('')]).toEqual([0, '']);
+    const clash = `the name ${JSON.stringify(named.proposedName)} is proposed by`;
+    const out = again.stdout.join('');
+    expect(out).toContain('Review before adopt --import');
+    expect(out).toContain(clash);
+    expect(out).toContain(String(named.id));
+    const page = read(root, PAGE_PATH);
+    expect(page).toContain('Review before adopt --import');
+    expect(page).toContain('added by hand');
   });
 });
 
