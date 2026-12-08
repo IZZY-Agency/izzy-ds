@@ -9,12 +9,23 @@ public enum IzzyDSPlanRunner {
         let plan = try JSONDecoder().decode(RunPlan.self, from: Data(contentsOf: URL(fileURLWithPath: planPath)))
         try validatePlan(plan)
         let record = recordMode(plan.snapshot.record)!  // validatePlan checked it
-        var report = RunReport(version: 1, units: [])
-        try report.write(to: plan.reportPath)
         let app = XCUIApplication(bundleIdentifier: plan.bundleId)
-        for unit in plan.units {
-            report.units.append(runUnit(unit, app: app, plan: plan, record: record))
-            try report.write(to: plan.reportPath)
+        try writeReport(of: plan.units, to: plan.reportPath) { runUnit($0, app: app, plan: plan, record: record) }
+    }
+
+    /// Runs the units in order, rewriting the report as they go. Before a unit enters XCTest the report names it
+    /// as stopped, and its result replaces that: a failure that halts the test (a failed `launch()`) leaves a
+    /// report that says which unit it was. The units after it are absent.
+    @MainActor
+    static func writeReport(of units: [RunUnit], to path: String, running: (RunUnit) -> UnitReport) throws {
+        var report = RunReport(version: 1, units: [])
+        try report.write(to: path)
+        for unit in units {
+            report.units.append(UnitReport(id: unit.id, status: "error", detail: "the runner stopped during this unit",
+                                           audits: [], issues: [], snapshot: "skipped"))
+            try report.write(to: path)
+            report.units[report.units.count - 1] = running(unit)
+            try report.write(to: path)
         }
     }
 
