@@ -656,6 +656,7 @@ export interface MatrixConfig {
 export interface RenderMatrix { version: 1; defaultBrand: string; brands: string[]; appearances: string[]; configs: MatrixConfig[] }
 export const PSEUDO_LOCALE_ENGINE: 'jvm' | 'emulator';       // 'jvm' unless Task 19 decides otherwise
 export const RTL_LANGUAGES: readonly string[];               // 2026-12-08: the 285 codes whose ICU likely script is in RTL_SCRIPTS ('ar', 'ckb', 'dv', 'fa', 'he', 'iw', 'ji', 'ks', 'ps', 'sd', 'syr', 'ug', 'ur', 'yi', …; not 'ku', which is Latin)
+export const RTL_LANGUAGES_ICU: string;                      // 2026-12-08 (M06): process.versions.icu of the generator; the sweep against ICU runs on that version only
 export const RTL_SCRIPTS: readonly string[];                 // 2026-12-08: ICU's right-to-left scripts ('Arab', 'Hebr', 'Thaa', …)
 export function canonicalLocale(bcp47: string): string;      // 2026-12-08: 'EN-xa' → 'en-XA'
 export function directionOf(locale: string): 'ltr' | 'rtl';  // 2026-12-08: the script subtag when present, else RTL_LANGUAGES
@@ -719,6 +720,8 @@ Tests:
 `matrix.test.ts`:
 - `androidQualifier` vectors.
   > **2026-12-08 (review K10-K12): qualifier, direction and locale rules.** The legacy form (`fr`, `fr-rCA`) only for a two-letter language with an optional two-letter region (developer.android.com, "Providing resources"); everything else is `b+`: `es-419` → `b+es+419`, `fil-PH` → `b+fil+PH`, `az-Arab` → `b+az+Arab`. Direction comes from the script subtag when the locale names one (`az-Arab` rtl, `uz-Latn` ltr; `RTL_SCRIPTS`, checked against ICU), else from `RTL_LANGUAGES`. That list is generated from ICU (the source of Android's layout direction): every two- and three-letter code whose `Intl.Locale(code).maximize().script` is in `RTL_SCRIPTS`, kept static in the source with the Node/ICU/CLDR versions it came from, and a test sweeps the same codes against the running ICU; so `ku` (Latin) is ltr and `ckb`, `syr`, `ks` are rtl. Locale ids are canonicalised (`canonicalLocale`) and compared without regard to case; a pseudo-locale named among `locales` is not rendered as a real locale (the base rows hold it). Negative line height and a font size of 0 or less are `TokenValueError`s (Compose's `ParagraphStyle` and Android's `Paint.setTextSize`); a negative letter spacing passes. A Material shape role on a negative radius is refused, naming the role, token and permutation (K01, K09).
+
+  > **2026-12-08 (second review, M04): subtag positions.** A script or a region is one only right after the language; the subtags of an extension or private use stay lower case (`ar-EG-u-nu-latn` is rtl, `b+ar+EG+u+nu+latn`). `Intl.Locale` is not used to read them: it replaces subtags from CLDR's alias data (`sh` → `sr-Latn`).
 - Brand `izzy`, appearances `['dark','light']`, `sourceLocale 'en'`, `locales ['en','fr']`:
   - PR keys (sorted) are `['izzy.dark.ltr.default.en','izzy.dark.ltr.default.en-XA','izzy.dark.ltr.largest.en','izzy.dark.rtl.default.ar-XB','izzy.dark.rtl.largest.ar-XB','izzy.light.ltr.default.en','izzy.light.ltr.largest.en','izzy.light.rtl.default.ar-XB','izzy.light.rtl.largest.ar-XB']`.
   - Nightly-only keys are the 4 `fr` keys plus `izzy.light.ltr.default.en-XA`, for 14 configs in total (1 × 2 × 7).
