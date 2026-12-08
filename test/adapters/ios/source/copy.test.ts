@@ -117,7 +117,30 @@ describe('review codex-1 (V15, V16)', () => {
     expect(u).toMatchObject({ unit: 'ios:source:copy:ios/App/Localizable.xcstrings', outcome: 'error' });
     expect(u!.detail).toContain('ios/App/Localizable.xcstrings');
     expect(u!.detail).toContain('"Hello" (fr)');
-    expect(u!.detail).toContain('stringUnit.value');
+    expect(u!.detail).toContain('stringUnit without a string value');
+  });
+
+  // review codex-2, W11: a stringUnit always holds a string `value` (every one in the catalogs Xcode 27.0 and
+  // `xcstringstool sync` wrote, PR #95's fixtures: 17 of 17); one without is malformed, never skipped
+  const unitOf = (fr: string, en = '') => `{"sourceLanguage":"en","strings":{"Hello":{"localizations":{${en}"fr":{"stringUnit":${fr}}}}},"version":"1.0"}`;
+  for (const [what, text] of [
+    ['a translated unit with no value', unitOf('{"state":"translated"}')],
+    ['a unit that is not an object', unitOf('"bonjour"')],
+    ['a source unit with no value (no fallback to the key)', unitOf('{"state":"translated","value":"Bonjour"}', '"en":{"stringUnit":{"state":"translated"}},')],
+  ] as const) {
+    it(`${what} is an error naming the catalog, key and locale (W11)`, async () => {
+      const root = await repo({ 'ios/App/Localizable.xcstrings': text }); // test input
+      const [u] = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
+      expect(u).toMatchObject({ unit: 'ios:source:copy:ios/App/Localizable.xcstrings', outcome: 'error' });
+      expect(u!.detail).toContain('ios/App/Localizable.xcstrings');
+      expect(u!.detail).toMatch(/"Hello" \((fr|en)\)/);
+      expect(u!.detail).toContain('stringUnit');
+    });
+  }
+
+  it('an entry with no source unit still counts its key as the source text (W11 keeps the fallback)', () => {
+    const text = '{"sourceLanguage":"en","strings":{"Hi!":{"localizations":{"fr":{"stringUnit":{"state":"translated","value":"Salut"}}}}},"version":"1.0"}'; // test input
+    expect(catalogCopyFindings(text, 'ios/App/L.xcstrings').map((f) => [f.symbol, f.snippet])).toEqual([['Hi!', 'Hi!']]);
   });
 
   it("an implicit source key's finding points at the key's line, an escaped key beside one with the same prefix", () => {
