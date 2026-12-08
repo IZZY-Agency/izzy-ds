@@ -1,0 +1,14 @@
+IzzyDs:
+  active: true
+  # Where the kit's file listener writes the files every kit rule ran on (the izzy-ds source stage sets it per run).
+  analysedFilesReport: ''
+  DsTokenUse:
+    active: true
+    registrySymbols: []
+    aliasSymbols: []
+  DsRawValue:
+    active: true
+  DsHardcodedText:
+    active: true
+  DsUnparsableSource:
+    active: true
