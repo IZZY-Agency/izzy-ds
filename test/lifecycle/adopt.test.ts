@@ -117,6 +117,53 @@ const stub = (platform: 'web' | 'ios' | 'android', init: Parameters<typeof lifec
 const planOf = (r: Repo) => readPlan(r.root);
 
 describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
+  // issue #97 finding 5: the default prefix doesn't change (package.json's name, here adopt-fixture); the report says so
+  // when every custom property the scan found shares another prefix, and names --prefix. The names are test inputs.
+  it('names --prefix when every scanned custom property shares a prefix other than the default one', async () => {
+    const report = async (names: string[], pkg = PKG) => {
+      const r = repo({ 'package.json': pkg });
+      const values = names.map((name, i) => ({ type: 'color' as const, value: '#3366ff', name, file: 'src/app.css', line: i + 1 }));
+      const o = io(r.root, r.env);
+      expect(await adoptCommand({}, o, { adapters: [stub('web', { detect: true, scan: { values } })] })).toBe(0);
+      return read(r.root, REPORT_PATH);
+    };
+    // review codex-2 H15: --prefix (and --package-dir) are options of the import setup, with its required options named;
+    // the text prints no command of its own, so it holds no `<cli> adopt` the CLI would refuse
+    const keep = 'to keep `--izzy-…`, add the option `--prefix izzy` to `adopt --import` when you set the design system up (with `--role`, `--locales`, `--source-locale` and `--a11y`).';
+    const line = (rest: string) => `- The custom properties this scan found all start with \`--izzy-\`. ${rest}: ${keep}`;
+    const shared = await report(['--izzy-color-ink', '--izzy-space-2']);
+    expect(shared).toContain(line('By default, the import setup names the generated ones `--adoptfixture-…`'));
+    expect(shared).not.toContain(`izzy-ds@${VERSION} adopt --import`);
+    expect(await report(['--izzy-color-ink'], JSON.stringify({ private: true }))).toContain(line("The import setup can't derive a token prefix"));
+    for (const names of [['--izzy-color-ink', '--brand-space-2'], ['--adoptfixture-color-ink'], ['--izzy'], ['$izzy-color'], []]) {
+      expect(await report(names), names.join(' ')).not.toContain('--prefix');
+    }
+  });
+
+  // review codex-1 F09: in a monorepo the advice is for the package being adopted: the app the scan detects (its
+  // package.json's name), not the root's; with several apps, one clause per app. Names and packages are test inputs.
+  it('computes the prefix advice for the detected app package, per package when there are several', async () => {
+    const app = (name: string) => JSON.stringify({ name, private: true, dependencies: { react: '18.3.1', 'react-dom': '18.3.1' } }, null, 2) + '\n';
+    const report = async (files: Record<string, string>) => {
+      const r = repo({ 'package.json': JSON.stringify({ name: 'workspace', private: true }, null, 2) + '\n', ...files });
+      const values = [{ type: 'color' as const, value: '#3366ff', name: '--workspace-color-ink', file: 'apps/web/src/app.css', line: 1 }];
+      const o = io(r.root, r.env);
+      expect(await adoptCommand({}, o, { adapters: [stub('web', { detect: true, scan: { values } })] })).toBe(0);
+      return read(r.root, REPORT_PATH);
+    };
+    const keep = ': to keep `--workspace-…`, add the option `--prefix workspace` to `adopt --import` when you set the design system up (with `--role`, `--locales`, `--source-locale` and `--a11y`).';
+    const one = await report({ 'apps/web/package.json': app('storefront') });
+    expect(one).toContain(
+      `- The custom properties this scan found all start with \`--workspace-\`. By default, the import setup names the generated ones \`--storefront-…\` for the package in \`apps/web\` (\`--package-dir apps/web\`)${keep}`,
+    );
+    expect(one).not.toContain(`izzy-ds@${VERSION} adopt --import`); // review codex-2 H15: no command that can't run by itself
+    expect(await report({ 'apps/web/package.json': app('storefront'), 'apps/admin/package.json': app('backoffice') })).toContain(
+      `- The custom properties this scan found all start with \`--workspace-\`. By default, the import setup names the generated ones \`--backoffice-…\` for the package in \`apps/admin\` (\`--package-dir apps/admin\`); \`--storefront-…\` for the package in \`apps/web\` (\`--package-dir apps/web\`)${keep}`,
+    );
+    // an app whose own name gives the shared prefix needs no advice
+    expect(await report({ 'apps/web/package.json': app('workspace') })).not.toContain('--prefix');
+  });
+
   it('writes only the adoption report, and names the pinned adopt --propose in the report and the printed line', async () => {
     const r = repo({ 'src/app.css': ':root { --brand: #3366ff; }\n' });
     const before = digestTree(r.root);
@@ -561,6 +608,17 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
     }
   });
 
+  // issue #97 finding 2: the reader ran adopt --import, so the refusal names that command again, with every flag given
+  it('--import without PRODUCT.md names adopt --import and its flags to run again, never init', async () => {
+    const r = repo();
+    const o = io(r.root, r.env);
+    expect(await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy', agents: 'claude-code' }, o, { adapters: [stub('web', { detect: true })] })).toBe(2);
+    const err = o.stderr.join('');
+    expect(err).toContain("PRODUCT.md is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal)");
+    expect(err).toContain(`then run npx --prefix=/ izzy-ds@${VERSION} --root ${printedWord(fs.realpathSync.native(r.root))} adopt --import --role home --locales en --source-locale en --a11y AA --prefix izzy --agents claude-code again`);
+    expect(err).not.toContain('init --scaffold');
+  });
+
   it("D07: the scan-not-built and missing-config messages name the setup with its required flags", async () => {
     const r = repo();
     let o = io(r.root, r.env);
@@ -696,5 +754,15 @@ describe('adopt is a built command', () => {
     const adopt = program.commands.find((c) => c.name() === 'adopt');
     expect(adopt?.options.map((o) => o.long)).toEqual(expect.arrayContaining(['--wire', '--propose', '--import', '--home', '--level', '--reason']));
     expect(program.commands.some((c) => c.name() === 'scan')).toBe(false);
+  });
+
+  // issue #97 finding 8, review codex-1 F11: the first baseline is --baseline's, which records the findings; a scope
+  // lowered to observe afterwards returns with --level <scope>=baseline; --help says both
+  it('--help says --baseline takes the first baseline, and --level <scope>=baseline a return to it', () => {
+    const adopt = buildProgram().commands.find((c) => c.name() === 'adopt')!;
+    const level = adopt.options.find((o) => o.long === '--level')!;
+    const said = 'a scope at observe takes its first baseline with --baseline, and once .izzy-ds/baseline.json exists returns to baseline with --level <scope>=baseline';
+    expect(level.description).toContain(said);
+    expect(adopt.helpInformation().replace(/\s+/g, ' ')).toContain(said);
   });
 });

@@ -10,21 +10,21 @@
 //   an `error` for a file impeccable would read a stylesheet or DESIGN.md outside the repo for, which it isn't given;
 // - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
 // - web:source:design-md:<path>: `fail` (web/design-md-copy) when a DESIGN.md impeccable loads for some file, or a
-//   design-system DESIGN.md elsewhere in the git work tree, isn't the home's or its current mirror and differs from it;
+//   design-system DESIGN.md elsewhere in the git work tree, isn't the home's, its current mirror or a consumer's copy
+//   that sync writes;
 // - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates;
 // - web:source:copy:<catalog>: `fail` for each emoji and exclamation mark in a real-locale catalog's strings (copy.ts).
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { workTreeDesignMdFiles } from '../../../check/git.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
 import { homeLayout } from '../../../core/layout.js';
-import { readBytesSafe, readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
+import { readBytesSafe, readTextSafe } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { isDesignMdDocument } from '../../../tokens/design-md/files.js';
-import { designMdMirror } from '../../../tokens/design-md/mirror.js';
 import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
@@ -46,6 +46,7 @@ import { checkSites } from './templates/index.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
 import { cliCommand } from '../../../lifecycle/package.js';
+import { copiesJudgedByHomeCheck, designCopyJudgement, isPlainFileAt, type DesignCopyJudgement } from '../../../lifecycle/home/artifact.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
 const EXCLUDE_IT = 'exclude it from platforms.web.source';
@@ -262,13 +263,11 @@ async function eslintUnits(ctx: AdapterContext<WebOptions>, p: WebProject, scrip
 /**
  * Why impeccable's design-system rules can't run for some target, or null when they run for all: the targets whose
  * DESIGN.md lookup (impeccable-design.ts, the engine's own walk) ends without one, by the folder it ends at. A target
- * whose lookup would leave the repo isn't passed to impeccable, and its unit says so. A consumer's DESIGN.md is the
- * home's (`.izzy-ds/home/DESIGN.md`), which that walk never reaches, and impeccable 4.7.0 has no option to name it.
+ * whose lookup would leave the repo isn't passed to impeccable, and its unit says so. The same walk in a consumer
+ * (issue #97 finding 1): its DESIGN.md is the home's, and sync writes a copy of it where the walk finds it, at the root
+ * and beside packageDir (consumerCopies), so the unit says only where a copy is missing.
  */
-async function designMdGap(root: string, config: Config, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<string | null> {
-  if (config.role === 'consumer') {
-    return `impeccable can't read the home's DESIGN.md (${homeLayout(config).design}); design-system drift rules did not run`;
-  }
+async function designMdGap(root: string, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<string | null> {
   // The files whose walk finds none, by the folder their walk stops at: each named with the first few and the count.
   const missed = new Map<string, string[]>();
   for (const file of targets) {
@@ -289,45 +288,88 @@ async function designMdGap(root: string, config: Config, targets: readonly strin
 const DESIGN_MD_NAMED = 3;
 
 const LENIENT_UTF8 = new TextDecoder('utf-8');
+// DESIGN.md and the sidecar as impeccable finds them in a folder: the paths a home holds them at, from its root
+const { sidecar: ROOT_SIDECAR } = homeLayout({ role: 'both' });
 
 /**
- * One unit `web:source:design-md:<path>` per DESIGN.md that isn't the home's (`homeLayout(config).design`) or the
- * build's current mirror in packageDir (which freshness covers): every one impeccable's lookup loads for a target,
- * whatever it holds, and every design-system document (isDesignMdDocument: the kit's frontmatter) in the git work tree
- * (tracked, or untracked and not ignored, outside node_modules), so a mirror left behind when packageDir moves counts
- * too (W1 Next.js run, M3). Each `fail`s (web/design-md-copy) whatever it holds, a copy identical to the home's
- * included: izzy-ds never deletes one (PR #14 Codex re-review), and an identical copy goes stale with the next token
- * change. The sidecar beside each (`<folder>/.impeccable/design.json`), when there is one and it isn't the home's or
- * the current mirror's, gets its own unit the same way. None before the first build. Under scope.files, a work-tree one
- * counts only when it is in scope.
+ * One unit `web:source:design-md:<path>` per DESIGN.md or sidecar impeccable could read that izzy-ds doesn't vouch
+ * for. It vouches only for files at their plain paths, judged as written (review codex-1 F03: a link named like one,
+ * or a path through a link, is never vouched for, whatever it points at): in a home its DESIGN.md and sidecar
+ * (`homeLayout(config)`) and the build's mirror in packageDir (design-md/mirror.ts) only when it holds what the build
+ * generates (build/freshness.ts mirrorJudgement, review codex-2 H03); in a consumer the copies sync writes of the
+ * home's (consumerCopies), and only those this run verified against the pinned artifact (designCopyJudgement, F01; one
+ * verdict per run, shared with core:freshness:home-artifact). A copy or mirror that didn't verify (edited, not plain,
+ * or listed and missing) is reported once per run (H08): by the freshness stage in a whole check, by the copy-integrity
+ * step (check/copy-integrity.ts) in any other selection, and here only when neither ran (an adapter called on its own);
+ * it is never a stray copy too. A copy the pinned artifact doesn't list isn't vouched for (F02): it is judged like any
+ * other. Judged: every file impeccable's lookup reads for a
+ * target (the DESIGN.md and the sidecar it selects, F06), whatever it holds, and every design-system document
+ * (isDesignMdDocument: the kit's frontmatter) in the git work tree (tracked, or untracked and not ignored, outside
+ * node_modules), so a mirror left behind when packageDir moves counts too (W1 Next.js run, M3), with the sidecars
+ * beside it (`.impeccable/design.json` and `DESIGN.json`). Each `fail`s (web/design-md-copy) whatever it holds, a copy
+ * identical to the home's included: izzy-ds never deletes one (PR #14 Codex re-review), and an identical copy goes
+ * stale with the next token change. None before the first build. Under scope.files, a work-tree one counts only when
+ * it is in scope.
  */
 async function designMdCopies(
   ctx: AdapterContext<WebOptions>, targets: readonly string[], design: (target: string) => Promise<DesignLookup>,
 ): Promise<CheckUnitResult[]> {
   const { root, config, scope } = ctx;
   const layout = homeLayout(config);
-  const mirror = designMdMirror(config);
-  const accepted = new Set([layout.design, mirror?.design, layout.sidecar, mirror?.sidecar]);
+  const units: CheckUnitResult[] = [];
+  const vouched = new Set<string>();
+  const judged = new Set<string>(); // a copy a unit of this run is for (here or elsewhere): never a stray copy too (H08)
+  if (config.role === 'consumer') {
+    // sync's copies of the home's DESIGN.md and sidecar, and the mounted ones under HOME_DIR it copies them from
+    let copies: DesignCopyJudgement;
+    try {
+      copies = await designCopyJudgement(root, config, ctx.run, false);
+    } catch (err) {
+      return [errorUnit('web:source:design-md-copy', `can't verify the copies of the home's DESIGN.md: ${errorText(err)}`)];
+    }
+    for (const at of copies.vouched) vouched.add(at);
+    for (const at of copies.judged) judged.add(at);
+    if (!copiesJudgedByHomeCheck(ctx.run)) units.push(...copies.units);
+  } else {
+    for (const at of [layout.design, layout.sidecar]) if (await isPlainFileAt(root, at)) vouched.add(at);
+    // the package mirror: vouched for only when its generated content matches (review codex-2 H03)
+    // (imported when used: build/freshness.ts reaches the generators, which reach this adapter)
+    const { mirrorJudgement, mirrorsReported } = await import('../../../build/freshness.js');
+    const mirror = await mirrorJudgement(root, config, ctx.run, false);
+    for (const at of mirror.vouched) vouched.add(at);
+    for (const at of mirror.judged) judged.add(at);
+    if (!mirrorsReported(ctx.run)) units.push(...mirror.units);
+  }
   const candidates = new Set<string>();
   const onLookup = new Set<string>(); // impeccable loads these: judged whatever they hold
   for (const file of targets) {
     const found = await design(path.join(root, file));
-    if (found.kind === 'found') onLookup.add(toRepoPath(root, found.reads[0]!));
+    if (found.kind !== 'found') continue;
+    for (const read of found.reads) {
+      const rel = path.relative(root, read).split(path.sep).join('/'); // as written: a link is judged by its own name
+      if (rel !== '' && !rel.startsWith('../')) onLookup.add(rel);
+    }
   }
   for (const md of onLookup) candidates.add(md);
   let listed: string[] | null;
   try {
     listed = await workTreeDesignMdFiles(root);
   } catch (err) {
-    return [errorUnit('web:source:design-md-copy', `can't list the DESIGN.md files in the work tree: ${errorText(err)}`)];
+    return [...units, errorUnit('web:source:design-md-copy', `can't list the DESIGN.md files in the work tree: ${errorText(err)}`)];
   }
   const inScope = scope.all ? null : new Set(scope.files);
   for (const md of listed ?? []) if (inScope === null || inScope.has(md)) candidates.add(md);
-  for (const md of accepted) if (md !== undefined) candidates.delete(md);
-  if (candidates.size === 0 || !existsSync(path.join(root, layout.design))) return [];
+  for (const at of [...vouched, ...judged]) candidates.delete(at); // vouched for, or already an error
+  if (candidates.size === 0 || !existsSync(path.join(root, layout.design))) return sortUnits(units);
   const copy = (rel: string) =>
     result(`web:source:design-md:${rel}`, [{ rule: 'web/design-md-copy', scope: 'web', stage: 'source', file: rel, message: `${rel} isn't generated by izzy-ds any more (or never was); delete it` }]);
-  const units: CheckUnitResult[] = [];
+  const reported = new Set<string>(units.map((u) => u.unit));
+  const report = (rel: string) => {
+    const unit = `web:source:design-md:${rel}`;
+    if (reported.has(unit) || vouched.has(rel) || judged.has(rel)) return;
+    reported.add(unit);
+    units.push(copy(rel));
+  };
   for (const md of sorted(candidates)) {
     let bytes: Uint8Array;
     try {
@@ -339,11 +381,28 @@ async function designMdCopies(
     }
     // off the lookup path, only a design-system document counts: many repos keep an architecture doc as DESIGN.md
     if (!onLookup.has(md) && !isDesignMdDocument(LENIENT_UTF8.decode(bytes))) continue;
-    units.push(copy(md));
-    const sidecar = path.posix.join(path.posix.dirname(md), layout.sidecar);
-    if (!accepted.has(sidecar) && existsSync(path.join(root, sidecar))) units.push(copy(sidecar));
+    report(md);
+    if (!/^design\.md$/i.test(path.posix.basename(md))) continue; // a sidecar on the lookup has no sidecar of its own
+    // the sidecars impeccable pairs with a document in its own folder (impeccable-design.ts designFiles)
+    for (const name of [ROOT_SIDECAR, DESIGN_JSON]) {
+      const sidecar = path.posix.join(path.posix.dirname(md), name);
+      if (existsLexically(root, sidecar)) report(sidecar);
+    }
   }
-  return units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
+  return sortUnits(units);
+}
+
+// The sidecar spelling impeccable reads beside a DESIGN.md besides `.impeccable/design.json` (impeccable-design.ts).
+const DESIGN_JSON = 'DESIGN.json';
+const sortUnits = (units: CheckUnitResult[]) => units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
+// Whether an entry is at `rel` itself, a dangling link included.
+function existsLexically(root: string, rel: string): boolean {
+  try {
+    lstatSync(path.join(root, rel));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function impeccableUnits(
@@ -352,7 +411,7 @@ async function impeccableUnits(
   if (targets.length === 0) return []; // impeccable with no target would scan its working directory
   const units: CheckUnitResult[] = [];
   const design = designLookups(p.root);
-  const gap = await designMdGap(ctx.root, ctx.config, targets, design);
+  const gap = await designMdGap(ctx.root, targets, design);
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
   units.push(...(await designMdCopies(ctx, targets, design)));
   try {

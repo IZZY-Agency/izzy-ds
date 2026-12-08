@@ -67,6 +67,97 @@ describe('adopt on a web project, through the registered web adapter', { timeout
     expect(Object.keys(tree(root)).filter((p) => !(p in before))).toEqual(['.izzy-ds/', '.izzy-ds/adoption/', PAGE_PATH, PROPOSAL_PATH].sort());
     expect(read(root, PROPOSAL_PATH)).toContain('#b00020');
   });
+
+  // issue #97 finding 3: adopt --propose says it keeps the developer's decisions; a cluster added by hand (a colour the
+  // code doesn't hold, written as init.md's playbook says) is one of them, and so is its approval
+  it('run again, keeps a cluster added by hand, every field as written, and shows it on the page', async () => {
+    const root = copy();
+    const first = io(root);
+    expect([await adoptCommand({ propose: true }, first), first.stderr.join('')]).toEqual([0, '']);
+    const saved = JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: Record<string, unknown>[] };
+    // test input: IZZY's real primary-action colour (spec §10), which the fixture's code doesn't hold, from a brand note,
+    // approved by the developer
+    const byHand = {
+      id: 'color:#101219',
+      kind: 'color',
+      section: 'palette',
+      representative: '#101219',
+      members: [{ type: 'color', value: '#101219', file: 'docs/brand.md', platform: 'design-md' }],
+      proposedName: 'palette.night',
+      standardName: null,
+      tier: 'primitive',
+      approved: true,
+      skip: false,
+      origin: 'hand',
+    };
+    expect(saved.clusters.map((c) => c.id)).not.toContain(byHand.id);
+    saved.clusters.push(byHand);
+    fs.writeFileSync(path.join(root, PROPOSAL_PATH), JSON.stringify(saved, null, 2) + '\n');
+    const again = io(root);
+    expect([await adoptCommand({ propose: true }, again), again.stderr.join('')]).toEqual([0, '']);
+    const kept = (JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: Record<string, unknown>[] }).clusters.filter((c) => c.id === byHand.id);
+    expect(kept).toEqual([byHand]);
+    expect(read(root, PAGE_PATH)).toContain('#101219');
+    expect(again.stdout.join('')).toContain('adopt --propose again to render the page; it keeps those decisions and the clusters added by hand.');
+    expect(again.stdout.join('')).not.toContain('Review before adopt --import');
+  });
+
+  // review codex-1 F07: a hand-added cluster naming the token a scanned one proposes is reported when the page is
+  // rendered, on the terminal and on the page, not first by adopt --import
+  // Review codex-2 H11: the first proposal is checked for name clashes too: two scanned colours under one custom
+  // property name (test inputs) suggest one name, and stdout and the page name both clusters.
+  it('reports a name two scanned clusters share on the first proposal, on stdout and on the page', async () => {
+    const root = copy();
+    fs.writeFileSync(path.join(root, 'src/zz-clash.css'), '/* Test input */\n:root {\n  --zz-clash: #0d1e2f;\n}\n.alt {\n  --zz-clash: #f1e2d3;\n}\n');
+    const first = io(root);
+    expect([await adoptCommand({ propose: true }, first), first.stderr.join('')]).toEqual([0, '']);
+    const saved = JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: { id: string; proposedName: string | null; members: { name?: string }[] }[] };
+    const clashing = saved.clusters.filter((c) => c.members.some((m) => m.name === '--zz-clash'));
+    expect(clashing).toHaveLength(2);
+    expect(clashing[0]!.proposedName).not.toBeNull();
+    expect(clashing[1]!.proposedName).toBe(clashing[0]!.proposedName);
+    const clash = `the name ${JSON.stringify(clashing[0]!.proposedName)} is proposed by`;
+    const out = first.stdout.join('');
+    const page = read(root, PAGE_PATH);
+    for (const text of [out, page]) {
+      expect(text).toContain('Review before adopt --import');
+      expect(text).toContain(clash);
+      for (const c of clashing) expect(text).toContain(c.id);
+    }
+  });
+
+  it('reports a name a hand-added cluster shares with a scanned one, on stdout and on the page', async () => {
+    const root = copy();
+    const first = io(root);
+    expect(await adoptCommand({ propose: true }, first)).toBe(0);
+    const saved = JSON.parse(read(root, PROPOSAL_PATH)) as { clusters: Record<string, unknown>[] };
+    const named = saved.clusters.find((c) => c.kind === 'color' && typeof c.proposedName === 'string')!;
+    const byHand = {
+      id: 'color:#101219',
+      kind: 'color',
+      section: 'palette',
+      representative: '#101219',
+      members: [{ type: 'color', value: '#101219', file: 'docs/brand.md', platform: 'design-md' }],
+      proposedName: named.proposedName,
+      standardName: null,
+      tier: 'primitive',
+      approved: true,
+      skip: false,
+      origin: 'hand',
+    };
+    saved.clusters.push(byHand);
+    fs.writeFileSync(path.join(root, PROPOSAL_PATH), JSON.stringify(saved, null, 2) + '\n');
+    const again = io(root);
+    expect([await adoptCommand({ propose: true }, again), again.stderr.join('')]).toEqual([0, '']);
+    const clash = `the name ${JSON.stringify(named.proposedName)} is proposed by`;
+    const out = again.stdout.join('');
+    expect(out).toContain('Review before adopt --import');
+    expect(out).toContain(clash);
+    expect(out).toContain(String(named.id));
+    const page = read(root, PAGE_PATH);
+    expect(page).toContain('Review before adopt --import');
+    expect(page).toContain('added by hand');
+  });
 });
 
 // No iOS or Android adapter is registered in this version: such a project is detected as no platform.

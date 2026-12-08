@@ -98,8 +98,8 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   |---|---|---|---|---|---|
   | `detekt-cli` | v1 | 1.23.8 | `io/gitlab/arturbosch/detekt/detekt-cli/1.23.8/detekt-cli-1.23.8-all.jar` | 69922269 | `3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245` |
   | `detekt-cli` | v2 | 2.0.0-alpha.6 | `dev/detekt/detekt-cli/2.0.0-alpha.6/detekt-cli-2.0.0-alpha.6-all.jar` | 84733979 | `d46ca62ea4d62769b5d5c3ba94d49fa9b80ba11c7dba74ddb6df7fcc2c19c5fd` |
-  | `compose-rules-detekt` (optional) | v1 | 0.4.28 | `io/nlopez/compose/rules/detekt/0.4.28/detekt-0.4.28.jar` | 66436 | `3ebb866359b8ec9ba06e45eb27b1b88ee84dab7b052c3ddef57a0e5d12433fb5` |
-  | `compose-rules-common-detekt` (optional) | v1 | 0.4.28 | `io/nlopez/compose/rules/common-detekt/0.4.28/common-detekt-0.4.28.jar` | 345958 | `8d9bcb6ec7ea4837f613fb4d7b3bafbafcfbd2048236e10b87ee04ea1c986bc4` |
+  | `compose-rules-detekt` (optional) | v1 | 0.4.24 (2026-12-08: was 0.4.28; see Corrections) | `io/nlopez/compose/rules/detekt/0.4.24/detekt-0.4.24.jar` | 66381 | `366ef67f862d411437ddfa624e0e9b86e58357bc6c0185eca786e38023aeb313` |
+  | `compose-rules-common-detekt` (optional) | v1 | 0.4.24 (2026-12-08: was 0.4.28; see Corrections) | `io/nlopez/compose/rules/common-detekt/0.4.24/common-detekt-0.4.24.jar` | 341184 | `1212834e9ae6b530a5f4e960b24f27a52f42fcde1d86fe670d8e8b302025c73e` |
   | `compose-rules-detekt` (optional) | v2 | 0.6.8 | `io/nlopez/compose/rules/detekt/0.6.8/detekt-0.6.8.jar` | 334137 | `9119e4517f673bac3f511a489bbb073479dbd5bddd044b331547a9e3b07339fb` |
   | `compose-rules-common-detekt` (optional) | v2 | 0.6.8 | `io/nlopez/compose/rules/common-detekt/0.6.8/common-detekt-0.6.8.jar` | 380012 | `888287c94182ce4e87553b386ed2bfd785a385865f05a6fcab31e517256e92f3` |
 
@@ -187,6 +187,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 ## Corrections to spec §7.4 / §12 found while planning (verified 2026-10-26)
 
 - **compose-rules:** 0.6.8 targets detekt 2.0.0-alpha.6. The last release for detekt 1.23.8 is **0.4.28**. This plan uses 0.4.28 on v1 and 0.6.8 on v2.
+  > **2026-12-08 (Task 8): the v1 pin is 0.4.24, not 0.4.28.** 0.4.25 and later are compiled with Kotlin 2.2, which needs `kotlin.coroutines.jvm.internal.SpillingKt`, absent from the Kotlin 2.0.21 stdlib bundled in detekt-cli 1.23.8, so they abort it (proven on the real engine); 0.4.24 is the newest that runs. The External tools table's v1 rows, Task 11's compat list and the Task 15 fallback below read 0.4.24.
 - **detekt Gradle plugin:** the 1.23.8 plugin does not work with AGP 9's built-in Kotlin (detekt#8320), and Compose 1.12 requires AGP 9.
   - So `izzy-ds check` always runs **detekt-cli**.
   - `detektPlugins` is wired only into projects that already apply a detekt Gradle plugin (`io.gitlab.arturbosch.detekt` gets the v1 JAR, `dev.detekt` gets v2).
@@ -1079,6 +1080,8 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
    - otherwise `pass`.
 7. Lint runs only when `tier !== 'edit'`, and only if XML files are in scope or `composeLints` is on.
    - Command: `<gradleRoot>/gradlew <module>:lint<Variant> -Pizzyds.lint=true -Pizzyds.lintChecks=<csv> -Pandroid.experimental.lint.defaultBaselineConvention=false --console=plain`, where `<csv>` is `HardcodedText`, plus every `COMPOSE_LINTS_IDS` entry when `composeLints` is on. The kit's `lint.checkOnly` reads it (Task 17), so the id list lives only in Task 6.
+     > **2026-12-08 (Task 8, as built):** the stage passes four Lint properties: `izzyds.lint=true`, `izzyds.lintChecks=<csv>`, `izzyds.lintOut=<absolute path of this run's lint-results.xml>` (the only report the stage reads) and, only with `composeLints` on, `izzyds.composeLints=true`. The launch is `gradleLaunch` (`src/adapters/android/gradle.ts`): `--no-daemon --console=plain` come first, and Windows is refused before anything is spawned.
+     > **2026-12-08 (second review of PR #108, T03-T06):** the stage makes the run folder before Gradle starts. After a successful run it reads the plugin's record `<lintOut>.run.json` (`lint-results.xml.run.json`), then the report, each only as a regular file inside that folder. The record is `{"version":1,"module":"<Gradle path>","variant":"<variant>","checks":["<id>",…],"composeLints":true|false}`, with no other field. The invocation can pass only when module, variant, the set of checks and `composeLints` equal what was asked. No record, or one that differs, is the invocation's `error` and nothing is taken from the report (no record: the kit in `.izzy-ds/android` is older than the CLI; run `update`). A report that is not `<issues format="6" by="lint …">` holding only `<issue>` elements is refused. A `LintError` or a baseline makes the invocation `error` and keeps the report's findings and unplaced paths.
    - Parse `<module dir>/build/reports/lint-results-<variant>.xml` into units `android:source:lint:<file>`.
    - `baselineApplied`, a non-zero exit or a missing report → `error` unit `android:source:lint`.
 8. Any `outsideRoot` path → `error` unit `android:source:paths`.
@@ -1389,7 +1392,7 @@ export const androidAdapter: Adapter<AndroidOptions>;
 - `robolectric` `4.17`
 - `accessibility-test-framework` `4.1.1`
 - `composable-preview-scanner` `0.9.3`
-- `compose-rules` `0.4.28`
+- `compose-rules` `0.4.24` (2026-12-08: 0.4.28 can't run on detekt 1.23.8; see Corrections)
 - `compose-lint-checks` `1.6.1`
 - `android-gradle-plugin-api` `9.4.1`
 - `kotlin` `2.4.21`
@@ -1842,6 +1845,8 @@ git add native/android/detekt-v1 scripts/native-android.mjs package.json test/in
 git commit -m "feat(native-android): build the detekt 1.23.8 rules JAR and verify it with detekt-cli"
 ```
 
+> **2026-12-08 (review S01 of PR #108): each engine reports every file it analysed.** detekt's SARIF lists no analysed files, and 1.23.8's driver rule list is fixed whatever plugins ran (2.0.0-alpha.6 lists the rules it loaded). So the wrapper must make the engine report every file it analysed: prove on the real engine one of (a) a `FileProcessListener` in the rules JAR that writes the list of files to a path the stage passes in its yml, or (b) one notification per file inside the SARIF report. `source.ts` then turns a requested file the list lacks into an `error`. Until then a file is `pass` when its chunk's report has the engine's shape and holds no finding for it.
+
 ### Task 16: detekt 2.0.0-alpha.6 wrappers, the v2 JAR and engine-routing integration
 
 **Files:**
@@ -1910,6 +1915,8 @@ git add native/android scripts/native-android.mjs test/integration/android test/
 git commit -m "feat(native-android): add the detekt 2.0 engine for files 1.23.8 cannot parse"
 ```
 
+> **2026-12-08 (review S01 of PR #108):** the same as the Task 15 note, for the 2.0.0-alpha.6 wrapper: the engine must report every file it analysed, through the same contract, and the stage treats a requested file the list lacks as an `error`.
+
 ### Task 17: Kit Gradle plugin and gallery sources
 
 > **2026-12-08 (from Task 9, review 1 of PR #113): the run record.** The plugin writes `<izzyds.out>/<izzyds.run>/module.json`, `{ "version": 1, "run", "module", "projectDir", "buildDir" }`. `module` is the Gradle path; `projectDir` is `Project.projectDir` and `buildDir` is `Project.layout.buildDirectory`, both absolute. It writes the record from a task that runs before the tests, in both run modes: before the unit-test task of `compareRoborazzi<Variant>`, and before `connected<Variant>AndroidTest`. The stage now passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run too. It removes the JVM run's record before that run and requires a fresh one after it. Unknown keys are refused, and both folders must resolve inside the repository. A run without the record is an error.
@@ -1968,6 +1975,8 @@ enum class DsInteractionState { Pressed, Focused, Hovered }
   - `testOptions.unitTests.isIncludeAndroidResources = true`;
   - `defaultConfig.testInstrumentationRunnerArguments["useTestStorageService"] = "true"`;
   - when the Gradle property `izzyds.lint` is `true`: `lint.baseline = null`, `lint.checkOnly` = the comma-separated ids in the Gradle property `izzyds.lintChecks` (default `HardcodedText`; Task 8 passes the compose-lints ids when that pack is on), and `lint.abortOnError = false`.
+    > **2026-12-08 (Task 8):** the stage passes four Lint properties. Besides `izzyds.lint` and `izzyds.lintChecks`, the plugin must (a) make the selected variant's Lint task write its XML report to `izzyds.lintOut`, creating the parent folder, keeping Lint's absolute paths and not failing on findings; (b) when `izzyds.composeLints` is `true`, put the compose-lint-checks artifact on Lint's classpath. Without (b) Lint ignores the requested ids and every file looks clean.
+    > **2026-12-08 (second review of PR #108, T03):** after the report, the plugin also writes `<izzyds.lintOut>.run.json`: `{"version":1,"module":"<Gradle path, e.g. :app>","variant":"<variant, e.g. debug>","checks":["<id>",…],"composeLints":true|false}`, with no other field, saying what it applied in that invocation (not what it was asked). The stage has already made the parent folder. Without the record, or when it differs from what was asked, the Lint invocation is an `error`.
 - **Dependencies** (versions from the kit catalog):
   - `testImplementation`: roborazzi, roborazzi-compose, roborazzi-compose-preview-scanner-support, ComposablePreviewScanner `android`, robolectric, junit, ATF, plus Compose `ui-test-junit4` with no version (it comes from the app's Compose BOM);
   - `androidTestImplementation`: `ui-test-junit4`, `ui-test-junit4-accessibility`, androidx.test `runner` and `ext:junit`;
