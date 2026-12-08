@@ -1,9 +1,9 @@
 CreateBuildDescription
 
-ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/usr/bin/xcstringstool compile --dry-run --output-directory /tmp/claude-501/s/426502136960/scratchpad/probe space/DD-both-empty/Build/Intermediates.noindex/Probe.build/Debug-iphonesimulator/Kit.build /tmp/claude-501/s/426502136960/scratchpad/probe space/Kit/Localizable.xcstrings
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/usr/bin/xcstringstool compile --dry-run --output-directory /tmp/probe space/DD-both-empty/Build/Intermediates.noindex/Probe.build/Debug-iphonesimulator/Kit.build /tmp/probe space/Kit/Localizable.xcstrings
 
 ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -v -E -dM -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.0.sdk -x c -c /dev/null
 
-ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/usr/bin/xcstringstool compile --dry-run --output-directory /tmp/claude-501/s/426502136960/scratchpad/probe space/DD-both-empty/Build/Intermediates.noindex/Probe.build/Debug-iphonesimulator/App.build /tmp/claude-501/s/426502136960/scratchpad/probe space/App/Localizable.xcstrings
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/usr/bin/xcstringstool compile --dry-run --output-directory /tmp/probe space/DD-both-empty/Build/Intermediates.noindex/Probe.build/Debug-iphonesimulator/App.build /tmp/probe space/App/Localizable.xcstrings
 
 ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc --version

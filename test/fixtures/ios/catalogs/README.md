@@ -15,3 +15,4 @@ Test inputs for `test/adapters/ios/catalog/*.test.ts`; no app reads them.
   and a framework `Kit`, each with a `Localizable.xcstrings`) in a folder whose name holds a space, 2026-12-08. The two
   `xcstringstool compile --dry-run` lines are what the catalog gate reads a catalog's owner targets from: Xcode does not
   escape the spaces, and it prints `/private/tmp` as `/tmp`.
+  The machine's scratch folder above `probe space/` is replaced by `/tmp/` with one `sed`; nothing else is changed.
