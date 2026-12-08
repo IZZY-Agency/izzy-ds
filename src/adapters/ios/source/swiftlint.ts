@@ -9,7 +9,9 @@
 //   it, so anything on stderr makes the run an error; a missing file is exit 1; no Xcode is a sourcekitd abort (a shell
 //   reports 133; Node reports SIGTRAP); an unreadable config is exit 134.
 // Each finding's `file` is untrusted text: it becomes a unit's file only once it resolves inside the repository's real
-// root to a file this run asked about.
+// root to a file of the chunk that reported it.
+// A clean report says nothing about which files SwiftLint read (a missing file is exit 0, `[]`, silent): inputs.ts finds
+// the files it would skip before the run, and each file's identity is compared after its chunk.
 import { realpath } from 'node:fs/promises';
 import { reportedToAbsolute, resolveToolPath } from '../../../check/tool-paths.js';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -19,6 +21,7 @@ import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
 import { IosToolError, resolveDeveloperDir, resolveSwiftLint, SWIFTLINT_BIN, toolEnv } from '../toolchain.js';
 import { howItEnded, SOURCE_TOOL_TIMEOUT_MS } from './checker.js';
+import { CHANGED_DURING_CHECK, fileIdentity, sameIdentity, type FileIdentity } from './inputs.js';
 import { IZZY_SWIFTLINT_RULES, lintRule, swiftlintConfigYaml } from './swiftlint-config.js';
 
 export const SWIFTLINT_VERSION = '0.65.1';
@@ -64,25 +67,37 @@ export function chunks<T>(items: readonly T[], size: number): T[][] {
 
 export interface SwiftLintResult {
   findings: Finding[];
-  // paths SwiftLint reported that are not a file this run asked about, each with what it is
+  // paths SwiftLint reported that are not a file of the chunk that reported them, each with what it is
   unplaced: string[];
+  // files whose lint verdict this run can't vouch for (their chunk's report named another file, or the file changed
+  // while it was checked) → why; such a file is never `pass`
+  unproven: Map<string, string>;
 }
+
+const OTHER_FILE = `SwiftLint's report for the files linted with this one named a file it was not given, so its verdict on them can't be trusted (see ios:source:swiftlint:paths)`;
 
 /**
  * Runs SwiftLint over `files` (repo-relative) in chunks of SWIFTLINT_CHUNK and maps its violations to findings. A run
  * that did not end as SwiftLint ends a lint (exit 0 or 2, nothing on stderr, JSON on stdout) throws
- * IosToolError('swiftlint', …).
+ * IosToolError('swiftlint', …). A report naming a file outside its own chunk makes that chunk's files unproven. When
+ * `identities` (inputs.ts) is given, each file of a chunk is compared with it after the chunk: a file that changed is
+ * unproven.
  */
-export async function lintFiles(ctx: Pick<AdapterContext<IosOptions>, 'root'>, files: string[], tool: SwiftLintTool, deps: IosDeps, realRoot: string): Promise<SwiftLintResult> {
-  if (files.length === 0) return { findings: [], unplaced: [] };
+export async function lintFiles(
+  ctx: Pick<AdapterContext<IosOptions>, 'root'>, files: string[], tool: SwiftLintTool, deps: IosDeps, realRoot: string,
+  identities?: ReadonlyMap<string, FileIdentity>,
+): Promise<SwiftLintResult> {
+  const unproven = new Map<string, string>();
+  if (files.length === 0) return { findings: [], unplaced: [], unproven };
   await writeFileSafe(ctx.root, SWIFTLINT_CONFIG, swiftlintConfigYaml());
   const env = toolEnv(tool.developerDir, deps.env);
   const only = IZZY_SWIFTLINT_RULES.flatMap((r) => ['--only-rule', r.id]);
-  const asked = new Set(files);
   const findings: Finding[] = [];
   const unplaced: string[] = [];
   const lines = new Map<string, string[] | null>();
   for (const chunk of chunks(files, SWIFTLINT_CHUNK)) {
+    const asked = new Set(chunk);
+    let foreign = false;
     const args = ['lint', '--strict', '--no-cache', '--quiet', '--reporter', 'json', '--config', SWIFTLINT_CONFIG, ...only, '--', ...chunk];
     const r = await deps.exec(tool.path, args, { cwd: ctx.root, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS });
     const ended = r.code === 0 || r.code === 2;
@@ -90,12 +105,12 @@ export async function lintFiles(ctx: Pick<AdapterContext<IosOptions>, 'root'>, f
       const said = stderrLines(r.stderr);
       throw new IosToolError('swiftlint', `SwiftLint ${howItEnded(r, SOURCE_TOOL_TIMEOUT_MS)}${said === '' ? '' : `:\n${said}`}\n${HOW_TO_SEE}`);
     }
-    if (r.stderr.trim() !== '') {
+    if (r.stderr !== '') {
       throw new IosToolError('swiftlint', `SwiftLint exited ${r.code} but wrote to stderr, so some of its rules may not have run:\n${stderrLines(r.stderr)}\n${HOW_TO_SEE}`);
     }
     let raw: unknown;
     try {
-      raw = r.stdout.trim() === '' ? [] : JSON.parse(r.stdout);
+      raw = JSON.parse(r.stdout);
     } catch (err) {
       throw new IosToolError('swiftlint', `SwiftLint printed a report that is not JSON (${(err as Error).message})\n${HOW_TO_SEE}`);
     }
@@ -110,7 +125,8 @@ export async function lintFiles(ctx: Pick<AdapterContext<IosOptions>, 'root'>, f
       const abs = reportedToAbsolute(v.file, realRoot);
       const place = abs.kind === 'absolute' ? await resolveToolPath(realRoot, abs.path) : abs;
       if (place.kind !== 'file' || !asked.has(place.file)) {
-        const what = place.kind === 'file' ? `${place.file}, a file this run did not lint`
+        foreign = true;
+        const what = place.kind === 'file' ? `${place.file}, a file not linted with the files that reported it`
           : place.kind === 'outside-root' ? `${place.path}, outside the repository`
             : place.kind === 'missing' ? `${place.path}, which does not exist` : place.detail;
         unplaced.push(`${lintRule(v.rule_id)} at ${JSON.stringify(v.file)} line ${v.line}: ${what}`);
@@ -126,8 +142,14 @@ export async function lintFiles(ctx: Pick<AdapterContext<IosOptions>, 'root'>, f
         ...(text === undefined ? {} : { snippet: text.trim() }),
       });
     }
+    for (const file of chunk) {
+      if (foreign) unproven.set(file, OTHER_FILE);
+      else if (identities !== undefined && !sameIdentity(identities.get(file) ?? null, await fileIdentity(ctx.root, file))) {
+        unproven.set(file, `${file} ${CHANGED_DURING_CHECK}`);
+      }
+    }
   }
-  return { findings, unplaced };
+  return { findings, unplaced, unproven };
 }
 
 /** SwiftLint's findings over `files`, resolving the developer dir and the pinned SwiftLint first. */
@@ -135,6 +157,6 @@ export async function runSwiftLint(ctx: AdapterContext<IosOptions>, files: strin
   const developerDir = await resolveDeveloperDir(ctx.options, deps);
   const tool = await pinnedSwiftLint(ctx.root, developerDir, deps);
   const r = await lintFiles(ctx, files, tool, deps, await realpath(ctx.root));
-  if (r.unplaced.length > 0) throw new IosToolError('swiftlint', `SwiftLint reported paths izzy-ds can't place: ${r.unplaced.join('; ')}`);
+  if (r.unplaced.length > 0 || r.unproven.size > 0) throw new IosToolError('swiftlint', `SwiftLint's report can't be trusted: ${[...r.unplaced, ...r.unproven.values()].join('; ')}`);
   return r.findings;
 }

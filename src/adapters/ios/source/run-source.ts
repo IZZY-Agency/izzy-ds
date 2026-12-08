@@ -5,7 +5,9 @@
 //   nothing passes without having been checked. The same holds for a tool that fails while it runs;
 // - the checker over the in-scope files (the whole source set as context), then SwiftLint over the same files. A
 //   SwiftLint finding on a line the checker reports is dropped: the checker is the authority (spec §7.3);
-// - one unit per in-scope file, `ios:source:<file>`: `fail` with its findings, else `pass`. Suppression findings stay
+// - one unit per in-scope file, `ios:source:<file>`: `error` when this run can't prove both tools judged the file as it
+//   is (inputs.ts: unreadable, not UTF-8, changed or gone during the check; or its SwiftLint chunk reported another
+//   file), else `fail` with its findings, else `pass`. Suppression findings stay
 //   in their unit; Plan 2 moves the reasoned ones out.
 // - at `pr` and `nightly`, the String Catalog gate's units (catalog/gate.ts), once per run, whatever the tools above
 //   gave: the gate reports its own refusals (no macOS, no Xcode, packages not resolved) as units in its own words.
@@ -21,6 +23,7 @@ import { IosToolError, resolveChecker, resolveDeveloperDir } from '../toolchain.
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
 import { iosCopyUnits } from './copy.js';
 import { iosSourceFiles } from './files.js';
+import { readySwiftFiles } from './inputs.js';
 import { lintFiles, pinnedSwiftLint } from './swiftlint.js';
 
 export const SWIFTLINT_PATHS_UNIT = 'ios:source:swiftlint:paths';
@@ -39,16 +42,21 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
   if (files.inScope.length === 0) return [];
   try {
     const realRoot = await realpath(ctx.root);
+    const inputs = await readySwiftFiles(ctx.root, files.inScope);
+    const ready = files.inScope.filter((f) => inputs.ready.has(f));
+    const context = files.all.filter((f) => !inputs.refused.has(f));
     const developerDir = await resolveDeveloperDir(ctx.options, deps);
     const swiftlint = await pinnedSwiftLint(ctx.root, developerDir, deps);
     await resolveChecker(deps);
-    const request = await checkerRequest(realRoot, files, checkerRegistry(ctx), deps);
+    const request = await checkerRequest(realRoot, { inScope: ready, all: context }, checkerRegistry(ctx), deps);
     const checked = await runCheckerRequest(request, deps, ctx.root);
-    const linted = await lintFiles(ctx, files.inScope, swiftlint, deps, realRoot);
+    const linted = await lintFiles(ctx, ready, swiftlint, deps, realRoot, inputs.ready);
     const all = [...checked.findings, ...dedupe(checked.findings, linted.findings)];
     const byFile = new Map<string, Finding[]>(files.inScope.map((f) => [f, []]));
     for (const f of all) byFile.get(f.file!)!.push(f);
     const units: CheckUnitResult[] = files.inScope.map((file) => {
+      const why = inputs.refused.get(file) ?? linted.unproven.get(file);
+      if (why !== undefined) return errorUnit(`ios:source:${file}`, why);
       const findings = byFile.get(file)!.sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule));
       return { unit: `ios:source:${file}`, scope: 'ios', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings };
     });

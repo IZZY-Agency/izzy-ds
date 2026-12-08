@@ -172,14 +172,14 @@ describe('runIosSource', () => {
     expect(units[1]).toMatchObject({ unit: 'ios:source:ios/App/B.swift', outcome: 'fail', findings: [suppression] });
   });
 
-  it('a SwiftLint path outside the repository is reported as such, beside the units', async () => {
+  it("a SwiftLint path outside the repository is reported as such, and its chunk's files are not judged (V05)", async () => {
     const root = await repo(SWIFT);
     const { exec } = tools({ lint: () => ({ code: 2, stdout: JSON.stringify([violation('/elsewhere', 'ios/App/A.swift', 6, 'izzy_ds_raw_padding'), violation(root, 'ios/App/A.swift', 6, 'izzy_ds_raw_padding')]) }) });
     const units = await runIosSource(ctx(root), deps(exec));
-    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['ios:source:ios/App/A.swift', 'fail'], ['ios:source:ios/App/B.swift', 'pass'], [SWIFTLINT_PATHS_UNIT, 'error']]);
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['ios:source:ios/App/A.swift', 'error'], ['ios:source:ios/App/B.swift', 'error'], [SWIFTLINT_PATHS_UNIT, 'error']]);
     expect(units[2]!.detail).toContain('/elsewhere/ios/App/A.swift');
     expect(units[2]!.detail).toContain('does not exist');
-    expect(units[0]!.findings).toHaveLength(1);
+    expect(units[1]!.detail).toContain(SWIFTLINT_PATHS_UNIT);
   });
 
   for (const [name, env] of [['DEVELOPER_DIR set', 'set'], ['neither option nor DEVELOPER_DIR set', 'default']] as const) {

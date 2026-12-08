@@ -2,7 +2,8 @@
 // stdin and is never written (so `scan` stays read-only, Task 9). The checker's contract, as built: `check --request -`
 // reads the request; success is exit 0 with the response JSON on stdout; every failure is one stderr line
 // `izzy-ds-swift-check: <message>` and exit 2. Its answer is untrusted text: it is parsed with a strict schema, and a
-// finding, a usage entry or a gallery entry for a file it was not asked about makes the whole answer an error.
+// finding, a usage entry or a gallery entry for a file it was not asked about, or a file it was asked about with no
+// usage entry, makes the whole answer an error.
 import { realpath } from 'node:fs/promises';
 import { z, type ZodType } from 'zod';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -126,6 +127,13 @@ export function readCheckerResponse(raw: unknown, request: CheckerRequest): Chec
     ...res.gallery.filter((g) => !context.has(g.file)).map((g) => g.file),
   ];
   if (stray.length > 0) throw new IosToolError('checker', `the Swift checker answered about ${JSON.stringify(stray[0])}, which it was not asked about`);
+  // The checker writes a usage entry for every file it checked, an empty list when the file names no token
+  // (IzzyDSSwiftCheckCore/Check.swift, runCheck: `usage[source.path] = registrySymbols(…)` for each target). A requested
+  // file with no entry was not checked.
+  const unchecked = request.files.filter((f) => !Object.hasOwn(res.usage, f));
+  if (unchecked.length > 0) {
+    throw new IosToolError('checker', `the Swift checker did not report on ${JSON.stringify(unchecked[0])}${unchecked.length > 1 ? ` and ${unchecked.length - 1} more files` : ''}, so izzy-ds can't tell it was checked`);
+  }
   return res;
 }
 
