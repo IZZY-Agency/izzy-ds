@@ -160,8 +160,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (isWindowInsets(value)) return emptyList()
         val selector = value.selectorExpression
         if (selector is KtNameReferenceExpression && selector.getReferencedName() == STATE_VALUE) {
-            // `animateDpAsState(<target>).value`
-            return animationTarget(callOf(unwrap(receiver)))?.let { listOf(it to null) }
+            // `animateDpAsState(<target>).value`, `remember { derivedStateOf { … } }.value`
+            val call = callOf(unwrap(receiver))
+            animationTarget(call)?.let { return listOf(it to null) }
+            return rememberedResult(call)?.let { listOf(it to null) }
         }
         val call = selector as? KtCallExpression ?: return null
         val name = calleeName(call) ?: return null
@@ -259,11 +261,36 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     /** The arguments of a value call, a `Brush` gradient or `SolidColor(…)` to judge in its place; null for others. */
     private fun valueCallArguments(call: KtCallExpression): List<Pair<KtExpression?, String?>>? {
         val callee = names.callee(call) ?: return null
+        if (isRemembered(callee)) return listOf(lambdaResult(call) to null)
         if (isValueCall(callee) || isSolidColor(callee)) {
             return call.valueArguments.map { it.getArgumentExpression() to it.getArgumentName()?.asName?.asString() }
         }
         if (isGradient(callee)) return gradientColors(call)
         return null
+    }
+
+    /**
+     * Compose's `remember { … }` / `remember(keys) { … }` or `derivedStateOf { … }` (bare, aliased or fully
+     * qualified, not on a receiver): its value is its lambda's result. `mutableStateOf(…)` is not one: its value can
+     * be set to anything.
+     */
+    private fun isRemembered(callee: Callee): Boolean {
+        val receiver = callee.receiver
+        if (receiver != null && !(receiver is Path.Static && receiver.isPackage)) return false
+        return REMEMBERING_CALLS.any { callee.names(COMPOSE_RUNTIME, it) }
+    }
+
+    /** The result of [call]'s remembering lambda, for `.value` and `by`; null for any other call. */
+    private fun rememberedResult(call: KtCallExpression?): KtExpression? {
+        val callee = call?.let(names::callee) ?: return null
+        return if (isRemembered(callee)) lambdaResult(call) else null
+    }
+
+    /** The last expression of [call]'s lambda argument (trailing or in parentheses); null when it has none. */
+    private fun lambdaResult(call: KtCallExpression): KtExpression? {
+        val lambda = call.lambdaArguments.lastOrNull()?.getLambdaExpression()
+            ?: call.valueArguments.lastOrNull()?.getArgumentExpression()?.let(::unwrap) as? KtLambdaExpression
+        return lambda?.bodyExpression?.statements?.lastOrNull()
     }
 
     private fun isGradient(callee: Callee): Boolean =
@@ -459,7 +486,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (declaration !is KtProperty || declaration.isVar) return false
         val getter = declaration.getter?.takeIf { !it.hasBlockBody() }?.bodyExpression
         return when {
-            declaration.hasDelegate() -> animationTarget(callOf(unwrap(declaration.delegateExpression)))
+            declaration.hasDelegate() -> callOf(unwrap(declaration.delegateExpression))
+                .let { animationTarget(it) ?: rememberedResult(it) }
                 ?.let { badValues(it, "", lookup).isEmpty() } == true
             declaration.initializer != null -> badValues(declaration.initializer, "", lookup).isEmpty()
             getter != null -> badValues(getter, "", lookup).isEmpty()

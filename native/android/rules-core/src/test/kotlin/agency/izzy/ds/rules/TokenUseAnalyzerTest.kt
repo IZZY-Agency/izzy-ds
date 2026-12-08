@@ -298,15 +298,14 @@ class TokenUseAnalyzerTest {
     }
 
     @Test
-    fun `flags a var, a name with a non-token declaration, an animated non-token and a remembered value`() {
-        // test input: `remember { … }` is not read through (only value calls and animate*AsState targets are), so a
-        // remembered token is flagged like any other call's result
+    fun `flags a var, a name with a non-token declaration, an animated non-token and a remembered non-token`() {
+        // test input: `remember { … }` is read through to its result, so a remembered non-token is flagged
         val code = """
             @Composable fun A() { var gap = DsSpace.inlineMd; Box(Modifier.padding(gap)) }
             fun B(pad: Dp) { Box(Modifier.padding(pad)) }
             @Composable fun C() { val pad = brandGap(); Box(Modifier.padding(pad)) }
             fun D() { val c by animateColorAsState(brandColor()); Text("x", color = c) }
-            @Composable fun E() { val inset = remember { DsSpace.inlineMd }; Box(Modifier.padding(inset)) }
+            @Composable fun E() { val inset = remember { brandInset() }; Box(Modifier.padding(inset)) }
         """.trimIndent()
 
         assertEquals(listOf("gap", "pad", "pad", "c", "inset"), flagged(code))

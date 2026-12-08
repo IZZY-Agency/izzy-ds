@@ -47,4 +47,16 @@ class RuleHandOverTest {
 
         assertEquals(listOf(RuleIds.RAW_VALUE to "n?.dp", RuleIds.RAW_VALUE to "n.dp"), found)
     }
+
+    @Test
+    fun `leaves a raw value inside remember to the raw rule, once`() {
+        // test input
+        val found = combined(
+            """
+            @Composable fun a() { val shape = remember { RoundedCornerShape(12.dp) }; Box(Modifier.clip(shape)) }
+            """,
+        )
+
+        assertEquals(listOf(RuleIds.RAW_VALUE to "12.dp"), found)
+    }
 }

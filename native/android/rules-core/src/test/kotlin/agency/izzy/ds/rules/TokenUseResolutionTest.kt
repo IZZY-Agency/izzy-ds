@@ -226,4 +226,51 @@ class TokenUseResolutionTest {
 
         assertEquals(listOf("brandGap()"), found)
     }
+
+    @Test
+    fun `reads remember and derivedStateOf through to their result, but not mutableStateOf`() {
+        // test input: Compose's remember (bare, keyed, delegated, .value, aliased, fully qualified), then another one
+        val found = flagged(
+            """
+            import androidx.compose.runtime.derivedStateOf
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+
+            @Composable
+            fun A(compact: Boolean, wide: Boolean) {
+                val shape = remember { RoundedCornerShape(DsRadius.control) }
+                val pad = remember(compact) { if (compact) DsSpace.inlineMd else -DsSpace.inlineMd }
+                val gap by remember { derivedStateOf { if (wide) DsSpace.inlineMd else -DsSpace.inlineMd } }
+                val inset = remember { val base = DsSpace.inlineMd; base }
+                val edge = androidx.compose.runtime.remember { DsSpace.inlineMd }
+                val held = remember { derivedStateOf { DsSpace.inlineMd } }.value
+                val brand = remember { brandGap() }
+                val boxed by remember { mutableStateOf(DsSpace.inlineMd) }
+                Box(Modifier.clip(shape).padding(pad).padding(gap).padding(inset).padding(edge).padding(held))
+                Box(Modifier.padding(brand).padding(boxed))
+            }
+            """,
+            """
+            import androidx.compose.runtime.remember as keep
+
+            @Composable
+            fun B() {
+                val gap = keep { DsSpace.inlineMd }
+                Box(Modifier.padding(gap))
+            }
+            """,
+            """
+            import com.example.cache.remember
+
+            @Composable
+            fun C() {
+                val gap = remember { DsSpace.inlineMd }
+                Box(Modifier.padding(gap))
+            }
+            """,
+        )
+
+        assertEquals(listOf("brand", "boxed", "gap"), found)
+    }
 }

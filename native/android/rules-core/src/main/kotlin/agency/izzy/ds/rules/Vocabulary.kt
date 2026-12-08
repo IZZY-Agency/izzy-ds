@@ -197,6 +197,9 @@ const val WINDOW_INSETS_PACKAGE = "androidx.compose.foundation.layout"
 val COMPOSITION_LOCAL_FACTORIES = setOf("compositionLocalOf", "staticCompositionLocalOf")
 const val COMPOSE_RUNTIME = "androidx.compose.runtime"
 
+/** Runtime calls whose value is their lambda's result: `remember { RoundedCornerShape(DsRadius.md) }`. */
+val REMEMBERING_CALLS = setOf("remember", "derivedStateOf")
+
 /** The package prefix of Compose's own declarations: an import from elsewhere makes a modifier name another one. */
 const val COMPOSE_PREFIX = "androidx.compose."
 
