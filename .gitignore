@@ -11,6 +11,7 @@ native/**/build/
 examples/**/build/
 .izzy-ds/**/build/
 **/.gradle/
+**/.kotlin/
 **/DerivedData/
 **/.astro/
 examples/izzy/web/dist/
