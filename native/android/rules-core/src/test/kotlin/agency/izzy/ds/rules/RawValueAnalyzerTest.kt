@@ -1,5 +1,8 @@
 package agency.izzy.ds.rules
 
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -430,5 +433,27 @@ class RawValueAnalyzerTest {
             listOf("S", "T", "A.d", "B.e", "x.y"),
             RawValueAnalyzer.analyze(parse(code)).map { it.symbol },
         )
+    }
+
+    @Test
+    fun `leaves a receiver with an incomplete declared type unresolved`() {
+        // test input: broken code, as an editor holds it while typing
+        val file = parse("fun f(state: () ->) = state.value.copy(0.5f)")
+        val declarations = file.collectDescendantsOfType<KtNamedDeclaration>().groupBy { it.name.orEmpty() }
+        val copy = file.collectDescendantsOfType<KtDotQualifiedExpression> { "copy" in it.selectorExpression?.text.orEmpty() }
+
+        assertEquals(false, ColorSources(declarations).isColor(copy.last().receiverExpression))
+    }
+
+    @Test
+    fun `reads a declared state type through comments and whitespace`() {
+        // test input
+        val code = """
+            fun a(s: State</* theme */ Color>) = s.value.copy(0.5f)
+            fun b(t: androidx . compose . runtime . MutableState< Color /* tint */ ?>) = t.value.copy(0.6f)
+            fun c(u: /* c */ Color /* d */ ?) = u?.copy(0.7f)
+        """.trimIndent()
+
+        assertEquals(listOf("0.5f", "0.6f", "0.7f"), flagged(code))
     }
 }

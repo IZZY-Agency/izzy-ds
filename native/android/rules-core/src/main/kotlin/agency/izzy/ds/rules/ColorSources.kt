@@ -6,9 +6,13 @@ import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtProjectionKind
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.psi.KtTypeReference
+import org.jetbrains.kotlin.psi.KtUserType
 
 /**
  * Decides from syntax alone whether an expression is a colour, for `DsRawValue`'s positional `copy(…)` rule.
@@ -65,7 +69,7 @@ internal class ColorSources(private val declarations: Map<String, List<KtNamedDe
 
     private fun isColorDeclaration(declaration: KtNamedDeclaration, visited: Set<String>): Boolean = when {
         declaration !is KtProperty && declaration !is KtParameter -> false
-        declaredType(declaration) in COLOR_TYPE_NAMES -> true
+        isColorType(declaredType(declaration)) -> true
         declaration is KtProperty && declaration.hasDelegate() -> isColorState(declaration.delegateExpression, visited)
         declaration is KtProperty -> isColor(declaration.initializer, visited)
         else -> false
@@ -89,15 +93,30 @@ internal class ColorSources(private val declarations: Map<String, List<KtNamedDe
         return found.isNotEmpty() && found.all { test(it, visited + name) }
     }
 
-    /** The declared type without whitespace or a trailing `?`: `Color`, `State<Color>`; null when undeclared. */
-    private fun declaredType(declaration: KtNamedDeclaration): String? =
-        (declaration as? KtCallableDeclaration)?.typeReference?.text?.filterNot { it.isWhitespace() }?.removeSuffix("?")
+    private fun declaredType(declaration: KtNamedDeclaration): KtTypeReference? =
+        (declaration as? KtCallableDeclaration)?.typeReference
+
+    /** `Color` or `Color?`, bare or fully qualified. */
+    private fun isColorType(type: KtTypeReference?): Boolean = typeName(userType(type)) in COLOR_TYPE_NAMES
 
     /** `State<Color>`, `MutableState<Color?>` and their fully qualified spellings. */
-    private fun isColorStateType(type: String?): Boolean {
-        if (type == null || !type.endsWith(">")) return false
-        val holder = type.substringBefore('<')
-        val argument = type.substring(holder.length + 1, type.length - 1).removeSuffix("?")
-        return holder in STATE_TYPE_NAMES && argument in COLOR_TYPE_NAMES
+    private fun isColorStateType(type: KtTypeReference?): Boolean {
+        val holder = userType(type) ?: return false
+        if (typeName(holder) !in STATE_TYPE_NAMES) return false
+        val argument = holder.typeArguments.singleOrNull() ?: return false
+        return argument.projectionKind == KtProjectionKind.NONE && isColorType(argument.typeReference)
+    }
+
+    /** The named type a reference spells, nullable or not; null for function types and for incomplete code. */
+    private fun userType(type: KtTypeReference?): KtUserType? {
+        var element = type?.typeElement
+        while (element is KtNullableType) element = element.innerType
+        return element as? KtUserType
+    }
+
+    /** The dotted name of [type] without its type arguments, read from the PSI so comments and spaces don't count. */
+    private fun typeName(type: KtUserType?): String? {
+        val parts = generateSequence(type) { it.qualifier }.map { it.referencedName }.toList()
+        return if (parts.isEmpty() || null in parts) null else parts.asReversed().joinToString(".")
     }
 }
