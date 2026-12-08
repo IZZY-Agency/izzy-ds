@@ -1,0 +1,62 @@
+[
+  {
+    "id": "detekt-cli",
+    "engine": "v1",
+    "version": "1.23.8",
+    "url": "https://repo1.maven.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/1.23.8/detekt-cli-1.23.8-all.jar",
+    "sha256": "sha256:3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245",
+    "size": 69922269,
+    "file": "detekt-cli-1.23.8-all.jar",
+    "optional": false
+  },
+  {
+    "id": "detekt-cli",
+    "engine": "v2",
+    "version": "2.0.0-alpha.6",
+    "url": "https://repo1.maven.org/maven2/dev/detekt/detekt-cli/2.0.0-alpha.6/detekt-cli-2.0.0-alpha.6-all.jar",
+    "sha256": "sha256:d46ca62ea4d62769b5d5c3ba94d49fa9b80ba11c7dba74ddb6df7fcc2c19c5fd",
+    "size": 84733979,
+    "file": "detekt-cli-2.0.0-alpha.6-all.jar",
+    "optional": false
+  },
+  {
+    "id": "compose-rules-detekt",
+    "engine": "v1",
+    "version": "0.4.28",
+    "url": "https://repo1.maven.org/maven2/io/nlopez/compose/rules/detekt/0.4.28/detekt-0.4.28.jar",
+    "sha256": "sha256:3ebb866359b8ec9ba06e45eb27b1b88ee84dab7b052c3ddef57a0e5d12433fb5",
+    "size": 66436,
+    "file": "detekt-0.4.28.jar",
+    "optional": true
+  },
+  {
+    "id": "compose-rules-common-detekt",
+    "engine": "v1",
+    "version": "0.4.28",
+    "url": "https://repo1.maven.org/maven2/io/nlopez/compose/rules/common-detekt/0.4.28/common-detekt-0.4.28.jar",
+    "sha256": "sha256:8d9bcb6ec7ea4837f613fb4d7b3bafbafcfbd2048236e10b87ee04ea1c986bc4",
+    "size": 345958,
+    "file": "common-detekt-0.4.28.jar",
+    "optional": true
+  },
+  {
+    "id": "compose-rules-detekt",
+    "engine": "v2",
+    "version": "0.6.8",
+    "url": "https://repo1.maven.org/maven2/io/nlopez/compose/rules/detekt/0.6.8/detekt-0.6.8.jar",
+    "sha256": "sha256:9119e4517f673bac3f511a489bbb073479dbd5bddd044b331547a9e3b07339fb",
+    "size": 334137,
+    "file": "detekt-0.6.8.jar",
+    "optional": true
+  },
+  {
+    "id": "compose-rules-common-detekt",
+    "engine": "v2",
+    "version": "0.6.8",
+    "url": "https://repo1.maven.org/maven2/io/nlopez/compose/rules/common-detekt/0.6.8/common-detekt-0.6.8.jar",
+    "sha256": "sha256:888287c94182ce4e87553b386ed2bfd785a385865f05a6fcab31e517256e92f3",
+    "size": 380012,
+    "file": "common-detekt-0.6.8.jar",
+    "optional": true
+  }
+]
