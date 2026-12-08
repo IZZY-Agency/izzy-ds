@@ -45,3 +45,16 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.test {
     useJUnitPlatform()
 }
+
+// The v1 rules JAR the kit ships: only the kit's own classes, its service files and its default config (detekt and
+// Kotlin are on the engine's class path), with fixed entry times and order so two builds give the same bytes.
+tasks.jar {
+    archiveFileName = "izzy-ds-detekt-rules-v1.jar"
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+}
+
+tasks.test {
+    dependsOn(tasks.jar)
+    systemProperty("izzyds.jar", tasks.jar.get().archiveFile.get().asFile.absolutePath)
+}
