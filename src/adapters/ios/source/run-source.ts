@@ -60,7 +60,9 @@ export function dedupe(checker: Finding[], swiftlint: Finding[]): Finding[] {
 
 async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   const files = await iosSourceFiles(ctx);
-  if (files.inScope.length === 0) return [];
+  const linkUnits = files.links.map((file) => errorUnit(`ios:source:${file}`, `${file} is a symbolic link or lies under one: izzy-ds does not follow links, so it is not checked; check the file at its real place instead`));
+  const byUnit = (units: CheckUnitResult[]) => units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
+  if (files.inScope.length === 0) return linkUnits;
   try {
     const realRoot = await realpath(ctx.root);
     const inputs = await readySwiftFiles(ctx.root, files.inScope);
@@ -81,6 +83,8 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
       const findings = byFile.get(file)!.sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule));
       return { unit: `ios:source:${file}`, scope: 'ios', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings };
     });
+    units.push(...linkUnits);
+    byUnit(units);
     if (linted.unplaced.length > 0) {
       units.push(errorUnit(SWIFTLINT_PATHS_UNIT, `SwiftLint reported findings izzy-ds can't place on a linted file:\n${linted.unplaced.join('\n')}`));
     }

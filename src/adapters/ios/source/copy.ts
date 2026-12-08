@@ -5,6 +5,7 @@
 // `stringUnit.value` of every locale, plural, device and substitution variations included; in the source locale a key
 // with no unit is its own value. A key with `shouldTranslate: false` is skipped. Lines come from the catalog's text
 // through the same JSON locator the web copy rules use. Nothing here needs a build, so it runs in every tier.
+import { pathKey } from './files.js';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../../check/copy-tells.js';
 import { locate, positions, type Located } from '../../../check/json-locate.js';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -90,8 +91,8 @@ export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<Che
   const translations = ctx.config.platforms.ios?.translations ?? [];
   if (translations.length === 0) return [];
   const all = await catalogFiles(ctx.root, translations);
-  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files);
-  const catalogs = scoped === null ? all : all.filter((f) => scoped.has(f));
+  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files.map(pathKey));
+  const catalogs = scoped === null ? all : all.filter((f) => scoped.has(pathKey(f))); // V06: one file, either Unicode form
   const units: CheckUnitResult[] = [];
   for (const rel of catalogs) {
     try {

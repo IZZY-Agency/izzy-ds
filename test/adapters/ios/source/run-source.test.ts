@@ -214,7 +214,7 @@ describe('runIosSource', () => {
     expect(lint.map((c) => lintFiles(c).length)).toEqual([200, 1]);
     expect(lint.flatMap(lintFiles)).toEqual(Object.keys(files).sort());
     expect(units).toHaveLength(201);
-  });
+  }, 30_000); // 201 files written and read: about 2.5 s alone, more under the shared machine's load
 
   it("the request's registry drops symbols of non-emitted types", async () => {
     const root = await repo(SWIFT);

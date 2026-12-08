@@ -96,7 +96,7 @@ describe("SwiftLint's report is accepted only for the chunk that produced it (V0
     expect(byUnit.get('ios:source:ios/App/F000.swift')?.outcome).toBe('error');
     expect(byUnit.get('ios:source:ios/App/F199.swift')?.outcome).toBe('error');
     expect(byUnit.get('ios:source:ios/App/F200.swift')).toMatchObject({ outcome: 'pass', findings: [] });
-  });
+  }, 30_000); // 201 files written and read: about 2.5 s alone, more under the shared machine's load
 });
 
 describe('SwiftLint is the pinned executable before every lint run (V08)', () => {
