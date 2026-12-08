@@ -1,0 +1,707 @@
+// The Android source stage (Plan 6 Task 8): detekt-cli on the Kotlin files (detekt 1.23.8, with the files its Kotlin
+// 2.0.21 parser can't read routed to 2.0.0-alpha.6), Android Lint through the project's Gradle wrapper (pr and nightly
+// tiers), the inline-suppression markers of every file, and the copy rules over the string resources. Units:
+// - android:source:detekt:<file>: `fail` with its detekt findings and its suppression markers, `pass`, or `not-run` when
+//   neither engine could parse it; `detail` names the engine that checked it. `error` for one file neither engine can
+//   be given on its command line.
+// - android:source:detekt, android:source:roles, android:source:paths: one `error` each for what
+//   kept a check from running or from being read (a missing or unverified tool, an untrusted or wrong JDK, an exit code
+//   other than the tool's own, a missing or unreadable report, a baseline, a reported path that isn't a file of the repo).
+// - android:source:lint:<module>:<variant>: the Lint invocation, `error` or `pass` (see lintUnits); and
+//   android:source:lint:<file>: `fail` with that invocation's findings in the file. No file passes on Lint's word.
+// - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
+//   Kotlin file whose detekt run didn't complete), `fail` only.
+// - android:source:copy:<file>: copy.ts.
+// A check that could not run is an `error`, never a `pass`. Reports go to a fresh folder per run, made by the run itself
+// and removed afterwards, so a report is never one an earlier run left; Lint is told to write its report there too.
+import { randomBytes } from 'node:crypto';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import path from 'node:path';
+import type { AdapterContext } from '../../core/adapter.js';
+import { expandRepoGlobs } from '../../core/glob.js';
+import { NativeIntegrityError } from '../../core/native.js';
+import { mkdirSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import type { CheckUnitResult, Finding } from '../../core/types.js';
+import { cliCommand } from '../../lifecycle/package.js';
+import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
+import { copyUnits } from './copy.js';
+import { renderDetektYaml } from './detekt-config.js';
+import type { Runner } from './exec.js';
+import { gradleLaunch } from './gradle.js';
+import { locateJava, probeJava, type JavaCandidate } from './java.js';
+import { androidDistDir, type AndroidOptions } from './options.js';
+import { findingRuleId, lintRecordProblem, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
+import { COMPOSE_LINTS_IDS, findKotlinSuppressions, findXmlSuppressions, suppressionIds } from './suppressions.js';
+import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type Engine, type ExternalTool } from './tools.js';
+import { loadMaterialRoles, MATERIAL_ROLES_FILE } from './tokens/output.js';
+
+export interface SourceDeps {
+  run: Runner;
+  env: NodeJS.ProcessEnv;
+  /** The kit's rules JAR for an engine, verified against the native manifest (the adapter passes tools.ts rulesJarPath). */
+  rulesJar: (engine: Engine) => Promise<string>;
+  /** Whether a JDK the repository's config names (`javaHome`) may run: the adapter passes trustedByStore. */
+  trusted: (candidate: JavaCandidate) => Promise<boolean>;
+  /** The pinned tool list (tests pass small stand-ins); ANDROID_EXTERNAL_TOOLS by default. */
+  tools?: readonly ExternalTool[];
+  /** The platform Gradle is started on (tests pass another one); the process's own by default. */
+  platform?: NodeJS.Platform;
+}
+
+export const CHUNK_SIZE = 400;
+export const RUNS_DIR = '.izzy-ds/cache/android/runs';
+const UNPARSABLE = 'IzzyDs.DsUnparsableSource';
+const LINT_REPORT = 'lint-results.xml';
+const STDERR_LINES = 40;
+
+const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding[] = [], detail?: string): CheckUnitResult => ({
+  unit: id,
+  scope: 'android',
+  stage: 'source',
+  outcome,
+  findings,
+  ...(detail === undefined ? {} : { detail }),
+});
+const errorUnit = (id: string, detail: string) => unit(id, 'error', [], detail);
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const lastLines = (text: string) => text.trimEnd().split(/\r?\n/).slice(-STDERR_LINES).join('\n');
+const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
+
+/**
+ * Whether an engine's CLI can be given `value` inside a joined list. detekt 1.23.8 splits `--input`, `--plugins` and
+ * `--config` on `,` and `;` and trims each part (`DetektInputPathConverter` in detekt-cli-1.23.8-sources.jar);
+ * 2.0.0-alpha.6 splits them on the platform path separator and trims nothing (`PathSplitter` in its sources jar).
+ */
+function carries(engine: Engine, value: string): boolean {
+  return engine === 'v1' ? !/[,;]/.test(value) && value === value.trim() : !value.includes(path.delimiter);
+}
+
+function engineLabel(engine: Engine, tools: readonly ExternalTool[]): string {
+  return `detekt ${tools.find((t) => t.id === 'detekt-cli' && t.engine === engine)?.version ?? engine}`;
+}
+
+/**
+ * The arguments of one detekt-cli run, one value per entry. `files`, `yml` and `sarif` are repo-relative (the run's
+ * working folder is the real repo root) and each file and the config are written `./<path>`, so no value starts with
+ * `@` (JCommander reads `@file` as an argument file) and a leading space is kept. Throws for a value the engine would
+ * split (see carries) and for a report path holding `:` (both engines split `--report` on it).
+ */
+export function detektArgs(engine: Engine, p: { cli: string; files: string[]; yml: string; plugins: string[]; realRoot: string; sarif: string }): string[] {
+  const join = engine === 'v1' ? ',' : path.delimiter;
+  const listed = (flag: string, values: string[]) => {
+    for (const v of values) if (!carries(engine, v)) throw new Error(`${flag} can't carry ${JSON.stringify(v)} on detekt ${engine}: the CLI would split it`);
+    return values.join(join);
+  };
+  if (p.sarif.includes(':')) throw new Error(`--report can't carry ${JSON.stringify(p.sarif)}: detekt splits it on ":"`);
+  const args = [
+    '-jar', p.cli,
+    '--input', listed('--input', p.files.map((f) => `./${f}`)),
+    '--config', listed('--config', [`./${p.yml}`]),
+    '--build-upon-default-config',
+    '--disable-default-rulesets',
+    '--plugins', listed('--plugins', p.plugins),
+    '--base-path', p.realRoot,
+    '--report', `sarif:${p.sarif}`,
+  ];
+  if (engine === 'v2') args.push('--fail-on-severity', 'never');
+  return args;
+}
+
+/**
+ * The trust check the adapter passes as SourceDeps.trusted: the repository is trusted on this machine (izzy-ds trust),
+ * nothing has changed since, and its trust record holds this launcher (a trustExecutables resolver named it, by path or
+ * by the real path it resolves to, with a digest). Until a resolver names the configured JDK, a configured javaHome
+ * never runs.
+ */
+export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate: JavaCandidate) => Promise<boolean> {
+  return async (candidate) => {
+    if (!(await verifyTrust(root, env)).trusted) return false;
+    const record = await trustRecord(root, env);
+    if (record === null) return false;
+    return Object.entries(record.executablePaths).some(([p, real]) => (p === candidate.bin || real === candidate.bin) && record.executables[p] != null);
+  };
+}
+
+/** The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder. */
+async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<string[]> {
+  const p = ctx.config.platforms.android;
+  // The kit's own output folder is left out as a folder, not by the registry's `generated.android` list: a pull request
+  // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
+  const exclude = [...(p?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+  const whole = await expandRepoGlobs(ctx.root, p?.source ?? [], exclude);
+  if (ctx.scope.all) return whole;
+  const scoped = new Set(ctx.scope.files);
+  return whole.filter((f) => scoped.has(f));
+}
+
+type Java = { bin: string; home: string } | { problem: string };
+
+// Run folders are named as the web rendered stage names its own (src/adapters/web/rendered/run-rendered.ts):
+// <host tag>-<pid>-<random>. A run removes its folder when it ends; a run that was killed first leaves it, and the next
+// run on this host sweeps every folder whose process is gone (only plain folders directly inside RUNS_DIR:
+// removeTreeSafe refuses a link). No signal hook: a child still shutting down after a timeout can at worst leave a
+// folder that the next run sweeps.
+const launcherId = async (bin: string): Promise<string> => {
+  const st = await stat(bin, { bigint: true }).catch(() => null);
+  return st === null ? 'missing' : `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+};
+const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
+const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
+const processGone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+
+/**
+ * Makes the run folder `rel` and returns its real path (T06). Its parents may be there already; the folder itself must
+ * not (EEXIST): a run never takes over a folder it did not make.
+ */
+export async function makeRunDir(root: string, rel: string): Promise<string> {
+  const parts = rel.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const parent = parts.slice(0, i).join('/');
+    if ((await stat(path.join(root, parent)).catch(() => null))?.isDirectory()) continue; // mkdirSafe below keeps it contained
+    await mkdirSafe(root, parent).catch((err: unknown) => {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; // another run made it just now
+    });
+  }
+  await mkdirSafe(root, rel);
+  return realpath(path.join(root, rel));
+}
+
+export async function sweepRuns(root: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(await resolveInside(root, RUNS_DIR));
+  } catch {
+    return; // no runs folder yet, or one izzy-ds can't read: nothing of its own to sweep
+  }
+  const host = hostTag();
+  for (const name of names) {
+    const m = RUN_NAME.exec(name);
+    if (m === null || m[1] !== host || Number(m[2]) === process.pid || !processGone(Number(m[2]))) continue;
+    await removeTreeSafe(root, `${RUNS_DIR}/${name}`).catch(() => undefined); // a link, or another run swept it: left
+  }
+}
+
+/** One chunk of one engine: its report's findings (with the results of the run that could not be placed), or why it proves nothing. */
+type Chunk = { files: string[]; findings: ToolFinding[]; lost: string[] } | { files: string[]; problem: string };
+
+/**
+ * Why `text` is not a SARIF report the pinned engine writes, or null. Both engines write one run whose tool driver is
+ * named `detekt` and which holds a `results` array (test/fixtures/android/reports/real). 1.23.8 names its version; its
+ * driver rule list is fixed (its own rule sets, whatever plugins ran). 2.0.0-alpha.6 names no version, and its rule
+ * list is the rules it loaded, so it must name the kit's (evidence: the S01 probe in the ledger of PR #108).
+ */
+export function detektReportProblem(text: string, engine: Engine, version: string): string | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch (err) {
+    return `not JSON (${errorText(err)})`;
+  }
+  const rec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!rec(doc) || !Array.isArray(doc.runs)) return 'it has no runs array';
+  if (doc.runs.length !== 1) return `it holds ${doc.runs.length} runs, not the one run detekt writes`;
+  const run: unknown = doc.runs[0];
+  const driver = rec(run) && rec(run.tool) && rec(run.tool.driver) ? run.tool.driver : undefined;
+  if (!rec(run) || driver === undefined) return 'its run names no tool driver';
+  if (driver.name !== 'detekt') return `its run is from ${JSON.stringify(driver.name)}, not detekt`;
+  if (!Array.isArray(run.results)) return 'its run has no results array';
+  if (engine === 'v1') {
+    if (driver.version !== version) return `its driver names version ${JSON.stringify(driver.version)}, not ${version}`;
+  } else {
+    const ids = Array.isArray(driver.rules) ? driver.rules.map((r: unknown) => (rec(r) ? r.id : undefined)) : [];
+    if (!ids.some((id) => typeof id === 'string' && id.startsWith('detekt.IzzyDs.'))) return 'its driver lists none of the izzy-ds rules, so the kit\'s rules JAR was not loaded';
+  }
+  return null;
+}
+
+// Platform limits for one detekt command line, with a margin (S11). Linux: "the limit per string is 32 pages (the
+// kernel constant MAX_ARG_STRLEN)", 131,072 bytes, and the whole argv and environment share at least 32 pages and
+// usually a quarter of the stack limit (execve(2), "Limits on size of arguments and environment"); macOS: ARG_MAX,
+// 1 MiB for argv and environment together (execve(2) E2BIG, `getconf ARG_MAX`). The joined --input is the one long
+// argument, so on POSIX it is capped. Windows: "The maximum length of this string is 32,767 characters" for the
+// whole command line (CreateProcessW, lpCommandLine); every argument is counted with its quotes and a space.
+export const INPUT_BYTES_POSIX = 96 * 1024;
+export const COMMAND_CHARS_WIN32 = 30_000;
+
+/**
+ * Splits `files` into chunks of at most CHUNK_SIZE files whose command line stays under the platform's limits.
+ * `fixedArgs` are the run's other arguments (the `--input` value empty). A file whose own argument is over the cap
+ * goes to `tooLong`, never into a chunk.
+ */
+export function detektChunks(files: string[], o: { cmd: string; fixedArgs: string[]; platform: NodeJS.Platform }): { chunks: string[][]; tooLong: string[] } {
+  const win = o.platform === 'win32';
+  const cost = (f: string) => (win ? `./${f}`.length : Buffer.byteLength(`./${f}`)) + 1; // the value and one separator
+  const budget = win ? COMMAND_CHARS_WIN32 - [o.cmd, ...o.fixedArgs].reduce((n, a) => n + a.length + 3, 0) : INPUT_BYTES_POSIX + 1;
+  const chunks: string[][] = [];
+  const tooLong: string[] = [];
+  let current: string[] = [];
+  let used = 0;
+  for (const f of files) {
+    const c = cost(f);
+    if (c > budget) {
+      tooLong.push(f);
+      continue;
+    }
+    if (current.length === CHUNK_SIZE || used + c > budget) {
+      chunks.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(f);
+    used += c;
+  }
+  if (current.length > 0) chunks.push(current);
+  return { chunks, tooLong };
+}
+
+class Stage {
+  readonly ctx: AdapterContext<AndroidOptions>;
+  readonly deps: SourceDeps;
+  readonly tools: readonly ExternalTool[];
+  readonly cli: string;
+  readonly realRoot: string;
+  readonly runDir: string;
+  readonly outsideRoot: string[] = [];
+  readonly unresolved: string[] = [];
+  private java: Promise<Java> | undefined;
+  // The configured launcher the trust answer was given for, and its identity then; a refusal ends every later launch.
+  private trustedJava: { candidate: JavaCandidate; id: string } | undefined;
+  private javaRefused: string | undefined;
+  private ymls = new Map<Engine, string>();
+  private folder: Promise<string> | undefined;
+
+  constructor(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps, cli: string, realRoot: string) {
+    this.ctx = ctx;
+    this.deps = deps;
+    this.tools = deps.tools ?? ANDROID_EXTERNAL_TOOLS;
+    this.cli = cli;
+    this.realRoot = realRoot;
+    this.runDir = `${RUNS_DIR}/${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`;
+  }
+
+  javaFor(): Promise<Java> {
+    this.java ??= this.resolveJava();
+    return this.java;
+  }
+
+  // locateJava (runs nothing), then the trust check for a JDK the repository's config names, then probeJava (runs it)
+  private async resolveJava(): Promise<Java> {
+    const candidate = locateJava(this.ctx.options, this.deps.env);
+    if ('problem' in candidate) return { problem: `Java: ${candidate.problem}` };
+    if (candidate.source === 'config') {
+      const id = await launcherId(candidate.bin); // before the answer, so a change during it is seen at the next launch
+      if (!(await this.deps.trusted(candidate))) return { problem: this.untrusted(candidate, 'which this machine\'s izzy-ds trust record doesn\'t hold') };
+      this.trustedJava = { candidate, id };
+    }
+    const launch = await this.javaLaunchable();
+    if (launch !== null) return { problem: launch };
+    const info = await probeJava(candidate, this.deps.env, this.deps.run);
+    if ('problem' in info) return { problem: `Java: ${info.problem}` };
+    return { bin: info.bin, home: path.dirname(path.dirname(info.bin)) };
+  }
+
+  private untrusted(candidate: JavaCandidate, why: string): string {
+    return (
+      `platforms.android.options.javaHome names ${candidate.bin}, ${why}, so it was not run; ` +
+      `check that JDK, then run ${this.cli} trust in a terminal (or point IZZY_DS_JAVA_HOME or JAVA_HOME at a JDK 21 instead)`
+    );
+  }
+
+  /**
+   * Right before every launch of the configured Java (each detekt chunk, and Gradle through JAVA_HOME): its identity
+   * (one stat: device, inode, size, change and modification times) is compared with the one the trust answer was given
+   * for; only when it changed is the trust store asked again, which re-hashes it. A refusal stops every later launch.
+   */
+  async javaLaunchable(): Promise<string | null> {
+    if (this.javaRefused !== undefined) return this.javaRefused;
+    const t = this.trustedJava;
+    if (t === undefined) return null;
+    const id = await launcherId(t.candidate.bin);
+    if (id === t.id) return null;
+    if (await this.deps.trusted(t.candidate)) {
+      this.trustedJava = { candidate: t.candidate, id };
+      return null;
+    }
+    this.javaRefused = this.untrusted(t.candidate, 'which changed since this run checked it and is no longer what the trust record holds');
+    return this.javaRefused;
+  }
+
+  // Verified right before each run, never from an earlier check: the CLI, the kit's rules JAR and the enabled packs.
+  async prepare(engine: Engine): Promise<{ cli: string; plugins: string[] } | { problem: string }> {
+    const wanted = this.tools.filter((t) => t.engine === engine && (t.id === 'detekt-cli' || (t.optional && this.ctx.options.composeRules)));
+    const paths = new Map<ExternalTool, string>();
+    for (const t of wanted) {
+      let state;
+      try {
+        state = await verifiedToolPath(t, this.deps.env);
+      } catch (err) {
+        return { problem: `${t.id} ${t.version}: ${errorText(err)}` };
+      }
+      if ('problem' in state) {
+        const why = state.problem === 'missing' ? `is not in the tools cache (${state.path})` : `in the tools cache (${state.path}) doesn't match its pin (${state.problem}, expected ${state.expected})`;
+        return { problem: `${t.id} ${t.version} ${why}; run ${this.cli} tools fetch android` };
+      }
+      paths.set(t, state.path);
+    }
+    const cli = [...paths].find(([t]) => t.id === 'detekt-cli')?.[1];
+    if (cli === undefined) return { problem: `no detekt-cli is pinned for engine ${engine}` };
+    let rules: string;
+    try {
+      rules = await this.deps.rulesJar(engine);
+    } catch (err) {
+      const what = err instanceof NativeIntegrityError ? `the izzy-ds detekt rules JAR (${err.path}) failed its integrity check: ${err.message}; reinstall izzy-ds` : `the izzy-ds detekt rules JAR for ${engine}: ${errorText(err)}`;
+      return { problem: what };
+    }
+    const packs = [...paths].filter(([t]) => t.id !== 'detekt-cli').map(([, p]) => p);
+    return { cli, plugins: [rules, ...packs] };
+  }
+
+  /** This run's folder, made once, by this run (makeRunDir); its real path. */
+  runFolder(): Promise<string> {
+    this.folder ??= makeRunDir(this.ctx.root, this.runDir);
+    return this.folder;
+  }
+
+  /**
+   * Removes the folder this run made, if it made one. A clean-up that fails (the folder was replaced) never replaces
+   * what the run found; a later run sweeps what is left (T06).
+   */
+  async removeRunFolder(): Promise<void> {
+    await this.folder?.then(() => removeTreeSafe(this.ctx.root, this.runDir)).catch(() => undefined);
+  }
+
+  /** A file a tool left in the run folder, read only as a regular file, not a link, that really is in that folder (T06). */
+  async readRunFile(name: string): Promise<string> {
+    const rel = `${this.runDir}/${name}`;
+    const abs = path.join(this.realRoot, rel);
+    const st = await lstat(abs);
+    if (!st.isFile()) throw new Error(`${rel} is ${st.isSymbolicLink() ? 'a link' : 'not a regular file'}, so it was not read`);
+    const real = await realpath(abs);
+    if (real !== path.join(await this.runFolder(), name)) throw new Error(`${rel} resolves to ${real}, outside the run folder, so it was not read`);
+    return readTextSafe(this.ctx.root, rel);
+  }
+
+  async yml(engine: Engine, text: string): Promise<string> {
+    const rel = `${this.runDir}/detekt-${engine}.yml`;
+    if (!this.ymls.has(engine)) {
+      await this.runFolder();
+      await writeFileSafe(this.ctx.root, rel, text);
+      this.ymls.set(engine, rel);
+    }
+    return rel;
+  }
+
+  // Runs one engine over `files` in chunks (detektChunks). Each chunk stands alone: a chunk that could not run or whose
+  // report proves nothing is a problem for its own files, and the other chunks keep their results.
+  async runEngine(engine: Engine, files: string[], java: { bin: string }, ymlText: string): Promise<{ chunks: Chunk[]; tooLong: string[] }> {
+    const label = engineLabel(engine, this.tools);
+    const seconds = this.ctx.options.timeouts.detektSeconds;
+    const first = await this.prepare(engine);
+    if ('problem' in first) return { chunks: [{ files, problem: first.problem }], tooLong: [] };
+    const yml = await this.yml(engine, ymlText);
+    const fixed = (prep: { cli: string; plugins: string[] }, sarif: string) => {
+      try {
+        return detektArgs(engine, { cli: prep.cli, files: [], yml, plugins: prep.plugins, realRoot: this.realRoot, sarif });
+      } catch {
+        return [prep.cli, yml, ...prep.plugins, this.realRoot, sarif]; // detektArgs throws below, for the chunk
+      }
+    };
+    const { chunks, tooLong } = detektChunks(files, { cmd: java.bin, fixedArgs: fixed(first, `${this.runDir}/${engine}-0000.sarif`), platform: process.platform });
+    const out: Chunk[] = [];
+    for (const [i, chunk] of chunks.entries()) {
+      const where = `${label} on ${chunk.length} file(s) from ${chunk[0]}`;
+      out.push(await this.runChunk(engine, chunk, i === 0 ? first : await this.prepare(engine), { java, yml, where, label, seconds, sarif: `${this.runDir}/${engine}-${String(i).padStart(4, '0')}.sarif` }));
+    }
+    return { chunks: out, tooLong };
+  }
+
+  private async runChunk(
+    engine: Engine,
+    chunk: string[],
+    prep: { cli: string; plugins: string[] } | { problem: string },
+    o: { java: { bin: string }; yml: string; where: string; label: string; seconds: number; sarif: string },
+  ): Promise<Chunk> {
+    const { where, sarif } = o;
+    if ('problem' in prep) return { files: chunk, problem: prep.problem };
+    let args: string[];
+    try {
+      args = detektArgs(engine, { cli: prep.cli, files: chunk, yml: o.yml, plugins: prep.plugins, realRoot: this.realRoot, sarif });
+    } catch (err) {
+      return { files: chunk, problem: `${where}: ${errorText(err)}` };
+    }
+    const launch = await this.javaLaunchable();
+    if (launch !== null) return { files: chunk, problem: `${where}: ${launch}` };
+    const r = await this.deps.run(o.java.bin, args, { cwd: this.realRoot, timeoutMs: o.seconds * 1000, env: this.deps.env });
+    if (r.timedOut) return { files: chunk, problem: `${where} timed out after ${o.seconds} s; raise platforms.android.options.timeouts.detektSeconds` };
+    if (r.code !== 0 && r.code !== 2) return { files: chunk, problem: `${where} exited with ${r.code ?? 'no code'}:\n${lastLines(r.stderr)}` };
+    let text: string;
+    try {
+      text = await readTextSafe(this.ctx.root, sarif);
+    } catch (err) {
+      return { files: chunk, problem: `${where} exited ${r.code} but wrote no report at ${sarif} (${errorText(err)})` };
+    }
+    const shape = detektReportProblem(text, engine, engineVersion(this, engine));
+    if (shape !== null) return { files: chunk, problem: `${where}: its report ${sarif} is not a report detekt ${engineVersion(this, engine)} writes: ${shape}` };
+    let parsed: Awaited<ReturnType<typeof parseDetektSarif>>;
+    try {
+      parsed = await parseDetektSarif(text, { realRoot: this.realRoot, analysisBase: this.realRoot });
+    } catch (err) {
+      return { files: chunk, problem: `${where}: its report ${sarif} can't be read: ${errorText(err)}` };
+    }
+    this.collectPaths(o.label, parsed);
+    const given = new Set(chunk);
+    const foreign = parsed.named.find((f) => !given.has(f.file));
+    if (foreign !== undefined) return { files: chunk, problem: `${where}: its report ${sarif} names ${foreign.file}, which was not in that chunk (${foreign.ruleId}), so the report is not this chunk's` };
+    const lost = [...parsed.unresolved.map((u) => `${u.detail} (${u.ruleId})`), ...parsed.outsideRoot.map((p) => `${p} (outside the repository)`)];
+    return { files: chunk, findings: parsed.findings, lost };
+  }
+
+  collectPaths(label: string, parsed: Parsed): void {
+    for (const o of parsed.outsideRoot) this.outsideRoot.push(`${label}: ${o}`);
+    for (const u of parsed.unresolved) this.unresolved.push(`${label}: ${u.detail} (${u.reason})`);
+  }
+}
+
+const toFinding = (f: ToolFinding): Finding => ({
+  rule: findingRuleId(f),
+  scope: 'android',
+  stage: 'source',
+  message: f.message,
+  file: f.file,
+  ...(f.line === undefined ? {} : { line: f.line }),
+  ...(f.symbol === undefined ? {} : { symbol: f.symbol }),
+  ...(f.snippet === undefined ? {} : { snippet: f.snippet }),
+});
+
+function byFile(findings: ToolFinding[]): Map<string, ToolFinding[]> {
+  const m = new Map<string, ToolFinding[]>();
+  for (const f of findings) m.set(f.file, [...(m.get(f.file) ?? []), f]);
+  return m;
+}
+
+async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<string, Finding[]>): Promise<{ units: CheckUnitResult[]; done: Set<string> }> {
+  const { ctx } = stage;
+  const units: CheckUnitResult[] = [];
+  const done = new Set<string>(); // files whose detekt unit carries their suppression markers
+  const rolesFile = path.posix.join(androidDistDir(ctx.config), MATERIAL_ROLES_FILE);
+  let roles;
+  try {
+    roles = await loadMaterialRoles(ctx.root, ctx.config);
+  } catch (err) {
+    return { units: [errorUnit('android:source:roles', errorText(err))], done };
+  }
+  if (roles === null) {
+    const make = ctx.config.role === 'consumer' ? `${stage.cli} sync` : `${stage.cli} build`;
+    return { units: [errorUnit('android:source:roles', `${rolesFile} is missing, so the use rule has no Material role aliases; run ${make}`)], done };
+  }
+  const java = await stage.javaFor();
+  if ('problem' in java) return { units: [errorUnit('android:source:detekt', java.problem)], done };
+  const ymlText = renderDetektYaml(ctx.registry, roles, ctx.options, 'v1');
+
+  // Routing by the argument as passed (`./<path>`): one detekt 1.23.8's command line can't carry goes straight to
+  // 2.0.0-alpha.6, and one that engine can't carry either is a per-file error.
+  const arg = (f: string) => `./${f}`;
+  const rename = (f: string, why: string) =>
+    units.push(errorUnit(`android:source:detekt:${f}`, `${why}, and "${path.delimiter}" (detekt ${engineVersion(stage, 'v2')} splits its --input on it), so it can't be given to that engine; rename the file`));
+  const v1Files = kotlin.filter((f) => carries('v1', arg(f)));
+  const direct = kotlin.filter((f) => !carries('v1', arg(f)));
+  for (const f of direct.filter((f) => !carries('v2', arg(f)))) rename(f, `this path holds "," or ";" or ends in a space (detekt ${engineVersion(stage, 'v1')} splits and trims its --input on them)`);
+  const v1Label = engineLabel('v1', stage.tools);
+  const v2Label = engineLabel('v2', stage.tools);
+  const problems: string[] = [];
+  const finish = (file: string, found: ToolFinding[], detail: string) => {
+    let findings: Finding[];
+    try {
+      findings = [...found.map(toFinding), ...(suppressions.get(file) ?? [])];
+    } catch (err) {
+      units.push(errorUnit(`android:source:detekt:${file}`, errorText(err))); // a rule izzy-ds has no finding id for
+      return;
+    }
+    done.add(file);
+    units.push(unit(`android:source:detekt:${file}`, findings.length > 0 ? 'fail' : 'pass', findings, detail));
+  };
+  // Every file of the engine's run gets its unit here, except those `onUnparsable` takes; returns those files.
+  const settle = (engine: Engine, run: { chunks: Chunk[]; tooLong: string[] }, detail: (f: string) => string, onUnparsable: (f: string) => void) => {
+    const label = engineLabel(engine, stage.tools);
+    for (const f of run.tooLong) {
+      units.push(errorUnit(`android:source:detekt:${f}`, `this path is too long for one ${label} command line on this platform (see detektChunks); move or rename the file`));
+    }
+    for (const c of run.chunks) {
+      if ('problem' in c) {
+        problems.push(c.problem);
+        for (const f of c.files) units.push(errorUnit(`android:source:detekt:${f}`, `${label} did not check this file: its chunk failed (see android:source:detekt)`));
+        continue;
+      }
+      const unparsable = new Set(c.findings.filter((f) => f.ruleId === UNPARSABLE).map((f) => f.file));
+      const found = byFile(c.findings.filter((f) => f.ruleId !== UNPARSABLE));
+      for (const f of c.files) {
+        if (unparsable.has(f)) onUnparsable(f);
+        else if (c.lost.length > 0 && !found.has(f)) {
+          units.push(errorUnit(`android:source:detekt:${f}`, `a finding of this ${label} run could not be placed, so this file can't be shown clean: ${c.lost.join('; ')}`));
+        } else finish(f, found.get(f) ?? [], detail(f));
+      }
+    }
+  };
+
+  const directSet = new Set(direct.filter((f) => carries('v2', arg(f))));
+  const toV2 = [...directSet];
+  if (v1Files.length > 0) {
+    const v1 = await stage.runEngine('v1', v1Files, java, ymlText);
+    settle('v1', v1, () => `engine: ${v1Label}`, (f) => {
+      if (carries('v2', arg(f))) toV2.push(f);
+      else rename(f, `detekt ${engineVersion(stage, 'v1')} could not parse this file and its path holds`);
+    });
+  }
+  if (toV2.length > 0) {
+    const v2 = await stage.runEngine('v2', toV2, java, renderDetektYaml(ctx.registry, roles, ctx.options, 'v2'));
+    const why = (f: string) => (directSet.has(f) ? ` (its path holds "," or ";" or ends in a space, which detekt ${engineVersion(stage, 'v1')}'s --input splits or trims)` : '');
+    settle('v2', v2, (f) => `engine: ${v2Label}${why(f)}`, (f) => {
+      units.push(unit(`android:source:detekt:${f}`, 'not-run', [], `neither detekt ${engineVersion(stage, 'v1')} (Kotlin 2.0.21) nor ${engineVersion(stage, 'v2')} (Kotlin 2.4.10) could parse this file`));
+    });
+  }
+  if (problems.length > 0) units.push(errorUnit('android:source:detekt', problems.join('\n')));
+  return { units, done };
+}
+
+const engineVersion = (stage: { tools: readonly ExternalTool[] }, engine: Engine) => stage.tools.find((t) => t.id === 'detekt-cli' && t.engine === engine)?.version ?? engine;
+
+/**
+ * Lint judges a module and variant, not a list of files (S05, S06). Units: `android:source:lint:<module>:<variant>`, the
+ * invocation, `error` when Lint could not run or its report proves nothing, else `pass` with no findings; and
+ * `android:source:lint:<file>`, `fail`, for every finding in a repository file of that invocation, whether or not the
+ * file was in the requested list and whether or not the invocation is an `error`. No file is `pass` on its own. Lint writes its XML report where the kit's Gradle plugin
+ * is told to (`-Pizzyds.lintOut`, an absolute path in this run's folder, made before Gradle starts), so only this run's
+ * report is ever read. The plugin then records beside it what it applied (lintRecordProblem); without a record of exactly
+ * what was asked the report proves nothing and gives nothing.
+ */
+async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
+  const { ctx, deps } = stage;
+  const { gradleRoot, module, variant, composeLints, timeouts } = ctx.options;
+  const invocation = `android:source:lint:${module}:${variant}`;
+  const fail = (detail: string) => [errorUnit(invocation, detail)];
+  const gradle = gradleLaunch(path.join(stage.realRoot, gradleRoot), deps.platform);
+  if (!gradle.ok) return fail(gradle.problem);
+  const gradlew = path.posix.join(gradleRoot, 'gradlew');
+  const st = await lstat(path.join(ctx.root, gradlew)).catch(() => null);
+  if (st === null || !st.isFile()) return fail(`${gradlew} not found: Lint runs through the project's Gradle wrapper (platforms.android.options.gradleRoot is ${JSON.stringify(gradleRoot)})`);
+  if (module.split(':').every((s) => s === '')) return fail(`platforms.android.options.module is ${JSON.stringify(module)}; name the app module, such as ":app"`);
+  const java = await stage.javaFor();
+  if ('problem' in java) return fail(java.problem);
+  const report = `${stage.runDir}/${LINT_REPORT}`;
+  const record = `${report}.run.json`;
+  const checks = ['HardcodedText', ...(composeLints ? COMPOSE_LINTS_IDS : [])];
+  const task = `${module}:lint${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
+  const args = [
+    ...gradle.args,
+    task,
+    '-Pizzyds.lint=true',
+    `-Pizzyds.lintChecks=${checks.join(',')}`,
+    `-Pizzyds.lintOut=${path.join(stage.realRoot, report)}`,
+    '-Pandroid.experimental.lint.defaultBaselineConvention=false',
+    // the plugin adds compose-lint-checks to Lint's classpath for this; without it Lint ignores the ids asked for
+    ...(composeLints ? ['-Pizzyds.composeLints=true'] : []),
+  ];
+  try {
+    await stage.runFolder();
+  } catch (err) {
+    return fail(`can't make this run's folder ${stage.runDir}: ${errorText(err)}`);
+  }
+  const launch = await stage.javaLaunchable();
+  if (launch !== null) return fail(launch);
+  const r = await deps.run(gradle.command, args, {
+    cwd: path.join(stage.realRoot, gradleRoot),
+    timeoutMs: timeouts.gradleMinutes * 60_000,
+    env: { ...deps.env, JAVA_HOME: java.home },
+  });
+  if (r.timedOut) return fail(`${gradlew} ${task} timed out after ${timeouts.gradleMinutes} min; raise platforms.android.options.timeouts.gradleMinutes`);
+  if (r.code !== 0) return fail(`${gradlew} ${task} exited with ${r.code ?? 'no code'}:\n${lastLines(r.stderr)}`);
+  let ran: string;
+  try {
+    ran = await stage.readRunFile(`${LINT_REPORT}.run.json`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return fail(`can't read the record of the Lint run: ${errorText(err)}`);
+    return fail(
+      `the izzy-ds Android kit in .izzy-ds/android is older than the running izzy-ds: ${gradlew} ${task} succeeded but ` +
+        `wrote no record of what Lint ran at ${record}; run ${stage.cli} update`,
+    );
+  }
+  const asked = { module: module.startsWith(':') ? module : `:${module}`, variant, checks, composeLints };
+  const differs = lintRecordProblem(ran, asked);
+  if (differs !== null) return fail(`the record of the Lint run, ${record}, ${differs}`);
+  let text: string;
+  try {
+    text = await stage.readRunFile(LINT_REPORT);
+  } catch (err) {
+    return fail(`${gradlew} ${task} succeeded but wrote no readable report at ${report} (${errorText(err)}); the izzy-ds Gradle plugin writes it where -Pizzyds.lintOut says`);
+  }
+  let parsed;
+  try {
+    // no analysis base: the plugin keeps Lint's absolute paths, so a relative one is a location that can't be placed
+    parsed = await parseLintXml(text, { realRoot: stage.realRoot });
+  } catch (err) {
+    return fail(`the Lint report ${report} can't be read: ${errorText(err)}`);
+  }
+  // What the report does hold is reported whatever it lacks (T05): its findings and the paths it could not place.
+  const incomplete: string[] = [];
+  if (parsed.lintErrors.length > 0) incomplete.push(`Lint could not analyse everything (LintError):\n${parsed.lintErrors.join('\n')}`);
+  if (parsed.lintBaseline.length > 0) {
+    incomplete.push(
+      `Lint applied a baseline (${parsed.lintBaseline.join('; ')}). izzy-ds runs Lint with -Pizzyds.lint=true and ` +
+        'defaultBaselineConvention=false, so the module\'s own lint configuration sets one; remove its lint.baseline so every issue is reported',
+    );
+  }
+  stage.collectPaths('Lint', parsed);
+  const files = [...byFile(parsed.findings)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
+  return [incomplete.length > 0 ? errorUnit(invocation, incomplete.join('\n')) : unit(invocation, 'pass'), ...files];
+}
+
+/** The source stage (see the header). */
+export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
+  const files = await sourceFiles(ctx);
+  const kotlin = files.filter(isKotlin);
+  const xml = files.filter((f) => f.endsWith('.xml'));
+  const units: CheckUnitResult[] = [];
+
+  const ids = suppressionIds(ctx.options);
+  const suppressions = new Map<string, Finding[]>();
+  for (const f of [...kotlin, ...xml]) {
+    try {
+      const src = await readTextSafe(ctx.root, f);
+      suppressions.set(f, isKotlin(f) ? findKotlinSuppressions(f, src, ids) : findXmlSuppressions(f, src, ids));
+    } catch (err) {
+      units.push(errorUnit(`android:source:suppressions:${f}`, `can't read it for suppression markers: ${errorText(err)}`));
+    }
+  }
+
+  await sweepRuns(ctx.root);
+  const stage = new Stage(ctx, deps, await cliCommand(ctx.root, ctx.config.packageDir), await realpath(ctx.root));
+  let done = new Set<string>();
+  try {
+    if (kotlin.length > 0) {
+      const detekt = await detektUnits(stage, kotlin, suppressions);
+      units.push(...detekt.units);
+      done = detekt.done;
+    }
+    if (ctx.tier !== 'edit' && (xml.length > 0 || (ctx.options.composeLints && kotlin.length > 0))) units.push(...(await lintUnits(stage)));
+  } finally {
+    await stage.removeRunFolder();
+  }
+
+  for (const [f, found] of suppressions) {
+    if (!done.has(f) && found.length > 0) units.push(unit(`android:source:suppressions:${f}`, 'fail', found));
+  }
+  const paths = [...stage.outsideRoot.map((p) => `outside the repository: ${p}`), ...stage.unresolved];
+  if (paths.length > 0) {
+    units.push(errorUnit('android:source:paths', `a tool reported locations that are not files of this repository, so their findings could not be placed:\n${paths.join('\n')}`));
+  }
+  units.push(...(await copyUnits(ctx)));
+  return units;
+}
