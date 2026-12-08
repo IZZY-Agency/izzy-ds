@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "prefix": "izzy",
+  "tokens": [
+    {
+      "name": "color.surface.page",
+      "type": "color",
+      "tier": "semantic",
+      "names": { "web": "--izzy-color-surface-page", "ios": "colorSurfacePage", "android": "color_surface_page" },
+      "aliases": ["--bg"]
+    },
+    {
+      "name": "color.surface.raised",
+      "type": "color",
+      "tier": "semantic",
+      "names": { "web": "--izzy-color-surface-raised", "ios": "colorSurfaceRaised", "android": "color_surface_raised" },
+      "aliases": []
+    },
+    {
+      "name": "color.text.default",
+      "type": "color",
+      "tier": "semantic",
+      "names": { "web": "--izzy-color-text-default", "ios": "colorTextDefault", "android": "color_text_default" },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.md",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": { "web": "--izzy-space-inline-md", "ios": "spaceInlineMd", "android": "space_inline_md" },
+      "aliases": []
+    }
+  ],
+  "generated": { "web": ["tokens-dist/css/tokens.css", "tokens-dist/css/themes.json"], "ios": [], "android": [] }
+}

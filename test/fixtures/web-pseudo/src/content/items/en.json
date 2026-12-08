@@ -1,0 +1,6 @@
+{
+  "items": [
+    { "slug": "first-item", "title": "Name", "count": 2 },
+    { "slug": "second-item", "title": "Name", "tags": ["Name"] }
+  ]
+}

@@ -1,0 +1,5 @@
+/* Test input for test/repo/unslop-checklist.test.ts: one rule per impeccable id it fires (README.md). */
+.gradient-text { background: linear-gradient(#111, #555); background-clip: text; }
+.overused-font { font-family: Inter; }
+.codex-grid-background { background-image: linear-gradient(#eee 1px, transparent 1px), linear-gradient(90deg, #eee 1px, transparent 1px); background-size: 32px 32px; }
+.bounce-easing { transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }

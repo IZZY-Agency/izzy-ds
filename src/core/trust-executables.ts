@@ -1,0 +1,19 @@
+import type { Config } from './config.js';
+
+export interface TrustedExecutable {
+  path: string; // absolute path of the executable
+  expected?: string; // pinned 'sha256:<hex>' when known (cached tool JARs)
+}
+
+/**
+ * A resolver names what one of the project's native launches would run, so the trust store can hold the repository to
+ * it. Its contract (review 1 of PR #67, T04): it returns *every* file the launch reads, not only the binary: a wrapper
+ * script's helpers, the interpreter or runtime it starts, a runtime config it loads, each by its absolute path. The trust
+ * snapshot records each by its digest and by the real path it resolves to, so an edited helper or a link moved to an
+ * identical file elsewhere is a difference. A launch whose inputs a resolver can't list completely must not be offered
+ * at all (no resolver returns part of a launch). Which files a real launcher reads is Plans 5 and 6's to state.
+ */
+export type TrustExecutableResolver = (root: string, config: Config) => Promise<TrustedExecutable[]>;
+
+// The fifth registry: Plans 5 and 6 append; Plan 3's trust store and hook read it.
+export const trustExecutables: TrustExecutableResolver[] = [];

@@ -29,20 +29,20 @@
   - Semantic and component tokens need at least two segments.
 - Every token has a tier, from its own or its nearest ancestor group's `$extensions["agency.izzy.ds"].tier`: `"primitive"`, `"semantic"` or `"component"`. This extension key is exported as `TOKEN_EXTENSION`.
 - Kit-defined token-side files, all project-owned and all with `"version": 1`:
-  - `tokens/izzy-ds.resolver.json`
   - `tokens/tests/*.json`, the expected-output tests
   - `tokens/contrast.json`, the text/surface pairs
   - `tokens/aliases.json`, the project aliases
+- The resolver document `tokens/izzy-ds.resolver.json` is kit-defined and project-owned as well, but its `version` is `"2025.10"`, as the DTCG bullet above says.
 - Generated paths owned by Plan 1:
-  - `dist/registry.json` (Plan 0 `REGISTRY_PATH`)
-  - `dist/css/aliases.css`
+  - `tokens-dist/registry.json` (Plan 0 `REGISTRY_PATH`)
+  - `tokens-dist/css/aliases.css`
   - `DESIGN.md` (frontmatter only; the prose body is preserved byte-for-byte)
   - `.impeccable/design.json`: its header (`schemaVersion`, `title`) and `extensions` only. `components`, `narrative` and any other top-level key are project-owned and preserved, and freshness ignores them (spec §9.3).
-- Platform token outputs from Plans 4–6 must live under `dist/`.
-- The `tokens/` and `dist/` paths above are home paths. Plan 0 `homeLayout(config)` owns the roots that differ by role (`tokens` is `.izzy-ds/home/tokens` and `registryRoot` is `.izzy-ds/home` in a consumer), and Plan 1 never hard-codes them:
+- Platform token outputs from Plans 4–6 must live under `tokens-dist/`.
+- The `tokens/` and `tokens-dist/` paths above are home paths. Plan 0 `homeLayout(config)` owns the roots that differ by role (`tokens` is `.izzy-ds/home/tokens` and `registryRoot` is `.izzy-ds/home` in a consumer), and Plan 1 never hard-codes them:
   - Every Plan 1 call to `loadTokenSource` passes `homeLayout(config).tokens`. Only home-only callers (Plan 3) rely on its `'tokens'` default.
   - `DESIGN.md` and the sidecar are read and written as `homeLayout(config).design` and `homeLayout(config).sidecar`, never as literals.
-  - `ALIASES_PATH`, `EXPECTED_DIR`, `CONTRAST_PATH` and the `dist/` outputs are read, written and pruned only by the home-role `tokens` generator and by core checks that return `[]` in a consumer, so they keep the home root.
+  - `ALIASES_PATH`, `EXPECTED_DIR`, `CONTRAST_PATH` and the `tokens-dist/` outputs are read, written and pruned only by the home-role `tokens` generator and by core checks that return `[]` in a consumer, so they keep the home root.
 - Generated output is byte-identical across runs and machines:
   - Sort keys and lists by code point, never `localeCompare`, except the fixed schema key orders stated in Tasks 7 and 8.
   - No timestamps.
@@ -82,7 +82,7 @@ src/tokens/
   color.ts                DTCG colour → sRGB, hex, compositing, WCAG contrast (colorjs.io)
   style-dictionary.ts     the shared Style Dictionary harness (Plans 4–6 call it)
   tool-versions.ts        installed style-dictionary / @google/design.md versus compat.json
-  aliases.ts              tokens/aliases.json + dist/css/aliases.css
+  aliases.ts              tokens/aliases.json + tokens-dist/css/aliases.css
   registry-build.ts       Registry construction and rendering
   design-md/projection.ts pure projection: frontmatter object + sidecar extensions
   design-md/files.ts      YAML frontmatter, prose-preserving splice, sidecar JSON
@@ -105,7 +105,7 @@ test/tokens/*.test.ts, test/build/*.test.ts
 
 - **Plans 4–6** (platform outputs):
   - Each implements `PlatformTokenOutput.generate(set, config)` and calls `runStyleDictionary` once per permutation that needs a file (Task 5 Interfaces).
-  - `generate` is called only for platforms present in `config.outputs` (Plan 0 config; a home lists its own platforms plus those its consumers need). Returned paths must be under `dist/`, and must not be `dist/registry.json` or `dist/css/aliases.css`.
+  - `generate` is called only for platforms present in `config.outputs` (Plan 0 config; a home lists its own platforms plus those its consumers need). Returned paths must be under `tokens-dist/`, and must not be `tokens-dist/registry.json` or `tokens-dist/css/aliases.css`.
   - Token-generation options come from `config.outputOptions[p]`, never `platforms.<p>.options`, because a home generates outputs for platforms it doesn't configure itself. The `tokens` generator validates `config.outputOptions[p] ?? {}` with the adapter's `outputOptionsSchema` first and passes the parsed value (defaults applied) in `config.outputOptions[p]`. Invalid input fails the build with a `ConfigError` naming `outputOptions.<p>` (Task 9).
   - Plan 6 imports `FONT_WEIGHT_ALIASES` from `src/tokens/dtcg.ts` (Task 2) and never redefines it.
   - Style Dictionary `actions` never run under the harness. An Asset Catalog therefore ships as format outputs, one `files[]` entry per `Contents.json`.
@@ -123,7 +123,7 @@ test/tokens/*.test.ts, test/build/*.test.ts
 
   - When `config.role === 'consumer'`, every one of them returns `[]`, except `freshness`, which then covers only generators whose `roles` include `'consumer'` (Task 10).
   - `loadTokenSource(root, tokensDir?)` (Task 3) is available to anything needing resolved tokens; pass `homeLayout(config).tokens`. The registry is read with Plan 0 `loadRegistry`.
-  - `freshness` re-runs every registered generator for the repo's role **except those with `checkedElsewhere: true`** (Plan 0 `Generator`), such as Plan 2's `spec-index`, whose staleness Plan 2's spec stage reports (spec §6.4), and Plan 4's pseudo-locale. A stale file is reported once, and Plan 1 never matches generators by name.
+  - `freshness` re-runs every registered generator for the repo's role and compares the files of all of them **except those with `checkedElsewhere: true`** (Plan 0 `Generator`), such as Plan 2's `spec-index`, whose staleness Plan 2's spec stage reports (spec §6.4), and Plan 4's pseudo-locale. Those still run, so their paths are never taken for orphans. A stale file is reported once, and Plan 1 never matches generators by name.
   - Plan 1 lists exactly one resolver in Plan 0's `tokenResolvers`: `src/core/token-resolvers.ts` imports `tokenSourceResolver` from `src/tokens/resolve.ts`, which is `(root, config) => loadTokenSource(root, homeLayout(config).tokens).then((s) => s.set)`, so a consumer resolves `.izzy-ds/home/tokens`. Plan 2's attestations read resolved values through it.
 - **Plan 3** (lifecycle):
   - `generateAll` and `runBuild` (Task 9) are two-phase: every generator for the repo's role runs against the current disk, then all files are written. Plan 0 `Generator.roles` defaults to `['home']`; role `both` runs every generator.
@@ -146,7 +146,7 @@ Task 1 → 2 → 3. Task 4 needs only Task 1's `package.json`, so it runs in par
 - Test: `test/tokens/resolver.test.ts`
 
 **Interfaces:**
-- Consumes: Plan 0 `resolveInside`, `readTextSafe`, `toRepoPath`, `Permutation`.
+- Consumes: Plan 0 `resolveInside`, `readTextSafe`, `Permutation`.
 - Produces:
 
 ```ts
@@ -199,7 +199,7 @@ export function copyFixture(name: string): Promise<string>;  // copies test/fixt
 | | `motion.duration.fast` | semantic | duration | 150ms |
 | | `breakpoint.md` | semantic | dimension | 768px |
 | | `shadow.raised` | semantic | shadow | color `{palette.neutral.950}`, offsetX 0px, offsetY 2px, blur 4px, spread 0px |
-| `tokens/foundation/components.tokens.json` | `typography.body.md` | semantic | typography | fontFamily `{font.family.body}`, fontSize `{font.size.3}`, fontWeight `{font.weight.regular}`, letterSpacing 0px, lineHeight `{font.line-height.body}` |
+| `tokens/foundation/components.tokens.json` | `typography.body` | semantic | typography | fontFamily `{font.family.body}`, fontSize `{font.size.3}`, fontWeight `{font.weight.regular}`, letterSpacing 0px, lineHeight `{font.line-height.body}` |
 | | `button.primary.background`, `button.primary.focus-ring` | component | color | `{color.action.primary}` |
 | | `button.primary.radius` | component | dimension | `{radius.control}` |
 | `tokens/brands/fixture-a.tokens.json` | `palette.neutral.50` / `.950` / `palette.accent.500` | primitive | color | [1,1,1] #ffffff / [0.2,0.2,0.2] #333333 / [0,0.4,0.8] #0066cc |
@@ -231,7 +231,7 @@ Other fixture files:
 - `tokens/aliases.json`: `{ "version": 1, "web": { "--legacy-gap": "space.inline.md" } }`.
 - `.izzy-ds/config.json`:
   - A valid Plan 0 config: `"version": 1`, role `both`, prefix `fx`, sourceLocale `en`, locales `["en"]`, a11yLevel `AA`, `"core": { "level": "strict", "gaps": [] }`.
-  - `platforms.web`: `{ level: strict, gaps: [], source: [], generated: ["dist/**"], options: {} }`.
+  - `platforms.web`: `{ level: strict, gaps: [], source: [], generated: ["tokens-dist/**"], options: {} }`.
   - `outputs: ["web"]` and `outputOptions: {}`.
   - Empty `globalStyles` and `levelChanges`.
 
@@ -246,7 +246,7 @@ Other fixture files:
 ```
 
   The `resolverInput` for fixture-a/light is `{ brand: 'fixture-a', appearance: 'light', 'brand-appearance': 'none' }`, and for fixture-b/dark it carries `'brand-appearance': 'fixture-b.dark'`.
-- `omits the brand-appearance input when the modifier is absent`.
+- `omits the brand-appearance input when the modifier is absent`, and when it is present with only the `none` context (DTCG lets an input leave out a modifier whose default is fixed).
 - `defaults the appearance when the modifier has no default`: with `default` removed, contexts `light` and `dark` give `defaultAppearance === 'light'`, and contexts `dark` and `high-contrast` give `'dark'` (the first in `APPEARANCES` order).
 - Rejections. Each throws `TokenSourceError` whose `path` names the offending location:
   - `version '2025.07'`
@@ -259,7 +259,7 @@ Other fixture files:
   - brand without `default`, or with a `default` that isn't a context
   - brand context `Fixture_A`
   - a modifier with zero contexts
-  - a `brand-appearance` default other than `none`, or a non-empty `none`
+  - a `brand-appearance` default that is missing or isn't `none`, a missing `none` context, or a non-empty `none`
   - `brand-appearance` contexts `fixture-c.dark` and `fixture-a.sepia`
 - `accepts a one-context appearance modifier` (e.g. dark-only, `default: 'dark'`): the kit never requires a light appearance (spec §10; native guidance about supporting both is impeccable's audit concern, not a token-structure rule).
 - `accepts a dark-high-contrast appearance` (spec §7.3, §7.4): add appearance context `dark-high-contrast` (source `appearance/dark.tokens.json`) and brand-appearance context `fixture-a.dark-high-contrast`. Each brand's permutations are `light`, `dark`, `dark-high-contrast` in that order, and fixture-a/dark-high-contrast's `resolverInput` carries `'brand-appearance': 'fixture-a.dark-high-contrast'`.
@@ -347,6 +347,7 @@ export const FONT_WEIGHT_ALIASES: Readonly<Record<string, number>>;  // DTCG For
 - `rejects unknown $-keys`.
 - `rejects $extends, $root and $ref objects` with a message containing `not supported by izzy-ds`.
 - `rejects a token that also has child keys`.
+- `rejects a reference as a whole composite element` (`["{base.shadow}", {…}]`, allowed by Format §9) with `a reference as a whole composite element (a shadow layer or gradient stop) is not supported by izzy-ds`: a reference as a whole composite element (a shadow layer or gradient stop) is refused; primitive items, as in dashArray, may be references (`{ "dashArray": ["{size.dash}", "2px"] }` parses), as may a whole `$value` or a composite property's value. `rejects a reference inside a fontFamily list` (`["{font.brand}", "sans-serif"]`, also inside a typography `fontFamily`) with `a reference inside a fontFamily list is not supported by izzy-ds; reference the whole value`; `"{font.brand}"` as the whole value still parses as an alias, and `validateValue('fontFamily')` rejects a list item of that shape too. `rejects nesting deeper than 64 levels` (`MAX_DEPTH`) with a `TokenSourceError` naming the path, not a stack overflow.
 - `rejects a tier outside primitive|semantic|component`, and `a $type outside the 13 DTCG types`.
 
 `parseAlias`:
@@ -446,7 +447,7 @@ export function homeCheck(
 - `applies the brand-appearance override only to its permutation`: `color.action.primary` components are `[0.4,0,0]` in fixture-b/dark, `[0.6,0,0]` in fixture-b/light, and `[0,0.4,0.8]` in fixture-a/dark.
 - `records aliasOf, type and tier`: `color.text.default` in fixture-a/light has `value` deep-equal to `palette.neutral.950`'s, `aliasOf: 'palette.neutral.950'`, `type: 'color'` and `tier: 'semantic'`.
 - `resolves aliases inside composites`:
-  - `typography.body.md` in fixture-b/light deep-equals `{ fontFamily: ['serif'], fontSize: { value: 16, unit: 'px' }, fontWeight: 400, letterSpacing: { value: 0, unit: 'px' }, lineHeight: 1.5 }`.
+  - `typography.body` in fixture-b/light deep-equals `{ fontFamily: ['serif'], fontSize: { value: 16, unit: 'px' }, fontWeight: 400, letterSpacing: { value: 0, unit: 'px' }, lineHeight: 1.5 }`.
   - `shadow.raised.color` in fixture-b/dark has components `[0,0,0.2]`.
 - `type precedence is own $type, then alias target, then group` (DTCG Format §5): an untyped alias in a group typed `dimension` that targets a color token resolves as `color`.
 - Review Focus 4:
@@ -484,6 +485,7 @@ Expected: FAIL.
 - `parseAlias` throws a plain `Error`. Wrap it in a `TokenSourceError` with the token's `file` and name.
 - Merge per permutation per the Resolver's resolution steps (verified): walk `resolutionOrder`, take only the selected context's sources, the last definition of a name wins whole, and aliases resolve after the merge.
 - Resolve whole-value and composite aliases recursively, carrying the visiting chain for cycle messages and checking the target type against the token type or `SUB_TYPES`.
+- A reference may be a token's whole `$value`, a composite property's value, or a primitive list item (`dashArray` items, typed `dimension` by `SUB_TYPES.strokeStyle.dashArray`). A reference as a whole composite element (a shadow layer or gradient stop) is refused by `parseTokenDocument` (Task 2), so no shadow or gradient list holds an alias.
 - Run `validateValue` on every resolved value.
 - `ResolvedSet` ordering follows Task 1's `permutationsOf`.
 - In `src/core/token-resolvers.ts`, import `tokenSourceResolver` and make it the array literal's one entry.
@@ -511,12 +513,12 @@ git commit -m "feat(tokens): resolve every brand x appearance permutation"
 
 ```ts
 export interface DtcgColor { colorSpace: string; components: (number | 'none')[]; alpha?: number; hex?: string }
-export interface Srgb { r: number; g: number; b: number; alpha: number }   // 0–1, gamut-mapped to sRGB
+export interface Srgb { r: number; g: number; b: number; alpha: number }   // 0–1, gamut-mapped to sRGB; from toSrgb every channel and alpha is on the 8-bit grid (k/255), the value that ships
 export function toSrgb(c: DtcgColor): Srgb;
 export function toHex(c: DtcgColor | Srgb): string;      // '#rrggbb', or '#rrggbbaa' when alpha < 1; lowercase
 export function cssColor(c: DtcgColor): string;          // CSS string in the original space, for sidecar `canonical`
 export function composite(fg: Srgb, bg: Srgb): Srgb;     // source-over: c = fg·a + bg·(1 − a)
-export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded
+export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded; a translucent fg is measured at the worst 8-bit rounding of its blend
 ```
 
 - [ ] **Step 1: Write the failing tests** (expected numbers measured with colorjs.io 0.7.1 on 2026-10-26)
@@ -591,16 +593,16 @@ export const fixtureAdapter: Pick<Adapter, 'platform' | 'outputOptionsSchema' | 
   // { platform: 'web', outputOptionsSchema: z.strictObject({}), tokenOutput: fixtureOutput }
 ```
 
-`fixtureOutput.generate(set, config)` calls `runStyleDictionary(perm.tokens, { transformGroup: 'css', prefix: config.prefix, buildPath: 'dist/fixture/', files: [{ destination: '<brand>-<appearance>.css', format: 'css/variables', filter: isUiToken }] })` once per permutation.
+`fixtureOutput.generate(set, config)` calls `runStyleDictionary(perm.tokens, { transformGroup: 'css', prefix: config.prefix, buildPath: 'tokens-dist/fixture/', files: [{ destination: '<brand>-<appearance>.css', format: 'css/variables', filter: isUiToken }] })` once per permutation.
 
 - [ ] **Step 1: Write the failing tests** (permutation tokens from `loadTokenSource` on a fixture copy; `process.chdir` into an empty temp dir around each call)
 
-- `formats in memory`: call it for fixture-a/light with `{ transformGroup: 'css', prefix: 'fx', buildPath: 'dist/fixture/', files: [{ destination: 'a.css', format: 'css/variables' }] }`. The result is exactly one file with `path === 'dist/fixture/a.css'`. Its contents contain `--fx-color-text-default: #333333;` and `--fx-space-inline-md: 12px;`, and the temp cwd is still empty afterwards. The cases below vary this config.
+- `formats in memory`: call it for fixture-a/light with `{ transformGroup: 'css', prefix: 'fx', buildPath: 'tokens-dist/fixture/', files: [{ destination: 'a.css', format: 'css/variables' }] }`. The result is exactly one file with `path === 'tokens-dist/fixture/a.css'`. Its contents contain `--fx-color-text-default: #333333;` and `--fx-space-inline-md: 12px;`, and the temp cwd is still empty afterwards. The cases below vary this config.
 - `keeps aliases as references`: with `options.outputReferences: true` and no filter, the output contains `--fx-color-text-default: var(--fx-palette-neutral-950);`.
 - `isUiToken drops primitives`: the filtered output has no `--fx-palette-`.
 - `turns Style Dictionary warnings into errors`: `outputReferences: true` plus `filter: isUiToken` rejects with a message containing `filtered out token references`.
 - `hooks are per call`: a format registered through `hooks` in one call is unknown in the next call without `hooks`, so it rejects.
-- `refuses a destination that isn't relative POSIX`: `buildPath: '../'`, `destination: '/abs.css'` or `destination: 'a\\b.css'` rejects with `HarnessError` before any output is returned. The `dist/` rule is the generator's (Task 9).
+- `refuses a destination that isn't relative POSIX`: `buildPath: '../'`, `destination: '/abs.css'` or `destination: 'a\\b.css'` rejects with `HarnessError` before any output is returned. The `tokens-dist/` rule is the generator's (Task 9).
 - `refuses non-text output`: a hook format returning `{}` rejects with `HarnessError`.
 - `does not mutate the input map`: after a call, the map deep-equals a `structuredClone` of it taken before the call.
 - `tool versions`: `tokenToolVersions()` deep-equals `{ 'style-dictionary': '5.7.1', '@google/design.md': '0.4.0' }`, and `tokenToolIssues()` deep-equals `[]`.
@@ -653,7 +655,7 @@ git commit -m "feat(tokens): add the per-permutation Style Dictionary harness"
 ```ts
 // aliases.ts
 export const ALIASES_PATH = 'tokens/aliases.json';
-export const ALIASES_CSS_PATH = 'dist/css/aliases.css';
+export const ALIASES_CSS_PATH = 'tokens-dist/css/aliases.css';
 export interface ProjectAliases { web: Record<string, string> }   // CSS custom property → registry token name
 export function loadAliases(root: string): Promise<ProjectAliases>;  // absent → { web: {} }; invalid schema or alias name → KitFileError
 export function renderAliasesCss(aliases: ProjectAliases, registry: Registry): string;
@@ -671,7 +673,7 @@ export function renderRegistry(r: Registry): string;
 ```ts
 ['breakpoint.md', 'button.primary.background', 'button.primary.focus-ring', 'button.primary.radius',
  'color.action.primary', 'color.surface.default', 'color.text.default', 'color.text.on-action',
- 'motion.duration.fast', 'radius.control', 'shadow.raised', 'space.inline.md', 'typography.body.md']
+ 'motion.duration.fast', 'radius.control', 'shadow.raised', 'space.inline.md', 'typography.body']
 ```
 
 - `uses Plan 0 platform names and attaches aliases`:
@@ -772,7 +774,7 @@ export function projectDesignMd(set: ResolvedSet, meta: { name: string; descript
 ```ts
 { name: 'Fixture System', description: 'Test input for izzy-ds tests. Not a real brand.',
   colors: { 'action-primary': '#0066cc', 'surface-default': '#ffffff', 'text-default': '#333333', 'text-on-action': '#ffffff' },
-  typography: { 'body-md': { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: 400, lineHeight: 1.5, letterSpacing: '0px' } },
+  typography: { body: { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: 400, lineHeight: 1.5, letterSpacing: '0px' } },
   rounded: { control: '4px' }, spacing: { 'inline-md': '12px' },
   components: { 'button-primary': { backgroundColor: '{colors.action-primary}', rounded: '{rounded.control}' } } }
 ```
@@ -790,7 +792,7 @@ export function projectDesignMd(set: ResolvedSet, meta: { name: string; descript
   - An `oklch` colour gets `colorMeta.canonical`.
   - A semantic `fontWeight` token is `type-not-projected`.
   - A component `padding` aliasing a primitive projects as the literal `'8px'`.
-  - A component `typography` aliasing `typography.body.md` projects as `'{typography.body-md}'`.
+  - A component `typography` aliasing `typography.body` projects as `'{typography.body}'`.
   - Typography `fontWeight: 'bold'` projects as `700`.
 - `collisions count only within one DESIGN.md section`, each before anything is returned:
   - `color.text.default` + `focus.text.default` (two colours, both `colors.text-default`) throws `NameCollisionError` with `platform: 'design-md'` and both names.
@@ -848,13 +850,13 @@ export function sidecarGeneratedPart(json: string): { schemaVersion: unknown; ti
 ```ts
 { version: 'alpha', name: 'Fixture System', description: 'Test input for izzy-ds tests. Not a real brand.',
   colors: { 'action-primary': '#0066cc', 'surface-default': '#ffffff', 'text-default': '#333333', 'text-on-action': '#ffffff' },
-  typography: { 'body-md': { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: '400', lineHeight: '1.5', letterSpacing: '0px' } },
+  typography: { body: { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: '400', lineHeight: '1.5', letterSpacing: '0px' } },
   rounded: { control: '4px' }, spacing: { 'inline-md': '12px' },
   components: { 'button-primary': { backgroundColor: '{colors.action-primary}', rounded: '{rounded.control}' } } }
 ```
 
 - `omits empty sections`.
-- `passes @google/design.md lint`: with `const report = lint(rendered)`, `report.summary.errors === 0`, and `new DtcgEmitterHandler().execute(report.designSystem)` has `data.typography['body-md'].$value.lineHeight === 1.5`. Verified on 0.4.0: `lineHeight` is read only when it's a YAML string, so it must be quoted.
+- `passes @google/design.md lint`: with `const report = lint(rendered)`, `report.summary.errors === 0`, and `new DtcgEmitterHandler().execute(report.designSystem)` has `data.typography.body.$value.lineHeight === 1.5`. Verified on 0.4.0: `lineHeight` is read only when it's a YAML string, so it must be quoted.
 
 `spliceFrontmatter`:
 - `null` → the frontmatter alone.
@@ -941,7 +943,7 @@ export function findOrphans(root: string, produced: readonly GeneratedFile[]): P
 export function runBuild(root: string, config: Config, gens?: readonly Generator[]): Promise<{ written: string[]; removed: string[] }>;
 // cli/commands/build.ts
 export function buildCommand(o: { root: string; out: (s: string) => void; err: (s: string) => void; generators?: readonly Generator[] }): Promise<0 | 2>;
-export function register(program: Command): void;   // `izzy-ds build [--root <dir>]`
+export function register(program: Command): void;   // `izzy-ds [--root <dir>] build`: the root is Plan 2's projectRoot (src/cli/project-root.ts), found from the current folder unless the global --root names it
 ```
 
 `createTokensGenerator(...).generate(root, config)` steps, in order:
@@ -951,11 +953,16 @@ export function register(program: Command): void;   // `izzy-ds build [--root <d
    - Find the adapter whose `platform` is `p`. None throws `BuildError('no token output registered for platform <p>')`.
    - `safeParse` `config.outputOptions[p] ?? {}` with its `outputOptionsSchema`. On failure, throw `new ConfigError(field, message)`, where `field` is `outputOptions.<p>`, extended by the first zod issue's path when it has one (e.g. `outputOptions.ios.systemFontRoles`), and `message` starts with that field.
    - Call `tokenOutput.generate(set, { ...config, outputOptions: { ...config.outputOptions, [p]: parsed } })`.
-   - Any returned path not under `dist/` throws `BuildError`.
-4. `loadAliases`. Add `dist/css/aliases.css` only when `config.outputs` includes `web` and the aliases' `web` map is non-empty. It is keyed on `outputs`, not `platforms.web`, so a home that doesn't build web itself still ships it to web consumers.
-5. `buildRegistry(set, config.prefix, aliases, generated)`, where `generated[p]` is the paths returned by platform `p`'s `tokenOutput.generate`, plus `dist/css/aliases.css` under `web` when step 4 produced it, sorted. A platform not in `config.outputs` gets `[]`. `dist/registry.json`, DESIGN.md and the sidecar are never listed.
+   - Any returned path not under `tokens-dist/` throws `BuildError`.
+4. `loadAliases`. Add `tokens-dist/css/aliases.css` only when `config.outputs` includes `web` and the aliases' `web` map is non-empty. It is keyed on `outputs`, not `platforms.web`, so a home that doesn't build web itself still ships it to web consumers.
+5. `buildRegistry(set, config.prefix, aliases, generated)`, where `generated[p]` is the paths returned by platform `p`'s `tokenOutput.generate`, plus `tokens-dist/css/aliases.css` under `web` when step 4 produced it, sorted. A platform not in `config.outputs` gets `[]`. `tokens-dist/registry.json`, DESIGN.md and the sidecar are never listed.
 6. `designMdOutputs(root, source, homeLayout(config))`.
-7. Return the platform files (sorted), the aliases CSS, `dist/registry.json`, then `homeLayout(config).design` and then `homeLayout(config).sidecar`. The last two stay in that order so the sidecar is never older than DESIGN.md.
+7. Return the platform files (sorted), the aliases CSS, `tokens-dist/registry.json`, then `homeLayout(config).design`, its mirror when there is one, `homeLayout(config).sidecar`, and the sidecar's mirror. Each DESIGN.md stays ahead of its sidecar so a sidecar is never older than its DESIGN.md.
+   - **The DESIGN.md mirror** (Plan 4 W1 Next.js run, M3; `src/tokens/design-md/mirror.ts` `designMdMirror(config)`): in a home (role `home` or `both`) with `platforms.web` and a `packageDir` other than `.`, the same bytes as DESIGN.md also go to `<packageDir>/DESIGN.md`, and the sidecar's to `<packageDir>/.impeccable/design.json`: impeccable reads the sidecar beside the DESIGN.md it finds (`impeccable detect --help`: `--no-design-system` "Do not load local DESIGN.md / .impeccable/design.json context"; `impeccable-design.ts` reads `<dir>/.impeccable/design.json`). impeccable looks for a file's DESIGN.md from its folder up to the nearest `package.json`, so from a web app below the root it never reaches the root DESIGN.md, and a hand copy there went stale silently. Both are generated files like the others: freshness reports them stale (`core/stale-output`) after a token change without a rebuild, or after a hand edit (in its own words, below). `packageDir` `.`, no `platforms.web`, or a consumer: no mirror (a consumer's is Plan 3's consumer-init task).
+     - **Ownership** (PR #14 Codex, P1, the build replaced a team's existing `app/DESIGN.md` without a check; and its re-review, P1: a committed record of what the build wrote, `.izzy-ds/mirrors.json`, is a pull request's to edit, so a forged entry made the build delete an unrelated `docs/team/DESIGN.md` as an orphan or authorised overwriting a team file. Ruling: no record; ownership only from facts a pull request can't forge). `assertMirrorsWritable`, run by `runBuild` before the first write: a mirror is written only at a destination the current config generates (`mirrorHomes(config)`: `<packageDir>/DESIGN.md` and `<packageDir>/.impeccable/design.json`, each with the home file it mirrors), and only when `mirrorWritable` holds: the destination is absent, already holds exactly the bytes about to be written (nothing changes, and an interrupted build can finish), holds the home's file as it is on disk before this build writes it (read first, then written: two builds in a row work without a commit between them; the same trust as `HEAD`'s, since a destination that differs from the home is still never overwritten), or holds the home's file as committed at `HEAD`, for a home edited by hand but not yet rebuilt (Plan 2's `committedBytes`, `git show HEAD:./<home>`, read-only; outside git, before the first commit, or when git can't say, that condition doesn't apply). First, whatever equality holds (PR #14 Codex round 3, P1: a pull request copied a team's `app/DESIGN.md`, frontmatter metadata of its own included, into the root DESIGN.md, and home equality then allowed overwriting the team file), a destination whose frontmatter holds any key `renderFrontmatter` doesn't write (`FRONTMATTER_KEYS`; `frontmatterKeys` reads the block as `spliceFrontmatter` finds it, and one it can't read counts as holding others), or a sidecar destination with a top-level key the home's sidecar, as the build writes it, doesn't have, is never overwritten. The build trusts the reviewed home and config (design §7): a pull request that rewrites the root DESIGN.md or the config changes what the build produces, visibly in review. Anything else, a team file or a hand-edited mirror, sidecar included, is `BuildError('<path> exists and isn't izzy-ds's mirror; move what you need into <home counterpart>, delete <path>, then run izzy-ds build')` (`DESIGN.md` or `.impeccable/design.json`), and nothing is written.
+     - **Never deleted:** the build never removes a mirror. One no longer generated (after `packageDir` moves) stays, and Plan 4's `web/design-md-copy` reports it, even when it is identical to the home's: `<path> isn't generated by izzy-ds any more (or never was); delete it`.
+     - **Hand-edited mirrors:** freshness's stale-output finding for a mirror whose bytes are neither the home's (on disk or as committed at `HEAD`) nor the current output (`mirrorWritable` false) says `<path> was edited by hand, so izzy-ds build won't overwrite it: move your changes into <home counterpart>, delete <path>, then run izzy-ds build`; the sidecar the same. A stale mirror that still holds the committed home says `<path> is out of date; run izzy-ds build`, as any output.
+     - Tests (`run-build.test.ts`): a first mirror is written and no record; a pre-existing team `app/DESIGN.md` or `app/.impeccable/design.json` is refused and every file stays byte-identical; outside git an existing mirror is rewritten only when it already holds the bytes (a token change then refuses); in a git work tree a rebuild after a home change overwrites the mirror that equalled `HEAD`'s home, a hand-edited one is refused, Codex's forged record (`docs/team/DESIGN.md` and `app/DESIGN.md` named with their hashes) deletes nothing and authorises no overwrite, `packageDir` app → web removes nothing (an identical old mirror stays), and a fresh `git clone` rebuilds cleanly. `test/cli/build.test.ts`: a `packageDir` move prints only the written count.
 
 `generateAll`:
 - Runs only the generators for `config.role`, in array order, against the current disk. Role `both` runs every generator; `home` and `consumer` run those whose `roles ?? ['home']` includes the role. So Plan 1's `tokens` generator never runs in a consumer.
@@ -964,7 +971,7 @@ export function register(program: Command): void;   // `izzy-ds build [--root <d
 
 `runBuild`:
 - Calls `generateAll`, then writes every file in order with `writeFileSafe`.
-- Removes `findOrphans` with `removeFileSafe`. Orphans are paths in the on-disk registry's `generated` lists that exist on disk and weren't produced this time; when the on-disk registry is unreadable there are no orphans.
+- Removes `findOrphans`'s `deletable` orphans with `removeFileSafe`. Orphans are paths in the on-disk registry's `generated` lists that exist on disk and weren't produced this time; when the on-disk registry is unreadable there are no orphans. The registry is committed, so a pull request can forge it (PR #14 Codex re-review): an orphan is `deletable` only when its real path lies in the output folder (`tokens-dist/` under the root's real path, never where a link leads) and it starts with the kit's marker (`KIT_OUTPUT_MARKER`, `/* Generated by izzy-ds `, the banner `tokens-dist/css/aliases.css` carries; read without following a link). Any other listed one, and any path the registry lists under `orphans`, is `unowned`: never removed, kept on the registry the build writes under `orphans` while its file exists (`withRegistryOrphans`; freshness compares the registry with the same list, and reports each), returned by `runBuild` and printed by `izzy-ds build` as `<path> is listed in tokens-dist/registry.json but izzy-ds can't tell it wrote it; delete it if it's stale`. Only the tokens generator's `aliases.css` carries the marker: the web adapter's token outputs (`tokens-dist/css/tokens.css`, `tailwind.css`, `themes.json`) write no header (Plan 4's Global Constraints), so their orphans are report-only. A listed orphan that is a link, or lies under a linked folder, is now reported rather than refusing the build.
 - In a consumer it writes what the consumer-role generators produced and removes no orphans: the only registry there is the synced one under `homeLayout(config).registryRoot`, which lists the home's files, and `sync` owns those.
 
 - [ ] **Step 1: Write the failing tests**
@@ -973,32 +980,32 @@ export function register(program: Command): void;   // `izzy-ds build [--root <d
 - `writes every output in order`: `written` deep-equals:
 
 ```ts
-['dist/fixture/fixture-a-dark.css', 'dist/fixture/fixture-a-light.css', 'dist/fixture/fixture-b-dark.css',
- 'dist/fixture/fixture-b-light.css', 'dist/css/aliases.css', 'dist/registry.json', 'DESIGN.md', '.impeccable/design.json']
+['tokens-dist/fixture/fixture-a-dark.css', 'tokens-dist/fixture/fixture-a-light.css', 'tokens-dist/fixture/fixture-b-dark.css',
+ 'tokens-dist/fixture/fixture-b-light.css', 'tokens-dist/css/aliases.css', 'tokens-dist/registry.json', 'DESIGN.md', '.impeccable/design.json']
 ```
 
   `loadRegistry(root).generated.web` deep-equals the aliases CSS path plus the four fixture CSS paths, sorted.
 - `keys aliases.css on outputs, not platforms.web`, each on a fresh copy:
-  - A tokens-only home (`{ ...config, role: 'home', platforms: {}, outputs: ['web'] }`): `written` deep-equals the eight paths above, so it includes `dist/css/aliases.css`.
-  - No web output (`{ ...config, role: 'home', platforms: {}, outputs: [] }`): `written` deep-equals `['dist/registry.json', 'DESIGN.md', '.impeccable/design.json']`, and `loadRegistry(root).generated.web` deep-equals `[]`.
+  - A tokens-only home (`{ ...config, role: 'home', platforms: {}, outputs: ['web'] }`): `written` deep-equals the eight paths above, so it includes `tokens-dist/css/aliases.css`.
+  - No web output (`{ ...config, role: 'home', platforms: {}, outputs: [] }`): `written` deep-equals `['tokens-dist/registry.json', 'DESIGN.md', '.impeccable/design.json']`, and `loadRegistry(root).generated.web` deep-equals `[]`.
 - Review Focus 2, `is byte-identical across runs and key orders`. Build a copy twice; build a second copy whose token files have every object's keys reversed (rewritten with a helper). Every output file is identical across all three, compared with `Buffer.compare(...) === 0`.
 - `keeps DESIGN.md prose`: a pre-existing `DESIGN.md` with `## Overview\n\nOur prose.\n` still ends with exactly that after the build.
 - `refuses before writing anything`. Each case asserts the error class shown, and that a recursive listing of the copy is unchanged:
   - a generator returning `../escape.txt`: `BuildError`
-  - two generators returning `dist/x.txt`: `BuildError` whose message names both generators
+  - two generators returning `tokens-dist/x.txt`: `BuildError` whose message names both generators
   - an output path `src/x.css`: `BuildError`
   - a DESIGN.md name collision, adding semantic colour `focus.text.default` to both appearance files: `NameCollisionError` with `platform: 'design-md'` and `[...names].sort()` deep-equal to `['color.text.default', 'focus.text.default']`
   - a platform name collision, adding semantic colour `color.text-default` to both appearance files: `NameCollisionError` with `[...names].sort()` deep-equal to `['color.text-default', 'color.text.default']`
   - `outputs: ['web', 'ios']` with no `ios` output registered: `BuildError`
-- `removes orphans`: put `dist/fixture/fixture-c-light.css` on disk and in the on-disk registry's `generated.web`; `runBuild` returns `removed: ['dist/fixture/fixture-c-light.css']` and the file is gone.
-- `runs only the generators for the role`, with `gens = [createTokensGenerator(() => [fixtureAdapter]), consumerStub]`, where `consumerStub = { name: 'consumer-stub', roles: ['consumer'], generate: async () => [{ path: 'dist/consumer.txt', contents: 'x\n' }] }`:
-  - Role `consumer` (`{ ...config, role: 'consumer', outputs: [] }`), on a copy whose `tokens/` was removed: `written` deep-equals `['dist/consumer.txt']` and `removed` deep-equals `[]`.
-  - Role `home`: `written` doesn't contain `dist/consumer.txt`.
-  - Role `both`: `written` is the eight paths above followed by `dist/consumer.txt`.
+- `removes orphans`: `tokens-dist/css/aliases.css` (marked) is removed once `tokens/aliases.json` is gone, and a listed `tokens-dist/fixture/fixture-c-light.css` carrying the marker is removed; a forged registry listing `tokens-dist/../src/team.css` is refused (not a repo path), and a listed unmarked `tokens-dist/team-notes.md`, a `tokens-dist/link.css` link to a marked file outside `tokens-dist/`, a path outside `tokens-dist/`, and orphans that are links or under linked folders are reported in `unowned` and never removed.
+- `runs only the generators for the role`, with `gens = [createTokensGenerator(() => [fixtureAdapter]), consumerStub]`, where `consumerStub = { name: 'consumer-stub', roles: ['consumer'], generate: async () => [{ path: 'tokens-dist/consumer.txt', contents: 'x\n' }] }`:
+  - Role `consumer` (`{ ...config, role: 'consumer', outputs: [] }`), on a copy whose `tokens/` was removed: `written` deep-equals `['tokens-dist/consumer.txt']` and `removed` deep-equals `[]`.
+  - Role `home`: `written` doesn't contain `tokens-dist/consumer.txt`.
+  - Role `both`: `written` is the eight paths above followed by `tokens-dist/consumer.txt`.
 - `validates outputOptions before generating`: with `outputOptions: { web: { extra: 1 } }`, `runBuild` rejects with `ConfigError` whose `field` is `outputOptions.web` and whose message contains `outputOptions.web`. `fixtureOutput.generate` is never called (spy), and the copy is unchanged.
 - `passes the parsed outputOptions to generate`: a stub adapter with `outputOptionsSchema: z.strictObject({ n: z.number().default(1) })` and no `outputOptions.web` records `config.outputOptions.web` deep-equal to `{ n: 1 }`.
 - `names that collide only across DESIGN.md sections build`: add `typography.label` (typography) and `letter-spacing.label` (semantic dimension) to the fixture; `runBuild` succeeds.
-- `omits aliases.css when the web alias map is empty`: with `tokens/aliases.json` set to `{ "version": 1, "web": {} }`, `written` doesn't contain `dist/css/aliases.css`.
+- `omits aliases.css when the web alias map is empty`: with `tokens/aliases.json` set to `{ "version": 1, "web": {} }`, `written` doesn't contain `tokens-dist/css/aliases.css`.
 - `is listed in generators`: `generators`, imported from `src/build/generators.ts`, contains `tokensGenerator`.
 
 `test/cli/build.test.ts`, using `buildCommand` with injected generators:
@@ -1056,11 +1063,13 @@ Units and rules:
   - `[]` in a consumer, without reading anything.
   - It doesn't use `homeCheck`, because it is the check that reports the source error.
 - `freshness`:
-  - Every generator whose `checkedElsewhere` is `true` (Plan 0 `Generator`) is skipped: it isn't run, and it yields no units. Another check reports its staleness. There is no by-name rule.
+  - Every generator for the role runs (each `generate()` is pure and writes nothing), but bytes are compared only for those whose `checkedElsewhere` isn't `true` (Plan 0 `Generator`). A checked-elsewhere generator yields no units: another check reports its staleness. There is no by-name rule.
+  - The orphan check takes the union of every produced path, checked-elsewhere generators' included, so a file one of them produces is never an orphan. There is no `core:freshness:orphans` not-run unit. (Ruling, Plan 4 Task 16 W1: skipping those generators made orphans not-run in every home, so no strict home could exit 0.)
+  - A checked-elsewhere generator that throws while producing its paths gives one `error` unit `core:freshness`, detail `generator "<name>": <its message>`. It never silently skips the orphan check.
   - Each produced file gives a unit `core:freshness:<path>`, which is `pass` when the disk bytes equal the generated bytes.
   - The file at `homeLayout(config).sidecar` is the one exception (spec §9.3: freshness ignores `components` and `narrative`). Its unit is `pass` when `sidecarGeneratedPart` of the disk file deep-equals that of the generated file; a `null` from the disk file is stale.
   - Otherwise it is `fail` with finding `{ rule: 'core/stale-output', scope: 'core', stage: 'freshness', file: <path>, message: '<path> is out of date; run izzy-ds build' }`, or `'<path> is missing; run izzy-ds build'` when the file is absent.
-  - Each orphan gives a `fail` unit `core:freshness:<path>` with finding `{ rule: 'core/orphaned-output', scope: 'core', stage: 'freshness', file: <path>, message: '<path> is no longer generated; run izzy-ds build' }`.
+  - Each orphan gives a `fail` unit `core:freshness:<path>` with finding `{ rule: 'core/orphaned-output', scope: 'core', stage: 'freshness', file: <path>, message: '<path> is no longer generated; run izzy-ds build' }`, or, for one the build can't tell it wrote (`unowned`), `<path> is listed in tokens-dist/registry.json but izzy-ds can't tell it wrote it; delete it if it's stale`.
   - When generation throws a `TokenSourceError`, the result is one `not-run` unit `core:freshness` with `detail: SOURCE_INVALID`. Any other throw is one `error` unit `core:freshness` with the message as `detail`.
   - In a consumer, `generateAll` yields only consumer-role generators, so the units cover just their files and there are no orphan units; with none registered the result is `[]`. Verifying `.izzy-ds/home/**` digests is Plan 3's.
 
@@ -1069,15 +1078,18 @@ Units and rules:
 Each test runs on a fixture copy built in `beforeEach` with `runBuild(root, config, gens)`, where `gens = [createTokensGenerator(() => [fixtureAdapter])]`. It calls `checkFreshness(root, config, gens)`, because Plan 1's real `adapters` array is empty.
 
 - `all pass right after a build` (units: 8, all `pass`).
-- `an edited registry fails one unit` with rule `core/stale-output` and `file: 'dist/registry.json'`.
+- `an edited registry fails one unit` with rule `core/stale-output` and `file: 'tokens-dist/registry.json'`.
 - `a deleted DESIGN.md fails as missing`.
 - `editing only DESIGN.md prose still passes`.
 - `editing only sidecar components, narrative or formatting still passes`: rewrite `.impeccable/design.json` with `JSON.stringify(x)` (no indentation), a different `components` array, an added `narrative` and an added `generatedAt`. Its unit stays `pass`.
 - `editing the sidecar's extensions or title fails`: change `extensions.nameMap['color.text.default']`, then separately `title`. Each gives `fail` with rule `core/stale-output` and `file: '.impeccable/design.json'`.
-- `an orphan fails`: unit `core:freshness:dist/fixture/fixture-c-light.css` with rule `core/orphaned-output` (Task 9's orphan setup).
-- `skips generators checked elsewhere`: add `elsewhereStub = { name: 'elsewhere-stub', checkedElsewhere: true, generate: vi.fn(async () => [{ path: 'dist/elsewhere.txt', contents: 'x\n' }]) }` to the gens passed to `checkFreshness` only, so its file is missing on disk. The result is the same 8 `pass` units, no unit names `dist/elsewhere.txt`, and `elsewhereStub.generate` is never called.
+- `an orphan fails`: unit `core:freshness:tokens-dist/fixture/fixture-c-light.css` with rule `core/orphaned-output` (Task 9's orphan setup).
+- Checked-elsewhere generators. Each case passes `elsewhereStub = { name: 'elsewhere-stub', checkedElsewhere: true, generate }` to `checkFreshness` only:
+  - `tokens-dist/elsewhere.txt` is on disk with other bytes and listed in the registry's `generated.web`. The stub runs once, the units are the same 8, and none names `tokens-dist/elsewhere.txt`: it is neither compared nor an orphan.
+  - A real orphan (Task 9's setup) is still named beside the stub.
+  - A stub that throws gives exactly `[{ unit: 'core:freshness', outcome: 'error', detail: 'generator "elsewhere-stub": <message>' }]`.
 - `invalid tokens make freshness not-run and the source check error`.
-- `in a consumer, tokens-source returns [] and freshness covers only consumer-role generators`: with Task 9's `consumerStub` added to `gens` and a consumer config, after `runBuild`, `checkFreshness` returns exactly one `pass` unit, `core:freshness:dist/consumer.txt`.
+- `in a consumer, tokens-source returns [] and freshness covers only consumer-role generators`: with Task 9's `consumerStub` added to `gens` and a consumer config, after `runBuild`, `checkFreshness` returns exactly one `pass` unit, `core:freshness:tokens-dist/consumer.txt`.
 - `are listed in coreChecks`: `coreChecks`, imported from `src/check/core-checks.ts`, contains `tokenSourceCheck` and `freshnessCheck`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1199,7 +1211,7 @@ Otherwise there is one unit per permutation and pair, `core:contrast:<brand>/<ap
 - A `fail` finding is `{ rule: 'core/contrast', file: 'tokens/contrast.json', symbol: '<fg>~<bg>', snippet: '<fg> on <bg> @ <brand>/<appearance>', message }`.
 - The message reads `<fg> on <bg> is <ratio floored to 2 dp>:1 in <brand>/<appearance>; <use> needs <threshold>:1 (WCAG 2.2 <level>)`.
 - A background with alpha < 1 fails with `background <bg> is translucent; contrast needs an opaque surface`.
-- An absent file gives one `not-run` unit `core:contrast` with `detail: 'tokens/contrast.json declares no pairs'`.
+- An absent file gives one `not-run` unit `core:contrast` with `detail: 'tokens/contrast.json is missing; strict needs the pairs it declares (see the setup guide)'` (W1 Next.js run: it said "declares no pairs", which reads as an empty file; an empty `pairs` list is a schema error).
 
 - [ ] **Step 1: Write the failing tests**
 

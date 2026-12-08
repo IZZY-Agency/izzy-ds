@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # the nightly tier (spec §7.1, "Main / nightly (CI)"): the example's full render matrix, every night
+  schedule:
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # one leg failing never cancels the other, so both results are seen
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            test: npm test
+          # Windows is supported in 0.1 (Plan 3): the suites covering what runs on a Windows user's machine
+          - os: windows-latest
+            test: npx vitest run test/core test/lifecycle test/cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # before the tests: the stylelint tests load the built plugin (dist/web/stylelint-plugin.js)
+      - run: npm run build
+      - run: ${{ matrix.test }}
+
+  # The oldest Node that package.json "engines" allows (>=22.20).
+  node-min:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.20.0
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  # The web adapter's tests, the slow ones included (ESLint packs, the token cascade in Chromium), in the pinned
+  # Playwright image (compat.json playwright-image). Plan 4 Task 21, W1 part; the example-web job and the nightly
+  # schedule come in W2.
+  web:
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the container's user doesn't own the checkout, so git refuses it as of dubious ownership (and izzy-ds's tool
+      # check, which needs git, refuses every tool): GitHub's standard step for container jobs marks it safe
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci --prefix test/fixtures/web-react
+      - run: npm ci --prefix test/fixtures/web-react-eslint10
+      - run: npm ci --prefix test/fixtures/web-react-eslint8
+      - run: npm ci --omit=optional --prefix test/fixtures/web-next-eslint
+      - run: npm ci --prefix test/fixtures/web-tailwind-plugin
+      # test/examples/izzy-app.slow.test.ts loads the example app's code, whose tsconfig extends astro/tsconfigs/strict
+      # from the example's own node_modules
+      - run: npm ci --prefix examples/izzy/web
+      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples
+      # the cut A acceptance test (Plan 4 Task 15): init, then build, then check, on a new web project, with real installs
+      # (izzy-ds itself from a local registry serving this checkout's npm pack, until it is published). This image is
+      # where the rendered stage must render: IZZY_DS_REQUIRE_CHROMIUM=1 fails the test if its Chromium is missing.
+      - run: IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts
+
+  # The Tailwind check (Plan 4 Task 22) against the newest tailwindcss 4.x that npm's three-day minimum release age
+  # allows: every other job tests the lower bound of compat.json's range (the pinned devDependency). A 4.x whose API
+  # izzy-ds can't use fails here, and gives users an honest error unit, never a silent pass.
+  web-tailwind-latest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save "tailwindcss@>=4.3.3 <5.0.0" --before="$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+      - run: node -p "require('tailwindcss/package.json').version"
+      - run: npx vitest run test/adapters/web/tailwind-compile.test.ts test/adapters/web/class-sites.test.ts
+
+  # The Astro example (Plan 4 Task 21) passes izzy-ds check at strict in the same image: pull requests at the PR tier,
+  # pushes to main and the schedule at the nightly tier (the full matrix). --platform web keeps the iOS and Android
+  # scopes Plans 5-6 add to the example's config out of this Linux run. timeout-minutes: the measured nightly run in
+  # the pinned image plus 50%, at least 20 (Plan 4 Task 20).
+  example-web:
+    needs: web
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci --prefix examples/izzy/web
+      - run: npx --prefix web izzy-ds check --platform web --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
+        working-directory: examples/izzy
+
+  # Claude Code's own validator over the plugin marketplace and the plugin folder (Plan 3 Task 19). Two runs: from the
+  # marketplace root it checks the manifests but doesn't open a listed plugin's hook or skill files.
+  plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict
+      - run: npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate plugins/izzy-ds --strict

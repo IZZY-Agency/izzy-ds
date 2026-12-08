@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en-XA">
+<head>
+<meta charset="utf-8">
+<title>Button disabled</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/tokens.css">
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search), h = document.documentElement;
+    if (q.get('theme')) h.setAttribute('data-theme', q.get('theme'));
+    if (q.get('brand')) h.setAttribute('data-brand', q.get('brand'));
+    if (q.get('dir')) h.setAttribute('dir', q.get('dir'));
+  })();
+</script>
+</head>
+<body>
+<div translate="no" style="background:#b00020;color:#fff;padding:4px 8px;font:700 14px/1.4 sans-serif">FAKE DATA — test input</div>
+<main>
+<button type="button" disabled style="color:#777;background:#888;border:0;padding:8px 16px">⟦Šéñð⟧</button>
+<p style="color:#777;background:#888">⟦Ĥéļļö ŵöŕļð⟧</p>
+</main>
+</body>
+</html>

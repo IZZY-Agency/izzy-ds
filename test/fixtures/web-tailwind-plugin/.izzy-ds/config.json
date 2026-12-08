@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "role": "both",
+  "prefix": "fx",
+  "sourceLocale": "en",
+  "locales": [
+    "en"
+  ],
+  "a11yLevel": "AA",
+  "core": {
+    "level": "strict",
+    "gaps": []
+  },
+  "platforms": {
+    "web": {
+      "level": "strict",
+      "gaps": [],
+      "source": [
+        "src/**/*"
+      ],
+      "generated": [
+        "tokens-dist/**"
+      ],
+      "options": {}
+    }
+  },
+  "outputs": [
+    "web"
+  ],
+  "outputOptions": {
+    "web": {
+      "tailwind": true
+    }
+  },
+  "globalStyles": [],
+  "levelChanges": []
+}

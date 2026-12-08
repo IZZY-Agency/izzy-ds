@@ -1,0 +1,159 @@
+// Seam types shared by tokens (Plan 1), specs/check (Plan 2), lifecycle (Plan 3) and adapters (Plans 4-6).
+// Types only. One-way: this module never imports adapter.ts.
+import type { Config, PlatformConfig } from './config.js';
+import type { DtcgType } from './names.js';
+import type { Registry } from './registry.js';
+import type { CheckUnitResult, Platform, Stage, Tier } from './types.js';
+
+// Specs (Plan 2 parses and validates; everyone reads)
+export interface Spec {
+  kind: 'component' | 'pattern';
+  name: string; // e.g. 'Button'
+  status: 'draft' | 'stable' | 'deprecated';
+  platforms: Platform[];
+  builtFrom: string[]; // spec names
+  tokens: Partial<Record<Platform, string[]>>; // per-platform allowlist (spec §6.4)
+  states: string[];
+  a11y?: { role?: string; minTarget?: Partial<Record<Platform, string>> };
+  i18n?: { expansion?: string; rtl?: string };
+  implementations: Partial<Record<Platform, string>>; // repo-relative POSIX
+  fixtures: string[];
+  file: string; // repo-relative path of the spec itself
+}
+
+// Tokens (Plan 1 resolves; adapters generate platform output)
+export interface Permutation {
+  brand: string;
+  appearance: string;
+}
+export interface ResolvedToken {
+  name: string;
+  type: DtcgType;
+  tier: 'primitive' | 'semantic' | 'component';
+  value: unknown; // resolved DTCG $value
+  aliasOf?: string; // the token this one referenced before resolution
+}
+export interface ResolvedSet {
+  brands: string[];
+  appearances: string[];
+  defaultPermutation: Permutation;
+  permutations: { input: Permutation; tokens: Map<string, ResolvedToken> }[];
+}
+export interface GeneratedFile {
+  path: string; // repo-relative POSIX
+  contents: string | Uint8Array;
+}
+export interface PlatformTokenOutput {
+  platform: Platform;
+  generate(set: ResolvedSet, config: Config): Promise<GeneratedFile[]>;
+}
+
+// Install plans (Plan 3 applies; adapters contribute steps)
+export type Owner = 'project' | 'generated' | 'kit';
+/**
+ * A check unit the adapter finds, while it plans the install, that this project can't run (a web app with nothing to
+ * render component states with). Setup owns the level: for a config it creates it sets the platform to `baseline` with
+ * this gap (design §7.1), so the first `check` passes and says what is not covered; `strict` refuses gaps.
+ * `unit` and `reason` become the gap in the config; `note` is the plan's text for the reader (what is and isn't checked,
+ * and what to change in the config to cover it).
+ */
+export interface UncoveredUnit {
+  unit: string;
+  reason: string;
+  note: string;
+}
+export type PlanStep =
+  // source = package-relative path the contents were copied from (kit files), so integrity checks can compare
+  | { kind: 'create'; path: string; contents: string; owner: Owner; source?: string }
+  // journaled edit in a project-owned file
+  | { kind: 'integrate'; path: string; before: string; after: string; description: string }
+  // e.g. AGENTS.md, CODEOWNERS
+  | { kind: 'managed-block'; path: string; marker: string; block: string }
+  // e.g. ['npx','impeccable@4.7.0','install','-y','--providers=claude,codex','--scope=project']
+  | { kind: 'run'; command: string[]; description: string }
+  // Plan 3 merges the patch into .izzy-ds/config.json platforms.<platform>, validating `options` with that adapter's optionsSchema
+  | {
+      kind: 'set-platform-config';
+      platform: Platform;
+      patch: Partial<Pick<PlatformConfig, 'source' | 'generated' | 'components' | 'galleries' | 'translations' | 'options'>>;
+      // units this install can't cover (see UncoveredUnit); setup consumes it and never writes it into the plan
+      uncovered?: UncoveredUnit[];
+      // changes the developer makes by hand after the apply (one the install can't make safely); setup moves them into
+      // the plan's `next` and never writes them into the plan's steps
+      next?: string[];
+    };
+export type PackageManager = 'npm' | 'pnpm' | 'yarn-classic' | 'yarn-berry'; // Plan 3 detects it
+export interface InstallContext {
+  root: string;
+  config: Config;
+  mode: 'init' | 'adopt';
+  packageManager: PackageManager;
+  // repo-relative path -> contents of every file earlier steps of the SAME plan will create or replace (Plan 3 fills it);
+  // installers read a planned file here before disk, e.g. a consumer's synced .izzy-ds/home/** or a home's freshly
+  // imported tokens/izzy-ds.resolver.json
+  plannedFiles: ReadonlyMap<string, string>;
+}
+
+// Adoption scan (adapters report; Plan 3 renders the report)
+export interface ImportedValue {
+  type: DtcgType;
+  value: string;
+  name?: string; // when the project already named it (CSS var, colorset, Kotlin val)
+  file: string;
+  line?: number;
+}
+export interface ScanSection {
+  platform: Platform;
+  markdown: string;
+  values: ImportedValue[];
+  unsupported: string[];
+}
+
+// Generated files (Plan 1 owns `izzy-ds build`, which runs every registered generator;
+// Plan 1 registers tokens/registry/DESIGN.md, Plan 2 the spec index, Plan 3 CODEOWNERS and the home artifact)
+export interface Generator {
+  name: string;
+  // default ['home']; a consumer's `build` runs only those listing 'consumer' (e.g. the web pseudo-locale)
+  roles?: Array<'home' | 'consumer'>;
+  // true when another check already reports this generator's staleness (Plan 2's spec index, Plan 4's pseudo-locale);
+  // Plan 1's freshness check skips it, so a stale file is reported once
+  checkedElsewhere?: boolean;
+  generate(root: string, config: Config): Promise<GeneratedFile[]>;
+}
+
+// Which files and components a check run covers (adapter.ts imports it from here)
+export type CheckScope = { all: true } | { all: false; files: string[]; components: string[] };
+
+// Core checks (Plan 2's orchestrator runs every registered core check;
+// Plan 1 registers tokens-source, freshness, tokens-expected-output, tokens-contrast and tokens-design-md;
+// Plan 2 registers spec integrity + attestations)
+export interface CoreCheckContext {
+  root: string;
+  config: Config;
+  registry: Registry | null;
+  specs: Spec[];
+  tier: Tier;
+  scope: CheckScope;
+}
+export interface CoreCheck {
+  name: string;
+  stage: 'freshness' | 'spec';
+  run(ctx: CoreCheckContext): Promise<CheckUnitResult[]>;
+}
+
+// Running a check programmatically (Plan 2 implements runCheck; Plan 3's hook and doctor call it)
+export interface RunCheckOptions {
+  root: string;
+  tier: Tier;
+  scope: CheckScope;
+  stages?: Stage[];
+  // omitted = every configured platform; [] = core only. Filters adapters, compat checks,
+  // per-platform spec units and active policy scopes (CLI: --platform <p...> / --core-only)
+  platforms?: Platform[];
+}
+
+// Prebuilt native executables (Plans 5-6 build them in this repo's CI; Plan 3's trust store verifies them)
+export interface NativeManifest {
+  version: 1;
+  files: Record<string, string>; // package-relative path -> 'sha256:<hex>'
+}

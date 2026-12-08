@@ -1,0 +1,10 @@
+// Test input for test/adapters/web/stylelint-run.test.ts (Plan 4 Task 4); not real project code.
+@import (reference) 'bootstrap/less/variables.less';
+@gap: 13px;
+@ink: var(--fx-color-text-default);
+.card {
+  padding: @gap;
+  padding-inline-start: ~"@{gap}";
+  color: @ink;
+  margin: @spacer;
+}

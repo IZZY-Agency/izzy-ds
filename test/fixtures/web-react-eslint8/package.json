@@ -1,0 +1,10 @@
+{
+  "name": "izzy-ds-fixture-web-react-eslint8",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "eslint": "8.57.1",
+    "eslint-plugin-jsx-a11y": "6.10.2",
+    "react": "19.3.1"
+  }
+}

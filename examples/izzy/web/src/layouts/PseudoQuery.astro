@@ -1,0 +1,12 @@
+---
+// Rendered only when the rendered stage builds the app (IZZY_DS_PSEUDO=1): sets <html> from the page query, as the
+// kit's states page does, so a route renders in the brand, appearance and direction the matrix asks for. Playwright has
+// no right-to-left emulation, so the page itself sets dir. page-query.ts holds the logic (tested in
+// test/examples/izzy-app.slow.test.ts).
+---
+<script>
+  import { appearanceAttributes } from 'izzy-ds/web/appearance';
+  import { applyPageQuery } from './page-query';
+
+  applyPageQuery(document.documentElement, new URLSearchParams(location.search), appearanceAttributes);
+</script>

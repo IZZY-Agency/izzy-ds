@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { CACHE_DIR, cacheKey, cacheUse, readCache, writeCache } from '../../src/check/cache.js';
+import { readTextSafe, sha256, writeFileSafe } from '../../src/core/safe-fs.js';
+import type { CheckUnitResult } from '../../src/core/types.js';
+import { git, initRepo, isolateGit } from '../support/git.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
+
+// All values below are test inputs.
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map(removeRepo));
+});
+async function repo(): Promise<string> {
+  const r = await makeRepo({});
+  roots.push(r);
+  return r;
+}
+
+const D1 = sha256('inputs-1');
+const D2 = sha256('inputs-2');
+const KEY = cacheKey('web', 'Button', 'pr');
+const PASS: CheckUnitResult = { unit: 'web:rendered:Button/default@izzy,light,ltr,default,en', scope: 'web', stage: 'rendered', outcome: 'pass', findings: [] };
+const FAIL: CheckUnitResult = {
+  unit: 'web:rendered:Button/disabled@izzy,dark,rtl,largest,en',
+  scope: 'web',
+  stage: 'rendered',
+  outcome: 'fail',
+  findings: [
+    {
+      rule: 'web/a11y',
+      scope: 'web',
+      stage: 'rendered',
+      message: 'low contrast',
+      render: { component: 'Button', state: 'disabled', config: { brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: 'en' }, element: 'button', check: 'a11y' },
+    },
+  ],
+};
+const rel = (k: string): string => `${CACHE_DIR}/rendered/${sha256(k).slice('sha256:'.length, 'sha256:'.length + 32)}.json`;
+
+describe('rendered-result cache', () => {
+  it('write then read with the same digest returns the results', async () => {
+    const root = await repo();
+    expect(await writeCache(root, KEY, D1, [PASS, FAIL])).toBe(true);
+    expect(await readCache(root, KEY, D1)).toEqual([PASS, FAIL]);
+  });
+
+  it('a different digest misses, and so does a different key', async () => {
+    const root = await repo();
+    await writeCache(root, KEY, D1, [PASS]);
+    expect(await readCache(root, KEY, D2)).toBeNull();
+    expect(await readCache(root, cacheKey('web', 'Button', 'edit'), D1)).toBeNull();
+    expect(await readCache(root, cacheKey('ios', 'Button', 'pr'), D1)).toBeNull();
+    expect(await readCache(root, cacheKey('web', 'Card', 'pr'), D1)).toBeNull();
+  });
+
+  it('keys for different platform/subject/tier never collide', () => {
+    const keys = new Set([cacheKey('web', 'Button', 'pr'), cacheKey('web', '@platform', 'pr'), cacheKey('ios', 'Button', 'pr'), cacheKey('web', 'Button', 'edit'), cacheKey('web', 'Button:pr', 'pr')]);
+    expect(keys.size).toBe(5);
+  });
+
+  // PR #37 review G01: an entry written before the screenshot repair command was stored with no --root (format 1) may
+  // name the checkout it was written in; after the checkout moves with its cache, the report would keep the old path.
+  // Format 2 entries hold only the stored form, so every format 1 entry is a miss, whatever its digest.
+  it('ignores an entry in format 1, written before the stored screenshot command lost its --root', async () => {
+    const root = await repo();
+    const shot: CheckUnitResult = {
+      ...FAIL,
+      unit: `${FAIL.unit}#screenshot`,
+      findings: [{
+        ...FAIL.findings[0]!,
+        rule: 'web/screenshot-missing',
+        message: 'no committed screenshot Button-disabled.png; run ./node_modules/.bin/izzy-ds --root /old/checkout web update-screenshots on linux (the pinned CI image) and commit it',
+      }],
+    };
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 1, key: KEY, digest: D1, results: [shot] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+    expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(4);
+    expect(await readCache(root, KEY, D1)).toEqual([PASS]);
+  });
+
+  // PR #60 review 2, F5: a format 3 entry may hold a Storybook story's old findings, one generic web/storybook-a11y per
+  // violation with no element; the kit's version (compat.json izzyDs, in the digest) doesn't change between builds of one
+  // release, so the digest alone can't tell them apart. Every format 3 entry is a miss.
+  it('ignores an entry in format 3, written before Storybook violations named their rule and element', async () => {
+    const root = await repo();
+    const old: CheckUnitResult = {
+      ...PASS, outcome: 'fail',
+      findings: [{
+        rule: 'web/storybook-a11y', scope: 'web', stage: 'rendered', file: 'src/Button.stories.tsx', // test input
+        snippet: 'Elements must meet minimum color contrast ratio thresholds (color-contrast)',
+        message: "addon-a11y reports a violation in this story, with parameters.a11y.test set to 'error': test input",
+        render: { component: 'Button', state: 'default', config: { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' } },
+      }],
+    };
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 3, key: KEY, digest: D1, results: [old] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+    expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(4);
+    expect(await readCache(root, KEY, D1)).toEqual([PASS]);
+  });
+
+  it('bad JSON, a wrong key, version 3 or 5 and a bad shape all miss', async () => {
+    const root = await repo();
+    const good = { version: 4, key: KEY, digest: D1, results: [PASS] };
+    const cases: string[] = [
+      '{not json',
+      '',
+      JSON.stringify(good).slice(0, 40), // a real entry cut off mid-way
+      JSON.stringify({ ...good, key: 'other' }),
+      JSON.stringify({ ...good, version: 2 }), // format 2: may hold an unanswered '@platform' [] (PR #47 review W06)
+      JSON.stringify({ ...good, version: 3 }), // format 3: may hold element-less Storybook findings (PR #60 review 2)
+      JSON.stringify({ ...good, version: 5 }),
+      JSON.stringify({ ...good, results: [{ unit: 'x' }] }),
+      JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'error' }] }),
+      JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'not-run' }] }),
+      JSON.stringify([good]),
+      'null',
+    ];
+    for (const text of cases) {
+      await writeFileSafe(root, rel(KEY), text);
+      expect(await readCache(root, KEY, D1), text).toBeNull();
+    }
+    await writeFileSafe(root, rel(KEY), JSON.stringify(good));
+    expect(await readCache(root, KEY, D1)).toEqual([PASS]);
+  });
+
+  it('refuses __proto__, constructor and prototype keys anywhere in the file', async () => {
+    const root = await repo();
+    const base = `{"version":2,"key":${JSON.stringify(KEY)},"digest":${JSON.stringify(D1)},"results":[`;
+    const unit = JSON.stringify(PASS);
+    const poisoned = [
+      `${base}${unit}],"__proto__":{"x":1}}`,
+      `${base}${unit.slice(0, -1)},"__proto__":{"outcome":"pass"}}]}`,
+      `${base}${unit.slice(0, -1)},"constructor":{"a":1}}]}`,
+      `${base}${unit.slice(0, -1)},"prototype":{"a":1}}]}`,
+      `${base}{"unit":"u","scope":"web","stage":"rendered","outcome":"fail","findings":[{"rule":"web/x","scope":"web","stage":"rendered","message":"m","render":{"component":"B","state":"s","config":{"brand":"b","appearance":"a","direction":"ltr","textSize":"default","locale":"en","__proto__":{}}}}]}]}`,
+    ];
+    for (const text of poisoned) {
+      await writeFileSafe(root, rel(KEY), text);
+      expect(await readCache(root, KEY, D1), text).toBeNull();
+    }
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+
+  it('refuses to write results carrying a forbidden key', async () => {
+    const root = await repo();
+    const evil = JSON.parse(`{"unit":"u","scope":"web","stage":"rendered","outcome":"pass","findings":[],"__proto__":{"a":1}}`) as CheckUnitResult;
+    expect(await writeCache(root, KEY, D1, [evil])).toBe(false);
+    await expect(readdir(path.join(root, CACHE_DIR, 'rendered'))).rejects.toThrow();
+  });
+
+  it('results containing an error or a not-run are not written (returns false, no file)', async () => {
+    const root = await repo();
+    for (const bad of [{ ...PASS, outcome: 'error' as const, detail: 'boom' }, { ...PASS, outcome: 'not-run' as const, detail: 'x', requires: 'ci-environment' as const }]) {
+      expect(await writeCache(root, KEY, D1, [PASS, bad])).toBe(false);
+    }
+    await expect(readdir(path.join(root, CACHE_DIR, 'rendered'))).rejects.toThrow();
+    await expect(readdir(path.join(root, CACHE_DIR))).rejects.toThrow();
+  });
+
+  it('a failed write is false, not a throw (a directory sits where the file goes)', async () => {
+    const root = await repo();
+    await writeFileSafe(root, `${rel(KEY)}/blocker`, 'x');
+    expect(await writeCache(root, KEY, D1, [PASS])).toBe(false);
+    expect(await readCache(root, KEY, D1)).toBeNull();
+  });
+
+  it('an empty digest is never cached or hit', async () => {
+    const root = await repo();
+    expect(await writeCache(root, KEY, '', [PASS])).toBe(false);
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 4, key: KEY, digest: '', results: [PASS] }));
+    expect(await readCache(root, KEY, '')).toBeNull();
+  });
+
+  it('the file lands at .izzy-ds/cache/rendered/<32 hex>.json, and its name contains no colon', async () => {
+    const root = await repo();
+    await writeCache(root, KEY, D1, [PASS]);
+    const names = await readdir(path.join(root, '.izzy-ds/cache/rendered'));
+    expect(names).toHaveLength(1);
+    expect(names[0]).toMatch(/^[0-9a-f]{32}\.json$/);
+    expect(names[0]).not.toContain(':');
+    expect(CACHE_DIR).toBe('.izzy-ds/cache');
+    const stored = JSON.parse(await readTextSafe(root, rel(KEY))) as unknown;
+    expect(stored).toEqual({ version: 4, key: KEY, digest: D1, results: [PASS] });
+  });
+
+  it('overwriting replaces the entry', async () => {
+    const root = await repo();
+    await writeCache(root, KEY, D1, [PASS]);
+    await writeCache(root, KEY, D2, [FAIL]);
+    expect(await readCache(root, KEY, D1)).toBeNull();
+    expect(await readCache(root, KEY, D2)).toEqual([FAIL]);
+  });
+});
+
+// The cache's git test lists from the work tree's top and matches folded segments: a case-insensitive disk checks
+// `SITE/.izzy-ds/cache/…` out into `site/.izzy-ds/cache/`, and opens `.izzy-d\u017f` (U+017F, long s) as `.izzy-ds`.
+// Index entries (update-index) stand for what such a checkout writes.
+describe('cacheUse and what git tracks', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const tracked = async (entry: string, at: string): Promise<{ read: boolean; write: boolean; outcome: string | undefined }> => {
+    isolateGit();
+    const top = await repo();
+    await writeFileSafe(top, 'site/a.txt', 'test input\n');
+    initRepo(top);
+    git(top, 'config', 'core.ignorecase', 'true');
+    const blob = git(top, 'hash-object', '-w', 'site/a.txt').trim();
+    git(top, 'update-index', '--add', '--cacheinfo', `100644,${blob},${entry}`);
+    const { use, unit } = await cacheUse(path.join(top, at), {}, { read: true, write: true });
+    return { ...use, outcome: unit?.outcome };
+  };
+
+  it.each([
+    ['.izzy-d\u017f/cache/rendered/x.json', '.'],
+    ['SITE/.izzy-ds/cache/rendered/x.json', 'site'],
+  ])('a tracked %s turns the cache off for the root at %s', async (entry, at) => {
+    expect(await tracked(entry, at)).toEqual({ read: false, write: false, outcome: 'not-run' });
+  });
+
+  it('a tracked cache file outside the root leaves its cache on', async () => {
+    expect(await tracked('.izzy-ds/cache/rendered/x.json', 'site')).toEqual({ read: true, write: true, outcome: undefined });
+  });
+});

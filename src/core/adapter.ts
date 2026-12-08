@@ -1,0 +1,43 @@
+import type { ZodType } from 'zod';
+import type { Config } from './config.js';
+import type { Registry } from './registry.js';
+import type { CheckScope, InstallContext, PlanStep, PlatformTokenOutput, ScanSection, Spec } from './seams.js';
+import type { CheckUnitResult, Platform, Stage, Tier } from './types.js';
+
+// One-way: seams.ts never imports adapter.ts.
+export interface AdapterContext<O> {
+  root: string;
+  config: Config;
+  options: O;
+  registry: Registry;
+  specs: Spec[];
+  tier: Tier;
+  scope: CheckScope;
+}
+
+export interface Adapter<O = unknown> {
+  platform: Platform;
+  optionsSchema: ZodType<O>; // validates platforms.<p>.options (per-app settings)
+  outputOptionsSchema: ZodType<unknown>; // validates outputOptions.<p> (token-generation settings, read in a home)
+  // host OSes where its source/rendered stages can run (e.g. ['darwin'] for iOS);
+  // elsewhere runCheck reports its units as not-run with requires 'ci-environment'
+  hosts?: NodeJS.Platform[];
+  tokenOutput: PlatformTokenOutput;
+  detect(root: string): Promise<boolean>; // read-only
+  // a key for EVERY tool it drives; null = not installed. `stages`: the adapter stages the run selects, so a tool only
+  // one stage drives is asked for only when that stage runs; undefined = every stage (W1 Next.js run, L5)
+  toolVersions(root: string, stages?: readonly Stage[]): Promise<Record<string, string | null>>;
+  run(ctx: AdapterContext<O>, stage: 'source' | 'rendered'): Promise<CheckUnitResult[]>;
+  tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
+  // file -> import closure; null = can't resolve (spec §7.1). Before a null, `onUnresolved` is told each file whose
+  // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
+  dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void): Promise<Record<string, string[]> | null>;
+  scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  readonly scanNotBuilt?: true; // set only while scan() isn't built (it then throws a NotBuiltError)
+  installSteps(ctx: InstallContext): Promise<PlanStep[]>;
+}
+
+// Identity helper for type inference.
+export function defineAdapter<O>(a: Adapter<O>): Adapter<O> {
+  return a;
+}

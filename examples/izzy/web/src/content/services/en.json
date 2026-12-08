@@ -1,0 +1,74 @@
+[
+  {
+    "slug": "ai-training",
+    "num": "001",
+    "title": "Corporate AI Training",
+    "subtitle": "Everyone has a license. Nobody works differently."
+  },
+  {
+    "slug": "agent-readiness-audit",
+    "num": "002",
+    "title": "Agent Readiness Audit",
+    "subtitle": "AI can cite you. Can it buy from you?"
+  },
+  {
+    "slug": "ai-security",
+    "num": "003",
+    "title": "AI Security & Code Hardening",
+    "subtitle": "AI agent security and AI-generated code hardening."
+  },
+  {
+    "slug": "automatisation-ia-n8n",
+    "num": "004",
+    "title": "n8n AI Automation",
+    "subtitle": "The POC worked. Production is a different job."
+  },
+  {
+    "slug": "ai-visibility-audit",
+    "num": "005",
+    "title": "AI Visibility Audit",
+    "subtitle": "First on Google. Invisible in ChatGPT."
+  },
+  {
+    "slug": "ai-integration",
+    "num": "006",
+    "title": "AI Agents & LLM Products",
+    "subtitle": "Ship intelligence, not demos. Agents that earn their seat."
+  },
+  {
+    "slug": "product-engineering",
+    "num": "007",
+    "title": "Full-Stack Engineering",
+    "subtitle": "Your roadmap already slipped. We build the code that unblocks it."
+  },
+  {
+    "slug": "rescue-scale",
+    "num": "008",
+    "title": "Rescue Missions & AI-Code Hardening",
+    "subtitle": "Make it survive production. Make it survive the handoff."
+  },
+  {
+    "slug": "product-design",
+    "num": "009",
+    "title": "Product Design",
+    "subtitle": "Interfaces people understand on first try. And come back to on the hundredth."
+  },
+  {
+    "slug": "fractional-cto",
+    "num": "012",
+    "title": "Fractional CTO",
+    "subtitle": "Experienced CTO leadership. None of the guesswork."
+  },
+  {
+    "slug": "branding",
+    "num": "014",
+    "title": "Brand & Identity",
+    "subtitle": "Said once. Remembered everywhere."
+  },
+  {
+    "slug": "long-term-support",
+    "num": "016",
+    "title": "Long-term Support & Maintenance",
+    "subtitle": "Browsers change. Hackers try. Your product keeps running."
+  }
+]

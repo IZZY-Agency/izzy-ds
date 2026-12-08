@@ -1,3 +1,21 @@
+node_modules
+/dist
+/native-dist
+# write-native-manifest.mjs stages its temp file here, outside native-dist/ (removed on failure)
+/.native-manifest.*.tmp
+coverage
+# a vitest reporter's output file, when one is asked for by hand (it holds the machine's paths)
+/.vitest/
+**/.izzy-ds/cache/
+native/**/build/
+examples/**/build/
+.izzy-ds/**/build/
+**/.gradle/
+**/DerivedData/
+**/.astro/
+examples/izzy/web/dist/
+test/fixtures/**/.izzy-ds/web/
+test/fixtures/**/storybook-static/
 .build/
 .build-*/
 .swiftpm/

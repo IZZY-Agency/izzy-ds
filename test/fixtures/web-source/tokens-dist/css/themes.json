@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "prefix": "izzy",
+  "brands": ["fx"],
+  "appearances": ["light"],
+  "default": { "brand": "fx", "appearance": "light" },
+  "projection": { "brand": "fx", "appearance": "light" },
+  "tailwind": { "--color-surface-raised": "color.surface.raised" }
+}
