@@ -1,5 +1,11 @@
 // swift-tools-version:6.0
+import Foundation
 import PackageDescription
+
+// The npm package ships this kit without Tests/, and SwiftPM refuses a target whose folder is missing: the test target
+// is declared only where its folder is. After adding or removing that folder in place, SwiftPM's cached manifest may
+// need a clean.
+let hasTests = FileManager.default.fileExists(atPath: Context.packageDirectory + "/Tests/IzzyDSTestKitTests")
 
 let package = Package(
     name: "IzzyDSTestKit",
@@ -21,10 +27,11 @@ let package = Package(
                 .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
             ]
         ),
+    ] + (hasTests ? [
         .testTarget(
             name: "IzzyDSTestKitTests",
             dependencies: ["IzzyDSGallery", "IzzyDSUITestKit"],
             resources: [.copy("Fixtures")]
         ),
-    ]
+    ] : [])
 )

@@ -5,7 +5,7 @@ import type { IosDeps } from '../../../src/adapters/ios/deps.js';
 import { KILL_GRACE_MS, execFileExec, type Exec, type ExecResult } from '../../../src/adapters/ios/exec.js';
 import {
   DEFAULT_DEVELOPER_DIR, IosToolError, PINNED_DEVELOPER_DIR, PINNED_XCODE, SWIFTLINT_BIN, iosToolVersions, resolveChecker,
-  resolveDeveloperDir, resolveSwiftLint, toolEnv, xcodeVersion,
+  resolveDeveloperDir, resolveSwiftLint, SWIFTLINT_SHA256, toolEnv, xcodeVersion,
 } from '../../../src/adapters/ios/toolchain.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -52,8 +52,11 @@ function recording(reply: (file: string, args: string[]) => ExecResult = () => o
   return { calls, exec: async (file, args, opts) => { calls.push({ file, args, env: opts.env }); return reply(file, args); } };
 }
 const throwing: Exec = () => { throw new Error('nothing may be spawned'); };
+// The test SwiftLint binary is an empty file (test input), so the digest the tests pin is that of no bytes.
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 const deps = (over: Partial<IosDeps> = {}): IosDeps => ({
-  exec: throwing, env: {}, os: 'darwin', pkgRoot: tempDir('izzy-ds-ios-pkg-'), defaultDeveloperDir: path.join(tempDir('izzy-ds-ios-none-'), 'missing'), ...over,
+  exec: throwing, env: {}, os: 'darwin', pkgRoot: tempDir('izzy-ds-ios-pkg-'), defaultDeveloperDir: path.join(tempDir('izzy-ds-ios-none-'), 'missing'),
+  swiftlintSha256: EMPTY_SHA256, ...over,
 });
 
 describe('pins', () => {
@@ -176,6 +179,26 @@ describe('resolveSwiftLint', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.args).toEqual(['version']);
     for (const c of calls) expect(c.env.DEVELOPER_DIR).toBe(dev);
+  });
+
+  // V08: the executable is the one the kit pinned, by digest, before it is ever run.
+  it('pins the digest of the 0.65.1 macOS binary', () => {
+    expect(SWIFTLINT_SHA256).toBe('52112ece2dfa99c2442a1367f9a365d43784714cf224c3675bf8bc2f18ebd7c8');
+  });
+
+  it('a binary whose digest differs is refused before anything is executed', async () => {
+    const root = repoWithSwiftLint();
+    writeFileSync(path.join(root, SWIFTLINT_BIN), 'test input: a replaced binary');
+    const { exec, calls } = recording(() => ok('0.65.1\n'));
+    const err = await resolveSwiftLint(root, fakeXcode(), deps({ exec })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosToolError);
+    expect((err as IosToolError).tool).toBe('swiftlint');
+    expect((err as Error).message).toContain('is not the SwiftLint 0.65.1 izzy-ds pinned');
+    expect(calls).toHaveLength(0);
+    // with no override, the pinned digest is the one checked
+    const unpinned = await resolveSwiftLint(repoWithSwiftLint(), fakeXcode(), deps({ exec, swiftlintSha256: undefined })).catch((e: unknown) => e);
+    expect((unpinned as Error).message).toContain('is not the SwiftLint 0.65.1 izzy-ds pinned');
+    expect(calls).toHaveLength(0);
   });
 
   it('a binary that fails is a swiftlint error', async () => {

@@ -160,7 +160,7 @@ function assertRegularFile(rel: string, st: Stats): void {
 
 // The one read path: `rel` resolved inside the root, checked to be a regular file, then opened read-only, no-follow and
 // non-blocking, checked again on the descriptor, and handed to `read`.
-async function readContained<T>(root: string, rel: string, read: (fh: FileHandle) => Promise<T>): Promise<T> {
+async function readContained<T>(root: string, rel: string, read: (fh: FileHandle, abs: string) => Promise<T>): Promise<T> {
   const abs = await resolveInside(root, rel);
   assertRegularFile(rel, await fsp.stat(abs));
   // `abs` is fully resolved. O_NOFOLLOW refuses it (ELOOP) if its last component was swapped for a symlink since
@@ -172,7 +172,7 @@ async function readContained<T>(root: string, rel: string, read: (fh: FileHandle
   });
   try {
     assertRegularFile(rel, await fh.stat());
-    return await read(fh);
+    return await read(fh, abs);
   } finally {
     await fh.close();
   }
@@ -291,7 +291,13 @@ async function readCappedFrom(fh: FileHandle, maxBytes: number): Promise<{ bytes
  * never a digest of bytes that may never have been the file's whole content at one moment.
  */
 export async function readBytesStable(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean }> {
-  return readContained(root, rel, async (fh) => {
+  const { bytes, tooLarge } = await readBytesStableAt(root, rel, maxBytes);
+  return { bytes, tooLarge };
+}
+
+/** readBytesStable, also giving the resolved path that was opened: what a caller that runs the file must run. */
+export async function readBytesStableAt(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; path: string }> {
+  return readContained(root, rel, async (fh, abs) => {
     const before = await fh.stat({ bigint: true });
     const read = await readCappedFrom(fh, maxBytes);
     const after = await fh.stat({ bigint: true });
@@ -302,7 +308,7 @@ export async function readBytesStable(root: string, rel: string, maxBytes: numbe
       before.ino === after.ino &&
       (read.tooLarge || BigInt(read.bytes.length) === after.size);
     if (!same) throw new UnsafePathError(rel, `${q(rel)} changed while it was read`);
-    return { bytes: read.bytes, tooLarge: read.tooLarge };
+    return { bytes: read.bytes, tooLarge: read.tooLarge, path: abs };
   });
 }
 
