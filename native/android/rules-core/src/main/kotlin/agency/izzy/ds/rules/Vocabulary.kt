@@ -257,3 +257,22 @@ const val PREVIEW_MARK = "Preview"
 
 /** A Unicode letter: a literal without one (`"—"`, `"42"`, `""`) is no copy. */
 val LETTER = Regex("\\p{L}")
+
+/**
+ * Compose animation and transition functions (androidx.compose.animation and animation.core) whose `label` names the
+ * animation in the inspector and is never shown: `animateFloatAsState(x, label = "alpha")`.
+ */
+val ANIMATION_FUNCTIONS = setOf(
+    "animateFloatAsState", "animateDpAsState", "animateColorAsState", "animateIntAsState", "animateIntOffsetAsState",
+    "animateIntSizeAsState", "animateOffsetAsState", "animateRectAsState", "animateSizeAsState", "animateValueAsState",
+    "updateTransition", "rememberTransition", "createChildTransition", "rememberInfiniteTransition",
+    "animateFloat", "animateDp", "animateColor", "animateInt", "animateIntOffset", "animateIntSize", "animateOffset",
+    "animateRect", "animateSize", "animateValue",
+    "AnimatedContent", "AnimatedVisibility", "Crossfade", "Animatable",
+)
+
+/** The package every [ANIMATION_FUNCTIONS] lives under. */
+const val ANIMATION_PACKAGE = "androidx.compose.animation"
+
+/** The debug-label parameter of [ANIMATION_FUNCTIONS]. */
+const val ANIMATION_LABEL = "label"

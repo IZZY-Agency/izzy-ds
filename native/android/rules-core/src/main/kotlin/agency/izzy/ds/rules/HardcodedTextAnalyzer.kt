@@ -117,6 +117,7 @@ private class TextSinks(file: KtFile) {
             val named = argument.getArgumentName()?.asName?.asString()
             val shown = when {
                 named == null -> sink != null && position++ in sink.positions
+                named == ANIMATION_LABEL && isComposeAnimation(call, name) -> false
                 else -> named in TEXT_PARAMETERS || (sink != null && named in sink.parameters)
             }
             if (shown) argument.getArgumentExpression()?.let { values += it }
@@ -159,6 +160,22 @@ private class TextSinks(file: KtFile) {
                 }
             }
         }
+    }
+
+    /**
+     * True when [call] is one of Compose's [ANIMATION_FUNCTIONS]: bare (as the file's imports read it, an alias
+     * included), qualified by its `androidx.compose.animation…` package, or called on a value (`transition.animateFloat`).
+     * A package other than Compose's, by import or qualifier, makes it another function.
+     */
+    private fun isComposeAnimation(call: KtCallExpression, name: String): Boolean {
+        val imported = imports[name]
+        if (imported?.substringAfterLast('.') !in ANIMATION_FUNCTIONS && name !in ANIMATION_FUNCTIONS) return false
+        val receiver = (call.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == call }?.receiverExpression
+        if (receiver == null) return imported == null || imported.startsWith("$ANIMATION_PACKAGE.")
+        if (name !in ANIMATION_FUNCTIONS) return false
+        val owner = qualifiedName(receiver)?.split('.')
+        val isPackage = owner != null && owner.size > 1 && owner.all { it.firstOrNull()?.isLowerCase() == true }
+        return !isPackage || owner!!.joinToString(".").startsWith(ANIMATION_PACKAGE)
     }
 
     private fun isToast(owner: String?): Boolean {

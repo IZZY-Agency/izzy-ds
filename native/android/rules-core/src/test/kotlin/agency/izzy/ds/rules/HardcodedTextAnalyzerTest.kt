@@ -97,6 +97,48 @@ class HardcodedTextAnalyzerTest {
     }
 
     @Test
+    fun `leaves the debug labels of Compose animations alone`() {
+        // test input: animation-inspector labels that lint asks for; none is shown to the user
+        val code = """
+            import androidx.compose.animation.core.animateFloatAsState as fade
+
+            @Composable
+            fun Card(x: Float, s: Int, visible: Boolean) {
+                val a by animateFloatAsState(x, label = "alpha")
+                val d by animateDpAsState(DsSpace.inlineMd, label = "inset")
+                val c by animateColorAsState(DsColor.textDefault, label = "tint")
+                val f by fade(x, label = "fade alpha")
+                val transition = updateTransition(s, label = "card")
+                val scale by transition.animateFloat(label = "scale") { 1f }
+                val infinite = rememberInfiniteTransition(label = "pulse")
+                val pulse by infinite.animateFloat(0f, 1f, infiniteRepeatable(tween(DsMotion.slow)), label = "pulse alpha")
+                val q by androidx.compose.animation.core.animateFloatAsState(x, label = "qualified")
+                AnimatedContent(targetState = s, label = "content") { Text(stringResource(R.string.x)) }
+                Crossfade(targetState = s, label = "fade") {}
+                AnimatedVisibility(visible, label = "details") {}
+            }
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `still flags a label on an animation name that is not Compose's`() {
+        // test input: a foreign function of that name, and a user composable whose label is shown
+        val code = """
+            import com.example.charts.Crossfade
+
+            fun A(s: Int) {
+                Crossfade(targetState = s, label = "Revenue")
+                com.example.anim.animateFloatAsState(1f, label = "Speed")
+                Chip(label = "Filter")
+            }
+        """.trimIndent()
+
+        assertEquals(listOf("\"Revenue\"", "\"Speed\"", "\"Filter\""), flagged(code))
+    }
+
+    @Test
     fun `flags literal text that reaches a sink through parentheses, branches or concatenation`() {
         // test input
         val code = """
