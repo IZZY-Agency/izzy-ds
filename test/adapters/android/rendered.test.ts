@@ -127,6 +127,7 @@ function project(opts: { matrix?: RenderMatrix | null; gallery?: boolean; consum
   const matrix = opts.matrix === undefined ? MATRIX : opts.matrix;
   const dist = opts.consumer ? '.izzy-ds/home/tokens-dist/android' : 'tokens-dist/android';
   if (matrix !== null) writeJson(path.join(root, dist, 'izzy-ds-render-matrix.json'), matrix);
+  writeFileSync(path.join(root, 'gradlew'), '#!/bin/sh\n# test input: never run, the Runner is fake\n', { mode: 0o755 });
   if (opts.gallery !== false) {
     mkdirSync(path.join(root, '.izzy-ds/android'), { recursive: true });
     writeFileSync(path.join(root, '.izzy-ds/android/settings.gradle.kts'), '// test input\n');
@@ -201,6 +202,16 @@ describe('runAndroidRendered', () => {
     const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
     expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'pass', detail: expect.stringMatching(/started the adb server.*left running/s) });
     expect(f.calls.filter((c) => c.cmd.endsWith('adb')).map((c) => c.args.includes('kill-server'))).not.toContain(true);
+  });
+
+  it('a wrapper that is not a regular executable file stops the run before the run folder and adb (R19)', async () => {
+    const root = project();
+    chmodSync(path.join(root, 'gradlew'), 0o644);
+    const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    expect(f.calls).toEqual([]);
+    expect(existsSync(path.join(root, RENDERED_CACHE, 'r1'))).toBe(false);
+    expect(out.every((u) => u.outcome === 'error' && /gradlew is not executable.*chmod \+x/s.test(u.detail ?? ''))).toBe(true);
   });
 
   it('past the run budget, one error unit names the cap and no unit it cut short passes (R17)', async () => {

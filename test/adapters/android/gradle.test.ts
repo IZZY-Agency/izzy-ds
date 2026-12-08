@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runProcess } from '../../../src/adapters/android/exec.js';
@@ -12,15 +12,52 @@ import { tempDir } from '../../helpers/temp.js';
 const root = path.resolve('native/android');
 
 describe('gradleLaunch', () => {
-  it.each(['darwin', 'linux'] as const)("on %s gives the root's wrapper, without a daemon and with plain output", (platform) => {
-    expect(gradleLaunch(root, platform)).toEqual({ ok: true, command: path.join(root, 'gradlew'), args: ['--no-daemon', '--console=plain'] });
+  // test input: a Gradle root holding a wrapper script, inside a repository
+  function repo(): { root: string; dir: string } {
+    const root = realpathSync(tempDir('izzy-gradle-launch-'));
+    const dir = path.join(root, 'mobile');
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, 'gradlew'), '#!/bin/sh\n', { mode: 0o755 });
+    return { root, dir };
+  }
+
+  it.each(['darwin', 'linux'] as const)("on %s gives the root's wrapper, without a daemon and with plain output", async (platform) => {
+    const { root: r, dir } = repo();
+    expect(await gradleLaunch(dir, platform, r)).toEqual({ ok: true, command: path.join(dir, 'gradlew'), args: ['--no-daemon', '--console=plain'] });
   });
 
-  it('on win32 gives the problem to report, and no command to spawn', () => {
-    expect(gradleLaunch(root, 'win32')).toEqual({
+  it('on win32 gives the problem to report, and no command to spawn, before looking at the wrapper', async () => {
+    expect(await gradleLaunch(path.join(root, 'no-such-folder'), 'win32')).toEqual({
       ok: false,
       problem: expect.stringContaining('the Android checks that run Gradle do not run on Windows in this version'),
     });
+  });
+
+  it('refuses a missing wrapper, a link, a folder, a file that is not executable and a Gradle root outside the repository (R19)', async () => {
+    const missing = repo();
+    unlinkSync(path.join(missing.dir, 'gradlew'));
+    expect(await gradleLaunch(missing.dir, 'linux', missing.root)).toMatchObject({ ok: false, problem: expect.stringMatching(/no Gradle wrapper at .*gradlew.*gradleRoot/s) });
+
+    const linked = repo();
+    writeFileSync(path.join(linked.root, 'real-gradlew'), '#!/bin/sh\n', { mode: 0o755 });
+    unlinkSync(path.join(linked.dir, 'gradlew'));
+    symlinkSync(path.join(linked.root, 'real-gradlew'), path.join(linked.dir, 'gradlew'));
+    expect(await gradleLaunch(linked.dir, 'linux', linked.root)).toMatchObject({ ok: false, problem: expect.stringMatching(/gradlew is a link.*regular file/s) });
+
+    const folder = repo();
+    unlinkSync(path.join(folder.dir, 'gradlew'));
+    mkdirSync(path.join(folder.dir, 'gradlew'));
+    expect(await gradleLaunch(folder.dir, 'linux', folder.root)).toMatchObject({ ok: false, problem: expect.stringMatching(/gradlew is not a regular file/) });
+
+    const plain = repo();
+    chmodSync(path.join(plain.dir, 'gradlew'), 0o644);
+    expect(await gradleLaunch(plain.dir, 'linux', plain.root)).toMatchObject({ ok: false, problem: expect.stringMatching(/gradlew is not executable.*chmod \+x/s) });
+
+    const outside = repo();
+    const elsewhere = realpathSync(tempDir('izzy-gradle-elsewhere-'));
+    writeFileSync(path.join(elsewhere, 'gradlew'), '#!/bin/sh\n', { mode: 0o755 });
+    symlinkSync(elsewhere, path.join(outside.root, 'linked-root'));
+    expect(await gradleLaunch(path.join(outside.root, 'linked-root'), 'linux', outside.root)).toMatchObject({ ok: false, problem: expect.stringMatching(/outside the repository/) });
   });
 });
 
@@ -111,7 +148,7 @@ describe('a real Gradle build ended at its deadline', () => {
   it.for(CASES)('leaves no Java process alive: $name', { timeout: DEADLINE_MS + 60_000 }, async ({ build, jvmargs }, t) => {
     if ('skip' in jdk) t.skip(`needs JDK 21: ${jdk.skip}`);
     const dir = scratchBuild(build, jvmargs);
-    const gradle = gradleLaunch(dir);
+    const gradle = await gradleLaunch(dir);
     if (!gradle.ok) throw new Error(gradle.problem);
     const env = { ...process.env, JAVA_HOME: (jdk as { home: string }).home };
     try {

@@ -295,7 +295,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     return out.length > 0 ? out : [errorUnit(JVM_UNIT, detail, requires)];
   };
   const gradleDir = path.join(root, options.gradleRoot);
-  const gradle = gradleLaunch(gradleDir, deps.platform);
+  const gradle = await gradleLaunch(gradleDir, deps.platform, root);
   if (!gradle.ok) return noRun(gradle.problem);
   await sweepRuns(root);
   const runDir = `${RENDERED_CACHE}/${runId}`;
