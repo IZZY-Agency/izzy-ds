@@ -493,4 +493,20 @@ class RawValueAnalyzerTest {
 
         assertEquals(emptyList(), flagged(code))
     }
+
+    @Test
+    fun `judges an amount through its parentheses`() {
+        // test input
+        val code = """
+            val a = Modifier.width((-0f).dp)
+            val b = Color((0))
+            val c = Dp(-((0f)))
+            val d = DsColor.textDefault.copy(alpha = (0.5f))
+            val e = RoundedCornerShape((15))
+            val f = DsColor.textDefault.copy(((0.4f)))
+            val g = tween((((300))))
+        """.trimIndent()
+
+        assertEquals(listOf("alpha = (0.5f)", "(15)", "((0.4f))", "(((300)))"), flagged(code))
+    }
 }

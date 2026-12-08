@@ -14,6 +14,7 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPackageDirective
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrefixExpression
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtValueArgument
@@ -214,20 +215,29 @@ internal fun isMemberCall(call: KtCallExpression): Boolean =
 private val NUMERIC_CONSTANTS = setOf(KtNodeTypes.INTEGER_CONSTANT, KtNodeTypes.FLOAT_CONSTANT)
 private val SIGNS = setOf(KtTokens.MINUS, KtTokens.PLUS)
 
-/** An integer or floating-point literal, optionally signed: `50`, `0.5f`, `0xFF`, `-1`. */
-internal fun isNumericLiteral(expression: KtExpression?): Boolean = when (expression) {
-    is KtConstantExpression -> expression.node.elementType in NUMERIC_CONSTANTS
-    is KtPrefixExpression -> expression.operationToken in SIGNS && isNumericLiteral(expression.baseExpression)
-    else -> false
+/** The literal inside any parentheses and signs: `(15)` and `-((0f))` give `15` and `0f`; they change no amount. */
+private fun unwrapAmount(expression: KtExpression?): KtExpression? {
+    var current = expression
+    while (true) {
+        current = when {
+            current is KtParenthesizedExpression -> current.expression
+            current is KtPrefixExpression && current.operationToken in SIGNS -> current.baseExpression
+            else -> return current
+        }
+    }
+}
+
+/** An integer or floating-point literal, optionally signed or parenthesised: `50`, `0.5f`, `0xFF`, `-1`, `(15)`. */
+internal fun isNumericLiteral(expression: KtExpression?): Boolean {
+    val literal = unwrapAmount(expression)
+    return literal is KtConstantExpression && literal.node.elementType in NUMERIC_CONSTANTS
 }
 
 /** A numeric literal whose value is zero in any form (`0`, `0f`, `0.00`, `0.0F`, `0x0`, `0e5`, `-0f`): neutral. */
-internal fun isZeroLiteral(expression: KtExpression?): Boolean = when (expression) {
-    is KtConstantExpression -> isNumericLiteral(expression) && significantDigits(expression.text).let {
-        it.isNotEmpty() && it.all { digit -> digit == '0' }
-    }
-    is KtPrefixExpression -> expression.operationToken in SIGNS && isZeroLiteral(expression.baseExpression)
-    else -> false
+internal fun isZeroLiteral(expression: KtExpression?): Boolean {
+    if (!isNumericLiteral(expression)) return false
+    val digits = significantDigits(unwrapAmount(expression)?.text.orEmpty())
+    return digits.isNotEmpty() && digits.all { it == '0' }
 }
 
 /** A numeric literal that isn't zero: the raw numbers the rule flags. */
