@@ -16,11 +16,11 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AdapterContext } from '../../../core/adapter.js';
+import { expandRepoGlobs } from '../../../core/glob.js';
 import {
   mkdirSafe, readBytesCapped, readTextCapped, readTextHeadSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
 } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
-import { expandGlobs } from '../../../check/files.js';
 import type { IosDeps } from '../deps.js';
 import type { ExecResult } from '../exec.js';
 import type { IosOptions } from '../options.js';
@@ -92,6 +92,16 @@ export function catalogOwners(log: string): Map<string, string[]> {
   return owners;
 }
 
+// ---- the catalogs ----
+
+/**
+ * The catalogs the translations globs name. No `.izzy-ds` folder is ever entered: the kit's holds the gate's own copies
+ * and package checkouts, which are not the project's catalogs.
+ */
+export async function catalogFiles(root: string, globs: string[]): Promise<string[]> {
+  return (await expandRepoGlobs(root, globs, [], { skipNames: ['.izzy-ds'] })).filter((p) => p.endsWith('.xcstrings'));
+}
+
 // ---- the run folder ----
 
 // A run folder's name: this host (a hash of its name), the izzy-ds process, and a random part, so two runs in one
@@ -107,8 +117,19 @@ const processGone = (pid: number) => {
   }
 };
 
+/** Whether no part of the gate's folder is a link: the gate never lists, removes or writes through one. */
+async function gateFolderIsPlain(root: string): Promise<boolean> {
+  try {
+    return (await resolveInside(root, CATALOG_GATE_DIR)) === path.join(await realpath(root), CATALOG_GATE_DIR);
+  } catch (err) {
+    if (err instanceof UnsafePathError) return false;
+    throw err;
+  }
+}
+
 /** Removes the run folders of this host's stopped runs (a signal or a crash ends izzy-ds before its `finally`). */
 async function sweepRuns(root: string): Promise<void> {
+  if (!(await gateFolderIsPlain(root))) return;
   let names: string[];
   try {
     names = await readdir(await resolveInside(root, CATALOG_GATE_DIR));
@@ -280,7 +301,8 @@ async function readCatalog(root: string, rel: string): Promise<{ bytes: Uint8Arr
 export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   const { root, config, options } = ctx;
   const translations = config.platforms.ios?.translations ?? [];
-  const catalogs = (await expandGlobs(root, translations)).filter((p) => p.endsWith('.xcstrings'));
+  await sweepRuns(root); // before discovery: a stopped run's copies are gone before any glob is expanded
+  const catalogs = await catalogFiles(root, translations);
   if (catalogs.length === 0) return [];
   if (deps.os !== 'darwin') {
     return [errorUnit(`the String Catalog gate builds with Xcode, which runs only on macOS (${catalogs.length} catalog${catalogs.length === 1 ? '' : 's'} match the translations globs)`)];
@@ -297,6 +319,9 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   } catch (err) {
     if (err instanceof UnsafePathError) return [errorUnit(err.message)];
     throw err;
+  }
+  if (!(await gateFolderIsPlain(root))) {
+    return [errorUnit(`${CATALOG_GATE_DIR} is or leads through a link, and the gate never removes or writes through one. Remove the link and run the check again`)];
   }
 
   let developerDir: string;
@@ -325,7 +350,6 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   const ordered = () => catalogs.map((rel) => results.get(rel)!);
   if (committed.size === 0) return ordered();
 
-  await sweepRuns(root);
   const run = `${CATALOG_GATE_DIR}/run-${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`;
   await mkdirs(root, CATALOG_GATE_DIR);
   await mkdirSafe(root, run);

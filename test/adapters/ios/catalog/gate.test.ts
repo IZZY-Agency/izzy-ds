@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -97,6 +97,61 @@ const builds = (calls: Call[]) => calls.filter((c) => path.basename(c.file) === 
 const syncs = (calls: Call[]) => calls.filter((c) => c.args[0] === 'xcstringstool');
 const syncedData = (c: Call) => c.args.slice(c.args.indexOf('--stringsdata') + 1).map((p) => path.basename(p)).sort();
 const runFolders = (root: string) => (existsSync(path.join(root, CATALOG_GATE_DIR)) ? readdirSync(path.join(root, CATALOG_GATE_DIR)).filter((n) => n.startsWith('run-')) : []);
+
+/** This host's tag in run-folder names, read from the DerivedData path a first run built into. */
+async function hostOf(root: string): Promise<string> {
+  const { exec, calls } = tools(root);
+  await runCatalogGate(ctx(root), deps(exec));
+  const args = builds(calls)[0]!.args;
+  return path.basename(path.dirname(args[args.indexOf('-derivedDataPath') + 1]!)).split('-')[1]!;
+}
+
+describe('the gate\'s own folders (J02, J05)', () => {
+  // Node's `**` does not enter a dot folder, so `**/*.xcstrings` alone never reached the copies; a glob that names dot
+  // folders does, and both must leave the kit's own folder out.
+  it.each([[['**/*.xcstrings']], [['**/*.xcstrings', '.*/**/*.xcstrings']]])('(J02) %j never reads a leftover run folder\'s copies, a dead run\'s or a live one\'s, nor the package folder', async (globs) => {
+    const root = repo();
+    const host = await hostOf(root);
+    const folders = [999999999, process.ppid].map((pid) => `${CATALOG_GATE_DIR}/run-${host}-${pid}-00000000/copies/0`);
+    for (const folder of [...folders, `${CATALOG_SOURCE_PACKAGES}/checkouts/some-package`]) {
+      mkdirSync(path.join(root, folder), { recursive: true });
+      writeFileSync(path.join(root, folder, 'Localizable.xcstrings'), readFileSync(path.join(FIXTURES, 'synced.xcstrings')));
+    }
+    const c = ctx(root);
+    c.config.platforms.ios!.translations = globs;
+    const units = await runCatalogGate(c, deps(tools(root).exec));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([[UNIT, 'pass']]);
+    expect(runFolders(root)).toEqual([`run-${host}-${process.ppid}-00000000`]);
+  });
+
+  it('(J02) leftovers of a dead run are swept before discovery, with no catalog matched too', async () => {
+    const root = repo();
+    const host = await hostOf(root);
+    mkdirSync(path.join(root, CATALOG_GATE_DIR, `run-${host}-999999999-00000000`, 'copies/0'), { recursive: true });
+    const c = ctx(root);
+    c.config.platforms.ios!.translations = ['nothing/**/*.xcstrings'];
+    expect(await runCatalogGate(c, deps(tools(root).exec))).toEqual([]);
+    expect(runFolders(root)).toEqual([]);
+  });
+
+  it('(J05) a catalog-gate folder that is a link is neither swept nor used', async () => {
+    const root = repo();
+    const host = await hostOf(root);
+    const moved = path.join(root, 'moved');
+    renameSync(path.join(root, CATALOG_GATE_DIR), moved);
+    symlinkSync(moved, path.join(root, CATALOG_GATE_DIR));
+    const matching = path.join(moved, `run-${host}-999999999-00000000`, 'keep.txt');
+    mkdirSync(path.dirname(matching), { recursive: true });
+    writeFileSync(matching, 'test input\n');
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(existsSync(matching)).toBe(true);
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: BUILD_UNIT, outcome: 'error' });
+    expect(units[0]!.detail).toContain(CATALOG_GATE_DIR);
+    expect(calls).toEqual([]);
+  });
+});
 
 describe('runCatalogGate', () => {
   it('(a) a sync that leaves the temp copy unchanged passes, and the run folder is gone afterwards', async () => {
