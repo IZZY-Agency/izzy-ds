@@ -66,6 +66,13 @@
         }
       ]
     },
+    "App/Legacy/Latin1.swift": {
+      "disableComments": 0,
+      "error": "it isn't valid UTF-8",
+      "skipped": [],
+      "uikitView": false,
+      "values": []
+    },
     "App/\u00c9cran Test.swift": {
       "disableComments": 0,
       "skipped": [],

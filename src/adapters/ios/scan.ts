@@ -13,14 +13,15 @@
 //   asked about.
 // - Xcode projects, workspaces and their shared schemes are listed by path. `xcodebuild -list` isn't run: it writes into
 //   the project (Plan 5 Task 9, dated note), so targets aren't listed.
-import { lstat, realpath } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { locate, positions, type Located } from '../../check/json-locate.js';
 import { markdownText as md } from '../../core/escape.js';
 import { expandRepoGlobs } from '../../core/glob.js';
-import { readTextSafe } from '../../core/safe-fs.js';
+import { isRepoPath, readBytesCapped, readTextSafe } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { inSrgbGamut, toHex, type DtcgColor } from '../../tokens/color.js';
 import type { IosDeps } from './deps.js';
@@ -32,9 +33,16 @@ export const SCAN_CHUNK = 500; // Swift files per checker `scan` run, so one run
 const SKIP_DIRS: readonly string[] = ['.izzy-ds', '.build', 'DerivedData', 'Pods', 'node_modules'];
 const CONTEXTS = ['color', 'spacing', 'size', 'radius', 'font size'] as const;
 const NOT_IMPORTED = 'not imported';
+const MAX_ASSET_BYTES = 1024 * 1024; // a colour set's or a folder's Contents.json; Xcode writes a few hundred bytes
+const MAX_FAILED_PATHS = 20; // the paths a failed checker run names
 
 const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+const errorCode = (err: unknown): string => (err as NodeJS.ErrnoException).code ?? (err as Error).message.split('\n')[0]!;
+/** Appends one by one: `push(...many)` throws past the engine's argument limit. */
+const append = <T>(into: T[], items: readonly T[]): void => {
+  for (const item of items) into.push(item);
+};
 
 // ---------------------------------------------------------------------------------------------------------------
 // The checker's answer
@@ -64,9 +72,13 @@ const scanFileSchema = z
     disableComments: z.number().int().nonnegative(),
     uikitView: z.boolean(),
     syntaxError: line.optional(),
+    error: z.string().min(1).optional(),
   })
   .refine((f) => f.syntaxError === undefined || (f.values.length === 0 && f.skipped.length === 0), {
     message: 'a file with a syntax error must have no values',
+  })
+  .refine((f) => f.error === undefined || (f.syntaxError === undefined && f.values.length === 0 && f.skipped.length === 0 && f.disableComments === 0 && !f.uikitView), {
+    message: 'a file that was not scanned must have nothing else',
   });
 const scanResponseSchema = z.strictObject({ version: z.literal(CHECKER_PROTOCOL), files: z.record(z.string(), scanFileSchema) });
 type ScanFileAnswer = z.infer<typeof scanFileSchema>;
@@ -103,6 +115,41 @@ function colorHex(c: DtcgColor): { hex: string } | { reason: string } {
 type JsonObject = Record<string, unknown>;
 const isObject = (v: unknown): v is JsonObject => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+// The asset fields this scan reads, type-checked before use or print (review codex-1, N19). Other keys are ignored.
+const contentsSchema = z.object({ colors: z.array(z.unknown()) });
+const entrySchema = z.object({
+  idiom: z.string().optional(),
+  appearances: z.array(z.object({ appearance: z.string(), value: z.string() })).optional(),
+  locale: z.string().optional(),
+  'display-gamut': z.string().optional(),
+  subtype: z.string().optional(),
+  color: z.unknown().optional(),
+});
+const colorSchema = z.object({
+  reference: z.string().optional(),
+  platform: z.string().optional(),
+  'color-space': z.string().optional(),
+  components: z.record(z.string(), z.unknown()).optional(),
+});
+const namespaceSchema = z.object({ properties: z.object({ 'provides-namespace': z.boolean().optional() }).optional() });
+const where = (issue: z.core.$ZodIssue): string => `at ${issue.path.join('.') || 'the top'}: ${issue.message}`;
+
+/** A Contents.json: at most MAX_ASSET_BYTES, decoded strictly as UTF-8; or why it can't be read. */
+async function readAsset(root: string, file: string): Promise<{ text: string } | { reason: string }> {
+  let read: { bytes: Uint8Array; tooLarge: boolean };
+  try {
+    read = await readBytesCapped(root, file, MAX_ASSET_BYTES);
+  } catch (err) {
+    return { reason: `can't be read (${errorCode(err)})` };
+  }
+  if (read.tooLarge) return { reason: `larger than ${MAX_ASSET_BYTES / 1024 / 1024} MiB` };
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(read.bytes) };
+  } catch {
+    return { reason: 'not valid UTF-8' };
+  }
+}
+
 /** One component as actool reads it (measured on Xcode 27.0), or why it isn't read. */
 function component(label: string, raw: unknown): number | string {
   if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : `${label} ${raw} is outside 0-1`;
@@ -121,17 +168,19 @@ function component(label: string, raw: unknown): number | string {
 }
 
 /** The value of one colour entry, or why it isn't read. */
-function entryColor(entry: JsonObject): { hex: string } | { reason: string } {
-  const color = entry['color'];
-  if (!isObject(color)) return { reason: `no color; ${NOT_IMPORTED}` };
-  if ('reference' in color || 'platform' in color) {
-    return { reason: `a reference to the system colour ${String(color['reference'] ?? color['platform'])}, not a value; ${NOT_IMPORTED}` };
+function entryColor(raw: unknown): { hex: string } | { reason: string } {
+  if (!isObject(raw)) return { reason: `no color; ${NOT_IMPORTED}` };
+  const parsed = colorSchema.safeParse(raw);
+  if (!parsed.success) return { reason: `a colour whose fields aren't the types Xcode writes (${where(parsed.error.issues[0]!)}); ${NOT_IMPORTED}` };
+  const color = parsed.data;
+  if (color.reference !== undefined || color.platform !== undefined) {
+    return { reason: `a reference to the system colour ${color.reference ?? color.platform}, not a value; ${NOT_IMPORTED}` };
   }
   const space = color['color-space'];
   if (space === undefined) return { reason: `no color-space (actool reads it as Display P3, Xcode 27.0); ${NOT_IMPORTED}` };
-  if (space !== 'srgb' && space !== 'display-p3') return { reason: `color-space ${String(space)} isn't read; ${NOT_IMPORTED}` };
-  const comps = color['components'];
-  if (!isObject(comps)) return { reason: `no components; ${NOT_IMPORTED}` };
+  if (space !== 'srgb' && space !== 'display-p3') return { reason: `color-space ${space} isn't read; ${NOT_IMPORTED}` };
+  const comps = color.components;
+  if (comps === undefined) return { reason: `no components; ${NOT_IMPORTED}` };
   const keys = Object.keys(comps).sort();
   if (keys.join() !== 'alpha,blue,green,red') return { reason: `components ${keys.join(', ')} aren't red, green, blue and alpha; ${NOT_IMPORTED}` };
   const read: number[] = [];
@@ -158,42 +207,47 @@ function readColorset(file: string, name: string, text: string): Found {
   const skip = (at: number | undefined, label: string, reason: string) =>
     `${file}${at === undefined ? '' : `:${at}`} ${label}: ${reason}`;
   let json: unknown;
-  let where: Located;
+  let located: Located;
   try {
     json = JSON.parse(text);
-    where = locate(text);
+    located = locate(text);
   } catch (err) {
     return { values: [], unsupported: [skip(undefined, name, `not valid JSON (${(err as Error).message}); ${NOT_IMPORTED}`)] };
   }
-  const colors = isObject(json) ? json['colors'] : undefined;
-  if (!Array.isArray(colors)) return { values: [], unsupported: [skip(undefined, name, `no colors list; ${NOT_IMPORTED}`)] };
-  const items = where.kind === 'object' && where.members.get('colors')?.kind === 'array' ? (where.members.get('colors') as { items: Located[] }).items : [];
+  const contents = contentsSchema.safeParse(json);
+  if (!contents.success) return { values: [], unsupported: [skip(undefined, name, `no colors list; ${NOT_IMPORTED}`)] };
+  const colors = contents.data.colors;
+  const items = located.kind === 'object' && located.members.get('colors')?.kind === 'array' ? (located.members.get('colors') as { items: Located[] }).items : [];
   const lineOf = positions(text);
   const at = (i: number) => (items[i] === undefined ? undefined : lineOf(items[i]!.at).line);
 
   const universal: number[] = [];
   const variants: string[] = [];
   let light = false;
-  for (const [i, entry] of colors.entries()) {
-    if (!isObject(entry)) {
+  for (const [i, raw] of colors.entries()) {
+    if (!isObject(raw)) {
       variants.push(skip(at(i), name, `an entry that isn't an object; ${NOT_IMPORTED}`));
       continue;
     }
-    const labels: [string, string][] = [];
-    const idiom = entry['idiom'] ?? 'universal';
-    if (idiom !== 'universal') labels.push(['idiom', `idiom ${String(idiom)}`]);
-    const appearances = entry['appearances'];
-    if (appearances !== undefined) {
-      for (const a of Array.isArray(appearances) ? appearances : [appearances]) {
-        const text = isObject(a) ? `${String(a['appearance'])} ${String(a['value'])}` : JSON.stringify(a);
-        if (isObject(a) && a['appearance'] === 'luminosity' && a['value'] === 'light' && idiom === 'universal') light = true;
-        labels.push(['appearance', text]);
-      }
+    const parsed = entrySchema.safeParse(raw);
+    if (!parsed.success) {
+      variants.push(skip(at(i), name, `an entry whose fields aren't the types Xcode writes (${where(parsed.error.issues[0]!)}); ${NOT_IMPORTED}`));
+      continue;
     }
-    if (entry['locale'] !== undefined) labels.push(['locale', `locale ${String(entry['locale'])}`]);
+    const entry = parsed.data;
+    const labels: [string, string][] = [];
+    const idiom = entry.idiom ?? 'universal';
+    if (idiom !== 'universal') labels.push(['idiom', `idiom ${idiom}`]);
+    for (const a of entry.appearances ?? []) {
+      if (a.appearance === 'luminosity' && a.value === 'light' && idiom === 'universal') light = true;
+      labels.push(['appearance', `${a.appearance} ${a.value}`]);
+    }
+    if (entry.locale !== undefined) labels.push(['locale', `locale ${entry.locale}`]);
+    // Any display-gamut key, sRGB too: an iPhone's display shows the Display P3 entry, so a gamut-qualified entry is
+    // never the colour in use everywhere (review codex-1, N06).
     const gamut = entry['display-gamut'];
-    if (gamut !== undefined && gamut !== 'sRGB') labels.push(['display-gamut', `display-gamut ${String(gamut)}`]);
-    if (entry['subtype'] !== undefined) labels.push(['subtype', `subtype ${String(entry['subtype'])}`]);
+    if (gamut !== undefined) labels.push(['display-gamut', `display-gamut ${gamut}`]);
+    if (entry.subtype !== undefined) labels.push(['subtype', `subtype ${entry.subtype}`]);
     if (labels.length === 0) universal.push(i);
     else {
       const kind = VARIANT[labels[0]![0]]!;
@@ -201,36 +255,51 @@ function readColorset(file: string, name: string, text: string): Found {
     }
   }
   if (light) {
-    return { values: [], unsupported: [skip(undefined, name, `it has a light-appearance entry, which iOS shows in light mode instead of the Any Appearance entry; ${NOT_IMPORTED}`)] };
+    variants.push(skip(undefined, name, `it has a light-appearance entry, which iOS shows in light mode instead of the Any Appearance entry; ${NOT_IMPORTED}`));
+    return { values: [], unsupported: variants };
   }
   if (universal.length !== 1) {
     const why = universal.length === 0
       ? `no entry for every device and appearance (idiom universal, Any Appearance); ${NOT_IMPORTED}`
       : `${universal.length} entries for every device and appearance, so its value is ambiguous; ${NOT_IMPORTED}`;
-    return { values: [], unsupported: [...variants, skip(undefined, name, why)] };
+    variants.push(skip(undefined, name, why));
+    return { values: [], unsupported: variants };
   }
   const i = universal[0]!;
-  const read = entryColor(colors[i] as JsonObject);
+  const read = entryColor((colors[i] as JsonObject)['color']);
   if ('reason' in read) return { values: [], unsupported: [skip(at(i), name, read.reason), ...variants] };
   const line = at(i);
   return { values: [{ type: 'color', value: read.hex, name, file, ...(line === undefined ? {} : { line }) }], unsupported: variants };
 }
 
-/** Every colour set under an `.xcassets` folder, named through the folders that provide a namespace. */
-async function scanColorsets(root: string, files: string[]): Promise<Found & { count: number }> {
+/**
+ * Every colour set under an `.xcassets` folder, named through the folders that provide a namespace. `colorsets` are the
+ * `*.colorset` folders found on disk, whatever they hold (review codex-1, N12); `files` and `links` are the walk's.
+ */
+async function scanColorsets(root: string, colorsets: string[], files: string[], links: string[]): Promise<Found & { count: number }> {
   const present = new Set(files);
-  const namespace = new Map<string, boolean | string>(); // folder → provides a namespace, or why its Contents.json can't be read
+  const linked = new Set(links);
+  // folder → provides a namespace, or why its Contents.json can't be read (so the names below it are unknown, N08)
+  const namespace = new Map<string, boolean | string>();
   const providesNamespace = async (folder: string): Promise<boolean | string> => {
     if (!namespace.has(folder)) {
       const file = `${folder}/Contents.json`;
       let result: boolean | string = false;
-      if (present.has(file)) {
-        try {
-          const json = JSON.parse(await readTextSafe(root, file)) as unknown;
-          const props = isObject(json) ? json['properties'] : undefined;
-          result = isObject(props) && props['provides-namespace'] === true;
-        } catch (err) {
-          result = `${file} can't be read (${(err as Error).message})`;
+      if (linked.has(file)) result = `${file} is a symbolic link`;
+      else if (present.has(file)) {
+        const read = await readAsset(root, file);
+        if ('reason' in read) result = `${file} ${read.reason}`;
+        else {
+          let json: unknown;
+          try {
+            json = JSON.parse(read.text);
+          } catch (err) {
+            json = err;
+          }
+          const parsed = json instanceof Error ? undefined : namespaceSchema.safeParse(json);
+          if (parsed === undefined) result = `${file} is not valid JSON`;
+          else if (!parsed.success) result = `${file} is not in the form Xcode writes (${where(parsed.error.issues[0]!)})`;
+          else result = parsed.data.properties?.['provides-namespace'] === true;
         }
       }
       namespace.set(folder, result);
@@ -238,35 +307,83 @@ async function scanColorsets(root: string, files: string[]): Promise<Found & { c
     return namespace.get(folder)!;
   };
   const out: Found & { count: number } = { values: [], unsupported: [], count: 0 };
-  for (const file of files) {
-    const segs = file.split('/');
+  for (const dir of colorsets) {
+    const segs = dir.split('/');
     const catalog = segs.findIndex((s) => s.endsWith('.xcassets'));
-    if (catalog === -1 || segs.at(-1) !== 'Contents.json' || segs.length < catalog + 3 || !segs.at(-2)!.endsWith('.colorset')) continue;
     out.count++;
-    const setName = segs.at(-2)!.slice(0, -'.colorset'.length);
-    const parts: string[] = [];
-    let unknown: string | undefined;
-    for (let k = catalog + 1; k < segs.length - 2; k++) {
-      const ns = await providesNamespace(segs.slice(0, k + 1).join('/'));
-      if (typeof ns === 'string') unknown ??= ns;
-      else if (ns) parts.push(segs[k]!);
-    }
-    const name = [...parts, setName].join('/');
-    if (unknown !== undefined) {
-      out.unsupported.push(`${file} ${name}: its folder's ${unknown}, so its name is unknown; ${NOT_IMPORTED}`);
-      continue;
-    }
-    let text: string;
+    const setName = segs.at(-1)!.slice(0, -'.colorset'.length);
+    const file = `${dir}/Contents.json`;
     try {
-      text = await readTextSafe(root, file);
+      const parts: string[] = [];
+      let unknown: string | undefined;
+      for (let k = catalog + 1; k < segs.length - 1; k++) {
+        const ns = await providesNamespace(segs.slice(0, k + 1).join('/'));
+        if (typeof ns === 'string') unknown ??= ns;
+        else if (ns) parts.push(segs[k]!);
+      }
+      const name = [...parts, setName].join('/');
+      if (unknown !== undefined) {
+        out.unsupported.push(`${file} ${name}: its folder's ${unknown}, so its name is unknown; ${NOT_IMPORTED}`);
+        continue;
+      }
+      if (linked.has(file)) continue; // listed with the links
+      if (!present.has(file)) {
+        out.unsupported.push(`${dir} ${name}: no Contents.json; ${NOT_IMPORTED}`);
+        continue;
+      }
+      const read = await readAsset(root, file);
+      if ('reason' in read) {
+        out.unsupported.push(`${file} ${name}: ${read.reason}; ${NOT_IMPORTED}`);
+        continue;
+      }
+      const found = readColorset(file, name, read.text);
+      append(out.values, found.values);
+      append(out.unsupported, found.unsupported);
     } catch (err) {
-      out.unsupported.push(`${file} ${name}: can't be read (${(err as Error).message}); ${NOT_IMPORTED}`);
+      // one malformed set is one listed entry; the rest of the scan goes on (N19)
+      out.unsupported.push(`${file} ${setName}: can't be read (${errorCode(err)}); ${NOT_IMPORTED}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * What the shared walker (expandRepoGlobs) leaves out without a word, found by listing the same folders again: a
+ * `*.colorset` folder with no Contents.json (N12), a folder that can't be read, and a Swift file or folder whose name
+ * holds a control character or a backslash, which can't be passed to a tool (N11). Like the walk, it skips SKIP_DIRS,
+ * names that start with a dot (`**` doesn't match them) and links, and never reads a file.
+ */
+interface Unlisted { colorsets: string[]; unreadable: string[]; badNames: string[] }
+async function listUnlisted(root: string): Promise<Unlisted> {
+  const out: Unlisted = { colorsets: [], unreadable: [], badNames: [] };
+  const pending: { rel: string; inCatalog: boolean }[] = [{ rel: '', inCatalog: false }];
+  while (pending.length > 0) {
+    const { rel: dir, inCatalog } = pending.pop()!;
+    let entries: Dirent[];
+    try {
+      entries = await readdir(dir === '' ? root : path.join(root, ...dir.split('/')), { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (dir !== '' && (code === 'EACCES' || code === 'EPERM')) out.unreadable.push(dir);
+      else if (dir === '' || (code !== 'ENOENT' && code !== 'ENOTDIR')) throw err;
       continue;
     }
-    const found = readColorset(file, name, text);
-    out.values.push(...found.values);
-    out.unsupported.push(...found.unsupported);
+    for (const e of entries) {
+      if (e.name.startsWith('.') || SKIP_DIRS.includes(e.name)) continue;
+      const rel = dir === '' ? e.name : `${dir}/${e.name}`;
+      const sendable = isRepoPath(rel);
+      if (e.isDirectory()) {
+        if (!sendable) out.badNames.push(rel);
+        else {
+          if (inCatalog && e.name.endsWith('.colorset')) out.colorsets.push(rel);
+          pending.push({ rel, inCatalog: inCatalog || e.name.endsWith('.xcassets') });
+        }
+      } else if (e.isFile() && e.name.endsWith('.swift') && !sendable) out.badNames.push(rel);
+    }
   }
+  out.colorsets.sort(byCodePoint);
+  out.unreadable.sort(byCodePoint);
+  out.badNames.sort(byCodePoint);
   return out;
 }
 
@@ -281,6 +398,50 @@ interface SwiftScan extends Found {
   runs: number;
 }
 
+/**
+ * The lines of a Swift file as the checker counts them (swift-syntax: LF, CRLF and a lone CR each end a line, and the
+ * end of the file is on the line after the last break), so a reported line must be in 1…lines (N14).
+ */
+async function swiftLines(root: string, file: string): Promise<number> {
+  const { bytes, tooLarge } = await readBytesCapped(root, file, MAX_SWIFT_BYTES);
+  if (tooLarge) throw new Error(`larger than ${MAX_SWIFT_BYTES / 1024 / 1024} MiB`);
+  let lines = 1;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0x0a) lines++;
+    else if (bytes[i] === 0x0d) {
+      lines++;
+      if (bytes[i + 1] === 0x0a) i++;
+    }
+  }
+  return lines;
+}
+
+/** Every line the checker gives for a file lies inside it, or the run's answer is refused. */
+async function checkLines(root: string, files: string[], answer: Record<string, ScanFileAnswer>): Promise<void> {
+  for (const file of files) {
+    const a = answer[file]!;
+    const reported = [...a.values.map((v) => v.line), ...a.skipped.map((s) => s.line), ...(a.syntaxError === undefined ? [] : [a.syntaxError])];
+    if (reported.length === 0) continue;
+    let lines: number;
+    try {
+      lines = await swiftLines(root, file);
+    } catch (err) {
+      throw new IosToolError('checker', `izzy-ds can't read ${file} to check the lines of the Swift checker's answer (${errorCode(err)})`);
+    }
+    const outside = reported.find((n) => n > lines);
+    if (outside !== undefined) {
+      throw new IosToolError('checker', `the Swift checker's answer names line ${outside} of ${file}, which has ${lines} lines`);
+    }
+  }
+}
+
+/** The files of a failed run: the reason once, then at most MAX_FAILED_PATHS paths (N13). */
+function failedRun(files: string[], reason: string): string {
+  const shown = files.slice(0, MAX_FAILED_PATHS).join(', ');
+  const more = files.length > MAX_FAILED_PATHS ? `, and ${files.length - MAX_FAILED_PATHS} more files of this run` : '';
+  return `${plural(files.length, 'Swift file')} ${files.length === 1 ? 'was' : 'were'} not scanned: ${reason}; the files: ${shown}${more}`;
+}
+
 async function scanSwift(root: string, files: string[], deps: IosDeps): Promise<SwiftScan> {
   const out: SwiftScan = { values: [], unsupported: [], counts: new Map(CONTEXTS.map((c) => [c, 0])), disableComments: 0, uikit: [], scanned: 0, runs: 0 };
   if (files.length === 0) return out;
@@ -291,13 +452,18 @@ async function scanSwift(root: string, files: string[], deps: IosDeps): Promise<
     let answer: Record<string, ScanFileAnswer>;
     try {
       answer = readScanResponse(await spawnChecker('scan', ['--request', '-'], deps, root, JSON.stringify(request)), request);
+      await checkLines(root, request.files, answer);
     } catch (err) {
       if (!(err instanceof IosToolError)) throw err;
-      out.unsupported.push(`${plural(request.files.length, 'Swift file')} ${request.files.length === 1 ? 'was' : 'were'} not scanned: ${err.message}`);
+      out.unsupported.push(failedRun(request.files, err.message));
       continue;
     }
     for (const file of request.files) {
       const a = answer[file]!;
+      if (a.error !== undefined) {
+        out.unsupported.push(`${file}: ${a.error}; not scanned`);
+        continue;
+      }
       out.scanned++;
       out.disableComments += a.disableComments;
       if (a.uikitView) out.uikit.push(file);
@@ -333,7 +499,12 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
 
   const links: string[] = [];
   const files = await expandRepoGlobs(root, ['**', '**/.swiftlint.yml'], [], { skipNames: SKIP_DIRS, links });
+  const unlisted = await listUnlisted(root);
   const unsupported: string[] = links.map((l) => `${l}: a symbolic link; not followed`);
+  for (const dir of unlisted.unreadable) unsupported.push(`${dir}: a folder that can't be read; what it holds is not scanned`);
+  for (const name of unlisted.badNames) {
+    unsupported.push(`${JSON.stringify(name)}: its name holds a control character or a backslash, so izzy-ds can't pass it to a tool; not scanned`);
+  }
 
   // Xcode projects and workspaces (a workspace inside a project is the project's own), with their shared schemes.
   const containers = new Map<string, string[]>();
@@ -368,17 +539,24 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
     }
   }
 
-  const sets = await scanColorsets(root, files);
+  const sets = await scanColorsets(root, unlisted.colorsets, files, links);
 
   const swiftFiles: string[] = [];
   for (const f of files.filter((x) => x.endsWith('.swift'))) {
-    const size = (await lstat(path.join(root, ...f.split('/')))).size;
+    let size: number;
+    try {
+      size = (await lstat(path.join(root, ...f.split('/')))).size;
+    } catch (err) {
+      unsupported.push(`${f}: it can't be read (${errorCode(err)}); not scanned`); // gone or unreadable since the walk (N17)
+      continue;
+    }
     if (size > MAX_SWIFT_BYTES) unsupported.push(`${f}: larger than ${MAX_SWIFT_BYTES / 1024 / 1024} MiB; not scanned`);
     else swiftFiles.push(f);
   }
   const swift = await scanSwift(root, swiftFiles, deps);
 
-  unsupported.push(...sets.unsupported, ...swift.unsupported);
+  append(unsupported, sets.unsupported);
+  append(unsupported, swift.unsupported);
   if (swift.uikit.length > 0) {
     unsupported.push(`UIKit views are not checked in v1 (${plural(swift.uikit.length, 'file')}: ${swift.uikit.join(', ')})`);
   }
@@ -391,7 +569,7 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
     lines.push(`- ${md(container)} (shared schemes: ${list === '' ? 'none' : list})`);
   }
   lines.push(
-    "- Schemes Xcode creates automatically aren't stored in the project, so they aren't listed.",
+    '- Shared scheme files found on disk, by name under their project or workspace; schemes Xcode creates automatically are not stored and are not listed.',
     "- Targets aren't listed: izzy-ds can't read project.pbxproj in this version.",
     '',
     '### Strings',
@@ -411,7 +589,13 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
     '- Swift literals per context:',
     ...CONTEXTS.map((c) => `- ${c}: ${swift.counts.get(c)!}`),
     '- Every value not imported is listed with its file, line and reason.',
+    '- Values are read from the source text: a project\'s own type or function named like a framework one (Color, VStack, padding) is read the same way.',
+    '- UIKit view files are found by class name: a class in a file that imports UIKit whose superclass is one of UIKit\'s view or view-controller classes, or is named like one (…View, …ViewController, …Cell, …Control).',
+    '- Files and folders whose name starts with a dot are not read (but .swiftlint.yml), as the check does not read them with its default iOS source glob `**/*.swift`.',
   );
 
-  return { platform: 'ios', markdown: `${lines.join('\n')}\n`, values: [...sets.values, ...swift.values], unsupported };
+  const values: ImportedValue[] = [];
+  append(values, sets.values);
+  append(values, swift.values);
+  return { platform: 'ios', markdown: `${lines.join('\n')}\n`, values, unsupported };
 }

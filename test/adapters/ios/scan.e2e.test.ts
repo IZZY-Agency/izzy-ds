@@ -1,6 +1,7 @@
 // The iOS adoption scan with the real checker (Plan 5 Task 9). Mac only, behind IZZY_DS_IOS_E2E=1, with the checker
-// from native-dist/ios or IZZY_DS_IOS_CHECKER (a binary built from this branch), as the source stage's e2e does.
-import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+// IZZY_DS_IOS_CHECKER names (a binary built from this branch) or, when it is unset, the one in native-dist/ios.
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { defaultIosDeps, type IosDeps } from '../../../src/adapters/ios/deps.js';
@@ -12,7 +13,8 @@ import { digestTree } from './scan-support.js';
 import { CHECKER, RULES } from './source/support.js';
 
 const E2E = process.env.IZZY_DS_IOS_E2E === '1';
-const checkerSource = existsSync(CHECKER_BIN) ? path.resolve(CHECKER_BIN) : process.env.IZZY_DS_IOS_CHECKER;
+// an explicitly given checker wins over an installed one (review codex-1, N26)
+const checkerSource = process.env.IZZY_DS_IOS_CHECKER ?? (existsSync(CHECKER_BIN) ? path.resolve(CHECKER_BIN) : undefined);
 const ready = E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource);
 if (E2E && !ready) {
   console.warn(`scan.e2e skipped: needs macOS and a checker binary (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER); platform ${process.platform}, checker ${checkerSource ?? 'unset'}`);
@@ -39,6 +41,18 @@ describe.runIf(ready)('the iOS adoption scan with the real checker (IZZY_DS_IOS_
     return root;
   }
 
+  it("the real checker's whole answer for the fixture is the recorded answer scan.test.ts uses", () => {
+    const root = fixture();
+    const recorded = JSON.parse(readFileSync('test/fixtures/ios/scan-recorded/checker-scan.json', 'utf8')) as { files: Record<string, unknown> };
+    // the request names the files as the disk spells them; the recorded keys are NFC
+    const files = Object.keys(recorded.files).map((f) => f.normalize('NFC'));
+    const request = { version: 1, root: realpathSync(root), files };
+    const out = execFileSync(checkerSource!, ['scan', '--request', '-'], { input: JSON.stringify(request), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const answer = JSON.parse(out) as { version: number; files: Record<string, unknown> };
+    const normalised = { ...answer, files: Object.fromEntries(Object.entries(answer.files).map(([k, v]) => [k.normalize('NFC'), v])) };
+    expect(normalised).toEqual(recorded);
+  });
+
   it('reads .padding(13) as 13px at its line, matches the recorded answer, writes nothing and spawns only the checker', async () => {
     const root = fixture();
     const before = digestTree(root);
@@ -55,6 +69,7 @@ describe.runIf(ready)('the iOS adoption scan with the real checker (IZZY_DS_IOS_
     ]);
     expect(s.unsupported).toContain('App/ContentView.swift:11 -4: a negative number; not imported');
     expect(s.markdown).toContain('- swiftlint:disable comments: 2');
+    expect(s.unsupported).toContain("App/Legacy/Latin1.swift: it isn't valid UTF-8; not scanned");
   });
 
   it('real-world files: CRLF and multi-byte text before a literal, a file that does not parse, a large file, a linked folder', async () => {

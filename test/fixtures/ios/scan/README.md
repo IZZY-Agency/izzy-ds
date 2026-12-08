@@ -19,11 +19,12 @@ Test inputs for `test/adapters/ios/scan.test.ts` and `scan.e2e.test.ts` (Plan 5 
   `test/fixtures/ios/detect/ios-app/ios/App.xcodeproj/project.pbxproj`. `xcshareddata/xcschemes/*.xcscheme` files and
   `contents.xcworkspacedata` are minimal: the scan lists them by path only.
 - `App/*.swift`, `App/Legacy/CardView.swift`: the Swift literals the checker's `scan` reads; `App/Écran Test.swift`
-  (written with a precomposed `É`) is a name with a space and a non-ASCII letter.
+  (written with a precomposed `É`) is a name with a space and a non-ASCII letter; `App/Legacy/Latin1.swift` is saved
+  as Latin-1 (the byte 0xE9), so it is not valid UTF-8 and the checker answers it with `error`.
 - `App/Localizable.xcstrings`, `App/Legacy/en.lproj/Localizable.strings`, `.swiftlint.yml`: listed in the markdown or
   in `unsupported`.
 
-`../scan-recorded/checker-scan.json` is the real checker's `scan` answer for the three Swift files above (built from
+`../scan-recorded/checker-scan.json` is the real checker's `scan` answer for the four Swift files above (built from
 this branch with `swift build -c release`, run with `scan --request -`), keys and values unchanged, non-ASCII escaped.
 Excluded folders (`.build`, `DerivedData`, `Pods`, `node_modules`, `.izzy-ds`), a linked folder, a file over 16 MiB and
 1203 generated files are made by the tests in their temp copies, because `.gitignore` keeps some of them out of git.

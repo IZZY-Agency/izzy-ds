@@ -1,7 +1,7 @@
 // The iOS adoption scan (Plan 5 Task 9). Every case runs on a copy of test/fixtures/ios/scan (test inputs) with a fake
 // Exec that answers the checker's `scan` with test/fixtures/ios/scan-recorded/checker-scan.json, the real checker's
 // answer for the fixture's Swift files; so the file runs on Linux. The real checker runs in scan.e2e.test.ts.
-import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { scanIos, SCAN_CHUNK } from '../../../src/adapters/ios/scan.js';
@@ -17,7 +17,8 @@ const RECORDED = JSON.parse(readFileSync(path.resolve('test/fixtures/ios/scan-re
   files: Record<string, unknown>;
 };
 const ECRAN = 'App/Écran Test.swift';
-const SWIFT_FILES = ['App/ContentView.swift', ECRAN, 'App/Legacy/CardView.swift'].sort();
+const LATIN1 = 'App/Legacy/Latin1.swift';
+const SWIFT_FILES = ['App/ContentView.swift', ECRAN, 'App/Legacy/CardView.swift', LATIN1].sort();
 
 function copyFixture(): string {
   const root = tempDir('izzy-ds-ios-scan-');
@@ -105,7 +106,10 @@ describe('scanIos', () => {
     ]);
     expect(reason('Wide')).toEqual([expect.stringMatching(/:3 Wide: red "256" is outside 0-255; not imported$/)]);
     expect(reason('Numbers')).toEqual([expect.stringMatching(/:3 Numbers: red 255 is outside 0-1; not imported$/)]);
-    expect(reason('Themed')).toEqual([expect.stringMatching(/Themed: it has a light-appearance entry, which iOS shows in light mode instead of the Any Appearance entry; not imported$/)]);
+    expect(reason('Themed')).toEqual([
+      expect.stringMatching(/:15 Themed \(luminosity light\): an appearance variant; .*not imported$/),
+      expect.stringMatching(/Themed: it has a light-appearance entry, which iOS shows in light mode instead of the Any Appearance entry; not imported$/),
+    ]);
     expect(reason('Broken')).toEqual([expect.stringMatching(/^App\/Assets\.xcassets\/Broken\.colorset\/Contents\.json Broken: not valid JSON .*not imported$/)]);
     expect(s.markdown).toContain('- Colour sets: 15 (6 imported)');
   });
@@ -134,7 +138,7 @@ describe('scanIos', () => {
     expect(s.markdown).toContain('- App/App.xcodeproj (shared schemes: App)');
     expect(s.markdown).toContain('- Tools/My Tool.xcodeproj (shared schemes: none)');
     expect(s.markdown).not.toContain('project.xcworkspace');
-    expect(s.markdown).toContain("Schemes Xcode creates automatically aren't stored in the project, so they aren't listed.");
+    expect(s.markdown).toContain('- Shared scheme files found on disk, by name under their project or workspace; schemes Xcode creates automatically are not stored and are not listed.');
     expect(s.markdown).toContain("Targets aren't listed: izzy-ds can't read project.pbxproj in this version.");
     expect(calls.every((c) => c.file.endsWith('izzy-ds-swift-check'))).toBe(true);
   });
@@ -169,7 +173,7 @@ describe('scanIos', () => {
     for (let i = 0; i < 1203; i++) writeFileSync(path.join(root, 'Many', `F${String(i).padStart(4, '0')}.swift`), '// test input\n');
     const { exec, calls } = checker();
     const s = await scanIos(root, deps(exec));
-    expect(calls.map((c) => (JSON.parse(c.input!) as { files: string[] }).files.length)).toEqual([500, 500, 206]);
+    expect(calls.map((c) => (JSON.parse(c.input!) as { files: string[] }).files.length)).toEqual([500, 500, 207]);
     expect(s.markdown).toContain('- Swift files scanned: 1206 (in 3 checker runs of at most 500 files)');
   });
 
@@ -196,9 +200,187 @@ describe('scanIos', () => {
     const { exec } = checker(answer as (req: { version: number; root: string; files: string[] }) => unknown);
     const s = await scanIos(copyFixture(), deps(exec));
     expect(s.values.filter((v) => v.file.endsWith('.swift'))).toEqual([]);
-    const note = s.unsupported.find((u) => u.startsWith('3 Swift files were not scanned: '));
+    const note = s.unsupported.find((u) => u.startsWith('4 Swift files were not scanned: '));
     expect(note).toMatch(why);
     expect(s.values.some((v) => v.name === 'Brand/Accent')).toBe(true);
+  });
+
+  // review codex-1 (test inputs written into the temp copy)
+
+  const colorset = (root: string, rel: string, json: unknown) => {
+    mkdirSync(path.join(root, rel), { recursive: true });
+    writeFileSync(path.join(root, rel, 'Contents.json'), typeof json === 'string' ? json : JSON.stringify(json, null, 2));
+  };
+  const srgb = (r: string) => ({ 'color-space': 'srgb', components: { red: r, green: '0.000', blue: '0.000', alpha: '1.000' } });
+  const setsOf = (s: { values: { name?: string }[] }) => s.values.filter((v) => v.name !== undefined).map((v) => v.name);
+
+  it('N06: a gamut-qualified entry is never the universal one, and a light set keeps its variants', async () => {
+    const root = copyFixture();
+    const cat = 'App/Assets.xcassets';
+    colorset(root, `${cat}/Gamut.colorset`, { colors: [
+      { idiom: 'universal', 'display-gamut': 'sRGB', color: srgb('0.500') },
+      { idiom: 'universal', 'display-gamut': 'display-P3', color: srgb('0.600') },
+    ] });
+    const { exec } = checker();
+    const s = await scanIos(root, deps(exec));
+    expect(setsOf(s)).not.toContain('Gamut');
+    const gamut = s.unsupported.filter((u) => u.startsWith(`${cat}/Gamut.colorset/`));
+    expect(gamut).toEqual([
+      expect.stringMatching(/:3 Gamut \(display-gamut sRGB\): a display-gamut variant; .*not imported$/),
+      expect.stringMatching(/:16 Gamut \(display-gamut display-P3\): a display-gamut variant; .*not imported$/),
+      expect.stringMatching(/ Gamut: no entry for every device and appearance .*not imported$/),
+    ]);
+  });
+
+  it('N08: a namespace folder whose Contents.json is a link, invalid or too large makes the names below it unknown', async () => {
+    const root = copyFixture();
+    const cat = 'App/Assets.xcassets';
+    for (const [folder, make] of [
+      ['Linked', (f: string) => symlinkSync(path.join(root, cat, 'Brand/Contents.json'), f)],
+      ['Invalid', (f: string) => writeFileSync(f, '{')],
+      ['Big', (f: string) => writeFileSync(f, `{"properties":{"provides-namespace":true},"pad":"${'x'.repeat(1024 * 1024)}"}`)],
+    ] as const) {
+      mkdirSync(path.join(root, cat, folder));
+      make(path.join(root, cat, folder, 'Contents.json'));
+      colorset(root, `${cat}/${folder}/Tone.colorset`, { colors: [{ idiom: 'universal', color: srgb('0.500') }] });
+    }
+    const { exec } = checker();
+    const s = await scanIos(root, deps(exec));
+    expect(setsOf(s).filter((n) => n!.endsWith('Tone'))).toEqual([]);
+    for (const folder of ['Linked', 'Invalid', 'Big']) {
+      expect(s.unsupported.filter((u) => u.startsWith(`${cat}/${folder}/Tone.colorset`))).toEqual([
+        expect.stringMatching(/so its name is unknown; not imported$/),
+      ]);
+    }
+    expect(s.markdown).toContain('- Colour sets: 18 (6 imported)');
+  });
+
+  it('N12: a colour-set folder without a readable Contents.json is counted and listed', async () => {
+    const root = copyFixture();
+    const cat = 'App/Assets.xcassets';
+    mkdirSync(path.join(root, cat, 'Empty.colorset'));
+    mkdirSync(path.join(root, cat, 'Other.colorset'));
+    writeFileSync(path.join(root, cat, 'Other.colorset', 'notes.txt'), 'test input\n');
+    const { exec } = checker();
+    const s = await scanIos(root, deps(exec));
+    expect(s.unsupported).toContain(`${cat}/Empty.colorset Empty: no Contents.json; not imported`);
+    expect(s.unsupported).toContain(`${cat}/Other.colorset Other: no Contents.json; not imported`);
+    expect(s.markdown).toContain('- Colour sets: 17 (6 imported)');
+  });
+
+  it('N19: a field of the wrong type is one listed entry and the scan goes on', async () => {
+    const root = copyFixture();
+    const cat = 'App/Assets.xcassets';
+    colorset(root, `${cat}/Odd.colorset`, '{"colors":[{"idiom":"universal","locale":{"toString":null},"color":{"color-space":"srgb","components":{"red":"0.5","green":"0","blue":"0","alpha":"1"}}}]}');
+    colorset(root, `${cat}/Odd2.colorset`, '{"colors":[{"idiom":"universal","color":{"color-space":{"toString":null},"components":{}}}]}');
+    const { exec } = checker();
+    const s = await scanIos(root, deps(exec));
+    expect(s.unsupported.filter((u) => u.startsWith(`${cat}/Odd.colorset/`))).toEqual([
+      expect.stringMatching(/:1 Odd: an entry whose fields aren't the types Xcode writes \(at locale: .*\); not imported$/),
+      expect.stringMatching(/ Odd: no entry for every device and appearance .*not imported$/),
+    ]);
+    expect(s.unsupported.filter((u) => u.startsWith(`${cat}/Odd2.colorset/`))).toEqual([
+      expect.stringMatching(/:1 Odd2: a colour whose fields aren't the types Xcode writes \(at color-space: .*\); not imported$/),
+    ]);
+    expect(setsOf(s)).toContain('Brand/Accent');
+  });
+
+  it('N20: a Contents.json over 1 MiB or not valid UTF-8 is listed, and 200,000 skips are all listed', async () => {
+    const root = copyFixture();
+    const cat = 'App/Assets.xcassets';
+    colorset(root, `${cat}/Huge.colorset`, `{"colors":[],"pad":"${'x'.repeat(1024 * 1024)}"}`);
+    mkdirSync(path.join(root, cat, 'Latin.colorset'));
+    writeFileSync(path.join(root, cat, 'Latin.colorset/Contents.json'), Buffer.from('{"colors":[],"info":"caf\xe9"}', 'latin1'));
+    const many = Array.from({ length: 200_000 }, (_, i) => ({ line: i + 1, reason: 'a negative number; not imported', snippet: '-4' }));
+    writeFileSync(path.join(root, 'App/ContentView.swift'), `// test input\n${'let a = 1\n'.repeat(200_000)}`);
+    const { exec } = checker((req) => ({ version: 1, files: { ...recordedFiles(req), 'App/ContentView.swift': { ...EMPTY_FILE, skipped: many } } }));
+    const s = await scanIos(root, deps(exec));
+    expect(s.unsupported).toContain(`${cat}/Huge.colorset/Contents.json Huge: larger than 1 MiB; not imported`);
+    expect(s.unsupported).toContain(`${cat}/Latin.colorset/Contents.json Latin: not valid UTF-8; not imported`);
+    expect(s.unsupported.filter((u) => u.startsWith('App/ContentView.swift:') && u.endsWith('-4: a negative number; not imported'))).toHaveLength(200_000);
+  }, 60_000);
+
+  it('N11: a Swift file whose name holds a control character, and an unreadable folder, are listed; dot folders are not read', async () => {
+    const root = copyFixture();
+    writeFileSync(path.join(root, 'App', 'Two\nLines.swift'), '// test input\n');
+    mkdirSync(path.join(root, '.sources'));
+    writeFileSync(path.join(root, '.sources', 'View.swift'), '// test input\n');
+    mkdirSync(path.join(root, 'Locked'));
+    writeFileSync(path.join(root, 'Locked', 'View.swift'), '// test input\n');
+    chmodSync(path.join(root, 'Locked'), 0o000);
+    try {
+      const { exec, calls } = checker();
+      const s = await scanIos(root, deps(exec));
+      expect(s.unsupported).toContain(`${JSON.stringify('App/Two\nLines.swift')}: its name holds a control character or a backslash, so izzy-ds can't pass it to a tool; not scanned`);
+      const sent = JSON.parse(calls[0]!.input!) as { files: string[] };
+      expect(sent.files.some((f) => f.startsWith('.sources/') || f.startsWith('Locked/'))).toBe(false);
+      if (process.getuid?.() !== 0) expect(s.unsupported).toContain('Locked: a folder that can\'t be read; what it holds is not scanned');
+      expect(s.markdown).toContain('- Files and folders whose name starts with a dot are not read (but .swiftlint.yml), as the check does not read them with its default iOS source glob `**/*.swift`.');
+    } finally {
+      chmodSync(path.join(root, 'Locked'), 0o755);
+    }
+  });
+
+  it('N13: a failed run names its files: the reason once, then at most 20 paths', async () => {
+    const root = copyFixture();
+    mkdirSync(path.join(root, 'Many'));
+    for (let i = 0; i < 25; i++) writeFileSync(path.join(root, 'Many', `F${String(i).padStart(2, '0')}.swift`), '// test input\n');
+    const { exec } = checker(() => 'izzy');
+    const s = await scanIos(root, deps(exec));
+    const note = s.unsupported.find((u) => u.startsWith('29 Swift files were not scanned: '))!;
+    const sent = [...SWIFT_FILES, ...Array.from({ length: 25 }, (_, i) => `Many/F${String(i).padStart(2, '0')}.swift`)].sort();
+    expect(note.normalize('NFC')).toMatch(/not JSON/);
+    expect(note.normalize('NFC').endsWith(`; the files: ${sent.slice(0, 20).map((f) => f.normalize('NFC')).join(', ')}, and 9 more files of this run`)).toBe(true);
+  });
+
+  it.each([
+    ['a value past the last line', { values: [{ type: 'dimension', context: 'spacing', line: 3, value: '8px' }] }],
+    ['a skip past the last line', { skipped: [{ line: 3, reason: 'r; not imported', snippet: '-4' }] }],
+    ['a syntax error past the end', { syntaxError: 3 }],
+  ])('N14: %s rejects the run', async (_, answer) => {
+    const root = copyFixture();
+    // test input: one line with CRLF; the checker can place an error at line 2 (the end of the file), never at line 3
+    writeFileSync(path.join(root, 'App/One.swift'), 'let a = 1\r\n');
+    const { exec } = checker((req) => ({ version: 1, files: { ...recordedFiles(req), 'App/One.swift': { ...EMPTY_FILE, ...answer } } }));
+    const s = await scanIos(root, deps(exec));
+    expect(s.unsupported.find((u) => u.startsWith('5 Swift files were not scanned: '))).toMatch(/line 3 of App\/One\.swift, which has 2 lines/);
+    expect(s.values.filter((v) => v.file.endsWith('.swift'))).toEqual([]);
+  });
+
+  it('N14: the last line, with or without a final newline, and a lone CR, are inside the file', async () => {
+    const root = copyFixture();
+    writeFileSync(path.join(root, 'App/A.swift'), 'let a = 1\r\nlet b = 2'); // test input: 2 lines, no final newline
+    writeFileSync(path.join(root, 'App/B.swift'), 'let a = 1\rlet b = 2\n'); // test input: a lone CR, 3 lines with the end
+    const { exec } = checker((req) => ({ version: 1, files: { ...recordedFiles(req),
+      'App/A.swift': { ...EMPTY_FILE, values: [{ type: 'dimension', context: 'spacing', line: 2, value: '8px' }] },
+      'App/B.swift': { ...EMPTY_FILE, syntaxError: 3 } } }));
+    const s = await scanIos(root, deps(exec));
+    expect(s.values).toContainEqual({ type: 'dimension', value: '8px', file: 'App/A.swift', line: 2 });
+    expect(s.unsupported).toContain("App/B.swift:3: the file doesn't parse (a syntax error here); no value read from it");
+  });
+
+  it('N17, N18: a file the checker could not read or decode is listed, and the rest of its run is kept', async () => {
+    const { exec } = checker();
+    const s = await scanIos(copyFixture(), deps(exec));
+    expect(s.unsupported).toContain(`${LATIN1}: it isn't valid UTF-8; not scanned`);
+    expect(s.values).toContainEqual({ type: 'dimension', value: '13px', file: 'App/ContentView.swift', line: 8 });
+    expect(s.markdown).toContain('- Swift files scanned: 3 (in 1 checker run of at most 500 files)');
+  });
+
+  it.runIf(process.getuid?.() !== 0)('N17: a file whose size can not be read is listed and the scan goes on', async () => {
+    const root = copyFixture();
+    // test input: a folder that can be listed but not entered, so the file's name is known and its lstat fails
+    mkdirSync(path.join(root, 'Partly'));
+    writeFileSync(path.join(root, 'Partly', 'View.swift'), '// test input\n');
+    chmodSync(path.join(root, 'Partly'), 0o644);
+    try {
+      const { exec } = checker();
+      const s = await scanIos(root, deps(exec));
+      expect(s.unsupported).toContain("Partly/View.swift: it can't be read (EACCES); not scanned");
+      expect(s.values.some((v) => v.name === 'Brand/Accent')).toBe(true);
+    } finally {
+      chmodSync(path.join(root, 'Partly'), 0o755);
+    }
   });
 
   it('is read-only: the tree digest is equal before and after, with no exclusions', async () => {
