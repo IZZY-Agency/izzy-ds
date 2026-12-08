@@ -726,4 +726,12 @@ describe('adopt is a built command', () => {
     expect(adopt?.options.map((o) => o.long)).toEqual(expect.arrayContaining(['--wire', '--propose', '--import', '--home', '--level', '--reason']));
     expect(program.commands.some((c) => c.name() === 'scan')).toBe(false);
   });
+
+  // issue #97 finding 8: a scope at observe moves up with --baseline, which records the findings; --help says so
+  it("--help says that --level doesn't take a scope from observe, --baseline does", () => {
+    const adopt = buildProgram().commands.find((c) => c.name() === 'adopt')!;
+    const level = adopt.options.find((o) => o.long === '--level')!;
+    expect(level.description).toContain('a scope at observe is raised with --baseline');
+    expect(adopt.helpInformation().replace(/\s+/g, ' ')).toContain('a scope at observe is raised with --baseline');
+  });
 });

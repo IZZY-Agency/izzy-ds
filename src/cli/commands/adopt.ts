@@ -302,7 +302,7 @@ export function register(program: Command): void {
     .option('--import', 'plan the project setup, every level at observe (after the wire plan is applied)')
     .option('--home <url#ref>', "plan the setup of a consumer of that home's release")
     .option('--baseline', `plan recording today's findings in .izzy-ds/baseline.json and moving every scope at observe to baseline; runs the whole check, so rendered options run the project's build, which writes its output`)
-    .option('--level <scope=level>', 'plan changing one level (scope core, web, ios or android); a raise takes one step, and only when the scope is ready')
+    .option('--level <scope=level>', 'plan changing one level (scope core, web, ios or android); a raise takes one step, and only when the scope is ready; a scope at observe is raised with --baseline')
     .option('--reason <text>', `${phasesTaking('reason')}: "<who decided>: <why>"`)
     .option('--agents <list>', `${phasesTaking('agents')}: agents to wire: claude-code, codex, cursor`)
     .option('--platforms <list>', `${phasesTaking('platforms')}: platforms: web, ios, android (default: the detected ones)`)
