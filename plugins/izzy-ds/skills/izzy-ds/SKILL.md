@@ -68,7 +68,7 @@ Every row is built. Run a command as the hard rules say.
 | `migrate` | Plans moving `.izzy-ds/config.json` and the specs under `specs/` to the formats this version reads. This version reads only the first format of each, so on today's files it plans nothing, and it refuses a file a newer izzy-ds made. No playbook uses it. |
 | `remove` | Plans removing izzy-ds from the project: undoes its edits, deletes its files, empties its blocks; the config, tokens and outputs stay as project files. It prints the whole diff. `apply` asks the developer to type `remove` in a terminal; never pass `--yes` for them. No playbook uses it. |
 | `web update-screenshots` | Records the screenshots the rendered stage compares. It runs on linux only. Used by the new-component playbook. |
-| `tools fetch android` | Downloads the pinned tools the Android checks run (detekt and its rule sets) into the per-user cache, checking each file's sha256. `--all` also fetches the optional packs. There is no Android check in this version yet, so no playbook uses it. |
+| `tools fetch android` | Downloads the pinned tools of the Android checks, which are not in this version, into the per-user cache and checks each file's sha256. `--all` also fetches the optional packs. No playbook uses it. |
 
 The hook command the agent hooks run is a silent stub in this version: it exits 0 and prints nothing, so it checks nothing and never blocks an edit.
 
