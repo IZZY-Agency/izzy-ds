@@ -239,13 +239,27 @@ function codeSpan(s: string): string {
 }
 
 /**
+ * The prefix every custom property the scan found shares, `izzy` for `--izzy-color-ink` and `--izzy-space-2`, or null:
+ * when there is none, when one has no prefix of its own (`--izzy`), or when two differ. Only a prefix a config takes
+ * (a lowercase letter, then letters and digits) counts.
+ */
+export function sharedCustomPropertyPrefix(scan: Pick<ScanResult, 'sections'>): string | null {
+  const names = scan.sections.flatMap((s) => s.values).flatMap((v) => (v.name?.startsWith('--') === true ? [v.name] : []));
+  const prefixes = new Set(names.map((n) => /^--([a-z][a-z0-9]*)-./.exec(n)?.[1] ?? null));
+  const [only] = prefixes;
+  return prefixes.size === 1 && only !== undefined ? only : null;
+}
+
+/**
  * The adoption report (spec §9.2 step 1), in this order: the title and the line that says what ran, platforms, product
  * and design files, the raw values per file, one section per scanned platform holding its adapter's markdown verbatim
  * (where tokens live today, the i18n setup and existing accessibility tests are that markdown's contract, Plans 4–6),
  * what isn't checked (spec §7.1a) and the next step. Every path and value from the repo is escaped as inline markdown.
- * `cli` is the pinned izzy-ds prefix (Task 2's cliCommand).
+ * `cli` is the pinned izzy-ds prefix (Task 2's cliCommand). `defaultPrefix` is the token prefix `adopt --import` takes
+ * with no --prefix (setup's defaultPrefix; null when it can't derive one): when the scanned custom properties all share
+ * another prefix, the next steps say so and name --prefix (issue #97 finding 5).
  */
-export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string): string {
+export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string, defaultPrefix?: string | null): string {
   const md = markdownText;
   const out: string[] = [];
   // A version or date is mid-sentence, so markdownInline's line-start escapes (`0\.1.0`) would only show; one with
@@ -321,6 +335,14 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   else out.push(...unsupported);
   out.push('');
 
-  out.push('## Next steps', '', `- Run ${codeSpan(`${cli} adopt --propose`)} to propose tokens from these values.`, '');
+  out.push('## Next steps', '', `- Run ${codeSpan(`${cli} adopt --propose`)} to propose tokens from these values.`);
+  const shared = sharedCustomPropertyPrefix(scan);
+  if (shared !== null && defaultPrefix !== undefined && shared !== defaultPrefix) {
+    const now = defaultPrefix === null
+      ? `${codeSpan(`${cli} adopt --import`)} can't derive a token prefix here`
+      : `By default, ${codeSpan(`${cli} adopt --import`)} names the generated ones ${codeSpan(`--${defaultPrefix}-…`)}`;
+    out.push(`- The custom properties this scan found all start with ${codeSpan(`--${shared}-`)}. ${now}: to keep ${codeSpan(`--${shared}-…`)}, give it ${codeSpan(`--prefix ${shared}`)}.`);
+  }
+  out.push('');
   return out.join('\n');
 }

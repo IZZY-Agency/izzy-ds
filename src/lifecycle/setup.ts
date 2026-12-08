@@ -122,7 +122,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
 // were generated with, which only the token registry records; setup never derives another for it, since every
 // generated name (a web custom property above all) would change under the team's aliases. Only a project with no
 // tokens yet gets `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
-async function defaultPrefix(root: string, packageDir: string): Promise<string> {
+export async function defaultPrefix(root: string, packageDir: string): Promise<string> {
   let recorded: string | undefined;
   try {
     recorded = (await loadRegistry(root)).prefix;

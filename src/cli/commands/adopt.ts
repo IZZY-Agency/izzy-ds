@@ -40,7 +40,7 @@ import { PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.j
 import { assertRepoTop } from '../../lifecycle/repo-top.js';
 import { A11Y_LEVELS } from '../../lifecycle/scaffold-flags.js';
 import { ADOPT_PHASES, flagOf, phasesTaking, proposalRoute, setupLine } from '../../lifecycle/adopt/phases.js';
-import { planSetup } from '../../lifecycle/setup.js';
+import { defaultPrefix, planSetup } from '../../lifecycle/setup.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
 import { nextLines, noteLine, printedTexts, report } from './init.js';
@@ -133,7 +133,10 @@ async function scanPhase(root: string, io: CommandIO, adapters: readonly Adapter
   const packageDir = await packageDirOf(root);
   // D06: the saved report travels with the repository, so it holds the stored form (cliCommand: no checkout path); the
   // terminal line is the reader's form (printedCli), which names this root where the reader needs it
-  const report = renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot));
+  // the prefix adopt --import would take with no --prefix (issue #97 finding 5), or null where it can't derive one: the
+  // read-only scan only advises on it, so a registry or package.json it can't read never stops the report
+  const prefix = await defaultPrefix(root, packageDir).catch(() => null);
+  const report = renderAdoptionReport(scan, kitVersion(deps.pkgRoot), io.today(), await cliCommand(root, packageDir, deps.pkgRoot), prefix);
   await assertOwnPath(root, REPORT_PATH, 'file', 'writes the adoption report'); // review D01: just before the write
   await writeFileSafe(root, REPORT_PATH, report);
   io.out(line(`Read ${await readerPath(root, deps.cwd, REPORT_PATH)}, then run ${await printedCli(root, packageDir, deps.pkgRoot, deps.cwd)} adopt --propose`));

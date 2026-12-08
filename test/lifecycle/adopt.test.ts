@@ -117,6 +117,24 @@ const stub = (platform: 'web' | 'ios' | 'android', init: Parameters<typeof lifec
 const planOf = (r: Repo) => readPlan(r.root);
 
 describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
+  // issue #97 finding 5: the default prefix doesn't change (package.json's name, here adopt-fixture); the report says so
+  // when every custom property the scan found shares another prefix, and names --prefix. The names are test inputs.
+  it('names --prefix when every scanned custom property shares a prefix other than the default one', async () => {
+    const report = async (names: string[], pkg = PKG) => {
+      const r = repo({ 'package.json': pkg });
+      const values = names.map((name, i) => ({ type: 'color' as const, value: '#3366ff', name, file: 'src/app.css', line: i + 1 }));
+      const o = io(r.root, r.env);
+      expect(await adoptCommand({}, o, { adapters: [stub('web', { detect: true, scan: { values } })] })).toBe(0);
+      return read(r.root, REPORT_PATH);
+    };
+    const line = (rest: string) => `- The custom properties this scan found all start with \`--izzy-\`. ${rest}: to keep \`--izzy-…\`, give it \`--prefix izzy\`.`;
+    expect(await report(['--izzy-color-ink', '--izzy-space-2'])).toContain(line(`By default, \`npx izzy-ds@${VERSION} adopt --import\` names the generated ones \`--adoptfixture-…\``));
+    expect(await report(['--izzy-color-ink'], JSON.stringify({ private: true }))).toContain(line(`\`npx izzy-ds@${VERSION} adopt --import\` can't derive a token prefix here`));
+    for (const names of [['--izzy-color-ink', '--brand-space-2'], ['--adoptfixture-color-ink'], ['--izzy'], ['$izzy-color'], []]) {
+      expect(await report(names), names.join(' ')).not.toContain('--prefix');
+    }
+  });
+
   it('writes only the adoption report, and names the pinned adopt --propose in the report and the printed line', async () => {
     const r = repo({ 'src/app.css': ':root { --brand: #3366ff; }\n' });
     const before = digestTree(r.root);
