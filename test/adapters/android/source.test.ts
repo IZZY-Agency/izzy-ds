@@ -1,0 +1,733 @@
+// The Android source stage (Plan 6 Task 8) with a fake runner: detekt and Gradle are never started here. The runner
+// writes canned SARIF and Lint XML to the paths the stage asks for, and answers `java -version` with a banner. The
+// cached tools are small files pinned by their own digests (a test seam, `SourceDeps.tools`), so verifiedToolPath runs
+// for real. The real-engine run is test/adapters/android/source.real.test.ts.
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
+import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
+import type { JavaCandidate } from '../../../src/adapters/android/java.js';
+import { javaLauncherName } from '../../../src/adapters/android/java.js';
+import { androidOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
+import { renderDetektYaml } from '../../../src/adapters/android/detekt-config.js';
+import { detektArgs, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
+import { COMPOSE_LINTS_IDS } from '../../../src/adapters/android/suppressions.js';
+import { ANDROID_EXTERNAL_TOOLS, type Engine, type ExternalTool } from '../../../src/adapters/android/tools.js';
+import type { AdapterContext } from '../../../src/core/adapter.js';
+import type { Config } from '../../../src/core/config.js';
+import { NativeIntegrityError } from '../../../src/core/native.js';
+import type { Registry, RegistryToken } from '../../../src/core/registry.js';
+import { sha256 } from '../../../src/core/safe-fs.js';
+import type { CheckScope, } from '../../../src/core/seams.js';
+import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
+import { tempDir } from '../../helpers/temp.js';
+import { androidConfig, fixtureRoles } from './fixtures.js';
+
+let root: string;
+let cache: string;
+let jdk: string;
+beforeEach(() => {
+  root = realpathSync(tempDir('izzy-android-source-'));
+  cache = realpathSync(tempDir('izzy-android-source-cache-'));
+  jdk = realpathSync(tempDir('izzy-android-source-jdk-'));
+});
+afterEach(() => {
+  for (const d of [root, cache, jdk]) rmSync(d, { recursive: true, force: true });
+});
+
+function write(rel: string, text: string, base = root): void {
+  mkdirSync(path.dirname(path.join(base, rel)), { recursive: true });
+  writeFileSync(path.join(base, rel), text);
+}
+
+// Test inputs: tiny stand-ins for the pinned JARs, each pinned by its own digest, so verifiedToolPath checks real files.
+const TOOLS: ExternalTool[] = ANDROID_EXTERNAL_TOOLS.map((t) => {
+  const bytes = Buffer.from(`test input: ${t.id} ${t.engine} ${t.version}`);
+  return { ...t, file: `fake-${t.file}`, size: bytes.length, sha256: sha256(bytes) };
+});
+const bytesOf = (t: ExternalTool) => Buffer.from(`test input: ${t.id} ${t.engine} ${t.version}`);
+function cacheTools(filter: (t: ExternalTool) => boolean = () => true): void {
+  mkdirSync(path.join(cache, 'tools'), { recursive: true, mode: 0o700 });
+  chmodSync(cache, 0o700);
+  chmodSync(path.join(cache, 'tools'), 0o700);
+  for (const t of TOOLS.filter(filter)) writeFileSync(path.join(cache, 'tools', t.file), bytesOf(t));
+}
+const toolPath = (id: ExternalTool['id'], engine: Engine) => path.join(cache, 'tools', TOOLS.find((t) => t.id === id && t.engine === engine)!.file);
+const V1_CLI = () => toolPath('detekt-cli', 'v1');
+const V2_CLI = () => toolPath('detekt-cli', 'v2');
+
+function makeJdk(): string {
+  const bin = path.join(jdk, 'bin', javaLauncherName());
+  mkdirSync(path.dirname(bin), { recursive: true });
+  writeFileSync(bin, '#!/bin/sh\nexit 1\n'); // never run: the fake runner answers for it
+  chmodSync(bin, 0o755);
+  return realpathSync(bin);
+}
+
+// A detekt SARIF report in the shape detekt 1.23.8 writes with --base-path (test/fixtures/android/reports/real).
+interface Res { rule: string; file: string; line?: number; message?: string }
+function sarif(results: Res[]): string {
+  return JSON.stringify({
+    version: '2.1.0',
+    runs: [
+      {
+        originalUriBaseIds: { '%SRCROOT%': { uri: pathToFileURL(`${root}/`).href } },
+        results: results.map((r) => ({
+          level: 'warning',
+          locations: [{ physicalLocation: { artifactLocation: { uri: r.file, uriBaseId: '%SRCROOT%' }, region: { startLine: r.line ?? 1, startColumn: 1 } } }],
+          message: { text: r.message ?? 'test input message' },
+          ruleId: `detekt.${r.rule}`,
+        })),
+        tool: { driver: { name: 'detekt' } },
+      },
+    ],
+  });
+}
+
+interface Call { cmd: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv | undefined; timeoutMs: number }
+interface DetektReply { code?: number; sarif?: string | null; stderr?: string; timedOut?: boolean }
+interface FakeOptions {
+  javaBanner?: string;
+  detekt?: (engine: Engine, files: string[]) => DetektReply;
+  gradle?: (args: string[]) => { code?: number; xml?: string | null; stderr?: string };
+}
+const engineOf = (cli: string): Engine => (cli.includes('2.0.0-alpha.6') ? 'v2' : 'v1');
+const flag = (args: string[], name: string) => args[args.indexOf(name) + 1]!;
+function inputFiles(args: string[]): string[] {
+  const engine = engineOf(args[1]!);
+  return flag(args, '--input').split(engine === 'v1' ? ',' : path.delimiter).map((f) => f.replace(/^\.\//, ''));
+}
+
+function fake(o: FakeOptions = {}): { run: Runner; calls: Call[] } {
+  const calls: Call[] = [];
+  const run: Runner = async (cmd, args, opts) => {
+    calls.push({ cmd, args, cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs });
+    const ok = (r: Partial<ProcessResult>): ProcessResult => ({ code: 0, stdout: '', stderr: '', timedOut: false, ...r });
+    if (args[0] === '-version') return ok({ stderr: o.javaBanner ?? 'openjdk version "21.0.5" 2024-10-15\nOpenJDK Runtime Environment\n' });
+    if (args[0] === '-jar') {
+      const engine = engineOf(args[1]!);
+      const reply = o.detekt?.(engine, inputFiles(args)) ?? {};
+      const report = args[args.indexOf('--report') + 1]!.slice('sarif:'.length);
+      const out = path.resolve(opts.cwd, report);
+      if (reply.sarif !== null) {
+        mkdirSync(path.dirname(out), { recursive: true });
+        writeFileSync(out, reply.sarif ?? sarif([]));
+      }
+      if (reply.timedOut) return ok({ code: null, timedOut: true });
+      return ok({ code: reply.code ?? 0, stderr: reply.stderr ?? '' });
+    }
+    if (path.basename(cmd) === 'gradlew') {
+      const reply = o.gradle?.(args) ?? {};
+      if (reply.xml !== null) write('app/build/reports/lint-results-debug.xml', reply.xml ?? '<?xml version="1.0" encoding="UTF-8"?>\n<issues format="6" by="lint 9.4.1">\n</issues>\n');
+      return ok({ code: reply.code ?? 0, stderr: reply.stderr ?? '' });
+    }
+    throw new Error(`unexpected command ${cmd} ${args.join(' ')}`);
+  };
+  return { run, calls };
+}
+
+const tok = (name: string, android: string, type: RegistryToken['type'] = 'color'): RegistryToken => ({
+  name,
+  type,
+  tier: 'semantic',
+  names: { web: `--ds-${name.replaceAll('.', '-')}`, ios: `DsColor.${android.split('.')[1]}`, android }, // test input
+  aliases: [],
+});
+const REGISTRY: Registry = {
+  version: 1,
+  prefix: 'ds',
+  tokens: [tok('color.text.default', 'DsColor.textDefault'), tok('radius.control', 'DsRadius.control', 'dimension'), tok('typography.body.md', 'DsTypography.bodyMd', 'typography')],
+  generated: { web: [], ios: [], android: [] },
+};
+
+const SOURCE = ['app/src/main/**/*.kt', 'app/src/main/**/*.xml', 'tokens-dist/**/*.kt', '.izzy-ds/**/*.kt'];
+function config(options: Record<string, unknown> = {}, over: Record<string, unknown> = {}, android: Record<string, unknown> = {}): Config {
+  return androidConfig({
+    platforms: {
+      android: {
+        level: 'strict',
+        source: SOURCE,
+        generated: ['app/src/main/kotlin/gen/**'],
+        translations: ['app/src/main/res/values*/strings*.xml'],
+        options,
+        ...android,
+      },
+    },
+    ...over,
+  });
+}
+function ctx(o: { tier?: Tier; options?: Record<string, unknown>; scope?: CheckScope; cfg?: Config; registry?: Registry } = {}): AdapterContext<AndroidOptions> {
+  const cfg = o.cfg ?? config(o.options ?? {});
+  return {
+    root,
+    config: cfg,
+    options: androidOptionsSchema.parse(o.options ?? {}),
+    registry: o.registry ?? REGISTRY,
+    specs: [],
+    tier: o.tier ?? 'edit',
+    scope: o.scope ?? { all: true },
+  };
+}
+const RULES_V1 = () => path.join(cache, 'izzy-ds-detekt-rules-v1.jar');
+const RULES_V2 = () => path.join(cache, 'izzy-ds-detekt-rules-v2.jar');
+function deps(run: Runner, over: Partial<SourceDeps> = {}): SourceDeps {
+  return {
+    run,
+    env: { IZZY_DS_CACHE_DIR: cache, IZZY_DS_JAVA_HOME: jdk, PATH: '' },
+    rulesJar: async (engine) => (engine === 'v1' ? RULES_V1() : RULES_V2()),
+    trusted: async () => false,
+    tools: TOOLS,
+    ...over,
+  };
+}
+function roles(dir = 'tokens-dist/android'): void {
+  write(`${dir}/izzy-ds-material-roles.json`, JSON.stringify(fixtureRoles()));
+}
+const KT = 'package demo\n\nfun screen() = Unit\n'; // test input
+function project(): void {
+  roles();
+  write('app/src/main/kotlin/demo/Screen.kt', KT);
+  write('app/src/main/kotlin/demo/Clean.kt', KT);
+  write('app/src/main/kotlin/demo/Modern.kt', KT);
+  write('app/src/main/kotlin/gen/Gen.kt', KT); // platforms.android.generated
+  write('tokens-dist/android/kotlin/ds/DsColor.kt', KT); // the kit's own output
+  write('.izzy-ds/android/Kit.kt', KT); // the kit's folder
+  cacheTools();
+  makeJdk();
+}
+const byUnit = (units: CheckUnitResult[], id: string) => units.find((u) => u.unit === id);
+const detektCalls = (calls: Call[]) => calls.filter((c) => c.args[0] === '-jar');
+
+describe('detektArgs', () => {
+  const p = { cli: '/c/detekt.jar', files: ['app/a b/X.kt', 'app/Y.kt'], yml: '.izzy-ds/cache/android/runs/r/detekt-v1.yml', plugins: ['/p/rules.jar', '/p/c.jar'], realRoot: '/r o', sarif: '.izzy-ds/cache/android/runs/r/v1-0.sarif' };
+  it('v1: one value per entry, files and plugins joined with a comma, every file written ./<repo path>', () => {
+    expect(detektArgs('v1', p)).toEqual([
+      '-jar', '/c/detekt.jar',
+      '--input', './app/a b/X.kt,./app/Y.kt',
+      '--config', './.izzy-ds/cache/android/runs/r/detekt-v1.yml',
+      '--build-upon-default-config',
+      '--disable-default-rulesets',
+      '--plugins', '/p/rules.jar,/p/c.jar',
+      '--base-path', '/r o',
+      '--report', 'sarif:.izzy-ds/cache/android/runs/r/v1-0.sarif',
+    ]);
+  });
+  it('v2 arguments use the path delimiter and --fail-on-severity never', () => {
+    const files = ['app/a,b/X.kt', 'app/Y.kt'];
+    expect(detektArgs('v2', { ...p, files })).toEqual([
+      '-jar', '/c/detekt.jar',
+      '--input', ['./app/a,b/X.kt', './app/Y.kt'].join(path.delimiter),
+      '--config', './.izzy-ds/cache/android/runs/r/detekt-v1.yml',
+      '--build-upon-default-config',
+      '--disable-default-rulesets',
+      '--plugins', ['/p/rules.jar', '/p/c.jar'].join(path.delimiter),
+      '--base-path', '/r o',
+      '--report', 'sarif:.izzy-ds/cache/android/runs/r/v1-0.sarif',
+      '--fail-on-severity', 'never',
+    ]);
+  });
+  it('refuses a value its engine would split (detekt 1.23.8 splits --input on "," and ";" and trims each part)', () => {
+    expect(() => detektArgs('v1', { ...p, files: ['app/a,b.kt'] })).toThrow(/a,b\.kt/);
+    expect(() => detektArgs('v1', { ...p, files: ['app/a;b.kt'] })).toThrow(/a;b\.kt/);
+    expect(() => detektArgs('v1', { ...p, files: ['app/a.kt '] })).toThrow(/a\.kt /);
+    expect(() => detektArgs('v1', { ...p, plugins: ['/p,q/rules.jar'] })).toThrow(/p,q/);
+    expect(() => detektArgs('v2', { ...p, files: [`app/a${path.delimiter}b.kt`] })).toThrow(/a.b\.kt/);
+    expect(() => detektArgs('v1', { ...p, sarif: 'x:y.sarif' })).toThrow(/x:y/);
+  });
+});
+
+describe('runAndroidSource: detekt', () => {
+  it('edit tier runs detekt v1 only and never gradlew', async () => {
+    project();
+    write('app/src/main/res/layout/a.xml', '<LinearLayout/>\n');
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx({ tier: 'edit' }), deps(run));
+    const d = detektCalls(calls);
+    expect(d).toHaveLength(1);
+    expect(d[0]!.args.slice(0, 2)).toEqual(['-jar', V1_CLI()]);
+    expect(d[0]!.args).toContain('--disable-default-rulesets');
+    expect(d[0]!.args).toContain('--build-upon-default-config');
+    expect(d[0]!.args).not.toContain('--baseline');
+    expect(d[0]!.cmd).toBe(realpathSync(path.join(jdk, 'bin', javaLauncherName())));
+    expect(d[0]!.cwd).toBe(root);
+    expect(flag(d[0]!.args, '--plugins')).toBe(RULES_V1());
+    expect(flag(d[0]!.args, '--base-path')).toBe(root);
+    expect(calls.some((c) => path.basename(c.cmd) === 'gradlew')).toBe(false);
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Screen.kt')).toEqual({
+      unit: 'android:source:detekt:app/src/main/kotlin/demo/Screen.kt',
+      scope: 'android',
+      stage: 'source',
+      outcome: 'pass',
+      findings: [],
+      detail: 'engine: detekt 1.23.8',
+    });
+  });
+
+  it('generated and .izzy-ds files never reach --input', async () => {
+    project();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(inputFiles(detektCalls(calls)[0]!.args)).toEqual([
+      'app/src/main/kotlin/demo/Clean.kt',
+      'app/src/main/kotlin/demo/Modern.kt',
+      'app/src/main/kotlin/demo/Screen.kt',
+    ]);
+    expect(units.map((u) => u.unit).filter((u) => /Gen\.kt|DsColor\.kt|Kit\.kt/.test(u))).toEqual([]);
+  });
+
+  it('maps SARIF to a fail unit', async () => {
+    project();
+    const { run } = fake({
+      detekt: () => ({ code: 2, sarif: sarif([{ rule: 'IzzyDs.DsTokenUse', file: 'app/src/main/kotlin/demo/Screen.kt', line: 3, message: 'use a registry token' }]) }),
+    });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Screen.kt')).toEqual({
+      unit: 'android:source:detekt:app/src/main/kotlin/demo/Screen.kt',
+      scope: 'android',
+      stage: 'source',
+      outcome: 'fail',
+      findings: [
+        { rule: 'android/ds-token-use', scope: 'android', stage: 'source', message: 'use a registry token', file: 'app/src/main/kotlin/demo/Screen.kt', line: 3 },
+      ],
+      detail: 'engine: detekt 1.23.8',
+    });
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Clean.kt')?.outcome).toBe('pass');
+  });
+
+  it('routes an unparsable file to v2', async () => {
+    project();
+    const { run, calls } = fake({
+      detekt: (engine) =>
+        engine === 'v1'
+          ? { code: 2, sarif: sarif([{ rule: 'IzzyDs.DsUnparsableSource', file: 'app/src/main/kotlin/demo/Modern.kt' }]) }
+          : { code: 0, sarif: sarif([{ rule: 'Compose.ModifierMissing', file: 'app/src/main/kotlin/demo/Modern.kt', line: 5, message: 'add a modifier' }]) },
+    });
+    const units = await runAndroidSource(ctx({ options: { composeRules: true } }), deps(run));
+    const d = detektCalls(calls);
+    expect(d).toHaveLength(2);
+    expect(d[1]!.args.slice(0, 2)).toEqual(['-jar', V2_CLI()]);
+    expect(inputFiles(d[1]!.args)).toEqual(['app/src/main/kotlin/demo/Modern.kt']);
+    expect(flag(d[1]!.args, '--plugins').split(path.delimiter)).toEqual([RULES_V2(), toolPath('compose-rules-detekt', 'v2'), toolPath('compose-rules-common-detekt', 'v2')]);
+    expect(flag(d[0]!.args, '--plugins').split(',')).toEqual([RULES_V1(), toolPath('compose-rules-detekt', 'v1'), toolPath('compose-rules-common-detekt', 'v1')]);
+    expect(flag(d[1]!.args, '--config')).toMatch(/detekt-v2\.yml$/);
+    const unit = byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Modern.kt')!;
+    expect(unit.detail).toBe('engine: detekt 2.0.0-alpha.6');
+    expect(unit.outcome).toBe('fail');
+    expect(unit.findings.map((f) => f.rule)).toEqual(['android/compose-rules.ModifierMissing']);
+  });
+
+  it('a DsUnparsableSource result never becomes a finding', async () => {
+    project();
+    const { run } = fake({
+      detekt: (engine) => (engine === 'v1' ? { code: 2, sarif: sarif([{ rule: 'IzzyDs.DsUnparsableSource', file: 'app/src/main/kotlin/demo/Modern.kt' }]) } : { code: 0, sarif: sarif([]) }),
+    });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Modern.kt')).toMatchObject({ outcome: 'pass', detail: 'engine: detekt 2.0.0-alpha.6' });
+    expect(units.flatMap((u) => u.findings).some((f) => f.rule === 'android/ds-unparsable-source')).toBe(false);
+    expect(units.filter((u) => u.outcome === 'error')).toEqual([]);
+  });
+
+  it('a file neither engine parses is not-run, never error', async () => {
+    project();
+    const unparsable = sarif([{ rule: 'IzzyDs.DsUnparsableSource', file: 'app/src/main/kotlin/demo/Modern.kt' }]);
+    const { run } = fake({ detekt: () => ({ code: 2, sarif: unparsable }) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Modern.kt')).toEqual({
+      unit: 'android:source:detekt:app/src/main/kotlin/demo/Modern.kt',
+      scope: 'android',
+      stage: 'source',
+      outcome: 'not-run',
+      findings: [],
+      detail: 'neither detekt 1.23.8 (Kotlin 2.0.21) nor 2.0.0-alpha.6 (Kotlin 2.4.10) could parse this file',
+    });
+    expect(units.filter((u) => u.outcome === 'error')).toEqual([]);
+  });
+
+  it('a file whose path holds "," or ";" goes straight to v2, which reads it; one neither engine can be given is an error', async () => {
+    project();
+    write('app/src/main/kotlin/demo/A,B.kt', KT);
+    write('app/src/main/kotlin/demo/C;D.kt', KT);
+    const both = process.platform === 'win32' ? null : 'app/src/main/kotlin/demo/E,F:G.kt';
+    if (both) write(both, KT);
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx(), deps(run));
+    const d = detektCalls(calls);
+    expect(inputFiles(d[0]!.args).some((f) => /[,;]/.test(f))).toBe(false);
+    expect(d[1]!.args[1]).toBe(V2_CLI());
+    if (process.platform !== 'win32') expect(inputFiles(d[1]!.args)).toEqual(['app/src/main/kotlin/demo/A,B.kt', 'app/src/main/kotlin/demo/C;D.kt']);
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/A,B.kt')).toMatchObject({ outcome: 'pass', detail: expect.stringMatching(/^engine: detekt 2\.0\.0-alpha\.6/) });
+    if (both) {
+      const u = byUnit(units, `android:source:detekt:${both}`)!;
+      expect(u.outcome).toBe('error');
+      expect(u.detail).toMatch(/rename/);
+    }
+  });
+
+  it('runs in chunks of 400 files: none lost or doubled, findings of every chunk kept per file', async () => {
+    roles();
+    cacheTools();
+    makeJdk();
+    const names = Array.from({ length: 801 }, (_, i) => `app/src/main/kotlin/many/F${String(i).padStart(4, '0')}.kt`);
+    for (const n of names) write(n, KT);
+    const last = names.at(-1)!;
+    const { run, calls } = fake({
+      detekt: (_e, files) => ({ code: files.includes(last) ? 2 : 0, sarif: sarif(files.includes(last) ? [{ rule: 'IzzyDs.DsRawValue', file: last, line: 2 }] : []) }),
+    });
+    const units = await runAndroidSource(ctx(), deps(run));
+    const chunks = detektCalls(calls).map((c) => inputFiles(c.args));
+    expect(chunks.map((c) => c.length)).toEqual([400, 400, 1]);
+    expect(chunks.flat().sort()).toEqual(names);
+    expect(new Set(detektCalls(calls).map((c) => flag(c.args, '--report'))).size).toBe(3);
+    const detekt = units.filter((u) => u.unit.startsWith('android:source:detekt:'));
+    expect(detekt).toHaveLength(801);
+    expect(byUnit(units, `android:source:detekt:${last}`)!.findings.map((f) => f.rule)).toEqual(['android/ds-raw-value']);
+    for (const c of detektCalls(calls)) expect(c.timeoutMs).toBe(120_000);
+  });
+
+  it('exit 1 → error with the last 40 stderr lines; timeout → error; exit 3 → error', async () => {
+    project();
+    const stderr = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join('\n');
+    for (const reply of [{ code: 1, stderr }, { timedOut: true }, { code: 3, stderr: 'Property is misspelled' }] satisfies DetektReply[]) {
+      const { run } = fake({ detekt: () => reply });
+      const units = await runAndroidSource(ctx(), deps(run));
+      const err = byUnit(units, 'android:source:detekt')!;
+      expect(err.outcome).toBe('error');
+      if ('stderr' in reply && reply.code === 1) {
+        expect(err.detail).toContain('line 50');
+        expect(err.detail).toContain('line 11');
+        expect(err.detail).not.toContain('line 10\n');
+      }
+      if ('timedOut' in reply) expect(err.detail).toMatch(/timed out after 120 s.*timeouts\.detektSeconds/);
+      expect(units.some((u) => u.unit.startsWith('android:source:detekt:') && u.outcome === 'pass')).toBe(false);
+    }
+  });
+
+  it('a report that is missing or truncated is an error, never a pass', async () => {
+    project();
+    for (const reply of [{ code: 0, sarif: null }, { code: 2, sarif: '{"runs": [' }] satisfies DetektReply[]) {
+      const { run } = fake({ detekt: () => reply });
+      const units = await runAndroidSource(ctx(), deps(run));
+      expect(byUnit(units, 'android:source:detekt')).toMatchObject({ outcome: 'error' });
+      expect(units.some((u) => u.unit.startsWith('android:source:detekt:') && u.outcome === 'pass')).toBe(false);
+    }
+  });
+
+  it('each run writes its reports to a fresh folder and removes it afterwards', async () => {
+    project();
+    const seen: string[] = [];
+    const { run, calls } = fake();
+    await runAndroidSource(ctx(), deps(run));
+    await runAndroidSource(ctx(), deps(run));
+    for (const c of detektCalls(calls)) seen.push(flag(c.args, '--report'));
+    expect(new Set(seen).size).toBe(2);
+    expect(seen.every((s) => s.startsWith('sarif:.izzy-ds/cache/android/runs/'))).toBe(true);
+    const runs = path.join(root, '.izzy-ds/cache/android/runs');
+    expect(existsSync(runs) ? readdirSync(runs) : []).toEqual([]);
+  });
+
+  it('a missing v2 CLI only matters when routing is needed', async () => {
+    project();
+    rmSync(V2_CLI());
+    const clean = await runAndroidSource(ctx(), deps(fake().run));
+    expect(clean.filter((u) => u.outcome === 'error')).toEqual([]);
+    const { run } = fake({ detekt: (e) => (e === 'v1' ? { code: 2, sarif: sarif([{ rule: 'IzzyDs.DsUnparsableSource', file: 'app/src/main/kotlin/demo/Modern.kt' }]) } : {}) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    const err = byUnit(units, 'android:source:detekt')!;
+    expect(err.outcome).toBe('error');
+    expect(err.detail).toMatch(/tools fetch android/);
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Screen.kt')?.outcome).toBe('pass');
+  });
+
+  it('a cached tool that no longer matches its pin is an error naming the fetch command, and nothing runs', async () => {
+    project();
+    writeFileSync(V1_CLI(), 'test input: changed bytes');
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx(), deps(run));
+    const err = byUnit(units, 'android:source:detekt')!;
+    expect(err.outcome).toBe('error');
+    expect(err.detail).toMatch(/detekt-cli 1\.23\.8.*tools fetch android/s);
+    expect(detektCalls(calls)).toEqual([]);
+  });
+
+  it('a rules JAR that fails native verification → error unit naming it, and no detekt call', async () => {
+    project();
+    const { run, calls } = fake();
+    const rel = 'native-dist/android/izzy-ds-detekt-rules-v1.jar';
+    const units = await runAndroidSource(ctx(), deps(run, { rulesJar: async () => { throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} is missing on disk`); } }));
+    const err = byUnit(units, 'android:source:detekt')!;
+    expect(err.outcome).toBe('error');
+    expect(err.detail).toContain(rel);
+    expect(detektCalls(calls)).toEqual([]);
+  });
+
+  it('no izzy-ds-material-roles.json → one error unit android:source:roles', async () => {
+    project();
+    rmSync(path.join(root, 'tokens-dist/android/izzy-ds-material-roles.json'));
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx(), deps(run));
+    const err = byUnit(units, 'android:source:roles')!;
+    expect(err.outcome).toBe('error');
+    expect(err.detail).toContain('tokens-dist/android/izzy-ds-material-roles.json');
+    expect(err.detail).toMatch(/ build\b/);
+    expect(detektCalls(calls)).toEqual([]);
+    expect(units.filter((u) => u.outcome === 'error')).toHaveLength(1);
+
+    const consumer = await runAndroidSource(ctx({ cfg: { ...config(), role: 'consumer' } }), deps(fake().run));
+    const c = byUnit(consumer, 'android:source:roles')!;
+    expect(c.detail).toContain('.izzy-ds/home/tokens-dist/android/izzy-ds-material-roles.json');
+    expect(c.detail).toMatch(/ sync\b/);
+  });
+
+  it('Java 25 → error unit, and detekt never runs', async () => {
+    project();
+    const { run, calls } = fake({ javaBanner: 'openjdk version "25" 2025-09-16\n' });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, 'android:source:detekt')).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/Java 25.*JDK 21/s) });
+    expect(detektCalls(calls)).toEqual([]);
+  });
+
+  it('a JDK the repository config names runs only once the trust store holds it', async () => {
+    project();
+    const env = { IZZY_DS_CACHE_DIR: cache, PATH: '' };
+    const options = { javaHome: jdk };
+    const seen: JavaCandidate[] = [];
+    const untrusted = fake();
+    const units = await runAndroidSource(ctx({ options }), deps(untrusted.run, { env, trusted: async (c) => (seen.push(c), false) }));
+    expect(untrusted.calls).toEqual([]); // not even `java -version`
+    expect(seen).toEqual([{ bin: realpathSync(path.join(jdk, 'bin', javaLauncherName())), source: 'config' }]);
+    expect(byUnit(units, 'android:source:detekt')).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/javaHome.* trust\b/s) });
+
+    const trusted = fake();
+    const ok = await runAndroidSource(ctx({ options }), deps(trusted.run, { env, trusted: async () => true }));
+    expect(detektCalls(trusted.calls)).toHaveLength(1);
+    expect(ok.filter((u) => u.outcome === 'error')).toEqual([]);
+  });
+
+  it('a JDK from the environment needs no trust check', async () => {
+    project();
+    let asked = false;
+    const { run, calls } = fake();
+    await runAndroidSource(ctx(), deps(run, { trusted: async () => ((asked = true), false) }));
+    expect(asked).toBe(false);
+    expect(detektCalls(calls)).toHaveLength(1);
+  });
+
+  it('a reason-less suppression appears as a finding with suppression.reason undefined', async () => {
+    project();
+    write('app/src/main/kotlin/demo/Screen.kt', 'package demo\n\n@Suppress("DsTokenUse")\nfun screen() = Unit\n'); // test input
+    const { run } = fake();
+    const units = await runAndroidSource(ctx(), deps(run));
+    const unit = byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Screen.kt')!;
+    expect(unit.outcome).toBe('fail');
+    expect(unit.findings).toHaveLength(1);
+    expect(unit.findings[0]!.rule).toBe('android/inline-suppression');
+    expect(unit.findings[0]!.suppression).toBeDefined();
+    expect(unit.findings[0]!.suppression!.reason).toBeUndefined();
+  });
+
+  it('suppressions are still reported when detekt cannot run, and in XML files', async () => {
+    project();
+    rmSync(V1_CLI());
+    write('app/src/main/kotlin/demo/Screen.kt', 'package demo\n\n@Suppress("DsTokenUse")\nfun screen() = Unit\n'); // test input
+    write('app/src/main/res/layout/a.xml', '<LinearLayout xmlns:tools="http://schemas.android.com/tools" tools:ignore="HardcodedText"/>\n'); // test input
+    const units = await runAndroidSource(ctx(), deps(fake().run));
+    expect(byUnit(units, 'android:source:suppressions:app/src/main/kotlin/demo/Screen.kt')!.findings.map((f) => f.rule)).toEqual(['android/inline-suppression']);
+    expect(byUnit(units, 'android:source:suppressions:app/src/main/res/layout/a.xml')!.findings.map((f) => f.rule)).toEqual(['android/inline-suppression']);
+  });
+
+  it('a reported path outside the repo, or one that cannot be found, is an error unit android:source:paths', async () => {
+    project();
+    const { run } = fake({
+      detekt: () => ({
+        code: 2,
+        sarif: sarif([
+          { rule: 'IzzyDs.DsRawValue', file: '../elsewhere/X.kt' },
+          { rule: 'IzzyDs.DsRawValue', file: 'app/src/main/kotlin/demo/Gone.kt' },
+        ]),
+      }),
+    });
+    const units = await runAndroidSource(ctx(), deps(run));
+    const err = byUnit(units, 'android:source:paths')!;
+    expect(err.outcome).toBe('error');
+    expect(err.detail).toContain('elsewhere/X.kt');
+    expect(err.detail).toContain('Gone.kt');
+  });
+
+  it('a scoped run checks only the scope\'s files', async () => {
+    project();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx({ scope: { all: false, files: ['app/src/main/kotlin/demo/Clean.kt', 'app/src/main/kotlin/gen/Gen.kt'], components: [] } }), deps(run));
+    expect(inputFiles(detektCalls(calls)[0]!.args)).toEqual(['app/src/main/kotlin/demo/Clean.kt']);
+    expect(units.filter((u) => u.unit.startsWith('android:source:detekt:')).map((u) => u.unit)).toEqual(['android:source:detekt:app/src/main/kotlin/demo/Clean.kt']);
+  });
+});
+
+describe('runAndroidSource: Lint', () => {
+  const lintXml = (issues: string) => `<?xml version="1.0" encoding="UTF-8"?>\n<issues format="6" by="lint 9.4.1">\n${issues}\n</issues>\n`; // test input
+  function withGradle(): void {
+    project();
+    write('app/src/main/res/layout/a.xml', '<LinearLayout/>\n'); // test input
+    write('gradlew', '#!/bin/sh\nexit 1\n');
+    chmodSync(path.join(root, 'gradlew'), 0o755);
+  }
+
+  it('pr tier also runs lint with both -P flags', async () => {
+    withGradle();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    const g = calls.find((c) => path.basename(c.cmd) === 'gradlew')!;
+    expect(g.cmd).toBe(path.join(root, 'gradlew'));
+    expect(g.cwd).toBe(root);
+    expect(g.args).toEqual([
+      ':app:lintDebug',
+      '-Pizzyds.lint=true',
+      '-Pizzyds.lintChecks=HardcodedText',
+      '-Pandroid.experimental.lint.defaultBaselineConvention=false',
+      '--console=plain',
+    ]);
+    expect(g.env?.['JAVA_HOME']).toBe(path.dirname(path.dirname(realpathSync(path.join(jdk, 'bin', javaLauncherName())))));
+    expect(g.timeoutMs).toBe(45 * 60_000);
+    expect(byUnit(units, 'android:source:lint:app/src/main/res/layout/a.xml')).toMatchObject({ outcome: 'pass' });
+  });
+
+  it('with composeLints the csv also holds all 24 COMPOSE_LINTS_IDS', async () => {
+    withGradle();
+    const { run, calls } = fake();
+    await runAndroidSource(ctx({ tier: 'pr', options: { composeLints: true } }), deps(run));
+    const g = calls.find((c) => path.basename(c.cmd) === 'gradlew')!;
+    const csv = g.args.find((a) => a.startsWith('-Pizzyds.lintChecks='))!.slice('-Pizzyds.lintChecks='.length).split(',');
+    expect(COMPOSE_LINTS_IDS).toHaveLength(24);
+    expect(csv).toEqual(['HardcodedText', ...COMPOSE_LINTS_IDS]);
+  });
+
+  it('maps a Lint issue to a fail unit', async () => {
+    withGradle();
+    const issue = `<issue id="HardcodedText" severity="Warning" message="Hardcoded string" category="Internationalization" priority="5" summary="Hardcoded text"><location file="${path.join(root, 'app/src/main/res/layout/a.xml')}" line="1" column="2"/></issue>`;
+    const { run } = fake({ gradle: () => ({ xml: lintXml(issue) }) });
+    const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    expect(byUnit(units, 'android:source:lint:app/src/main/res/layout/a.xml')).toEqual({
+      unit: 'android:source:lint:app/src/main/res/layout/a.xml',
+      scope: 'android',
+      stage: 'source',
+      outcome: 'fail',
+      findings: [{ rule: 'android/lint.HardcodedText', scope: 'android', stage: 'source', message: 'Hardcoded string', file: 'app/src/main/res/layout/a.xml', line: 1 }],
+    });
+  });
+
+  it('LintBaseline → error', async () => {
+    withGradle();
+    const baseline = '<issue id="LintBaseline" severity="Information" message="1 warning was filtered out because it is listed in the baseline file, lint-baseline.xml" category="Lint" priority="10" summary="Baseline Applied"><location file="lint-baseline.xml"/></issue>';
+    const { run } = fake({ gradle: () => ({ xml: lintXml(baseline) }) });
+    const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    expect(byUnit(units, 'android:source:lint')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('lint-baseline.xml') });
+    expect(units.some((u) => u.unit.startsWith('android:source:lint:') && u.outcome === 'pass')).toBe(false);
+  });
+
+  it('a non-zero exit, a missing report, or a report an earlier run left → error', async () => {
+    withGradle();
+    for (const reply of [{ code: 1, stderr: 'BUILD FAILED' }, { xml: null }]) {
+      write('app/build/reports/lint-results-debug.xml', lintXml('')); // left by an earlier run
+      const { run } = fake({ gradle: () => reply });
+      const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+      expect(byUnit(units, 'android:source:lint')).toMatchObject({ outcome: 'error' });
+      expect(units.some((u) => u.unit.startsWith('android:source:lint:'))).toBe(false);
+    }
+  });
+
+  it('no gradlew → error naming it', async () => {
+    project();
+    write('app/src/main/res/layout/a.xml', '<LinearLayout/>\n');
+    const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(fake().run));
+    expect(byUnit(units, 'android:source:lint')).toMatchObject({ outcome: 'error', detail: expect.stringContaining('gradlew') });
+  });
+
+  it('Lint does not run without XML in scope and composeLints off', async () => {
+    project();
+    write('gradlew', '#!/bin/sh\n');
+    const { run, calls } = fake();
+    await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    expect(calls.some((c) => path.basename(c.cmd) === 'gradlew')).toBe(false);
+  });
+});
+
+describe('runAndroidSource: copy tells in string resources', () => {
+  const RES = 'app/src/main/res';
+  // test input: strings with copy tells
+  function strings(): void {
+    write(`${RES}/values/strings.xml`, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="calm">Saved</string>\n    <string name="loud">Saved!</string>\n    <string name="bold">Hi <b>there</b>!</string>\n    <string name="esc">It\\\'s done!</string>\n    <string name="fixed" translatable="false">Brand!</string>\n</resources>\n');
+    write(`${RES}/values-fr/strings.xml`, '<resources>\n    <plurals name="items">\n        <item quantity="one">Un \u{1F680}</item>\n        <item quantity="other">Plusieurs</item>\n    </plurals>\n    <string-array name="tabs">\n        <item>Accueil</item>\n        <item>Profil \u{2728}</item>\n    </string-array>\n</resources>\n');
+    write(`${RES}/values/strings_services.xml`, '<resources>\n    <string name="svc">Go!</string>\n</resources>\n');
+    write(`${RES}/values-fr-night/strings.xml`, '<resources>\n    <string name="n">Nuit!</string>\n</resources>\n');
+    write(`${RES}/values-de/strings.xml`, '<resources>\n    <string name="d">Los!</string>\n</resources>\n');
+    write(`${RES}/values-en-rXA/strings.xml`, '<resources>\n    <string name="p">[Ŝåvéð!]</string>\n</resources>\n');
+    write(`${RES}/values-ar-rXB/strings.xml`, '<resources>\n    <string name="p">!Saved</string>\n</resources>\n');
+  }
+  const copyCfg = () => config({}, { sourceLocale: 'en', locales: ['en', 'fr'] }, { source: ['app/src/main/kotlin/**/*.kt'] });
+
+  it('reads <string>, <plurals> and <string-array> items with their locale, at every tier', async () => {
+    strings();
+    const units = await runAndroidSource(ctx({ cfg: copyCfg() }), deps(fake().run));
+    const en = byUnit(units, `android:source:copy:${RES}/values/strings.xml`)!;
+    expect(en.outcome).toBe('fail');
+    expect(en.findings).toEqual([
+      { rule: 'android/copy-exclamation', scope: 'android', stage: 'source', message: '"loud" (en) has an exclamation mark ("!"): state it plainly', file: `${RES}/values/strings.xml`, line: 4, symbol: 'loud', snippet: 'Saved!' },
+      { rule: 'android/copy-exclamation', scope: 'android', stage: 'source', message: '"bold" (en) has an exclamation mark ("!"): state it plainly', file: `${RES}/values/strings.xml`, line: 5, symbol: 'bold', snippet: 'Hi there!' },
+      { rule: 'android/copy-exclamation', scope: 'android', stage: 'source', message: '"esc" (en) has an exclamation mark ("!"): state it plainly', file: `${RES}/values/strings.xml`, line: 6, symbol: 'esc', snippet: "It's done!" },
+    ]);
+    const fr = byUnit(units, `android:source:copy:${RES}/values-fr/strings.xml`)!;
+    expect(fr.findings.map((f) => [f.rule, f.symbol, f.line, f.message.includes('(fr)')])).toEqual([
+      ['android/copy-emoji', 'items', 3, true],
+      ['android/copy-emoji', 'tabs', 8, true],
+    ]);
+    expect(byUnit(units, `android:source:copy:${RES}/values/strings_services.xml`)!.findings.map((f) => f.symbol)).toEqual(['svc']);
+    expect(byUnit(units, `android:source:copy:${RES}/values-fr-night/strings.xml`)!.findings[0]!.message).toContain('"n" (fr)');
+    expect(byUnit(units, `android:source:copy:${RES}/values-de/strings.xml`)!.findings[0]!.message).toContain('"d" (de)');
+    expect(byUnit(units, `android:source:copy:${RES}/values-en-rXA/strings.xml`)).toBeUndefined();
+    expect(byUnit(units, `android:source:copy:${RES}/values-ar-rXB/strings.xml`)).toBeUndefined();
+  });
+
+  it('a malformed file gives one error unit', async () => {
+    write(`${RES}/values/strings.xml`, '<resources>\n    <string name="a">Hi</strin>\n</resources>\n'); // test input
+    const units = await runAndroidSource(ctx({ cfg: copyCfg() }), deps(fake().run));
+    const copy = units.filter((u) => u.unit.startsWith('android:source:copy'));
+    expect(copy).toEqual([{ unit: `android:source:copy:${RES}/values/strings.xml`, scope: 'android', stage: 'source', outcome: 'error', findings: [], detail: expect.stringContaining('not well-formed XML') }]);
+  });
+
+  it('a full run reads a translations file no source glob matches; a scoped run reads only its files', async () => {
+    strings();
+    const full = await runAndroidSource(ctx({ cfg: copyCfg() }), deps(fake().run));
+    expect(full.filter((u) => u.unit.startsWith('android:source:copy:'))).toHaveLength(5);
+    const scoped = await runAndroidSource(ctx({ cfg: copyCfg(), scope: { all: false, files: [`${RES}/values-de/strings.xml`], components: [] } }), deps(fake().run));
+    expect(scoped.filter((u) => u.unit.startsWith('android:source:copy:')).map((u) => u.unit)).toEqual([`android:source:copy:${RES}/values-de/strings.xml`]);
+  });
+});
+
+describe('renderDetektYaml', () => {
+  const options = androidOptionsSchema.parse({});
+  it('parses with yaml, and registrySymbols contains DsColor.textDefault', () => {
+    const doc = parseYaml(renderDetektYaml(REGISTRY, fixtureRoles(), options, 'v1')) as Record<string, any>;
+    expect(doc.IzzyDs.DsTokenUse.registrySymbols).toContain('DsColor.textDefault');
+    expect(doc.IzzyDs.DsTokenUse.aliasSymbols).toContain('MaterialTheme.colorScheme.primary');
+    expect(doc.Compose).toBeUndefined();
+    const compose = parseYaml(renderDetektYaml(REGISTRY, fixtureRoles(), androidOptionsSchema.parse({ composeRules: true }), 'v2')) as Record<string, any>;
+    expect(compose.Compose.Material2.active).toBe(true);
+  });
+  it('the allowlist holds registry names without backticks', () => {
+    const registry: Registry = {
+      ...REGISTRY,
+      tokens: [
+        tok('color.is', 'DsColor.is'), // test input
+        tok('font.family.display', 'DsFont.familyDisplay', 'fontFamily'), // test input
+      ],
+    };
+    const symbols = (parseYaml(renderDetektYaml(registry, fixtureRoles(), options, 'v1')) as Record<string, any>).IzzyDs.DsTokenUse.registrySymbols as string[];
+    expect(symbols).toContain('DsColor.is');
+    expect(symbols.some((s) => s.includes('`'))).toBe(false);
+    expect(symbols).not.toContain('DsFont.familyDisplay');
+  });
+  it('the same text for both engines', () => {
+    expect(renderDetektYaml(REGISTRY, fixtureRoles(), options, 'v1')).toBe(renderDetektYaml(REGISTRY, fixtureRoles(), options, 'v2'));
+  });
+});

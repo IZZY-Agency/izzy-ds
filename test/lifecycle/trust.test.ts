@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { trustedByStore } from '../../src/adapters/android/source.js';
 import { coreChecks } from '../../src/check/core-checks.js';
 import { trustCommand, type TrustDeps } from '../../src/cli/commands/trust.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
@@ -465,6 +466,25 @@ describe('cached executables (trustExecutables)', () => {
   function resolver(file: string, expected?: string): void {
     trustExecutables.push(async () => [{ path: file, ...(expected === undefined ? {} : { expected }) } satisfies TrustedExecutable]);
   }
+
+  // The Android source stage's check for a JDK the repository config names (src/adapters/android/source.ts).
+  it('trustedByStore: a configured JDK runs only when the trusted record holds it and nothing changed since', async () => {
+    const f = fixture();
+    const java = fs.realpathSync.native(path.join(tempDir('izzy-ds-trust-jdk-'))) + '/java';
+    fs.writeFileSync(java, 'test input: a JDK launcher\n');
+    const candidate = { bin: java, source: 'config' as const };
+    const check = trustedByStore(f.root, f.env);
+    expect(await check(candidate)).toBe(false); // no record at all
+    await trusted(f);
+    expect(await check(candidate)).toBe(false); // trusted, but no resolver named this launcher
+    resolver(java);
+    expect(await check(candidate)).toBe(false); // the resolver now names it, so the snapshot differs from the record
+    await trusted(f);
+    expect(await check(candidate)).toBe(true);
+    expect(await check({ ...candidate, bin: `${java}-other` })).toBe(false);
+    fs.appendFileSync(java, 'x');
+    expect(await check(candidate)).toBe(false);
+  });
 
   it('one byte of a resolved executable turns it untrusted, naming its path', async () => {
     const f = fixture();

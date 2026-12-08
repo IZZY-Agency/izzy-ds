@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { tempDir } from '../../helpers/temp.js';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadCompat } from '../../../src/core/compat.js';
 import { NativeIntegrityError } from '../../../src/core/native.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
 import {
@@ -46,6 +47,31 @@ describe('pinned list', () => {
       expect(t.url.endsWith(`/${t.file}`)).toBe(true);
     }
     expect(ANDROID_EXTERNAL_TOOLS.filter((t) => t.optional).map((t) => t.id)).toHaveLength(4);
+  });
+
+  // compose-rules 0.4.25 to 0.4.28 compile their rules with Kotlin 2.2 and crash detekt 1.23.8, whose bundled Kotlin
+  // 2.0.21 stdlib lacks kotlin.coroutines.jvm.internal.SpillingKt; 0.4.24 (Kotlin 2.1.20) is the newest that runs.
+  // Digests from the downloaded bytes, whose SHA-1 and MD5 equal Maven Central's published .sha1/.md5 (it publishes no
+  // .sha256 for these artifacts). Evidence: the Task 8 ledger, evidence/compose-rules.
+  it('pins compose-rules 0.4.24 for detekt 1.23.8 and 0.6.8 for 2.0.0-alpha.6, and compat.json says the same', async () => {
+    const pack = (id: string, engine: string) => ANDROID_EXTERNAL_TOOLS.find((t) => t.id === id && t.engine === engine)!;
+    expect(pack('compose-rules-detekt', 'v1')).toMatchObject({
+      version: '0.4.24',
+      url: 'https://repo1.maven.org/maven2/io/nlopez/compose/rules/detekt/0.4.24/detekt-0.4.24.jar',
+      size: 66381,
+      sha256: 'sha256:366ef67f862d411437ddfa624e0e9b86e58357bc6c0185eca786e38023aeb313',
+    });
+    expect(pack('compose-rules-common-detekt', 'v1')).toMatchObject({
+      version: '0.4.24',
+      url: 'https://repo1.maven.org/maven2/io/nlopez/compose/rules/common-detekt/0.4.24/common-detekt-0.4.24.jar',
+      size: 341184,
+      sha256: 'sha256:1212834e9ae6b530a5f4e960b24f27a52f42fcde1d86fe670d8e8b302025c73e',
+    });
+    const compat = (await loadCompat()).tools;
+    expect(compat['compose-rules']).toBe(pack('compose-rules-detekt', 'v1').version);
+    expect(compat['compose-rules-2']).toBe(pack('compose-rules-detekt', 'v2').version);
+    expect(compat['detekt']).toBe(pack('detekt-cli', 'v1').version);
+    expect(compat['detekt-2']).toBe(pack('detekt-cli', 'v2').version);
   });
 
   it('toolsFor: required only, optional packs when enabled, everything with all', () => {
