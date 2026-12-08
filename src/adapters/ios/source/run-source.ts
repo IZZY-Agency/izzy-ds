@@ -16,7 +16,7 @@
 import { realpath } from 'node:fs/promises';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
-import { runCatalogGate } from '../catalog/gate.js';
+import { CATALOG_BUILD_UNIT, runCatalogGate } from '../catalog/gate.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
 import { IosToolError, resolveChecker, resolveDeveloperDir } from '../toolchain.js';
@@ -109,5 +109,13 @@ export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDep
   }
   const units = [...(await iosCopyUnits(ctx)), ...(await toolUnits(ctx, deps))];
   if (ctx.tier === 'edit') return units;
-  return [...units, ...(await (seams.catalogGate ?? runCatalogGate)(ctx, deps))];
+  // a gate that rejects (it reports its refusals as units; a throw is an unexpected failure, such as EACCES reading a
+  // catalog) costs only its own unit, never the units collected above (review codex-1, V17)
+  let gate: CheckUnitResult[];
+  try {
+    gate = await (seams.catalogGate ?? runCatalogGate)(ctx, deps);
+  } catch (err) {
+    gate = [errorUnit(CATALOG_BUILD_UNIT, `the String Catalog gate failed: ${(err as Error).message}; fix that and run the check again`)];
+  }
+  return [...units, ...gate];
 }

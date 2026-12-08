@@ -13,6 +13,8 @@
 // A clean report says nothing about which files SwiftLint read (a missing file is exit 0, `[]`, silent): inputs.ts finds
 // the files it would skip before the run, and each file's identity is compared after its chunk.
 import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { walkRealPath } from '../../../check/real-path.js';
 import { reportedToAbsolute, resolveToolPath } from '../../../check/tool-paths.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextCapped, writeFileSafe } from '../../../core/safe-fs.js';
@@ -58,6 +60,25 @@ function stderrLines(stderr: string): string {
 
 const HOW_TO_SEE = `run SwiftLint by hand with the same config (swiftlint lint --config ${SWIFTLINT_CONFIG} <file>) to see why; izzy-ds judges these files only once it runs cleanly`;
 
+/**
+ * Writes the kit's SwiftLint config, or IosToolError('swiftlint', …) saying what to do (review codex-1, V10).
+ * writeFileSafe refuses a link at the file but follows a link at a folder on the way that stays inside the repository
+ * (evidence/codex-1/V10-safe-fs-probe.txt); walkRealPath refuses that one first.
+ */
+async function writeConfig(root: string): Promise<void> {
+  const fix = `remove what is at ${SWIFTLINT_CONFIG} or on its way (izzy-ds writes there only through real folders) and make the folder writable`;
+  try {
+    const walked = await walkRealPath(root, path.posix.dirname(SWIFTLINT_CONFIG), 'folder');
+    if (walked.kind === 'refused') {
+      throw new IosToolError('swiftlint', `izzy-ds could not write its SwiftLint config ${SWIFTLINT_CONFIG}: ${walked.at} is ${walked.problem === 'symlink' ? 'a symbolic link' : walked.problem === 'spelling' ? `spelled ${JSON.stringify(walked.name)} on disk` : 'not a folder'}; ${fix}`);
+    }
+    await writeFileSafe(root, SWIFTLINT_CONFIG, swiftlintConfigYaml());
+  } catch (err) {
+    if (err instanceof IosToolError) throw err;
+    throw new IosToolError('swiftlint', `izzy-ds could not write its SwiftLint config ${SWIFTLINT_CONFIG} (${(err as Error).message}); ${fix}`);
+  }
+}
+
 /** Splits a list into chunks of at most `size`, keeping every item once and in order. */
 export function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
@@ -89,7 +110,7 @@ export async function lintFiles(
 ): Promise<SwiftLintResult> {
   const unproven = new Map<string, string>();
   if (files.length === 0) return { findings: [], unplaced: [], unproven };
-  await writeFileSafe(ctx.root, SWIFTLINT_CONFIG, swiftlintConfigYaml());
+  await writeConfig(ctx.root);
   const env = toolEnv(tool.developerDir, deps.env);
   const only = IZZY_SWIFTLINT_RULES.flatMap((r) => ['--only-rule', r.id]);
   const findings: Finding[] = [];
