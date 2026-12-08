@@ -1,6 +1,6 @@
 // The child of impeccable-scan-guard.test.ts (issue #33, item 2): runs impeccable-run's spawnDetect, the spawn every
 // impeccable scan goes through (the source files and the rendered stage's URLs), with the sources loaded as they are
-// (`.js` imports resolved to the `.ts` files beside them, as process-guard-child.mjs does). The "engine" it spawns is a
+// (`.js` imports resolved to the `.ts` files beside them, as test/core/process-guard-child.mjs does). The "engine" it spawns is a
 // test input: a node one-liner that starts one more process in its group, writes both pids to `<dir>/pids.json`, and
 // runs until it is killed. The test then stops this process with SIGINT, as a Ctrl-C to `izzy-ds check` would.
 // Usage: node impeccable-scan-child.mjs <dir>

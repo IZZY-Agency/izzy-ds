@@ -64,7 +64,7 @@ describe('ci.yml', () => {
         'npm ci --prefix test/fixtures/web-tailwind-plugin',
         // test/examples/izzy-app.slow.test.ts loads the example app, whose tsconfig extends astro's from its node_modules
         'npm ci --prefix examples/izzy/web',
-        'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples',
+        'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples test/core/process-guard.test.ts',
         'IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts',
       ]);
     });

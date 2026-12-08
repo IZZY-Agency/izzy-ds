@@ -28,7 +28,7 @@ import { Input, type Document, type Root } from 'postcss';
 import { packageRoot } from '../../../core/package-root.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { findPackage, PackageReadRefused } from '../packages.js';
-import { signalGroup, track } from '../process-guard.js';
+import { signalGroup, track } from '../../../core/process-guard.js';
 import { reportRefusal } from '../tool-guard.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import {
@@ -809,7 +809,7 @@ export function compileChildPath(): string {
   return path.join(packageRoot(), 'dist/web/compile-child.js');
 }
 
-// The live children are tracked by the shared stop-signal guard (../process-guard.ts): each leads its own process group
+// The live children are tracked by the shared stop-signal guard (src/core/process-guard.ts): each leads its own process group
 // (`detached`), which a terminal's Ctrl-C doesn't reach, and a child stuck in a compile never sees its IPC channel
 // close; so while any lives, izzy-ds exiting or being stopped by a signal kills their groups first (no grace: SIGKILL at
 // once), then lets the signal do what it would have done. Whatever ends a child, its group goes first, so a subprocess it

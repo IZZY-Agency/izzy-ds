@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { withHint } from '../../../check/hints.js';
-import { track } from '../process-guard.js';
+import { track } from '../../../core/process-guard.js';
 
 export interface Running {
   url: string;
@@ -69,7 +69,7 @@ function launch(cmd: string[], cwd: string, env: Record<string, string>): Child 
     err = (err + d).slice(-STDERR_KEEP);
   });
   // The moment the leader exits, what it left in its group is swept (while the group still has a member, its id is still
-  // ours), and while it runs, izzy-ds being stopped ends it first (process-guard.ts).
+  // ours), and while it runs, izzy-ds being stopped ends it first (src/core/process-guard.ts).
   track(child, KILL_AFTER_MS);
   const exited = new Promise<number | null>((resolve) => {
     child.once('error', (e) => {

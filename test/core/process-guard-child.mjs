@@ -19,7 +19,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const repo = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+const repo = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.startsWith('.') && specifier.endsWith('.js') && context.parentURL?.includes('/src/')) {
@@ -29,7 +29,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { track } = await import(pathToFileURL(path.join(repo, 'src/adapters/web/process-guard.ts')).href);
+const { track } = await import(pathToFileURL(path.join(repo, 'src/core/process-guard.ts')).href);
 
 const dir = process.argv[2];
 const polite = (marker) => `require('fs'); process.on('SIGTERM', () => { require('fs').writeFileSync(${JSON.stringify(path.join(dir, marker))}, 'x'); process.exit(0); }); setInterval(() => {}, 1000);`;

@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "bundleId": "agency.izzy.izzy-ds.test-input",
+  "reportPath": "/test-input/run/report.json",
+  "snapshot": {
+    "directory": "/test-input/snapshots",
+    "compare": true,
+    "record": "never",
+    "precision": 1,
+    "perceptualPrecision": 0.98
+  },
+  "units": [
+    {
+      "id": "ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl",
+      "component": "Button",
+      "state": "disabled",
+      "configKey": "izzy,dark,rtl,largest,pseudo-rtl",
+      "launchArguments": [
+        "-izzy-ds-gallery",
+        "Button/disabled",
+        "-izzy-ds-style",
+        "dark",
+        "-izzy-ds-contrast",
+        "normal",
+        "-izzy-ds-text-size",
+        "largest",
+        "-izzy-ds-direction",
+        "rtl",
+        "-NSShowNonLocalizedStrings",
+        "YES",
+        "-AppleLanguages",
+        "(en)",
+        "-AppleLocale",
+        "en",
+        "-NSForceRightToLeftWritingDirection",
+        "YES",
+        "-AppleTextDirection",
+        "YES"
+      ],
+      "expectedCanvas": "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok",
+      "minTarget": 44
+    }
+  ]
+}
