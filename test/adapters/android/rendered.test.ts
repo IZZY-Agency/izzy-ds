@@ -615,7 +615,8 @@ describe('runAndroidRendered', () => {
 
   describe('a Gradle run that did not complete is never an empty or an error-free result', () => {
     const errors = (out: CheckUnitResult[]) => out.filter((u) => u.outcome === 'error');
-    const jvmOk = { units: [], gallery: [] as [string, string][] }; // test input: a run that rendered nothing
+    // test input: a run that rendered nothing, with one screen in the gallery, so the emulator is asked for something (Q09)
+    const jvmOk = { units: [], gallery: [['Home', 'default']] as [string, string][] };
 
     it.each([
       ['fails', { jvmExit: 1 }, /the JVM render run failed: .* exited with 1\./],
@@ -630,11 +631,13 @@ describe('runAndroidRendered', () => {
     it.each([
       ['fails', { emuExit: 1 }, /the emulator accessibility run failed: .* exited with 1\./],
       ['times out', { emuTimedOut: true }, /the emulator accessibility run failed: .* timed out after/],
-    ] as const)('screens only, the emulator run %s: one unit for that run, with the failure', async (_name, scenario, detail) => {
+    ] as const)('screens only, the emulator run %s: every unit it was asked for carries the failure', async (_name, scenario, detail) => {
       const root = project();
       const f = fakeRunner(root, { jvm: jvmOk, ...scenario });
       const out = await runAndroidRendered(ctx(root, { specs: [] }), { run: f.run, env: CI, runId: 'r1' });
-      expect(out).toEqual([expect.objectContaining({ unit: EMULATOR_UNIT, outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(detail) })]);
+      expect(f.calls.some((c) => c.args.some((a) => a.includes(':connected')))).toBe(true);
+      expect(errors(out)).toHaveLength(selected(MATRIX, 'pr').length); // one a11y unit per configuration of the screen
+      for (const u of errors(out)) expect(u).toMatchObject({ requires: 'ci-environment', detail: expect.stringMatching(detail) });
     });
 
     it('whenever the stage started Gradle and the run did not complete, the result holds an error unit', async () => {
@@ -648,7 +651,7 @@ describe('runAndroidRendered', () => {
         ['emulator wrote no plan', { jvm: jvmOk }, false],
       ];
       for (const [name, scenario, isJvm] of runs) {
-        // with no spec unit, and with spec units that no run's answer touches (none is in the gallery: all gaps)
+        // with no spec unit, and with spec units beside it that the gallery does not list (all gaps)
         for (const specs of [[], [BUTTON]]) {
           for (const env of isJvm ? [CI, LOCAL] : [CI]) { // outside CI the emulator run is never started
             const root = project();
