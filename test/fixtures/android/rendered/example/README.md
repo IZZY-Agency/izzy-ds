@@ -1,0 +1,111 @@
+# Rendered run files, version 1 (Plan 6 Task 9)
+
+These are example files of one JVM run, `1765200000000-a1b2`, laid out as the kit writes them. They are test inputs,
+and `src/adapters/android/render-results.ts` is the schema they follow. Tasks 22 and 24 test their Kotlin against
+them: the shared `resultJson` must produce a file that parses the way the example result does, field for field.
+
+## Where a run's files go
+
+- **JVM run** (Task 22's preview tester). The stage makes `<izzyds.out>/<izzyds.run>/` fresh before Gradle starts,
+  and the kit writes only there.
+  - `planned-<uuid>.json` and `gallery-<uuid>.json` go at the top of that folder.
+  - Each result goes at `results/<h>.json` (the file name rule below). Only top-level `planned-*`, `gallery-*` and
+    `module.json` names are special; every other `.json` is read as a result, and one not at its own name is an error
+    for the unit it names.
+  - The PNG of this run's capture goes inside the folder too, for example `screenshots/<h>.png`.
+- **Emulator run** (Task 24). `TestStorage` paths are `izzy-ds/<izzyds.run>/planned-<uuid>.json`, results and PNGs
+  below `izzy-ds/<izzyds.run>/`. The stage reads only
+  `<buildDir>/outputs/connected_android_test_additional_output/<variant>AndroidTest/connected/<device>/izzy-ds/<run>/`,
+  for the selected variant, with `<buildDir>` from the run record. Exactly one `<device>` folder may hold the run (AGP
+  names it after the device, and `ANDROID_SERIAL` limits the run to the device the stage chose); more is an error.
+  A result counts only with a plan in its own folder.
+  - Results follow the same file name rule, `izzy-ds/<izzyds.run>/results/<h>.json`.
+  - The device is the one online `emulator-<port>` at API 35; a physical device leaves the emulator units `not-run`.
+    CI starts the adb server in its set-up (`adb start-server`), before the emulator boots. When `adb devices` has to
+    start it, one unit's detail says so, once; izzy-ds never stops a server, since another tool may share it.
+  - When the gallery lists nothing the check asks for, adb is not asked and the connected test is not started.
+  - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
+    (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
+    wrong pass.
+- **Provenance.** The JVM run folder is made by this run alone (making it fails if it exists) under a fresh random id,
+  and every file must name that id; so no file older than the run can be in it, and no modification time is read. The
+  folder's device and inode are taken when it is made and checked before it is read, again after the emulator run
+  returns, and before it is removed; a folder replaced or made a link is not read, and one that can't be removed is an
+  `android:rendered:run-folder` error.
+
+## Read budget
+
+One budget covers a run: both engines' folders and every screenshot checked. Past 100,000 files and folders walked,
+4 GiB read or 1,000 problem texts kept, nothing more is read, the units left unread are errors, and one
+`android:rendered:budget` error names the cap (`RUN_LIMITS` in `render-results.ts` says how the numbers were chosen).
+When the cap stops the scan of an engine's result files, no unit of that engine passes: a second result may be unseen.
+The kit writes one result and one PNG per unit and nothing else in the run's folder.
+
+## File name rule (both engines)
+
+A result's file is `results/<h>.json`, where `<h>` is the first 16 lowercase hex digits of the SHA-256 of the UTF-8
+bytes of `component`, a NUL (U+0000), `state`, a NUL, `matrixKey`. So the name is short, portable and the same on a
+case-insensitive file system (`Button` and `BUTTON` get different names), whatever the length of the identity. The
+identity is read from the JSON only. An identity (`component`, `state`, `matrixKey`, in a result, a plan or the gallery)
+must be well-formed Unicode without NUL; a file holding another is refused. The example result is
+`results/2dd75bcc82680353.json`: `Button`, `disabled`, `izzy.dark.rtl.largest.ar-XB`.
+
+## Run record (`module.json`)
+
+Written by the kit's plugin, from a task that runs before the tests in both run modes, at
+`<izzyds.out>/<izzyds.run>/module.json` (the stage passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run as
+well):
+
+    { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out" }
+
+`module` must be the Gradle path asked for; `projectDir` (`Project.projectDir`) and `buildDir`
+(`Project.layout.buildDirectory`) are absolute and must resolve, as written, to existing folders inside the repository. The stage never
+derives a module's folder from its path: a project may remap `:feature:app` to `mobile/app` and move its build
+folder. Roborazzi's relative paths resolve against `projectDir`; the emulator output is under `buildDir`. The stage
+removes the JVM run's record before the emulator run and requires a new one after it. A run without the record (failed
+or completed) is an error saying the module may not apply `agency.izzy.ds.android`, or the installed kit is older than
+the CLI. Unknown keys are refused.
+
+## Result file (`RenderUnitResult`)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | `1` | Any other version is refused. |
+| `run` | `izzyds.run` | Must equal this run's id. It matches `^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`. |
+| `engine` | `"jvm"` or `"emulator"` | Must be the engine that wrote it. |
+| `component`, `state` | string | The `@DsState` / gallery entry. Well-formed Unicode, no NUL. |
+| `matrixKey` | string | Always `MatrixConfig.key`. Well-formed Unicode, no NUL. |
+| `screenshot` | object or `null` | `path` is this run's capture, relative to the run folder. It must resolve to a `.png` inside the folder. A link or a path outside is an error. The file must be a whole PNG: the signature, then whole chunks to the end of the file, `IHDR` first with a non-zero width and height, at least one `IDAT` with data, and the empty `IEND` last with nothing after it; at most 16 MiB. `capture.png` beside this README is a real one. |
+| `screenshot.roborazzi` | object or `null` | The JVM run's verdict, copied from Roborazzi's `CaptureResult`. It is `null` on the emulator. |
+| `roborazzi.type` | `"added"`, `"changed"`, `"unchanged"` or `"recorded"` | `CaptureResult.type`. |
+| `roborazzi.diffPercentage` | number or `null` | `CaptureResult.Changed.diffPercentage`. |
+| `roborazzi.golden`, `actual`, `compare` | string or `null` | `goldenFile`, `actualFile` and `compareFile`, absolute or relative to the module folder. Each one given must lie inside the repository, or the unit is an error. `unchanged` passes only when `golden` is given and the file exists (Roborazzi 1.77.0's `CaptureResult.Unchanged` always carries `goldenFile`); `added` expects its golden to be missing. An `unchanged` golden that resolves inside the run folder (the capture, or a link to it) is an error: goldens are kept outside it. |
+| `a11y` | list or `null` | ATF results. `null` means ATF did not run. |
+| `a11yCompleted` | boolean or `null` | Whether ATF's run over the screen's view hierarchy completed. `null` exactly when `a11y` is `null`. An a11y unit passes only when it is `true`. |
+| `a11yChecksRun` | integer ≥ 0 or `null` | How many ATF checks ran on the screen (every applicable check evaluated, suppressed ones included). `null` exactly when `a11y` is `null`. `0` is an error (nothing was checked). |
+| `a11y[].check` | string | The ATF check class's simple name, `^[A-Za-z][A-Za-z0-9_]*$`. The rule id becomes `android/a11y.<check>`. |
+| `a11y[].type` | `ERROR`, `WARNING`, `INFO`, `NOT_RUN`, `RESOLVED` or `SUPPRESSED` | |
+| `a11y[].element`, `message` | string | |
+| `pseudoApplied` | boolean or `null` | Required to be `true` for `en-XA` and `ar-XB` keys. |
+| `error` | string or `null` | The throwable's text when rendering failed. |
+
+Unknown keys are refused.
+
+`planned-*.json` is `{ version: 1, run, engine, planned: [{ component, state, matrixKey }] }`. The tester writes it
+when the test task starts. If none is present, the stage reports that the test task did not run for this run id.
+
+`gallery-*.json` is `{ version: 1, run, entries: [{ component, state }] }`. The JVM run must write it, an empty
+`entries` when the gallery is empty; a completed JVM run without it is an error for the whole run. The gallery decides
+which screens the emulator is asked to render, and at full scope which spec-less screens are expected; a plan or a
+result never adds a unit.
+
+## What a pass needs
+
+- **screenshot, jvm engine** (CI): a result planned by this run, no `error`, the pseudo-locale applied where the key
+  asks for one, a whole PNG inside the run folder, a Roborazzi verdict whose every path lies in the repository, and
+  `unchanged` with its golden present. `changed` and `added` fail with a finding; `recorded` is an error.
+- **screenshot, emulator engine** (CI): the same result checks and a whole PNG.
+- **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry, and no
+  failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`). A list holding only `SUPPRESSED` entries is
+  `not-run` (nothing left verified).
+- A result for a unit the engine was not asked for is an error for that unit, whatever the other engine says.
