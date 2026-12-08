@@ -2,7 +2,9 @@
 // writes canned SARIF and Lint XML to the paths the stage asks for, and answers `java -version` with a banner. The
 // cached tools are small files pinned by their own digests (a test seam, `SourceDeps.tools`), so verifiedToolPath runs
 // for real. The real-engine run is test/adapters/android/source.real.test.ts.
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -908,5 +910,66 @@ describe('detektChunks (S11)', () => {
     }
     const huge = `${'x'.repeat(COMMAND_CHARS_WIN32)}.kt`;
     expect(detektChunks(['A.kt', huge], { cmd: 'java', fixedArgs: fixed, platform: 'win32' })).toEqual({ chunks: [['A.kt']], tooLong: [huge] });
+  });
+});
+
+describe('run folders (S13)', () => {
+  const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
+  it('are named <host>-<pid>-<random>; a run sweeps this host\'s folders whose process is gone, never a link or another host\'s', async () => {
+    project();
+    const dead = spawnSync(process.execPath, ['-e', '']).pid!; // a process that has exited (test input)
+    const runs = path.join(root, '.izzy-ds/cache/android/runs');
+    const host = hostTag();
+    const stale = `${host}-${dead}-0123abcd`;
+    const live = `${host}-${process.ppid}-0123abcd`;
+    const other = `${host === 'ffffffff' ? 'eeeeeeee' : 'ffffffff'}-${dead}-0123abcd`;
+    const loose = 'not-a-run';
+    for (const d of [stale, live, other, loose]) mkdirSync(path.join(runs, d, 'inside'), { recursive: true });
+    const outside = realpathSync(tempDir('izzy-android-source-outside-'));
+    writeFileSync(path.join(outside, 'keep.txt'), 'test input');
+    const link = `${host}-${dead}-feedbeef`;
+    symlinkSync(outside, path.join(runs, link));
+    try {
+      const { run, calls } = fake();
+      await runAndroidSource(ctx(), deps(run));
+      expect(flag(detektCalls(calls)[0]!.args, '--report')).toMatch(new RegExp(`^sarif:\\.izzy-ds/cache/android/runs/${host}-${process.pid}-[0-9a-f]{8}/`));
+      expect(readdirSync(runs).sort()).toEqual([link, live, loose, other].sort());
+      expect(existsSync(path.join(outside, 'keep.txt'))).toBe(true);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the configured JDK is checked before every launch (S14)', () => {
+  it('an unchanged launcher is asked about once; one that changed is asked again, and an untrusted change stops the run', async () => {
+    roles();
+    cacheTools();
+    const bin = makeJdk();
+    const names = Array.from({ length: 801 }, (_, i) => `app/src/main/kotlin/many/F${String(i).padStart(4, '0')}.kt`);
+    for (const n of names) write(n, KT);
+    const env = { IZZY_DS_CACHE_DIR: cache, PATH: '' };
+    const options = { javaHome: jdk };
+
+    let asked = 0;
+    const steady = fake();
+    await runAndroidSource(ctx({ options }), deps(steady.run, { env, trusted: async () => (asked++, true) }));
+    expect(detektCalls(steady.calls)).toHaveLength(3);
+    expect(asked).toBe(1);
+
+    asked = 0;
+    let chunks = 0;
+    const swapped = fake({
+      detekt: () => {
+        if (++chunks === 1) appendFileSync(bin, '# changed after the trust answer (test input)\n');
+        return {};
+      },
+    });
+    const units = await runAndroidSource(ctx({ options }), deps(swapped.run, { env, trusted: async () => ++asked === 1 }));
+    expect(detektCalls(swapped.calls)).toHaveLength(1);
+    expect(asked).toBe(2);
+    expect(byUnit(units, `android:source:detekt:${names[0]}`)).toMatchObject({ outcome: 'pass' });
+    expect(byUnit(units, `android:source:detekt:${names[400]}`)).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, 'android:source:detekt')?.detail).toMatch(/changed since.* trust\b/s);
   });
 });

@@ -14,12 +14,13 @@
 // A check that could not run is an `error`, never a `pass`. Reports go to a fresh folder per run, which is removed
 // afterwards, so a report is never one an earlier run left; Lint's fixed report path is removed before Lint runs.
 import { randomBytes } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import type { AdapterContext } from '../../core/adapter.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
-import { readTextSafe, removeFileSafe, removeTreeSafe, writeFileSafe } from '../../core/safe-fs.js';
+import { readTextSafe, removeFileSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
@@ -131,6 +132,41 @@ async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<string[
 
 type Java = { bin: string; home: string } | { problem: string };
 
+// Run folders are named as the web rendered stage names its own (src/adapters/web/rendered/run-rendered.ts):
+// <host tag>-<pid>-<random>. A run removes its folder when it ends; a run that was killed first leaves it, and the next
+// run on this host sweeps every folder whose process is gone (only plain folders directly inside RUNS_DIR:
+// removeTreeSafe refuses a link). No signal hook: a child still shutting down after a timeout can at worst leave a
+// folder that the next run sweeps.
+const launcherId = async (bin: string): Promise<string> => {
+  const st = await stat(bin, { bigint: true }).catch(() => null);
+  return st === null ? 'missing' : `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+};
+const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
+const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
+const processGone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+
+export async function sweepRuns(root: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(await resolveInside(root, RUNS_DIR));
+  } catch {
+    return; // no runs folder yet, or one izzy-ds can't read: nothing of its own to sweep
+  }
+  const host = hostTag();
+  for (const name of names) {
+    const m = RUN_NAME.exec(name);
+    if (m === null || m[1] !== host || Number(m[2]) === process.pid || !processGone(Number(m[2]))) continue;
+    await removeTreeSafe(root, `${RUNS_DIR}/${name}`).catch(() => undefined); // a link, or another run swept it: left
+  }
+}
+
 /** One chunk of one engine: its report's findings (with the results of the run that could not be placed), or why it proves nothing. */
 type Chunk = { files: string[]; findings: ToolFinding[]; lost: string[] } | { files: string[]; problem: string };
 
@@ -214,6 +250,9 @@ class Stage {
   readonly outsideRoot: string[] = [];
   readonly unresolved: string[] = [];
   private java: Promise<Java> | undefined;
+  // The configured launcher the trust answer was given for, and its identity then; a refusal ends every later launch.
+  private trustedJava: { candidate: JavaCandidate; id: string } | undefined;
+  private javaRefused: string | undefined;
   private ymls = new Map<Engine, string>();
 
   constructor(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps, cli: string, realRoot: string) {
@@ -222,7 +261,7 @@ class Stage {
     this.tools = deps.tools ?? ANDROID_EXTERNAL_TOOLS;
     this.cli = cli;
     this.realRoot = realRoot;
-    this.runDir = `${RUNS_DIR}/${randomBytes(8).toString('hex')}`;
+    this.runDir = `${RUNS_DIR}/${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`;
   }
 
   javaFor(): Promise<Java> {
@@ -234,16 +273,42 @@ class Stage {
   private async resolveJava(): Promise<Java> {
     const candidate = locateJava(this.ctx.options, this.deps.env);
     if ('problem' in candidate) return { problem: `Java: ${candidate.problem}` };
-    if (candidate.source === 'config' && !(await this.deps.trusted(candidate))) {
-      return {
-        problem:
-          `platforms.android.options.javaHome names ${candidate.bin}, which this machine's izzy-ds trust record doesn't hold, so it was not run; ` +
-          `check that JDK, then run ${this.cli} trust in a terminal (or point IZZY_DS_JAVA_HOME or JAVA_HOME at a JDK 21 instead)`,
-      };
+    if (candidate.source === 'config') {
+      const id = await launcherId(candidate.bin); // before the answer, so a change during it is seen at the next launch
+      if (!(await this.deps.trusted(candidate))) return { problem: this.untrusted(candidate, 'which this machine\'s izzy-ds trust record doesn\'t hold') };
+      this.trustedJava = { candidate, id };
     }
+    const launch = await this.javaLaunchable();
+    if (launch !== null) return { problem: launch };
     const info = await probeJava(candidate, this.deps.env, this.deps.run);
     if ('problem' in info) return { problem: `Java: ${info.problem}` };
     return { bin: info.bin, home: path.dirname(path.dirname(info.bin)) };
+  }
+
+  private untrusted(candidate: JavaCandidate, why: string): string {
+    return (
+      `platforms.android.options.javaHome names ${candidate.bin}, ${why}, so it was not run; ` +
+      `check that JDK, then run ${this.cli} trust in a terminal (or point IZZY_DS_JAVA_HOME or JAVA_HOME at a JDK 21 instead)`
+    );
+  }
+
+  /**
+   * Right before every launch of the configured Java (each detekt chunk, and Gradle through JAVA_HOME): its identity
+   * (one stat: device, inode, size, change and modification times) is compared with the one the trust answer was given
+   * for; only when it changed is the trust store asked again, which re-hashes it. A refusal stops every later launch.
+   */
+  async javaLaunchable(): Promise<string | null> {
+    if (this.javaRefused !== undefined) return this.javaRefused;
+    const t = this.trustedJava;
+    if (t === undefined) return null;
+    const id = await launcherId(t.candidate.bin);
+    if (id === t.id) return null;
+    if (await this.deps.trusted(t.candidate)) {
+      this.trustedJava = { candidate: t.candidate, id };
+      return null;
+    }
+    this.javaRefused = this.untrusted(t.candidate, 'which changed since this run checked it and is no longer what the trust record holds');
+    return this.javaRefused;
   }
 
   // Verified right before each run, never from an earlier check: the CLI, the kit's rules JAR and the enabled packs.
@@ -323,6 +388,8 @@ class Stage {
     } catch (err) {
       return { files: chunk, problem: `${where}: ${errorText(err)}` };
     }
+    const launch = await this.javaLaunchable();
+    if (launch !== null) return { files: chunk, problem: `${where}: ${launch}` };
     const r = await this.deps.run(o.java.bin, args, { cwd: this.realRoot, timeoutMs: o.seconds * 1000, env: this.deps.env });
     if (r.timedOut) return { files: chunk, problem: `${where} timed out after ${o.seconds} s; raise platforms.android.options.timeouts.detektSeconds` };
     if (r.code !== 0 && r.code !== 2) return { files: chunk, problem: `${where} exited with ${r.code ?? 'no code'}:\n${lastLines(r.stderr)}` };
@@ -478,6 +545,8 @@ async function lintUnits(stage: Stage, xml: string[], kotlin: string[]): Promise
   const checks = ['HardcodedText', ...(composeLints ? COMPOSE_LINTS_IDS : [])].join(',');
   const task = `${module}:lint${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
   const args = [task, '-Pizzyds.lint=true', `-Pizzyds.lintChecks=${checks}`, '-Pandroid.experimental.lint.defaultBaselineConvention=false', '--console=plain'];
+  const launch = await stage.javaLaunchable();
+  if (launch !== null) return fail(launch);
   const r = await deps.run(path.join(stage.realRoot, gradlew), args, {
     cwd: path.join(stage.realRoot, gradleRoot),
     timeoutMs: timeouts.gradleMinutes * 60_000,
@@ -532,6 +601,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
     }
   }
 
+  await sweepRuns(ctx.root);
   const stage = new Stage(ctx, deps, await cliCommand(ctx.root, ctx.config.packageDir), await realpath(ctx.root));
   if (await lstat(path.join(ctx.root, stage.runDir)).catch(() => null)) throw new Error(`${stage.runDir} already exists; a run folder is never reused`);
   let done = new Set<string>();
