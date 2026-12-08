@@ -144,6 +144,9 @@
     { "kind": "call", "names": ["StrokeStyle"], "arguments": [
       { "label": "lineWidth", "category": "size" }
     ] },
+    { "kind": "call", "names": ["ListItemTint.fixed"], "arguments": [
+      { "unlabeled": "first", "category": "color" }
+    ] },
     { "kind": "call", "names": [".fixed", ".flexible", ".adaptive"], "arguments": [
       { "unlabeled": "first", "category": "size" },
       { "label": "minimum", "category": "size" },

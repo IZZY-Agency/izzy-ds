@@ -51,4 +51,16 @@ import IzzyDSSwiftCheckCore
             "22 ios/registry-only open ? CGSize(width: 9, height: 0) : .zero",
         ])
     }
+
+    @Test func s05ListItemTintFixedIsAColourPosition() throws {
+        // `ListItemTint.fixed` takes a colour: `.clear` and tokens pass (6, 8, 12–14), `.red` and `.blue` don't
+        // (15, 16). `GridItem.Size.fixed` and `.adaptive` stay sizes (17–19).
+        #expect(try found("Fixed.swift") == [
+            "15 ios/registry-only .red",
+            "16 ios/registry-only .blue",
+            "17 ios/registry-only 80",
+            "18 ios/registry-only 81",
+            "19 ios/registry-only 82",
+        ])
+    }
 }

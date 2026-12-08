@@ -445,11 +445,37 @@ func constrainedArguments(of call: FunctionCallExprSyntax, implicitType: String?
                           names: NameTable) -> [RuleConfig.ArgumentRule] {
     if let implicitType { return rules.arguments(for: simpleName(implicitType), kinds: [.call]) }
     guard let name = call.calleeName else { return [] }
+    // `.fixed`, `.flexible` and `.adaptive` are `GridItem.Size` (and `.fixed`, `Edge.Corner.Style`) lengths;
+    // `ListItemTint.fixed` takes a colour, and another type's member of the same name is neither.
+    if ["fixed", "flexible", "adaptive"].contains(name), let member = call.calledExpression.as(MemberAccessExprSyntax.self) {
+        let base = member.base.map { withoutModule(compactText($0)) }
+        if name == "fixed", base == "ListItemTint" || (base == nil && standsForListItemTint(call)) {
+            return rules.arguments(for: "ListItemTint.fixed", kinds: [.call])
+        }
+        if let base, !["GridItem.Size", "Edge.Corner.Style", "Corner.Style"].contains(base) { return [] }
+    }
     var kinds = call.calleeKinds
     if kinds.contains(.modifier), !rules.arguments(for: name, kinds: [.modifier]).isEmpty, names.callsContextMethod(call) {
         kinds.remove(.modifier)
     }
     return rules.arguments(for: name, kinds: kinds)
+}
+
+/// Whether an implicit member builds a `ListItemTint`: an argument of `listItemTint(…)`, or the value of a
+/// binding or function declared with that type.
+private func standsForListItemTint(_ call: FunctionCallExprSyntax) -> Bool {
+    var node = Syntax(call)
+    while let parent = node.parent {
+        if let outer = parent.as(FunctionCallExprSyntax.self) { return outer.calleeName == "listItemTint" }
+        if let binding = parent.as(PatternBindingSyntax.self) {
+            return binding.typeAnnotation.map { annotationName($0.type) } == "ListItemTint"
+        }
+        if let function = parent.as(FunctionDeclSyntax.self) {
+            return function.signature.returnClause.map { annotationName($0.type) } == "ListItemTint"
+        }
+        node = parent
+    }
+    return false
 }
 
 /// The type an implicit `.init(…)` builds, told by where it stands (ruling F5): the annotation of the
