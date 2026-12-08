@@ -23,7 +23,7 @@ const member = (place: Located | undefined, key: string): Located | undefined =>
 interface CatalogString { key: string; locale: string; value: string; at: number }
 
 /** Every `stringUnit.value` under `node` (a locale's entry), with where it starts; iterative, in key order. */
-function unitValues(node: unknown, place: Located | undefined, push: (value: string, at: number) => void): void {
+function unitValues(node: unknown, place: Located | undefined, push: (value: string, at: number) => void, invalid: () => never): void {
   const stack: [unknown, Located | undefined][] = [[node, place]];
   while (stack.length > 0) {
     const [v, p] = stack.pop()!;
@@ -32,6 +32,7 @@ function unitValues(node: unknown, place: Located | undefined, push: (value: str
     for (let i = entries.length - 1; i >= 0; i--) {
       const [k, child] = entries[i]!;
       const childPlace = member(p, k);
+      if (k === 'stringUnit' && isRecord(child) && 'value' in child && typeof child.value !== 'string') invalid(); // V15
       if (k === 'stringUnit' && isRecord(child) && typeof child.value === 'string') {
         const valuePlace = member(childPlace, 'value');
         if (valuePlace?.kind !== 'string') throw new Error('the catalog\'s text and its parse disagree at a stringUnit value');
@@ -55,11 +56,13 @@ function catalogStrings(text: string, rel: string): CatalogString[] {
     let sourceHasUnit = false;
     for (const [locale, node] of Object.entries(locs)) {
       const before = out.length;
-      unitValues(node, member(member(entryPlace, 'localizations'), locale), (value, at) => out.push({ key, locale, value, at }));
+      unitValues(node, member(member(entryPlace, 'localizations'), locale), (value, at) => out.push({ key, locale, value, at }), () => {
+        throw new CatalogError(rel, `${JSON.stringify(key)} (${locale}) has a stringUnit.value that is not a string, so its text can't be checked`);
+      });
       if (sameLocale(locale, doc.sourceLanguage) && out.length > before) sourceHasUnit = true;
     }
-    // an extracted key with no source unit is its own value, at the key's entry
-    if (!sourceHasUnit) out.push({ key, locale: doc.sourceLanguage, value: key, at: entryPlace.at });
+    // an extracted key with no source unit is its own value, at the key itself (V16), not at its entry's brace
+    if (!sourceHasUnit) out.push({ key, locale: doc.sourceLanguage, value: key, at: stringsPlace?.kind === 'object' ? stringsPlace.keys.get(key) ?? entryPlace.at : entryPlace.at });
   }
   return out;
 }

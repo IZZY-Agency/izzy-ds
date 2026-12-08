@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { iosCopyUnits } from '../../../../src/adapters/ios/source/copy.js';
+import { catalogCopyFindings, iosCopyUnits } from '../../../../src/adapters/ios/source/copy.js';
 import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js';
 import { ctx, deps, isChecker, isSwiftLint, repo, tools } from './support.js';
 
@@ -109,3 +109,26 @@ describe('iosCopyUnits', () => {
     expect(calls.every((c) => isSwiftLint(c) || isChecker(c))).toBe(true);
   });
 });
+
+describe('review codex-1 (V15, V16)', () => {
+  it('a stringUnit whose value is not a string is an error naming the catalog, key and locale', async () => {
+    const root = await repo({ 'ios/App/Localizable.xcstrings': '{"sourceLanguage":"en","strings":{"Hello":{"localizations":{"fr":{"stringUnit":{"state":"translated","value":12}}}}},"version":"1.0"}' });
+    const [u] = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
+    expect(u).toMatchObject({ unit: 'ios:source:copy:ios/App/Localizable.xcstrings', outcome: 'error' });
+    expect(u!.detail).toContain('ios/App/Localizable.xcstrings');
+    expect(u!.detail).toContain('"Hello" (fr)');
+    expect(u!.detail).toContain('stringUnit.value');
+  });
+
+  it("an implicit source key's finding points at the key's line, an escaped key beside one with the same prefix", () => {
+    const text = [ // test input: Xcode's layout with each entry object on the line after its key
+      '{', '  "sourceLanguage" : "en",', '  "strings" : {',
+      '    "Welcome" :', '    {', '    },',
+      '    "Welcome\\u0021" :', '    {', '    }',
+      '  },', '  "version" : "1.0"', '}', '',
+    ].join('\n');
+    const findings = catalogCopyFindings(text, 'ios/App/L.xcstrings');
+    expect(findings.map((f) => [f.symbol, f.line])).toEqual([['Welcome!', 7]]);
+  });
+});
+

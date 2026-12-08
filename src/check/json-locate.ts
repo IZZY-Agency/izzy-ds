@@ -10,7 +10,8 @@
 export type Located =
   | { kind: 'string' | 'other'; at: number }
   | { kind: 'array'; at: number; items: Located[] }
-  | { kind: 'object'; at: number; members: Map<string, Located> };
+  // `keys`: where each member's key starts, its opening quote (review codex-1, V16), beside `members`' values
+  | { kind: 'object'; at: number; members: Map<string, Located>; keys: Map<string, number> };
 export function locate(text: string): Located {
   let i = 0;
   const fail = (what: string): never => {
@@ -28,7 +29,7 @@ export function locate(text: string): Located {
     }
     return fail('an unclosed string');
   };
-  const frames: { node: Extract<Located, { kind: 'array' | 'object' }>; key: string | null }[] = [];
+  const frames: { node: Extract<Located, { kind: 'array' | 'object' }>; key: string | null; keyAt: number }[] = [];
   let root: Located | null = null;
   const place = (value: Located) => {
     const top = frames[frames.length - 1];
@@ -36,6 +37,7 @@ export function locate(text: string): Located {
     else if (top.node.kind === 'array') top.node.items.push(value);
     else {
       top.node.members.set(top.key!, value); // a key given twice: its last value, as JSON.parse keeps
+      top.node.keys.set(top.key!, top.keyAt); // and its last key
       top.key = null;
     }
   };
@@ -45,9 +47,9 @@ export function locate(text: string): Located {
     const c = text[i];
     if (expect === 'value') {
       if (c === '{' || c === '[') {
-        const node: Extract<Located, { kind: 'array' | 'object' }> = c === '{' ? { kind: 'object', at: i, members: new Map() } : { kind: 'array', at: i, items: [] };
+        const node: Extract<Located, { kind: 'array' | 'object' }> = c === '{' ? { kind: 'object', at: i, members: new Map(), keys: new Map() } : { kind: 'array', at: i, items: [] };
         place(node);
-        frames.push({ node, key: null });
+        frames.push({ node, key: null, keyAt: -1 });
         i++;
         space();
         if (text[i] === (c === '{' ? '}' : ']')) {
@@ -70,6 +72,7 @@ export function locate(text: string): Located {
       if (c !== '"') fail('no key');
       const end = stringEnd(i);
       frames[frames.length - 1]!.key = JSON.parse(text.slice(i, end)) as string;
+      frames[frames.length - 1]!.keyAt = i;
       i = end;
       space();
       if (text[i] !== ':') fail('no colon');
