@@ -20,8 +20,10 @@ const BOOT_REFUSED = 149;
 const runtimeKey = (runtime: string) => `com.apple.CoreSimulator.SimRuntime.${runtime.replace(/[ .]/g, '-')}`;
 
 const listSchema = z.object({
-  devices: z.record(z.string(), z.array(z.object({ udid: z.string().min(1), name: z.string(), state: z.string() }))),
+  devices: z.record(z.string(), z.array(z.object({ udid: z.string(), name: z.string(), state: z.string(), isAvailable: z.boolean().optional() }))),
 });
+// A record is used only when it is available and its udid is a UUID (review D13): any other value never reaches a command.
+const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 
 const ended = (r: ExecResult) => (r.timedOut ? 'timed out' : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`);
 const said = (r: ExecResult) => (r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').slice(-3).join(' ')}`);
@@ -36,7 +38,7 @@ export async function findSimulator(device: string, runtime: string, env: Record
   } catch {
     throw new IosToolError('simulator', 'xcrun simctl list printed something other than its device list');
   }
-  const found = (doc.devices[runtimeKey(runtime)] ?? []).filter((d) => d.name === device);
+  const found = (doc.devices[runtimeKey(runtime)] ?? []).filter((d) => d.name === device && d.isAvailable === true && UUID.test(d.udid));
   if (found.length === 0) {
     throw new IosToolError('simulator', `no available simulator "${device}" on ${runtime}: install the ${runtime} runtime and that device in Xcode, or set platforms.ios.options.simulator`);
   }

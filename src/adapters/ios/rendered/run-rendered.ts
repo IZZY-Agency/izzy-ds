@@ -79,7 +79,8 @@ const isCi = (env: NodeJS.ProcessEnv) => env.CI !== undefined && env.CI !== '' &
 // ---- the run folder ----
 
 const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
-const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
+// the pid part is canonical decimal (no sign, no leading zero), as process.pid prints it (review D14)
+const RUN_NAME = /^([0-9a-f]{8})-([1-9][0-9]*)-[0-9a-f]{8}$/;
 const processGone = (pid: number) => {
   try {
     process.kill(pid, 0);

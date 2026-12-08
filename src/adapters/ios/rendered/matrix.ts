@@ -30,6 +30,7 @@ function traitsOf(appearance: string): { style: 'light' | 'dark'; contrast: 'nor
 }
 
 function checkLocale(locale: string): string {
+  if ([PSEUDO_LONG, PSEUDO_RTL].includes(locale.toLowerCase())) throw new Error(`locale ${JSON.stringify(locale)} spells one of izzy-ds's pseudo-locales (${PSEUDO_LONG}, ${PSEUDO_RTL}), which the rendered check adds itself: name a real language`);
   if (!LOCALE.test(locale)) throw new Error(`locale ${JSON.stringify(locale)} is not a language tag the simulator can be launched in`);
   return locale;
 }
@@ -42,7 +43,9 @@ function checkLocale(locale: string): string {
 export function renderMatrix(i: { tier: Tier; brand: string; appearances: IosAppearance[]; sourceLocale: string; locales: string[] }): RenderConfig[] {
   if (i.tier === 'edit') return [];
   checkLocale(i.sourceLocale);
-  const base = i.appearances.filter((a) => !HIGH_CONTRAST.has(a));
+  for (const l of i.locales) checkLocale(l);
+  const appearances = [...new Set(i.appearances)]; // a repeated appearance would plan its units twice (review D17)
+  const base = appearances.filter((a) => !HIGH_CONTRAST.has(a));
   const out: RenderConfig[] = [];
   const sizes = ['default', 'largest'] as const;
   const add = (appearance: string, direction: 'ltr' | 'rtl', locale: string) => {
@@ -54,11 +57,10 @@ export function renderMatrix(i: { tier: Tier; brand: string; appearances: IosApp
   }
   if (base.length > 0) out.push({ brand: i.brand, appearance: base[0]!, direction: 'ltr', textSize: 'default', locale: PSEUDO_LONG });
   if (i.tier === 'nightly') {
-    for (const locale of i.locales.filter((l) => l !== i.sourceLocale)) {
-      checkLocale(locale);
+    for (const locale of [...new Set(i.locales)].filter((l) => l !== i.sourceLocale)) {
       for (const a of base) add(a, 'ltr', locale);
     }
-    for (const a of i.appearances.filter((x) => HIGH_CONTRAST.has(x))) add(a, 'ltr', i.sourceLocale);
+    for (const a of appearances.filter((x) => HIGH_CONTRAST.has(x))) add(a, 'ltr', i.sourceLocale);
   }
   return out;
 }

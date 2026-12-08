@@ -508,6 +508,17 @@ describe('runIosRendered', () => {
     const tag = path.basename(path.dirname(live)).split('-')[0]!;
     // a pid above any pid_max (Linux: 2^22; macOS: 99999), so no process can have it
     const deadHere = path.join(t.root, RUNS_DIR, `${tag}-4194305-0000abcd`);
+    // review D14: a lookalike pid (leading zero), a live owner refused with EPERM (pid 1), a dead run with a linked
+    // child, and a run-named link: only the canonical dead run and its own entries go, no link is followed
+    const lookalike = path.join(t.root, RUNS_DIR, `${tag}-04194305-0000abcd`);
+    const pidOne = path.join(t.root, RUNS_DIR, `${tag}-1-0000abcd`);
+    const deadLinked = path.join(t.root, RUNS_DIR, `${tag}-4194306-0000abce`);
+    const outside = tempDirOutside();
+    writeFileSync(path.join(outside, 'keep.txt'), 'test input');
+    const runLink = path.join(t.root, RUNS_DIR, `${tag}-4194307-0000abcf`);
+    for (const d of [lookalike, pidOne, deadLinked]) mkdirSync(d, { recursive: true });
+    symlinkSync(outside, path.join(deadLinked, 'child'));
+    symlinkSync(outside, runLink);
     for (const d of [dead, deadHere, path.join(t.root, PUBLISHED_DIR), path.join(t.root, '.izzy-ds/cache/ios/DerivedData/keep'), path.join(t.root, '.izzy-ds/cache/ios/RunnerDerivedData/keep'), path.join(t.root, '.izzy-ds/cache/ios/TokensDerivedData/keep')]) {
       mkdirSync(d, { recursive: true });
     }
@@ -515,7 +526,9 @@ describe('runIosRendered', () => {
     expect(existsSync(deadHere)).toBe(false);
     expect(existsSync(dead)).toBe(true); // another host's (or not ours): left
     for (const d of [PUBLISHED_DIR, '.izzy-ds/cache/ios/DerivedData/keep', '.izzy-ds/cache/ios/RunnerDerivedData/keep', '.izzy-ds/cache/ios/TokensDerivedData/keep']) expect(existsSync(path.join(t.root, d))).toBe(true);
-    expect(readdirSync(path.join(t.root, RUNS_DIR)).sort()).toEqual([path.basename(dead)]);
+    expect(existsSync(deadLinked)).toBe(false);
+    expect(readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('test input');
+    expect(readdirSync(path.join(t.root, RUNS_DIR)).sort()).toEqual([path.basename(dead), path.basename(lookalike), path.basename(pidOne), path.basename(runLink)].sort());
   });
 
   it.each([
@@ -776,6 +789,13 @@ describe('runIosRendered', () => {
     expect(outcome(r, 'ios:rendered:build')!.detail).toMatch(/exited 65/);
     expect(outcome(r, 'ios:rendered:tokens-test')!.outcome).toBe('error');
     expect(r.filter((u) => u.unit.startsWith('ios:rendered:Button')).every((u) => u.outcome === 'error' && /app build failed/.test(u.detail!))).toBe(true);
+  });
+
+  it('duplicated appearances in the tokens package: one result per unit id (D17)', async () => {
+    const r = await (await setup({ appearances: ['light', 'light', 'dark'] })).run();
+    expect(renderedIds(r)).toEqual(PLANNED);
+    expect(new Set(r.map((u) => u.unit)).size).toBe(r.length);
+    expect(r.filter((u) => renderedIds([u]).length > 0).every((u) => u.outcome === 'pass')).toBe(true);
   });
 
   it('a tokens package with only high-contrast appearances is an error, not an empty pass', async () => {

@@ -40,6 +40,21 @@ describe('renderMatrix', () => {
     expect(renderMatrix({ ...base, appearances: ['light'], tier: 'edit' })).toEqual([]);
   });
 
+  it('de-duplicates appearances: every configuration key once (D17)', () => {
+    for (const tier of ['pr', 'nightly'] as const) {
+      const m = renderMatrix({ ...base, appearances: ['light', 'light', 'dark', 'high-contrast', 'high-contrast'], tier });
+      expect(new Set(m.map(configKey)).size).toBe(m.length);
+      expect(m).toEqual(renderMatrix({ ...base, appearances: ['light', 'dark', 'high-contrast'], tier }));
+    }
+  });
+
+  it('refuses a configured locale that spells a pseudo-locale (D17)', () => {
+    for (const l of [PSEUDO_LONG, PSEUDO_RTL, 'Pseudo-Long']) {
+      expect(() => renderMatrix({ ...base, appearances: [...base.appearances], locales: ['en', l], tier: 'nightly' })).toThrow(/pseudo-locale/);
+      expect(() => renderMatrix({ ...base, appearances: [...base.appearances], sourceLocale: l, locales: [l], tier: 'pr' })).toThrow(/pseudo-locale/);
+    }
+  });
+
   it('is deterministic', () => {
     const a = renderMatrix({ ...base, appearances: ['light', 'dark'], tier: 'nightly' });
     expect(renderMatrix({ ...base, appearances: ['light', 'dark'], tier: 'nightly' })).toEqual(a);

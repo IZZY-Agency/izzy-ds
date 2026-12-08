@@ -30,6 +30,28 @@ describe('findSimulator', () => {
     expect(calls.every((c) => c.args.slice(0, 2).join(' ') === 'simctl list')).toBe(true);
   });
 
+  it.each([
+    ['unavailable', { isAvailable: false }],
+    ['without availability', { isAvailable: undefined }],
+    ['with a udid that is not a UUID', { udid: '-test-input' }],
+  ])('a matching record %s is no simulator, and nothing but the list runs (D13)', async (_name, over) => {
+    const doc = JSON.parse(LIST) as { devices: Record<string, Record<string, unknown>[]> };
+    const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
+    Object.assign(rt.find((d) => d.name === 'iPhone 17')!, over);
+    const { exec, calls } = fakeExec(() => done(0, JSON.stringify(doc)));
+    await expect(findSimulator('iPhone 17', 'iOS 27.0', ENV, exec)).rejects.toThrow(/no available simulator "iPhone 17" on iOS 27\.0/);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a device of that name under another runtime is not the pinned one (D13)', async () => {
+    const doc = JSON.parse(LIST) as { devices: Record<string, Record<string, unknown>[]> };
+    const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
+    const mine = rt.find((d) => d.name === 'iPhone 17')!;
+    doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-26-0'] = [{ ...mine, udid: '00000000-0000-4000-8000-000000000098' }];
+    doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0'] = rt.filter((d) => d !== mine);
+    await expect(findSimulator('iPhone 17', 'iOS 27.0', ENV, fakeExec(() => done(0, JSON.stringify(doc))).exec)).rejects.toThrow(/no available simulator/);
+  });
+
   it('two devices with the name is an error, not a guess', async () => {
     const doc = JSON.parse(LIST) as { devices: Record<string, { name: string; udid: string }[]> };
     const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
