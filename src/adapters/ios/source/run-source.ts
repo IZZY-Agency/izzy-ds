@@ -7,8 +7,10 @@
 //   SwiftLint finding on a line the checker reports is dropped: the checker is the authority (spec §7.3);
 // - one unit per in-scope file, `ios:source:<file>`: `error` when this run can't prove both tools judged the file as it
 //   is (inputs.ts: unreadable, not UTF-8, changed or gone during the check; or its SwiftLint chunk reported another
-//   file), else `fail` with its findings, else `pass`. Suppression findings stay
-//   in their unit; Plan 2 moves the reasoned ones out.
+//   file), else `fail` with its findings, else `pass`. Each file that would pass is compared with its identity from
+//   before the tools once more just before the units are built. Suppression findings stay in their unit; Plan 2 moves
+//   the reasoned ones out. A source refused before the run adds one `ios:source:checker` error: the checker judged the
+//   others without it as context. A tool that fails keeps the linked and refused sources' units beside its own;
 // - at `pr` and `nightly`, the String Catalog gate's units (catalog/gate.ts), once per run, whatever the tools above
 //   gave: the gate reports its own refusals (no macOS, no Xcode, packages not resolved) as units in its own words.
 // At `edit` nothing else runs, and only SwiftLint and the checker are spawned (never xcode-select, xcodebuild or xcrun).
@@ -23,10 +25,11 @@ import { IosToolError, resolveChecker, resolveDeveloperDir } from '../toolchain.
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
 import { iosCopyUnits } from './copy.js';
 import { iosSourceFiles } from './files.js';
-import { readySwiftFiles } from './inputs.js';
+import { CHANGED_DURING_CHECK, fileIdentity, readySwiftFiles, sameIdentity } from './inputs.js';
 import { lintFiles, pinnedSwiftLint } from './swiftlint.js';
 
 export const SWIFTLINT_PATHS_UNIT = 'ios:source:swiftlint:paths';
+const CHECKER_UNIT = 'ios:source:checker';
 
 const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'ios', stage: 'source', outcome: 'error', findings: [], detail });
 const toolUnit = (err: IosToolError) => errorUnit(`ios:source:${err.tool}`, err.message);
@@ -63,9 +66,16 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
   const linkUnits = files.links.map((file) => errorUnit(`ios:source:${file}`, `${file} is a symbolic link or lies under one: izzy-ds does not follow links, so it is not checked; check the file at its real place instead`));
   const byUnit = (units: CheckUnitResult[]) => units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
   if (files.inScope.length === 0) return linkUnits;
+  // the units known before any tool runs (linked and refused sources): a tool that fails costs only its own unit (W08)
+  let known = linkUnits;
   try {
     const realRoot = await realpath(ctx.root);
     const inputs = await readySwiftFiles(ctx.root, files.inScope);
+    const refusedUnits = [...inputs.refused].map(([file, why]) => errorUnit(`ios:source:${file}`, why));
+    // a refused file is context the checker did not have: values defined in it could not be followed, so its verdict
+    // on the other files is not proven (review codex-2, W02); their own units stay as judged
+    const contextUnit = inputs.refused.size === 0 ? [] : [errorUnit(CHECKER_UNIT, `the checker judged the other files without ${[...inputs.refused.keys()].join(', ')}, which izzy-ds could not read as Swift source, so values defined there could not be followed; fix ${inputs.refused.size === 1 ? 'that file' : 'those files'} (see ${inputs.refused.size === 1 ? 'its unit' : 'their units'}) and run the check again`)];
+    known = [...contextUnit, ...byUnit([...refusedUnits, ...linkUnits])];
     const ready = files.inScope.filter((f) => inputs.ready.has(f));
     const context = files.all.filter((f) => !inputs.refused.has(f));
     const developerDir = await resolveDeveloperDir(ctx.options, deps);
@@ -74,23 +84,29 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
     const request = await checkerRequest(realRoot, { inScope: ready, all: context }, checkerRegistry(ctx), deps);
     const checked = await runCheckerRequest(request, deps, ctx.root);
     const linted = await lintFiles(ctx, ready, swiftlint, deps, realRoot, inputs.ready);
+    // every file that would pass is compared once more with its identity from before the tools, so a file saved after
+    // its own chunk (while a later chunk ran) is not passed on contents neither tool judged (review codex-2, W01)
+    for (const [file, before] of inputs.ready) {
+      if (!linted.unproven.has(file) && !sameIdentity(before, await fileIdentity(ctx.root, file))) linted.unproven.set(file, `${file} ${CHANGED_DURING_CHECK}`);
+    }
     const all = [...checked.findings, ...dedupe(checked.findings, linted.findings)];
     const byFile = new Map<string, Finding[]>(files.inScope.map((f) => [f, []]));
     for (const f of all) byFile.get(f.file!)!.push(f);
-    const units: CheckUnitResult[] = files.inScope.map((file) => {
-      const why = inputs.refused.get(file) ?? linted.unproven.get(file);
+    const units: CheckUnitResult[] = ready.map((file) => {
+      const why = linted.unproven.get(file);
       if (why !== undefined) return errorUnit(`ios:source:${file}`, why);
       const findings = byFile.get(file)!.sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule));
       return { unit: `ios:source:${file}`, scope: 'ios', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings };
     });
-    units.push(...linkUnits);
+    units.push(...refusedUnits, ...linkUnits);
     byUnit(units);
+    units.unshift(...contextUnit);
     if (linted.unplaced.length > 0) {
       units.push(errorUnit(SWIFTLINT_PATHS_UNIT, `SwiftLint reported findings izzy-ds can't place on a linted file:\n${linted.unplaced.join('\n')}`));
     }
     return units;
   } catch (err) {
-    if (err instanceof IosToolError) return [toolUnit(err)];
+    if (err instanceof IosToolError) return [toolUnit(err), ...known.filter((u) => u.unit !== `ios:source:${err.tool}`)];
     throw err;
   }
 }

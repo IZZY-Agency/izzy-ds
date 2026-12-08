@@ -4,7 +4,7 @@
 // native-dist/ios/izzy-ds-swift-check when this checkout has one (Plan 5 Task 4), else the binary IZZY_DS_IOS_CHECKER
 // names (a `swift build -c release` of native/ios/IzzyDSSwiftCheck); the test copies it with native/ios/rules.json into
 // a package of its own whose manifest holds their digests, so the stage verifies them as it does in a release.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { defaultIosDeps, type IosDeps } from '../../../../src/adapters/ios/deps.js';
@@ -173,6 +173,25 @@ describe.runIf(ready)('the iOS source stage with the real SwiftLint and checker 
     const form = (s: string) => (s === s.normalize('NFC') ? 'NFC' : s === s.normalize('NFD') ? 'NFD' : 'mixed');
     // SwiftLint 0.65.1 reports the file in the form it was given and lies on disk (NFD here); realpath places it
     expect(reported.map((f) => form(path.basename(f)))).toEqual(['NFD']);
+  }, 120_000);
+
+  it('a value defined in a file that cannot be read: the checker unit says the others were judged without it (W02)', async () => {
+    write('w02/Sizes.swift', '// test input\nimport SwiftUI\nfunc cardWidth() -> CGFloat { 12 }\n');
+    write('w02/Card.swift', '// test input\nimport SwiftUI\nstruct Card: View {\n    var body: some View {\n        Text("x").frame(width: cardWidth())\n    }\n}\n');
+    const c = ctx(root, { source: ['w02/**/*.swift'] });
+    // with its context the checker follows cardWidth() to the raw 12 and reports it at its use
+    const full = await runIosSource(c, deps);
+    expect(full.map((u) => [u.unit, u.outcome])).toEqual([['ios:source:w02/Card.swift', 'fail'], ['ios:source:w02/Sizes.swift', 'pass']]);
+    chmodSync(path.join(root, 'w02/Sizes.swift'), 0o000);
+    try {
+      const units = await runIosSource(c, deps);
+      expect(units.map((u) => [u.unit, u.outcome])).toEqual([
+        ['ios:source:checker', 'error'], ['ios:source:w02/Card.swift', 'pass'], ['ios:source:w02/Sizes.swift', 'error'],
+      ]);
+      expect(units[0]!.detail).toContain('w02/Sizes.swift');
+    } finally {
+      chmodSync(path.join(root, 'w02/Sizes.swift'), 0o644);
+    }
   }, 120_000);
 
   it('a long line with no closing parenthesis is linted in linear time (V14)', async () => {

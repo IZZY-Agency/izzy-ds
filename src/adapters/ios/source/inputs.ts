@@ -6,8 +6,9 @@
 // - empty: exit 0, `[]`, nothing on stderr: linted like any other file (it has nothing a rule could match).
 // So a file is given to the tools only once it is a regular file this process could read whole as UTF-8; otherwise its
 // unit is `error`. Its identity (device, inode, size, modification and change time) is taken here, before either tool
-// runs, and compared again after the SwiftLint chunk that linted it: a file that changed or vanished in between was not
-// what the tools judged, so it is never `pass`.
+// runs, and compared again after the SwiftLint chunk that linted it and once more before the units are built (review
+// codex-2, W01): a file that changed or vanished in between was not what the tools judged, so it is never `pass`. A
+// same-size rewrite within the file system's timestamp granularity is not seen (issue #115).
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { readBytesCapped } from '../../../core/safe-fs.js';

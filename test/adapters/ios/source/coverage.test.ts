@@ -63,9 +63,10 @@ describe('SwiftLint: files it can skip without saying so are found before the ru
     try {
       const { exec, calls } = tools();
       const units = await runIosSource(ctx(root), deps(exec));
-      expect(outcomes(units)).toEqual([['ios:source:ios/App/A.swift', 'pass'], ['ios:source:ios/App/B.swift', 'error'], ['ios:source:ios/App/C.swift', 'error']]);
-      expect(units[1]!.detail).toContain('not valid UTF-8');
-      expect(units[2]!.detail).toContain('could not be read');
+      // the checker unit: it judged A.swift without B and C as context (review codex-2, W02)
+      expect(outcomes(units)).toEqual([['ios:source:checker', 'error'], ['ios:source:ios/App/A.swift', 'pass'], ['ios:source:ios/App/B.swift', 'error'], ['ios:source:ios/App/C.swift', 'error']]);
+      expect(units[2]!.detail).toContain('not valid UTF-8');
+      expect(units[3]!.detail).toContain('could not be read');
       expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint').flatMap(lintFiles)).toEqual(['ios/App/A.swift']);
       const request = JSON.parse(calls.find((c) => !isSwiftLint(c))!.opts.input!) as { files: string[] };
       expect(request.files).toEqual(['ios/App/A.swift']);
