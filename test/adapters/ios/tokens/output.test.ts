@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -6,6 +7,7 @@ import {
 } from '../../../../src/adapters/ios/tokens/meta.js';
 import { iosTokenOutput } from '../../../../src/adapters/ios/tokens/output.js';
 import { IosTokenError } from '../../../../src/adapters/ios/tokens/fold.js';
+import { ConfigError } from '../../../../src/core/config.js';
 import type { GeneratedFile } from '../../../../src/core/seams.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
 import { tempDir } from '../../../helpers/temp.js';
@@ -65,11 +67,11 @@ describe('iosTokenOutput', () => {
 
   it('the Swift', async () => {
     const swift = lines(swiftOf(await iosTokenOutput.generate(foldSet(), config())));
-    expect(swift).toContain('public static let textDefault = Color("color/text/default", bundle: .module)');
-    expect(swift).toContain('public static let `default`: CGFloat = 12');
-    expect(swift).toContain('public static let inlineMd: CGFloat = 12');
-    expect(swift).toContain('public static let bodyMd: Font = .custom("Test Sans", size: 15, relativeTo: .subheadline).weight(.semibold)');
-    expect(swift).toContain('public static let customFontFamilies: [String] = ["Test Sans"]');
+    expect(swift).toContain('public static let textDefault = SwiftUI.Color("color/text/default", bundle: .module)');
+    expect(swift).toContain('public static let `default`: CoreFoundation.CGFloat = 12');
+    expect(swift).toContain('public static let inlineMd: CoreFoundation.CGFloat = 12');
+    expect(swift).toContain('public static let bodyMd: SwiftUI.Font = .custom("Test Sans", size: 15, relativeTo: .subheadline).weight(.semibold)');
+    expect(swift).toContain('public static let customFontFamilies: [Swift.String] = ["Test Sans"]');
     expect(swift).toContain('extension Color {');
     expect(swift).toContain('extension Font {');
     expect(swift).toContain('public enum DS {');
@@ -94,8 +96,8 @@ describe('iosTokenOutput', () => {
   it('a family with quotes goes through swiftString', async () => {
     const quoted = t('typography.quote', 'typography', 'semantic', { fontFamily: ['Test "Quoted" Sans'], fontSize: px(20), fontWeight: 400 });
     const swift = lines(swiftOf(await iosTokenOutput.generate(foldSet([quoted]), config())));
-    expect(swift).toContain('public static let quote: Font = .custom("Test \\"Quoted\\" Sans", size: 20, relativeTo: .title3).weight(.regular)');
-    expect(swift).toContain('public static let customFontFamilies: [String] = ["Test \\"Quoted\\" Sans", "Test Sans"]');
+    expect(swift).toContain('public static let quote: SwiftUI.Font = .custom("Test \\"Quoted\\" Sans", size: 20, relativeTo: .title3).weight(.regular)');
+    expect(swift).toContain('public static let customFontFamilies: [Swift.String] = ["Test \\"Quoted\\" Sans", "Test Sans"]');
   });
 
   it('byte-identical across two runs, and every JSON file ends with a newline', async () => {
@@ -108,8 +110,8 @@ describe('iosTokenOutput', () => {
   it('systemFontRoles renders a role in San Francisco', async () => {
     const files = await iosTokenOutput.generate(foldSet(), config({ outputOptions: { ios: { systemFontRoles: ['typography.body.md'] } } }));
     const swift = lines(swiftOf(files));
-    expect(swift).toContain('public static let bodyMd: Font = .system(.subheadline, weight: .semibold)');
-    expect(swift).toContain('public static let customFontFamilies: [String] = []');
+    expect(swift).toContain('public static let bodyMd: SwiftUI.Font = .system(.subheadline, weight: .semibold)');
+    expect(swift).toContain('public static let customFontFamilies: [Swift.String] = []');
   });
 
   it('other mappings', async () => {
@@ -121,9 +123,9 @@ describe('iosTokenOutput', () => {
     ];
     const files = await iosTokenOutput.generate(foldSet(extra), config());
     const swift = lines(swiftOf(files));
-    expect(swift).toContain('public static let durationFast: Double = 0.2');
-    expect(swift).toContain('public static let disabled: Double = 0.4');
-    expect(swift).toContain('public static let mono: Font = .system(.footnote, design: .monospaced, weight: .regular)');
+    expect(swift).toContain('public static let durationFast: Swift.Double = 0.2');
+    expect(swift).toContain('public static let disabled: Swift.Double = 0.4');
+    expect(swift).toContain('public static let mono: SwiftUI.Font = .system(.footnote, design: .monospaced, weight: .regular)');
     expect(swift.join('\n')).not.toContain('raised');
     expect((json(files, `${PKG}/${IOS_META}`) as { notProjected: unknown[] }).notProjected).toContainEqual({ token: 'shadow.raised', reason: 'no iOS v1 mapping' });
   });
@@ -151,6 +153,89 @@ describe('iosTokenOutput', () => {
     expect(err).toBeInstanceOf(IosTokenError);
     expect((err as Error).message).toContain('outputOptions.ios.brands');
   });
+
+  // I13, I14: group names are Swift identifiers, and no group can capture a type the generator writes.
+  const SHADOWING = [
+    t('any.value', 'number', 'semantic', 1),
+    t('double.value', 'number', 'semantic', 0.5),
+    t('string.value', 'number', 'semantic', 2),
+    t('cgfloat.value', 'dimension', 'semantic', px(3)),
+    t('font.scale', 'number', 'semantic', 1.25),
+    t('bundle.value', 'number', 'semantic', 4),
+    t('typography.display', 'typography', 'semantic', { fontFamily: ['Test Display'], fontSize: px(30), fontWeight: 700 }),
+  ];
+
+  it('escapes a group that is a Swift keyword and qualifies every generated type', async () => {
+    const swift = lines(swiftOf(await iosTokenOutput.generate(foldSet(SHADOWING), config())));
+    expect(swift).toContain('public enum `Any` {');
+    expect(swift).toContain('public static let value: Swift.Double = 0.5');
+    expect(swift).toContain('public static let `default`: CoreFoundation.CGFloat = 12');
+    expect(swift).toContain('public static let textDefault = SwiftUI.Color("color/text/default", bundle: .module)');
+    expect(swift).toContain('public static let display: SwiftUI.Font = .custom("Test Display", size: 30, relativeTo: .title).weight(.bold)');
+    expect(swift).toContain('public static let customFontFamilies: [Swift.String] = ["Test Display", "Test Sans"]');
+  });
+
+  // I15: fixed-point from the shortest round-tripping decimal.
+  it('writes numbers without an exponent and without -0', async () => {
+    const extra = [
+      t('opacity.tiny', 'number', 'semantic', 0.0000001),
+      t('opacity.huge', 'number', 'semantic', 1e21),
+      t('opacity.negzero', 'number', 'semantic', -0),
+      t('motion.duration.instant', 'duration', 'semantic', { value: 1e-7, unit: 's' }),
+      t('motion.duration.tick', 'duration', 'semantic', { value: 0.0001, unit: 'ms' }), // 1.0000000000000001e-7 s
+      t('opacity.small', 'number', 'semantic', -1.5e-7),
+    ];
+    const swift = lines(swiftOf(await iosTokenOutput.generate(foldSet(extra), config())));
+    expect(swift).toContain('public static let tiny: Swift.Double = 0.0000001');
+    expect(swift).toContain('public static let huge: Swift.Double = 1000000000000000000000');
+    expect(swift).toContain('public static let negzero: Swift.Double = 0');
+    expect(swift).toContain('public static let durationInstant: Swift.Double = 0.0000001');
+    expect(swift).toContain('public static let small: Swift.Double = -0.00000015');
+    expect(swift).toContain('public static let durationTick: Swift.Double = 0.00000010000000000000001');
+  });
+
+  // I16: only the generic families themselves are generic.
+  it.each(['constructor', 'toString', '__proto__'])('a custom family named %s stays custom', async (family) => {
+    const odd = t('typography.odd', 'typography', 'semantic', { fontFamily: [family], fontSize: px(17), fontWeight: 400 });
+    const swift = lines(swiftOf(await iosTokenOutput.generate(foldSet([odd]), config())));
+    expect(swift).toContain(`public static let odd: SwiftUI.Font = .custom("${family}", size: 17, relativeTo: .body).weight(.regular)`);
+    expect(swift.find((l) => l.startsWith('public static let customFontFamilies'))).toContain(`"${family}"`);
+  });
+
+  // I17: every systemFontRoles entry names a typography token.
+  it.each([['a typo', 'typography.boddy'], ['a dimension token', 'space.default']])('a systemFontRoles entry that is %s is a config error', async (_, role) => {
+    const err = await iosTokenOutput.generate(foldSet(), config({ outputOptions: { ios: { systemFontRoles: [role] } } })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConfigError);
+    expect((err as ConfigError).field).toBe('outputOptions.ios.systemFontRoles');
+    expect((err as Error).message).toContain(role);
+  });
+
+  // I28: a non-grey Display P3 colour with a fractional alpha, bytes worked out independently (P3 → XYZ D65 → sRGB:
+  // 220.185, 79.555, 34.746; alpha 0.65 × 255 = 165.75 → byte 166, written as 166 / 255 = 0.651: tokens/color.ts toSrgb
+  // puts alpha on the 8-bit grid, so the colorset carries the alpha every platform ships).
+  it('a wide-gamut colour with a fractional alpha, in the colorset and in the generated colour test', async () => {
+    const accent = t('color.brand.accent', 'color', 'semantic', { colorSpace: 'display-p3', components: [0.8, 0.35, 0.2], alpha: 0.65 });
+    const files = await iosTokenOutput.generate(foldSet([accent]), config());
+    const c = { 'color-space': 'srgb', components: { alpha: '0.651', blue: '0x23', green: '0x50', red: '0xDC' } };
+    expect(json(files, `${PKG}/Sources/DSTokens/Tokens.xcassets/color/brand/accent.colorset/Contents.json`)).toEqual({
+      colors: [{ color: c, idiom: 'universal' }, { appearances: [DARK], color: c, idiom: 'universal' }, { appearances: [HIGH], color: c, idiom: 'universal' }, { appearances: [DARK, HIGH], color: c, idiom: 'universal' }],
+      info: { author: 'xcode', version: 1 },
+    });
+    const tests = text(files, `${PKG}/Tests/DSTokensTests/ColorResolutionTests.swift`);
+    expect(tests).toContain('#expect(rgba8(Color.ds.brandAccent, .light, .normal) == [220, 80, 35, 166]');
+    expect(tests).toContain('#expect(rgba8(Color.ds.brandAccent, .light, .high) == [220, 80, 35, 166]');
+  });
+
+  // I14: the real compiler takes the generated Swift with the shadowing groups, a custom font and fixed-point numbers.
+  it.skipIf(process.platform !== 'darwin')('the generated Swift typechecks for iOS (skipped off macOS: swiftc and the iOS SDK are Mac-only)', async () => {
+    const extra = [...SHADOWING, t('opacity.huge', 'number', 'semantic', 1e21), t('opacity.tiny', 'number', 'semantic', 1e-7)];
+    const dir = tempDir('izzy-ds-ios-typecheck-');
+    writeFileSync(path.join(dir, 'DSTokens.swift'), swiftOf(await iosTokenOutput.generate(foldSet(extra), config())));
+    // test input: SwiftPM synthesises Bundle.module for a package with resources; a bare swiftc needs a stand-in
+    writeFileSync(path.join(dir, 'Module.swift'), 'import Foundation\nextension Bundle { static let module = Bundle.main }\n');
+    const env = { PATH: '/usr/bin:/bin', DEVELOPER_DIR: process.env.DEVELOPER_DIR ?? '/Applications/Xcode.app/Contents/Developer' };
+    execFileSync('/usr/bin/xcrun', ['--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-target', 'arm64-apple-ios17.0-simulator', 'DSTokens.swift', 'Module.swift'], { cwd: dir, env, stdio: 'pipe' });
+  }, 120_000);
 
   it('a non-colour value that differs between appearances fails the output', async () => {
     const set = makeSet(['fixture-a'], ['light', 'dark'], (p) => foldTokens(p, [t('space.stack.lg', 'dimension', 'semantic', px(p.appearance === 'dark' ? 20 : 24))]));

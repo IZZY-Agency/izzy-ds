@@ -6,12 +6,20 @@ import { IosTokenError, type IosAppearance } from './fold.js';
 
 const REM_PX = 16;
 
-/** A number as a Swift literal: the shortest form that reads back as the same value. */
+/**
+ * A number as a Swift literal: fixed-point digits of the shortest decimal that reads back as the same value (JavaScript's
+ * own shortest form, with its exponent moved into the digits), never an exponent and never `-0`.
+ */
 export function swiftNumber(n: number, token: string): string {
   if (!Number.isFinite(n)) throw new IosTokenError(token, `${n} is not a finite number`);
-  const s = String(n);
-  if (/e/i.test(s)) throw new IosTokenError(token, `${s} is out of the range izzy-ds writes as a Swift literal`);
-  return s;
+  if (n === 0) return '0';
+  const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(String(n));
+  if (m === null) return String(n);
+  const [, sign, int, frac = '', exp] = m;
+  const digits = int! + frac;
+  const point = int!.length + Number(exp);
+  const fixed = point <= 0 ? `0.${'0'.repeat(-point)}${digits}` : point >= digits.length ? digits + '0'.repeat(point - digits.length) : `${digits.slice(0, point)}.${digits.slice(point)}`;
+  return sign + fixed;
 }
 
 /** A dimension in points: px as is, rem × 16. */
@@ -78,7 +86,7 @@ export function font(v: unknown, token: string, system: boolean): IosFont {
   const size = points(t.fontSize, token);
   const [style, styleSize] = textStyle(size);
   const w = weight(t.fontWeight ?? 400, token);
-  const design = GENERIC[family];
+  const design = Object.hasOwn(GENERIC, family) ? GENERIC[family] : undefined; // never an inherited property
   if (system || design !== undefined) {
     const notProjected = size === styleSize ? [] : [`fontSize ${swiftNumber(size, token)}pt: .system takes .${style}'s ${styleSize}pt`];
     const swift = system ? `.system(.${style}, weight: .${w})` : `.system(.${style}, design: .${design}, weight: .${w})`;

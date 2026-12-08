@@ -48,20 +48,22 @@ export interface SwiftInput {
   customFontFamilies: string[];
 }
 
+// Every type the generator writes is module-qualified (Swift.Double, Swift.String, CoreFoundation.CGFloat, SwiftUI.Color,
+// SwiftUI.Font): inside `DS`, a token group of the same name (`double.value` gives `DS.Double`) would otherwise capture it.
 function declaration(t: FoldedToken, input: SwiftInput): string {
   const member = swiftIdentifier(t.swift.slice(t.swift.lastIndexOf('.') + 1));
   const v = Object.values(t.values)[0];
   switch (t.type) {
     case 'color':
-      return `public static let ${member} = Color(${swiftString(assetName(t.name))}, bundle: .module)`;
+      return `public static let ${member} = SwiftUI.Color(${swiftString(assetName(t.name))}, bundle: .module)`;
     case 'dimension':
-      return `public static let ${member}: CGFloat = ${swiftNumber(points(v, t.name), t.name)}`;
+      return `public static let ${member}: CoreFoundation.CGFloat = ${swiftNumber(points(v, t.name), t.name)}`;
     case 'number':
-      return `public static let ${member}: Double = ${swiftNumber(v as number, t.name)}`;
+      return `public static let ${member}: Swift.Double = ${swiftNumber(v as number, t.name)}`;
     case 'duration':
-      return `public static let ${member}: Double = ${swiftNumber(seconds(v, t.name), t.name)}`;
+      return `public static let ${member}: Swift.Double = ${swiftNumber(seconds(v, t.name), t.name)}`;
     case 'typography':
-      return `public static let ${member}: Font = ${input.fonts.get(t.name)!.swift}`;
+      return `public static let ${member}: SwiftUI.Font = ${input.fonts.get(t.name)!.swift}`;
     default:
       throw new Error(`unreachable: ${t.type}`);
   }
@@ -83,8 +85,8 @@ export function renderSwift(input: SwiftInput): string {
   const block = (lines: string[], indent: string) => lines.map((l) => `${indent}${l}\n`).join('');
   let out = `${header(input.fold.brand)}\nimport SwiftUI\n\nextension Color {\n    public enum ds {\n${block(colors, '        ')}    }\n}\n\n`;
   out += `extension Font {\n    public enum ds {\n${block(fonts, '        ')}    }\n}\n\n`;
-  out += `public enum DS {\n    public static let customFontFamilies: [String] = [${input.customFontFamilies.map(swiftString).join(', ')}]\n`;
-  for (const group of [...groups.keys()].sort()) out += `\n    public enum ${group} {\n${block(groups.get(group)!, '        ')}    }\n`;
+  out += `public enum DS {\n    public static let customFontFamilies: [Swift.String] = [${input.customFontFamilies.map(swiftString).join(', ')}]\n`;
+  for (const group of [...groups.keys()].sort()) out += `\n    public enum ${swiftIdentifier(group)} {\n${block(groups.get(group)!, '        ')}    }\n`;
   return `${out}}\n`;
 }
 

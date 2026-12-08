@@ -29,6 +29,12 @@ const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
 
 async function brandPackage(set: ResolvedSet, brand: string, config: Config, options: IosOutputOptions): Promise<GeneratedFile[]> {
   const fold = foldForIos(set, brand, config.prefix);
+  const typography = new Set(fold.tokens.filter((x) => x.type === 'typography').map((x) => x.name));
+  for (const role of options.systemFontRoles) {
+    if (!typography.has(role)) {
+      throw new ConfigError('outputOptions.ios.systemFontRoles', `${JSON.stringify(role)} is not a typography token of brand ${brand}`);
+    }
+  }
   const fonts = new Map<string, ReturnType<typeof font>>();
   const notProjected = [...fold.notProjected];
   for (const t of fold.tokens) {
