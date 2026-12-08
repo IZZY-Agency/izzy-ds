@@ -31,7 +31,7 @@ import { annotate, suppressionsOf, type MarkerComment, type Suppression } from '
 import { parseTemplate } from './templates/index.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
 import { withHint } from '../../../check/hints.js';
-import { signalGroup, track } from '../process-guard.js';
+import { signalGroup, track } from '../../../core/process-guard.js';
 
 export interface ImpeccableFinding {
   antipattern: string; name: string; description: string; severity: string; category: string;

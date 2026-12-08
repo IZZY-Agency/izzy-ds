@@ -1,0 +1,2 @@
+/* test input: one string, so the sample has an Arabic localization and -AppleLanguages (ar) makes it right-to-left. */
+"test input: sample app" = "مدخل اختبار: تطبيق نموذجي";

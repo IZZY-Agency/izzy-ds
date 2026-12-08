@@ -58,7 +58,8 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - Supported DTCG types are `color`, `dimension`, `number`, `duration`, `cubicBezier`, `fontFamily`, `fontWeight` and `typography`. Any other type on a UI token is a build error that names the token.
 - Units:
   - `dimension` `px` → `dp` 1:1, and `rem` → `dp` × 16.
-  - Dimensions in `outputOptions.android.spGroups` (default `["font"]`), and the `fontSize`/`letterSpacing` of `typography` tokens, become `sp` by the same rule.
+  - Dimensions in `outputOptions.android.spGroups` (default `["font", "letter-spacing"]`), and the `fontSize`/`letterSpacing` of `typography` tokens, become `sp` by the same rule.
+    > **2026-12-08:** the default gained `letter-spacing`. Compose takes letter spacing only as a `TextUnit`, so a `Dp` constant in a group of that name has no use, and the IZZY example set must come out usable with no configuration. An explicit `spGroups` is kept as written.
   - `lineHeight` → `.em`.
   - `duration` → integer milliseconds; a non-integral value is an error.
 - **Fonts come from the app.** The home's output never imports an app's `R` class or names a font resource.
@@ -311,7 +312,7 @@ export interface AndroidOutputOptions {   // outputOptions.android — token gen
   brands?: string[];                  // brands the generated theme contains; min 1, unique; default = every resolver brand
   prAppearances: string[];            // default ['light', 'dark']
   appearanceMode: Record<string, 'light' | 'dark'>;  // default { light:'light', dark:'dark', 'high-contrast':'light', 'dark-high-contrast':'dark' }
-  spGroups: string[];                 // default ['font']
+  spGroups: string[];                 // default ['font', 'letter-spacing'] (2026-12-08: Compose letter spacing is a TextUnit)
 }
 export interface AndroidOptions {         // platforms.android.options — per-app settings
   gradleRoot: string;                 // repo-relative dir holding gradlew; default '.'
@@ -478,8 +479,9 @@ Expected: FAIL.
 - [ ] **Step 3: Implement**
 
 - The name transform is `kotlinName` of the part of `platformNames(...).android` after the first `.`.
-- sp applies when the first segment is in `spGroups` (from `outputOptions.android`).
+- sp applies when the first segment is in `spGroups` (from `outputOptions.android`; default `['font', 'letter-spacing']` since 2026-12-08, because Compose takes letter spacing only as a `TextUnit`).
 - Every thrown error is a `TokenValueError` naming the token.
+- **2026-12-08 (review K02):** a number Compose holds as a Float is refused only when `Math.fround` gives 0 (a non-zero input) or infinity: `1e-45` is emitted (it is `Float.MIN_VALUE`), `1e-46` is refused, and so is `3.4028235677973366e38`, the first value that rounds to infinity.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -542,12 +544,17 @@ export function renderThemeBridgeKt(model: AndroidModel): string;   // package a
 
 The typography group is the one exception to items 1–4: `renderThemeKt` skips the `themed` group whose object is `DsTypography`. Its `TextStyle`s need the app's `DsFonts`, so Task 4's `DsMaterialTheme.kt` emits its values class, accessors and per-permutation builders, and `DsValues` has no typography field.
 5. `enum class DsBrand(val id: String)` and `enum class DsAppearance(val id: String)`, each with `companion object { fun fromId(id: String): <Enum> }`, which throws `IllegalArgumentException` naming the id.
+   > **2026-12-08 (review K05):** `fromId` throws through `requireNotNull(…) { … }`, so it names no class an entry could shadow. An id whose entry would be `Companion` (the enum's own companion object) is refused, asking for a rename; the other enum members (`entries`, `values`, `valueOf`, `name`, `ordinal`) start lowercase, which an UpperCamel entry never does.
 6. `class DsRenderOverride(val brand: DsBrand?, val appearance: DsAppearance?)` and `val LocalDsRenderOverride = staticCompositionLocalOf<DsRenderOverride?> { null }`.
 7. `fun dsSystemAppearance(): DsAppearance`, which returns:
    - the `dark`-mode appearance named `dark` when the system is dark, and the one named `light` otherwise, when both exist;
    - the default permutation's appearance otherwise.
 
    High-contrast appearances are never chosen automatically. They are selected through `DsTheme(appearance = …)` or the bridge.
+
+   > **2026-12-08 (review K07): system appearance selection follows `appearanceMode`.** `systemAppearances(appearances, defaultAppearance, appearanceMode)` (model.ts) picks, for each system mode, the default appearance when its mode is that mode, else the canonical id (`light` or `dark`) whose configured mode is that mode, else none. `dsSystemAppearance()` follows the system only when both modes have a pick; otherwise it returns the default appearance. No other appearance (high contrast, a second dark one) is picked automatically. The render matrix's `night` flag uses the same modes, so in system dark the theme picks an appearance the matrix renders at night (tested on a set whose ids and modes are swapped).
+
+> **2026-12-08 (review K03-K06, K08, K13): names the generator declares.** `src/adapters/android/tokens/names.ts` holds every generated name: the pair suffix `pairSuffix(brand, appearance)` = UpperCamel(brand) + UpperCamel(appearance), used by every per-permutation declaration and reference (`DsValues<S>`, `DsColorScheme<S>`, `<group><S>` builders). Two pairs with one suffix (`acme` + `dark-high-contrast`, `acme-dark` + `high-contrast`) are refused before any Kotlin, naming both pairs; refusing keeps every ordinary set's names unchanged. `declaredNames(model)` lists every top-level name of the token package (the fixed names, the per-pair names, each group's object, values class, local, dispatch and builders); `buildAndroidModel` checks it once and a clash names the token and asks to rename its group. `DsTheme`'s locals end in `_` (`values_`, `typography_`), which no token group (`^[a-z][a-z0-9-]*$`) can produce, and `content` is passed on unchanged. `buildAndroidModel` also refuses a token whose type or tier differs between permutations (naming both), and a name that gives no Kotlin property (e.g. `space.-`) with the token's path and how to rename it.
 
 **`renderThemeBridgeKt`** emits `object IzzyDsThemeBridge { @Composable fun Provide(brand: String, appearance: String, content: @Composable () -> Unit) }`. It provides `LocalDsRenderOverride` from `fromId` lookups. It is the only generated symbol the kit references, which is why it lives in the fixed package `agency.izzy.ds.generated`.
 
@@ -644,12 +651,17 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
 export interface MatrixConfig {
   key: string;            // `${brand}.${appearance}.${direction}.${textSize}.${locale}`; preview name and file stem
   config: RenderConfig; qualifier: string; fontScale: 1 | 2; night: boolean;
+  note?: string;                                              // 2026-12-08: what the rendering leaves out of the locale
   tiers: Tier[]; screenshotEngine: 'jvm' | 'emulator';
 }
 export interface RenderMatrix { version: 1; defaultBrand: string; brands: string[]; appearances: string[]; configs: MatrixConfig[] }
 export const PSEUDO_LOCALE_ENGINE: 'jvm' | 'emulator';       // 'jvm' unless Task 19 decides otherwise
-export const RTL_LANGUAGES: readonly string[];               // ['ar','dv','fa','he','iw','ku','ps','sd','ug','ur','yi']
-export function androidQualifier(bcp47: string): string;     // 'fr' → 'fr', 'fr-CA' → 'fr-rCA', 'ar-XB' → 'ar-rXB', 'zh-Hant-TW' → 'b+zh+Hant+TW'
+export const RTL_LANGUAGES: readonly string[];               // 2026-12-08: the 285 codes whose ICU likely script is in RTL_SCRIPTS ('ar', 'ckb', 'dv', 'fa', 'he', 'iw', 'ji', 'ks', 'ps', 'sd', 'syr', 'ug', 'ur', 'yi', …; not 'ku', which is Latin)
+export const RTL_LANGUAGES_ICU: string;                      // 2026-12-08 (M06): process.versions.icu of the generator; the sweep against ICU runs on that version only
+export const RTL_SCRIPTS: readonly string[];                 // 2026-12-08: ICU's right-to-left scripts ('Arab', 'Hebr', 'Thaa', …)
+export function canonicalLocale(bcp47: string): string;      // 2026-12-08: 'EN-xa' → 'en-XA'
+export function directionOf(locale: string): 'ltr' | 'rtl';  // 2026-12-08: the script subtag when present, else RTL_LANGUAGES
+export function androidQualifier(bcp47: string): string;     // 'fr' → 'fr', 'fr-CA' → 'fr-rCA', 'ar-XB' → 'ar-rXB', 'zh-Hant-TW' → 'b+zh+Hant+TW', 'es-419' → 'b+es+419'
 export function buildRenderMatrix(set: ResolvedSet, config: Config, options: AndroidOutputOptions): RenderMatrix;
 export function renderMatrixKt(matrix: RenderMatrix, packageName: string): string;   // annotation class DsMatrix: one @Preview per jvm config
 // output.ts
@@ -708,6 +720,11 @@ Tests:
 
 `matrix.test.ts`:
 - `androidQualifier` vectors.
+  > **2026-12-08 (review K10-K12): qualifier, direction and locale rules.** The legacy form (`fr`, `fr-rCA`) only for a two-letter language with an optional two-letter region (developer.android.com, "Providing resources"); everything else is `b+`: `es-419` → `b+es+419`, `fil-PH` → `b+fil+PH`, `az-Arab` → `b+az+Arab`. Direction comes from the script subtag when the locale names one (`az-Arab` rtl, `uz-Latn` ltr; `RTL_SCRIPTS`, checked against ICU), else from `RTL_LANGUAGES`. That list is generated from ICU (the source of Android's layout direction): every two- and three-letter code whose `Intl.Locale(code).maximize().script` is in `RTL_SCRIPTS`, kept static in the source with the Node/ICU/CLDR versions it came from, and a test sweeps the same codes against the running ICU; so `ku` (Latin) is ltr and `ckb`, `syr`, `ks` are rtl. Locale ids are canonicalised (`canonicalLocale`) and compared without regard to case; a pseudo-locale named among `locales` is not rendered as a real locale (the base rows hold it). Negative line height and a font size of 0 or less are `TokenValueError`s (Compose's `ParagraphStyle` and Android's `Paint.setTextSize`); a negative letter spacing passes. A Material shape role on a negative radius is refused, naming the role, token and permutation (K01, K09).
+
+  > **2026-12-08 (second review, M04): subtag positions.** A script or a region is one only right after the language; the subtags of an extension or private use stay lower case (`ar-EG-u-nu-latn` is rtl). `Intl.Locale` is not used to read them: it replaces subtags from CLDR's alias data (`sh` → `sr-Latn`).
+  >
+  > **The qualifier takes no extension.** aapt2 reads a language, script, region and one variant, at most four `b+` subtags (AOSP `libs/androidfw/Locale.cpp`, `LocaleValue::InitFromBcp47TagImpl`). So `ar-EG-u-nu-latn` gives `b+ar+EG`: the key and direction come from the whole tag, and the row's `note` (also a comment in `DsMatrix.kt`) says that the extension is not rendered.
 - Brand `izzy`, appearances `['dark','light']`, `sourceLocale 'en'`, `locales ['en','fr']`:
   - PR keys (sorted) are `['izzy.dark.ltr.default.en','izzy.dark.ltr.default.en-XA','izzy.dark.ltr.largest.en','izzy.dark.rtl.default.ar-XB','izzy.dark.rtl.largest.ar-XB','izzy.light.ltr.default.en','izzy.light.ltr.largest.en','izzy.light.rtl.default.ar-XB','izzy.light.rtl.largest.ar-XB']`.
   - Nightly-only keys are the 4 `fr` keys plus `izzy.light.ltr.default.en-XA`, for 14 configs in total (1 × 2 × 7).
@@ -1501,6 +1518,7 @@ Types are as written, without whitespace or comments. The suffix and its decoder
 - **Parentheses change no amount** (2026-12-08): `(-0f).dp` is zero and `copy(alpha = (0.5f))` is flagged.
 - **Fully qualified factory** (2026-12-08): `androidx.compose.animation.animateColorAsState(…)` is a colour source like the imported form.
 - **`keyframes` timings** (2026-12-08) also count on the builder's `this` and in a parenthesised lambda.
+- **The syntax pre-check does not recurse** (2026-12-08, fourth entry; second review of PR #98): `firstErrorElement` walks child, sibling and parent links in a loop and stops at the first error, because IntelliJ's `PsiTreeUtil.findChildOfType` recurses on a non-physical file (`KtPsiFactory.createFile`), where a 20,000-term sum overflowed the stack.
 - **Zero is neutral** in every numeric form, `0`, `0f`, `0F`, `0.0`, `0.00`, `0.0f`, `0x0`, `0e5` and `-0f` alike. This holds wherever a literal is judged: unit receivers, constructors, the literal arguments below, `keyframes` timings and `copy` channels (as iOS R3).
 - `.dp`, `.sp` and `.em` on any receiver except a zero literal.
 - The `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors, bare or qualified (`androidx.compose.ui.graphics.Color(…)`), unless they build a zero value.
@@ -1574,6 +1592,7 @@ git commit -m "feat(native-android): add engine-agnostic rules-core with raw-val
 **Files:**
 - Create: `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/TokenUseAnalyzer.kt`
 - Modify: `Vocabulary.kt`
+- Create (2026-12-08, review of PR #98): `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/Names.kt`, the name resolution shared with Task 14, tested by `NamesTest.kt`; `RawValueAnalyzer.kt` gains the shared unit predicate and the numeric-alias step
 - Test: `native/android/rules-core/src/test/kotlin/agency/izzy/ds/rules/TokenUseAnalyzerTest.kt`
 
 **Interfaces:**
@@ -1595,6 +1614,33 @@ git commit -m "feat(native-android): add engine-agnostic rules-core with raw-val
   - an `if`/`when`/`?:` whose branches are all allowed;
   - `+`/`-` of allowed operands.
 - Anything else is a violation: `Use a registry token for '<param>' (found '<text>')`.
+
+**Rulings (2026-12-08)**, from the closest Task 12 rulings and the review of Task 12:
+- **Nothing in a file with a syntax error**, as `DsRawValue`.
+- **A value is reported once, as written.** Parentheses, signs and `!!` are unwrapped before judging, and the finding keeps them (`(other.gap)`, `-(other.x)`). A unary `+`/`-` of an allowed value is allowed. A positional argument's message names the call (`'padding'`); a value reached from two sites (a value call that is also a `shape =` argument) is reported once, at the first site.
+- **Raw values stay `DsRawValue`'s.** Everything that rule judges by itself, flagged or neutral (`13.dp`, `g.dp`, `Color(0)`, `Color.Red`, `TextStyle(…)`, `Color.hsv(…)`), is allowed here, and so are constants of every kind (`true`, `null`, strings), lambdas (`Modifier.offset { … }`), and `throw`/`return` branches.
+- **Tokens are matched by name, not by text**: read from the PSI, unquoted, so comments and line breaks inside `DsSpace . /* c */ inlineMd` change nothing. A token or alias reached through an explicit member import (`import …DsSpace.inlineMd`), an import alias (`import …DsColor as C`, `import …MaterialTheme as M3`) or a package prefix (`agency.x.DsSpace.inlineMd`) counts; so does a property read on one (`DsTypography.bodyMd.fontSize`).
+- **Runtime values pass like parameters**: a parameter of a function, constructor or lambda (`Scaffold { innerPadding -> … }`), the implicit `it`, a property read on an allowed name (`state.title`, `colors.container`, `it.gap`), an unlabelled `this.<name>`, a CompositionLocal's `current` (`LocalContentColor.current`) and `WindowInsets.*`. A name is resolved by every same-file declaration of that name (as Task 12's colour sources): one non-token declaration anywhere in the file, or a `var`, makes it a violation; a cycle of names is never allowed. Names are resolved together by a worklist, once each, without recursion.
+- **`<allowed>.copy(…)` is allowed whatever its arguments**: its constrained named arguments (`color =`) are sites of their own, and the others (`textAlign`, `alpha`, positional) carry no token kind.
+- **Material component defaults pass** (`ButtonDefaults.ContentPadding`, `ButtonDefaults.shape`, `DividerDefaults.Thickness`, `ButtonDefaults.buttonElevation()`): passing one is the same as leaving the argument out, which is never flagged. Matched on a `[A-Z]\w*Defaults` name segment.
+- **Neutral values** add `TextStyle.Default`, `IntrinsicSize.Min` and `IntrinsicSize.Max`, and are read through imports and full names.
+- **Gradients are judged like value calls**: `Brush.linearGradient`/`verticalGradient`/`horizontalGradient`/`radialGradient`/`sweepGradient` judge their colours (the `colors`/`colorStops` argument, `listOf`/`arrayOf` elements, the colour of each `stop to colour` pair) and leave offsets and tile modes alone; `SolidColor(…)` judges its argument.
+- **`Modifier` and the value calls are Compose's**: a qualified one must be in its Compose package (`androidx.compose.ui.Modifier.padding(…)` is judged, `com.example.shapes.RoundedCornerShape(…)` is not), a bare one in a file that imports another of that name is that one, and an aliased import of Compose's counts.
+- **Names are read as resolved** (2026-12-08, second entry; review of PR #98). One shared step (`Names.kt`) reads every name: a qualified callee or owner by its qualifier and selector (`androidx.compose.foundation.shape.RoundedCornerShape(…)` is Compose's whatever the file imports as `RoundedCornerShape`); a bare name through the imports, aliases included (`Modifier.pad(…)` for an aliased `padding`, `spacing(…)` for an imported `Arrangement.spacedBy` or `Arrangement.Absolute.spacedBy`, `BD.ContentPadding`, `Insets.systemBars`, an aliased `animateDpAsState`), and an import of a foreign declaration rules the Compose meaning out (`import com.example.layout.padding`); a visible same-file binding (a parameter, an earlier local, a property) wins over both, so `fun f(Modifier: Layout) = Modifier.padding(…)` is not a site; a receiver path rooted in a binding, `it` or `this` is a value.
+- **Property reads through `?.` count as through `.`** (2026-12-08, second entry): `state?.gap ?: DsSpace.inlineMd` passes; a read chain is walked at any length, its root resolved on its own, so a parameter's 20-link read passes and an unknown root stays flagged.
+- **Runtime values add** (2026-12-08, second entry): `.current` of a same-file `val` initialised by `compositionLocalOf`/`staticCompositionLocalOf` (resolved names); an unlabelled `this.<x>` inside an extension function or property reads its receiver and passes wherever `x` is declared; `Owner.x` with `Owner` a same-file class is resolved by the declaration of `x` in that class or its companion (a getter's expression body counts), so it passes or is flagged as that declaration is. `remember { … }` is not read through: a remembered token is flagged like another call's result.
+- **Gradients and `SolidColor` are sites wherever they are built** (2026-12-08, second entry): `val brush = Brush.linearGradient(listOf(brandColor(), …))` reports `brandColor()`; a brush built inside a constrained argument is reported once.
+- **Hand-over with `DsRawValue`** (2026-12-08, second entry): both rules share one unit predicate, so `n?.dp` is `DsRawValue`'s alone, as `n.dp` is. At a numeric site (the literal arguments of `RoundedCornerShape`, `CutCornerShape`, `tween`, `spring`, `snap`, a `keyframes` timing, a `copy` channel) `DsRawValue` follows immutable same-file aliases (a visible `val` without delegate or getter) to a numeric literal and reports that literal once, however many sites name it: `val percent = 50; RoundedCornerShape(percent)` gives one finding, at `50`. Zero stays neutral; a `var` is not followed and stays `DsTokenUse`'s. Task 12's rulings do not accept named numbers, so no exemption was kept beyond zero.
+- **Names are proven with dependency counts** (2026-12-08, second entry): each declaration is judged once with the names it reads assumed allowed, which gives its dependencies; a name is proven when its last dependency is, so each edge is followed once (a 4,000-alias sum takes milliseconds) and a cycle is never proven.
+- **`remember` is read through** (2026-12-08, third entry): Compose's `remember { … }` and `remember(keys…) { … }`, and `derivedStateOf { … }` (bare, under an import alias or fully qualified, never on a receiver) are judged by their lambda's last expression, as an initializer would be, also as a `by` delegate and through `.value`; locals declared in the lambda are ordinary bindings. So `remember { RoundedCornerShape(DsRadius.md) }` passes, `remember { RoundedCornerShape(12.dp) }` leaves `12.dp` to `DsRawValue` alone, and `remember { brandGap() }` or a foreign `remember` is flagged. `mutableStateOf(x)` is not read through, with or without `remember` (its value can be set to anything), so `val g by remember { mutableStateOf(DsSpace.a) }` stays flagged, as it was.
+- **Second review of PR #98** (2026-12-08, fourth entry):
+  - Destructured parameters are runtime values: `rows.forEach { (gap, title) -> … }`, `items(list) { (a, b) -> … }` and `for ((a, b) in rows)` pass; a destructured local `val (a, b) = x` is judged by `x`, as `val a = x` would be (a parameter passes, `loadPair()` is flagged).
+  - `Owner.x` is judged by `Owner`'s own `x`, not by every `x` in the file: each class member is proven on its own, so `Card.gap` passes beside a `Debug.gap` that is flagged, and `Outer.Inner.gap` walks nested objects (a companion's members are its class's). This replaces the second entry's resolution of `Owner.x`; an unqualified name keeps the file-wide rule.
+  - Receivers follow Task 14's "lower-case receiver is a package only on evidence" ruling, which `Names.kt` applies to both rules.
+  - Hand-over: at a numeric site `DsTokenUse` asks `DsRawValue`'s alias tracing first and says nothing when it owns the argument, whatever other declarations of that name the file holds (one finding, at the literal). The tracing reads through `remember`/`derivedStateOf` with the same extraction, so `val percent = remember { 50 }; RoundedCornerShape(percent)` and `RoundedCornerShape(remember { 50 })` report `50` once.
+  - The calculation of `remember` and `derivedStateOf` is the argument named `calculation`, else the trailing lambda, else the last positional lambda; when none can be read (`remember(key, calc)` with a function value) the call is opaque and flagged as an unknown value, never accepted.
+  - `androidx.compose.ui.graphics.SolidColor(…)` written with its package is Compose's, as the bare and imported forms are.
+  - Cost: the syntax pre-check walks the tree in a loop (Task 12); an alias chain's cycle check uses a set (20,000 aliases: about 0.4-0.8 s for parse and both rules); bindings stay indexed by name, since files of 2,000 composables that repeat `modifier` or a parameter named `Modifier` take about 0.1 s per analyzer.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1653,6 +1699,20 @@ git commit -m "feat(native-android): add the registry-only use rule"
   - assignments to `contentDescription`, `stateDescription` and `paneTitle` inside `semantics { }`.
 - A string template at a sink is a violation when its literal entries, concatenated, contain a Unicode letter (`\p{L}`).
 - Calls to `stringResource` or `pluralStringResource`, non-literal expressions, and `testTag` are never flagged.
+
+**Rulings (2026-12-08)**, from the closest Task 12 rulings and the review of Task 12:
+- **Nothing in a file with a syntax error**, as `DsRawValue`.
+- **A literal is judged where it reaches the sink unchanged**: through parentheses (reported as written, `("Hello")`), and in each branch of an `if`, `when` or `?:` and each operand of a `+` (`Text(name ?: "Unknown")` flags `"Unknown"`, `Text("Total: " + n)` flags `"Total: "`). Every other non-literal (names, calls such as `"%.1f".format(x)`) is never judged. Escapes are decoded before the letter test (`"\u00e9"` has one).
+- **Preview functions are left alone**: a function annotated with an annotation whose name contains `Preview` (`@Preview`, `@PreviewLightDark`, a multipreview `@ThemePreviews`) shows sample input.
+- **The text calls are Compose's**: a qualified `Text`/`BasicText`/`AnnotatedString`/`CustomAccessibilityAction` counts only under an `androidx.` package (Compose or Glance), and a bare one only when the file does not import that name from another package. `makeText` counts only on `Toast` (bare, imported or `android.widget.Toast`), `append` only bare or on `this` inside a `buildAnnotatedString { }` lambda (nested `withStyle { }` lambdas included; `StringBuilder().append` and `buildString { append(…) }` are not text), and `showSnackbar` on any receiver.
+- **More sinks of the same kind**: `showSnackbar`'s `message` and `actionLabel` (first and second positional, or named; it has no `text` parameter), `CustomAccessibilityAction`'s label (first positional or `label =`), and `clearAndSetSemantics { }` like `semantics { }`; an unlabelled `this.contentDescription =` counts as `contentDescription =`.
+- **Text parameters on any call** (`label`, `placeholder`, `title`, …) are judged by their value: a string literal is flagged, a slot lambda (`label = { Text(…) }`) is judged inside.
+- **Animation labels are not text** (2026-12-08): the `label` of Compose's animation and transition functions (`animate*AsState`, `updateTransition`, `rememberTransition`, `createChildTransition`, `rememberInfiniteTransition`, `Transition`/`InfiniteTransition.animate*`, `AnimatedContent`, `AnimatedVisibility`, `Crossfade`, `Animatable`) names the animation in the inspector and is never judged. They are recognised by name as the file's imports resolve it (an alias included), by an `androidx.compose.animation…` qualifier, or as a call on a value (`transition.animateFloat`); an import or package qualifier from elsewhere makes it another function, whose `label` stays judged.
+- **`title`/`label` on calls that are not UI stay judged** (2026-12-08): without types, a data class or analytics event built with `title = "…"` cannot be told apart from a composable such as `SettingsRow(title = "…")`, and a literal there is far more often copy the user reads. Such a call is flagged; the user suppresses it with a reason (`// izzy-ds: analytics event name`) or moves the value to a constant passed by name.
+- **Callees are read as resolved** (2026-12-08, second entry; review of PR #98), through the shared `Names.kt` (see Task 13): `androidx.compose.material3.Text("…")` is judged even when the file imports something else as `Text`; a parameter or local named `Text` is that binding, not a sink; an aliased `@Preview` (`import …Preview as P`) still marks a preview; `makeText` imported directly (`import android.widget.Toast.makeText as toast`) is the Toast sink; `showSnackbar` counts on an implicit receiver too (`fun SnackbarHostState.f() = showSnackbar("…")`).
+- **Animation labels by resolved name** (2026-12-08, second entry): `state.transition.animateFloat(label = …)` is a call on a value (its root is a parameter) and is not judged; an aliased Compose import is not judged; an explicit import of another `animateFloat` makes `chart.animateFloat(label = "…")` judged.
+- **The implicit receiver follows Kotlin's scopes** (2026-12-08, second entry). A lambda without a receiver of its own keeps the outer one: the stdlib's `let`, `also`, `takeIf`, `takeUnless`, `repeat`, `forEach`, `forEachIndexed`, `onEach`, `map`, `mapIndexed`. Any other lambda may bring its own (`apply`, `with`, `run`, `buildString`), so the outer receiver is not assumed past it. So `semantics { x?.let { paneTitle = "…" } }` is judged; `semantics { var paneTitle = ""; paneTitle = "…" }` is a local, not judged; `semantics` under an import alias is the builder. `append` is a sink when the nearest receiver-bringing lambda is `buildAnnotatedString` (resolved, an alias too), passing through `withStyle`/`withLink`/`withAnnotation`: `append` inside a nested `buildString { }` is not text.
+- **A lower-case receiver is a package only on evidence** (2026-12-08, fourth entry; second review of PR #98). Capitalisation alone proves nothing: a lower-case multi-segment receiver is a package when it starts with the file's own package or the package of one of its imports (star imports included), or when an upper-case name follows it, as in a qualified name (`androidx.compose.material3.Text(…)`); otherwise it is a value, and a `?.` chain is always a value. So `inheritedState.snackbarHostState.showSnackbar("Saved")` and `ui?.host?.showSnackbar("Saved")` are judged, `inheritedTransition.animateFloat(label = …)` is not, and `com.example.anim.animateFloatAsState(1f, label = "Speed")` with no import from that package stays judged: `animate*AsState`, `updateTransition`, `rememberTransition` and `rememberInfiniteTransition` are top-level functions, never called on a value.
 
 - [ ] **Step 1: Write the failing tests**
 

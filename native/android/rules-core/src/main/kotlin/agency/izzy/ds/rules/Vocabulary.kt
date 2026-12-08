@@ -125,3 +125,179 @@ const val COLOR_STATE_FACTORY_PACKAGE = "androidx.compose.animation"
 
 /** The member that reads a state holder. */
 const val STATE_VALUE = "value"
+
+// ---- DsTokenUse ----
+
+/** `Modifier` members whose every argument must be a token, on a chain that starts at `Modifier` or `modifier`. */
+val MODIFIER_CALLS = setOf(
+    "padding", "absolutePadding", "paddingFromBaseline", "size", "requiredSize", "sizeIn", "requiredSizeIn",
+    "width", "requiredWidth", "widthIn", "requiredWidthIn", "height", "requiredHeight", "heightIn",
+    "requiredHeightIn", "defaultMinSize", "offset", "absoluteOffset", "background", "border", "clip", "shadow",
+)
+
+/** Compose's `Modifier`, as (package, name): a bare `Modifier` in a file that imports another one is that one. */
+val COMPOSE_MODIFIER = "androidx.compose.ui" to "Modifier"
+
+/** The conventional name of a composable's modifier parameter, a chain root like `Modifier`. */
+const val MODIFIER_PARAMETER = "modifier"
+
+/**
+ * Calls that build a design value from their arguments, as name → (package, owner path): every argument must be
+ * allowed, and one whose arguments all are is allowed itself (`shape = RoundedCornerShape(DsRadius.control)`).
+ */
+val VALUE_CALLS = mapOf(
+    "PaddingValues" to ("androidx.compose.foundation.layout" to "PaddingValues"),
+    "RoundedCornerShape" to ("androidx.compose.foundation.shape" to "RoundedCornerShape"),
+    "CutCornerShape" to ("androidx.compose.foundation.shape" to "CutCornerShape"),
+    "BorderStroke" to ("androidx.compose.foundation" to "BorderStroke"),
+)
+
+/** `Arrangement.spacedBy(…)` and `Arrangement.Absolute.spacedBy(…)`, value calls on an owner. */
+const val SPACED_BY = "spacedBy"
+const val ARRANGEMENT_PACKAGE = "androidx.compose.foundation.layout"
+val SPACED_BY_OWNERS = setOf("Arrangement", "Arrangement.Absolute")
+
+/** Named arguments that must be a token on any call. `*Defaults.*Colors(…)` adds its `*Color` parameters. */
+val CONSTRAINED_PARAMETERS = setOf(
+    "color", "contentColor", "containerColor", "backgroundColor", "fontSize", "fontFamily", "fontWeight",
+    "letterSpacing", "lineHeight", "style", "textStyle", "shape", "elevation", "tonalElevation", "shadowElevation",
+    "contentPadding", "thickness",
+)
+
+/** A Material component-defaults owner (`ButtonDefaults`, `CardDefaults`), matched on a name segment. */
+val DEFAULTS_OWNER = Regex("[A-Z]\\w*Defaults")
+
+/** The suffixes of `*Defaults.*Colors(…)` and of its `*Color` parameters. */
+const val COLORS_SUFFIX = "Colors"
+const val COLOR_SUFFIX = "Color"
+
+/** Values that carry no design amount, each with the package of its owner. */
+val NEUTRAL_VALUES = mapOf(
+    "Dp.Unspecified" to "androidx.compose.ui.unit",
+    "Dp.Hairline" to "androidx.compose.ui.unit",
+    "Color.Transparent" to "androidx.compose.ui.graphics",
+    "Color.Unspecified" to "androidx.compose.ui.graphics",
+    "TextUnit.Unspecified" to "androidx.compose.ui.unit",
+    "CircleShape" to "androidx.compose.foundation.shape",
+    "RectangleShape" to "androidx.compose.ui.graphics",
+    "TextStyle.Default" to "androidx.compose.ui.text",
+    "IntrinsicSize.Min" to "androidx.compose.foundation.layout",
+    "IntrinsicSize.Max" to "androidx.compose.foundation.layout",
+)
+
+/** A CompositionLocal read, `LocalContentColor.current`: a runtime value the theme provides, like a parameter. */
+val COMPOSITION_LOCAL = Regex("Local[A-Z]\\w*")
+const val COMPOSITION_LOCAL_VALUE = "current"
+
+/** System window insets, `WindowInsets.systemBars.asPaddingValues()`: runtime values, like a parameter. */
+const val WINDOW_INSETS = "WindowInsets"
+const val WINDOW_INSETS_PACKAGE = "androidx.compose.foundation.layout"
+
+/** A same-file `val LocalGap = compositionLocalOf { … }` makes `LocalGap.current` a runtime value. */
+val COMPOSITION_LOCAL_FACTORIES = setOf("compositionLocalOf", "staticCompositionLocalOf")
+const val COMPOSE_RUNTIME = "androidx.compose.runtime"
+
+/** Runtime calls whose value is their lambda's result: `remember { RoundedCornerShape(DsRadius.md) }`. */
+val REMEMBERING_CALLS = setOf("remember", "derivedStateOf")
+
+/** The parameter of [REMEMBERING_CALLS] that holds the calculation, when it is passed by name. */
+const val CALCULATION_PARAMETER = "calculation"
+
+/** The package prefix of Compose's own declarations: an import from elsewhere makes a modifier name another one. */
+const val COMPOSE_PREFIX = "androidx.compose."
+
+/** `Brush` gradient factories and `SolidColor(…)`, whose colour arguments are judged like a value call's. */
+val BRUSH_OWNER = "androidx.compose.ui.graphics" to "Brush"
+val BRUSH_GRADIENTS = setOf("linearGradient", "verticalGradient", "horizontalGradient", "radialGradient", "sweepGradient")
+val BRUSH_COLOR_PARAMETERS = setOf("colors", "colorStops")
+val SOLID_COLOR = "androidx.compose.ui.graphics" to "SolidColor"
+
+/** Collection builders whose elements are a gradient's colours: `listOf(DsColor.a, DsColor.b)`. */
+val COLOR_LIST_CALLS = setOf("listOf", "arrayOf")
+
+/** The infix call of a gradient stop, `0f to DsColor.a`, whose right side is the colour. */
+const val PAIR_CALL = "to"
+
+/** `animateDpAsState(…)`, `animateColorAsState(…)`: a `val … by` one is allowed when its target value is. */
+val ANIMATE_AS_STATE = Regex("animate\\w*AsState")
+const val TARGET_VALUE = "targetValue"
+
+/** `.copy(…)` on an allowed value is allowed; its constrained named arguments are judged on their own. */
+const val COPY_CALL = "copy"
+
+/** A lambda's implicit parameter, a runtime value like a declared one. */
+const val IMPLICIT_LAMBDA_PARAMETER = "it"
+
+// ---- DsHardcodedText ----
+
+/** Where a call shows an argument to the user: its positions among the unnamed arguments, and its parameter names. */
+data class TextSink(val positions: Set<Int>, val parameters: Set<String>)
+
+/**
+ * Calls that show text. `Text`, `BasicText`, `AnnotatedString` and `CustomAccessibilityAction` are Compose's unless
+ * a qualifier or an import names another package; `makeText` counts on `Toast`; `append` counts inside
+ * `buildAnnotatedString { }`; `showSnackbar` counts on any receiver.
+ */
+val TEXT_SINKS = mapOf(
+    "Text" to TextSink(setOf(0), setOf("text")),
+    "BasicText" to TextSink(setOf(0), setOf("text")),
+    "AnnotatedString" to TextSink(setOf(0), setOf("text")),
+    "CustomAccessibilityAction" to TextSink(setOf(0), setOf("label")),
+    "append" to TextSink(setOf(0), setOf("text")),
+    "showSnackbar" to TextSink(setOf(0, 1), setOf("message", "actionLabel")),
+    "makeText" to TextSink(setOf(1), setOf("text")),
+)
+
+/** The package prefix of the Compose (and Glance) text calls, for a qualified or imported spelling. */
+const val ANDROIDX_PREFIX = "androidx."
+
+/** `Toast.makeText(…)`: the owner, bare or as `android.widget.Toast`. */
+val TOAST_OWNER = "android.widget" to "Toast"
+const val MAKE_TEXT = "makeText"
+
+/** `append(…)` shows text only inside this builder's lambda. */
+const val APPEND = "append"
+const val ANNOTATED_STRING_BUILDER = "buildAnnotatedString"
+const val ANNOTATED_STRING_PACKAGE = "androidx.compose.ui.text"
+
+/** `AnnotatedString.Builder` scopes whose lambda keeps the builder as its receiver: `withStyle(…) { append(…) }`. */
+val ANNOTATED_STRING_SCOPES = setOf("withStyle", "withLink", "withAnnotation")
+
+/** `showSnackbar(…)`, on `SnackbarHostState`, explicit or implicit. */
+const val SHOW_SNACKBAR = "showSnackbar"
+
+/** Named arguments that show text on any call. A lambda value (`label = { Text(…) }`) is judged inside. */
+val TEXT_PARAMETERS = setOf("contentDescription", "onClickLabel", "stateDescription", "label", "placeholder", "title")
+
+/** Semantics properties that are read aloud, assigned inside a [SEMANTICS_CALLS] lambda. */
+val SEMANTICS_TEXT_PROPERTIES = setOf("contentDescription", "stateDescription", "paneTitle")
+val SEMANTICS_CALLS = setOf("semantics", "clearAndSetSemantics")
+const val SEMANTICS_PACKAGE = "androidx.compose.ui.semantics"
+
+/** A function annotated with a preview annotation (`@Preview`, `@PreviewLightDark`, `@ThemePreviews`) shows samples. */
+const val PREVIEW_MARK = "Preview"
+
+/** A Unicode letter: a literal without one (`"—"`, `"42"`, `""`) is no copy. */
+val LETTER = Regex("\\p{L}")
+
+/**
+ * Compose animation and transition functions (androidx.compose.animation and animation.core) whose `label` names the
+ * animation in the inspector and is never shown: `animateFloatAsState(x, label = "alpha")`.
+ */
+val ANIMATION_FUNCTIONS = setOf(
+    "animateFloatAsState", "animateDpAsState", "animateColorAsState", "animateIntAsState", "animateIntOffsetAsState",
+    "animateIntSizeAsState", "animateOffsetAsState", "animateRectAsState", "animateSizeAsState", "animateValueAsState",
+    "updateTransition", "rememberTransition", "createChildTransition", "rememberInfiniteTransition",
+    "animateFloat", "animateDp", "animateColor", "animateInt", "animateIntOffset", "animateIntSize", "animateOffset",
+    "animateRect", "animateSize", "animateValue",
+    "AnimatedContent", "AnimatedVisibility", "Crossfade", "Animatable",
+)
+
+/** The [ANIMATION_FUNCTIONS] besides `animate*AsState` that are top-level, never extensions, so never on a value. */
+val TOP_LEVEL_ANIMATION_FUNCTIONS = setOf("updateTransition", "rememberTransition", "rememberInfiniteTransition")
+
+/** The package every [ANIMATION_FUNCTIONS] lives under. */
+const val ANIMATION_PACKAGE = "androidx.compose.animation"
+
+/** The debug-label parameter of [ANIMATION_FUNCTIONS]. */
+const val ANIMATION_LABEL = "label"

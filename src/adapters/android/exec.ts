@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { terminateGroup, track } from '../web/process-guard.js';
+import { terminateGroup, track } from '../../core/process-guard.js';
 
 export interface ProcessResult {
   code: number | null; // null on a timeout, whatever the process reported after it, and when it could not start
@@ -17,7 +17,7 @@ const MAX_OUTPUT = 16 * 1024 * 1024; // bytes kept per stream; the rest is dropp
 const GRACE_MS = 1000;
 
 // Spawns without a shell (the arguments are never parsed by one). The child leads its own process group and is tracked
-// by the process guard (src/adapters/web/process-guard.ts), so its whole tree ends with it, on a timeout, and when
+// by the process guard (src/core/process-guard.ts), so its whole tree ends with it, on a timeout, and when
 // izzy-ds is stopped: a process group on POSIX, `taskkill /T /F` on Windows (Gradle and detekt fork JVMs). The deadline
 // settles the result by itself, whether or not the pipes close (a descendant may hold them open), and a timeout outranks
 // any exit code. A spawn failure (missing binary) resolves with code null and the error text in stderr.

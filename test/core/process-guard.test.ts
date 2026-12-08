@@ -1,11 +1,12 @@
-// The shared stop-signal guard (src/adapters/web/process-guard.ts; Plan 4 Task 12, round 2, row 3): what a child that
+// The shared stop-signal guard (src/core/process-guard.ts; Plan 4 Task 12, round 2, row 3): what a child that
 // tracks detached children does when it is stopped by a signal. The children are test inputs written in
-// process-guard-child.mjs.
+// process-guard-child.mjs. POSIX only: they stop the child with a signal and watch process groups, which Windows has
+// neither of; the Windows tree kill is process-guard-win32.test.ts (the Windows CI leg runs test/core).
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { tempDir } from '../../helpers/temp.js';
+import { tempDir } from '../helpers/temp.js';
 
 const alive = (pid: number): boolean => {
   try {
@@ -17,7 +18,7 @@ const alive = (pid: number): boolean => {
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe('process-guard', () => {
+describe.skipIf(process.platform === 'win32')('process-guard', () => {
   it('on a stop signal: SIGTERM first to a child with a grace period, SIGKILL after it, SIGKILL at once with none, then the signal re-raised', async () => {
     const dir = tempDir('izzy-ds-guard-');
     const child = spawn(process.execPath, [path.join(import.meta.dirname, 'process-guard-child.mjs'), dir], { stdio: ['ignore', 'pipe', 'pipe'] });

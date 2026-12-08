@@ -1,6 +1,6 @@
 // Issue #33, item 2: an impeccable scan (the rendered stage's URL scan, and the source stage's file scan: one spawn)
 // leads its own process group, which a terminal's Ctrl-C does not reach. Invariant: every detached child izzy-ds starts
-// joins the stop-signal guard (process-guard.ts), so stopping izzy-ds ends the scan and whatever it started. The
+// joins the stop-signal guard (src/core/process-guard.ts), so stopping izzy-ds ends the scan and whatever it started. The
 // processes are test inputs written in impeccable-scan-child.mjs.
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

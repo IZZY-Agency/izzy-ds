@@ -1,0 +1,32 @@
+{
+  "source": "/tmp/probe space/Modules/Sources/Screens/Screens.swift",
+  "tables": {
+    "Localizable": [
+      {
+        "comment": "",
+        "key": "screens.title",
+        "location": {
+          "startingColumn": 12,
+          "startingLine": 7
+        }
+      },
+      {
+        "comment": "",
+        "key": "screens.new.key",
+        "location": {
+          "startingColumn": 12,
+          "startingLine": 8
+        }
+      },
+      {
+        "comment": "",
+        "key": "screens.subtitle",
+        "location": {
+          "startingColumn": 30,
+          "startingLine": 9
+        }
+      }
+    ]
+  },
+  "version": 1
+}

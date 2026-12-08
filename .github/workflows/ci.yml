@@ -81,7 +81,9 @@ jobs:
       # test/examples/izzy-app.slow.test.ts loads the example app's code, whose tsconfig extends astro/tsconfigs/strict
       # from the example's own node_modules
       - run: npm ci --prefix examples/izzy/web
-      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples
+      # test/core/process-guard.test.ts moved here from test/adapters/web with the guard: this container, where the
+      # tests' parent is not reaped by an init process, is the environment its reap regression was found in
+      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples test/core/process-guard.test.ts
       # the cut A acceptance test (Plan 4 Task 15): init, then build, then check, on a new web project, with real installs
       # (izzy-ds itself from a local registry serving this checkout's npm pack, until it is published). This image is
       # where the rendered stage must render: IZZY_DS_REQUIRE_CHROMIUM=1 fails the test if its Chromium is missing.
