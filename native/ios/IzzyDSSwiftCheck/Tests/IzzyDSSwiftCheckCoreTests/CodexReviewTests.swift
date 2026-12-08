@@ -73,4 +73,14 @@ import IzzyDSSwiftCheckCore
             "15 ios/a11y-unlocalized muted ? name : \"Mute\"",
         ])
     }
+
+    @Test func s08AnImplicitInitInAStyleArgumentIsAStrokeStyle() throws {
+        // `stroke(style:)` and `strokeBorder(style:)` take a `StrokeStyle`: a literal width is raw (7–10).
+        #expect(try found("Strokes.swift") == [
+            "7 ios/registry-only 3",
+            "8 ios/registry-only 4",
+            "9 ios/registry-only 5",
+            "10 ios/registry-only 6",
+        ])
+    }
 }

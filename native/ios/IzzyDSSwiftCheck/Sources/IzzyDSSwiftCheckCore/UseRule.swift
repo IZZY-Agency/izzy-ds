@@ -504,6 +504,11 @@ func contextualType(of call: FunctionCallExprSyntax, rules: Rules) -> String? {
        argument.label?.text == "gradient" || (argument.label == nil && outer.firstUnlabeled?.id == argument.id) {
         return "Gradient"
     }
+    // `Shape.stroke(…, style:)` and `InsettableShape.strokeBorder(…, style:)` take a `StrokeStyle`.
+    if !inArray, let argument = parent.as(LabeledExprSyntax.self), argument.label?.text == "style",
+       let outer = argument.parent?.parent?.as(FunctionCallExprSyntax.self), ["stroke", "strokeBorder"].contains(outer.calleeName) {
+        return "StrokeStyle"
+    }
     // `EdgeInsets.inset(by:edges:)` takes a `RectangleCornerInsets` in the iOS 27 SDK.
     if !inArray, let argument = parent.as(LabeledExprSyntax.self), argument.label?.text == "by",
        let outer = argument.parent?.parent?.as(FunctionCallExprSyntax.self), outer.calleeName == "inset" {
