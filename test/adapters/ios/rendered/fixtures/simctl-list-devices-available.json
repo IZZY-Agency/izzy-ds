@@ -1,0 +1,146 @@
+{
+  "devices": {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000001",
+        "lastUsedAt": "2026-12-08T00:00:00Z",
+        "isAvailable": true,
+        "logPathSize": 0,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+        "state": "Shutdown",
+        "name": "iPhone 18 Pro"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000002",
+        "lastUsedAt": "2026-12-08T00:00:00Z",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max",
+        "state": "Shutdown",
+        "name": "iPhone 18 Pro Max"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000003",
+        "lastUsedAt": "2026-12-08T00:00:00Z",
+        "isAvailable": true,
+        "logPathSize": 0,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+        "state": "Shutdown",
+        "name": "iPhone 17 Pro"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000004",
+        "lastUsedAt": "2026-12-08T00:00:00Z",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max",
+        "state": "Shutdown",
+        "name": "iPhone 17 Pro Max"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000005",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+        "state": "Shutdown",
+        "name": "iPhone 17e"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000006",
+        "lastUsedAt": "2026-12-08T00:00:00Z",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air",
+        "state": "Shutdown",
+        "name": "iPhone Air"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000007",
+        "lastUsedAt": "2026-12-08T00:00:00Z",
+        "isAvailable": true,
+        "logPathSize": 0,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+        "state": "Shutdown",
+        "name": "iPhone 17"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000008",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB",
+        "state": "Shutdown",
+        "name": "iPad Pro 13-inch (M5)"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000009",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB",
+        "state": "Shutdown",
+        "name": "iPad Pro 11-inch (M5)"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000010",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro",
+        "state": "Shutdown",
+        "name": "iPad mini (A17 Pro)"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000011",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M4",
+        "state": "Shutdown",
+        "name": "iPad Air 13-inch (M4)"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000012",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4",
+        "state": "Shutdown",
+        "name": "iPad Air 11-inch (M4)"
+      },
+      {
+        "dataPath": "/test-input/dataPath",
+        "dataPathSize": 0,
+        "logPath": "/test-input/logPath",
+        "udid": "00000000-0000-4000-8000-000000000013",
+        "lastUsedAt": "2026-12-08T00:00:00Z",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-A16",
+        "state": "Shutdown",
+        "name": "iPad (A16)"
+      }
+    ]
+  }
+}

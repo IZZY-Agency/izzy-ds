@@ -1,0 +1,23 @@
+◇ Test "color.status.error" started.
+◇ Test "color.text.default" started.
+◇ Test testEveryColorsetResolves() started.
+✔ Test "color.focus.ring" passed after 0.024 seconds.
+✔ Test "color.border.divider" passed after 0.024 seconds.
+✘ Test "color.action.primary" recorded an issue at ColorResolutionTests.swift:21:9: Expectation failed: rgba8(Color.ds.actionPrimary, .light, .normal) == [17, 18, 25, 255]
+↳ light
+↳ rgba8(Color.ds.actionPrimary, .light, .normal) == [17, 18, 25, 255] → false
+↳   rgba8(Color.ds.actionPrimary, .light, .normal) → [16, 18, 25, 255]
+✔ Test "color.text.muted" passed after 0.029 seconds.
+✔ Test "color.surface.raised" passed after 0.029 seconds.
+✔ Test "color.text.on-action" passed after 0.029 seconds.
+✔ Test "color.text.link" passed after 0.031 seconds.
+✔ Test "color.border.control" passed after 0.031 seconds.
+✔ Test "color.surface.page" passed after 0.031 seconds.
+✔ Test "color.text.body" passed after 0.031 seconds.
+✘ Test "color.action.primary" failed after 0.031 seconds with 1 issue.
+✔ Test "color.text.default" passed after 0.031 seconds.
+✔ Test testEveryColorsetResolves() passed after 0.031 seconds.
+✔ Test "color.status.success" passed after 0.031 seconds.
+✔ Test "color.status.error" passed after 0.031 seconds.
+✘ Suite ColorResolutionTests failed after 0.032 seconds with 1 issue.
+✘ Test run with 14 tests in 1 suite failed after 0.032 seconds with 1 issue.

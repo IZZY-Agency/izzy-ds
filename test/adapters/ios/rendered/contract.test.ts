@@ -1,0 +1,55 @@
+// The run plan TS writes and the report the Swift runner writes are fixed by native/ios/IzzyDSTestKit (Task 7): its
+// Fixtures/run-plan.json (bytes) and Fixtures/run-report.json (parsed).
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { expectedCanvas, launchArguments, PSEUDO_RTL } from '../../../../src/adapters/ios/rendered/matrix.js';
+import {
+  encodeRunPlan, runPlanSchema, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan,
+} from '../../../../src/adapters/ios/rendered/run-plan.js';
+import type { RenderConfig } from '../../../../src/core/types.js';
+
+const FIXTURES = 'native/ios/IzzyDSTestKit/Tests/IzzyDSTestKitTests/Fixtures';
+const config: RenderConfig = { brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: PSEUDO_RTL };
+
+describe('the run plan and report contract', () => {
+  it('encodeRunPlan gives the fixture’s bytes, keys in the Swift struct’s order', () => {
+    // test input: the fixture's own values, given in an order other than the struct's to prove the encoder orders them
+    const plan = {
+      units: [{
+        minTarget: 44,
+        expectedCanvas: expectedCanvas('Button', 'disabled', config),
+        launchArguments: launchArguments('Button', 'disabled', config, 'en'),
+        configKey: 'izzy,dark,rtl,largest,pseudo-rtl',
+        state: 'disabled',
+        component: 'Button',
+        id: 'ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl',
+      }],
+      snapshot: { perceptualPrecision: SNAPSHOT_PERCEPTUAL_PRECISION, precision: SNAPSHOT_PRECISION, record: 'never', compare: true, directory: '/test-input/snapshots' },
+      reportPath: '/test-input/run/report.json',
+      bundleId: 'agency.izzy.izzy-ds.test-input',
+      version: 1,
+    } as RunPlan;
+    expect(encodeRunPlan(plan)).toBe(readFileSync(`${FIXTURES}/run-plan.json`, 'utf8'));
+    expect(runPlanSchema.parse(JSON.parse(readFileSync(`${FIXTURES}/run-plan.json`, 'utf8')))).toEqual(plan);
+  });
+
+  it('precision 1 and perceptual precision 0.98', () => {
+    expect([SNAPSHOT_PRECISION, SNAPSHOT_PERCEPTUAL_PRECISION]).toEqual([1, 0.98]);
+  });
+
+  it('runReportSchema parses the runner’s report fixture', () => {
+    const report = runReportSchema.parse(JSON.parse(readFileSync(`${FIXTURES}/run-report.json`, 'utf8')));
+    expect(report.units.map((u) => [u.status, u.snapshot, u.audits.length])).toEqual([['ran', 'compared', 7], ['error', 'skipped', 0]]);
+    expect(report.units[1]!.detail).toMatch(/^gallery config not applied/);
+  });
+
+  it('runReportSchema is strict: an unknown key, a wrong status or a missing audits list does not parse', () => {
+    const good = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [], snapshot: 'skipped' }] };
+    expect(runReportSchema.safeParse(good).success).toBe(true);
+    expect(runReportSchema.safeParse({ ...good, extra: 1 }).success).toBe(false);
+    expect(runReportSchema.safeParse({ version: 2, units: [] }).success).toBe(false);
+    expect(runReportSchema.safeParse({ version: 1, units: [{ ...good.units[0], status: 'passed' }] }).success).toBe(false);
+    const { audits: _a, ...noAudits } = good.units[0]!;
+    expect(runReportSchema.safeParse({ version: 1, units: [noAudits] }).success).toBe(false);
+  });
+});
