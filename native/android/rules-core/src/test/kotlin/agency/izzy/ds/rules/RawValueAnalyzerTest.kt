@@ -3,6 +3,9 @@ package agency.izzy.ds.rules
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.function.ThrowingSupplier
+import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -461,6 +464,32 @@ class RawValueAnalyzerTest {
     fun `returns nothing for a selector chain of 2000 links`() {
         // test input: valid code with no design value in it
         val code = "val x = root" + ".child".repeat(2000)
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `resolves long alias chains declared in two functions once`() {
+        // test input: every name is declared twice, so resolving it again at each level would be exponential
+        val colors = (1..200).joinToString("\n") { "    val a$it = a${it - 1}" }
+        val states = (1..200).joinToString("\n") { "    val s$it = s${it - 1}" }
+        val body = "    val a0 = DsColor.textDefault\n$colors\n    val s0 = animateColorAsState(a0)\n$states\n" +
+            "    a200.copy(0.5f)\n    s200.value.copy(0.6f)\n"
+        val code = "fun f() {\n$body}\nfun g() {\n$body}\n"
+        val file = parse(code)
+
+        val found = assertTimeoutPreemptively(Duration.ofSeconds(30), ThrowingSupplier { RawValueAnalyzer.analyze(file) })
+
+        assertEquals(listOf("0.5f", "0.6f", "0.5f", "0.6f"), found.map { it.element.text })
+    }
+
+    @Test
+    fun `leaves a cycle of aliases unresolved`() {
+        // test input: names that only name each other are no colour, whichever is asked first
+        val code = """
+            fun f() { val a = b; val b = a; a.copy(0.5f); b.copy(0.6f) }
+            fun g() { val c = d.value; val d = c; c.copy(0.7f) }
+        """.trimIndent()
 
         assertEquals(emptyList(), flagged(code))
     }

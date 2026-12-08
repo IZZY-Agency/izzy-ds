@@ -64,9 +64,11 @@ object RawValueAnalyzer {
                 val colorReceiver by lazy { colors().isColor(receiver) }
                 expression.valueArguments
                     .filterIndexed { index, argument ->
+                        // The receiver is resolved only for a positional argument that would be flagged.
+                        if (!isRawNumber(argument.getArgumentExpression())) return@filterIndexed false
                         val parameter = argument.getArgumentName()?.asName?.asString()
                             ?: COPY_CHANNEL_PARAMETERS.getOrNull(index)?.takeIf { colorReceiver }
-                        parameter in COPY_CHANNEL_PARAMETERS && isRawNumber(argument.getArgumentExpression())
+                        parameter in COPY_CHANNEL_PARAMETERS
                     }
                     .forEach(flag)
             }
