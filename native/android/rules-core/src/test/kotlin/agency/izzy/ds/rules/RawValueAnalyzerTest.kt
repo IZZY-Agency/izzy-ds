@@ -422,14 +422,14 @@ class RawValueAnalyzerTest {
             listOf(
                 Triple(RuleIds.RAW_VALUE, null, "1.dp"),
                 Triple(RuleIds.RAW_VALUE, "top", "13.dp"),
-                Triple(RuleIds.RAW_VALUE, "Outer.inner", "14.dp"),
+                Triple(RuleIds.RAW_VALUE, "Outer.inner()", "14.dp"),
             ),
             RawValueAnalyzer.analyze(parse(code)).map { Triple(it.ruleId, it.symbol, it.snippet) },
         )
     }
 
     @Test
-    fun `names enclosing declarations, not lambdas or constructors`() {
+    fun `names enclosing declarations, not lambdas or the primary constructor`() {
         // test input
         val code = """
             fun S() { Column { Text(fontSize = 3.sp) } }
@@ -440,7 +440,7 @@ class RawValueAnalyzerTest {
         """.trimIndent()
 
         assertEquals(
-            listOf("S", "T", "A.d", "B.e", "x.y"),
+            listOf("S()", "T()", "A.d", "B.<init>(Dp).e", "x.<object:Foo>.y"),
             RawValueAnalyzer.analyze(parse(code)).map { it.symbol },
         )
     }

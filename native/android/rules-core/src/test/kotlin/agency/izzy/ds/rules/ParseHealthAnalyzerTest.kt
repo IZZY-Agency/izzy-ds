@@ -11,7 +11,7 @@ class ParseHealthAnalyzerTest {
 
         assertEquals(listOf(RuleIds.UNPARSABLE), violations.map { it.ruleId })
         val violation = violations.single()
-        assertEquals("a", violation.symbol)
+        assertEquals("a()", violation.symbol)
         assertEquals("", violation.snippet)
         assertTrue("Expecting ')'" in violation.message, violation.message)
     }

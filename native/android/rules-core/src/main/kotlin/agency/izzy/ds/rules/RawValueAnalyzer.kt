@@ -32,8 +32,9 @@ object RawValueAnalyzer {
     fun analyze(file: KtFile): List<Violation> {
         if (firstErrorElement(file) != null) return emptyList()
         val found = mutableListOf<Violation>()
+        val objects = ObjectLabels()
         fun flag(element: PsiElement) {
-            found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text))
+            found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text), objects)
         }
         val colorSources = lazy { ColorSources(namedDeclarations(file)) }
         val colors = { colorSources.value }

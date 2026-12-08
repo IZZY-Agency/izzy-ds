@@ -27,4 +27,31 @@ class MessagesTest {
             izzyMessage("Use a token", null, "13.dp"), // test input
         )
     }
+
+    // The adapter's decodeIzzySuffix reads these exact strings: every character of a signature that could end the
+    // suffix or a field (`]`, `;`, `=`) or upset percent-decoding is encoded.
+    @Test
+    fun `encodes a signature symbol`() {
+        assertEquals(
+            "Use a token [izzy-ds:symbol=Map%3CString%2CList%3CDp%3F%3E%3E.pad%28Int%2C%2A%29;snippet=12.dp]",
+            izzyMessage("Use a token", "Map<String,List<Dp?>>.pad(Int,*)", "12.dp"), // test input
+        )
+    }
+
+    @Test
+    fun `encodes the symbols the analyzer builds for an extension and a secondary constructor`() {
+        // test input
+        val code = """
+            fun Map<String, List<Dp?>>.pad(gap: Int, rows: List<*>) = 12.dp
+            class B { constructor(e: Dp = 2.dp, n: Int) }
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "T [izzy-ds:symbol=%28Map%3CString%2CList%3CDp%3F%3E%3E%29.pad%28Int%2CList%3C%2A%3E%29;snippet=12.dp]",
+                "T [izzy-ds:symbol=B.%3Cinit%3E%28Dp%2CInt%29.e;snippet=2.dp]",
+            ),
+            RawValueAnalyzer.analyze(parse(code)).map { izzyMessage("T", it.symbol, it.snippet) },
+        )
+    }
 }
