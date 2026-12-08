@@ -85,6 +85,51 @@ public func canvasPresenceProblem(foreground: Bool, matches: [String]) -> String
     return nil
 }
 
+/// What one probe of the app's tree saw.
+struct CanvasPresence: Equatable, Sendable {
+    let foreground: Bool
+    /// The identifiers of every element that carries a canvas identifier.
+    let matches: [String]
+}
+
+enum CanvasArrival: Equatable, Sendable {
+    case shown(String)
+    case unusable(detail: String)
+}
+
+/// How long the runner waits for the app to show the expected canvas.
+let canvasTimeout: Duration = .seconds(15)
+
+/// Probes until the app shows the expected canvas, alone and in front. The clock is monotonic, starts before
+/// the first probe and is read after each one, so a probe that returns late is not accepted. Anything else
+/// inside the window (a second canvas while a window is replaced, a moment in the background) is waited out:
+/// only what the app shows at the deadline is an error.
+func awaitCanvas(
+    expected: String,
+    now: () -> ContinuousClock.Instant = { ContinuousClock.now },
+    pause: () -> Void = { Thread.sleep(forTimeInterval: 0.25) },
+    probe: () -> CanvasPresence
+) -> CanvasArrival {
+    let prefix = canvasPrefix(expected)
+    let deadline = now().advanced(by: canvasTimeout)
+    while true {
+        let presence = probe()
+        let late = now() > deadline
+        let ready = presence.foreground && presence.matches.count == 1 && presence.matches[0].hasPrefix(prefix)
+        if ready && !late { return .shown(presence.matches[0]) }
+        if now() >= deadline {
+            if let problem = canvasPresenceProblem(foreground: presence.foreground, matches: presence.matches) {
+                return .unusable(detail: "gallery canvas not usable: \(problem)")
+            }
+            if case .notApplied(let detail) = checkCanvas(expected: expected, got: presence.matches.first) {
+                return .unusable(detail: detail)
+            }
+            return .unusable(detail: "gallery canvas not usable: it was ready only after 15 s")
+        }
+        pause()
+    }
+}
+
 /// Compares the canvas the app reports with the one the plan expects. Missing fonts are an issue, not a
 /// mismatch, but the list must name at least one family and no empty one; any other difference, an unknown
 /// state or no canvas at all is a mismatch.

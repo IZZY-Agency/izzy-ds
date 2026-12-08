@@ -18,9 +18,6 @@ public enum IzzyDSPlanRunner {
         }
     }
 
-    /// How long the runner waits for the app to show the expected canvas.
-    static let canvasTimeout: TimeInterval = 15
-
     @MainActor
     static func runUnit(_ unit: RunUnit, app: XCUIApplication, plan: RunPlan, record: SnapshotRecord) -> UnitReport {
         let types = auditTypes(expectedCanvas: unit.expectedCanvas)
@@ -35,19 +32,11 @@ public enum IzzyDSPlanRunner {
         app.launch()
         defer { app.terminate() }
 
-        let prefix = canvasPrefix(unit.expectedCanvas)
-        var presence = canvasPresence(app)
-        let deadline = Date().addingTimeInterval(canvasTimeout)
-        while !(presence.foreground && presence.matches.count == 1 && presence.matches[0].hasPrefix(prefix)),
-              !(presence.foreground && presence.matches.count > 1),
-              Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.25)
-            presence = canvasPresence(app)
+        let got: String
+        switch awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app) }) {
+        case .shown(let identifier): got = identifier
+        case .unusable(let detail): return failed(detail)
         }
-        if let problem = canvasPresenceProblem(foreground: presence.foreground, matches: presence.matches) {
-            return failed("gallery canvas not usable: \(problem)")
-        }
-        let got = presence.matches.first
         var issues: [Issue] = []
         switch checkCanvas(expected: unit.expectedCanvas, got: got) {
         case .notApplied(let detail):
@@ -76,10 +65,10 @@ public enum IzzyDSPlanRunner {
         if plan.snapshot.compare {
             // The screenshot must still be of this canvas, in front, alone.
             let now = canvasPresence(app)
-            if let problem = canvasPresenceProblem(foreground: now.foreground, matches: now.matches) ?? (now.matches == presence.matches ? nil : "the canvas changed to \(now.matches.first ?? "none")") {
+            if let problem = canvasPresenceProblem(foreground: now.foreground, matches: now.matches) ?? (now.matches.first == got ? nil : "the canvas changed to \(now.matches.first ?? "none")") {
                 return failed("gallery canvas not usable before the screenshot: \(problem)", issues, audits: audit.audits)
             }
-            let canvas = app.descendants(matching: .any).matching(identifier: got!).firstMatch
+            let canvas = app.descendants(matching: .any).matching(identifier: got).firstMatch
             outcome = snapshotStep(canvas, unit: unit, plan: plan, record: record)
         }
         return unitReport(id: unit.id, audits: audit.audits, issues: issues, snapshot: outcome)
@@ -88,10 +77,10 @@ public enum IzzyDSPlanRunner {
     /// Whether the app is in front, and the identifiers of every element that carries a canvas identifier,
     /// from one snapshot of the app's tree.
     @MainActor
-    private static func canvasPresence(_ app: XCUIApplication) -> (foreground: Bool, matches: [String]) {
+    private static func canvasPresence(_ app: XCUIApplication) -> CanvasPresence {
         let foreground = app.state == .runningForeground
-        guard let root = try? app.snapshot() else { return (foreground, []) }
+        guard let root = try? app.snapshot() else { return CanvasPresence(foreground: foreground, matches: []) }
         let matches = elementInfos(root).map(\.identifier).filter { $0.hasPrefix("izzy-ds.canvas") }
-        return (foreground, matches)
+        return CanvasPresence(foreground: foreground, matches: matches)
     }
 }
