@@ -59,4 +59,5 @@ export interface Evaluation {
   errors: CheckUnitResult[];
   observed: Finding[]; // new findings in 'observe' scopes (reported, not blocking)
   skippedLocally: CheckUnitResult[]; // not-run units with requires 'ci-environment' outside CI
+  excused: Gap[]; // not-run units a gap excused at 'baseline', each with the gap's reason: reported, never blocking
 }

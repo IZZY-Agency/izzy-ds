@@ -13,6 +13,13 @@ export interface HomeLayout {
 
 export const HOME_DIR = '.izzy-ds/home';
 
+/**
+ * The folder izzy-ds writes its outputs to, under `homeLayout(config).registryRoot`: the platform token outputs, the
+ * registry, the aliases CSS and the home artifact. Every path in it is built from this one name; test/repo/output-dir.test.ts
+ * fails on the name written anywhere else in src.
+ */
+export const OUTPUT_DIR = 'tokens-dist';
+
 const AT_ROOT: HomeLayout = {
   specs: 'specs',
   foundations: 'specs/foundations',
@@ -23,8 +30,15 @@ const AT_ROOT: HomeLayout = {
   sidecar: '.impeccable/design.json',
 };
 
+/**
+ * The izzy-ds subcommand that restores a file at one of homeLayout's paths (PR #37 review G09): a consumer's are its
+ * home's, synced under HOME_DIR, which its build never writes, so sync; a home's (and both's) are its build's outputs.
+ * Every message that names the command for a missing home file asks this.
+ */
+export const homeFilesCommand = (config: Pick<Config, 'role'>): 'sync' | 'build' => (config.role === 'consumer' ? 'sync' : 'build');
+
 // Roles `home` and `both` keep the home at the repo root; `consumer` mounts it under HOME_DIR.
-// Platform token outputs live under `<registryRoot>/dist/`.
+// Platform token outputs live under `<registryRoot>/<OUTPUT_DIR>/`.
 export function homeLayout(config: Pick<Config, 'role'>): HomeLayout {
   if (config.role !== 'consumer') return { ...AT_ROOT };
   return {

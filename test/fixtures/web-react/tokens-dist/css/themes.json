@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "prefix": "fx",
+  "brands": [
+    "fx"
+  ],
+  "appearances": [
+    "dark",
+    "light"
+  ],
+  "default": {
+    "brand": "fx",
+    "appearance": "dark"
+  },
+  "projection": {
+    "brand": "fx",
+    "appearance": "light"
+  },
+  "tailwind": {}
+}

@@ -1,0 +1,62 @@
+---
+// Text field: a label above an input, after izzy.agency's contact form (.form-group, src/styles/components.css:646-689 at
+// b078e5c). The border is the control border (owner decision 2026-10-26: the site's #2e3148 is 1.54:1 on the page).
+// `state: 'focus'` forces the focus state for the gallery; it mirrors :focus-visible.
+interface Props {
+  id: string;
+  label: string;
+  placeholder: string;
+  name: string;
+  type?: 'text' | 'email';
+  autocomplete?: string;
+  state?: 'focus';
+}
+
+const { id, label, placeholder, name, type = 'text', autocomplete, state } = Astro.props;
+// an email address reads left to right in every locale, a right-to-left page included
+const dir = type === 'email' ? 'ltr' : undefined;
+---
+<div class="field">
+  <label for={id}>{label}</label>
+  <input {id} {name} {type} {placeholder} {autocomplete} {dir} data-state={state} />
+</div>
+
+<style>
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--izzy-space-stack-xs);
+  }
+
+  label {
+    color: var(--izzy-color-text-link);
+    font: var(--izzy-typography-label);
+    font-weight: normal;
+    letter-spacing: var(--izzy-letter-spacing-nav);
+    text-transform: uppercase;
+  }
+
+  input {
+    inline-size: 100%;
+    /* a floor, not a fixed height: larger text grows the field instead of clipping it */
+    min-block-size: var(--izzy-size-control-height);
+    padding-inline: var(--izzy-space-inset-field);
+    border: var(--izzy-border-width-default) solid var(--izzy-color-border-control);
+    border-radius: var(--izzy-radius-control);
+    background: transparent;
+    color: var(--fg);
+    font: var(--izzy-typography-body);
+    transition: border-color var(--izzy-motion-duration-color) var(--izzy-motion-easing-standard);
+  }
+
+  input::placeholder {
+    color: var(--muted);
+  }
+
+  input:focus-visible,
+  input[data-state='focus'] {
+    border-color: var(--izzy-color-focus-ring);
+    outline: var(--izzy-focus-ring-width) solid var(--izzy-color-focus-ring);
+    outline-offset: var(--izzy-focus-ring-offset);
+  }
+</style>

@@ -22,11 +22,21 @@ const usesOf = (wf: unknown) =>
 // Files allowed to import a node:fs write API. One entry per line: the path, then `// <reason>`.
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
+  'src/lifecycle/user-dir.ts', // the per-user izzy-ds folder outside every repo: mkdir of its parent, one level at a time on the path the ownership check resolved, and rmdir of a level this run made, while empty and still the one it made, when the check after making it fails (Task 3, round 15), mkdir/chmod 0700 of the state folder, mkdir/rmdir of its lock folders (the record locks and the per-repo apply lock), rename of a lock folder (into place with its owner inside, away to release it) and of a record file from its lock folder into place, unlink of a symlink planted at a lock temp name (never followed), and chmod 0600 of a record file it has just written inside that folder, never a file anywhere else (Plan 3 Tasks 2-3); and in a checkout's .izzy-ds, the checkout claim .izzy-ds/apply.lock alone (Codex review A1-2): mkdir of a missing .izzy-ds through safe-fs, the same lock primitive for the claim and its takeover lock (mkdir, chmod 0755 and rmdir of their folders, the owner record written through safe-fs and chmod 0644, rename into place and away, unlink of a symlink planted at a claim temp name), and, as root, lchown of the .izzy-ds it made, the claim folder and its owner record to the owner of the folder that holds them, never through a link
+  'src/lifecycle/plan/apply.ts', // removes .izzy-ds/staging/<hex> folders, <hex> a plan digest's 64 hex only (rm, recursive) after resolveInside, once no folder on that path is a symlink, and rmdirs an empty folder its plan created (on rollback, only one whose recorded identity it still is), the empty temp folder mkdirSafe made for one under the name the apply derives (tempNameFor, never a pattern), and an empty .izzy-ds/staging, never one reached through a symlink; a staging folder marked kept (a rollback's conflicts) stays; every backup, write, restore and file delete goes through safe-fs, its temp files swept by their derived names only, in .izzy-ds too; known limits: a team file holding exactly the bytes the apply wrote, at a path the apply created, is taken for the apply's; with no birth time a team folder that took a placed folder's inode is taken for it; and where inodes are reused, a folder that was there when the apply began, removed and made again with its old inode, is taken for the original; and, as root finishing its own transaction, lchowns a file or folder it has just written or restored to the owner of the folder that holds it, never through a link; and chmods, only when they are its own and their mode differs, the folders under .izzy-ds that hold the journal and owner.json to 0755 (the journal, owner.json and every staging copy and restore get their mode on the temp file, before the rename, through safe-fs) (Plan 3 Task 3)
+  'src/lifecycle/home/git.ts', // the scratch bare repository of a home fetch, outside every repo: mkdtemp under os.tmpdir(), then rm (recursive) of that folder in finally; nothing it fetched is written anywhere else (Plan 3 Task 9)
   'src/adapters/android/tools.ts', // creates the per-user tools cache dir of izzy-ds tools fetch android (outside the repo); the JARs are written with writeFileSafe(cacheDir, …)
 ];
 // Files whose dynamic import() may take a computed specifier. One entry per line: the path, then `// <reason>`. It
 // waives only that rule: every other rule of the scan still applies to the file.
-const LOADER_ALLOWLIST: string[] = [];
+const LOADER_ALLOWLIST: string[] = [
+  'src/adapters/web/tools.ts', // loads the project's own tool packages by resolved path
+];
+// Files that may take the named import `registerHooks` from node:module, and nothing else from it beyond MODULE_OK.
+// One entry per line: the path, then `// <reason>`. It waives only that rule.
+const MODULE_HOOKS_ALLOWLIST: string[] = [
+  'src/adapters/web/tool-guard.ts', // the trust-boundary hook: while a project tool loads, only untracked node_modules code inside the repo may load (PR #13 ruling)
+];
 // Every node:fs API that creates, changes or removes something, and `open`: a FileHandle or fd can write, and reads
 // outside safe-fs use readFile, readdir, lstat, stat, realpath and existsSync, never open.
 const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink',
@@ -147,8 +157,9 @@ const boundNames = (t: Node | null): string[] =>
 
 // Why the source fails the scan (it reaches a write API of node:fs or node:fs/promises, or holds an fs module or a
 // loader somewhere the scan can't follow; see the rules above), or null when it passes.
-// `computedImport` is LOADER_ALLOWLIST's waiver: an import() may take a computed specifier. Nothing else is waived.
-function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } = {}): string | null {
+// `computedImport` is LOADER_ALLOWLIST's waiver: an import() may take a computed specifier. `moduleHooks` is
+// MODULE_HOOKS_ALLOWLIST's: the named import `registerHooks` from node:module. Nothing else is waived.
+function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false, moduleHooks = false } = {}): string | null {
   let program: Node;
   try {
     program = parseAst(code, { lang, sourceType: 'module' }) as unknown as Node;
@@ -489,7 +500,8 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       return fail(n, `uses a member loader \`.${memberName(n)}\``);
     // node:module: only the named imports MODULE_OK, and only `<module>.<MODULE_OK name>` on a namespace, default or load
     if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && MODULE_MODULES.includes(specifierOf(n.source))) {
-      const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !MODULE_OK.includes(nameOf(s.imported)));
+      const allowed = moduleHooks ? [...MODULE_OK, 'registerHooks'] : MODULE_OK;
+      const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !allowed.includes(nameOf(s.imported)));
       if (bad) return fail(bad, `\`${nameOf(bad.imported)}\` from node:module isn't one of ${MODULE_OK.join(', ')}`);
     }
     // node:process: a named import of a denied member (`import { report } from 'node:process'`) fails like `.report`
@@ -1019,6 +1031,14 @@ describe('repo hygiene', () => {
       "await import('node:fs');", "import fs from 'node:fs';\nfs.readFileSync(p, { flag: 'w' });", 'eval(spec);'])
       expect(scanWrites(src, 'ts', waived), src).not.toBe(null);
     expect(scanWrites('const m = await import(spec);')).not.toBe(null); // not waived
+    // MODULE_HOOKS_ALLOWLIST waives only the named import registerHooks: any other file importing it still fails
+    const hooks = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve: (s, c, next) => next(s, c) });";
+    expect(scanWrites(hooks)).toBe("line 1: `registerHooks` from node:module isn't one of createRequire, isBuiltin, builtinModules");
+    expect(scanWrites(hooks, 'ts', { moduleHooks: true })).toBe(null);
+    for (const src of ["import mod from 'node:module';\nmod.registerHooks({});", "import { register } from 'node:module';",
+      "import { registerHooks, Module } from 'node:module';", "process.getBuiltinModule('node:module').registerHooks({});"])
+      expect(scanWrites(src, 'ts', { moduleHooks: true }), src).not.toBe(null);
+    expect(MODULE_HOOKS_ALLOWLIST).toEqual(['src/adapters/web/tool-guard.ts']);
     // semicolon-free code: the import clause must not run across two imports
     expect(importsWriteApi("import { readFile } from 'node:fs/promises'\nimport { rm } from './local'")).toBe(false);
     expect(importsWriteApi("import { x } from './local'\nimport { readFile } from 'node:fs/promises'\nconst rm = 1")).toBe(false);
@@ -1027,9 +1047,9 @@ describe('repo hygiene', () => {
       .map((f) => `src/${f.split('\\').join('/')}`)
       .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f) && statSync(f).isFile());
     const langOf = (f: string): Lang => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
-    for (const f of [...WRITE_ALLOWLIST, ...LOADER_ALLOWLIST]) expect(files, f).toContain(f);
+    for (const f of [...WRITE_ALLOWLIST, ...LOADER_ALLOWLIST, ...MODULE_HOOKS_ALLOWLIST]) expect(files, f).toContain(f);
     const failures = files.filter((f) => !WRITE_ALLOWLIST.includes(f))
-      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f), { computedImport: LOADER_ALLOWLIST.includes(f) })] as const)
+      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f), { computedImport: LOADER_ALLOWLIST.includes(f), moduleHooks: MODULE_HOOKS_ALLOWLIST.includes(f) })] as const)
       .filter(([, why]) => why !== null)
       .map(([f, why]) => `${f}: ${why}`);
     expect(failures).toEqual([]);
@@ -1040,6 +1060,43 @@ describe('repo hygiene', () => {
     // glob.ts only reads directories
     expect(importsWriteApi(readFileSync('src/core/glob.ts', 'utf8'))).toBe(false);
   });
+  // A test's own `finally` doesn't run when it times out (vitest moves on and ends the worker), so a temp folder made
+  // with a raw mkdtemp is left behind. Tests make them only through test/helpers/temp.ts, whose tempDir registers the
+  // removal with vitest. The scan reads the parsed source: any identifier or property of that name counts (an import,
+  // a call, `fs.<name>`), a mention in a string or a comment doesn't.
+  it('makes temp folders in test/ only through test/helpers/temp.ts', () => {
+    const TEMP_HELPER = 'test/helpers/temp.ts';
+    const named = /^mkdte[m]p/; // mkdtemp, mkdtempSync, mkdtempDisposable, mkdtempDisposableSync
+    const uses = (code: string, lang: Lang): number[] => {
+      const lines: number[] = [];
+      const visit = (node: Node) => {
+        const hit = (node.type === 'Identifier' && named.test(String(node.name))) ||
+          (node.type === 'MemberExpression' && node.computed && node.property?.type === 'Literal' && named.test(String(node.property.value)));
+        if (hit) lines.push(code.slice(0, node.start).split('\n').length);
+        for (const v of Object.values(node)) for (const child of Array.isArray(v) ? v : [v]) if (isNode(child)) visit(child);
+      };
+      visit(parseAst(code, { lang, sourceType: 'module' }) as unknown as Node);
+      return [...new Set(lines)].sort((a, b) => a - b); // an import specifier is two identifiers on one line
+    };
+    // the scan itself: what it counts and what it doesn't
+    expect(uses("import { mkdtemp } from 'node:fs/promises';", 'ts')).toEqual([1]);
+    expect(uses("import fs from 'node:fs';\nfs.mkdtempSync(p);", 'ts')).toEqual([2]);
+    expect(uses("import * as fs from 'node:fs';\nfs['mkdtemp'](p);", 'ts')).toEqual([2]);
+    expect(uses("const s = 'mkdtemp'; // mkdtemp in a comment", 'ts')).toEqual([]);
+    // test/ without its fixtures (test inputs, installed packages among them) or any node_modules
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const at = `${dir}/${e.name}`;
+        if (e.isDirectory()) return at === 'test/fixtures' || e.name === 'node_modules' ? [] : walk(at);
+        return e.isFile() && /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(e.name) && at !== TEMP_HELPER ? [at] : [];
+      });
+    const files = walk('test');
+    expect(files).toContain('test/repo/hygiene.test.ts');
+    const offenders = files.flatMap((f) => uses(readFileSync(f, 'utf8'), f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js').map((l) => `${f}:${l}`));
+    expect(offenders).toEqual([]);
+    expect(uses(readFileSync(TEMP_HELPER, 'utf8'), 'ts').length).toBeGreaterThan(0); // the helper is the one maker
+  });
+
   it("credits spec §13's list item for item in CREDITS.md, and the same list in the README", () => {
     // test inputs for the phrase splitter
     expect(phrases('Google Labs — DESIGN.md format and CLI.')).toEqual(['Google Labs', 'DESIGN.md format', 'CLI']);

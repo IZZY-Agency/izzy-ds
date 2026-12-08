@@ -1,0 +1,35 @@
+// Test helper: every file under root as text, keyed by repo-relative POSIX path.
+import { readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+
+export async function readTree(root: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await readdir(path.join(root, dir), { withFileTypes: true })) {
+      const rel = dir === '' ? entry.name : `${dir}/${entry.name}`;
+      if (entry.isDirectory()) await walk(rel);
+      else if (entry.isFile()) out[rel] = await readFile(path.join(root, rel), 'utf8');
+    }
+  }
+  await walk('');
+  return out;
+}
+
+/**
+ * readTree, plus every folder as `<rel>/` (value '<folder>'), so an empty folder left behind shows (round 6): folders
+ * under `.izzy-ds/` (izzy-ds's own state: staging, locks) are left out; the files there are listed as readTree lists them.
+ */
+export async function readTreeAndFolders(root: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await readdir(path.join(root, dir), { withFileTypes: true })) {
+      const rel = dir === '' ? entry.name : `${dir}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!rel.startsWith('.izzy-ds/')) out[`${rel}/`] = '<folder>';
+        await walk(rel);
+      } else if (entry.isFile()) out[rel] = await readFile(path.join(root, rel), 'utf8');
+    }
+  }
+  await walk('');
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}

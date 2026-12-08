@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "brand": "fixture-a",
+      "appearance": "light",
+      "tokens": {
+        "color.text.default": "#333333",
+        "color.surface.default": "#ffffff",
+        "color.action.primary": "#0066cc",
+        "color.text.on-action": "#ffffff"
+      }
+    },
+    {
+      "brand": "fixture-a",
+      "appearance": "dark",
+      "tokens": {
+        "color.text.default": "#ffffff",
+        "color.surface.default": "#333333",
+        "color.action.primary": "#0066cc",
+        "color.text.on-action": "#ffffff"
+      }
+    },
+    {
+      "brand": "fixture-b",
+      "appearance": "light",
+      "tokens": {
+        "color.text.default": "#000033",
+        "color.surface.default": "#ffffcc",
+        "color.action.primary": "#990000",
+        "color.text.on-action": "#ffffcc"
+      }
+    },
+    {
+      "brand": "fixture-b",
+      "appearance": "dark",
+      "tokens": {
+        "color.text.default": "#ffffcc",
+        "color.surface.default": "#000033",
+        "color.action.primary": "#660000",
+        "color.text.on-action": "#ffffcc"
+      }
+    }
+  ]
+}

@@ -2,6 +2,7 @@ import type {
   CheckUnitResult,
   Evaluation,
   Finding,
+  Gap,
   Scope,
   ScopePolicy,
 } from './types.js';
@@ -36,6 +37,7 @@ export function evaluate(
   const blockingFails: CheckUnitResult[] = [];
   const errors: CheckUnitResult[] = [];
   const skippedLocally: CheckUnitResult[] = [];
+  const excused: Gap[] = [];
 
   for (const r of all) {
     const policy = policies[r.scope] ?? STRICT;
@@ -45,8 +47,12 @@ export function evaluate(
     else if (r.outcome === 'not-run') {
       if (r.requires === 'ci-environment' && !env.ci) skippedLocally.push(r);
       else if (policy.level === 'strict') blockingNotRun.push(r);
-      else if (policy.level === 'baseline' && !policy.gaps.some((g) => g.unit === r.unit)) {
-        blockingNotRun.push(r);
+      else if (policy.level === 'baseline') {
+        // a gap in the config excuses the unit; the formatter and --json report it with the gap's reason, so a green
+        // check still says what was not run
+        const gap = policy.gaps.find((g) => g.unit === r.unit);
+        if (gap === undefined) blockingNotRun.push(r);
+        else excused.push({ unit: gap.unit, reason: gap.reason });
       }
     } else if (r.outcome === 'fail' && r.findings.length === 0) {
       if (policy.level !== 'observe') blockingFails.push(r);
@@ -66,5 +72,5 @@ export function evaluate(
       : newFindings.length > 0 || blockingNotRun.length > 0 || blockingFails.length > 0
         ? 1
         : 0;
-  return { exitCode, newFindings, blockingNotRun, blockingFails, errors, observed, skippedLocally };
+  return { exitCode, newFindings, blockingNotRun, blockingFails, errors, observed, skippedLocally, excused };
 }

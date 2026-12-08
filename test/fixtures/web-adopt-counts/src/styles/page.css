@@ -1,0 +1,3 @@
+/* Test input: two distinct @page rules. */
+@page { margin-left: 1cm; margin-right: 1cm }
+@page :first { padding-left: 2cm }

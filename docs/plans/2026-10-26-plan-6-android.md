@@ -44,12 +44,12 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   - Both schemas parse `{}` with every default, so `init` and `adopt` can plan without a design mapping.
 
 ### Generated token output
-- Generated Android files go under `dist/android/` in the home, and never to `dist/registry.json`.
-  - Token Kotlin goes to `dist/android/kotlin/<package path>/`.
-  - The theme bridge goes to `dist/android/kotlin/agency/izzy/ds/generated/`.
-  - The render matrix goes to `dist/android/izzy-ds-render-matrix.json`.
-  - The resolved Material role mapping goes to `dist/android/izzy-ds-material-roles.json`, so an app reads it without the home's config.
-- Every reader resolves them through Plan 0's `homeLayout(config).registryRoot` (Task 1 `androidDistDir`): `dist/android/…` in a home, `.izzy-ds/home/dist/android/…` in a consumer. There is no `outputDir` option.
+- Generated Android files go under `tokens-dist/android/` in the home, and never to `tokens-dist/registry.json`.
+  - Token Kotlin goes to `tokens-dist/android/kotlin/<package path>/`.
+  - The theme bridge goes to `tokens-dist/android/kotlin/agency/izzy/ds/generated/`.
+  - The render matrix goes to `tokens-dist/android/izzy-ds-render-matrix.json`.
+  - The resolved Material role mapping goes to `tokens-dist/android/izzy-ds-material-roles.json`, so an app reads it without the home's config.
+- Every reader resolves them through Plan 0's `homeLayout(config).registryRoot` (Task 1 `androidDistDir`): `tokens-dist/android/…` in a home, `.izzy-ds/home/tokens-dist/android/…` in a consumer. There is no `outputDir` option.
 - Output is deterministic:
   - no timestamps (Style Dictionary's `fileHeaderTimestamp` stays off);
   - tokens are sorted by name;
@@ -144,6 +144,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - `android/compose-rules.<Id>`, `android/lint.<Id>`, `android/inline-suppression`
 - `android/screenshot-changed`, `android/screenshot-missing-golden`
 - `android/a11y.<Check>`
+- `android/copy-emoji`, `android/copy-exclamation` (Task 8, added by the unslop plan)
 
 ### Example content and assets
 - Copy comes only from izzy.agency commit `b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7`:
@@ -219,6 +220,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 
 **Task order.** Every task needs only tasks numbered before it; no task was renumbered.
 - **Task 18's `build` needs Task 11** (adapter registration) merged. `build` reaches the Android output only through the adapter registered in Plan 0's `adapters` array.
+- **Task 8** needs the unslop plan's Task 2 (`src/check/copy-tells.ts`, `docs/plans/2026-11-01-unslop.md`) on main, for its copy units.
 - **Task 11** needs Plan 3 Task 6 (`ciInstallSteps(pm, packageDir?)`, `ACTION_PINS`, `workflowHygieneProblems`) on main, because the generated workflow is built from them.
 - **Task 15** (Stream B) needs **Task 17** (Stream C) merged, because `npm run native:android` step 4 reads `native/android/kit/kit-files.json`, and **Plan 3 Task 20** on main, because step 5 and the verification run `scripts/write-native-manifest.mjs`.
 - **Tasks 19–22:** Task 19 answers the JVM questions that need no gallery. Task 21 creates the components, previews and gallery, and adds the `bridge` capability test that needs them. Task 22 adds the preview tester and is the first task that runs the rendered stage.
@@ -229,6 +231,8 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - `src/adapters/index.ts`, `src/core/trust-executables.ts` (one entry), `src/cli/program.ts`, `compat.json`, `package.json` scripts.
 - `examples/izzy/.izzy-ds/config.json` and `examples/izzy/specs/**` (Plan 4's files; this plan adds `android` keys only).
 - `.github/workflows/ci.yml` (Plan 0) and `.github/workflows/release.yml` (Plan 3; this plan adds one job and one `publish.needs` entry).
+
+> **2026-12-05, review 1 of PR #80:** Plan 3's release workflow now consumes the native jobs in `pack`, not `publish`: read every `publish.needs` and "publish job" in this task as `pack.needs` and the `pack` job, and pack with `tar --format=ustar -cf native-android.tar native-dist/android`, `COPYFILE_DISABLE=1` before it on macOS (Plan 3 Task 20's note).
 
 **Consumed from other plans:**
 - **Plan 0:**
@@ -254,7 +258,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   - `izzy-ds check --platform <p…> --tier <t> --json`. `--json` is a boolean that prints the report to stdout, so a file is written by redirection.
   - Reason-less `Finding.suppression` fails.
   - Coverage counts any unit of a (component, state).
-  - `izzy-ds attest`. For specs covering web, iOS and Android, `--commands` must be `harden audit audit.native polish audit audit.native`.
+  - `izzy-ds attest`. For specs covering web, iOS and Android, `--commands` must be `harden audit audit.native unslop polish audit audit.native`.
 - **Plan 3:**
   - Applies `create`, `integrate`, `set-platform-config` and `run` steps. The tools step is its allowlist form `['izzy-ds','tools','fetch','android']`.
   - `ciInstallSteps(pm, packageDir?)` from `src/lifecycle/ci/workflow.ts` (Task 6), which Task 11's generated workflow uses.
@@ -268,6 +272,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   - Its run allowlist refuses an adapter step that installs `izzy-ds`, so no Android step does.
 - **Plan 4:** the IZZY tokens, which use the standard semantic names Task 1's `'auto'` mapping reads; `size.target.android` (48px); `examples/izzy/fonts/` with `fonts.lock.json`; and the example specs, including `specs/patterns/empty-state.md`.
 - **Plan 5:** merges its example before this plan's (merge order above).
+- **The unslop plan** (`docs/plans/2026-11-01-unslop.md`): Task 2's `copyTells`, `COPY_RULE` and `copyTellMessage` (`src/check/copy-tells.ts`), for Task 8's copy units.
 
 ---
 
@@ -323,7 +328,7 @@ export const androidOptionsSchema: ZodType<AndroidOptions>;              // z.st
 export const androidOutputOptionsSchema: ZodType<AndroidOutputOptions>;  // z.strictObject
 export function androidOptionsFrom(config: Config): AndroidOptions;              // throws new ConfigError('platforms.android.options.<zod path>', message)
 export function androidOutputOptionsFrom(config: Config): AndroidOutputOptions;  // parses outputOptions.android ?? {}; throws new ConfigError('outputOptions.android.<zod path>', message)
-export const ANDROID_DIST = 'dist/android';
+export const ANDROID_DIST = 'tokens-dist/android';
 export function androidDistDir(config: Pick<Config, 'role'>): string;   // posix.join(homeLayout(config).registryRoot, ANDROID_DIST)
 
 // detect.ts
@@ -374,7 +379,7 @@ An explicit map is checked the same way: an entry naming a missing token, or a t
   - `packageName 'agency.object'`, and `brands: []` in either block, are rejected;
   - an `outputDir` key is rejected as unknown in both blocks, because token output always lives at `androidDistDir`;
   - a `colorScheme` key in `platforms.android.options` is rejected as unknown, because it belongs in `outputOptions.android`.
-- `androidDistDir` is `'dist/android'` for roles `home` and `both`, and `'.izzy-ds/home/dist/android'` for `consumer`.
+- `androidDistDir` is `'tokens-dist/android'` for roles `home` and `both`, and `'.izzy-ds/home/tokens-dist/android'` for `consumer`.
 
 `detect.test.ts`:
 - `compose-app`: `android/settings.gradle.kts`, an app using `alias(libs.plugins.android.application)`, and a catalog with `id = "com.android.application"`.
@@ -527,7 +532,7 @@ export function renderThemeBridgeKt(model: AndroidModel): string;   // package a
 - `constantObjectFiles` runs the built-in `compose/object` format once per constant group, on the default permutation:
   - `className` `Ds<Group>`, `packageName` from the output options;
   - `import` `['androidx.compose.ui.unit.*', 'androidx.compose.ui.text.font.FontWeight', 'androidx.compose.animation.core.CubicBezierEasing']`;
-  - a group file `filter`, and `buildPath` `dist/android/kotlin/<package path>/` (`ANDROID_DIST`; `generate` runs only in a home).
+  - a group file `filter`, and `buildPath` `tokens-dist/android/kotlin/<package path>/` (`ANDROID_DIST`; `generate` runs only in a home).
 
 **`renderThemeKt` emits, in this order:**
 1. `@Immutable` value classes per themed group, and a root `DsValues`.
@@ -581,7 +586,7 @@ Tests:
   - contains `package agency.izzy.ds.generated`
   - contains `LocalDsRenderOverride provides DsRenderOverride(DsBrand.fromId(brand), DsAppearance.fromId(appearance))`
 - `unsupported type`: a UI `shadow` token throws `TokenValueError` matching `/shadow\.card.*shadow/`.
-- `constantObjectFiles` returns `dist/android/kotlin/agency/izzy/ds/tokens/DsSpace.kt`, which:
+- `constantObjectFiles` returns `tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsSpace.kt`, which:
   - contains `object DsSpace {`, `val inlineMd = 16.dp` and `// Do not edit directly, this file was auto-generated.`
   - does not contain `Generated on`
 
@@ -720,14 +725,14 @@ Tests:
 
 `output.test.ts`. The set is Task 3's fixture plus the two typography tokens above. The config has `outputOptions.android` = `fixtureRoles()` as explicit maps, and no `platforms.android` block, as in a tokens-only home.
 - `generate(set, config)` returns exactly:
-  - `dist/android/kotlin/agency/izzy/ds/tokens/{DsRadius,DsSpace,DsTheme,DsMaterialTheme,DsMatrix}.kt`
-  - `dist/android/kotlin/agency/izzy/ds/generated/IzzyDsThemeBridge.kt`
-  - `dist/android/izzy-ds-render-matrix.json`
-  - `dist/android/izzy-ds-material-roles.json`, which parses to the resolved `M3Mapping`
+  - `tokens-dist/android/kotlin/agency/izzy/ds/tokens/{DsRadius,DsSpace,DsTheme,DsMaterialTheme,DsMatrix}.kt`
+  - `tokens-dist/android/kotlin/agency/izzy/ds/generated/IzzyDsThemeBridge.kt`
+  - `tokens-dist/android/izzy-ds-render-matrix.json`
+  - `tokens-dist/android/izzy-ds-material-roles.json`, which parses to the resolved `M3Mapping`
 - Running `generate` twice is byte-identical.
-- No path is `dist/registry.json`, and no returned file contains `R.font.` or an `import` of an `R` class.
+- No path is `tokens-dist/registry.json`, and no returned file contains `R.font.` or an `import` of an `R` class.
 - With `outputOptions.android` = `{}` (all `'auto'`), `generate` on the same set rejects with one `M3MappingError` that lists `colorScheme.primary` among its roles. No file is returned, so nothing falls back to Material's baseline colours.
-- `loadMaterialRoles` and `loadRenderMatrix` read from `dist/android/` for role `both`, and from `.izzy-ds/home/dist/android/` for a consumer. Both return `null` when the file is absent.
+- `loadMaterialRoles` and `loadRenderMatrix` read from `tokens-dist/android/` for role `both`, and from `.izzy-ds/home/tokens-dist/android/` for a consumer. Both return `null` when the file is absent.
 - `a standalone fontFamily token has no Kotlin value` (Global Constraints): add UI tokens `font.family.display` `'Space Grotesk'`, `font.family.accent` `['Inter', 'sans-serif']` and `font.family.mono` `['monospace']` (`// test input`), none used by a typography token. Then:
   - `DsMaterialTheme.kt` declares `data class DsFonts(val inter: FontFamily, val jetBrainsMono: FontFamily, val spaceGrotesk: FontFamily)`, and `DsFontWeights` has no `inter` entry;
   - no returned file contains `familyDisplay`, `familyAccent` or `familyMono`, and none declares `object DsFont`.
@@ -1022,7 +1027,7 @@ git commit -m "feat(android): pin detekt engines and add 'izzy-ds tools fetch an
 - Test: `test/adapters/android/source.test.ts`, fixtures `test/fixtures/android/source-repo/`
 
 **Interfaces:**
-- Consumes: Tasks 1, 4 (`loadMaterialRoles`), 5, 6 and 7; Plan 0 `AdapterContext`, `CheckUnitResult`, `Registry`, `yamlScalar`, `NativeIntegrityError`.
+- Consumes: Tasks 1, 4 (`loadMaterialRoles`, `androidQualifier`), 5, 6 and 7; Plan 0 `AdapterContext`, `CheckUnitResult`, `Registry`, `yamlScalar`, `NativeIntegrityError`. The unslop plan's Task 2 (`docs/plans/2026-11-01-unslop.md`): `copyTells`, `COPY_RULE` and `copyTellMessage` from `src/check/copy-tells.ts`.
 - Produces:
 
 ```ts
@@ -1060,6 +1065,20 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
    - Parse `<module dir>/build/reports/lint-results-<variant>.xml` into units `android:source:lint:<file>`.
    - `baselineApplied`, a non-zero exit or a missing report → `error` unit `android:source:lint`.
 8. Any `outsideRoot` path → `error` unit `android:source:paths`.
+9. Copy tells. `android/copy-emoji` and `android/copy-exclamation` run at every tier, because they read files and run no tool. One unit per file, `android:source:copy:<file>`: `fail` with its findings, otherwise `pass`.
+   - **Which files.** A full run reads every committed file that matches `platforms.android.translations` (`…/src/main/res/values*/strings*.xml`), whatever the `source` globs are. A scoped run reads the files in `scope.files` that match `translations`.
+   - **Locale.** The folder's language and region qualifiers decide it (`values-fr`, `values-fr-rCA`, `values-b+zh+Hant+TW`). Other qualifiers, such as `night` or `sw600dp`, are ignored.
+     - The locale is the configured one (`sourceLocale` or one of `locales`) whose `androidQualifier` matches.
+     - With no language qualifier (`values`, `values-night`), it is `sourceLocale`.
+     - A language qualifier that no configured locale matches is used as written, for example `(de)`, and the file is still checked.
+   - **Skipped.** Strings with `translatable="false"`, and any folder whose language and region qualifiers are `en-rXA` or `ar-rXB`. Those pseudo-locales come from the build (debug `isPseudoLocalesEnabled`), never from the team's copy.
+   - **Read.** `<string>`, and the `<item>`s of `<plurals>` and `<string-array>`.
+     - A string's text is its whole text content, including the text inside nested elements such as `<xliff:g>` or `<b>`.
+     - Android's escapes (`\'`, `\"`, `\n`, `\t`, `\uXXXX`, `\@`, `\?`) are decoded before `copyTells`.
+     - `line` is the element's start line.
+   - **Malformed XML** gives one `error` unit for the file.
+   - **Findings.** Each string goes through `copyTells`. The findings use the unslop plan's Task 2 finding shape: `symbol` is the resource `name`, `snippet` is the decoded string, and the message is ``copyTellMessage(tells, `"<name>" (<locale>)`)``, one finding per string and kind.
+   - **The checklist** (unslop PR #16 row 11). Update `skills/izzy-ds/unslop.md` so its copy lines cite `android/copy-emoji` and `android/copy-exclamation` beside the web ids, and its "These checks read web code only" sentence says that on Android the copy rules read the string resources, while the other signs are still reviewed by hand. Extend `test/repo/unslop-checklist.test.ts` so its kit citations match `android/` ids too, each one existing in `src/`.
 
 **`renderDetektYaml(engine)`:**
 - `IzzyDs.DsTokenUse.registrySymbols`: `kotlinSymbolKey(names.android)` of every registry token whose type isn't `fontFamily` (a `fontFamily` token has no Kotlin symbol, Global Constraints). Plan 0's names carry no backticks, and `DsTokenUse` strips them from user code, so `` DsColor.`is` `` in code matches `DsColor.is` here.
@@ -1084,11 +1103,21 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
 - `exit 1 → error; timeout → error`.
 - `a missing v2 CLI only matters when routing is needed`: it gives an `error` unit naming `izzy-ds tools fetch android`.
 - `a rules JAR that fails native verification → error unit naming it`, and no detekt call.
-- `no izzy-ds-material-roles.json → one error unit android:source:roles`. In a consumer config its detail names `.izzy-ds/home/dist/android/izzy-ds-material-roles.json`.
+- `no izzy-ds-material-roles.json → one error unit android:source:roles`. In a consumer config its detail names `.izzy-ds/home/tokens-dist/android/izzy-ds-material-roles.json`.
 - `Java 25 → error unit`.
 - `LintBaseline → error`.
 - `generated and .izzy-ds files never reach --input`.
 - `a reason-less suppression appears as a finding with suppression.reason undefined`.
+- `copy tells in string resources` (test inputs, `sourceLocale` `en`, `locales` `['fr']`):
+  - a `<string>` in `values/strings.xml` ending in `!` gives `android/copy-exclamation` with `(en)`, on the element's start line;
+  - an emoji in a `<plurals>` item of `values-fr/strings.xml`, and one in a `<string-array>` item, each give `android/copy-emoji` with `(fr)`;
+  - a string in `values/strings_services.xml` is read;
+  - `Hi <b>there</b>!` gives one finding with snippet `Hi there!`, and `It\'s done!` one with snippet `It's done!`;
+  - `values-fr-night/strings.xml` reports `(fr)`, and `values-de/strings.xml`, where `de` isn't configured, reports `(de)`;
+  - a `translatable="false"` string, `values-en-rXA/strings.xml` and `values-ar-rXB/strings.xml` give nothing;
+  - a malformed `values/strings.xml` gives one `error` unit for that file;
+  - a full run reads a `translations` file that no `source` glob matches, and with `scope.files` naming one of two files, only that file's unit runs;
+  - the units are `android:source:copy:<file>`, and they run at `edit` too.
 - `renderDetektYaml` parses with `yaml`, and `registrySymbols` contains `'DsColor.textDefault'`.
 - `the allowlist holds registry names without backticks`: with registry tokens `color.is` (`names.android` `DsColor.is`, `// test input`) and `font.family.display` (type `fontFamily`, `names.android` `DsFont.familyDisplay`, `// test input`), `registrySymbols` contains `'DsColor.is'`, contains no string with a backtick, and doesn't contain `'DsFont.familyDisplay'`.
 
@@ -1202,7 +1231,7 @@ export function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, deps: Re
 - `pseudoApplied false → error`.
 - `nightly with two brands and high-contrast yields units for beta and high-contrast`. This uses the 42-config fixture matrix from Task 4.
 - `app brands ['izzy'] on that matrix at nightly`: there are no `beta` units, the PR configs' units are unchanged, and `-Pizzyds.brands=izzy` was passed. App brands `['gamma']` → one `error` unit `android:rendered:matrix` naming `gamma`.
-- `a consumer config reads the matrix from .izzy-ds/home/dist/android/`.
+- `a consumer config reads the matrix from .izzy-ds/home/tokens-dist/android/`.
 - `a spec-less planned entry ServicesList/default gets a screenshot and an a11y unit per selected config` at `scope.all`, and none when the scope lists only `Button`.
 - `scope.components is honoured and passed as -Pizzyds.components=Button`.
 - `emulator-engine configs` (a fixture matrix whose `ar-XB` and `en-XA` configs have `screenshotEngine: 'emulator'`): outside CI their screenshot units are `not-run` with `requires: 'ci-environment'` and detail `emulator-only configuration`, never the no-preview gap. In CI, one is `pass` when the emulator result has a PNG, and `error` when the emulator planned it but wrote no result.
@@ -1333,9 +1362,9 @@ export const androidAdapter: Adapter<AndroidOptions>;
 **Install steps, in order:**
 1. `create` each kit file at `.izzy-ds/android/<path>` (owner `kit`, `source: 'native-dist/android/kit/<path>'`, the package-relative path Plan 3's integrity check compares against the native manifest). Also `create` `.izzy-ds/android/gradle/libs.versions.toml` = `renderKitCatalog(compat)`. It is rendered rather than copied, so it has no `source`.
 2. `integrate` `<gradleRoot>/settings.gradle.kts`, or Groovy `settings.gradle`: add `includeBuild("<rel>/.izzy-ds/android")` as the first line of `pluginManagement { }`, creating the block if it is absent. Skip the step if the line is present.
-3. `integrate` the module build file, where `<rel>` is the module dir's path back to the repo root and `<dist>` is `androidDistDir(ctx.config)` (`dist/android` in a home, `.izzy-ds/home/dist/android` in a consumer):
+3. `integrate` the module build file, where `<rel>` is the module dir's path back to the repo root and `<tokens-dist>` is `androidDistDir(ctx.config)` (`tokens-dist/android` in a home, `.izzy-ds/home/tokens-dist/android` in a consumer):
    - add `id("agency.izzy.ds.android")` to `plugins { }`;
-   - append `izzyDs { tokensDir.set(layout.projectDirectory.dir("<rel>/<dist>/kotlin")); renderMatrix.set(layout.projectDirectory.file("<rel>/<dist>/izzy-ds-render-matrix.json")); previewPackages.set(listOf("<namespace>")); packageDir.set(layout.projectDirectory.dir("<rel>/<config.packageDir>")) }`. The kit resolves its default detekt rules JARs under `packageDir` (Task 17).
+   - append `izzyDs { tokensDir.set(layout.projectDirectory.dir("<rel>/<tokens-dist>/kotlin")); renderMatrix.set(layout.projectDirectory.file("<rel>/<tokens-dist>/izzy-ds-render-matrix.json")); previewPackages.set(listOf("<namespace>")); packageDir.set(layout.projectDirectory.dir("<rel>/<config.packageDir>")) }`. The kit resolves its default detekt rules JARs under `packageDir` (Task 17).
 4. `create`, or `integrate` if it exists, `<module>/src/debug/AndroidManifest.xml`: `<activity android:name="agency.izzy.ds.kit.IzzyDsGalleryActivity" android:exported="false"><meta-data android:name="izzyds.gallery" android:value="<namespace>.izzyds.AppGallery"/></activity>`.
 5. `create` `<module>/src/debug/kotlin/<namespace path>/izzyds/AppGallery.kt` (owner `project`): `object AppGallery : DsGallery { override val entries: List<DsGalleryEntry> = emptyList() }`.
 6. `create` `.github/workflows/izzy-ds-android.yml` (owner `kit`) = `renderAndroidWorkflow(ctx.packageManager, ctx.config.packageDir)`. This is Task 26's `android-example` job adapted to a user repo, with the same pins and `timeout-minutes`, on `pull_request` and `push` to `main`, with `permissions: contents: read`. Its steps:
@@ -1346,9 +1375,9 @@ export const androidAdapter: Adapter<AndroidOptions>;
    No step hard-codes `npm` or installs `izzy-ds` itself; the package manager's frozen install provides it.
 7. `set-platform-config`, `platform: 'android'`, with `patch`:
    - `source`: `<gradleRoot>/<module dir>/src/{main,debug}/**/*.kt` and `…/src/main/res/layout*/**/*.xml`;
-   - `generated`: `<dist>/**`;
+   - `generated`: `<tokens-dist>/**`;
    - `components`: `…/src/main/**/ui/components/*.kt`;
-   - `galleries`: `…/src/debug/kotlin/**/<component>Previews.kt`;
+   - `galleries`: `…/src/debug/kotlin/**/<component>Previews.kt` and `…/src/test/screenshots/**`. The second covers the goldens (Task 17's default `screenshotsDir`, `<module>/src/test/screenshots`, captured as `<screenshots>/<Component>/<state>/<key>.png`). It's a shared gallery glob: a re-recorded golden re-renders every Android component in the dependency graph (Plan 2 Task 5), and no result is reused against the old image;
    - `translations`: `…/src/main/res/values*/strings*.xml`;
    - `options`: `gradleRoot`, `module` and `variant` only. Every other per-app option has a default, so Plan 3 validates the patch with `optionsSchema` at plan time.
 
@@ -1361,19 +1390,22 @@ export const androidAdapter: Adapter<AndroidOptions>;
 - `detectAndroid`, `androidToolVersions`, `androidTokenOutput`, `scanAndroid`, `androidInstallSteps`;
 - `run`: `source` → `runAndroidSource(ctx, { run: runProcess, env: process.env, rulesJar: (e) => rulesJarPath(e) })`, and `rendered` → `runAndroidRendered`;
 - `tokenUsage` through `tokenUsageInSource`, with `androidAliases(await loadMaterialRoles(root, config))` (no aliases when the file is absent);
-- `dependencies` → `null`.
+- `dependencies` → `null` (Kotlin import closures aren't resolved in v1).
+  - When it gains closures, it returns a key for every requested file. Plan 2's graph also passes gallery files and shared gallery files, such as the goldens under `…/src/test/screenshots/`.
+  - A file that isn't Kotlin or XML source (an image, a font) maps to `[]`, never `null` or a throw.
+  - The same change adds `'android'` to Plan 2's `CLOSURE_PLATFORMS` (`src/check/graph.ts`), so an unresolved Android run stops `--update-baseline` from pruning `android:spec`.
 
 - [ ] **Step 1: Write the failing tests**
 
 - `androidInstallSteps` on `install-app` (with `kitDir` = `test/fixtures/android/kit-stub`, swapped for `native/android/kit` once Task 17 lands). The fixture has `android/settings.gradle.kts` without the `includeBuild` line and no `src/debug/AndroidManifest.xml`:
   - the step kinds, with consecutive duplicates collapsed, equal `['create', 'integrate', 'create', 'set-platform-config', 'run', 'managed-block']` (steps 1, 2–3, 4–6, 7, 8, 9);
-  - there is exactly one `set-platform-config`, and its `patch.options` deep-equals `{ gradleRoot, module, variant }` for the fixture;
+  - there is exactly one `set-platform-config`, and its `patch.options` deep-equals `{ gradleRoot, module, variant }` for the fixture, and its `patch.galleries` ends with `<gradleRoot>/<module dir>/src/test/screenshots/**`;
   - no `integrate` step targets `.izzy-ds/config.json`;
   - every kit file `create` has `source === 'native-dist/android/kit/<path>'` and contents byte-equal to that file under the kit dir, and the catalog `create` has no `source`;
   - the catalog contains `roborazzi = "1.77.0"`;
   - the `run` step's `command` deep-equals `['izzy-ds','tools','fetch','android']`;
   - the last step is a `managed-block` on `.gitignore` whose marker is `izzy-ds-android` (it matches `^[a-z][a-z0-9-]*$`) and whose block is exactly `.izzy-ds/android/build/\n.izzy-ds/android/.gradle/`.
-- `a consumer config points tokensDir at <rel>/.izzy-ds/home/dist/android/kotlin and renderMatrix at <rel>/.izzy-ds/home/dist/android/izzy-ds-render-matrix.json`.
+- `a consumer config points tokensDir at <rel>/.izzy-ds/home/tokens-dist/android/kotlin and renderMatrix at <rel>/.izzy-ds/home/tokens-dist/android/izzy-ds-render-matrix.json`.
 - `config.packageDir 'web' sets izzyDs.packageDir to <rel>/web`, and `'.'` sets it to `<rel>`.
 - `settings integration is idempotent`.
 - `Groovy settings get includeBuild '…'`.
@@ -1624,7 +1656,7 @@ git commit -m "feat(native-android): add the hard-coded UI string rule"
 - Create: `native/android/detekt-v1/src/main/resources/META-INF/services/io.gitlab.arturbosch.detekt.api.RuleSetProvider`, `native/android/detekt-v1/src/main/resources/config/config.yml`
 - Test: `native/android/detekt-v1/src/test/kotlin/agency/izzy/ds/detekt/IzzyDsRulesTest.kt`
 - Create: `scripts/native-android.mjs`; modify `package.json` (script `native:android`)
-- Test: `test/integration/android/detekt-cli.int.test.ts`, fixtures `test/fixtures/android/source-repo/{Bad.kt,Suppressed.kt,NoModifier.kt,dist/android/kotlin/…/DsSpace.kt}` (`Broken.kt` comes with Task 16, whose v2 engine it needs)
+- Test: `test/integration/android/detekt-cli.int.test.ts`, fixtures `test/fixtures/android/source-repo/{Bad.kt,Suppressed.kt,NoModifier.kt,tokens-dist/android/kotlin/…/DsSpace.kt}` (`Broken.kt` comes with Task 16, whose v2 engine it needs)
 
 **Order:** needs Task 17 merged (Stream C: `native/android/kit/kit-files.json`) and Plan 3 Task 20 on main (`scripts/write-native-manifest.mjs`).
 
@@ -1906,9 +1938,9 @@ git commit -m "feat(native-android): add the izzy-ds Gradle plugin and gallery k
 - **Config `platforms.android`:**
   - `level` `strict`, `gaps` `[]`.
   - `source` `["android/app/src/main/**/*.kt","android/app/src/debug/**/*.kt","android/app/src/main/res/layout*/**/*.xml"]`.
-  - `generated` `["dist/android/**"]`.
+  - `generated` `["tokens-dist/android/**"]`.
   - `components` `["android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/*.kt"]`.
-  - `galleries` `["android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/<component>Previews.kt"]`.
+  - `galleries` `["android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/<component>Previews.kt", "android/app/src/test/screenshots/**"]` (the second holds the goldens).
   - `translations` `["android/app/src/main/res/values*/strings*.xml"]`.
   - `options`: `gradleRoot` `android`. `brands` stays at its default, because IZZY ships its one brand.
 - **Config `outputOptions.android`** is omitted, so every default applies:
@@ -1918,7 +1950,7 @@ git commit -m "feat(native-android): add the izzy-ds Gradle plugin and gallery k
 - **Gradle:**
   - root: `buildscript { dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21") } }`, plus `com.android.application` 9.4.1 and `org.jetbrains.kotlin.plugin.compose` 2.4.21;
   - settings: `pluginManagement { includeBuild("../.izzy-ds/android") }`;
-  - app: namespace and applicationId `agency.izzy.ds.example`, SDK 37/37/26, `id("agency.izzy.ds.android")`, and `izzyDs { … }` pointing at `../../dist/android/…` (`androidDistDir` is `dist/android` for role `both`), with `packageDir` = `../../<config.packageDir>`.
+  - app: namespace and applicationId `agency.izzy.ds.example`, SDK 37/37/26, `id("agency.izzy.ds.android")`, and `izzyDs { … }` pointing at `../../tokens-dist/android/…` (`androidDistDir` is `tokens-dist/android` for role `both`), with `packageDir` = `../../<config.packageDir>`.
 - **`MainActivity`:**
   - extends `AppCompatActivity` and calls `enableEdgeToEdge()` and `setContent { DsTheme(fonts = ExampleFonts) { } }`;
   - manifest theme `Theme.AppCompat.NoActionBar`;
@@ -1939,10 +1971,10 @@ git commit -m "feat(native-android): add the izzy-ds Gradle plugin and gallery k
 - `content-source.json.commit` is `b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7`.
 - Each `res/font` file's SHA-256 equals the `examples/izzy/fonts/fonts.lock.json` entry of the file it was copied from.
 
-`izzy-android-output.test.ts`, over the built `examples/izzy/dist/android/`:
+`izzy-android-output.test.ts`, over the built `examples/izzy/tokens-dist/android/`:
 - `izzy-ds-material-roles.json` maps `colorScheme.outline` → `color.border.control`, `colorScheme.surfaceContainerHigh` → `color.surface.raised`, `typography.displayLarge` → `typography.title`, and `shapes.medium` → `radius.surface`. This is the `'auto'` mapping of IZZY's names.
-- Every value in it is a token in `examples/izzy/dist/registry.json`.
-- `dist/android/kotlin/agency/izzy/ds/tokens/DsMaterialTheme.kt` declares `data class DsFonts(val jetBrainsMono: FontFamily, val spaceGrotesk: FontFamily)`. No file under `examples/izzy/dist/android/` contains `R.font.` or `agency.izzy.ds.example.R`.
+- Every value in it is a token in `examples/izzy/tokens-dist/registry.json`.
+- `tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMaterialTheme.kt` declares `data class DsFonts(val jetBrainsMono: FontFamily, val spaceGrotesk: FontFamily)`. No file under `examples/izzy/tokens-dist/android/` contains `R.font.` or `agency.izzy.ds.example.R`.
 
 `izzy-android-kit-sync.test.ts`: the assert mode, as above.
 
@@ -1971,7 +2003,7 @@ Expected:
 - [ ] **Step 5: Commit**
 
 ```bash
-git add examples/izzy/android examples/izzy/.izzy-ds examples/izzy/dist test/examples
+git add examples/izzy/android examples/izzy/.izzy-ds examples/izzy/tokens-dist test/examples
 git commit -m "feat(example-android): scaffold the Compose example with real IZZY strings and fonts"
 ```
 
@@ -2198,7 +2230,7 @@ fun selectConfigs(matrix: RenderMatrix, tier: String, appBrands: List<String>): 
 
 `kit-results-contract.int.test.ts` (`describe.runIf(process.env.IZZY_DS_ANDROID_INTEGRATION === '1')`) runs `examples/izzy/android/gradlew -p examples/izzy/android :app:compareRoborazziDebug -Pizzyds.tier=pr -Pizzyds.components=Button -Pizzyds.run=contract -Pizzyds.a11y=jvm -Pizzyds.out=<temp dir>`, then asserts:
 - every result JSON parses with Task 9's `renderUnitResultSchema`, every `planned-*.json` with `plannedRunSchema`, and every `gallery-*.json` with `galleryListSchema`;
-- every `matrixKey` is a `key` in `examples/izzy/dist/android/izzy-ds-render-matrix.json`;
+- every `matrixKey` is a `key` in `examples/izzy/tokens-dist/android/izzy-ds-render-matrix.json`;
 - the planned `(state, matrixKey)` pairs for Button are Button's spec states × the PR configs whose `screenshotEngine` is `jvm`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -2418,7 +2450,7 @@ Expected: exit `0` for both, with no Android baseline entries except Step 5's on
 
 - [ ] **Step 5: Run the reviews and record the attestations**
 
-For each spec this plan edits (`Button`, `TextField`, `Card`, `Navigation`, `EmptyState`), run impeccable `harden`, `audit`, `audit.native`, `polish`, `audit`, `audit.native`, and fix every P0 and P1. If a fix changed a component's token usage, re-derive its `tokens.android` as in Task 21 first. Then run `(cd examples/izzy && node ../../dist/cli/index.js attest <Name> --impeccable 4.7.0 --commands harden audit audit.native polish audit audit.native --p0 0 --p1 0)`. This is Plan 2's `validateCommands` sequence for specs covering web, iOS and Android.
+For each spec this plan edits (`Button`, `TextField`, `Card`, `Navigation`, `EmptyState`), run impeccable `harden`, `audit`, `audit.native`, the unslop review (`skills/izzy-ds/unslop.md`), `polish`, `audit`, `audit.native`, and fix every P0 and P1. If a fix changed a component's token usage, re-derive its `tokens.android` as in Task 21 first. Then run `(cd examples/izzy && node ../../dist/cli/index.js attest <Name> --impeccable 4.7.0 --commands harden audit audit.native unslop polish audit audit.native --p0 0 --p1 0)`. This is Plan 2's `validateCommands` sequence for specs covering web, iOS and Android.
 Expected: each `attest` exits 0.
 
 If impeccable's `overused-font` fires for Space Grotesk, record exactly one acceptance:

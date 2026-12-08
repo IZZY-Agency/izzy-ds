@@ -1,0 +1,13 @@
+// Test input for test/adapters/web/stylelint-run.test.ts (Plan 4 Task 4); not real project code.
+@use 'bootstrap';
+$gap: 13px;
+$ink: var(--fx-color-text-default);
+$edge: var(--fx-color-text-default);
+$edge: #777;
+.panel {
+  padding: $gap;
+  padding-inline-start: #{$gap};
+  color: $ink;
+  border-color: $edge;
+  margin: bootstrap.$spacer;
+}

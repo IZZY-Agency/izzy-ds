@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "prefix": "fx",
+  "tokens": [
+    {
+      "name": "breakpoint.md",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-breakpoint-md",
+        "ios": "DS.Breakpoint.md",
+        "android": "DsBreakpoint.md"
+      },
+      "aliases": []
+    },
+    {
+      "name": "button.primary.background",
+      "type": "color",
+      "tier": "component",
+      "names": {
+        "web": "--fx-button-primary-background",
+        "ios": "DS.Button.primaryBackground",
+        "android": "DsButton.primaryBackground"
+      },
+      "aliases": []
+    },
+    {
+      "name": "button.primary.focus-ring",
+      "type": "color",
+      "tier": "component",
+      "names": {
+        "web": "--fx-button-primary-focus-ring",
+        "ios": "DS.Button.primaryFocusRing",
+        "android": "DsButton.primaryFocusRing"
+      },
+      "aliases": []
+    },
+    {
+      "name": "button.primary.radius",
+      "type": "dimension",
+      "tier": "component",
+      "names": {
+        "web": "--fx-button-primary-radius",
+        "ios": "DS.Button.primaryRadius",
+        "android": "DsButton.primaryRadius"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.action.primary",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-color-action-primary",
+        "ios": "Color.ds.actionPrimary",
+        "android": "DsColor.actionPrimary"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.surface.default",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-color-surface-default",
+        "ios": "Color.ds.surfaceDefault",
+        "android": "DsColor.surfaceDefault"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.text.default",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-color-text-default",
+        "ios": "Color.ds.textDefault",
+        "android": "DsColor.textDefault"
+      },
+      "aliases": []
+    },
+    {
+      "name": "color.text.on-action",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-color-text-on-action",
+        "ios": "Color.ds.textOnAction",
+        "android": "DsColor.textOnAction"
+      },
+      "aliases": []
+    },
+    {
+      "name": "motion.duration.fast",
+      "type": "duration",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-motion-duration-fast",
+        "ios": "DS.Motion.durationFast",
+        "android": "DsMotion.durationFast"
+      },
+      "aliases": []
+    },
+    {
+      "name": "radius.control",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-radius-control",
+        "ios": "DS.Radius.control",
+        "android": "DsRadius.control"
+      },
+      "aliases": []
+    },
+    {
+      "name": "shadow.raised",
+      "type": "shadow",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-shadow-raised",
+        "ios": "DS.Shadow.raised",
+        "android": "DsShadow.raised"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.md",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-space-inline-md",
+        "ios": "DS.Space.inlineMd",
+        "android": "DsSpace.inlineMd"
+      },
+      "aliases": [
+        "--legacy-gap"
+      ]
+    },
+    {
+      "name": "typography.body",
+      "type": "typography",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-typography-body",
+        "ios": "Font.ds.body",
+        "android": "DsTypography.body"
+      },
+      "aliases": []
+    }
+  ],
+  "generated": {
+    "web": [
+      "tokens-dist/css/aliases.css",
+      "tokens-dist/css/tailwind.css",
+      "tokens-dist/css/themes.json",
+      "tokens-dist/css/tokens.css"
+    ],
+    "ios": [],
+    "android": []
+  }
+}

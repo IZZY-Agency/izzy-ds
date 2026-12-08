@@ -1,0 +1,21 @@
+{
+  "$description": "Test input for izzy-ds tests. Not a real brand.",
+  "palette": {
+    "$type": "color",
+    "$extensions": { "agency.izzy.ds": { "tier": "primitive" } },
+    "neutral": {
+      "50": { "$value": { "colorSpace": "srgb", "components": [1, 1, 1], "hex": "#ffffff" } },
+      "950": { "$value": { "colorSpace": "srgb", "components": [0.2, 0.2, 0.2], "hex": "#333333" } }
+    },
+    "accent": {
+      "500": { "$value": { "colorSpace": "srgb", "components": [0, 0.4, 0.8], "hex": "#0066cc" } }
+    }
+  },
+  "font": {
+    "$extensions": { "agency.izzy.ds": { "tier": "primitive" } },
+    "family": {
+      "$type": "fontFamily",
+      "body": { "$value": ["system-ui", "sans-serif"] }
+    }
+  }
+}

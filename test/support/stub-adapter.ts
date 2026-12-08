@@ -1,0 +1,65 @@
+// Test double for Adapter; every value in it is a labelled test input.
+import { z } from 'zod';
+import type { Adapter } from '../../src/core/adapter.js';
+import type { CheckScope } from '../../src/core/seams.js';
+import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
+
+export interface StubInit {
+  run?: (stage: 'source' | 'rendered', scope: CheckScope) => CheckUnitResult[] | Error;
+  tokenUsage?: Record<string, string[]> | Error;
+  dependencies?: Record<string, string[]> | null | Error;
+  unresolved?: string[]; // the files it reports with a null dependencies()
+  toolVersions?: Record<string, string | null> | Error;
+  hosts?: NodeJS.Platform[];
+}
+export interface StubAdapter extends Adapter {
+  calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[] }[];
+}
+
+function restrict(rec: Record<string, string[]>, files: string[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const f of files) if (f in rec) out[f] = rec[f]!;
+  return out;
+}
+
+export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapter {
+  const calls: StubAdapter['calls'] = [];
+  const adapter: StubAdapter = {
+    platform,
+    calls,
+    optionsSchema: z.strictObject({}),
+    outputOptionsSchema: z.strictObject({}),
+    tokenOutput: { platform, generate: async () => [] },
+    detect: async () => false,
+    async toolVersions(_root, stages) {
+      calls.push({ method: 'toolVersions', ...(stages === undefined ? {} : { stages }) });
+      if (init.toolVersions instanceof Error) throw init.toolVersions;
+      return init.toolVersions ?? {};
+    },
+    async run(ctx, stage) {
+      calls.push({ method: 'run', stage, scope: ctx.scope });
+      if (!init.run) return [];
+      const r = init.run(stage, ctx.scope);
+      if (r instanceof Error) throw r;
+      return r;
+    },
+    async tokenUsage(_ctx, files) {
+      calls.push({ method: 'tokenUsage', files });
+      if (init.tokenUsage instanceof Error) throw init.tokenUsage;
+      return init.tokenUsage ? restrict(init.tokenUsage, files) : {};
+    },
+    async dependencies(_ctx, files, onUnresolved) {
+      calls.push({ method: 'dependencies', files });
+      if (init.dependencies instanceof Error) throw init.dependencies;
+      if (init.dependencies === null) {
+        for (const file of init.unresolved ?? []) onUnresolved?.(file);
+        return null;
+      }
+      return init.dependencies ? restrict(init.dependencies, files) : {};
+    },
+    scan: async () => ({ platform, markdown: '', values: [], unsupported: [] }),
+    installSteps: async () => [],
+  };
+  if (init.hosts) adapter.hosts = init.hosts;
+  return adapter;
+}

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { isRepoPath, readTextSafe } from './safe-fs.js';
+import { setUpWithInit } from './setup-guide.js';
 import type { Gap, Level, Platform, Scope, ScopePolicy } from './types.js';
 
 export const CONFIG_PATH = '.izzy-ds/config.json';
@@ -45,10 +46,17 @@ export interface Config {
   levelChanges: LevelChange[];
 }
 
+/** The field of a ConfigError about the config file as a whole (it isn't there): no field of it is at fault. */
+export const FILE_FIELD = '(file)';
+
+/**
+ * A config the kit can't use: `<field>: <message>`, the field a dotted path into the config (`platforms.web.gaps`), or
+ * `(root)` for its top-level value. A file-level error (FILE_FIELD) is its message alone: its message names the file.
+ */
 export class ConfigError extends Error {
   readonly field: string;
   constructor(field: string, message: string) {
-    super(`${field}: ${message}`);
+    super(field === FILE_FIELD ? message : `${field}: ${message}`);
     this.name = 'ConfigError';
     this.field = field;
   }
@@ -138,7 +146,8 @@ const platformConfig = z.strictObject({
   options: z.unknown().optional(),
 });
 
-function isHomeUrl(u: string): boolean {
+/** HomePin.url's rule: an https:// URL with a host and no credentials, or a local POSIX path (Plan 3's sync reuses it). */
+export function isHomeUrl(u: string): boolean {
   if (u === '' || u.startsWith('-')) return false;
   // Raw control characters (a newline splits a log line or an argument) and '\' (Windows and UNC paths).
   if (/[\u0000-\u001f\u007f\\]/.test(u)) return false;
@@ -165,7 +174,7 @@ function isHomeUrl(u: string): boolean {
 
 // A branch or tag name that `git check-ref-format --allow-onelevel` accepts, from a narrower character set. The
 // regex already refuses a leading '-', '.' or '/', space, control characters and each of ~ ^ : ? * [ \ and '{'.
-function isGitRef(r: string): boolean {
+export function isGitRef(r: string): boolean {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/@-]*$/.test(r)) return false;
   if (r.includes('..') || r.includes('@{') || r === '@' || r.endsWith('/') || r.endsWith('.')) return false;
   // no empty component ('//'), and no component that starts with '.' or ends with '.lock'
@@ -218,6 +227,17 @@ const schema = z
     levelChanges: z.array(levelChange).default([]),
   })
   .superRefine((c, ctx) => {
+    // Gaps are allowed at observe (recorded there before the move to baseline: Plan 3 readiness) and baseline, where
+    // they excuse a not-run unit; strict ignores gaps, so listing one is a mistake (design §7.1).
+    const scopes: [PropertyKey[], { level: Level; gaps: Gap[] } | undefined][] = [
+      [['core'], c.core],
+      ...(['web', 'ios', 'android'] as const).map((p): [PropertyKey[], { level: Level; gaps: Gap[] } | undefined] => [['platforms', p], c.platforms[p]]),
+    ];
+    for (const [at, policy] of scopes) {
+      if (policy?.level === 'strict' && policy.gaps.length > 0) {
+        ctx.addIssue({ code: 'custom', path: [...at, 'gaps'], message: 'gaps are allowed at levels observe and baseline, not at strict (design §7.1)' });
+      }
+    }
     if (!c.locales.includes(c.sourceLocale)) {
       ctx.addIssue({ code: 'custom', path: ['locales'], message: 'must include sourceLocale' });
     }
@@ -260,13 +280,18 @@ export function parseConfig(json: string): Config {
   return result.data;
 }
 
+/** The error loadConfig throws when `root` has no config (a reader that already found it absent throws the same). */
+export async function configNotFound(root: string): Promise<ConfigError> {
+  return new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found; ${await setUpWithInit(root)}`);
+}
+
 export async function loadConfig(root: string): Promise<Config> {
   let text: string;
   try {
     text = await readTextSafe(root, CONFIG_PATH);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new ConfigError('(file)', `${CONFIG_PATH} not found`);
+      throw await configNotFound(root);
     }
     throw err;
   }

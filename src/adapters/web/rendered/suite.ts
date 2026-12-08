@@ -1,0 +1,216 @@
+// The kit's Playwright suite (package export `izzy-ds/web/rendered`, built to dist/web/rendered.js). The kit spec
+// `.izzy-ds/web/rendered.spec.mjs` imports it and calls defineRenderedSuite({ test, expect }), which reads the plan
+// runRendered wrote (its absolute path in IZZY_DS_WEB_PLAN) and defines one Playwright test per unit. Each test renders its unit once,
+// runs the unit's checks on that one page visit and writes the outcome under the plan's root; a finding never fails
+// the test (runRendered judges the outcomes), only an error the test can't record does.
+//
+// `test` and `expect` are the runner's own copy of `@playwright/test`, handed in by the kit spec, which resolves it from
+// <packageDir> (the runner's cwd), the same install as the runner's bin. A bare import here would resolve from this
+// file's real path instead: under a linked izzy-ds (npm `file:`, npm link, a workspace) that is izzy-ds's own
+// checkout, a second Playwright, and its test() throws "Playwright Test did not expect test() to be called here".
+// `@axe-core/playwright` is loaded only for a unit that runs axe, never for a Storybook gallery's units.
+import { existsSync, readFileSync } from 'node:fs';
+import type { Browser, Page, TestInfo, expect as Expect, test as Test } from '@playwright/test';
+import { writeFileSafe } from '../../../core/safe-fs.js';
+import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
+import { appearanceAttributes } from '../tokens/appearance.js';
+import { decoratorRegistration } from '../storybook-registration.js';
+import type { RenderConfig } from '../../../core/types.js';
+import { collectTexts } from './collect-text.js';
+import { loopingAnimations } from './looping-animations.js';
+import { viewportFor } from './matrix.js';
+import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
+
+// the ANSI colour codes Playwright's expect messages carry
+const ANSI = /\u001b\[[0-9;]*m/g;
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(ANSI, '');
+
+type AxeResult = NonNullable<UnitOutcome['axe']>[number];
+// An axe node's target: one selector per frame, and a selector list for a shadow tree.
+const targetText = (target: unknown): string =>
+  Array.isArray(target) ? target.map((t) => (Array.isArray(t) ? t.join(' >> ') : String(t))).join(' >>> ') : String(target);
+
+async function axe(page: Page, tags: string[]): Promise<AxeResult[]> {
+  const { default: AxeBuilder } = await import('@axe-core/playwright');
+  const results = await new AxeBuilder({ page }).withTags(tags).analyze();
+  return results.violations.flatMap((v) =>
+    v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help })),
+  );
+}
+
+/** The runner's `test` and `expect`, from `@playwright/test` as `<packageDir>` resolves it (the kit spec). */
+export interface RunnerPlaywright {
+  test: typeof Test;
+  expect: typeof Expect;
+}
+
+let expect: typeof Expect | null = null; // set by defineRenderedSuite; only the visual check needs it
+
+async function visual(page: Page, unit: RenderUnit, testInfo: SuiteTestInfo, update: boolean): Promise<NonNullable<UnitOutcome['visual']>> {
+  const name = `${unit.screenshot}.png`;
+  const existed = existsSync(testInfo.snapshotPath(name, { kind: 'screenshot' }));
+  if (expect === null) throw new Error("the visual check runs only inside defineRenderedSuite, with the runner's expect");
+  try {
+    await expect(page).toHaveScreenshot(name, { fullPage: true, animations: 'disabled' });
+    return { status: update ? 'updated' : 'match' };
+  } catch (err) {
+    const message = messageOf(err).split('\n').map((l) => l.trim()).filter((l) => l !== '').slice(0, 3).join(' ');
+    return { status: existed ? 'diff' : 'missing', message };
+  }
+}
+
+/**
+ * When the hover step stops: half of the test's timeout after the test's start, `started` (`Date.now()`). A timeout of 0
+ * is Playwright's "no timeout" (`--timeout 0`, `--debug`/PWDEBUG, `test.setTimeout(0)`), so the step then has no deadline.
+ */
+export function hoverDeadline(started: number, timeout: number): number {
+  return timeout > 0 ? started + timeout / 2 : Infinity;
+}
+
+/** What the suite reads of Playwright's TestInfo: the test's timeout and where a screenshot lives. */
+export const STORYBOOK_PREVIEW_MS = 10_000; // the preview runtime is there (Storybook sets it as its bundle loads)
+export const STORY_RENDER_MS = 30_000; // the story's render reaches a final phase
+
+/**
+ * Waits until Storybook has rendered the story: its render phase (`__STORYBOOK_PREVIEW__.currentRender.phase`, Storybook
+ * 10's preview runtime) is `finished`, after the play function and `afterEach`. The body's `sb-show-main` class comes
+ * before React renders, so it proves nothing. A story that throws fails the unit with Storybook's own message. Each wait has
+ * its own deadline, so a page that is no Storybook preview, or a runtime whose internals moved, fails fast and says which.
+ */
+export async function storyRendered(page: Pick<Page, 'waitForFunction' | 'evaluate'>): Promise<void> {
+  await page.waitForFunction(() => '__STORYBOOK_PREVIEW__' in window, undefined, { polling: 50, timeout: STORYBOOK_PREVIEW_MS }).catch((err: unknown) => {
+    throw new Error(`no Storybook preview on this page: window.__STORYBOOK_PREVIEW__ is absent after ${STORYBOOK_PREVIEW_MS / 1000} s (${String((err as Error)?.message ?? err).split('\n')[0]})`, { cause: err });
+  });
+  const phase = await page.waitForFunction(() => {
+    const preview = (window as { __STORYBOOK_PREVIEW__?: { currentRender?: { phase?: string } } }).__STORYBOOK_PREVIEW__;
+    const now = preview?.currentRender?.phase;
+    if (document.body.classList.contains('sb-show-errordisplay')) return 'errored';
+    return now === 'finished' || now === 'errored' || now === 'aborted' ? now : false;
+  }, undefined, { polling: 50, timeout: STORY_RENDER_MS }).then((h) => h.jsonValue()).catch((err: unknown) => {
+    throw new Error(`Storybook didn't finish rendering the story in ${STORY_RENDER_MS / 1000} s: __STORYBOOK_PREVIEW__.currentRender.phase never became finished, errored or aborted (${String((err as Error)?.message ?? err).split('\n')[0]})`, { cause: err });
+  });
+  if (phase !== 'finished') {
+    const message = await page.evaluate(() => document.getElementById('error-message')?.textContent?.trim() ?? '');
+    throw new Error(`Storybook didn't render the story (${phase})${message === '' ? '' : `: ${message}`}`);
+  }
+}
+
+export type SuiteTestInfo = Pick<TestInfo, 'timeout' | 'snapshotPath'>;
+
+/** What a rendered page's <html> says about its configuration (null: the attribute is absent). */
+export interface PageConfig {
+  brand: string | null;
+  theme: string | null;
+  contrast: string | null;
+  dir: string | null;
+  lang: string | null;
+}
+
+/**
+ * Why a page is not in the configuration its unit names, or null when it is: <html> must carry the unit's brand
+ * (`data-brand`), appearance (`data-theme`, and `data-contrast="more"` exactly when the appearance is high-contrast),
+ * direction (`dir`) and locale (`lang`, case-insensitive as BCP 47 is). A page the gallery didn't put in that
+ * configuration (a Storybook preview without the izzy-ds decorator, a page that ignores the query) would otherwise be
+ * judged and screenshotted under a configuration it doesn't show (PR #29 review F06).
+ */
+export function pageConfigProblem(had: PageConfig, c: RenderConfig, storybook: boolean): string | null {
+  const attrs = appearanceAttributes(c.appearance);
+  const want: PageConfig = { brand: c.brand, theme: attrs['data-theme'], contrast: attrs['data-contrast'] ?? null, dir: c.direction, lang: c.locale };
+  const same = (k: keyof PageConfig) => (k === 'lang' ? want.lang?.toLowerCase() === had.lang?.toLowerCase() : want[k] === had[k]);
+  const names: Record<keyof PageConfig, string> = { brand: 'data-brand', theme: 'data-theme', contrast: 'data-contrast', dir: 'dir', lang: 'lang' };
+  const off = (Object.keys(names) as (keyof PageConfig)[]).filter((k) => !same(k));
+  if (off.length === 0) return null;
+  const show = (v: string | null) => (v === null ? '(absent)' : JSON.stringify(v));
+  const diff = off.map((k) => `${names[k]} ${show(had[k])}, not ${show(want[k])}`).join('; ');
+  return (
+    `the page isn't in the configuration this unit names, so nothing was checked under its name: <html> has ${diff}` +
+    (storybook ? `. Storybook didn't apply the izzy-ds globals to this story: ${decoratorRegistration('.storybook')} (or your Storybook config folder)` : '. The page must set these from its URL (?brand=, ?theme=, ?dir=) and its locale')
+  );
+}
+
+// One unit: a context in its configuration (reduced motion, as every check but the motion pass wants), one page visit.
+async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
+  const outcome: UnitOutcome = { id: unit.id };
+  const comparable = screenshotsComparable(process.platform);
+  const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
+  if (runs.length === 0) return outcome; // nothing to check here (a screenshot off linux, or impeccable's unit only)
+  const vp = viewportFor(unit.config);
+  const attrs = appearanceAttributes(unit.config.appearance);
+  const context = await browser.newContext({
+    viewport: { width: vp.width, height: vp.height },
+    deviceScaleFactor: vp.deviceScaleFactor,
+    colorScheme: attrs['data-theme'],
+    contrast: attrs['data-contrast'] === 'more' ? 'more' : 'no-preference',
+    // never inherited: inside a test, newContext takes each `use` option it doesn't set, and forced colours aren't judged
+    forcedColors: 'none',
+    reducedMotion: 'reduce',
+    locale: unit.config.locale,
+  });
+  try {
+    const page = await context.newPage();
+    const response = await page.goto(unit.url);
+    if (response !== null && response.status() >= 400) throw new Error(`${unit.url} answered HTTP ${response.status()}`);
+    if (unit.gallery === 'storybook') await storyRendered(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const had = await page.evaluate(() => {
+      const h = document.documentElement;
+      return { brand: h.getAttribute('data-brand'), theme: h.getAttribute('data-theme'), contrast: h.getAttribute('data-contrast'), dir: h.getAttribute('dir'), lang: h.getAttribute('lang') };
+    });
+    const problem = pageConfigProblem(had, unit.config, unit.gallery === 'storybook');
+    if (problem !== null) throw new Error(problem); // the unit's error, as for a page that answered HTTP >= 400
+    if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
+    if (runs.includes('pseudo')) {
+      const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
+      outcome.pseudo = { wired: pseudoPresent(items), hardCoded: hardCoded(items) };
+    }
+    if (runs.includes('visual')) outcome.visual = await visual(page, unit, testInfo, update);
+    if (runs.includes('motion')) {
+      const notes: string[] = [];
+      // the hover step has half the test's timeout, counted from the test's start: what the other checks used is gone
+      // from it, and the unit keeps the results above when the step stops at its budget
+      outcome.motion = await loopingAnimations(page, unit, notes, hoverDeadline(started, testInfo.timeout));
+      if (notes.length > 0) outcome.motionNotes = notes;
+    }
+    return outcome;
+  } finally {
+    // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
+    await context.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Renders one unit and records its outcome: the checks' results, or `{ id, error }` for whatever stopped the unit (the page
+ * answered HTTP >= 400, a navigation failed). `started` is when the test began (`Date.now()`), the start of the time
+ * the hover step may use.
+ */
+export async function renderUnit(
+  browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number,
+): Promise<UnitOutcome> {
+  try {
+    return await render(browser, unit, plan, testInfo, update, started);
+  } catch (err) {
+    return { id: unit.id, error: messageOf(err) };
+  }
+}
+
+/** One Playwright test per plan unit; each writes `<plan.results>/<sha256(id)>.json` under the plan's root. */
+export function defineRenderedSuite(playwright: RunnerPlaywright): void {
+  const { test } = playwright;
+  expect = playwright.expect;
+  const planPath = process.env[PLAN_ENV];
+  if (planPath === undefined || planPath === '') throw new Error(`${PLAN_ENV} is not set: izzy-ds check starts this suite with its plan`);
+  const plan = JSON.parse(readFileSync(planPath, 'utf8')) as RenderPlan;
+  if (plan.v !== 1 || !Array.isArray(plan.units) || typeof plan.results !== 'string') throw new Error(`${planPath} is not an izzy-ds render plan (v 1)`);
+  const update = process.env[UPDATE_ENV] === 'all';
+  for (const unit of plan.units) {
+    test(unit.id, async ({ browser }, testInfo) => {
+      const started = Date.now();
+      if (unit.checks.includes('motion')) test.slow(); // the hover step visits every interactive element
+      const outcome = await renderUnit(browser, unit, plan, testInfo, update, started);
+      // A test that timed out (or was interrupted) writes nothing: what its body caught afterwards is Playwright tearing
+      // the page down, and runRendered gives the unit the report's own error ("Test timeout of 30000ms exceeded.").
+      if (testInfo.status !== 'passed') return;
+      await writeFileSafe(plan.root, resultFile(unit.id, plan.results), `${JSON.stringify(outcome)}\n`);
+    });
+  }
+}

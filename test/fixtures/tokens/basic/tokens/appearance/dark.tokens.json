@@ -1,0 +1,17 @@
+{
+  "$description": "Test input for izzy-ds tests. Not a real brand.",
+  "color": {
+    "$type": "color",
+    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "text": {
+      "default": { "$value": "{palette.neutral.50}" },
+      "on-action": { "$value": "{palette.neutral.50}" }
+    },
+    "surface": {
+      "default": { "$value": "{palette.neutral.950}" }
+    },
+    "action": {
+      "primary": { "$value": "{palette.accent.500}" }
+    }
+  }
+}

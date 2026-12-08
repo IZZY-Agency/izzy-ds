@@ -1,0 +1,7 @@
+{
+  "detector": {
+    "ignoreValues": [
+      { "rule": "design-system-color", "value": "#777", "reason": "test input" }
+    ]
+  }
+}

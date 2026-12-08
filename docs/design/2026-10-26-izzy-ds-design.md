@@ -85,16 +85,18 @@ PRODUCT.md                  ← impeccable init: users, platforms, accessibility
 tokens/                     ← single source of truth (W3C DTCG 2025.10)
   *.tokens.json               primitive → semantic → component tokens
   izzy-ds.resolver.json       DTCG Resolver: appearance (light/dark) × brand
-    ├─ build → dist/css · dist/swift · dist/compose
+    ├─ build → tokens-dist/css · tokens-dist/swift · tokens-dist/compose
     └─ build → DESIGN.md frontmatter + .impeccable/design.json   (impeccable reads these)
 DESIGN.md (prose)           ← impeccable document: character, named rules, do's and don'ts
 specs/                      ← component and pattern contracts (section 6)
   index.md                    generated one-line catalogue the agent reads first
 .izzy-ds/                   ← config, baseline, ownership manifest
 CI gates                    ← izzy-ds check: impeccable detect + per-platform checks (section 7)
-reviews (definition of done)← impeccable harden → audit / audit.native → polish
+reviews (definition of done)← impeccable harden → audit / audit.native → unslop review → polish
 AGENTS.md / CLAUDE.md       ← managed block telling any agent the workflow (section 8)
 ```
+
+`izzy-ds build` writes its generated outputs (the registry, the artifact and each platform's token files) to `tokens-dist/` under the izzy-ds root, and the project commits them. The name is fixed and is not `dist/`, because Astro and Vite empty `dist/` each time they build the app, and the `.gitignore` that `npm create astro` and `create-vite` write ignores it.
 
 ### 4.1 What impeccable provides, and what izzy-ds adds
 
@@ -105,8 +107,9 @@ AGENTS.md / CLAUDE.md       ← managed block telling any agent the workflow (se
 | Quality floor | `craft-floor.md` loaded before every UI edit (contrast, states, focus, banned habits) | Nothing; used as is |
 | Platform rules | `ios.md` (HIG: 44pt, Dynamic Type, semantic colours, dark mode, Reduce Motion), `android.md` (Material 3: 48dp, sp, colour roles, predictive Back) | Turns the mechanical parts into checks |
 | Per-edit feedback | Detector hook on web files (`.tsx`, `.css`, `.vue`, …) | A matching hook for `.swift` and `.kt` files |
-| Reviews | `harden` (i18n, edge cases), `audit` / `audit.native` (scored P0–P3), `critique`, `polish`, `extract` | Runs them in a fixed order as the definition of done |
+| Reviews | `harden` (i18n, edge cases), `audit` / `audit.native` (scored P0–P3), `critique`, `polish`, `extract` | Runs them in a fixed order as the definition of done, with the unslop review between the audits and `polish` |
 | CI gate | `impeccable detect` exits 2 on primary findings; DESIGN.md drift is advisory | Promotes drift findings to failures, adds what the detector doesn't see (spacing scale, logical properties, hard-coded strings, rendered accessibility), and covers native |
+| AI-generated tells | Detector rules for some (AI palettes, gradient text, dark glows, bounce easing, buzzwords) | Checks for the tells the detector misses, and the unslop review: an adapted checklist from Damir Sokolovsky's unslop (CC BY 4.0) |
 
 ## 5. Tokens
 
@@ -129,7 +132,7 @@ Consequence: `/impeccable document` may edit only the DESIGN.md prose. The manag
 
 The rest of the list (muted text, raised surfaces, the type ramp, spacing groups, motion) is optional. Templates scaffold these names, `adopt` suggests them, and `doctor` reports missing required ones. Platform conventions build on them; for example, Android's Material 3 roles map from them automatically. Projects may add their own names. The list is a shared vocabulary, not a limit.
 
-**The token set is closed.** The build writes a registry (`dist/registry.json`): every semantic and component token, its platform names (CSS variable, Swift symbol, Kotlin property) and its type. `check` enforces:
+**The token set is closed.** The build writes a registry (`tokens-dist/registry.json`): every semantic and component token, its platform names (CSS variable, Swift symbol, Kotlin property) and its type. `check` enforces:
 
 - In a constrained property (colour, spacing, size, radius, typography, shadow, motion), UI code may use only a registry name or a generated project alias (section 5.4) that points at one.
 - A custom property, constant or variable declared outside the generated files that holds a raw value and feeds a constrained property fails. So `--local-gap: 13px; padding: var(--local-gap)` fails, and so does `let gap: CGFloat = 13` used in `.padding(gap)`.
@@ -277,7 +280,7 @@ Pattern specs use the same frontmatter minus `a11y.role`, and must list the comp
 
 ### 7.1 `izzy-ds check`
 
-One command, the same on a laptop, in an agent hook and in CI. It runs the platform adapters that apply to the project, merges their findings into one report (human-readable or `--json`), applies the baseline, and sets the exit code from the outcomes below.
+One command, the same on a laptop, in an agent hook and in CI. Like every command, it works in the project root: the nearest folder at or above the current one that holds `.izzy-ds/config.json`, never above the top of the git work tree (outside git, up to the filesystem root), or the folder a global `--root <dir>` names. A nested project's config, closer to the current folder, wins from inside it. It runs the platform adapters that apply to the project, merges their findings into one report (human-readable or `--json`), applies the baseline, and sets the exit code from the outcomes below.
 
 **Stages**
 
@@ -301,7 +304,9 @@ The report lists coverage: which routes, states and configurations actually ran.
 |---|---|---|---|
 | `observe` | Reported, CI passes | Allowed | The first days of `adopt`, before a baseline exists |
 | `baseline` | Fails CI | Allowed only for gaps listed in config, each with a reason | After `adopt` records the baseline |
-| `strict` | Fails CI | Fails CI | `init` projects from day one; adopted projects once the baseline is empty and galleries exist |
+| `strict` | Fails CI | Fails CI | `init` projects from day one, except a platform whose install finds a unit it has nothing to run (a web app with nothing to render component states with starts at `baseline`, with `web:rendered:setup` as a gap, and says so in the plan); adopted projects once the baseline is empty and galleries exist |
+
+Gaps (`gaps` in the platform's or core's config, each a unit and a reason) are allowed at `observe`, where they are recorded before the move to `baseline`, and at `baseline`, where they excuse a `not-run` unit. They are refused at `strict`, which ignores them: listing one there is a config error. A not-run unit that a gap excused is never silent: `check` prints a `GAP  <unit>  <reason>` line for it and lists it, with the reason, under `evaluation.excused` in `--json`; the count line still counts it as not-run and not blocking.
 
 Moving a platform to a lower level is a config change with a recorded reason, so it shows up in review. `doctor` reports how ready each platform is to move up.
 
@@ -333,14 +338,24 @@ Moving a platform to a lower level is a config change with a recorded reason, so
 
 - One simulator or emulator boot per job, with all states in one test run.
 - A cached result is reused only when the digest of every graph input reachable from its unit, plus its render configuration and tool versions, is unchanged.
+- The cache is local state, never repository content: its entries are plain JSON with computable keys, so a committed one could forge a pass. When git tracks any file under a `.izzy-ds/cache/` (matched on case-folded path segments from the work tree's top, as a case-insensitive disk opens them), or the cache's path or an entry in it is a symlink, the run ignores the whole cache (no reads, no writes) and reports it as not-run, until the files leave the index or the link is replaced.
+- In CI the cache is written but read only when `IZZY_DS_TRUST_CACHE=1` is set. Set it only when untrusted PRs cannot write the restored cache.
 
 ### 7.1a Coverage limits (v1)
 
-Web source rules cover CSS, SCSS and Less files; `<style>` blocks in Astro, Vue and Svelte files; inline `style` attributes and objects in templates and JSX; and Tailwind arbitrary values (`p-[13px]`, `bg-[#777]`). They do **not** cover CSS-in-JS libraries (styled-components, emotion) in v1. `doctor` reports when it detects one, so a team knows what isn't checked rather than getting a silent pass.
+Web source rules cover CSS, SCSS and Less files; `<style>` blocks in Astro, Vue and Svelte files; inline `style` attributes and objects in templates and JSX; and Tailwind classes: `izzy-ds check` compiles each class found in a class attribute, class directive or class helper (`clsx`, `cn`, `classnames`, `cva`, `tv`, `twMerge`, `twJoin`, and those `platforms.web.options.classHelpers` names), and each `@apply` class, with the project's own Tailwind, and judges the CSS it produces with the registry rules; arbitrary values (`p-[13px]`, `bg-[#777]`) are also judged from the class text, in the editor too. A class kept outside those places (a constant passed to `className` later, a class built at run time) isn't checked. They do **not** cover CSS-in-JS libraries (styled-components, emotion) in v1. `doctor` reports when it detects one, so a team knows what isn't checked rather than getting a silent pass.
 
 ### 7.2 Web
 
 Verified 2026-10-26 (versions are current at that date).
+
+SCSS/Less are also checked in their compiled CSS: `izzy-ds check` compiles each entry with the project's own compiler and maps the registry rule's findings back to the source line through the source map; the editor config checks the source only.
+
+Tailwind classes are checked in their compiled CSS too: `izzy-ds check` compiles the project's Tailwind entry once with the project's own `tailwindcss` (a 4.x in the range `compat.json` gives), builds every class it found, judges each class's declarations with the registry rules and reports them on the class's file, line and column; the editor config judges arbitrary values only. A class that only Tailwind's default theme builds (after the kit's theme reset, `p-4` or `font-semibold` produce no CSS at all) is reported too, as `web/tailwind-off-scale`, with the token utilities of its root to use instead, so a default-scale class never fails silently.
+
+**Tools and the threat model.** Repository content is untrusted: a pull request can plant files anywhere, `node_modules` included. The web adapter runs the project's own tools (stylelint and its plugins, the syntaxes, ESLint and its packs, the Sass and Less compilers, the template compilers, impeccable, Tailwind and its `@plugin` packages), so it draws one boundary: installed `node_modules` is trusted like the project's build; committed content under `node_modules` is not; projects that commit `node_modules` must vendor tools outside it or accept that izzy-ds refuses them. git's configuration (system, global, the repository's own `.git/config`) is trusted the same way: a pull request can't change it, it is the developer's or CI's own setup, and the developer's own `git status` and `git diff` already run what it defines (a clean filter, say); repository content, `.gitattributes` and `.gitmodules` included, is not. Every git call izzy-ds makes still refuses every transport (`protocol.allow=never` and an empty `GIT_ALLOW_PROTOCOL`, which overrides any `protocol.<name>.allow`), never fetches lazily and runs no fsmonitor hook. The environment is trusted the same way (PR #15 third Codex review): the PATH entries the user set (direnv's, which `direnv allow` trusts, included), `GIT_DIR`, `GIT_WORK_TREE`, `GIT_EXEC_PATH` and the other `GIT_*` variables are the developer's or CI's own, and their own shell and git already honour them. izzy-ds removes only what package managers inject on its behalf: every PATH entry with a `node_modules` segment (compared folded), and empty or relative entries, which resolve against the working folder. The git it runs is an absolute path, never a bare `git`: the first executable `git` (on Windows only `git.exe`) on what is left of PATH, which is also the PATH git's own children get. With none, every git call fails closed with one error. A tool loads only from the `node_modules/<name>` package its version came from, never through the project's own `package.json`; only from a real path in the repo or in izzy-ds's own install (a tool hoisted above the repo root is refused); and only when git tracks none of its files (every tracked path listed once per run from the work tree's top, twice with submodules; skipped outside a git work tree, a stated limitation). When git refuses the repo as another user's checkout (dubious ownership), izzy-ds doesn't override that check; the run fails closed with one error that names the `git config --global --add safe.directory` command. What a tool loads in turn is held to the same boundary at module resolution: while izzy-ds loads and runs a project tool, a resolved file inside the repository's git work tree (the whole of it, not only the izzy-ds root: Node's resolution walks every folder above an importer, so a committed `node_modules` above the root is the same repository) may load only if its real path is under a `node_modules` directory and git doesn't track it; files outside the work tree load, and so does izzy-ds's own built code. A `node_modules` directory is any path segment that folds to `node_modules`, as a case-insensitive disk opens it (`NODE_MODULES`, `node_moduleſ` with U+017F). The work tree is the outermost one: an izzy-ds root that is itself a submodule counts what its superproject commits above it. Every work tree around it that no gitlink names (a main checkout around a linked worktree, an outer repository around an untracked one, a checked-out submodule around an untracked repository) counts too: each folder above the root that is a work tree's top, up to the outermost, is found by plain discovery (the repository-selecting `GIT_*` variables removed) and listed with its own `ls-files`. The up-front refusal counts what they commit under `<a>/node_modules` for each folder `a` at or above the root, the folders Node's resolution and npm's PATH reach, so an unrelated sibling project's committed `node_modules` doesn't refuse the run. The load guard's boundary is the outermost of them: a resolved file inside it loads only from a `node_modules` folder no work tree there tracks, whatever link led to it. The way out for such an entry is a `git -C <its work tree's top> rm -r --cached …`. Every tracked path and every resolved file is compared by one key, the folded absolute path (NFC, full case folding), so a folder the index spells in another case or normalisation than the disk still matches; the probes of the folders around the root drop the repository-selecting `GIT_*` variables in any letter case, as Windows reads them. What a gitlink holds counts as committed when git doesn't recurse into it (a submodule whose `.gitmodules` entry is gone, an embedded repository added with `git add <folder>`): it is listed through the repository its folder holds, so an install there still loads, and one whose folder holds no repository covers its whole folder. A refusal names the way out, the `git rm -r --cached` that takes the content out of the index of the repository that tracks it, then deleting the folder and reinstalling (untracking leaves the committed bytes on disk). When the izzy-ds root isn't the repository's top (a folder below it, or a submodule whose superproject commits `node_modules`), the refusal names where to run the command, `(in <top>)`, and the folder by its absolute path: run in a submodule root, `:(top)` would name the submodule's own index. One function in `src/check/git.ts` (`untrackWayOut`) composes it for every refusal. An untracked nested repository (a repository inside the work tree that no gitlink names) can't be delivered by a commit, so it is outside the threat model. The package and executable checks hold the same boundary. Listing submodule files needs git ≥ 2.36.0; an older git fails closed with a message naming both versions. So neither a `node_modules` link to committed workspace code nor a committed transitive dependency runs; a refusal is one error unit for that tool, its compat unit (`web:compat:<tool>`, beside its other compat errors); a refusal that belongs to no single tool (git refusing the repo, or unable to list it) is the platform's one `web:compat` unit. Its `package.json` is read only as a regular file of at most 1 MiB. SCSS and Less compile in a child process with a deadline (`preprocessor.timeoutSeconds`, default 60 s), confined to the repo. Tailwind compiles in the same child, under the same deadline and a 512 MB heap cap, and reads only through izzy-ds's confined loaders; a `@source inline(…)` brace expansion with an unsafe bound, or over 10,000 classes (50,000 per entry), is refused before Tailwind sees it; a `@plugin` or `@config` naming a repo file outside `node_modules` is refused.
+
+**The kit's own output.** The kit's own web CSS is `tokens.css`, `tailwind.css` when the config turns Tailwind output on, and `aliases.css` when the project names aliases, under `tokens-dist/css/` in a home and under `.izzy-ds/home/tokens-dist/css/` in a consumer (all three names there, since the home's config isn't mounted). The list comes from the current config's generators, never from `tokens-dist/registry.json`, which a pull request can edit. A whole file is skipped only where a registered check verifies its bytes. In a home, freshness rebuilds the files and compares bytes at the PR tier, so the source checks skip them whole, as they do the files the config's `generated` globs match. In a consumer, Plan 3's artifact digest check verifies the mounted home, its registry and `themes.json` included: a consumer's freshness stage is its one unit, `core:freshness:home-artifact` (never baselineable, so a consumer's check can't pass on a home it can't verify), which fails a mounted file that differs from the artifact, or one the artifact doesn't list. The source checks still read the mounted CSS, as defence in depth, where only the definitions of the registry tokens' own custom properties are exempt; anything else in them is judged as source. Only a custom property (`--…`) is ever a token definition, whatever a registry alias says, and a Tailwind theme variable counts only when the generator writes it for a registry token. Consumers keep that exemption, never the whole-file skip, even though the digest check verifies the mounted bytes: a hand-written value in a mounted file is still judged as source. The Tailwind check exempts only the registry tokens' own definitions in the kit's files, in a home too, and judges anything else in them as source.
 
 | Concern | Tool and rule | Notes |
 |---|---|---|
@@ -349,12 +364,13 @@ Verified 2026-10-26 (versions are current at that date).
 | Logical properties (RTL) | Built-in `property-layout-mappings`, `unit-layout-mappings`, `value-keyword-layout-mappings` set to `"flow-relative"` (stylelint ≥ 17.10) | No plugin needed; `stylelint-use-logical` is in maintenance mode |
 | Hard-coded UI strings (any framework) | **izzy-ds pseudo-locale render pass**: render the states gallery and the routes listed in config with the generated pseudo-locale. Any app-owned text not in pseudo form is a hard-coded string. "App-owned text" means text nodes plus the attributes `aria-label`, `aria-description`, `alt`, `title`, `placeholder`, button `value`, the document `<title>` and meta description | Works for React, Astro, Svelte, Twig or plain HTML, because it checks the output. Runtime data (names, user content) is exempt when marked with the standard HTML `translate="no"` attribute. Text made only of digits and punctuation is exempt (formatted numbers and dates). The report lists the routes and states covered. Needs the project's i18n setup to load one extra locale, which `adopt` proposes |
 | Hard-coded UI strings (source, when a supported library is present) | `eslint-plugin-lingui` 0.16 `lingui/no-unlocalized-strings` (ESLint 8–10) or `eslint-plugin-i18next` 6.1 `i18next/no-literal-string` (ESLint 9), chosen to match the project's i18n library | Faster feedback for JSX projects. The rule is off in Lingui's recommended config; the kit enables it |
-| JSX accessibility (source) | `eslint-plugin-jsx-a11y` 6.10 `flatConfigs.strict` on ESLint 9, or the ESLint 10–ready fork `eslint-plugin-jsx-a11y-x` 0.2 | jsx-a11y doesn't support ESLint 10 yet; `adopt` detects the ESLint major and picks |
+| JSX accessibility (source) | `eslint-plugin-jsx-a11y` 6.10 `flatConfigs.strict` on ESLint 9, or the ESLint 10–ready fork `eslint-plugin-jsx-a11y-x` 0.2 | jsx-a11y doesn't support ESLint 10 yet; `adopt` detects the ESLint major and picks. The editor config (`izzy-ds/eslint/editor`) goes beside the project's own: ESLint refuses a plugin namespace registered twice with different objects, so its default export reuses the plugin objects the project's `eslint-config-next` registers (`[...next, ...izzyDs]`), and `withConfigs(configs)` reuses those of any earlier configs; a config that registers a shared plugin by hand needs `withConfigs` |
 | Accessibility (rendered) | Storybook 10 `@storybook/addon-a11y` with `parameters.a11y.test = 'error'`, run through `@storybook/addon-vitest` (Vitest 4–5, Playwright browser); or `@axe-core/playwright` 4.14 against the project's own states page when there is no Storybook | Not `@storybook/test-runner`: its support ends in Storybook 11 |
 | Visual matrix | Playwright 1.64 `toHaveScreenshot` with `colorScheme`, `locale`, `forcedColors`, `reducedMotion` per project; or Vitest browser `toMatchScreenshot()` inside Storybook stories with globals for theme and direction | Playwright has no RTL emulation: the page sets `<html dir="rtl">` from a URL parameter or a Storybook global |
-| Design quality + DESIGN.md drift | `impeccable detect --json` on source files, and on the running dev server or built HTML for rendered rules; izzy-ds promotes `design-system-*` advisory findings to failures | Source-file scans skip element rules (contrast, tiny text); the rendered scan covers them |
+| Design quality + DESIGN.md drift | `impeccable detect --json` on source files, and on the running dev server or built HTML for rendered rules; izzy-ds promotes `design-system-*` advisory findings to failures | Source-file scans skip element rules (contrast, tiny text); the rendered scan covers them. impeccable judges drift against the DESIGN.md its lookup finds, so any other DESIGN.md it would load for a source file fails (`web/design-md-copy`). Its lookup stops at the nearest `package.json`, so a home whose web app sits in a `packageDir` below the root gets a generated mirror, `<packageDir>/DESIGN.md` and the sidecar beside it, which freshness covers like any generated file. The build trusts the reviewed home and config: a pull request that rewrites the root DESIGN.md or `.izzy-ds/config.json` changes what the build produces, and that rewrite is visible in review; the kit guarantees only that the build never silently overwrites a file that differs from what the reviewed home produces, and never deletes one. Ownership comes only from facts a pull request can't forge, never from a committed record, and a destination whose DESIGN.md frontmatter holds any key the kit doesn't write (the kit owns all of the frontmatter), or a sidecar with a top-level key the home's sidecar doesn't have, is never overwritten, whatever else holds: a mirror is written only at a destination the current config generates, and only over an absent file, the bytes about to be written, or the home's file as it is on disk before the build writes it or as committed at `HEAD`, so a team's own `app/DESIGN.md` or a hand-edited mirror is refused with a `BuildError`, and freshness says a hand-edited one won't be overwritten. The build never deletes a mirror. Any other DESIGN.md impeccable would load, and any other design-system DESIGN.md (the kit's frontmatter) elsewhere in the work tree, a mirror left behind included, fails `web/design-md-copy` even when identical to the home's, and so does the sidecar beside it; an ordinary document named DESIGN.md off the lookup path is ignored, and izzy-ds never deletes one |
+| AI-generated look ("slop") | `web/transition-all`, `web/animated-layout-property` and `web/hover-scale` (stylelint, inline styles, compiled Tailwind classes, and the stylesheets Tailwind loads, each declaration block judged by its effective transition); `web/copy-emoji` and `web/copy-exclamation` (every real-locale catalog in `platforms.web.options.i18n.catalogs`); `web/looping-animation` and, for a duration whose property comes from the cascade (the initial `all`), `web/transition-all` (rendered) | What impeccable 4.7.0's detector doesn't catch on unslop's own examples (checked 2026-11-01). The judgement tells are the unslop review (section 7.6). A brand whose voice uses one of these tells baselines the findings |
 | DESIGN.md validity | `@google/design.md` 0.4 `lint` (11 rules incl. `broken-ref`, `contrast-ratio`) on the generated file | Its CLI converts DESIGN.md → DTCG only; izzy-ds writes its own DTCG → frontmatter generator |
-| Tailwind (optional) | Style Dictionary `css/variables` with `selector: '@theme'` plus a name transform | No official SD Tailwind v4 format; the community `sd-tailwindcss-transformer` has one maintainer, so it's not a dependency |
+| Tailwind (optional) | Style Dictionary `css/variables` with `selector: '@theme'` plus a name transform, after an `@theme` block that resets (`--<namespace>-*: initial`) every Tailwind theme namespace whose utilities set a constrained property, so defaults such as `p-4` or `font-semibold` compile to nothing | No official SD Tailwind v4 format; the community `sd-tailwindcss-transformer` has one maintainer, so it's not a dependency. The reset list is derived from Tailwind's `theme.css` and the property groups, and a test pins it against the compiler. `--breakpoint-*` and `--container-*` stay, so responsive (`md:`) and named container-query (`@md:`) variants keep working; the utilities they also drive (`container`, `max-w-3xl`) are judged in the compiled CSS. `--drop-shadow-*` and `--blur-*` stay too: their utilities set `filter`, which no group constrains. Utilities with a fixed value (`rounded-full`, `border`, `p-px`, `duration-150`) are outside the reset |
 
 ### 7.3 iOS (SwiftUI)
 
@@ -367,6 +383,7 @@ Verified 2026-10-26 (Xcode 27.0).
 | Baseline | None at the tool level. izzy-ds runs SwiftLint without `baseline:`, so every finding reaches the one izzy-ds baseline (section 7.5) | A tool baseline would hide findings before izzy-ds sees them |
 | Hard-coded / unlocalised strings | The Swift checker flags `Text(verbatim: "…")` and `Text(<non-literal String>)` that isn't wrapped in `String(localized:)` or a `LocalizedStringKey`. It also flags literal `accessibilityLabel` / `accessibilityHint` strings that bypass the catalog. Plus an **izzy-ds String Catalog gate** (below) | SwiftUI `Text("literal")` is already a `LocalizedStringKey`, so a literal is only "hard-coded" when it's missing from the catalog. Xcode itself never fails on untranslated strings |
 | String Catalog gate | 1. Copy the committed catalogs to a temp folder. 2. Build every scheme and platform listed in config with "Use Compiler to Extract Swift Strings" on, and sync the temp copies against the emitted `.stringsdata` (`xcrun xcstringstool sync`). 3. Any difference between the temp copy and the committed catalog fails ("catalog out of date — sync in Xcode and commit"). 4. On the committed catalog, every locale in the config's `locales` list needs a `translated` unit for every key, including each plural and device variation. 5. `stale` keys fail. Keys marked `extractionState: manual` are exempt from staleness but still need translations | Comparing a temp copy means the gate can't pass by repairing the catalog itself. Needs a build, so it runs in the PR tier, never in the edit tier |
+| AI-generated look ("slop") | `ios/copy-emoji` and `ios/copy-exclamation` on the committed String Catalogs, using the same `copyTells` as web (section 7.2) | Separate from the String Catalog gate: it reads the committed `.xcstrings` file, which already holds the auto-extracted keys, so it needs no build and runs in every tier, the edit tier included. It reads every locale's string values, including plural, device and substitution variations, and skips keys with `shouldTranslate: false` |
 | Accessibility (rendered) | `XCUIApplication().performAccessibilityAudit(for: .all)` (Xcode 15+/iOS 17+) in a UI test that opens every component state: contrast, Dynamic Type, element detection, hit region, element description, clipped text, traits. The izzy-ds issue handler **records every issue** to a JSON report and lets the test pass; `check` then applies the one izzy-ds baseline | Nothing is suppressed inside the test, so "fixed" and "hidden" never look alike |
 | 44 × 44 pt targets | **izzy-ds UI-test helper**: for actionable elements only, check that the frame is at least 44 × 44 pt. Actionable means buttons, links, switches, sliders, steppers, segmented controls, text fields and pickers, elements with the button trait, and custom controls registered by an accessibility identifier prefix (`ds.control.`) | `isHittable` only means XCTest can tap a point, so checking every hittable element would flag static content. Apple doesn't document the `.hitRegion` audit's threshold, so it isn't relied on for 44 pt |
 | Pseudo-languages | UI tests launched with `-NSDoubleLocalizedStrings YES` (expansion), `-NSForceRightToLeftWritingDirection YES` and `-AppleTextDirection YES` (RTL), `-NSShowNonLocalizedStrings YES` (unlocalised strings shout), via `XCUIApplication.launchArguments`; real locales via `-AppleLanguages "(fr)"` | `xcodebuild -testLanguage` doesn't accept pseudo-languages |
@@ -391,6 +408,7 @@ Verified 2026-10-26.
 |---|---|---|
 | Closed token set (section 5.2) | **izzy-ds custom detekt rule set** (syntax tree, no type resolution needed): the use rule (arguments to `Modifier.padding`, `size`, `height`, `width`, `background`, `border`, `clip`, `shadow`, and `color`/`fontSize`/`style` parameters of text and surface composables must be `Ds*` registry properties or locals initialised from them) and the declaration rule (no `Color(0x…)`, `.dp`, `.sp` or `TextStyle` values with raw numbers outside generated files) | Nothing existing catches these: Android Lint's `HardcodedText` covers XML only; slackhq/compose-lints 1.6 and mrmans0n/compose-rules 0.6.8 have no hard-coded-value rules; detekt's `ForbiddenImport`/`MagicNumber` are too blunt. Only generated files are exempt; the generated Material 3 theme counts as generated |
 | Hard-coded UI strings (`Text("…")`) | Same custom detekt rule set: string literals passed to text-bearing composables fail unless they come from `stringResource`/`pluralStringResource` | XML layouts keep Android Lint's `HardcodedText` |
+| AI-generated look ("slop") | `android/copy-emoji` and `android/copy-exclamation` on the string resources (`res/values*/strings*.xml`), using the same `copyTells` as web (section 7.2) | It reads `<string>`, and the `<item>`s of `<plurals>` and `<string-array>`, with nested text included and Android escapes decoded. It skips strings marked `translatable="false"` and the generated pseudo-locales |
 | Compose correctness | slackhq `compose-lint-checks` 1.6.1 (e.g. `ComposeM2Api` bans Material 2) and mrmans0n `compose-rules` for detekt | Optional packs, enabled by `adopt` when Compose is detected |
 | Baseline | None at the tool level. izzy-ds runs Android Lint and detekt without their `baseline` files, and collects every ATF result into the izzy-ds report, so every finding reaches the one izzy-ds baseline (section 7.5) | Teams that already have Lint or detekt baselines get them imported into the izzy-ds baseline during `adopt`. How ATF results are captured without failing the test early (a result handler, or catching and recording the exception) is confirmed during the Android build; either way nothing is dropped |
 | detekt version | Target detekt 1.23.8 (stable) now, with the rule set written so the 2.0 rule API migration is contained in one module | 2.0 is still alpha and changes the rule API |
@@ -435,7 +453,7 @@ A component or screen is done when:
 
 1. `izzy-ds check` passes (no new findings). *Enforced in CI.*
 2. Its spec exists and matches (section 6.4), including the tokens the code actually uses. *Enforced in CI.*
-3. impeccable `harden` has run (i18n and edge cases), then `audit` (web) or `audit.native` (iOS/Android) with no P0 or P1 findings, then `polish`, then one last `audit` after polish's edits. These are LLM reviews, so CI can't run them. The skill writes a **review attestation** to `.izzy-ds/reviews/<spec>.json`. It records the commands run, the date, the impeccable version, the P0/P1 counts, and a digest of the reviewed context:
+3. impeccable `harden` has run (i18n and edge cases), then `audit` (web) or `audit.native` (iOS/Android) with no P0 or P1 findings, then the unslop review, then `polish`, then one last `audit` after polish's edits. The **unslop review** runs the kit's `skills/izzy-ds/unslop.md`. It fixes only what the review found, without redesigning the screen, inside the brand that DESIGN.md describes, and puts anything larger in the report as a suggestion. These are LLM reviews, so CI can't run them. The skill writes a **review attestation** to `.izzy-ds/reviews/<spec>.json`. It records the commands run, the date, the impeccable version, the P0/P1 counts, and a digest of the reviewed context:
    - the component's spec
    - the foundations specs
    - `PRODUCT.md` and `DESIGN.md`
@@ -444,7 +462,7 @@ A component or screen is done when:
    - the resolved values of the tokens it references
    - the attestations of its `built-from` children
 
-   Translation files are deliberately left out. Copy changes are covered by the mechanical i18n checks (the pseudo-locale pass, the String Catalog gate, renders in every real locale) and by human PR review. Including them would make every review stale on each copy edit. Draft specs need no attestation.
+   Translation files are deliberately left out. Copy changes are covered by the mechanical i18n and copy checks (the pseudo-locale pass, the String Catalog gate, renders in every real locale, and `web/copy-emoji`, `web/copy-exclamation`, `ios/copy-emoji`, `ios/copy-exclamation`, `android/copy-emoji` and `android/copy-exclamation`) and by human PR review. Including them would make every review stale on each copy edit. Draft specs need no attestation.
    - Any later change to that context makes the attestation stale.
    - An attestation is a claim by the agent, not proof the review ran. The accountable step is human. izzy-ds keeps a kit-managed block in `CODEOWNERS`, regenerated by `build` (home) and `sync` (consumer). It covers:
      - `tokens/`, `specs/` and `.izzy-ds/reviews/`
@@ -470,10 +488,10 @@ While building:
 - impeccable's craft floor applies to every UI edit, and its detector hook reports on web files.
 - The izzy-ds hook runs the edit tier (section 7.1) on edited Swift and Kotlin files. It runs only in repos the developer has trusted (section 9.6), uses the project's pinned `izzy-ds` from its lockfile (never `npx …@latest`), and never runs project build code.
 - v1 ships that hook for Claude Code and Codex, which both have post-edit hooks. Cursor and other agents rely on the AGENTS.md rules and CI.
-- Never edit generated files (`dist/`, DESIGN.md frontmatter, `.impeccable/design.json`).
+- Never edit generated files (`tokens-dist/`, DESIGN.md frontmatter, `.impeccable/design.json`).
 - `/impeccable document` edits DESIGN.md prose only.
 
-Before calling anything done: section 7.6.
+Before calling anything done: section 7.6, including the unslop review.
 
 The `izzy-ds` skill carries the longer playbooks (init, adopt, new component, token change, migration wave) and calls the CLI for every mechanical step.
 
@@ -481,7 +499,9 @@ The `izzy-ds` skill carries the longer playbooks (init, adopt, new component, to
 
 Decided: a **CLI for the repeatable steps and a skill for the decisions**. Entry is either the command or one line pasted into any agent:
 
-> Set up izzy-ds in this project: run `npx izzy-ds@0.1.0 init` and follow its instructions.
+> Set up izzy-ds in this project: run `npx --prefix=/ izzy-ds@0.1.0 init` and follow its instructions.
+
+(`--prefix=/`: npm looks for no local project, so the version named is fetched from the registry or npm's cache, never an izzy-ds already in or around the checkout. Every npx fallback the CLI prints has this form, with `--root <the project root>`.)
 
 The README always shows the **exact current version**, never `@latest`, so the prompt someone copies runs the code that was released and reviewed.
 
@@ -490,14 +510,15 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 **Plan, then apply.** Every command that writes (`init`, `adopt`, `sync`, `update`, `migrate`, `remove`) first produces a plan and changes nothing:
 
 - **The plan** goes to `.izzy-ds/plan.json`, with a readable diff alongside. It lists every file to create or modify, every dependency install (including the exact impeccable install command and the hooks it adds), every agent-config change, and every collision with existing files.
-- **Apply** (`izzy-ds apply`) runs only after the user approves the plan. The agent shows the diff and asks.
+- **Apply** (`izzy-ds apply --plan <digest>`, the form `init` and `sync` print, naming the plan whose diff the user read) runs only after the user approves the plan. The agent shows the diff and asks. An apply given `--plan` applies that plan only: a plan another planning run wrote meanwhile is refused.
 - **Collisions** (an existing `AGENTS.md`, `CLAUDE.md`, `.swiftlint.yml`, `detekt.yml` or stylelint/ESLint config) are merged into marked sections or reported as conflicts. They are never overwritten.
 - **Safe to interrupt:** apply stages its writes, keeps a journal, rolls back a partial failure, and is idempotent, so re-running it after an interruption finishes the job without duplicating anything.
+- **Finishing another user's apply:** an interrupted apply is finished only as the uid that began it. When another uid's is pending, izzy-ds prints the command that finishes it as that uid (`sudo -u <name> env XDG_CONFIG_HOME=<folder> env -C / npx --prefix=/ izzy-ds@<version> --root <root> apply --rollback`, or the `sudo` / `setpriv` form). It starts in `/`, so no `node_modules/.bin` of the checkout runs as that uid. `env -C` exists in GNU coreutils (8.28 and later) and in macOS/BSD `env`, but not in busybox, so this way out needs GNU or BSD `env`: Alpine hosts are out of scope for 0.1. Windows gets no sudo way out.
 
 ### 9.1 New project — `izzy-ds init`
 
 1. Detect platforms (`package.json`, Xcode project / `Package.swift`, Gradle) and installed agents. Read-only.
-2. Plan: impeccable at the version pinned in `compat.json` (`npx impeccable@<x.y.z> install -y --providers=<agents> --scope=project`, the flags verified against impeccable 4.7.0), the `izzy-ds` skill from the CLI's own package (so the skill and CLI versions always match), the managed AGENTS.md / CLAUDE.md block, and `izzy-ds` as a pinned dev dependency. Apply after approval.
+2. Plan: impeccable at the version pinned in `compat.json` (`npx impeccable@<x.y.z> install -y --providers=<agents> --scope=project`, the flags verified against impeccable 4.7.0). The pin is the installer's version: it downloads the current skill bundle, which is a different version, so apply records the bundle version it read from the installed skill files, per agent, in `.izzy-ds/manifest.json`, and later checks compare the files on disk with that record, never with the pin, the `izzy-ds` skill from the CLI's own package (so the skill and CLI versions always match), the managed AGENTS.md / CLAUDE.md block, and `izzy-ds` as a pinned dev dependency. Apply after approval.
 3. The skill runs impeccable `init` → `PRODUCT.md` (platforms, locales, accessibility level), then sets up the brand: designed with impeccable's new-work flow, or imported from an existing brand file.
 4. Plan and apply: `tokens/`, built outputs and DESIGN.md, `specs/foundations/`, lint configs, state galleries, the CI workflow and the CODEOWNERS entry. Every platform starts at `strict`.
 5. One component (Button) goes through the full loop on every detected platform to prove the checks run.
@@ -515,8 +536,10 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 | Class | Examples | Who changes it |
 |---|---|---|
 | Project-owned | `tokens/**`, `specs/**` in a home, `PRODUCT.md`, DESIGN.md prose, `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, app source | The team (and its agents). The kit changes these only through an approved plan, and only for the reasons in the table below. |
-| Generated | `dist/**`, `dist/registry.json`, DESIGN.md frontmatter, the `.impeccable/design.json` header and `extensions`, `specs/index.md`, and in consumers `.izzy-ds/home/**` | Only `izzy-ds build` (home) or `izzy-ds sync` (consumer). Never edited by hand; CI fails if stale or if digests don't match. The sidecar's `components` and `narrative` are project-owned: impeccable's `document` writes them, `build` preserves them, and freshness ignores them, the same split as DESIGN.md's frontmatter and prose. |
+| Generated | `tokens-dist/**`, `tokens-dist/registry.json`, DESIGN.md frontmatter, the `.impeccable/design.json` header and `extensions`, `specs/index.md`, and in consumers `.izzy-ds/home/**` | Only `izzy-ds build` (home) or `izzy-ds sync` (consumer). Never edited by hand; CI fails if stale or if digests don't match. The sidecar's `components` and `narrative` are project-owned: impeccable's `document` writes them, `build` preserves them, and freshness ignores them, the same split as DESIGN.md's frontmatter and prose. |
 | Kit-managed | lint rule packs, the detekt rules JAR, Swift test-kit package, CI workflow, hook config, skill, the AGENTS.md / CLAUDE.md block, galleries' kit files | `izzy-ds update`. Tracked with checksums in `.izzy-ds/manifest.json`; a locally modified file is shown as a conflict, never overwritten. |
+
+Removing generated files trusts nothing a pull request can edit. `tokens-dist/registry.json` is committed, so a listed file no longer generated is removed only when its real path lies in `tokens-dist/` it carries the kit's marker (the `/* Generated by izzy-ds ` banner) and, where `tokens-dist/artifact.json` recorded a digest for the path, its bytes still hash to that digest, so a hand edit under the banner is kept (the setup plan's build replaces a listed file in `tokens-dist/` only on that digest where one is recorded, the banner counting only for a path with none); any other listed file is reported for a person to delete, never removed, and stays listed under the registry's `orphans` while it exists, so every later build and check reports it again (an `orphans` entry is only ever reported). The web token outputs write no header, so their orphans are always reported. The DESIGN.md mirror is never removed.
 
 **Integration edits** are the small changes the kit makes inside project-owned files to wire itself in: an Xcode package reference, a Gradle `includeBuild`, the gallery's entry line, `devDependencies`, an i18n config entry for the pseudo-locale. Each one is recorded in `.izzy-ds/journal.json` with its exact before/after, so `remove` can undo it.
 
@@ -537,7 +560,7 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 
 Decided: v1 supports both one repo for every platform and separate repos per platform. IZZY's own projects already do both (one repo with an Astro site and an iOS app; separate iOS-only repos).
 
-- A **home** holds `tokens/`, `specs/`, `PRODUCT.md` and `DESIGN.md`, and builds the token outputs for every platform in its config's `outputs` list: its own platforms plus those its consumers need. It checks only the platforms it builds itself. Each release is a git tag (`izzy-ds-home@<semver>`) whose tree contains a **home artifact** under `dist/`:
+- A **home** holds `tokens/`, `specs/`, `PRODUCT.md` and `DESIGN.md`, and builds the token outputs for every platform in its config's `outputs` list: its own platforms plus those its consumers need. It checks only the platforms it builds itself. Each release is a git tag (`izzy-ds-home@<semver>`) whose tree contains a **home artifact** under `tokens-dist/`:
   - the canonical token inputs (DTCG files and resolver)
   - the registry and the built outputs for every platform
   - `specs/` and `specs/index.md`
@@ -551,7 +574,7 @@ Decided: v1 supports both one repo for every platform and separate repos per pla
   3. refuses any file outside the artifact's allowed list
   4. writes the artifact to `.izzy-ds/home/`, the generated class
 - **What consumers check:**
-  - Freshness means verifying digests, not rebuilding. Only the home rebuilds tokens.
+  - Freshness means verifying digests, not rebuilding. Only the home rebuilds tokens. A consumer's freshness is one unit, `core:freshness:home-artifact`, which verifies the home `izzy-ds sync` mounted against the pinned artifact's digests; a home it can't verify fails it, so a consumer's check doesn't pass.
   - Consumers run spec integrity, source rules and rendered rules for their own platforms.
   - The agent reads `PRODUCT.md`, `DESIGN.md` and specs from `.izzy-ds/home/`.
 - **A single repo is both**: home and consumer in one place, with no sync step.
@@ -580,6 +603,8 @@ The kit writes code and config into other people's repos and runs commands autom
 - Every output language has its own escaping (CSS identifiers and strings, Swift and Kotlin identifiers and string literals, XML, YAML, JSON, Markdown). Generated code never pastes raw token or spec text.
 - Token, spec and home data can never supply executable config: no hook commands, scripts, plugin paths or tool arguments come from them.
 - Threat model: hostile or mistaken repo *content* (committed symlinks, crafted paths and config) is in scope. It is refused before any write or `mkdir`, because the kit checks the deepest existing ancestor first. A concurrent process running as the same user is out of scope, since it already has the user's privileges; Node has no `*at()` or directory-handle APIs, so the pathname re-checks are best effort.
+- What that means for `apply`, `sync` and `build`: they are safe against any state of the checkout that is there when the command starts, and against any state a stopped or killed run left behind. A change another process or person makes to the checkout while the command runs (a save, a branch switch, an install, a file or folder swapped in) is outside that guarantee, so don't edit the checkout, switch branches or run an install in it during an apply. izzy-ds adds no lock, retry or extra re-check against such a change.
+- What `apply --rollback` counts as the apply's own write after a stop: a file that holds exactly the bytes the plan writes, at a step the apply had marked as being written when it stopped, counts as the apply's own write: `izzy-ds apply --rollback` puts that file back as it was before the apply and names its path, even when a person saved those same bytes there while the apply was stopped. izzy-ds can't tell the two apart, and no order of marker and write removes the doubt (marking after the write would leave the apply's own write behind after a rollback); the bytes stay in the plan and its diff (ruling on Codex pass 5 U1-1, U2-1, U4-1).
 
 **Running commands**
 
@@ -619,7 +644,7 @@ Source: the IZZY Agency website (Astro, `izzy.agency`), which today has a `token
 The example shows:
 
 - `examples/izzy/tokens`: IZZY's brand in DTCG, with two appearances.
-  - **Dark** is the site's existing palette, plus one fix. The site's field border `#2e3148` is 1.54:1 against the page, below WCAG 1.4.11's 3:1, so a control-border token `#626a8a` (3.52:1) is added. `#2e3148` stays the divider colour.
+  - **Dark** is the site's existing palette, plus one fix. The site's field border `#2e3148` is 1.54:1 against the page, below WCAG 1.4.11's 3:1, so a control-border token `#626a8a` (3.70:1 on the page, 3.52:1 on raised surfaces) is added. `#2e3148` stays the divider colour.
   - **Light** is option "B · Daylight terminal", chosen by IZZY on 2026-10-26:
     - page `#eceef5`, card `#ffffff`, divider `#cfd3e3`
     - text `#101219`, body `#2e3148`, muted `#555c76`, link `#7d5800`
@@ -657,6 +682,7 @@ izzy-ds/
     ios/                 Swift checker (swift-syntax) + IzzyDSTestKit Swift package
     android/             detekt rules (built to a JAR) + Compose test kit
   skills/izzy-ds/        SKILL.md + playbooks (init, adopt, component, token change, wave)
+  plugins/izzy-ds/       Claude Code plugin: manifest, per-edit hook, a script-made copy of skills/izzy-ds/
   templates/             AGENTS.md block, CI workflows, spec templates, foundations
   examples/izzy/         section 10
   docs/                  this design, guides
@@ -667,12 +693,12 @@ izzy-ds/
 
 - **npm**: package `izzy-ds`; `npx izzy-ds …`. First version published by hand; afterwards only from GitHub Actions via trusted publishing (OIDC, npm ≥ 11.5.1, Node ≥ 22.14.0), with provenance, and the package set to "require 2FA and disallow tokens".
 - **Skill**: `skills/izzy-ds/SKILL.md` (frontmatter `name`, `description`) ships inside the npm package, and `init` installs that copy, so the skill always matches the CLI version. The same folder is also found by `npx skills add IZZY-Agency/izzy-ds` (vercel-labs/skills, Node ≥ 22.20) for Claude Code, Codex, Cursor and the other agents it supports. That route is documented as a convenience: it tracks the repo, not a pinned release.
-- **Claude Code plugin**: optional extra route. The repo hosts `.claude-plugin/marketplace.json`; the `izzy-ds` plugin bundles the skill and the native per-edit hook, and declares impeccable's own plugin as a dependency (`{ "name": "impeccable", "marketplace": "impeccable" }`, with `allowCrossMarketplaceDependenciesOn: ["impeccable"]` in our marketplace), so impeccable is installed from its source, never copied. `claude plugin validate --strict` runs in CI.
+- **Claude Code plugin**: optional extra route. The repo hosts `.claude-plugin/marketplace.json`, whose `izzy-ds` entry points at `./plugins/izzy-ds`. That folder holds only what the plugin bundles, the skill and the native per-edit hook, so the example's brand assets and fonts never ship in it. Its skill is a copy of `skills/izzy-ds/` made by a script, and a hygiene test fails when the two differ. `skills/izzy-ds/` stays the one source, read by npm and `npx skills add`. There is no symlink, because Claude Code skips links that leave the plugin folder when it installs from a local path. The plugin declares impeccable's own plugin as a dependency (`{ "name": "impeccable", "marketplace": "impeccable" }`, with `allowCrossMarketplaceDependenciesOn: ["impeccable"]` in our marketplace), so impeccable is installed from its source, never copied. `claude plugin validate --strict` runs in CI.
 - **Native adapters**: delivered by the CLI as kit-managed files, tracked by checksum, so v1 needs no Swift Package Index, Maven Central namespace or signing pipeline:
   - iOS: the Swift checker as a **prebuilt macOS binary** (arm64 and x86_64), built and digested in izzy-ds's own CI and run from the installed npm package; SwiftLint config with the custom rules; and the test helpers (44 pt check, audit issue recorder, snapshot matrix, gallery) as a local Swift package under `.izzy-ds/ios/`.
   - Android: the detekt rule set as a **prebuilt JAR**, built and checksummed in izzy-ds's own CI and shipped inside the npm package. The edit-tier hook uses it with detekt-cli, and Gradle loads the same file as a `detektPlugins` dependency, so the edit tier never compiles anything. The Compose test helpers ship as a Gradle included build under `.izzy-ds/android/`, used only by CI and local test runs.
   - Publishing them as packages is a later step if teams ask for it.
-- **Compatibility manifest**: each izzy-ds release ships `compat.json` with the exact tested versions of impeccable, Style Dictionary, `@google/design.md`, stylelint and its plugins, ESLint plugins, SwiftLint, detekt and Roborazzi. `init` and `update` install those versions, and `check` and `doctor` report any mismatch as an `error`. Upgrading anything is an explicit, reviewable `update` plan. The Claude Code plugin pins impeccable where the plugin system allows; otherwise `doctor` reports the mismatch.
+- **Compatibility manifest**: each izzy-ds release ships `compat.json` with the exact tested versions of impeccable, Style Dictionary, `@google/design.md`, stylelint and its plugins, ESLint plugins, SwiftLint, detekt and Roborazzi. `init` and `update` install those versions, and `check` and `doctor` report any mismatch as an `error`. For impeccable the compared value is the recorded bundle, not the pin (§9.1 step 2): `init` (its wire plan) reports it today, and `doctor` will; `check` does not. Drift from the record is an `error` naming both versions (a plan note starting `error: `, printed as an error line), and an unrecorded install is a note; a SKILL.md with no readable version counts as unrecorded with no record and as drift with one. Each names the repair, `<cli> init [--package-dir <dir>] --agents <agent>`. Upgrading anything is an explicit, reviewable `update` plan. The Claude Code plugin pins impeccable where the plugin system allows; otherwise `doctor` reports the mismatch.
 - **Versioning**: semver for the kit. The spec format and token-build output carry their own schema versions (`spec: izzy-ds/component@1`). `migrate` upgrades them; `doctor` reports when it's needed.
 
 ### 12.1 Release order
@@ -690,7 +716,11 @@ Decided by IZZY: the repo stays private until IZZY has reviewed everything. Only
 
 ## 13. Licensing and credits
 
-- izzy-ds is MIT. It depends on, and never copies, Apache-2.0 projects (impeccable, Style Dictionary, Google's DESIGN.md tooling). Installing them as dependencies carries no Apache obligations; if any of their files or text is ever bundled, that part ships with the Apache-2.0 licence, a statement of changes, and their NOTICE text (Style Dictionary has one; impeccable's `NOTICE.md` credits ehmo's MIT `platform-design-skills` for its iOS/Android references).
+- izzy-ds's code is MIT. It depends on, and never copies, Apache-2.0 projects (impeccable, Style Dictionary, Google's DESIGN.md tooling). Installing them as dependencies carries no Apache obligations; if any of their files or text is ever bundled, that part ships with the Apache-2.0 licence, a statement of changes, and their NOTICE text (Style Dictionary has one; impeccable's `NOTICE.md` credits ehmo's MIT `platform-design-skills` for its iOS/Android references).
+- `skills/izzy-ds/unslop.md` adapts unslop by Damir Sokolovsky. It ships under CC BY 4.0, not MIT, with the credit, the links and a statement of changes at its top. It's the only third-party text the kit includes.
+- Licences, as `CREDITS.md` lists them:
+  - The **npm package** is `MIT AND CC-BY-4.0`. It contains only `dist`, `skills`, `templates`, `native-dist` and `compat.json`, and `skills/izzy-ds/unslop.md` is its one CC BY 4.0 file. `package.json` and the Claude Code plugin's `plugin.json` carry that SPDX expression. The skill's frontmatter is exactly `license: MIT AND CC-BY-4.0`, and the closing credits line of `SKILL.md` names `unslop.md` as CC BY 4.0, with the credit, because `CREDITS.md` isn't copied into projects.
+  - The **repository** is MIT, except `skills/izzy-ds/unslop.md` (CC BY 4.0), the example's IZZY brand assets and copy (© IZZY Agency, outside MIT, sections 10 and 14), and the example's fonts (SIL Open Font License 1.1).
 - Implementing the DESIGN.md format copies no files. Spec text, examples and schema files from that repo are never copied.
 - The W3C Community Final Specification Agreement asks implementers to credit the spec by name and version: "Design Tokens Format Module 2025.10" and "Design Tokens Resolver Module 2025.10".
 - Third-party names are used only to describe compatibility, never to suggest endorsement (Apache-2.0 §6 grants no trademark rights).
@@ -700,6 +730,7 @@ Decided by IZZY: the repo stays private until IZZY has reviewed everything. Only
   - Google Labs — DESIGN.md format and CLI.
   - W3C Design Tokens Community Group — Design Tokens Format Module 2025.10 and Resolver Module 2025.10.
   - Style Dictionary contributors — token compilation.
+  - Damir Sokolovsky — unslop — the AI-tell checklist adapted in `skills/izzy-ds/unslop.md` (CC BY 4.0).
   - Prior art: Buoy, VoltAgent/awesome-design-md, Open Design.
 - Legal confirmation that reusing DESIGN.md's section names and schema shape needs no notice is a question for counsel before v1; the research found no clause requiring one.
 
@@ -708,7 +739,7 @@ Decided by IZZY: the repo stays private until IZZY has reviewed everything. Only
 Made by IZZY:
 
 - Option "DTCG is the source of truth; DESIGN.md generated".
-- Public MIT repo under `IZZY-Agency`, with full credits.
+- Public MIT repo under `IZZY-Agency` (code MIT; the exceptions are in section 13), with full credits.
 - A kit people apply to their own design system, with one example on three platforms.
 - Accessibility and i18n are required, not optional.
 - Install: a CLI for repeatable steps plus a skill for decisions, for new and existing projects.
@@ -719,6 +750,7 @@ Made by IZZY:
 - The example content is IZZY's own (services list), with no client names; the copy is © IZZY and outside MIT.
 - The web example is Astro; React is covered by the kit's own tests.
 - `adopt` runs on the izzy.agency site after 0.1, as separate work.
+- unslop is adopted as checks plus a review step (2026-11-01).
 
 Calls made by Claude (open to change):
 
@@ -734,7 +766,7 @@ Calls made by Claude (open to change):
 - State galleries per platform (section 6.3), proposed as diffs; stage 4 reports "not run" without one.
 - Fixtures never invent content: pseudo-locales from real strings; edge-case inputs only in test code.
 - Hard-coded strings on web are caught by a pseudo-locale render pass, so any web framework is covered; source linters are an extra.
-- impeccable reviews are recorded as attestations over the full reviewed context; CI requires a fresh one for shared components; CODEOWNERS plus branch protection is the accountable step.
+- impeccable reviews, and alongside them the kit's own unslop review, are recorded as attestations over the full reviewed context; CI requires a fresh one for shared components; CODEOWNERS plus branch protection is the accountable step.
 
 Calls made after the Codex review (2026-10-26):
 

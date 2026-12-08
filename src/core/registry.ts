@@ -1,5 +1,6 @@
-// The registry: every token with its platform names, written to dist/registry.json by the generators (Plan 0 Task 7).
+// The registry: every token with its platform names, written to tokens-dist/registry.json by the generators (Plan 0 Task 7).
 import { z } from 'zod';
+import { OUTPUT_DIR } from './layout.js';
 import { isValidTokenName, type DtcgType, type PlatformNames } from './names.js';
 import { isRepoPath, readTextSafe } from './safe-fs.js';
 import type { Platform } from './types.js';
@@ -19,9 +20,12 @@ export interface Registry {
   // POSIX paths of the generated files per platform, relative to the registry root
   // (`homeLayout(config).registryRoot`, which is the repo root only for roles 'home' and 'both')
   generated: Record<Platform, string[]>;
+  // Listed outputs izzy-ds build kept and reported because it can't tell it wrote them (PR #14 Codex round 3): each stays
+  // here while its file exists, so every later build and freshness run reports it; an entry is never removed by the build.
+  orphans?: string[];
 }
 
-export const REGISTRY_PATH = 'dist/registry.json';
+export const REGISTRY_PATH = `${OUTPUT_DIR}/registry.json`;
 
 export class RegistryError extends Error {
   constructor(message: string) {
@@ -52,6 +56,7 @@ const registrySchema = z.object({
     ios: z.array(z.string()),
     android: z.array(z.string()),
   }),
+  orphans: z.array(z.string()).optional(),
 });
 
 /**
@@ -60,7 +65,11 @@ const registrySchema = z.object({
  * rejects with a RegistryError naming the entry.
  */
 export async function loadRegistry(root: string): Promise<Registry> {
-  const text = await readTextSafe(root, REGISTRY_PATH);
+  return parseRegistry(await readTextSafe(root, REGISTRY_PATH));
+}
+
+/** The registry in `text` (the contents of REGISTRY_PATH), validated as loadRegistry does: a RegistryError otherwise. */
+export function parseRegistry(text: string): Registry {
   let json: unknown;
   try {
     json = JSON.parse(text);
@@ -84,6 +93,9 @@ export async function loadRegistry(root: string): Promise<Registry> {
       if (!isRepoPath(p)) throw bad(`generated.${platform}.${i}`, p, 'a repo-relative POSIX path');
     });
   }
+  (parsed.data.orphans ?? []).forEach((p, i) => {
+    if (!isRepoPath(p)) throw bad(`orphans.${i}`, p, 'a repo-relative POSIX path');
+  });
   return parsed.data;
 }
 
