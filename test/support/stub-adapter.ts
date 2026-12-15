@@ -11,6 +11,7 @@ export interface StubInit {
   unresolved?: string[]; // the files it reports with a null dependencies()
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
+  sourceReadsTranslations?: true;
 }
 export interface StubAdapter extends Adapter {
   calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[] }[];
@@ -61,5 +62,6 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
     installSteps: async () => [],
   };
   if (init.hosts) adapter.hosts = init.hosts;
+  if (init.sourceReadsTranslations) adapter.sourceReadsTranslations = true;
   return adapter;
 }

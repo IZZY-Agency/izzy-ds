@@ -180,10 +180,14 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     ready = prepared.ready;
     results.push(...prepared.errors);
   }
-  const sourceGlobs = (p: Platform) => config.platforms[p]?.source ?? [];
+  // the files a platform's source stage reads: its `source`, and its `translations` when the adapter says so (R14)
+  const sourceGlobs = (pa: PreparedAdapter) => {
+    const pc = config.platforms[pa.platform];
+    return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
+  };
   const runsStage = (pa: PreparedAdapter, stage: AdapterStage): boolean => {
     if (!has(stage)) return false;
-    if (stage === 'source' && tier === 'edit' && !scope.all) return scope.files.some((f) => matchesAny(f, sourceGlobs(pa.platform)));
+    if (stage === 'source' && tier === 'edit' && !scope.all) return scope.files.some((f) => matchesAny(f, sourceGlobs(pa)));
     return true;
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];

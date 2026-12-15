@@ -32,6 +32,8 @@ export function createIosAdapter(deps: () => IosDeps = defaultIosDeps) {
     optionsSchema: iosOptionsSchema,
     outputOptionsSchema: iosOutputOptionsSchema,
     hosts: ['darwin'],
+    // the copy units read the String Catalogs (`translations`), so an edited catalog runs the source stage at edit (R14)
+    sourceReadsTranslations: true,
     tokenOutput: iosTokenOutput,
     detect: detectIos,
     // only the tools compat.json pins: runCheck makes any other key an error that stops the platform (src/check/run.ts
