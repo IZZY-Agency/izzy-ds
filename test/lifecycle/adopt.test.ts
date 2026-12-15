@@ -34,6 +34,11 @@ import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 import { lifecycleStub, scanNotBuiltStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
+import { iosAdapter } from '../../src/adapters/ios/index.js';
+import { iosInstallSteps } from '../../src/adapters/ios/install/steps.js';
+import { swiftlintConfigYaml } from '../../src/adapters/ios/source/swiftlint-config.js';
+import type { Adapter } from '../../src/core/adapter.js';
+import { deps as iosDeps, fakePkg, tools } from '../adapters/ios/source/support.js';
 
 const DATE = '2026-10-26'; // fakeIO's today()
 const NOW = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
@@ -387,6 +392,23 @@ describe('adopt --level', { timeout: SLOW }, () => {
       await saveManifest(r.root, { version: 1, kit: VERSION, files: { [SWIFTLINT]: { digest: sha256(swiftlintYaml('error')), source: null } }, blocks: {} });
       const plan = await planLevelChange(r.root, { scope: 'ios', to: 'baseline', reason: REASON, date: DATE }, { adapters: [iosStub([])], env: r.env, createdAt: NOW });
       expect(plan.conflicts.map((c) => c.path)).toEqual([SWIFTLINT]);
+    });
+
+    // review codex-1 R16: with `only`, the real install steps plan the SwiftLint config alone, without the installer's other
+    // work: no Xcode project read (this repo has none), no checker, no Xcode, on Linux too
+    it('lowers with the real iOS install steps on Linux, in a repo with no Xcode project, starting nothing (the raise: baseline.test.ts)', async () => {
+      const { exec, calls } = tools();
+      const ios: Adapter = { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, iosDeps(exec, { os: 'linux', env: {}, pkgRoot: fakePkg() })) };
+      for (const [from, to, severity] of [['strict', 'baseline', 'warning'], ['baseline', 'observe', 'warning']] as const) {
+        const on = swiftlintConfigYaml(from === 'strict' ? 'error' : 'warning');
+        const r = repo({ [CONFIG_PATH]: configText({ ios: from }), [SWIFTLINT]: on });
+        await saveManifest(r.root, { version: 1, kit: VERSION, files: { [SWIFTLINT]: { digest: sha256(on), source: null } }, blocks: {} });
+        const plan = await planLevelChange(r.root, { scope: 'ios', to, reason: REASON, date: DATE }, { adapters: [ios], env: r.env, createdAt: NOW });
+        expect(plan.steps.map((s) => ('path' in s ? `${s.kind}:${s.path}` : s.kind))).toEqual(from === 'strict' ? [`integrate:${CONFIG_PATH}`, `create:${SWIFTLINT}`] : [`integrate:${CONFIG_PATH}`]);
+        if (from === 'strict') expect((plan.steps[1] as { contents: string }).contents).toBe(swiftlintConfigYaml(severity));
+        expect(plan.conflicts).toEqual([]);
+      }
+      expect(calls).toEqual([]);
     });
 
     it('never calls the ios adapter for a web level change, and plans only the config without an ios adapter', async () => {

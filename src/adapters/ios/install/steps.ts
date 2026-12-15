@@ -376,8 +376,26 @@ function projectSwiftlintStep(file: string, disk: string | null, parent: string)
   return { kind: 'integrate', path: file, before: disk, after, description: `Inherit izzy-ds's SwiftLint rules in the Xcode build: add \`${line}\`` };
 }
 
-/** The steps that install izzy-ds into an iOS app, in Plan 5 Task 10's order. */
+/** The kit's files that no project read decides, by path, in the plan's order. */
+function ownKitSteps(config: Config): Map<string, PlanStep> {
+  const kit = (p: string, contents: string): [string, PlanStep] => [p, { kind: 'create', path: p, contents, owner: 'kit' }];
+  return new Map([kit(`${TOOLS_PACKAGE_DIR}/Package.swift`, toolsPackageSwift()), kit(KIT_SWIFTLINT, swiftlintConfigYaml(swiftlintSeverity(config.platforms.ios?.level ?? 'observe')))]);
+}
+
+/**
+ * The steps that install izzy-ds into an iOS app, in Plan 5 Task 10's order. With `ctx.only`, just the steps of those
+ * paths (review codex-1 R16): when each is a kit file no project read decides (a level change keeps the SwiftLint config),
+ * without the installer's other work, so no project read, no checker and no Xcode, on any host; else the whole plan's.
+ */
 export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]> {
+  if (ctx.only === undefined) return allSteps(ctx, deps);
+  const wanted = new Set(ctx.only);
+  const own = ownKitSteps(ctx.config);
+  const steps = [...wanted].every((p) => own.has(p)) ? [...own.values()] : await allSteps(ctx, deps);
+  return steps.filter((s) => 'path' in s && wanted.has(s.path));
+}
+
+async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]> {
   const { root, config } = ctx;
   const current = config.platforms.ios;
   const derived = await deriveIosConfig(root, config, current, deps);
@@ -395,10 +413,11 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   // 1. the test kit
   for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint
-  createKit(`${TOOLS_PACKAGE_DIR}/Package.swift`, toolsPackageSwift());
+  const own = ownKitSteps(config);
+  steps.push(own.get(`${TOOLS_PACKAGE_DIR}/Package.swift`)!);
   steps.push({ kind: 'run', command: ['swift', 'package', '--package-path', TOOLS_PACKAGE_DIR, 'resolve'], description: 'Resolve the pinned SwiftLint binary' });
   // 3. the kit's SwiftLint config; a first install starts at observe
-  createKit(KIT_SWIFTLINT, swiftlintConfigYaml(swiftlintSeverity(current?.level ?? 'observe')));
+  steps.push(own.get(KIT_SWIFTLINT)!);
   // 4. the project's SwiftLint config, for the Xcode plugin
   const projectDir = path.posix.dirname(options.project);
   const lintFile = under(projectDir, '.swiftlint.yml');

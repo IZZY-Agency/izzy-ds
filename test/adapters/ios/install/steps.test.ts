@@ -694,9 +694,21 @@ describe('iosInstallSteps without a full Xcode', () => {
     expect(steps.some((s) => s.kind === 'run' && s.command[0] === 'xcodebuild')).toBe(true);
   });
 
-  it("doesn't need Xcode when the caller keeps only the kit's SwiftLint config (a level raise)", async () => {
-    const steps = await iosInstallSteps({ ...ictx(fixtureRepo()), mode: 'adopt', only: [SWIFTLINT_CONFIG] }, noXcode());
-    expect(steps.some((s) => s.kind === 'create' && s.path === SWIFTLINT_CONFIG)).toBe(true);
+  // review codex-1 R16: `only` gives just those paths' steps, with none of the others' work: no project read (this repo has
+  // no Xcode project), no checker, no Xcode, on any host
+  it("plans the kit's SwiftLint config alone for a caller that keeps only it (a level change), starting nothing", async () => {
+    for (const os of ['darwin', 'linux'] as const) {
+      const { exec, calls } = tools();
+      const root = tempDir('izzy-ds-ios-only-');
+      const steps = await iosInstallSteps({ ...ictx(root, { config: iosPlatform({ level: 'strict' }) }), mode: 'adopt', only: [SWIFTLINT_CONFIG] }, noXcode({ exec, os }));
+      expect(steps).toEqual([{ kind: 'create', path: SWIFTLINT_CONFIG, contents: swiftlintConfigYaml('error'), owner: 'kit' }]);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('with `only` naming another path, gives the steps of that path alone', async () => {
+    const steps = await iosInstallSteps({ ...ictx(fixtureRepo()), mode: 'adopt', only: ['FixtureApp/FixtureAppApp.swift', '.gitignore'] }, noXcode());
+    expect(steps.map(label)).toEqual(['integrate FixtureApp/FixtureAppApp.swift', 'managed-block .gitignore']);
   });
 
   it('off macOS, the existing refusal comes first, unchanged', async () => {
