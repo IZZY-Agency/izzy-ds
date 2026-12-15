@@ -12,8 +12,8 @@
 // (8) the temp file is renamed over the leaf. A delete runs (1), (2), the leaf `lstat` (a symlink is refused), the
 // directory re-check and the `unlink`. The directory re-check compares the folder, so a name a volume stores in
 // another Unicode form (HFS+ keeps NFD) still counts as the folder that was checked. A read resolves `rel` inside the
-// root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow and non-blocking, and
-// checks the descriptor is a regular file too.
+// root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow (where the OS has O_NOFOLLOW;
+// not Windows) and non-blocking, and checks the descriptor is a regular file too.
 // `mkdirSafe` makes one folder level the same way: (1), (2), the leaf `lstat` (a symlink is refused), a non-recursive
 // `mkdir`, and the directory re-check (Plan 3 Task 3, round 5); with `place`, under a temp name the caller derives,
 // renamed into place once the caller has its identity (rounds 6 and 7; its documented limit is at mkdirSafe).
@@ -159,7 +159,9 @@ function assertRegularFile(rel: string, st: Stats): void {
 }
 
 // The one read path: `rel` resolved inside the root, checked to be a regular file, then opened read-only, no-follow and
-// non-blocking, checked again on the descriptor, and handed to `read`.
+// non-blocking, checked again on the descriptor, and handed to `read`. No-follow rests on O_NOFOLLOW, which Windows
+// lacks: there a last-component link swapped in after the resolve is followed, and what still holds is the containment
+// of the resolved path and the regular-file checks on the path and on the descriptor.
 async function readContained<T>(root: string, rel: string, read: (fh: FileHandle, abs: string) => Promise<T>): Promise<T> {
   const abs = await resolveInside(root, rel);
   assertRegularFile(rel, await fsp.stat(abs));
@@ -298,17 +300,62 @@ export async function readBytesStable(root: string, rel: string, maxBytes: numbe
 /** readBytesStable, also giving the resolved path that was opened: what a caller that runs the file must run. */
 export async function readBytesStableAt(root: string, rel: string, maxBytes: number): Promise<{ bytes: Uint8Array; tooLarge: boolean; path: string }> {
   return readContained(root, rel, async (fh, abs) => {
-    const before = await fh.stat({ bigint: true });
-    const read = await readCappedFrom(fh, maxBytes);
-    const after = await fh.stat({ bigint: true });
-    const same =
-      before.size === after.size &&
-      before.mtimeNs === after.mtimeNs &&
-      before.ctimeNs === after.ctimeNs &&
-      before.ino === after.ino &&
-      (read.tooLarge || BigInt(read.bytes.length) === after.size);
-    if (!same) throw new UnsafePathError(rel, `${q(rel)} changed while it was read`);
+    const read = await stableRead(fh, rel, async () => {
+      const r = await readCappedFrom(fh, maxBytes);
+      return { ...r, count: r.bytes.length };
+    });
     return { bytes: read.bytes, tooLarge: read.tooLarge, path: abs };
+  });
+}
+
+// The check every stable read makes around its read of the checked descriptor: its size, modification time, change time
+// and inode before and after (ctime because a writer can set mtime back, never ctime; review 2 of PR #67, X06), and,
+// unless the read stopped past its cap, `count` bytes read equal to its size; else the file changed while it was read.
+// `read` is given the size the descriptor had before.
+async function stableRead<T extends { tooLarge: boolean; count: number }>(fh: FileHandle, rel: string, read: (size: bigint) => Promise<T>): Promise<T> {
+  const before = await fh.stat({ bigint: true });
+  const r = await read(before.size);
+  const after = await fh.stat({ bigint: true });
+  const same =
+    before.size === after.size &&
+    before.mtimeNs === after.mtimeNs &&
+    before.ctimeNs === after.ctimeNs &&
+    before.ino === after.ino &&
+    (r.tooLarge || BigInt(r.count) === after.size);
+  if (!same) throw new UnsafePathError(rel, `${q(rel)} changed while it was read`);
+  return r;
+}
+
+// What digestStable reads at once: the most it holds of a file, whatever the file's size.
+const DIGEST_CHUNK = 1024 * 1024;
+
+/**
+ * The sha256 (`sha256:<hex>`, the string sha256() gives for the same bytes) of a file of any size up to `maxBytes`,
+ * computed as a stream: read through the one checked descriptor (readContained: contained, a regular file, non-blocking,
+ * and opened without following a link where the OS has O_NOFOLLOW; on Windows, which lacks it, a last-component link
+ * swapped in after the resolve is followed, and the containment and regular-file checks still hold) in pieces of at most 1 MiB, never from one buffer of the file's size, with
+ * readBytesStable's check around the read (stableRead), so a file that changed while it was read is UnsafePathError and
+ * never a digest. A file whose descriptor is larger than `maxBytes` is `tooLarge` with that size and isn't read at all;
+ * one that grows past it during the read stops one byte past it (and changed while it was read). The trust store
+ * digests a resolver's executables this way (a detekt-cli JAR is 85 MB, a JDK's lib/modules 134 MB).
+ */
+export async function digestStable(root: string, rel: string, maxBytes: number): Promise<{ digest: string; size: number; tooLarge: false } | { tooLarge: true; size: number }> {
+  return readContained(root, rel, async (fh) => {
+    const r = await stableRead(fh, rel, async (size) => {
+      if (size > BigInt(maxBytes)) return { tooLarge: true as const, size: Number(size), count: 0 };
+      const hash = createHash('sha256');
+      const piece = Buffer.alloc(Math.min(maxBytes + 1, DIGEST_CHUNK));
+      let n = 0;
+      while (n <= maxBytes) {
+        const { bytesRead } = await fh.read(piece, 0, Math.min(piece.length, maxBytes + 1 - n), n);
+        if (bytesRead === 0) break;
+        hash.update(piece.subarray(0, bytesRead));
+        n += bytesRead;
+      }
+      if (n > maxBytes) return { tooLarge: true as const, size: Math.max(Number((await fh.stat({ bigint: true })).size), n), count: n };
+      return { tooLarge: false as const, digest: `sha256:${hash.digest('hex')}`, size: n, count: n };
+    });
+    return r.tooLarge ? { tooLarge: true, size: r.size } : { digest: r.digest, size: r.size, tooLarge: false };
   });
 }
 
