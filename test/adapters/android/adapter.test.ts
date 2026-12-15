@@ -1,0 +1,75 @@
+// The registered Android adapter (Plan 6 Task 11): what each command reaches through the registry.
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { androidAdapter } from '../../../src/adapters/android/index.js';
+import { androidTrustExecutables } from '../../../src/adapters/android/trust.js';
+import { adapters } from '../../../src/adapters/index.js';
+import { loadCompat } from '../../../src/core/compat.js';
+import { parseConfig } from '../../../src/core/config.js';
+import { trustExecutables } from '../../../src/core/trust-executables.js';
+import { tempDir } from '../../helpers/temp.js';
+
+let tmp: string;
+beforeEach(() => {
+  tmp = tempDir('izzy-android-adapter-');
+});
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+function write(rel: string, text: string) {
+  mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+  writeFileSync(join(tmp, rel), text);
+}
+
+// test input: a home config whose Android app turns every optional tool on, so toolVersions names every key it can
+const config = (options: Record<string, unknown>) =>
+  JSON.stringify({
+    version: 1,
+    role: 'home',
+    prefix: 'ds',
+    sourceLocale: 'en',
+    locales: ['en'],
+    a11yLevel: 'AA',
+    core: { level: 'observe' },
+    outputs: ['android'],
+    platforms: { android: { level: 'observe', source: ['android/app/src/main/**/*.kt'], options } },
+  });
+
+describe('the android adapter', () => {
+  it('is registered, and its trust resolver is in trustExecutables', () => {
+    expect(adapters).toContain(androidAdapter);
+    expect(androidAdapter.platform).toBe('android');
+    expect(trustExecutables).toContain(androidTrustExecutables);
+  });
+
+  it('resolves no import closures (dependencies is null)', async () => {
+    expect(await androidAdapter.dependencies({} as never, ['android/app/src/main/kotlin/A.kt'])).toBeNull();
+  });
+
+  it('parses {} with every default, and the output options default to auto role maps', () => {
+    expect(androidAdapter.optionsSchema.safeParse({}).success).toBe(true);
+    expect(androidAdapter.outputOptionsSchema.parse({})).toMatchObject({ colorScheme: 'auto', typography: 'auto', shapes: 'auto' });
+  });
+
+  it('every key toolVersions returns is pinned in the shipped compat.json (an unpinned key stops the platform)', async () => {
+    write('.izzy-ds/config.json', config({ composeRules: true, composeLints: true }));
+    const keys = Object.keys(await androidAdapter.toolVersions(tmp));
+    expect(keys.length).toBeGreaterThan(0);
+    const pinned = (await loadCompat()).tools;
+    expect(keys.filter((k) => !Object.hasOwn(pinned, k))).toEqual([]);
+    expect(keys).toEqual(expect.arrayContaining(['java', 'detekt', 'detekt-2', 'gradle', 'compose-rules', 'compose-rules-2', 'compose-lint-checks']));
+  });
+
+  it('token usage reads Kotlin files only, and a file that is not Kotlin maps to []', async () => {
+    write('android/app/src/main/kotlin/A.kt', 'val p = DsSpace.inlineMd\n'); // test input
+    write('android/app/src/main/res/font/a.ttf', 'not a font'); // test input
+    const registry = {
+      tokens: [{ name: 'space.inline.md', type: 'dimension', tier: 'semantic', names: { android: 'DsSpace.inlineMd', web: '--ds-space-inline-md', ios: 'DsSpace.inlineMd' }, aliases: [] }],
+    };
+    const ctx = { root: tmp, config: parseConfig(config({})), registry } as never;
+    expect(await androidAdapter.tokenUsage(ctx, ['android/app/src/main/kotlin/A.kt', 'android/app/src/main/res/font/a.ttf'])).toEqual({
+      'android/app/src/main/kotlin/A.kt': ['space.inline.md'],
+      'android/app/src/main/res/font/a.ttf': [],
+    });
+  });
+});
