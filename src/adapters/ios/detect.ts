@@ -195,6 +195,47 @@ function skipGroup(tokens: Token[], i: number, open: string, close: string): num
  * Whether Swift source declares `@main` on a type that conforms to `App` (or `SwiftUI.App`) in its declaration, and
  * doesn't import Capacitor (Capacitor's iOS template is a SwiftUI App around its web view: not a SwiftUI app to check).
  */
+/** Whether a type's inheritance clause, from the token after its `:`, names `App` (or `SwiftUI.App`) before its body. */
+function clauseNamesApp(tokens: Token[], j: number): boolean {
+  for (; j < tokens.length && !isPunct(tokens[j], '{') && !(tokens[j]!.kind === 'word' && tokens[j]!.text === 'where'); j++) {
+    if (tokens[j]!.kind === 'word' && (tokens[j]!.text === 'App' || tokens[j]!.text === 'SwiftUI.App')) return true;
+  }
+  return false;
+}
+
+/**
+ * Positive evidence that Swift source's entry is no SwiftUI App: its `@main` type is a class whose own clause doesn't
+ * name `App`, and no extension in the source gives that class `App` (an app delegate: UIKit, React Native, Flutter).
+ * Anything else, including no `@main` it can read, is false: setup asks the checker instead (Task 11 coordinator ruling:
+ * an explicit --platforms ios never rests on detection's rule).
+ */
+export function mainIsNonAppClass(text: string): boolean {
+  const tokens = tokenize(text, true);
+  let name: string | null = null;
+  for (let i = 0; i + 1 < tokens.length && name === null; i++) {
+    if (!isPunct(tokens[i], '@') || tokens[i + 1]!.kind !== 'word' || tokens[i + 1]!.text !== 'main') continue;
+    let j = i + 2;
+    for (;;) { // further attributes and modifiers before the declaration
+      const t = tokens[j];
+      if (isPunct(t, '@') && tokens[j + 1]?.kind === 'word') j = skipGroup(tokens, j + 2, '(', ')');
+      else if (t?.kind === 'word' && MODIFIERS.has(t.text)) j += 1;
+      else break;
+    }
+    if (tokens[j]?.kind !== 'word' || tokens[j]!.text !== 'class' || tokens[j + 1]?.kind !== 'word') return false;
+    const declared = tokens[j + 1]!.text;
+    j = skipGroup(tokens, j + 2, '<', '>');
+    if (isPunct(tokens[j], ':') && clauseNamesApp(tokens, j + 1)) return false;
+    name = declared;
+  }
+  if (name === null) return false;
+  for (let i = 0; i + 2 < tokens.length; i++) {
+    if (tokens[i]!.kind !== 'word' || tokens[i]!.text !== 'extension' || tokens[i + 1]!.kind !== 'word' || tokens[i + 1]!.text !== name) continue;
+    const j = skipGroup(tokens, i + 2, '<', '>');
+    if (isPunct(tokens[j], ':') && clauseNamesApp(tokens, j + 1)) return false;
+  }
+  return true;
+}
+
 export function declaresSwiftUiApp(text: string): boolean {
   const tokens = tokenize(text, true);
   for (let i = 0; i + 1 < tokens.length; i++) {
@@ -211,10 +252,7 @@ export function declaresSwiftUiApp(text: string): boolean {
     }
     if (tokens[j]?.kind !== 'word' || !TYPE_KINDS.has(tokens[j]!.text) || tokens[j + 1]?.kind !== 'word') continue;
     j = skipGroup(tokens, j + 2, '<', '>');
-    if (!isPunct(tokens[j], ':')) continue;
-    for (j += 1; j < tokens.length && !isPunct(tokens[j], '{') && !(tokens[j]!.kind === 'word' && tokens[j]!.text === 'where'); j++) {
-      if (tokens[j]!.kind === 'word' && (tokens[j]!.text === 'App' || tokens[j]!.text === 'SwiftUI.App')) return true;
-    }
+    if (isPunct(tokens[j], ':') && clauseNamesApp(tokens, j + 1)) return true;
   }
   return false;
 }

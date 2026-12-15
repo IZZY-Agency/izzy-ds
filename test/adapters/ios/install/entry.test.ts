@@ -141,19 +141,39 @@ describe('entryEdit', () => {
   });
 
   // Task 11 real run: `init --scaffold --platforms ios` on a UIKit app said to add the modifier "to the root view inside
-  // its WindowGroup", which a UIKit app hasn't. An entry that is no SwiftUI App (declaresSwiftUiApp, detection's rule) is
-  // refused as not a SwiftUI app, on any host, before the checker runs. The entry is Xcode 27.0's UIKit template.
-  it('refuses an entry that is no SwiftUI App as not a SwiftUI app, with no WindowGroup advice, and spawns nothing', async () => {
-    const uikit = readFileSync(path.join(import.meta.dirname, '../../../fixtures/ios/detect/entries/uikit-appdelegate.swift'), 'utf8');
-    for (const os of ['darwin', 'linux'] as const) {
-      const root = repoWith({ 'App/AppDelegate.swift': uikit });
-      const { exec, calls } = checker({});
-      const err = await refusal(entryEdit(root, OPTIONS, ['App/AppDelegate.swift'], deps(exec, { os })));
-      expect(err.file).toBe('App/AppDelegate.swift');
-      expect(err.message).toContain('is not a SwiftUI app');
-      expect(err.message).toContain('UIKit');
-      expect(err.message).not.toContain('WindowGroup');
-      expect(calls).toEqual([]);
+  // its WindowGroup", which a UIKit app hasn't. Only positive evidence refuses it as not a SwiftUI app (coordinator ruling:
+  // an explicit --platforms ios never rests on detection's rule): its @main type is a class whose own clause doesn't name
+  // App, and no extension in the file gives it App. On any host, before the checker runs. The entries are the real
+  // UIKit, React Native and Flutter templates (test/fixtures/ios/detect/entries/README.md).
+  const entry = (name: string) => readFileSync(path.join(import.meta.dirname, '../../../fixtures/ios/detect/entries', name), 'utf8');
+
+  it('refuses an app delegate class entry as not a SwiftUI app, with no WindowGroup advice, and spawns nothing', async () => {
+    for (const name of ['uikit-appdelegate.swift', 'react-native-appdelegate.swift', 'flutter-appdelegate.swift']) {
+      for (const os of ['darwin', 'linux'] as const) {
+        const root = repoWith({ 'App/AppDelegate.swift': entry(name) });
+        const { exec, calls } = checker({});
+        const err = await refusal(entryEdit(root, OPTIONS, ['App/AppDelegate.swift'], deps(exec, { os })));
+        expect(err.file, name).toBe('App/AppDelegate.swift');
+        expect(err.message, name).toContain('is not a SwiftUI app');
+        expect(err.message, name).not.toContain('WindowGroup');
+        expect(err.message, name).not.toContain('Capacitor');
+        expect(calls, name).toEqual([]);
+      }
+    }
+  });
+
+  // Detection leaves Capacitor out, but its template's entry is a SwiftUI App, and an App given by an extension is one
+  // too: both go to the checker, whose answer decides, as before.
+  it('asks the checker about a Capacitor App and an App declared in an extension', async () => {
+    const ext = 'import SwiftUI\n@main struct FixtureApp {}\nextension FixtureApp: App { var body: some Scene { WindowGroup { ContentView() } } }\n'; // test input
+    for (const text of [entry('capacitor-app.swift'), ext]) {
+      const root = repoWith({ 'App/FixtureApp.swift': text });
+      const { exec, calls } = checker({ 'App/FixtureApp.swift': { version: 2, found: false, importOffset: 0, galleryImported: false, modifierApplied: false, modifierOffset: 0, message: 'test input: the checker\'s answer' } });
+      const err = await refusal(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec)));
+      expect(err.message).not.toContain('is not a SwiftUI app');
+      expect(err.message).toContain("test input: the checker's answer");
+      expect(err.message).toContain(GALLERY_MODIFIER);
+      expect(calls).toHaveLength(1);
     }
   });
 
