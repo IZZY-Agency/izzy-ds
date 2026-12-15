@@ -78,6 +78,25 @@ private let caseB = "import SwiftUI\n// \u{00C9}cran d'accueil\n@main struct Fix
         }
     }
 
+    // Review L03: the walk goes through a parenthesised expression with exactly one unlabelled element, and never into a
+    // function's arguments, a labelled element or a tuple of several.
+    @Test func theModifierWalkGoesThroughParentheses() throws {
+        let wrapped = [
+            "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { (ContentView().izzyDSGallery(IzzyGalleryStates.self)).padding() } } }\n",
+            "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { ((ContentView().izzyDSGallery(IzzyGalleryStates.self))).padding().tint(.red) } } }\n",
+        ]
+        for text in wrapped { #expect(try entry(text).modifierApplied, "\(text)") }
+        let not: [(String, String)] = [
+            ("a function's argument", "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { wrap(ContentView().izzyDSGallery(X.self)).padding() } } }\n"),
+            ("a labelled element", "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { (v: ContentView().izzyDSGallery(X.self)).padding() } } }\n"),
+            ("a tuple of two", "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { (ContentView().izzyDSGallery(X.self), 1).padding() } } }\n"),
+        ]
+        for (name, text) in not {
+            let r = try entry(text)
+            #expect(r.found && !r.modifierApplied, "\(name)")
+        }
+    }
+
     @Test func refusesEveryOtherShape() throws {
         let shapes: [(String, String)] = [
             ("two statements", "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { let x = 1\n V(x) } } }\n"),

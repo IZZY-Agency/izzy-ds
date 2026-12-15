@@ -76,7 +76,8 @@ private func lineAfter(_ decl: ImportDeclSyntax) -> (Int, String?) {
     return (at, nil)
 }
 
-/// Whether the root view's own modifier chain calls `.izzyDSGallery(` (its arguments are not looked into).
+/// Whether the root view's own modifier chain calls `.izzyDSGallery(` (its arguments are not looked into; parentheses
+/// around one unlabelled element are, review L03).
 private func carriesGallery(_ view: ExprSyntax) -> Bool {
     var current: ExprSyntax? = view
     while let e = current {
@@ -88,6 +89,10 @@ private func carriesGallery(_ view: ExprSyntax) -> Bool {
             current = member.base
         } else if let unwrap = e.as(ForceUnwrapExprSyntax.self) {
             current = unwrap.expression
+        } else if let paren = e.as(TupleExprSyntax.self), paren.elements.count == 1, let only = paren.elements.first, only.label == nil {
+            // review L03: `(view.izzyDSGallery(…)).padding()`: a parenthesised expression of exactly one unlabelled
+            // element is that element (a function's arguments are never entered: a call steps to its callee's base)
+            current = only.expression
         } else {
             return false
         }

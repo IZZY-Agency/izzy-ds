@@ -132,11 +132,11 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
     expect(again.map(label)).toEqual(['run swift', 'run xcodebuild']);
   }, 60 * MINUTES);
 
-  // Review L02, with the real checker: whether a file declares the gallery registry is the checker's answer from the
-  // syntax tree. The sync project is installed, then its files are changed
+  // Review L02, L03, with the real checker: whether a file declares the gallery registry is the checker's answer from the
+  // syntax tree, and the modifier walk goes through parentheses. The sync project is installed, then its files are changed
   // as a developer might (test inputs); a re-run plans no file step (only the two runs, which the setup and update
   // planners drop when no file step goes with them).
-  it('L02: the real checker tells a registry from its uses', async () => {
+  it('L02, L03: the real checker tells a registry from its uses, and reads a wired root view in parentheses', async () => {
     const root = tempDir('izzy-ds-ios-registry-e2e-');
     cpSync('test/fixtures/ios/install/sync', root, { recursive: true });
     mkdirSync(path.join(root, '.izzy-ds'));
@@ -155,6 +155,9 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
 
     // the modifier call written over several lines is not a second registry
     writeFileSync(entryFile, wired.replace('ContentView().izzyDSGallery(IzzyGalleryStates.self)', 'ContentView()\n                .izzyDSGallery(\n                    IzzyGalleryStates.self\n                )'));
+    expect((await plan()).map(label)).toEqual(['run swift', 'run xcodebuild']);
+    // the wired root view in parentheses, with a modifier after them, is wired
+    writeFileSync(entryFile, wired.replace('ContentView().izzyDSGallery(IzzyGalleryStates.self)', '(ContentView().izzyDSGallery(IzzyGalleryStates.self)).padding()'));
     expect((await plan()).map(label)).toEqual(['run swift', 'run xcodebuild']);
     // a commented-out registry at its path declares none: refused, not reused
     writeFileSync(entryFile, wired);
