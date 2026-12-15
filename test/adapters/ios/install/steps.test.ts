@@ -284,10 +284,23 @@ describe('deriveIosConfig', () => {
       expect(got.options.catalogBuilds).toEqual([{ scheme: 'FixtureApp QA', destination: 'generic/platform=iOS Simulator' }]);
     });
 
-    it('no shared scheme, or only one for another target: the target\'s name (the scheme Xcode makes itself)', async () => {
+    it('no shared scheme, or only one of another name for another target: the target\'s name (the scheme Xcode makes itself)', async () => {
+      const none = fixtureRepo();
+      rmSync(path.join(none, SCHEMES), { recursive: true }); // test input
+      expect((await derive(none)).options.scheme).toBe('FixtureApp');
+      const other = fixtureRepo();
+      writeFileSync(path.join(other, SCHEMES, 'Other.xcscheme'), shared(other).replaceAll('A10000000000000000000001', 'A100000000000000000000F9')); // test input
+      rmSync(path.join(other, SCHEMES, 'FixtureApp.xcscheme'));
+      expect((await derive(other)).options.scheme).toBe('FixtureApp');
+    });
+
+    // Review L07: the fallback is the target's name; a shared scheme of that name that builds another target is not it
+    it('the target\'s name taken by a shared scheme that does not build the target: the fallback is refused, naming that scheme', async () => {
       const root = fixtureRepo();
       writeFileSync(path.join(root, SCHEMES, 'FixtureApp.xcscheme'), shared(root).replaceAll('A10000000000000000000001', 'A100000000000000000000F9')); // test input
-      expect((await derive(root)).options.scheme).toBe('FixtureApp');
+      const err = await derive(root).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toMatch(/shared scheme "FixtureApp".*does not build the target FixtureApp.*platforms\.ios\.options\.scheme/s);
     });
 
     // Review L08: a scheme file is checked by fast-xml-parser's validator and must hold a Scheme element before its build

@@ -252,6 +252,11 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   if (scheme === undefined) {
     if (building.length > 1) throw refuse('scheme', `several shared schemes of ${project} build the target ${appTarget} (${building.join(', ')})`);
     scheme = building[0] ?? appTarget;
+    // review L07: the fallback is the scheme Xcode makes for the target, unless a shared scheme of that name builds another
+    const taken = building.length === 0 ? schemes.find((sc) => sc.name === scheme) : undefined;
+    if (taken !== undefined) {
+      throw refuse('scheme', `no shared scheme of ${project} builds the target ${appTarget}, and the shared scheme ${JSON.stringify(scheme)} does not build the target ${appTarget}, so it is not the scheme Xcode would make for it`);
+    }
   } else {
     const named = schemes.find((sc) => sc.name === scheme);
     if (named !== undefined && !named.builds.has(appTargetId)) throw refuse('scheme', `the shared scheme ${JSON.stringify(scheme)} of ${project} does not build the target ${appTarget}`);
