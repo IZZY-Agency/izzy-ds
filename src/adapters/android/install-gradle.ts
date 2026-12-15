@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { kotlinIdentifier, kotlinString } from '../../core/escape.js';
 import { AndroidInstallError } from './install-io.js';
-import { accessorOf, moduleOf, type Catalog } from './install-catalog.js';
+import { accessorOf, moduleOf, versionOf, type Catalog } from './install-catalog.js';
 import { KIT_ID, unreadable } from './install-project.js';
 import { blocksNamed, closeOf, dialectOf, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, type Block, type Dialect, type Token } from './gradle-script.js';
 
@@ -26,7 +26,11 @@ const eolOf = (text: string): string => {
   const nl = text.indexOf('\n');
   return nl > 0 && text[nl - 1] === '\r' ? '\r\n' : '\n';
 };
-const lineStart = (text: string, offset: number): number => text.lastIndexOf('\n', offset - 1) + 1;
+// The start of the line holding `offset`; on the first line, after a byte-order mark (which stays at byte zero).
+const lineStart = (text: string, offset: number): number => {
+  const at = text.lastIndexOf('\n', offset - 1) + 1;
+  return at === 0 && text.charCodeAt(0) === 0xfeff ? 1 : at;
+};
 const startsLine = (text: string, t: Token): boolean => /^[ \t]*$/.test(text.slice(lineStart(text, t.start), t.start));
 const indentOf = (text: string, offset: number): string => /^[ \t]*/.exec(text.slice(lineStart(text, offset)))![0];
 const unitFor = (indent: string): string => (indent.includes('\t') ? '\t' : '    ');
@@ -116,15 +120,13 @@ export function planSettings(file: string, text: string, tokens: Token[], kitDir
   const eol = eolOf(text);
   const inserts: Insert[] = [];
   if (block !== undefined) {
+    // right after the `{`: a comment on its line stays after the new line; an empty or one-line block is opened over
+    // several lines (what followed the `{` goes on the next line)
     const open = tokens[block.open]!;
-    const after = tokens[block.open + 1]!;
-    const nl = text.indexOf('\n', open.end);
-    if (nl < 0 || after.line <= open.line || text.slice(open.end, nl).includes('/*')) {
-      throw new AndroidInstallError(file, `${file}, line ${open.line}: the pluginManagement block does not end its first line with \`{\`, so izzy-ds cannot add a line to it safely. Make this change by hand: ${byHand}`);
-    }
     const first = tokens[block.open + 1]!;
-    const indent = first.line > open.line && block.close !== block.open + 1 && startsLine(text, first) ? indentOf(text, first.start) : indentOf(text, tokens[block.nameAt]!.start) + unitFor(indentOf(text, open.start));
-    inserts.push({ at: nl + 1, text: `${indent}${statement}${eol}` });
+    const nameIndent = indentOf(text, tokens[block.nameAt]!.start);
+    const indent = first.line > open.line && block.close !== block.open + 1 && startsLine(text, first) ? indentOf(text, first.start) : nameIndent + unitFor(indentOf(text, open.start));
+    inserts.push({ at: open.end, text: `${eol}${indent}${statement}${first.line === open.line ? `${eol}${nameIndent}` : ''}` });
   } else {
     let k = 0;
     while (k < tokens.length) {
@@ -139,9 +141,9 @@ export function planSettings(file: string, text: string, tokens: Token[], kitDir
     if (k >= tokens.length) {
       inserts.push({ at: text.length, text: (text === '' || text.endsWith('\n') ? '' : eol) + piece });
     } else {
+      // before the first statement's line, or (a comment before it on its line) right before its first token
       const t = tokens[k]!;
-      if (!startsLine(text, t)) throw new AndroidInstallError(file, `${file}, line ${t.line}: the first statement does not start its line, so izzy-ds cannot put a pluginManagement block before it. Make this change by hand: add a \`pluginManagement { }\` block holding \`${statement}\` at the top of ${file}.`);
-      inserts.push({ at: lineStart(text, t.start), text: piece });
+      inserts.push({ at: startsLine(text, t) ? lineStart(text, t.start) : t.start, text: piece });
     }
   }
   const after = splice(text, inserts);
@@ -179,8 +181,9 @@ export interface ModuleInput {
   izzyDs: { tokensDir: string; renderMatrix: string; packageDir: string }; // module-relative paths
 }
 
-function onlyBlock(file: string, tokens: Token[], name: string, byHand: string): Block {
+function onlyBlock(file: string, tokens: Token[], name: string, byHand: string, missing?: string): Block {
   const top = blocksNamed(tokens, name).filter((b) => b.topLevel);
+  if (top.length === 0 && missing !== undefined) throw new AndroidInstallError(file, missing);
   if (top.length !== 1) {
     throw new AndroidInstallError(file, `${file}: found ${top.length} top-level \`${name} { }\` blocks, and izzy-ds edits a build file only where there is exactly one (a plugin applied another way, or in a block of another kind, it cannot place safely). The install is refused whole, never half: ${byHand}`);
   }
@@ -190,8 +193,13 @@ function onlyBlock(file: string, tokens: Token[], name: string, byHand: string):
 /** The module's namespace: the one literal `namespace` of its one top-level `android { }` block. */
 export function namespaceOf(file: string, tokens: Token[], byHand: string): { namespace: string; line: number } {
   const android = blocksNamed(tokens, 'android').filter((b) => b.topLevel);
+  const write = dialectOf(file) === 'kotlin' ? 'namespace = "<your package>"' : "namespace = '<your package>'";
   const fail = (why: string) =>
-    new AndroidInstallError(file, `${file}: ${why}. izzy-ds needs the module's namespace as one plain string to name the gallery's package, and does not guess it. Write \`namespace = "<your package>"\` directly in the \`android { }\` block of ${file}, or ${byHand}`);
+    new AndroidInstallError(
+      file,
+      `${file}: ${why}. izzy-ds needs the module's namespace as one plain string to name the gallery's package, and does not guess it. ` +
+        `If a convention plugin sets the namespace, repeat the value it sets in the module: write \`${write}\` directly in the \`android { }\` block of ${file} (add the block if there is none); Gradle takes it as the same setting, and the convention stays where it is. Or ${byHand}`,
+    );
   if (android.length !== 1) throw fail(`found ${android.length} top-level \`android { }\` blocks`);
   const found: Token[] = [];
   for (const [a, b] of statementsOf(tokens, android[0]!)) {
@@ -226,19 +234,33 @@ const exactKit = (tokens: Token[], a: number, b: number): number | null => {
 interface Bom {
   x: string; // the source text of the BOM expression
   block: Block;
+  line: number;
+  coords: { module: string; version: string | null } | null; // null: izzy-ds cannot read which BOM it is
 }
 
-function composeBoms(input: ModuleInput): { boms: Bom[]; present: Set<string> } {
+const COMPOSE_BOM = 'androidx.compose:compose-bom';
+
+// The coordinates of a platform(...) argument: a literal `group:name[:version]`, or a library of the readable libs catalog.
+function coordsOf(x: Token[], libs: Catalog | null): Bom['coords'] {
+  if (x.length === 1 && x[0]!.kind === 'string') {
+    const v = x[0]!.value;
+    if (v === null || v === undefined) return null;
+    const parts = v.split(':');
+    return parts.length < 2 ? null : { module: parts.slice(0, 2).join(':'), version: parts[2] ?? null };
+  }
+  if (libs === null || x[0]?.text !== 'libs' || x.some((t, i) => (i % 2 === 0 ? t.kind !== 'ident' : t.text !== '.'))) return null;
+  const accessor = x.filter((_, i) => i % 2 === 0).slice(1).map((t) => t.text).join('.');
+  const entry = [...(libs.tables.libraries?.entries() ?? [])].find(([key]) => accessorOf(key) === accessor);
+  const module = entry === undefined ? null : moduleOf(entry[1]);
+  return entry === undefined || module === null ? null : { module, version: versionOf(libs, entry[1]).text };
+}
+
+// The Compose BOMs of the implementation dependencies (the app's), and every platform(...) of the instrumented tests'
+// that is a Compose BOM or can't be read (it might be one).
+function composeBoms(input: ModuleInput): { boms: Bom[]; tests: Bom[] } {
   const { tokens, text, libs } = input;
   const boms: Bom[] = [];
-  const present = new Set<string>();
-  const isCompose = (x: Token[]): boolean => {
-    if (x.length === 1 && x[0]!.kind === 'string') return x[0]!.value?.startsWith('androidx.compose:compose-bom') ?? false;
-    if (libs === null || x[0]?.text !== 'libs' || x.some((t, i) => (i % 2 === 0 ? t.kind !== 'ident' : t.text !== '.'))) return false;
-    const accessor = x.filter((_, i) => i % 2 === 0).slice(1).map((t) => t.text).join('.');
-    const entry = [...(libs.tables.libraries?.entries() ?? [])].find(([key]) => accessorOf(key) === accessor);
-    return entry !== undefined && moduleOf(entry[1]) === 'androidx.compose:compose-bom';
-  };
+  const tests: Bom[] = [];
   for (const block of blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel)) {
     for (const [a, b] of statementsOf(tokens, block)) {
       const name = tokens[a]!.text;
@@ -249,36 +271,57 @@ function composeBoms(input: ModuleInput): { boms: Bom[]; present: Set<string> } 
       if (close > b) continue;
       const x = tokens.slice(p + 2, close);
       if (x.length === 0) continue;
-      const source = text.slice(x[0]!.start, x.at(-1)!.end);
-      const key = x.map((t) => t.text).join(' ');
-      if (name === 'androidTestImplementation') present.add(key);
-      else if (isCompose(x) && !boms.some((m) => m.x.replace(/\s+/g, '') === source.replace(/\s+/g, ''))) boms.push({ x: source, block });
+      const bom: Bom = { x: text.slice(x[0]!.start, x.at(-1)!.end), block, line: tokens[a]!.line, coords: coordsOf(x, libs) };
+      if (name === 'androidTestImplementation') {
+        if (bom.coords === null || bom.coords.module === COMPOSE_BOM) tests.push(bom);
+      } else if (bom.coords?.module === COMPOSE_BOM && !boms.some((m) => m.x.replace(/\s+/g, '') === bom.x.replace(/\s+/g, ''))) boms.push(bom);
     }
   }
-  return { boms, present };
+  return { boms, tests };
+}
+
+const sameBom = (a: Bom, b: Bom): boolean =>
+  a.x.replace(/\s+/g, '') === b.x.replace(/\s+/g, '') || (a.coords !== null && b.coords !== null && a.coords.version !== null && a.coords.module === b.coords.module && a.coords.version === b.coords.version);
+const coordsText = (b: Bom): string => (b.coords === null ? 'izzy-ds cannot read which BOM it is' : `${b.coords.module}${b.coords.version === null ? ', its version unread' : `:${b.coords.version}`}`);
+
+// The four settings of the izzyDs block, as the install writes them.
+function izzySettings(d: Dialect, paths: ModuleInput['izzyDs'], namespace: string): { name: string; line: string; path: boolean }[] {
+  const q = (s: string) => quote(d, s);
+  return [
+    { name: 'tokensDir', line: `tokensDir.set(layout.projectDirectory.dir(${q(paths.tokensDir)}))`, path: true },
+    { name: 'renderMatrix', line: `renderMatrix.set(layout.projectDirectory.file(${q(paths.renderMatrix)}))`, path: true },
+    { name: 'previewPackages', line: d === 'kotlin' ? `previewPackages.set(listOf(${q(namespace)}))` : `previewPackages.set([${q(namespace)}])`, path: false },
+    { name: 'packageDir', line: `packageDir.set(layout.projectDirectory.dir(${q(paths.packageDir)}))`, path: true },
+  ];
 }
 
 function izzyBlock(d: Dialect, eol: string, paths: ModuleInput['izzyDs'], namespace: string): string {
-  const q = (s: string) => quote(d, s);
-  const lines =
-    d === 'kotlin'
-      ? [
-          'izzyDs {',
-          `    tokensDir.set(layout.projectDirectory.dir(${q(paths.tokensDir)}))`,
-          `    renderMatrix.set(layout.projectDirectory.file(${q(paths.renderMatrix)}))`,
-          `    previewPackages.set(listOf(${q(namespace)}))`,
-          `    packageDir.set(layout.projectDirectory.dir(${q(paths.packageDir)}))`,
-          '}',
-        ]
-      : [
-          'izzyDs {',
-          `    tokensDir.set(layout.projectDirectory.dir(${q(paths.tokensDir)}))`,
-          `    renderMatrix.set(layout.projectDirectory.file(${q(paths.renderMatrix)}))`,
-          `    previewPackages.set([${q(namespace)}])`,
-          `    packageDir.set(layout.projectDirectory.dir(${q(paths.packageDir)}))`,
-          '}',
-        ];
-  return lines.join(eol) + eol;
+  return ['izzyDs {', ...izzySettings(d, paths, namespace).map((s) => `    ${s.line}`), '}'].join(eol) + eol;
+}
+
+/**
+ * An installed izzyDs block, read on a later run (never edited: it is the developer's): a setting the kit needs that
+ * is missing, or a path that is not the one the install writes now, is a `next` line with the exact line to write.
+ */
+function izzyBlockNext(input: ModuleInput, block: Block, namespace: string): string[] {
+  const { file, text, tokens } = input;
+  const d = dialectOf(file);
+  const next: string[] = [];
+  const statements = statementsOf(tokens, block);
+  for (const want of izzySettings(d, input.izzyDs, namespace)) {
+    const found = statements.filter(([a]) => tokens[a]!.text === want.name);
+    if (found.length === 0) {
+      next.push(`${file}, line ${tokens[block.nameAt]!.line}: the izzyDs block does not set ${want.name}, which the kit needs. izzy-ds never edits that block: add the line \`${want.line}\` to it.`);
+      continue;
+    }
+    if (!want.path) continue;
+    const key = lexGradle(want.line, d).map((t) => t.text).join(' ');
+    for (const [a, b] of found) {
+      if (tokens.slice(a, b + 1).map((t) => t.text).join(' ') === key) continue;
+      next.push(`${file}, line ${tokens[a]!.line}: izzyDs.${want.name} is \`${text.slice(tokens[a]!.start, tokens[b]!.end)}\`, not the path the install writes now. izzy-ds never edits the izzyDs block: if the kit should read the path the config gives, write \`${want.line}\` there.`);
+    }
+  }
+  return next;
 }
 
 /** The module's build file with the plugin, the izzyDs block and the instrumented tests' BOM, or null when all are there. */
@@ -288,7 +331,14 @@ export function planModule(input: ModuleInput): ModulePlan {
   const pluginLine = dialect === 'kotlin' ? `id("${KIT_ID}")` : `id '${KIT_ID}'`;
   const byHand = `in ${file}, add \`${pluginLine}\` to the \`plugins { }\` block, add an \`izzyDs { }\` block (tokensDir, renderMatrix, previewPackages, packageDir; see the kit's guide), and add \`androidTestImplementation(platform(<your Compose BOM>))\` to \`dependencies { }\`.`;
   const { namespace } = namespaceOf(file, tokens, byHand);
-  const plugins = onlyBlock(file, tokens, 'plugins', byHand);
+  const block = `plugins {\n    ${pluginLine}\n}`;
+  const plugins = onlyBlock(
+    file,
+    tokens,
+    'plugins',
+    byHand,
+    `${file} has no top-level \`plugins { }\` block (its plugins are applied another way, such as apply(plugin = …)), and izzy-ds adds the kit's plugin only to one. Add this block at the top of ${file} (after a buildscript block, if there is one, and before every other statement), then run the install again:\n\n${block}\n\nThe install is refused whole, never half.`,
+  );
   const eol = eolOf(text);
   const inserts: Insert[] = [];
   const next: string[] = [];
@@ -300,9 +350,7 @@ export function planModule(input: ModuleInput): ModulePlan {
     if (s !== null) own = s;
   }
   if (own === null) {
-    const close = tokens[plugins.close]!;
-    if (!startsLine(text, close)) throw new AndroidInstallError(file, `${file}, line ${close.line}: the closing brace of the plugins block is not on a line of its own, so izzy-ds cannot add a line before it safely. The install is refused whole, never half: ${byHand}`);
-    inserts.push({ at: lineStart(text, close.start), text: `${blockIndent(text, tokens, plugins)}${pluginLine}${eol}` });
+    inserts.push(beforeClose(text, tokens, plugins, pluginLine, eol));
   }
 
   // 2. izzyDs
@@ -313,22 +361,30 @@ export function planModule(input: ModuleInput): ModulePlan {
   }
   if (izzyMentions.length === 0) {
     inserts.push({ at: text.length, text: `${text.endsWith('\n') ? '' : eol}${eol}${izzyBlock(dialect, eol, input.izzyDs, namespace)}` });
+  } else {
+    next.push(...izzyBlockNext(input, izzyBlocks[0]!, namespace));
   }
 
   // 3. the instrumented tests' BOM
-  const { boms, present } = composeBoms(input);
+  const { boms, tests } = composeBoms(input);
   if (boms.length > 1) {
     throw new AndroidInstallError(file, `${file}: found ${boms.length} different Compose BOMs in the implementation dependencies (${boms.map((b) => b.x).join(', ')}), and izzy-ds will not pick one. Keep one BOM, or add \`androidTestImplementation(platform(<the one the app uses>))\` by hand.`);
   }
-  if (boms.length === 0) {
+  const others = boms.length === 1 ? tests.filter((t) => !sameBom(t, boms[0]!)) : tests;
+  if (tests.length > 0) {
+    // a test BOM is there: the same one is enough; another one, or one izzy-ds can't read, is the developer's to settle
+    if (boms.length === 1) {
+      for (const t of others) {
+        next.push(`${file}, line ${t.line}: \`androidTestImplementation(platform(${t.x}))\` is already there (${coordsText(t)}), not the app's Compose BOM (${coordsText(boms[0]!)}): izzy-ds left it as it is and added none. Check that the instrumented tests use the Compose BOM the app uses.`);
+      }
+    }
+  } else if (boms.length === 0) {
     next.push(`${file}: izzy-ds found no Compose BOM in the implementation dependencies, so it did not add \`androidTestImplementation(platform(<the app's Compose BOM>))\`. Add it to the dependencies block: without it an emulator run fails with the kit's message naming it.`);
   } else {
     const bom = boms[0]!;
-    if (!present.has(tokensKey(dialect, bom.x))) {
-      const close = tokens[bom.block.close]!;
-      if (!startsLine(text, close)) throw new AndroidInstallError(file, `${file}, line ${close.line}: the closing brace of the dependencies block is not on a line of its own, so izzy-ds cannot add a line before it safely. The install is refused whole, never half: ${byHand}`);
+    {
       const line = dialect === 'kotlin' ? `androidTestImplementation(platform(${bom.x}))` : `androidTestImplementation platform(${bom.x})`;
-      inserts.push({ at: lineStart(text, close.start), text: `${blockIndent(text, tokens, bom.block)}${line}${eol}` });
+      inserts.push(beforeClose(text, tokens, bom.block, line, eol));
     }
   }
 
@@ -342,9 +398,13 @@ export function planModule(input: ModuleInput): ModulePlan {
   return { kitOwnToken: ownBefore, namespace, planned: { after, inserts }, next };
 }
 
-// The token key of an expression's source text, as composeBoms keys the instrumented tests' platform(...) statements.
-function tokensKey(dialect: Dialect, source: string): string {
-  return lexGradle(source, dialect).map((t) => t.text).join(' ');
+// A line added as the last statement of a block: before the line of its `}`, or (a `}` that does not start its line, a
+// one-line block) right before the `}`, which then goes on a line of its own.
+function beforeClose(text: string, tokens: Token[], block: Block, line: string, eol: string): Insert {
+  const close = tokens[block.close]!;
+  const indent = blockIndent(text, tokens, block);
+  if (startsLine(text, close)) return { at: lineStart(text, close.start), text: `${indent}${line}${eol}` };
+  return { at: close.start, text: `${eol}${indent}${line}${eol}${indentOf(text, close.start)}` };
 }
 
 function blockIndent(text: string, tokens: Token[], block: Block): string {

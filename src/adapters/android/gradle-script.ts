@@ -68,6 +68,8 @@ class Lexer {
 
   run(): Token[] {
     const s = this.src;
+    const cr = /\r(?!\n)/.exec(s);
+    if (cr !== null) this.fail(cr.index, 'a lone carriage return (CR) ends a line here: izzy-ds reads LF and CRLF line endings only, where it knows what a // comment covers. Convert the file to LF or CRLF line endings');
     if (s.charCodeAt(0) === 0xfeff) this.i = 1;
     if (s.startsWith('#!', this.i)) this.skipLine();
     this.code(null);
@@ -111,6 +113,8 @@ class Lexer {
         this.fail(start, 'a dollar-slashy string ($/…/$): izzy-ds reads no slashy strings');
       } else if (this.dialect === 'groovy' && c === '/') {
         this.fail(start, 'a "/" outside a comment or string: in Groovy it may open a slashy string, which izzy-ds does not read');
+      } else if (this.dialect === 'kotlin' && c === '$' && /^\$+"/.test(s.slice(this.i, this.i + 64))) {
+        this.fail(start, 'a multi-dollar string ($$"…"): izzy-ds does not read Kotlin\'s multi-dollar interpolation, where a "$" before "{" may be text or a template. Write the string without the dollar prefix');
       } else if (IDENT_START.test(c)) {
         let k = this.i + 1;
         while (k < n && IDENT_PART.test(s[k]!)) k++;
@@ -281,11 +285,33 @@ export function closeOf(tokens: readonly Token[], open: number): number {
   throw new Error(`unbalanced ${tokens[open]!.text} at line ${tokens[open]!.line}`); // lexGradle already refused it
 }
 
-/** True when the token at `k` begins a statement: the first token, or after a line break, a `;`, a `{` or a `}`. */
+// A token that, at the end of a line, carries the expression on to the next: a receiver's `.`, an operator, an open
+// bracket or a `,` (an argument position), an annotation's `@`.
+const CONTINUES_AFTER = new Set(['.', ',', '(', '[', '=', '+', '-', '*', '/', '%', '!', '<', '>', '&', '|', '?', ':', '@']);
+// A token that, at the start of a line, continues the expression before it: `.x`, `?.x`, `?: x`, `&& x`, `|| x`.
+const CONTINUES_BEFORE = new Set(['.', '?', '&', '|']);
+
+/**
+ * True when the token at `k` begins a statement: nothing before it continues into it (a receiver `.` or `?.`, also across
+ * a line break and comments, an operator, an argument position), it does not itself continue the expression before it,
+ * and it is the first token, or follows a `;` or a `{`, or a line break. The one rule every edit uses.
+ */
 export function startsStatement(tokens: readonly Token[], k: number): boolean {
   if (k === 0) return true;
+  const t = tokens[k]!;
   const prev = tokens[k - 1]!;
-  return prev.endLine < tokens[k]!.line || (prev.kind === 'punct' && (prev.text === ';' || prev.text === '{' || prev.text === '}'));
+  if (t.kind === 'punct' && CONTINUES_BEFORE.has(t.text)) return false;
+  if (prev.kind === 'punct' && CONTINUES_AFTER.has(prev.text)) return false;
+  if (prev.kind === 'punct' && (prev.text === ';' || prev.text === '{')) return true;
+  return prev.endLine < t.line;
+}
+
+/** True when nothing after the token at `k` changes the statement it ends: the file ends, or a statement or block ends next. */
+export function endsStatement(tokens: readonly Token[], k: number): boolean {
+  const next = tokens[k + 1];
+  if (next === undefined) return true;
+  if (next.kind === 'punct' && (next.text === ';' || next.text === '}')) return true;
+  return startsStatement(tokens, k + 1);
 }
 
 export interface Block {
@@ -308,7 +334,9 @@ export function blocksNamed(tokens: readonly Token[], name: string): Block[] {
     const next = tokens[k + 1]!;
     if (t.kind !== 'ident' || t.text !== name || next.text !== '{' || next.kind !== 'punct') continue;
     if (!startsStatement(tokens, k)) continue;
-    out.push({ name, nameAt: k, open: k + 1, close: closeOf(tokens, k + 1), topLevel: t.depth === 0 });
+    const close = closeOf(tokens, k + 1);
+    if (!endsStatement(tokens, close)) continue; // `name { } .x` or `name { } + y`: the block is part of an expression
+    out.push({ name, nameAt: k, open: k + 1, close, topLevel: t.depth === 0 });
   }
   return out;
 }
@@ -335,7 +363,7 @@ export function statementsOf(tokens: readonly Token[], block: Pick<Block, 'open'
       first = -1;
       continue;
     }
-    if (first >= 0 && t.depth === inner && startsStatement(tokens, k) && !(t.kind === 'punct' && (t.text === '.' || t.text === '?'))) {
+    if (first >= 0 && t.depth === inner && startsStatement(tokens, k)) {
       out.push([first, last]);
       first = -1;
     }

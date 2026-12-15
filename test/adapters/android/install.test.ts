@@ -244,17 +244,7 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
   });
 
   describe('shapes it cannot edit safely: the whole install is refused, naming the lines to add by hand', () => {
-    it('a pluginManagement block, a plugins block or a dependencies block that does not end its lines', async () => {
-      const settings = copyFixture();
-      edit(settings, SETTINGS, (s) => s.replace(/pluginManagement \{[^]*?\n\}\n/, 'pluginManagement { repositories { google() } }\n'));
-      expect(await refusal(settings)).toMatch(/android\/settings\.gradle\.kts[^]*includeBuild/);
-      const plugins = copyFixture();
-      edit(plugins, APP, (s) => s.replace(/plugins \{[^}]*\}\n/, 'plugins { alias(libs.plugins.android.application) }\n'));
-      expect(await refusal(plugins)).toMatch(/android\/app\/build\.gradle\.kts[^]*closing brace[^]*plugins/);
-      const deps = copyFixture();
-      edit(deps, APP, (s) => s.replace(/dependencies \{[^]*?\n\}\n/, 'dependencies { implementation(platform(libs.androidx.compose.bom)) }\n'));
-      expect(await refusal(deps)).toMatch(/android\/app\/build\.gradle\.kts[^]*closing brace[^]*dependencies/);
-    });
+    // (one-line pluginManagement, plugins and dependencies blocks are edited since review M04: install-edits.test.ts)
 
     it('a debug manifest with no application end tag, or two', async () => {
       const none = copyFixture();
