@@ -8,7 +8,7 @@ import { loadCompat } from '../../../src/core/compat.js';
 import { kitFiles, renderKitCatalog } from '../../../src/adapters/android/kit-catalog.js';
 import { AndroidInstallError, androidInstallSteps } from '../../../src/adapters/android/install.js';
 import type { PlanStep } from '../../../src/core/seams.js';
-import { androidProjectConfig, applyFileSteps, context, copyFixture, edit, KIT_DIR, read, tempDir, write } from './install-helpers.js';
+import { androidProjectConfig, applyFileSteps, context, copyFixture, edit, GROOVY_FIXTURE, KIT_DIR, read, tempDir, write } from './install-helpers.js';
 
 const SETTINGS = 'android/settings.gradle.kts';
 const APP = 'android/app/build.gradle.kts';
@@ -425,6 +425,20 @@ describe('androidInstallSteps: line endings, byte-order marks, other shapes', ()
     expect(app.after).toContain("    implementation platform('androidx.compose:compose-bom:2026.09.00')\n    androidTestImplementation platform('androidx.compose:compose-bom:2026.09.00')\n}");
     expect(app.after).toContain("izzyDs {\n    tokensDir.set(layout.projectDirectory.dir('../../tokens-dist/android/kotlin'))");
     expect(app.after).toContain("previewPackages.set(['com.example.g'])");
+  });
+});
+
+describe('androidInstallSteps: the Groovy fixture app (a real `gradle help` accepted it as it is)', () => {
+  it('gets the Groovy forms in both files, and a second run changes nothing', async () => {
+    const root = copyFixture(GROOVY_FIXTURE);
+    const list = await steps(root);
+    expect(integrateOf(list, 'android/settings.gradle')?.after).toContain("pluginManagement {\n    includeBuild '../.izzy-ds/android'\n    repositories {");
+    const app = integrateOf(list, 'android/app/build.gradle')!;
+    expect(app.after).toContain("    id 'org.jetbrains.kotlin.plugin.compose'\n    id 'agency.izzy.ds.android'\n}");
+    expect(app.after).toContain("    implementation 'androidx.activity:activity-compose:1.13.0'\n    androidTestImplementation platform('androidx.compose:compose-bom:2026.09.00')\n}");
+    expect(app.after).toContain("previewPackages.set(['com.example.groovy'])");
+    applyFileSteps(root, list);
+    expect(integrates(await steps(root))).toEqual([]);
   });
 });
 

@@ -1,0 +1,18 @@
+// test input: the same project as ../../install-app in Groovy (single-quoted strings, no version catalog)
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'My Groovy App'
+include ':app'

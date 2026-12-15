@@ -9,14 +9,15 @@ import { tempDir as makeTemp } from '../../helpers/temp.js';
 import { androidConfig } from './fixtures.js';
 
 export const FIXTURE = path.join(packageRoot(), 'test/fixtures/android/install-app');
+export const GROOVY_FIXTURE = path.join(packageRoot(), 'test/fixtures/android/install-app-groovy');
 export const KIT_DIR = path.join(packageRoot(), 'native/android/kit');
 
 export const tempDir = (): string => makeTemp('izzy-android-install-'); // removed by the shared helper's own cleanup
 
 /** A copy of the fixture app in a temp folder; returns the repository root. */
-export function copyFixture(): string {
+export function copyFixture(from: string = FIXTURE): string {
   const root = tempDir();
-  cpSync(FIXTURE, root, { recursive: true });
+  cpSync(from, root, { recursive: true });
   rmSync(path.join(root, 'README.md'));
   return root;
 }
