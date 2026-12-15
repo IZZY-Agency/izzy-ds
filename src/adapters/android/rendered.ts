@@ -42,7 +42,7 @@ import {
 } from './render-results.js';
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
-import { KIT_DIR } from './versions.js';
+import { GALLERY_A11Y_SOURCE, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
 
 /** Where the JVM run's folders live: `<RENDERED_CACHE>/<run id>/`, made fresh for each run and removed once read. */
 export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
@@ -57,11 +57,6 @@ export const BUDGET_UNIT = 'android:rendered:budget';
 export const GALLERY_A11Y_TEST = 'agency.izzy.ds.kit.IzzyDsGalleryA11yTest';
 /** The Gradle plugin id that applies the kit's gallery and preview tester (Task 17). */
 export const KIT_PLUGIN_ID = 'agency.izzy.ds.android';
-
-/** The kit's JVM preview tester (Task 22) and emulator test class (Task 24), where the kit installs them. The stage runs
- * Gradle for them by name, so a project whose installed kit lacks the source can only fail inside Gradle. */
-export const PREVIEW_TESTER_SOURCE = 'sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt';
-export const GALLERY_A11Y_SOURCE = 'sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt';
 
 /** Whether the running izzy-ds ships the kit file `rel` (kit-relative), by its own native manifest. */
 async function nativeKitShips(rel: string): Promise<boolean> {

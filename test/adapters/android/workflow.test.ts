@@ -6,7 +6,7 @@ import type { PackageManager } from '../../../src/core/seams.js';
 import { ACTION_PINS } from '../../../src/lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
 import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
-import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
+import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
 
 const PMS: PackageManager[] = ['npm', 'pnpm', 'yarn-classic', 'yarn-berry'];
 type Step = Record<string, unknown>;
@@ -33,10 +33,49 @@ describe('the pins', () => {
   });
 });
 
+describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) => {
+  for (const packageDir of ['.', 'web']) {
+    it(`packageDir ${packageDir}: no KVM step, no emulator, one source-stage command that says what it is not`, () => {
+      const text = renderAndroidWorkflow(pm, packageDir, false);
+      expect(workflowHygieneProblems(text)).toEqual([]);
+      const doc = parse(text) as Record<string, unknown>;
+      expect(doc.on).toEqual({ pull_request: null, push: { branches: ['main'] } });
+      expect(doc.permissions).toEqual({ contents: 'read' });
+      const bin = packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`;
+      const install = ciInstallSteps(pm, packageDir);
+      const steps = stepsOf(text);
+      expect(steps.slice(0, 3)).toEqual([
+        { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
+        { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
+        { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+      ]);
+      expect(steps.slice(3, 3 + install.length)).toEqual(install);
+      expect(steps.slice(3 + install.length)).toEqual([
+        { run: `${bin} tools fetch android` },
+        { name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage source` },
+      ]);
+      expect(SOURCE_ONLY_STEP_NAME).toBe('Source checks (rendered checks for Compose are not in this version)');
+      expect(text).not.toContain(ANDROID_ACTION_PINS.emulatorRunner.uses);
+      expect(text).not.toMatch(/kvm|emulator|--tier \$\{\{/i);
+      expect(text).not.toMatch(/secrets\.|pull_request_target|write|id-token/);
+    });
+  }
+
+  it('pins every action it uses, with its tag, on the same runner and timeout', () => {
+    const text = renderAndroidWorkflow(pm, '.', false);
+    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle]) {
+      expect(text).toContain(`uses: ${pin.uses} # ${pin.tag}\n`);
+    }
+    const job = (parse(text) as { jobs: { android: Record<string, unknown> } }).jobs.android;
+    expect(job['runs-on']).toBe('ubuntu-24.04');
+    expect(job['timeout-minutes']).toBe(60);
+  });
+});
+
 describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
   for (const packageDir of ['.', 'web']) {
     it(`packageDir ${packageDir}: passes the hygiene gate and holds the steps in order`, () => {
-      const text = renderAndroidWorkflow(pm, packageDir);
+      const text = renderAndroidWorkflow(pm, packageDir, true);
       expect(workflowHygieneProblems(text)).toEqual([]);
       const doc = parse(text) as Record<string, unknown>;
       expect(doc.name).toBe('izzy-ds-android');
@@ -69,7 +108,7 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
   }
 
   it('names the tag after every pinned action, holds no secret, no write permission and no pull_request_target', () => {
-    const text = renderAndroidWorkflow(pm, '.');
+    const text = renderAndroidWorkflow(pm, '.', true);
     for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.emulatorRunner]) {
       expect(text).toContain(`uses: ${pin.uses} # ${pin.tag}\n`);
     }
@@ -85,6 +124,6 @@ it('writes the workflow at the path the install creates', () => {
 });
 
 it('refuses a packageDir the core workflow refuses, and quotes one with a space in the run line', () => {
-  expect(() => renderAndroidWorkflow('npm', '../x')).toThrow();
-  expect(() => renderAndroidWorkflow('npm', 'a${{b')).toThrow();
+  expect(() => renderAndroidWorkflow('npm', '../x', true)).toThrow();
+  expect(() => renderAndroidWorkflow('npm', 'a${{b', true)).toThrow();
 });

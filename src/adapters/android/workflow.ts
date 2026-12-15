@@ -28,9 +28,15 @@ export const KVM_STEP = {
   ].join('\n'),
 } as const;
 
+/** The one step of the form without rendered checks: said in its name, so a green job never reads as a full check. */
+export const SOURCE_ONLY_STEP_NAME = 'Source checks (rendered checks for Compose are not in this version)';
+
 const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
 
-export function renderAndroidWorkflow(pm: PackageManager, packageDir: string): string {
+/** `rendered`: whether the kit this workflow is written with ships the preview tester (versions.ts PREVIEW_TESTER_SOURCE).
+ * Without it the job has no emulator to boot and nothing to run on one, so it checks the source stage only: no KVM step, no
+ * emulator runner. The kit's update brings the tester and this file's full form together. */
+export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, rendered: boolean): string {
   const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
   const bin = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
@@ -48,11 +54,16 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string): s
           { uses: ANDROID_ACTION_PINS.setupGradle.uses },
           ...install,
           { run: `${bin} tools fetch android` },
-          { name: KVM_STEP.name, run: KVM_STEP.run },
-          {
-            uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
-            with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER}` },
-          },
+          ...(rendered
+            ? [
+                { name: KVM_STEP.name, run: KVM_STEP.run },
+                {
+                  uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
+                  with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER}` },
+                },
+              ]
+            // the source stage reads the same at both tiers (Lint runs at any tier but edit), so one command serves both triggers
+            : [{ name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage source` }]),
         ],
       },
     },

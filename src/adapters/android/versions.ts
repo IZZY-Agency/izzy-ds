@@ -7,6 +7,10 @@ import { androidOptionsFrom, androidOptionsSchema, type AndroidOptions } from '.
 import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type ExternalTool } from './tools.js';
 
 export const KIT_DIR = '.izzy-ds/android';
+/** The kit's JVM preview tester (Task 22) and emulator test class (Task 24), kit-relative: where the kit installs them.
+ * The rendered stage runs Gradle for them by name, and the CI workflow's emulator job exists only for them. */
+export const PREVIEW_TESTER_SOURCE = 'sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt';
+export const GALLERY_A11Y_SOURCE = 'sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt';
 
 /** The `[versions]` table of a Gradle version catalog: `key = "value"` (either quote style), comments dropped. */
 export function parseVersionCatalog(toml: string): Record<string, string> {

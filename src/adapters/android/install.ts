@@ -28,6 +28,7 @@ import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, 
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
 import { attrsOf, childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
+import { PREVIEW_TESTER_SOURCE } from './versions.js';
 import { ANDROID_WORKFLOW_PATH, renderAndroidWorkflow } from './workflow.js';
 
 export { AndroidInstallError } from './install-io.js';
@@ -423,7 +424,8 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const galleryNext: string[] = [];
   // 1. the kit's files
   const catalogPath = `${KIT_DIR_REL}/gradle/libs.versions.toml`;
-  for (const f of await kitFiles(kitDir)) {
+  const kitList = await kitFiles(kitDir);
+  for (const f of kitList) {
     if (`${KIT_DIR_REL}/${f}` === catalogPath) continue; // rendered below, from compat.json
     const contents = await readTextSafe(kitDir, f);
     steps.push({ kind: 'create', path: `${KIT_DIR_REL}/${f}`, contents, owner: 'kit', source: `native-dist/android/kit/${f}` });
@@ -455,7 +457,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     galleryNext.push(`${unread.join(', ')} ${unread.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unread.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
   }
   // 5. the workflow
-  steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir), owner: 'kit' });
+  steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir, kitList.includes(PREVIEW_TESTER_SOURCE)), owner: 'kit' });
 
   const m = globDir;
   const existing = config.platforms.android;

@@ -1,0 +1,115 @@
+// `izzy-ds update` and the Android CI workflow: the workflow is the kit's own file and has two forms (workflow.ts), chosen
+// by whether the kit the package ships has the preview tester. The same project, once with a package whose kit lacks the
+// tester and once with one that has it: the update that brings the tester plans the full job. Every repo, package and kit
+// here is a labelled test input; the project's Gradle files are test/fixtures/android/install-app.
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { androidInstallSteps } from '../../src/adapters/android/install.js';
+import { kitFiles } from '../../src/adapters/android/kit-catalog.js';
+import { PREVIEW_TESTER_SOURCE } from '../../src/adapters/android/versions.js';
+import { ANDROID_WORKFLOW_PATH, SOURCE_ONLY_STEP_NAME } from '../../src/adapters/android/workflow.js';
+import { CONFIG_PATH } from '../../src/core/config.js';
+import { packageRoot } from '../../src/core/package-root.js';
+import type { InstallContext } from '../../src/core/seams.js';
+import { applyPlan } from '../../src/lifecycle/plan/apply.js';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import type { Plan } from '../../src/lifecycle/plan/types.js';
+import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { planUpdate } from '../../src/lifecycle/update.js';
+import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { tempDir } from '../helpers/temp.js';
+import { copyFixture } from '../helpers/tokens-fixture.js';
+import { lifecycleStub } from './helpers/adapter-stub.js';
+import { fakeRunner } from './helpers/apply-fixture.js';
+
+const SLOW = 120_000;
+const DATE = '2026-12-05'; // test input
+const PLANNED = `${DATE}T09:00:00.000Z`; // test input
+const LATER = `${DATE}T10:00:00.000Z`; // test input
+const OWNER = '@octo-org/design-system'; // test input
+const APP = path.join(packageRoot(), 'test/fixtures/android/install-app/android');
+
+const write = (root: string, rel: string, data: string) => {
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), data);
+};
+const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+
+/** A package root (test input): the real package's templates/ and skills/, and a package.json. */
+function pkgRoot(): string {
+  const dir = tempDir('izzy-ds-pkg-');
+  for (const sub of ['templates', 'skills']) fs.cpSync(path.join(packageRoot(), sub), path.join(dir, sub), { recursive: true });
+  write(dir, 'package.json', JSON.stringify({ name: 'izzy-ds', version: JSON.parse(read(packageRoot(), 'package.json')).version }, null, 2) + '\n');
+  return dir;
+}
+
+/** A kit folder (test input): the real kit's shipped files, with the preview tester's source when `tester` is set. */
+async function kit(tester: boolean): Promise<string> {
+  const real = path.join(packageRoot(), 'native/android/kit');
+  const dir = tempDir('izzy-ds-kit-');
+  for (const f of await kitFiles(real)) write(dir, f, read(real, f));
+  write(dir, 'kit-files.json', read(real, 'kit-files.json'));
+  if (tester) write(dir, PREVIEW_TESTER_SOURCE, '// the kit\'s preview tester (test input)\n');
+  return dir;
+}
+
+function androidWith(kitDir: string) {
+  const stub = lifecycleStub('android', { detect: true });
+  stub.installSteps = async (ctx: InstallContext) => androidInstallSteps(ctx, kitDir);
+  return stub;
+}
+
+describe('update: the Android workflow follows the kit the package ships', { timeout: SLOW }, () => {
+  it('a kit without the tester plans the source-only job; the update that brings the tester plans the full one', async () => {
+    const root = await copyFixture('basic');
+    fs.rmSync(path.join(root, CONFIG_PATH));
+    write(root, 'PRODUCT.md', '# Product (test input)\n');
+    write(root, 'package.json', JSON.stringify({ name: '@acme/web-app', version: '1.0.0', private: true }, null, 2) + '\n');
+    write(root, 'package-lock.json', '{ "lockfileVersion": 3 }\n');
+    const env: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+    const pkg = pkgRoot();
+    const apply = async (plan: Plan) => {
+      expect(plan.conflicts).toEqual([]);
+      await recordPlan(root, plan, env);
+      await writePlan(root, plan, env, { pkgRoot: pkg });
+      const result = await applyPlan(root, { confirmedDigest: plan.digest, consented: true, env, today: () => DATE, runner: fakeRunner().runner, pkgRoot: pkg });
+      expect(result.status).toBe('applied');
+    };
+    await apply(await planWire(root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], pkgRoot: pkg, env }));
+    const setup: SetupOptions = { createdAt: PLANNED, mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', owners: [OWNER], prefix: 'fx', agents: ['claude-code'] };
+    const web = lifecycleStub('web', { detect: true });
+    await apply(await planSetup(root, setup, { adapters: [web], pkgRoot: pkg, env }));
+
+    // the project becomes an Android one: its Gradle files, and the platform in the config
+    fs.cpSync(APP, path.join(root, 'android'), { recursive: true });
+    fs.rmSync(path.join(root, 'android/README.md'), { force: true });
+    const config = JSON.parse(read(root, CONFIG_PATH)) as { platforms: Record<string, unknown>; outputs: string[] };
+    config.outputs = [...config.outputs, 'android'];
+    config.platforms['android'] = { level: 'strict', source: [], generated: [], components: [], galleries: [], translations: [], options: { gradleRoot: 'android', module: ':app', variant: 'debug' } };
+    write(root, CONFIG_PATH, JSON.stringify(config, null, 2) + '\n');
+
+    const stepText = (plan: Plan) => {
+      const s = plan.steps.find((x) => x.kind === 'create' && x.path === ANDROID_WORKFLOW_PATH);
+      return s !== undefined && s.kind === 'create' ? s.contents : undefined;
+    };
+    // 1. a package whose kit has no tester: the update creates the source-only job
+    const without = await planUpdate(root, { createdAt: LATER }, { adapters: [web, androidWith(await kit(false))], pkgRoot: pkg, env });
+    const first = stepText(without);
+    expect(first).toContain(SOURCE_ONLY_STEP_NAME);
+    expect(first).not.toMatch(/emulator-runner|kvm/i);
+    await apply(without);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(first);
+    // 2. the same project, a package whose kit has the tester: the update plans the full job in its place
+    const withTester = await planUpdate(root, { createdAt: `${DATE}T11:00:00.000Z` }, { adapters: [web, androidWith(await kit(true))], pkgRoot: pkg, env });
+    const second = stepText(withTester);
+    expect(second).toMatch(/android-emulator-runner/);
+    expect(second).not.toContain(SOURCE_ONLY_STEP_NAME);
+    expect(withTester.conflicts).toEqual([]);
+    await apply(withTester);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(second);
+    // 3. and the kit's tester source is installed with it
+    expect(fs.existsSync(path.join(root, '.izzy-ds/android', PREVIEW_TESTER_SOURCE))).toBe(true);
+  });
+});
