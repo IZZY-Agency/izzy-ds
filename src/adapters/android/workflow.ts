@@ -33,8 +33,8 @@ export const SOURCE_ONLY_STEP_NAME = 'Source checks (rendered checks for Compose
 
 const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
 
-/** `rendered`: whether the kit this workflow is written with ships the preview tester (versions.ts PREVIEW_TESTER_SOURCE).
- * Without it the job has no emulator to boot and nothing to run on one, so it checks the source stage only: no KVM step, no
+/** `rendered`: whether the kit this workflow is written with ships what CI renders with (versions.ts CI_RENDERED_SOURCES:
+ * the preview tester and the emulator's test class). Without them the job has no emulator to boot and nothing to run on one, so it checks the source stage only: no KVM step, no
  * emulator runner. The kit's update brings the tester and this file's full form together. */
 export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, rendered: boolean): string {
   const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does

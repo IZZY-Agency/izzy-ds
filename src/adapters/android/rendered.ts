@@ -42,7 +42,7 @@ import {
 } from './render-results.js';
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
-import { GALLERY_A11Y_SOURCE, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
+import { CI_RENDERED_SOURCES, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
 
 /** Where the JVM run's folders live: `<RENDERED_CACHE>/<run id>/`, made fresh for each run and removed once read. */
 export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
@@ -304,7 +304,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   // ---- the kit's test sources ----
   // Both run by name, so a kit that lacks them could only end in a Gradle error. One not-run that says what is true.
   const inCi = isCI(deps.env);
-  const sources = inCi ? [PREVIEW_TESTER_SOURCE, GALLERY_A11Y_SOURCE] : [PREVIEW_TESTER_SOURCE];
+  const sources = inCi ? CI_RENDERED_SOURCES : [PREVIEW_TESTER_SOURCE];
   const absent: string[] = [];
   for (const rel of sources) if ((await readOrNull(root, `${KIT_DIR}/${rel}`)) === null) absent.push(rel);
   if (absent.length > 0) {

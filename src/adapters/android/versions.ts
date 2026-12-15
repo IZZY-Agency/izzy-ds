@@ -11,6 +11,9 @@ export const KIT_DIR = '.izzy-ds/android';
  * The rendered stage runs Gradle for them by name, and the CI workflow's emulator job exists only for them. */
 export const PREVIEW_TESTER_SOURCE = 'sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt';
 export const GALLERY_A11Y_SOURCE = 'sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt';
+/** What the rendered stage needs in CI, and so what the CI workflow's emulator job needs the kit to ship: both, or the job
+ * would boot an emulator and fail on every pull request (outside CI the stage needs the tester alone). */
+export const CI_RENDERED_SOURCES: readonly string[] = [PREVIEW_TESTER_SOURCE, GALLERY_A11Y_SOURCE];
 
 /** The `[versions]` table of a Gradle version catalog: `key = "value"` (either quote style), comments dropped. */
 export function parseVersionCatalog(toml: string): Record<string, string> {

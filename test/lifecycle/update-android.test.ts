@@ -7,7 +7,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { androidInstallSteps } from '../../src/adapters/android/install.js';
 import { kitFiles } from '../../src/adapters/android/kit-catalog.js';
-import { PREVIEW_TESTER_SOURCE } from '../../src/adapters/android/versions.js';
+import { CI_RENDERED_SOURCES, PREVIEW_TESTER_SOURCE } from '../../src/adapters/android/versions.js';
 import { ANDROID_WORKFLOW_PATH, SOURCE_ONLY_STEP_NAME } from '../../src/adapters/android/workflow.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { packageRoot } from '../../src/core/package-root.js';
@@ -46,12 +46,12 @@ function pkgRoot(): string {
 }
 
 /** A kit folder (test input): the real kit's shipped files, with the preview tester's source when `tester` is set. */
-async function kit(tester: boolean): Promise<string> {
+async function kit(sources: readonly string[]): Promise<string> {
   const real = path.join(packageRoot(), 'native/android/kit');
   const dir = tempDir('izzy-ds-kit-');
   for (const f of await kitFiles(real)) write(dir, f, read(real, f));
   write(dir, 'kit-files.json', read(real, 'kit-files.json'));
-  if (tester) write(dir, PREVIEW_TESTER_SOURCE, '// the kit\'s preview tester (test input)\n');
+  for (const f of sources) write(dir, f, '// a kit test source (test input)\n');
   return dir;
 }
 
@@ -95,14 +95,17 @@ describe('update: the Android workflow follows the kit the package ships', { tim
       return s !== undefined && s.kind === 'create' ? s.contents : undefined;
     };
     // 1. a package whose kit has no tester: the update creates the source-only job
-    const without = await planUpdate(root, { createdAt: LATER }, { adapters: [web, androidWith(await kit(false))], pkgRoot: pkg, env });
+    const without = await planUpdate(root, { createdAt: LATER }, { adapters: [web, androidWith(await kit([]))], pkgRoot: pkg, env });
     const first = stepText(without);
     expect(first).toContain(SOURCE_ONLY_STEP_NAME);
     expect(first).not.toMatch(/emulator-runner|kvm/i);
     await apply(without);
     expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(first);
+    // 1b. the tester alone (Task 22 before Task 24): still the source-only job, or CI would boot an emulator and fail
+    const testerOnly = await planUpdate(root, { createdAt: `${DATE}T10:30:00.000Z` }, { adapters: [web, androidWith(await kit([PREVIEW_TESTER_SOURCE]))], pkgRoot: pkg, env });
+    expect(testerOnly.steps.some((s) => s.kind === 'create' && s.path === ANDROID_WORKFLOW_PATH && s.contents !== first)).toBe(false);
     // 2. the same project, a package whose kit has the tester: the update plans the full job in its place
-    const withTester = await planUpdate(root, { createdAt: `${DATE}T11:00:00.000Z` }, { adapters: [web, androidWith(await kit(true))], pkgRoot: pkg, env });
+    const withTester = await planUpdate(root, { createdAt: `${DATE}T11:00:00.000Z` }, { adapters: [web, androidWith(await kit(CI_RENDERED_SOURCES))], pkgRoot: pkg, env });
     const second = stepText(withTester);
     expect(second).toMatch(/android-emulator-runner/);
     expect(second).not.toContain(SOURCE_ONLY_STEP_NAME);
