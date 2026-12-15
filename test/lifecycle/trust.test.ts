@@ -4,9 +4,9 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { trustedByStore } from '../../src/adapters/android/source.js';
 import { coreChecks } from '../../src/check/core-checks.js';
 import { trustCommand, type TrustDeps } from '../../src/cli/commands/trust.js';
@@ -22,6 +22,7 @@ import {
   pinnedInstallProblem,
   recordTrust,
   TRUST_BUDGET,
+  TrustError,
   revokeTrust,
   storedRecord,
   trustFilePath,
@@ -522,6 +523,131 @@ describe('cached executables (trustExecutables)', () => {
     await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/not an absolute path/);
   });
 });
+
+// The Android resolver names the pinned detekt-cli JARs (69.9 MB and 84.7 MB) and a JDK's lib/modules is about 134 MB: an
+// executable is digested whatever its size the byte budget allows, as a stream, never from one buffer of its size. The
+// stand-in is one file just over the 64 MiB cap the repository files keep (MAX_DIGESTED_FILE), written once for the
+// describe: about 0.3 s to write and 0.2 s per snapshot that hashes it.
+describe('an executable past 64 MiB (streamed digest)', () => {
+  const OVER = 64 * 1024 * 1024 + 1;
+  let big: string;
+  let bigDigest: string;
+  beforeAll(() => {
+    big = path.join(fs.realpathSync.native(tempDir('izzy-ds-trust-big-')), 'detekt-cli.jar');
+    fs.writeFileSync(big, Buffer.alloc(OVER, 'test input: a large JAR stand-in\n'));
+    bigDigest = sha(fs.readFileSync(big)); // the present way: sha256 of the whole file's bytes
+  });
+  const resolver = (file: string, expected?: string) =>
+    trustExecutables.push(async () => [{ path: file, ...(expected === undefined ? {} : { expected }) } satisfies TrustedExecutable]);
+
+  it('is digested, to the same sha256 string the whole-file read gives, and verifies', async () => {
+    const f = fixture();
+    resolver(big, bigDigest);
+    const snap = await computeTrustSnapshot(f.root);
+    expect(snap.executables[big]).toBe(bigDigest);
+    await recordTrust(snap, NOW, f.env);
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: true, reasons: [] });
+  });
+
+  it('a pinned digest it does not match is a problem', async () => {
+    const f = fixture();
+    resolver(big, sha('test input: the JAR the package pins\n'));
+    await expect(computeTrustSnapshot(f.root)).rejects.toThrow(`${big} doesn't match its pinned digest`);
+  });
+
+  it('a small executable keeps the sha256 string the whole-file read gives, so a record written before still verifies', async () => {
+    const f = fixture();
+    const small = path.join(fs.realpathSync.native(tempDir('izzy-ds-trust-small-')), 'tool');
+    fs.writeFileSync(small, '#!/bin/sh\n# test input\n');
+    resolver(small);
+    expect((await computeTrustSnapshot(f.root)).executables[small]).toBe(sha('#!/bin/sh\n# test input\n'));
+  });
+
+  it('past what is left of the byte budget it is too large to verify, named once (digestStable reads none of it: test/core/safe-fs.test.ts)', async () => {
+    const f = fixture();
+    resolver(big);
+    const err = await computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: 1024 * 1024 }).then(
+      () => null,
+      (e: unknown) => e as TrustError,
+    );
+    expect(err).toBeInstanceOf(TrustError);
+    const named = err!.problems.filter((p) => p.includes(big));
+    expect(named).toHaveLength(1);
+    expect(named[0]).toMatch(/^too large to verify: .*detekt-cli\.jar took .* past the limit of 1048576 bytes read/);
+  });
+
+  it('a file of exactly what is left of the budget passes, one byte more is too large', async () => {
+    const f = fixture({ withDep: false }); // no dependency walk after the executables: the executable reads last
+    resolver(big);
+    const without = await computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: TRUST_BUDGET.bytes });
+    expect(without.executables[big]).toBe(bigDigest);
+    // the bytes the rest of the snapshot reads: every digested file of the fixture, the executable aside
+    const rest = bytesOfFixture(f);
+    expect((await computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: rest + OVER })).executables[big]).toBe(bigDigest);
+    await expect(computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: rest + OVER - 1 })).rejects.toThrow(
+      /too large to verify: .*detekt-cli\.jar took/,
+    );
+  });
+
+  // Links need a privilege on Windows, which has no O_NOFOLLOW either.
+  it.skipIf(process.platform === 'win32')('a link swapped for it after it resolved is a problem, never followed', async () => {
+    const f = fixture();
+    const dir = fs.realpathSync.native(tempDir('izzy-ds-trust-big-'));
+    const file = path.join(dir, 'swapped.jar');
+    fs.writeFileSync(file, 'test input: the JAR before the swap\n'); // its size doesn't matter to the swap
+    resolver(file);
+    const fsp = fs.promises as unknown as { realpath: (p: string, ...r: unknown[]) => Promise<string> };
+    const real = fsp.realpath;
+    let seen = 0;
+    // the store resolves the path, then the contained read resolves it again: the swap lands after that second lookup
+    fsp.realpath = async (p, ...r) => {
+      const out = await real(p, ...r);
+      if (String(p) === file && ++seen === 2) {
+        fs.renameSync(file, `${file}.moved`);
+        fs.symlinkSync(big, file);
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+    try {
+      await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/swapped\.jar can't be read: .*turned into a symlink while being read/);
+    } finally {
+      fsp.realpath = real;
+      syncBuiltinESMExports();
+    }
+    expect(seen).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a file past 64 MiB that changes while it is streamed is a problem, never a digest', async () => {
+    const f = fixture();
+    const file = path.join(fs.realpathSync.native(tempDir('izzy-ds-trust-big-')), 'moving.jar');
+    fs.copyFileSync(big, file);
+    resolver(file);
+    let done = false;
+    let t = 1_000_000_000;
+    const touch = () => {
+      if (done) return;
+      fs.utimesSync(file, t, t++);
+      setImmediate(touch);
+    };
+    setImmediate(touch);
+    try {
+      await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/moving\.jar can't be read: .*changed while it was read/);
+    } finally {
+      done = true;
+    }
+  });
+});
+
+// The bytes a snapshot of `f` (a fixture without a dependency) reads besides the executables: the repository's config,
+// manifest, kit file and block host, and the installed package's own files.
+function bytesOfFixture(f: Fixture): number {
+  const size = (abs: string) => fs.statSync(abs).size;
+  const under = (dir: string): number =>
+    fs.readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? under(path.join(dir, e.name)) : size(path.join(dir, e.name))), 0);
+  const repo = ['.izzy-ds/config.json', '.izzy-ds/manifest.json', 'IzzyDSTestKit/Package.swift', 'AGENTS.md'].reduce((n, r) => n + size(path.join(f.root, r)), 0);
+  return repo + under(f.real);
+}
 
 describe('pinnedInstallProblem', () => {
   it('names a range instead of an exact version', async () => {

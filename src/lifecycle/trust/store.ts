@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { CONFIG_PATH, configNotFound, loadConfig, parseConfig, type Config } from '../../core/config.js';
 import { NATIVE_DIR, parseNativeManifest } from '../../core/native.js';
 import { packageRoot } from '../../core/package-root.js';
-import { readBytesStable, readTextCapped, sha256 } from '../../core/safe-fs.js';
+import { digestStable, readBytesStable, readTextCapped, sha256 } from '../../core/safe-fs.js';
 import { trustExecutables } from '../../core/trust-executables.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
@@ -344,7 +344,10 @@ function nativeDigests(pkgReal: string, own: Map<string, string>, manifestBytes:
 }
 
 // The digest of an executable a resolver names (null when absent): the file it resolves to (`real`, or its real path),
-// which must be a regular file, read without following a link swapped in after the lookup.
+// which must be a regular file, read without following a link swapped in after the lookup. Unlike a repository file it has
+// no 64 MiB cap (a detekt-cli JAR is 85 MB): only the snapshot's byte budget bounds it, and it is streamed (digestStable),
+// so memory stays at one piece whatever its size. It may read at most what is left of the budget when its read starts: a
+// larger file is not read, and spend(), which judges after the read as other reads spend too, names it too large to verify.
 async function executableDigest(abs: string, w: Walk, resolved?: string): Promise<string | null> {
   let real: string;
   try {
@@ -359,10 +362,12 @@ async function executableDigest(abs: string, w: Walk, resolved?: string): Promis
       w.problems.push(`${abs} is not a regular file`);
       return null;
     }
-    const { bytes, tooLarge } = await readSlot(() => readBytesStable(path.dirname(real), path.basename(real), MAX_DIGESTED_FILE));
-    if (tooLarge) throw new Error(`larger than ${MAX_DIGESTED_FILE} bytes`);
-    if (!spend(w, 'bytes', bytes.length, abs)) return null;
-    return sha256(bytes);
+    if (w.over) return null; // the budget is spent: no read starts
+    const left = Math.max(0, w.limits.bytes - w.bytes);
+    const read = await readSlot(() => digestStable(path.dirname(real), path.basename(real), left));
+    if (!spend(w, 'bytes', read.size, abs)) return null;
+    if (read.tooLarge) throw new Error(`larger than the ${left} bytes left to read`); // spend() refuses it first: size > left
+    return read.digest;
   } catch (e) {
     w.problems.push(`${abs} can't be read: ${message(e)}`);
     return null;
