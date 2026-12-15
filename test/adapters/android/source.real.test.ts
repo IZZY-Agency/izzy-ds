@@ -102,7 +102,8 @@ describe.skipIf(!('java' in ready))(title, () => {
     const kotlin = units.filter((u) => u.unit.startsWith('android:source:detekt:'));
     expect(kotlin.length).toBe(process.platform === 'win32' ? 6 : 7);
     expect(kotlin.filter((u) => u.outcome !== 'error')).toEqual([]);
-    expect(at('Clean.kt').detail).toBe('detekt 1.23.8 did not check this file: its chunk failed (see android:source:detekt)');
+    // a report that holds findings keeps them on the error unit; the list is what proves nothing (E03 of PR #123)
+    expect(at('Clean.kt').detail).toBe("detekt 1.23.8 can't show this file clean: its analysed-files list proves nothing (see android:source:detekt); its findings stand");
     const problems = units.find((u) => u.unit === 'android:source:detekt')!.detail!;
     expect(problems).toMatch(/detekt 1\.23\.8 on 6 file\(s\).*its analysed-files list \S+v1-0000\.files\.json could not be read/);
     if (process.platform !== 'win32') expect(problems).toMatch(/is not a report detekt 2\.0\.0-alpha\.6 writes: its driver lists none of the izzy-ds rules/);
