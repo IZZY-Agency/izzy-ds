@@ -75,6 +75,11 @@ describe.skipIf(!('java' in ready))(title, () => {
     const line = out.split('\n').find((l) => l.startsWith('{"pseudoLocales":'));
     expect(line, out.slice(-2000)).toBeDefined();
     expect(JSON.parse(line!).tokensDir).toContain('tokens-dist/android/kotlin');
+    // the steps run again on the project Gradle just built: no edit, and every create is the file already there
+    const config = androidProjectConfig(undefined, { outputOptions: { android: fixtureRoles() } });
+    const again = await androidInstallSteps(context(root, {}, config), KIT_DIR);
+    expect(again.filter((s) => s.kind === 'integrate')).toEqual([]);
+    for (const s of again) if (s.kind === 'create') expect(read(root, s.path), s.path).toBe(s.contents);
   }, 15 * 60_000);
 
   it('configures the installed Groovy fixture too (settings.gradle, build.gradle, app/build.gradle)', async () => {
