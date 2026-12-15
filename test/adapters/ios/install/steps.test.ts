@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
 import { deriveIosConfig, iosInstallSteps } from '../../../../src/adapters/ios/install/steps.js';
-import { projectSwiftlintYaml } from '../../../../src/adapters/ios/install/templates.js';
+import { galleryStatesSwift, projectSwiftlintYaml } from '../../../../src/adapters/ios/install/templates.js';
 import { swiftlintConfigYaml } from '../../../../src/adapters/ios/source/swiftlint-config.js';
 import { loadConfig, type Config } from '../../../../src/core/config.js';
 import { expandRepoGlobs } from '../../../../src/core/glob.js';
@@ -504,6 +504,28 @@ describe('iosInstallSteps', () => {
       const after = (step as { after: string }).after;
       expect(parseYaml(after)).toEqual({ ...(parseYaml(text) as object), parent_config: '.izzy-ds/ios/swiftlint.yml' });
       expect(after.startsWith(text.split('\r\n')[0]!)).toBe(true);
+    });
+  });
+
+  describe('H18: the gallery registry', () => {
+    const plan = async (extra: Record<string, string>) => {
+      const { exec } = entryChecker();
+      return iosInstallSteps(ictx(fixtureRepo('sync', extra)), deps(exec, { pkgRoot: kitPkg() })).catch((e: unknown) => e);
+    };
+    it('a registry the app already declares in another file is refused, naming that file; no second declaration', async () => {
+      const entry = readFileSync(path.join(FIX, 'sync/FixtureApp/FixtureAppApp.swift'), 'utf8');
+      const err = await plan({ 'FixtureApp/FixtureAppApp.swift': `${entry}\nenum IzzyGalleryStates {}\n` }); // test input
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toMatch(/FixtureApp\/FixtureAppApp\.swift.*IzzyGalleryStates.*by hand/s);
+    });
+    it('a file at the registry\'s path that declares no registry is refused, naming it', async () => {
+      const err = await plan({ 'FixtureApp/IzzyGalleryStates.swift': '// test input\nstruct Unrelated {}\n' });
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toMatch(/FixtureApp\/IzzyGalleryStates\.swift.*declares no IzzyGalleryStates/s);
+    });
+    it('the registry already at its path: no create', async () => {
+      const steps = (await plan({ 'FixtureApp/IzzyGalleryStates.swift': galleryStatesSwift() })) as PlanStep[];
+      expect(steps.map(label)).not.toContain('create FixtureApp/IzzyGalleryStates.swift');
     });
   });
 

@@ -113,7 +113,15 @@ async function swiftFilesUnder(root: string, dir: string): Promise<string[]> {
 }
 
 /** The one Swift file of the app target holding `@main`, found through its synchronized groups and its Sources phase. */
-async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: PlistDict, appTarget: string, projectDir: string): Promise<string> {
+const REGISTRY = 'IzzyGalleryStates';
+const REGISTRY_USE = '.izzyDSGallery(IzzyGalleryStates.self)';
+
+/**
+ * The app target's entry file, and the target's Swift files that mention IzzyGalleryStates other than in the gallery
+ * modifier (review H18). That text search can only cause a refusal, never an edit: a mention that is not a declaration
+ * is refused too, and a file without the name surely declares no registry.
+ */
+async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: PlistDict, appTarget: string, projectDir: string): Promise<{ entryFile: string; registryMentions: string[] }> {
   const paths = groupPaths(pbx, projectDir);
   const synced = idList(target, 'fileSystemSynchronizedGroups').flatMap((g) => paths.get(g) ?? []);
   const uncertain = new Map<string, string>();
@@ -133,15 +141,17 @@ async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: Pli
     }
   }
   const mains: string[] = [];
+  const registryMentions: string[] = [];
   for (const file of [...swift].sort()) {
     const text = await readText(root, file, MAX_SWIFT_BYTES, `if it is the app's entry file, ${BY_HAND}`);
     if (text?.includes('@main')) mains.push(file);
+    if (text !== null && text.split(REGISTRY).length - text.split(REGISTRY_USE).length > 0) registryMentions.push(file);
   }
   const unsure = mains.find((f) => uncertain.has(f));
   if (unsure !== undefined) {
     throw new IosInstallError(unsure, `holds @main, but whether the target ${appTarget} compiles it is uncertain (${uncertain.get(unsure)}), so izzy-ds can't tell the app's entry file; in it, ${BY_HAND}`);
   }
-  if (mains.length === 1) return mains[0]!;
+  if (mains.length === 1) return { entryFile: mains[0]!, registryMentions };
   const what = mains.length === 0 ? 'no Swift file holding @main' : `several Swift files holding @main (${mains.join(', ')})`;
   throw new IosInstallError(undefined, `the target ${appTarget} of ${pbx.file} has ${what}, so izzy-ds can't tell the app's entry file; in it, ${BY_HAND}`);
 }
@@ -191,7 +201,7 @@ const refuse = (key: string, why: string) => new IosInstallError(undefined, `${w
  * merged as `{ ...derived, ...current.options }`. Values the config already sets are used in place of derived ones.
  */
 export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>, current: PlatformConfig | undefined, deps: IosDeps): Promise<{
-  options: IosOptions; appTargetId: string; entryFile: string; patch: Patch;
+  options: IosOptions; appTargetId: string; entryFile: string; registryMentions: string[]; patch: Patch;
 }> {
   void deps; // spawns nothing: the checker is asked only by the entry step
   const given = isObj(current?.options) ? current.options : {};
@@ -239,7 +249,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   const catalogBuilds = Array.isArray(given.catalogBuilds) ? (given.catalogBuilds as IosOptions['catalogBuilds']) : [{ scheme, destination: DESTINATION }];
   const derived: DerivedKeys = { project, scheme, appTarget, bundleId, catalogBuilds, snapshots };
 
-  const entryFile = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
+  const { entryFile, registryMentions } = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
   const entryDir = path.posix.dirname(entryFile);
   const projectGlob = globLiteral(projectDir);
   const entryGlob = globLiteral(entryDir);
@@ -260,7 +270,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     }
     patch.options = merged;
   }
-  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, patch };
+  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch };
 }
 
 /** The kit's test kit files, checked against the package's native manifest, each as [package path, text]. */
@@ -356,6 +366,16 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
     throw new IosInstallError(undefined, `${(err as Error).message} (the app links this brand's tokens package; ${OPT}.brand chooses it)`);
   }
   const statesFile = under(path.posix.dirname(derived.entryFile), STATES_FILE);
+  // The gallery registry (review H18): never a second declaration, never a file at its path that is something else.
+  const elsewhere = derived.registryMentions.filter((f) => f !== statesFile);
+  if (elsewhere.length > 0) {
+    throw new IosInstallError(elsewhere[0], `mentions ${REGISTRY}, which izzy-ds would declare in ${statesFile}; if it declares the gallery registry, izzy-ds creates no second one: ` +
+      `wire it by hand instead (make sure the target ${options.appTarget} compiles it, and in the app's entry file, ${BY_HAND}), else rename it, then plan again`);
+  }
+  const statesText = await disk(statesFile);
+  if (statesText !== null && !statesText.includes(REGISTRY)) {
+    throw new IosInstallError(statesFile, `exists but declares no ${REGISTRY}, the gallery registry izzy-ds puts there: rename or move that file, or declare the registry in it by hand, then plan again`);
+  }
   const after = integrateXcodeProject(pbxText, {
     project: options.project, appTarget: options.appTarget, appTargetId: derived.appTargetId, projectDir, testKitDir: options.testKit, tokensDir: tokensPackageDir(config, brand), statesFile,
   });
@@ -372,7 +392,7 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
     description: `Resolve Swift package dependencies; commit Package.resolved (${resolved}) so builds use the pinned versions`,
   });
   // 6. the gallery states file: starter content, so no step once it exists
-  if ((await disk(statesFile)) === null) steps.push({ kind: 'create', path: statesFile, contents: galleryStatesSwift(), owner: 'project' });
+  if (statesText === null) steps.push({ kind: 'create', path: statesFile, contents: galleryStatesSwift(), owner: 'project' });
   // 7. the app entry
   const entry = await entryEdit(root, options, [derived.entryFile], deps);
   if (entry !== null) steps.push(entry);
