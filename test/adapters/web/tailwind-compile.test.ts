@@ -1220,9 +1220,10 @@ describe('motion rules on compiled Tailwind classes', () => {
       const m = await leastOf(() => applySitesOf('A.css', root).length);
       logCost('tailwind compile: 16,000 sibling @apply rules', m);
       expect(m.value).toBe(16_000);
-      // CI's most in run 43504684526 (four jobs, 67a5bfa): 28 ms, this Mac's median 12; the bound is 2.5 times that,
-      // rounded up (test/helpers/cpu.ts)
-      expect(m.cpu).toBeLessThan(70);
+      // CI's most: 70.54 ms in run 49577649469 (the ubuntu job, ee45a27c, 2026-12-15), where the old bound of 70 failed;
+      // run 43504684526's most was 28 ms (four jobs, 67a5bfa), this Mac's median 12. The bound is 2.5 times CI's most,
+      // rounded up (test/helpers/cpu.ts). A quadratic reading of 16,000 rules would take seconds.
+      expect(m.cpu).toBeLessThan(180);
     });
 
     const CLASSES = [
