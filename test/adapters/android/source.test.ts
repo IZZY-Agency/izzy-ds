@@ -1260,7 +1260,8 @@ describe('the configured JDK is checked before every launch (S14)', () => {
     expect(byUnit(units, `android:source:detekt:${names[0]}`)).toMatchObject({ outcome: 'pass' });
     expect(byUnit(units, `android:source:detekt:${names[400]}`)).toMatchObject({ outcome: 'error' });
     expect(byUnit(units, 'android:source:detekt')?.detail).toMatch(/changed since.* trust\b/s);
-  });
+    // 801 files and two runs of the stage: seconds on a loaded machine, past the 5 s default
+  }, 60_000);
 });
 
 describe('runAndroidSource: the analysed-files list each engine writes (S01 of PR #108)', () => {
