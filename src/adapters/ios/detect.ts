@@ -1,16 +1,24 @@
-// Whether a repo is an iOS project (Plan 5 Task 1): `.izzy-ds/config.json` configures `platforms.ios` (as the web
-// adapter's detect does), or an Xcode project builds for iOS, or a SwiftPM manifest declares `.iOS(`. Projects under
-// the kit's own folder, dependency managers' and build output folders, and the kit's own generated token package
+// Whether a repo is an iOS project the SwiftUI adapter serves (Plan 5 Tasks 1 and 11): `.izzy-ds/config.json` configures
+// `platforms.ios` (as the web adapter's detect does), or an iOS project's folder holds a SwiftUI App. An iOS project is
+// an Xcode project that builds for iOS or a SwiftPM manifest that declares `.iOS(`. Projects under the kit's own folder,
+// dependency managers' and build output folders, and the kit's own generated token package
 // (`tokens-dist/ios/<brand>/DSTokens/Package.swift`), are not the repo's own.
 //
-// Both kinds of file are read as tokens, so a comment or a string is never a declaration (review I04, I25):
+// Every file is read as tokens, so a comment or a string is never a declaration (review I04, I25):
 // - project.pbxproj: `SDKROOT = iphoneos|iphonesimulator` in any build settings, or `SDKROOT = auto` (Xcode 27's
 //   Multiplatform template) with iphoneos or iphonesimulator among `SUPPORTED_PLATFORMS` (sdk.ts, the rule the install
 //   steps share); quoting and spacing don't matter.
 // - Package.swift: `.iOS(` in code, outside comments and string literals.
-// The walk is breadth-first and stops at the first project that is iOS. A file is read up to MAX_BYTES from its start:
+// - A Swift file under the project's folder (the folder holding the .xcodeproj or Package.swift, with the same skips):
+//   `@main` on a struct, class, enum or actor that conforms to `App` or `SwiftUI.App`, in a file that doesn't import
+//   Capacitor. So a UIKit app's, React Native's or Flutter's AppDelegate never counts, nor Capacitor's SwiftUI shell
+//   around its web view (Task 11 ruling): `init` sets up iOS only for a SwiftUI app, and `--platforms ios` never
+//   depends on detection.
+// The walks are breadth-first and stop at the first SwiftUI App. A project file is read up to MAX_BYTES from its start:
 // a large project.pbxproj is never skipped, its head is read (the bound was raised from 8 MiB, and the head of a larger
-// file still holds its build settings or a cut that the token scan ignores).
+// file still holds its build settings or a cut that the token scan ignores). Swift files are bounded by DETECT_LIMITS:
+// at most maxSwiftFiles in one detection (shallow files first, where an app's entry lives), each read up to
+// maxSwiftBytes, and only one that holds `@main` is tokenized.
 import type { Dirent } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -24,23 +32,58 @@ const MAX_BYTES = 64 * 1024 * 1024;
 // The kit's generated package, at the root or under a consumer's registry root (tokens/meta.ts tokensPackageDir).
 const GENERATED_MANIFEST = new RegExp(`(^|/)${OUTPUT_DIR}/ios/[^/]+/DSTokens/Package\\.swift$`);
 
-export async function detectIos(root: string): Promise<boolean> {
+export interface DetectLimits {
+  maxSwiftFiles: number; // Swift files read in one detection, over every project folder
+  maxSwiftBytes: number; // the head of each Swift file that is read
+}
+export const DETECT_LIMITS: Readonly<DetectLimits> = Object.freeze({ maxSwiftFiles: 10_000, maxSwiftBytes: 1024 * 1024 });
+
+export async function detectIos(root: string, limits: DetectLimits = DETECT_LIMITS): Promise<boolean> {
   try {
     if ((await loadConfig(root)).platforms.ios !== undefined) return true;
   } catch (err) {
     if (!(err instanceof ConfigError && err.field === FILE_FIELD)) throw err; // no config: look for a project
   }
+  const budget = { files: limits.maxSwiftFiles };
+  const searched: string[] = []; // project folders whose Swift files were read: a folder inside one is not read again
   let level = [''];
   while (level.length > 0) {
     const next: string[] = [];
     for (const dir of level) {
       for (const e of await list(root, dir)) {
         const rel = dir === '' ? e.name : `${dir}/${e.name}`;
+        let ios = false;
         if (e.isFile() && e.name === 'Package.swift' && !GENERATED_MANIFEST.test(rel)) {
-          if (manifestIsIos(await read(root, rel))) return true;
+          ios = manifestIsIos(await read(root, rel));
         } else if (e.isDirectory() && e.name.endsWith('.xcodeproj')) {
-          const pbx = `${rel}/project.pbxproj`;
-          if (pbxprojIsIos(await read(root, pbx))) return true;
+          ios = pbxprojIsIos(await read(root, `${rel}/project.pbxproj`));
+        } else if (e.isDirectory() && !SKIP.has(e.name)) {
+          next.push(rel);
+        }
+        if (ios && !searched.some((s) => s === '' || dir === s || dir.startsWith(`${s}/`))) {
+          searched.push(dir);
+          if (await holdsSwiftUiApp(root, dir, limits, budget)) return true;
+        }
+      }
+    }
+    level = next;
+  }
+  return false;
+}
+
+/** Whether a Swift file under `dir` declares a SwiftUI App (breadth first; SKIP folders are not entered). */
+async function holdsSwiftUiApp(root: string, dir: string, limits: DetectLimits, budget: { files: number }): Promise<boolean> {
+  let level = [dir];
+  while (level.length > 0) {
+    const next: string[] = [];
+    for (const d of level) {
+      for (const e of await list(root, d)) {
+        const rel = d === '' ? e.name : `${d}/${e.name}`;
+        if (e.isFile() && e.name.endsWith('.swift')) {
+          if (budget.files <= 0) return false;
+          budget.files -= 1;
+          const text = await readTextHeadSafe(root, rel, limits.maxSwiftBytes).catch(() => '');
+          if (text.includes('@main') && declaresSwiftUiApp(text)) return true;
         } else if (e.isDirectory() && !SKIP.has(e.name)) {
           next.push(rel);
         }
@@ -132,3 +175,47 @@ export function manifestIsIos(text: string): boolean {
   }
   return false;
 }
+
+const MODIFIERS = new Set(['public', 'internal', 'fileprivate', 'private', 'package', 'final', 'open', 'nonisolated']);
+const TYPE_KINDS = new Set(['struct', 'class', 'enum', 'actor']);
+const isPunct = (t: Token | undefined, text: string): boolean => t !== undefined && t.kind === 'punct' && t.text === text;
+
+/** The index after the balanced group that opens at `i` (`(`…`)` or `<`…`>`), or `i` when none opens there. */
+function skipGroup(tokens: Token[], i: number, open: string, close: string): number {
+  if (!isPunct(tokens[i], open)) return i;
+  let depth = 0;
+  for (let j = i; j < tokens.length; j++) {
+    if (isPunct(tokens[j], open)) depth += 1;
+    else if (isPunct(tokens[j], close) && --depth === 0) return j + 1;
+  }
+  return tokens.length;
+}
+
+/**
+ * Whether Swift source declares `@main` on a type that conforms to `App` (or `SwiftUI.App`) in its declaration, and
+ * doesn't import Capacitor (Capacitor's iOS template is a SwiftUI App around its web view: not a SwiftUI app to check).
+ */
+export function declaresSwiftUiApp(text: string): boolean {
+  const tokens = tokenize(text, true);
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    if (tokens[i]!.kind === 'word' && tokens[i]!.text === 'import' && tokens[i + 1]!.kind === 'word' && tokens[i + 1]!.text === 'Capacitor') return false;
+  }
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    if (!isPunct(tokens[i], '@') || tokens[i + 1]!.kind !== 'word' || tokens[i + 1]!.text !== 'main') continue;
+    let j = i + 2;
+    for (;;) { // further attributes and modifiers before the declaration
+      const t = tokens[j];
+      if (isPunct(t, '@') && tokens[j + 1]?.kind === 'word') j = skipGroup(tokens, j + 2, '(', ')');
+      else if (t?.kind === 'word' && MODIFIERS.has(t.text)) j += 1;
+      else break;
+    }
+    if (tokens[j]?.kind !== 'word' || !TYPE_KINDS.has(tokens[j]!.text) || tokens[j + 1]?.kind !== 'word') continue;
+    j = skipGroup(tokens, j + 2, '<', '>');
+    if (!isPunct(tokens[j], ':')) continue;
+    for (j += 1; j < tokens.length && !isPunct(tokens[j], '{') && !(tokens[j]!.kind === 'word' && tokens[j]!.text === 'where'); j++) {
+      if (tokens[j]!.kind === 'word' && (tokens[j]!.text === 'App' || tokens[j]!.text === 'SwiftUI.App')) return true;
+    }
+  }
+  return false;
+}
+
