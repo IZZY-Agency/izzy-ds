@@ -6,7 +6,8 @@ import type { Dirent } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { XMLParser } from 'fast-xml-parser';
-import { parse as parseYaml } from 'yaml';
+import { isDeepStrictEqual } from 'node:util';
+import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
 import { expandRepoGlobs } from '../../../core/glob.js';
 import { loadNativeManifest } from '../../../core/native.js';
@@ -288,24 +289,35 @@ async function kitFiles(pkgRoot: string): Promise<[string, string][]> {
   return out;
 }
 
-/** The step for the project's `.swiftlint.yml` (Plan 5 Task 10 step 4), or null when it already inherits the kit's. */
+/**
+ * The step for the project's `.swiftlint.yml` (Plan 5 Task 10 step 4), or null when it already inherits the kit's.
+ * Judged by its parsed form (review H17): the top-level `parent_config` value, quoted or not, decides "already
+ * inheriting"; the line is added only to one block mapping, at the line of its first key, and only when the result
+ * parses to the old document plus that one key. Anything else (a `---` marker, a flow mapping, several documents, a
+ * parse error, another parent, `only_rules`) is the `create` that Plan 3 reports as a collision; never overwritten.
+ */
 function projectSwiftlintStep(file: string, disk: string | null, parent: string): PlanStep | null {
-  const desired = projectSwiftlintYaml(parent);
-  if (disk === null) return { kind: 'create', path: file, contents: desired, owner: 'project' };
+  const collision: PlanStep = { kind: 'create', path: file, contents: projectSwiftlintYaml(parent), owner: 'project' };
+  if (disk === null) return collision;
+  const docs = parseAllDocuments(disk);
+  if (!Array.isArray(docs) || docs.length > 1) return collision;
+  const doc = docs[0];
+  if (doc !== undefined && doc.errors.length > 0) return collision;
+  const js: unknown = doc?.toJS() ?? null;
+  if (isObj(js) && js.parent_config === parent) return null;
+  if (doc !== undefined && (doc.directives?.docStart || !(doc.contents === null || (isMap(doc.contents) && !doc.contents.flow)))) return collision;
+  if (isObj(js) && ('parent_config' in js || 'only_rules' in js)) return collision;
+  if (js !== null && !isObj(js)) return collision;
+  const eol = disk.includes('\r\n') ? '\r\n' : '\n';
   const line = `parent_config: ${parent}`;
-  if (disk.split(/\r?\n/).includes(line)) return null;
-  let doc: unknown;
-  try {
-    doc = parseYaml(disk);
-  } catch {
-    doc = undefined;
-  }
-  const plain = (doc === null || isObj(doc)) && !(isObj(doc) && ('parent_config' in doc || 'only_rules' in doc));
-  if (plain) {
-    const eol = disk.includes('\r\n') ? '\r\n' : '\n';
-    return { kind: 'integrate', path: file, before: disk, after: `${line}${eol}${disk}`, description: `Inherit izzy-ds's SwiftLint rules in the Xcode build: add \`${line}\`` };
-  }
-  return { kind: 'create', path: file, contents: desired, owner: 'project' }; // a collision Plan 3 reports; never overwritten
+  const firstKey = doc !== undefined && isMap(doc.contents) ? (doc.contents.items[0]?.key as { range?: [number, number, number] } | null)?.range?.[0] : undefined;
+  const at = firstKey === undefined ? disk.length : disk.lastIndexOf('\n', firstKey - 1) + 1;
+  const sep = at === disk.length && disk !== '' && !disk.endsWith('\n') ? eol : '';
+  const after = `${disk.slice(0, at)}${sep}${line}${eol}${disk.slice(at)}`;
+  const again = parseAllDocuments(after);
+  const ok = Array.isArray(again) && again.length === 1 && again[0]!.errors.length === 0 && isDeepStrictEqual(again[0]!.toJS(), { ...(isObj(js) ? js : {}), parent_config: parent });
+  if (!ok) return collision;
+  return { kind: 'integrate', path: file, before: disk, after, description: `Inherit izzy-ds's SwiftLint rules in the Xcode build: add \`${line}\`` };
 }
 
 /** The steps that install izzy-ds into an iOS app, in Plan 5 Task 10's order. */

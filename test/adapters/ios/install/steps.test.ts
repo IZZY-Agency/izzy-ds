@@ -480,6 +480,31 @@ describe('iosInstallSteps', () => {
     it('the parent_config line already there: no step', async () => {
       expect(await swiftlintStep(`${PARENT}\nonly_rules:\n  - izzy_ds_color_literal\n`)).toEqual([]);
     });
+
+    // review H17: the parsed form decides (every text here is a test input)
+    const collision = [{ kind: 'create', path: '.swiftlint.yml', contents: projectSwiftlintYaml('.izzy-ds/ios/swiftlint.yml'), owner: 'project' }];
+    it('H17: a quoted parent_config, or one not on the first line, already inherits: no step', async () => {
+      expect(await swiftlintStep('parent_config: ".izzy-ds/ios/swiftlint.yml"\n')).toEqual([]);
+      expect(await swiftlintStep("# lint\ndisabled_rules: [todo]\nparent_config: '.izzy-ds/ios/swiftlint.yml'\n")).toEqual([]);
+    });
+    it.each([
+      ['a document marker', '---\ndisabled_rules:\n  - todo\n'],
+      ['a flow mapping', '{ disabled_rules: [todo] }\n'],
+      ['several documents', 'disabled_rules:\n  - todo\n---\nexcluded:\n  - Pods\n'],
+      ['a parse error', 'disabled_rules: [todo\n'],
+      ['another parent', 'parent_config: other.yml\n'],
+      ['a list at the top', '- todo\n'],
+    ])('H17: %s: the create that Plan 3 reports as a collision', async (_, text) => {
+      expect(await swiftlintStep(text)).toEqual(collision);
+    });
+    it('H17: a block mapping after comments and with CRLF gets the line, and parses to the old document plus that key', async () => {
+      const text = '# team lint\r\ndisabled_rules:\r\n  - todo\r\n';
+      const [step] = await swiftlintStep(text);
+      expect(step).toMatchObject({ kind: 'integrate', before: text });
+      const after = (step as { after: string }).after;
+      expect(parseYaml(after)).toEqual({ ...(parseYaml(text) as object), parent_config: '.izzy-ds/ios/swiftlint.yml' });
+      expect(after.startsWith(text.split('\r\n')[0]!)).toBe(true);
+    });
   });
 
   it('off macOS: refuses at the entry edit and spawns nothing', async () => {
