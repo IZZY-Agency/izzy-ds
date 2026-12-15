@@ -1373,4 +1373,61 @@ describe('runAndroidSource: the analysed-files list each engine writes (S01 of P
     expect(configs).toEqual([0, 1].map((i) => `./${path.relative(root, runFolder).split(path.sep).join('/')}/detekt-v1-000${i}.yml`));
     expect(existsSync(runFolder)).toBe(false); // the run removed its folder, lists included
   });
+
+  // review codex-1 of PR #123
+  it('E04: a chunk whose config cannot be written is an error for its own files; the chunk that completed keeps its answers', async () => {
+    roles();
+    cacheTools();
+    makeJdk();
+    const names = Array.from({ length: 401 }, (_, i) => `app/src/main/kotlin/many/F${String(i).padStart(4, '0')}.kt`);
+    for (const n of names) write(n, KT);
+    const { run } = fake({
+      detekt: () => ({
+        list: (p) => {
+          // test input: something takes the next chunk's config name while the first chunk runs
+          mkdirSync(path.join(path.dirname(p.target), 'detekt-v1-0001.yml'));
+          return listOf(p.engine, p.abs);
+        },
+      }),
+    });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, `android:source:detekt:${names[0]}`)).toMatchObject({ outcome: 'pass' });
+    expect(byUnit(units, `android:source:detekt:${names[400]}`)).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, 'android:source:detekt')?.detail).toMatch(/detekt-v1-0001\.yml/);
+  });
+
+  const FINDING = [{ rule: 'IzzyDs.DsTokenUse', file: SCREEN, line: 3, message: 'use a registry token' }];
+  it('E03: a malformed list keeps each file\'s validated findings on its error unit', async () => {
+    project();
+    const { run } = fake({ detekt: () => ({ code: 2, sarif: sarif(FINDING), list: () => '{"version":1,' }) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, `android:source:detekt:${SCREEN}`)).toMatchObject({ outcome: 'error', findings: [{ rule: 'android/ds-token-use', line: 3 }] });
+    expect(byUnit(units, `android:source:detekt:${CLEAN}`)).toMatchObject({ outcome: 'error', findings: [] });
+  });
+
+  it('E03: a valid list that omits a file with a finding keeps that finding on the file\'s error unit', async () => {
+    project();
+    const { run } = fake({ detekt: (engine) => ({ code: 2, sarif: sarif(FINDING), list: ({ abs }) => listOf(engine, abs.filter((a) => !a.endsWith('/Screen.kt'))) }) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, `android:source:detekt:${SCREEN}`)).toMatchObject({ outcome: 'error', findings: [{ rule: 'android/ds-token-use', line: 3 }] });
+    expect(byUnit(units, `android:source:detekt:${SCREEN}`)?.detail).toMatch(/did not list this file as analysed/);
+  });
+
+  it('E01: a file the list lacks fails on its own file-level suppression of the kit; any other file it lacks is an error, never a pass', async () => {
+    project();
+    const off = 'app/src/main/kotlin/demo/Off.kt';
+    const other = 'app/src/main/kotlin/demo/OtherOff.kt';
+    const element = 'app/src/main/kotlin/demo/Element.kt';
+    write(off, '// test input\n@file:Suppress("ALL")\npackage demo\n');
+    write(other, '// test input\n@file:Suppress("ModifierMissing")\npackage demo\n');
+    write(element, '// test input\npackage demo\n\n@Suppress("DsRawValue")\nval gap = 13.dp\n');
+    const { run } = fake({ detekt: (engine) => ({ code: 0, list: ({ abs }) => listOf(engine, abs.filter((a) => !/\/(Off|OtherOff|Element)\.kt$/.test(a))) }) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, `android:source:detekt:${off}`)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/inline-suppression', line: 2 }] });
+    expect(byUnit(units, `android:source:detekt:${off}`)?.detail).toMatch(/file-level suppression/);
+    expect(byUnit(units, `android:source:detekt:${other}`)).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, `android:source:detekt:${element}`)).toMatchObject({ outcome: 'error', findings: [{ rule: 'android/inline-suppression', line: 4 }] });
+    // each marker is reported once, on the file's detekt unit
+    expect(units.filter((u) => u.unit.startsWith('android:source:suppressions:'))).toEqual([]);
+  });
 });

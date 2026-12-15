@@ -26,7 +26,7 @@ import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
-import { mkdirSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
@@ -37,7 +37,7 @@ import { gradleLaunch } from './gradle.js';
 import { locateJava, probeJava, type JavaCandidate } from './java.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import { findingRuleId, lintRecordProblem, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
-import { COMPOSE_LINTS_IDS, findKotlinSuppressions, findXmlSuppressions, suppressionIds } from './suppressions.js';
+import { COMPOSE_LINTS_IDS, findKotlinSuppressions, findXmlSuppressions, kitFileSuppressions, suppressionIds } from './suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type Engine, type ExternalTool } from './tools.js';
 import { loadMaterialRoles, MATERIAL_ROLES_FILE } from './tokens/output.js';
 
@@ -200,8 +200,12 @@ export async function sweepRuns(root: string): Promise<void> {
   }
 }
 
-/** One chunk of one engine: its report's findings (with the results of the run that could not be placed), or why it proves nothing. */
-type Chunk = { files: string[]; findings: ToolFinding[]; lost: string[]; analysed: Set<string>; list: string } | { files: string[]; problem: string };
+/**
+ * One chunk of one engine: its report's findings (with the results of the run that could not be placed) and the files its
+ * analysed-files list proves, or why that list proves nothing (the findings stay: E03 of PR #123); or why the run or its
+ * report proves nothing.
+ */
+type Chunk = { files: string[]; findings: ToolFinding[]; lost: string[]; analysed: Set<string> | { problem: string }; list: string } | { files: string[]; problem: string };
 
 /**
  * The list the kit's file listener writes (rules-core AnalysedFiles): the files each of the four kit rules was given and
@@ -403,15 +407,24 @@ class Stage {
     await this.folder?.then(() => removeTreeSafe(this.ctx.root, this.runDir)).catch(() => undefined);
   }
 
-  /** A file a tool left in the run folder, read only as a regular file, not a link, that really is in that folder (T06). */
-  async readRunFile(name: string): Promise<string> {
+  /**
+   * A file a tool left in the run folder, read only as a regular file, not a link, that really is in that folder (T06).
+   * With `maxBytes`, the cap is enforced on the read itself, from the one descriptor checked to be a regular file
+   * (readBytesCapped; E05 of PR #123): a file that grows after any check is never read past it.
+   */
+  async readRunFile(name: string): Promise<string>;
+  async readRunFile(name: string, maxBytes: number): Promise<{ text: string } | { tooLarge: number }>;
+  async readRunFile(name: string, maxBytes?: number): Promise<string | { text: string } | { tooLarge: number }> {
     const rel = `${this.runDir}/${name}`;
     const abs = path.join(this.realRoot, rel);
     const st = await lstat(abs);
     if (!st.isFile()) throw new Error(`${rel} is ${st.isSymbolicLink() ? 'a link' : 'not a regular file'}, so it was not read`);
     const real = await realpath(abs);
     if (real !== path.join(await this.runFolder(), name)) throw new Error(`${rel} resolves to ${real}, outside the run folder, so it was not read`);
-    return readTextSafe(this.ctx.root, rel);
+    if (maxBytes === undefined) return readTextSafe(this.ctx.root, rel);
+    const read = await readBytesCapped(this.ctx.root, rel, maxBytes);
+    if (read.tooLarge) return { tooLarge: read.size ?? maxBytes + 1 };
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(read.bytes) };
   }
 
   /**
@@ -446,7 +459,14 @@ class Stage {
     for (const [i, chunk] of chunks.entries()) {
       const where = `${label} on ${chunk.length} file(s) from ${chunk[0]}`;
       const prep = i === 0 ? first : await this.prepare(engine);
-      const config = await this.chunkYml(engine, i, ymlText);
+      let config: { yml: string; list: string };
+      try {
+        config = await this.chunkYml(engine, i, ymlText);
+      } catch (err) {
+        // that chunk's problem only (E04 of PR #123): the chunks before it keep their answers
+        out.push({ files: chunk, problem: `${where}: its config ${this.runDir}/detekt-${engine}-${String(i).padStart(4, '0')}.yml could not be written (${errorText(err)})` });
+        continue;
+      }
       out.push(await this.runChunk(engine, chunk, prep, { java, ...config, where, label, seconds, sarif: `${this.runDir}/${engine}-${String(i).padStart(4, '0')}.sarif` }));
     }
     return { chunks: out, tooLong };
@@ -491,8 +511,8 @@ class Stage {
     if (foreign !== undefined) return { files: chunk, problem: `${where}: its report ${sarif} names ${foreign.file}, which was not in that chunk (${foreign.ruleId}), so the report is not this chunk's` };
     const lost = [...parsed.unresolved.map((u) => `${u.detail} (${u.ruleId})`), ...parsed.outsideRoot.map((p) => `${p} (outside the repository)`)];
     const analysed = await this.analysedFiles(engine, chunk, o.list);
-    if ('problem' in analysed) return { files: chunk, problem: `${where}: ${analysed.problem}` };
-    return { files: chunk, findings: parsed.findings, lost, analysed: analysed.files, list: `${this.runDir}/${o.list}` };
+    const proven = 'problem' in analysed ? { problem: `${where}: ${analysed.problem}` } : analysed.files;
+    return { files: chunk, findings: parsed.findings, lost, analysed: proven, list: `${this.runDir}/${o.list}` };
   }
 
   /**
@@ -505,9 +525,9 @@ class Stage {
     const what = `its analysed-files list ${rel}`;
     let text: string;
     try {
-      const st = await lstat(path.join(this.realRoot, rel));
-      if (st.isFile() && st.size > ANALYSED_LIST_MAX_BYTES) return { problem: `${what} is over ${ANALYSED_LIST_MAX_BYTES} bytes (${st.size}), so it is not the kit listener's and was not read` };
-      text = await this.readRunFile(name);
+      const read = await this.readRunFile(name, ANALYSED_LIST_MAX_BYTES);
+      if ('tooLarge' in read) return { problem: `${what} is over ${ANALYSED_LIST_MAX_BYTES} bytes (${read.tooLarge}), so it is not the kit listener's and was not parsed` };
+      text = read.text;
     } catch (err) {
       return { problem: `${what} could not be read (${errorText(err)}): the kit's rules JAR did not report which files it analysed` };
     }
@@ -553,7 +573,12 @@ function byFile(findings: ToolFinding[]): Map<string, ToolFinding[]> {
   return m;
 }
 
-async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<string, Finding[]>): Promise<{ units: CheckUnitResult[]; done: Set<string> }> {
+/**
+ * `kitOff`: the kit ids each file's own file-level suppressions name (kitFileSuppressions). A requested file the engine's
+ * list lacks is `fail` when it has one (the engine kept those kit rules off the file, and its markers are the findings),
+ * else `error`; never `pass`. Either way the file's unit carries its validated findings and its markers.
+ */
+async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<string, Finding[]>, kitOff: Map<string, string[]>): Promise<{ units: CheckUnitResult[]; done: Set<string> }> {
   const { ctx } = stage;
   const units: CheckUnitResult[] = [];
   const done = new Set<string>(); // files whose detekt unit carries their suppression markers
@@ -582,7 +607,8 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
   const v1Label = engineLabel('v1', stage.tools);
   const v2Label = engineLabel('v2', stage.tools);
   const problems: string[] = [];
-  const finish = (file: string, found: ToolFinding[], detail: string) => {
+  // The file's unit with its findings and suppression markers: `outcome`, or by default fail with findings, else pass.
+  const finish = (file: string, found: ToolFinding[], detail: string, outcome?: 'fail' | 'error') => {
     let findings: Finding[];
     try {
       findings = [...found.map(toFinding), ...(suppressions.get(file) ?? [])];
@@ -591,7 +617,7 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
       return;
     }
     done.add(file);
-    units.push(unit(`android:source:detekt:${file}`, findings.length > 0 ? 'fail' : 'pass', findings, detail));
+    units.push(unit(`android:source:detekt:${file}`, outcome ?? (findings.length > 0 ? 'fail' : 'pass'), findings, detail));
   };
   // Every file of the engine's run gets its unit here, except those `onUnparsable` takes; returns those files.
   const settle = (engine: Engine, run: { chunks: Chunk[]; tooLong: string[] }, detail: (f: string) => string, onUnparsable: (f: string) => void) => {
@@ -607,9 +633,17 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
       }
       const unparsable = new Set(c.findings.filter((f) => f.ruleId === UNPARSABLE).map((f) => f.file));
       const found = byFile(c.findings.filter((f) => f.ruleId !== UNPARSABLE));
+      if (!(c.analysed instanceof Set)) {
+        problems.push(c.analysed.problem);
+        for (const f of c.files) finish(f, found.get(f) ?? [], `${label} can't show this file clean: its analysed-files list proves nothing (see android:source:detekt); its findings stand`, 'error');
+        continue;
+      }
       for (const f of c.files) {
-        if (!c.analysed.has(f)) {
-          units.push(errorUnit(`android:source:detekt:${f}`, `${label} did not list this file as analysed with the izzy-ds rules (${c.list}), so it can't be shown clean: the kit's rules JAR was not loaded or did not finish this file`));
+        const off = kitOff.get(f) ?? [];
+        if (!c.analysed.has(f) && off.length > 0) {
+          finish(f, found.get(f) ?? [], `${label} did not run ${off.join(', ')} on this file: its file-level suppression keeps the izzy-ds rules off it`, 'fail');
+        } else if (!c.analysed.has(f)) {
+          finish(f, found.get(f) ?? [], `${label} did not list this file as analysed with the izzy-ds rules (${c.list}), so it can't be shown clean: the kit's rules JAR was not loaded or did not finish this file`, 'error');
         } else if (unparsable.has(f)) onUnparsable(f);
         else if (c.lost.length > 0 && !found.has(f)) {
           units.push(errorUnit(`android:source:detekt:${f}`, `a finding of this ${label} run could not be placed, so this file can't be shown clean: ${c.lost.join('; ')}`));
@@ -738,10 +772,12 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
 
   const ids = suppressionIds(ctx.options);
   const suppressions = new Map<string, Finding[]>();
+  const kitOff = new Map<string, string[]>();
   for (const f of [...kotlin, ...xml]) {
     try {
       const src = await readTextSafe(ctx.root, f);
       suppressions.set(f, isKotlin(f) ? findKotlinSuppressions(f, src, ids) : findXmlSuppressions(f, src, ids));
+      if (isKotlin(f)) kitOff.set(f, kitFileSuppressions(src));
     } catch (err) {
       units.push(errorUnit(`android:source:suppressions:${f}`, `can't read it for suppression markers: ${errorText(err)}`));
     }
@@ -752,7 +788,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   let done = new Set<string>();
   try {
     if (kotlin.length > 0) {
-      const detekt = await detektUnits(stage, kotlin, suppressions);
+      const detekt = await detektUnits(stage, kotlin, suppressions, kitOff);
       units.push(...detekt.units);
       done = detekt.done;
     }

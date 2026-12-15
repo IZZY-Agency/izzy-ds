@@ -5,6 +5,7 @@ import {
   COMPOSE_RULES_IDS,
   findKotlinSuppressions,
   findXmlSuppressions,
+  kitFileSuppressions,
   suppressionIds,
 } from '../../../src/adapters/android/suppressions.js';
 
@@ -28,8 +29,20 @@ describe('pack ids', () => {
 
 describe('suppressionIds', () => {
   it('defaults', () => {
-    expect(base.kotlin).toEqual(['IzzyDs', 'DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource', 'all']);
+    expect(base.kotlin).toEqual(['IzzyDs', 'DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource', 'all', 'ALL', 'All']);
     expect(base.lint).toEqual(['HardcodedText', 'AndroidLintHardcodedText', 'all']);
+  });
+  // the spellings both detekt engines accept (evidence of PR #123's first review; real runs in detekt.real.test.ts)
+  it.each(['ALL', 'All', 'Detekt:DsRawValue', 'DETEKT.IzzyDs.DsRawValue', 'detekt:detekt.DsRawValue', 'IzzyDs.detekt:DsRawValue'])('reports @Suppress("%s")', (sp) => {
+    const src = `// test input\n@Suppress("${sp}")\nval gap = 13.dp\n`;
+    expect(findKotlinSuppressions('A.kt', src, base)).toHaveLength(1);
+  });
+  it('kitFileSuppressions names the kit ids of file-level markers only', () => {
+    expect(kitFileSuppressions('// test input\n@file:Suppress("ALL")\npackage p\n')).toEqual(['ALL']);
+    expect(kitFileSuppressions('// test input\n@file:[Suppress("detekt:IzzyDs") SuppressLint("x")]\npackage p\n')).toEqual(['IzzyDs']);
+    expect(kitFileSuppressions('// test input\n@file:Suppress("ModifierMissing", "DsRawValue")\npackage p\n')).toEqual(['DsRawValue']);
+    expect(kitFileSuppressions('// test input\npackage p\n@Suppress("all")\nval a = 1\n')).toEqual([]);
+    expect(kitFileSuppressions('// test input\n@file:Suppress("ModifierMissing")\npackage p\n')).toEqual([]);
   });
   it('adds the packs', () => {
     const ids = suppressionIds(opts({ composeRules: true, composeLints: true }));

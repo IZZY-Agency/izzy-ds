@@ -13,7 +13,9 @@ import { parse as parseYaml } from 'yaml';
 import { runProcess, type Runner } from '../../../src/adapters/android/exec.js';
 import { locateJava, probeJava } from '../../../src/adapters/android/java.js';
 import { androidOptionsSchema } from '../../../src/adapters/android/options.js';
-import { runAndroidSource } from '../../../src/adapters/android/source.js';
+import { detektArgs, runAndroidSource } from '../../../src/adapters/android/source.js';
+import { renderDetektYaml } from '../../../src/adapters/android/detekt-config.js';
+import { findKotlinSuppressions, kitFileSuppressions, suppressionIds } from '../../../src/adapters/android/suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, rulesJarPath, verifiedToolPath, type Engine } from '../../../src/adapters/android/tools.js';
 import type { Registry } from '../../../src/core/registry.js';
 import type { CheckUnitResult } from '../../../src/core/types.js';
@@ -126,15 +128,6 @@ describe.skipIf('skip' in ready)(title, () => {
     expect(units.filter((u) => u.outcome === 'error')).toEqual([]);
   }, 300_000);
 
-  it('both engines give the same rule, marker and position for the same raw value', async () => {
-    const units = await check({}, recording([]));
-    const bad = at(units, 'Bad.kt')!.findings.find((f) => f.rule === 'android/ds-raw-value')!;
-    expect([bad.line, bad.symbol, bad.snippet]).toEqual([11, 'gap', '13.dp']);
-    expect(bad.message).toBe("Use a registry token instead of the raw value '13.dp'");
-    const modern = at(units, 'Modern.kt')!.findings[0]!;
-    expect(modern.message).toBe(bad.message);
-  }, 300_000);
-
   it('with composeRules, compose-rules 0.4.24 runs on 1.23.8 and 0.6.8 on 2.0.0-alpha.6', async () => {
     const units = await check({ composeRules: true }, recording([]));
     expect(rules(at(units, 'NoModifier.kt'))).toEqual(['android/compose-rules.ModifierMissing']);
@@ -162,5 +155,80 @@ describe.skipIf('skip' in ready)(title, () => {
     expect(kotlin.length).toBeGreaterThan(0);
     expect(kotlin.filter((u) => u.outcome !== 'error')).toEqual([]);
     if (process.platform !== 'win32') expect(at(units, 'Comma,Clean.kt')).toMatchObject({ outcome: 'error' }); // checked by v2 only
+  }, 300_000);
+  // One engine straight on `files` (repo-relative), with the stage's own arguments and config and only the kit's JAR:
+  // the raw SARIF results (rule id's last segment, file name, start line and column, the message) and the list.
+  type Raw = { rule: string; file: string; line: number; column: number; message: string };
+  const direct = async (engine: Engine, files: string[], tag: string): Promise<{ results: Raw[]; listed: string[]; rules: string[]; code: number | null }> => {
+    const tool = ANDROID_EXTERNAL_TOOLS.find((t) => t.id === 'detekt-cli' && t.engine === engine)!;
+    const cli = await verifiedToolPath(tool, process.env);
+    if ('problem' in cli) throw new Error(`${tool.id} ${engine}: ${cli.problem}`);
+    const dir = `.izzy-ds-direct-${tag}-${engine}`;
+    mkdirSync(path.join(root, dir));
+    const list = path.join(root, dir, 'files.json');
+    writeFileSync(path.join(root, dir, 'detekt.yml'), renderDetektYaml(registry, fixtureRoles(), androidOptionsSchema.parse({}), engine, list));
+    const sarif = `${dir}/report.sarif`;
+    const args = detektArgs(engine, { cli: cli.path, files, yml: `${dir}/detekt.yml`, plugins: [jars[engine]], realRoot: root, sarif });
+    const r = await runProcess(java, args, { cwd: root, timeoutMs: 240_000 });
+    if (r.code !== 0 && r.code !== 2) throw new Error(`detekt ${engine} exited ${r.code}: ${r.stderr.slice(-2000)}`);
+    type Sarif = { runs: { results: { ruleId: string; message: { text: string }; locations: { physicalLocation: { artifactLocation: { uri: string }; region: { startLine: number; startColumn: number } } }[] }[] }[] };
+    const doc = JSON.parse(readFileSync(path.join(root, sarif), 'utf8')) as Sarif;
+    const results = doc.runs[0]!.results.map((x) => {
+      const loc = x.locations[0]!.physicalLocation;
+      return { rule: x.ruleId.split('.').pop()!, file: path.basename(decodeURIComponent(loc.artifactLocation.uri)), line: loc.region.startLine, column: loc.region.startColumn, message: x.message.text };
+    });
+    const written = JSON.parse(readFileSync(list, 'utf8')) as { rules: string[]; files: string[] };
+    return { results, listed: written.files.map((f) => path.basename(f)), rules: written.rules, code: r.code };
+  };
+
+  it('every suppression spelling both engines accept is honoured by each engine and reported by the stage', async () => {
+    // test inputs: each spelling that detekt's Suppressions.kt accepts for the kit's rule set and DsRawValue
+    // (evidence/codex-1/suppression-spellings.md), written at file level and at the declaration
+    const spellings = ['DsRawValue', 'ALL', 'all', 'All', 'IzzyDs', 'IzzyDs.DsRawValue', 'IzzyDs:DsRawValue', 'detekt:DsRawValue', 'detekt.DsRawValue',
+      'Detekt:IzzyDs', 'DETEKT.IzzyDs.DsRawValue', 'detekt:detekt.DsRawValue'];
+    const forms: { name: string; src: string; fileLevel: boolean; spelling: string }[] = [];
+    spellings.forEach((sp, i) => {
+      forms.push({ name: `FileLevel${i}.kt`, fileLevel: true, spelling: sp, src: `// test input\n@file:Suppress("${sp}")\npackage demo\n\nval gap${i} = 13.dp\n` });
+      forms.push({ name: `Element${i}.kt`, fileLevel: false, spelling: sp, src: `// test input\npackage demo\n\n@Suppress("${sp}")\nval gap${i} = 13.dp\n` });
+    });
+    forms.push({ name: 'RawString.kt', fileLevel: false, spelling: '"""DsRawValue"""', src: '// test input\npackage demo\n\n@Suppress("""DsRawValue""")\nval gapRaw = 13.dp\n' });
+    forms.push({ name: 'Warnings.kt', fileLevel: false, spelling: 'SuppressWarnings', src: '// test input\npackage demo\n\n@SuppressWarnings("DsRawValue")\nval gapWarn = 13.dp\n' });
+    const control = { name: 'Plain.kt', src: '// test input\npackage demo\n\nval gapPlain = 13.dp\n' };
+    const dir = 'app/src/main/kotlin/spell';
+    mkdirSync(path.join(root, dir), { recursive: true });
+    for (const f of [...forms, control]) writeFileSync(path.join(root, dir, f.name), f.src);
+    const files = [...forms, control].map((f) => `${dir}/${f.name}`);
+    const table: Record<string, unknown>[] = [];
+    for (const engine of ['v1', 'v2'] as const) {
+      const run = await direct(engine, files, 'spell');
+      expect(run.rules).toEqual(['DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource']);
+      expect(run.results.filter((x) => x.file === control.name).map((x) => x.rule)).toEqual(['DsRawValue']);
+      expect(run.listed).toContain(control.name);
+      for (const f of forms) {
+        const raw = run.results.filter((x) => x.file === f.name && x.rule === 'DsRawValue');
+        const listed = run.listed.includes(f.name);
+        table.push({ engine, form: f.fileLevel ? 'file' : 'element', spelling: f.spelling, suppressed: raw.length === 0, listed });
+        expect({ engine, f: f.name, suppressed: raw.length === 0, listed }).toEqual({ engine, f: f.name, suppressed: true, listed: !f.fileLevel });
+      }
+    }
+    console.info(JSON.stringify(table));
+    // the stage's scanner reports every one of them, and knows which keep the kit's rules off the whole file
+    const ids = suppressionIds(androidOptionsSchema.parse({}));
+    for (const f of forms) {
+      expect({ f: f.name, markers: findKotlinSuppressions(f.name, f.src, ids).length }).toEqual({ f: f.name, markers: 1 });
+      expect({ f: f.name, fileLevel: kitFileSuppressions(f.src).length > 0 }).toEqual({ f: f.name, fileLevel: f.fileLevel });
+    }
+  }, 300_000);
+
+  it('both engines give the same rule, marker, line and column for the same source (raw SARIF)', async () => {
+    const files = ['Bad.kt', 'Broken.kt', 'NoModifier.kt', 'Clean.kt'].map((f) => `${DEMO}/${f}`);
+    const marker = (m: string) => /\[izzy-ds:[^\]]*\]/.exec(m)?.[0] ?? '';
+    const key = (x: Raw) => `${x.file} ${x.rule} ${x.line}:${x.column} ${marker(x.message)}`;
+    const v1 = (await direct('v1', files, 'parity')).results.map(key).sort();
+    const v2 = (await direct('v2', files, 'parity')).results.map(key).sort();
+    console.info(JSON.stringify({ v1, v2 }));
+    expect(v2).toEqual(v1);
+    // each of the four kit rules fires on this text on both engines, with its izzy-ds marker
+    for (const rule of ['DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource']) expect(v1.some((k) => k.includes(` ${rule} `) && k.includes('[izzy-ds:'))).toBe(true);
   }, 300_000);
 });
