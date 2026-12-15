@@ -6,15 +6,14 @@ Recorded 2026-10-28. Severities are GitHub's; we add no scores of our own.
 
 **Who is affected.** In both cases the input comes from files in the repo: token files and `DESIGN.md` prose. Anyone who can open a pull request controls those files, not only the people who can commit. Their content is then evaluated by a maintainer who runs izzy-ds on a checked-out branch, and by shared CI, such as a pull request's CI run. So an acceptance can't rest on "only a committer can reach it, and only in their own build". Each entry below rests on a guard in izzy-ds instead.
 
-## GHSA-mrhx-c7xc-m3w5: zod memory exhaustion (high)
+## glob and minimatch: no fixed release in the range Style Dictionary accepts (moderate)
 
-- **Advisory.** [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5): "Zod can exhaust memory while validating oversized constrained collections". It affects zod `< 4.6.6`. An array schema with no length limit records an issue for every failing element, with no cap.
-- **What is affected.** `@google/design.md` 0.4.0 bundles zod 3.25.76 into its own build. Bun bundles that code into `dist/index.js` and `dist/linter/index.js`. izzy-ds's own zod is 4.6.7, so it is not affected.
-- **Why an `overrides` entry can't fix it.** The vulnerable code is copied into the package's bundle, not imported from `node_modules/zod`. An override would replace a copy of zod that the bundle never loads.
-- **What izzy-ds passes to it.** Only the `DESIGN.md` content that izzy-ds generates goes to the linter (`lint()` from `@google/design.md/linter`). That content is a frontmatter that izzy-ds projects from the repo's tokens, followed by the repo's own `DESIGN.md` prose. Today nothing calls `lint()` yet: `src/tokens/tool-versions.ts` only locates the package to read its version.
-- **Exploitability.** A pull request can make the generated `DESIGN.md` as large as it likes, through many tokens or long prose. Linting it could then exhaust the memory of a maintainer's machine or of the pull request's CI job. That is a denial of service of that run. Nothing is exposed to the network, and no data leaks.
-- **The guard this acceptance needs.** Plan 1 Task 13, the `tokens-design-md` lint check, must cap the size of the content before it calls `lint()`, so content above the cap is never linted. Until that guard lands with Task 13, this acceptance covers only the current code, which never calls the linter.
-- **Check again when** `@google/design.md` ships a build that bundles zod 4.6.6 or later.
+- **Advisories.** For glob: [GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4) (abort signal bypass, fixed in glob 13.0.7, which the lock file now resolves), [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c) (`ignore` patterns lack a brace-expansion limit) and [GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) (absolute `ignore` pattern bypassed when `root` or `cwd` contains braces); the last two are fixed in glob 14.0.6. For minimatch: [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) and [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4), fixed in minimatch 11.0.8.
+- **What is affected.** `style-dictionary` 5.7.1 (and 5.8.0, the latest) depends on `@bundled-es-modules/glob` `^13.0.6-hotfix.0`, which depends on `glob` `^13.0.6`, which depends on `minimatch` `^10.2.2`. No glob 13.x is free of the two `ignore` advisories (the lock file is at the newest, 13.0.7) and no minimatch 10.x is free of GHSA-c859-jr93-m5j4, so a lock file update cannot reach a fixed version through those ranges. Only a Style Dictionary release that moves to glob 14.0.6 or later can.
+- **Why an `overrides` entry can't fix it.** It would apply only to this repository's own install, not to a consumer's, and it would hide the finding here.
+- **What izzy-ds passes to it.** Nothing that reaches glob. izzy-ds hands Style Dictionary in-memory tokens only (`src/tokens/style-dictionary.ts` sets no `source` or `include`), and Style Dictionary's single glob call (`lib/utils/combineJSON.js`) runs only for those two options, so glob is never called. It also never passes `ignore`, `signal`, `cwd` or `root`.
+- **Exploitability.** None from repo content: the vulnerable functions are not reached.
+- **Check again when** `style-dictionary` ships a release that depends on glob 14.0.6 or later.
 
 ## GHSA-gcqx-w48m-w2h4: deepmerge prototype poisoning (low)
 

@@ -3,7 +3,7 @@ import { tokenToolIssues, tokenToolVersions } from '../../src/tokens/tool-versio
 
 describe('token tool versions', () => {
   it('reports the installed versions', async () => {
-    expect(await tokenToolVersions()).toEqual({ 'style-dictionary': '5.7.1', '@google/design.md': '0.4.0' });
+    expect(await tokenToolVersions()).toEqual({ 'style-dictionary': '5.7.1', '@google/design.md': '0.5.0' });
   });
   it('matches compat.json', async () => {
     expect(await tokenToolIssues()).toEqual([]);
