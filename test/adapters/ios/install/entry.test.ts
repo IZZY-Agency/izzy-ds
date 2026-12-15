@@ -1,7 +1,7 @@
 // The app-entry edit (Plan 5 Task 10 step 7). A fake Exec answers the checker's `entry` with the answers the real
 // checker gives (EntryTests.swift pins them; install.e2e.test.ts runs the real binary), so this file runs on Linux.
 // Every Swift text here is a test input.
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { entryEdit, GALLERY_IMPORT, GALLERY_MODIFIER } from '../../../../src/adapters/ios/install/entry.js';
@@ -138,6 +138,23 @@ describe('entryEdit', () => {
     expect(err.message).toContain('its WindowGroup closure is not one view expression');
     expect(err.message).toContain(GALLERY_IMPORT);
     expect(err.message).toContain(GALLERY_MODIFIER);
+  });
+
+  // Task 11 real run: `init --scaffold --platforms ios` on a UIKit app said to add the modifier "to the root view inside
+  // its WindowGroup", which a UIKit app hasn't. An entry that is no SwiftUI App (declaresSwiftUiApp, detection's rule) is
+  // refused as not a SwiftUI app, on any host, before the checker runs. The entry is Xcode 27.0's UIKit template.
+  it('refuses an entry that is no SwiftUI App as not a SwiftUI app, with no WindowGroup advice, and spawns nothing', async () => {
+    const uikit = readFileSync(path.join(import.meta.dirname, '../../../fixtures/ios/detect/entries/uikit-appdelegate.swift'), 'utf8');
+    for (const os of ['darwin', 'linux'] as const) {
+      const root = repoWith({ 'App/AppDelegate.swift': uikit });
+      const { exec, calls } = checker({});
+      const err = await refusal(entryEdit(root, OPTIONS, ['App/AppDelegate.swift'], deps(exec, { os })));
+      expect(err.file).toBe('App/AppDelegate.swift');
+      expect(err.message).toContain('is not a SwiftUI app');
+      expect(err.message).toContain('UIKit');
+      expect(err.message).not.toContain('WindowGroup');
+      expect(calls).toEqual([]);
+    }
   });
 
   it('off macOS: refuses naming the candidate file and both lines, and spawns nothing', async () => {

@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { PlanStep } from '../../../core/seams.js';
 import { isRepoPath, readBytesCapped, resolveInside } from '../../../core/safe-fs.js';
 import type { IosDeps } from '../deps.js';
+import { declaresSwiftUiApp } from '../detect.js';
 import type { IosOptions } from '../options.js';
 import { spawnChecker } from '../source/checker.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
@@ -124,6 +125,12 @@ function edit(c: Candidate, a: EntryAnswer): string | null {
 export async function entryEdit(root: string, _o: IosOptions, sources: string[], deps: IosDeps): Promise<PlanStep | null> {
   const candidates = await readCandidates(root, sources);
   if (candidates.length === 0) throw new IosInstallError(undefined, `no Swift source holds @main, so izzy-ds can't find the app's entry file; in it, ${BY_HAND}`);
+  // Detection's rule (declaresSwiftUiApp): an app whose entry is no SwiftUI App (UIKit, React Native, Flutter, Capacitor)
+  // has no WindowGroup to wire, so the advice to add the lines by hand would be wrong; on any host, nothing spawned.
+  if (!candidates.some((c) => declaresSwiftUiApp(c.text))) {
+    const files = candidates.map((c) => c.file);
+    throw new IosInstallError(files.length === 1 ? files[0] : undefined, `this app is not a SwiftUI app: ${files.length === 1 ? 'its @main type is' : `the @main types in ${files.join(', ')} are`} not a SwiftUI App, and izzy-ds sets up an iOS app only when its entry is one; UIKit, React Native, Flutter and Capacitor apps are not in this version`);
+  }
   if (deps.os !== 'darwin') {
     throw new IosInstallError(candidates[0]!.file, `the Swift checker that locates the edit runs only on macOS; run this on a Mac, or ${BY_HAND}`);
   }
