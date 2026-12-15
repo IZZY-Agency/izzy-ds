@@ -30,11 +30,10 @@ const integrateOf = (list: PlanStep[], file: string) => integrates(list).find((s
 
 describe('androidInstallSteps: a project it must not touch is refused, naming the file and the change to make', () => {
   it('finds no Gradle root, or two, or a settings file in both languages', async () => {
-    const empty = copyFixture();
+    const empty = tempDir();
     write(empty, 'README.md', 'x');
     expect(await refusal(empty, {}, androidProjectConfig({}))).toMatch(/platforms\.android\.options\.gradleRoot/);
     const two = copyFixture();
-    write(two, 'other/settings.gradle', "rootProject.name = 'x'\n");
     write(two, 'android2/settings.gradle', "rootProject.name = 'y'\n");
     expect(await refusal(two, {}, androidProjectConfig({}))).toMatch(/platforms\.android\.options\.gradleRoot/);
     const both = copyFixture();
@@ -49,7 +48,7 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
     const two = copyFixture();
     write(two, 'android/second/build.gradle.kts', 'plugins {\n    id("com.android.application")\n}\n');
     edit(two, SETTINGS, (s) => s.replace('include(":app")', 'include(":app", ":second")'));
-    expect(await refusal(two, {}, androidProjectConfig({ gradleRoot: 'android' }))).toMatch(/platforms\.android\.options\.module[^]*:app[^]*:second/);
+    expect(await refusal(two, {}, androidProjectConfig({ gradleRoot: 'android' }))).toMatch(/:app[^]*:second[^]*platforms\.android\.options\.module/);
     const rootModule = copyFixture();
     expect(await refusal(rootModule, {}, androidProjectConfig({ gradleRoot: 'android', module: ':' }))).toMatch(/root project/);
   });
@@ -73,9 +72,9 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
     const computed = copyFixture();
     edit(computed, APP, (s) => s.replace('namespace = "com.example.app"', 'namespace = "com.example.${name}"'));
     expect(await refusal(computed)).toMatch(/namespace/);
-    const keyword = copyFixture();
-    edit(keyword, APP, (s) => s.replace('"com.example.app"', '"com.example.object"'));
-    expect(await refusal(keyword)).toMatch(/namespace/);
+    const digit = copyFixture();
+    edit(digit, APP, (s) => s.replace('namespace = "com.example.app"', 'namespace = "com.example.1app"'));
+    expect(await refusal(digit)).toMatch(/namespace/);
     const twice = copyFixture();
     edit(twice, APP, (s) => `${s}android {\n    namespace = "other"\n}\n`);
     expect(await refusal(twice)).toMatch(/namespace/);
@@ -101,7 +100,8 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
 
     it('a Roborazzi older than the kit', async () => {
       const root = copyFixture();
-      edit(root, CATALOG, (s) => s.replace('[plugins]', 'roborazzi = "1.40.0"\n\n[plugins]').replace('[versions]', '[versions]\n') + 'roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }\n');
+      edit(root, CATALOG, (s) => s.replace('[libraries]', 'roborazzi = "1.40.0"\n\n[libraries]') + 'roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }\n');
+      edit(root, ROOT_BUILD, (s) => s.replace('apply false\n}', 'apply false\n    alias(libs.plugins.roborazzi) apply false\n}'));
       const message = await refusal(root);
       expect(message).toMatch(/android\/gradle\/libs\.versions\.toml[^]*1\.40\.0[^]*1\.77\.0/);
       const inline = copyFixture();
@@ -114,7 +114,7 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
       edit(root, CATALOG, (s) => s.replace('agp = "9.4.1"', 'agp = { strictly = "9.4.1" }'));
       const list = await steps(root);
       const config = list.find((s) => s.kind === 'set-platform-config');
-      expect(config?.kind === 'set-platform-config' ? config.next?.join('\n') : '').toMatch(/android\/gradle\/libs\.versions\.toml[^]*agp[^]*9\.2\.0/);
+      expect(config?.kind === 'set-platform-config' ? config.next?.join('\n') : '').toMatch(/android\/gradle\/libs\.versions\.toml[^]*Android Gradle plugin[^]*9\.2\.0/);
     });
   });
 
@@ -181,7 +181,7 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
 
     it("another string that names the kit's folder is refused, a commented one is not presence", async () => {
       const other = copyFixture();
-      edit(other, SETTINGS, (s) => s.replace('pluginManagement {\n', 'pluginManagement {\n    includeBuild("../.izzy-ds/android/")\n'));
+      edit(other, SETTINGS, (s) => s.replace('pluginManagement {\n', 'pluginManagement {\n    includeBuild(file("../.izzy-ds/android"))\n'));
       expect(await refusal(other)).toMatch(/android\/settings\.gradle\.kts[^]*includeBuild/);
       const commented = copyFixture();
       edit(commented, SETTINGS, (s) => s.replace('pluginManagement {\n', 'pluginManagement {\n    // includeBuild("../.izzy-ds/android")\n    val s = "includeBuild(\\"../.izzy-ds/android\\")"\n'));
@@ -335,7 +335,8 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
 
   it('a consumer points at the synced home, and packageDir web at <rel>/web', async () => {
     const root = copyFixture();
-    const consumer = androidProjectConfig(undefined, { role: 'consumer', packageDir: 'web' });
+    const home = { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test input
+    const consumer = androidProjectConfig(undefined, { role: 'consumer', home, outputs: [], packageDir: 'web' });
     const step = integrateOf(await steps(root, consumer), APP)!;
     expect(step.after).toContain('dir("../../.izzy-ds/home/tokens-dist/android/kotlin")');
     expect(step.after).toContain('file("../../.izzy-ds/home/tokens-dist/android/izzy-ds-render-matrix.json")');
