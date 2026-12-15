@@ -8,13 +8,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { defaultIosDeps } from '../../src/adapters/ios/deps.js';
 import { iosAdapter } from '../../src/adapters/ios/index.js';
 import { iosInstallSteps } from '../../src/adapters/ios/install/steps.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { entryChecker, kitPkg } from '../adapters/ios/install/support.js';
+import { deps } from '../adapters/ios/source/support.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { isolateGit } from '../support/git.js';
@@ -38,8 +39,9 @@ const opts = (over: Partial<SetupOptions> = {}): SetupOptions => ({
   ...over,
 });
 const userEnv = (): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
-// the registered iOS adapter as it runs off macOS: the same install steps, with the host Linux
-const iosOffMac: Adapter = { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, { ...defaultIosDeps(), os: 'linux' }) };
+// the registered iOS adapter as it runs off macOS: the same install steps, with the host Linux and (review codex-1 R02) a
+// fake izzy-ds package holding the kit (test input), so the test needs no native-dist, which CI's Linux and Windows jobs lack
+const iosOffMac: Adapter = { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, deps(entryChecker().exec, { pkgRoot: kitPkg(), os: 'linux' })) };
 const adapters = () => [lifecycleStub('web', { detect: true }), iosOffMac];
 
 async function repo(): Promise<string> {
