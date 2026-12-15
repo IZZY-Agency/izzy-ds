@@ -101,13 +101,16 @@ export async function androidToolVersions(
   // java: the pinned major, or the one refusal that says what to change
   const pinnedJava = (await loadCompat()).tools['java'];
   let java: string | null = null;
+  // what java.ts says is kept; the way out is added where it does not already name it
+  const withWayOut = (problem: string) =>
+    problem.includes('platforms.android.options.javaHome') ? problem : `${problem}; install JDK ${pinnedJava ?? ''} and point JAVA_HOME or platforms.android.options.javaHome at it`.replace('JDK  ', 'JDK ');
   const candidate = locateJava(options, env);
-  if ('problem' in candidate) refusals.set('java', candidate.problem);
+  if ('problem' in candidate) refusals.set('java', withWayOut(candidate.problem));
   else if (candidate.source === 'config' && !((await deps.trusted?.(candidate)) ?? false)) {
     refusals.set('java', `platforms.android.options.javaHome names ${candidate.bin}, which the repository chose, so izzy-ds does not run it until it is trusted: ask the developer to run ${cli} trust in a terminal, or remove javaHome and use JAVA_HOME or a JDK ${pinnedJava ?? ''} on PATH`.replace('  ', ' '));
   } else {
     const probed = await probeJava(candidate, env, run);
-    if ('problem' in probed) refusals.set('java', probed.problem);
+    if ('problem' in probed) refusals.set('java', withWayOut(probed.problem));
     else if (pinnedJava !== undefined && String(probed.major) !== pinnedJava) {
       refusals.set('java', `java ${probed.major} is installed (${probed.bin}), compat.json requires ${pinnedJava}: install JDK ${pinnedJava} and point JAVA_HOME or platforms.android.options.javaHome at it`);
     } else java = String(probed.major);

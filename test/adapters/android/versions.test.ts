@@ -139,6 +139,15 @@ describe('androidToolVersions', () => {
     expect(v['compose-lint-checks']).toBeNull(); // not in this catalog
   });
 
+  it('a java that cannot run (the macOS stub with no JDK) is the java refusal with the way out, whatever the probe said', async () => {
+    project(true);
+    const stub: Runner = async () => ({ code: 1, stdout: '', stderr: 'The operation could not be completed. Unable to locate a Java Runtime.', timedOut: false });
+    const { refusals } = await seen(tmp, { env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), IZZY_DS_JAVA_HOME: jdk('stub') }, run: stub });
+    const text = refusals.get('java')!;
+    expect(text).toContain('Unable to locate a Java Runtime');
+    expect(text).toMatch(/install JDK 21 and point JAVA_HOME or platforms\.android\.options\.javaHome at it/);
+  });
+
   it('a JDK of another major is the java refusal: what it found, what is needed, how to point at one', async () => {
     project(true);
     const { versions, refusals } = await seen(tmp, { env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), IZZY_DS_JAVA_HOME: jdk('jdk17') }, run: jdkSays('17.0.9') });
