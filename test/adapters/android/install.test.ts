@@ -243,6 +243,54 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
     });
   });
 
+  describe('shapes it cannot edit safely: the whole install is refused, naming the lines to add by hand', () => {
+    it('a pluginManagement block, a plugins block or a dependencies block that does not end its lines', async () => {
+      const settings = copyFixture();
+      edit(settings, SETTINGS, (s) => s.replace(/pluginManagement \{[^]*?\n\}\n/, 'pluginManagement { repositories { google() } }\n'));
+      expect(await refusal(settings)).toMatch(/android\/settings\.gradle\.kts[^]*includeBuild/);
+      const plugins = copyFixture();
+      edit(plugins, APP, (s) => s.replace(/plugins \{[^}]*\}\n/, 'plugins { alias(libs.plugins.android.application) }\n'));
+      expect(await refusal(plugins)).toMatch(/android\/app\/build\.gradle\.kts[^]*closing brace[^]*plugins/);
+      const deps = copyFixture();
+      edit(deps, APP, (s) => s.replace(/dependencies \{[^]*?\n\}\n/, 'dependencies { implementation(platform(libs.androidx.compose.bom)) }\n'));
+      expect(await refusal(deps)).toMatch(/android\/app\/build\.gradle\.kts[^]*closing brace[^]*dependencies/);
+    });
+
+    it('a debug manifest with no application end tag, or two', async () => {
+      const none = copyFixture();
+      write(none, 'android/app/src/debug/AndroidManifest.xml', '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application android:name=".Dbg" />\n</manifest>\n');
+      expect(await refusal(none)).toMatch(/android\/app\/src\/debug\/AndroidManifest\.xml[^]*application/);
+      const two = copyFixture();
+      write(two, 'android/app/src/debug/AndroidManifest.xml', '<manifest>\n<application>\n</application>\n<application>\n</application>\n</manifest>\n');
+      expect(await refusal(two)).toMatch(/android\/app\/src\/debug\/AndroidManifest\.xml/);
+      const commented = copyFixture();
+      write(commented, 'android/app/src/debug/AndroidManifest.xml', '<manifest>\n<!-- </application> -->\n<application>\n</application>\n</manifest>\n');
+      expect(integrateOf(await steps(commented), 'android/app/src/debug/AndroidManifest.xml')?.after).toContain('IzzyDsGalleryActivity');
+    });
+
+    it('a module folder with both build files, a module option that is no module path, a build file it cannot read', async () => {
+      const both = copyFixture();
+      write(both, 'android/app/build.gradle', "plugins { id 'com.android.application' }\n");
+      expect(await refusal(both)).toMatch(/android\/app[^]*both[^]*platforms\.android\.options\.module/);
+      expect(await refusal(copyFixture(), {}, androidProjectConfig({ gradleRoot: 'android', module: 'app' }))).toMatch(/module path/);
+      const broken = copyFixture();
+      edit(broken, APP, (s) => `${s}val half = "never closed\n`);
+      expect(await refusal(broken)).toMatch(/android\/app\/build\.gradle\.kts[^]*line \d+/);
+    });
+
+    it('a plugin applied through a catalog alias of another catalog, when the module is not named in the options', async () => {
+      const root = copyFixture();
+      write(root, 'android/other/build.gradle.kts', 'plugins {\n    alias(tools.plugins.android)\n}\n');
+      expect(await refusal(root, {}, androidProjectConfig({ gradleRoot: 'android' }))).toMatch(/catalog alias[^]*platforms\.android\.options\.module/);
+    });
+
+    it('a file that is too large for izzy-ds to read is refused whole', async () => {
+      const root = copyFixture();
+      edit(root, APP, (s) => `${s}// ${'x'.repeat(4 * 1024 * 1024)}\n`);
+      expect(await refusal(root)).toMatch(/android\/app\/build\.gradle\.kts[^]*larger than/);
+    });
+  });
+
   describe('links: a Gradle root, a module folder, a build file or a folder the install writes into, reached through a link', () => {
     const swap = (root: string, rel: string) => {
       renameSync(path.join(root, rel), path.join(root, `${rel}.real`));
