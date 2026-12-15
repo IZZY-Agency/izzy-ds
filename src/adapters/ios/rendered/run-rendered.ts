@@ -15,7 +15,7 @@ import path from 'node:path';
 import { renderedUnitId } from '../../../check/units.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import {
-  mkdirSafe, readBytesSafe, readTextSafe, removeFileSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe,
+  mkdirSafe, readBytesCapped, readTextSafe, removeFileSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe,
 } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult } from '../../../core/types.js';
@@ -52,6 +52,9 @@ const FAILED = 'failed-snapshots';
 const PLUTIL = '/usr/bin/plutil';
 const MINUTE_MS = 60_000;
 const SHORT_MS = 120_000;
+const MIB = 1024 * 1024;
+// No limit on the runner's PNGs is implied by the test kit (its fixtures are under 13 KB, and it sets no cap): 64 MiB.
+const FAILED_IMAGE_MAX_BYTES = 64 * MIB;
 // Each unit id on the wire carries a random value made for this run, which the runner echoes (review D03): a report
 // whose ids do not carry it is not this run's and answers nothing. The ids are opaque to the runner.
 const RUN_VALUE = '|run=';
@@ -170,7 +173,7 @@ function targets(ctx: AdapterContext<IosOptions>, entries: GalleryEntry[]): { en
 export async function runIosRendered(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   if (ctx.tier === 'edit') return [];
   try {
-    return await stage(ctx, deps);
+    return oneRunUnit(await stage(ctx, deps));
   } catch (err) {
     if (err instanceof IosTokenError) return [renderedError(UNIT.tokens, err.message)];
     if (err instanceof IosToolError) return [renderedError(`ios:rendered:${err.tool}`, err.message)];
@@ -198,6 +201,18 @@ async function runnerProblem(root: string, testKit: string): Promise<string | nu
     if (isMissing(err)) return `the test kit's runner project ${rel} is missing (platforms.ios.options.testKit names the kit's copy)`;
     return `the test kit's runner project ${rel} can't be used: ${errorText(err)}`;
   }
+}
+
+/**
+ * At most one ios:rendered:run unit per run (review 2 F13): every infrastructure message (a proof failure, each publish
+ * failure, a clean-up failure) is collected into the first one, in the order they came.
+ */
+function oneRunUnit(results: CheckUnitResult[]): CheckUnitResult[] {
+  const runs = results.filter((r) => r.unit === UNIT.run);
+  if (runs.length < 2) return results;
+  const merged = renderedError(UNIT.run, runs.map((r) => r.detail ?? '').filter((d) => d !== '').join('; '));
+  const first = results.indexOf(runs[0]!);
+  return results.flatMap((r, n) => (n === first ? [merged] : r.unit === UNIT.run ? [] : [r]));
 }
 
 /** The unit an error of a step after planning is reported on. */
@@ -314,12 +329,15 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
     } catch (err) {
       return blocked(UNIT.run, `can't make this run's folder under ${RUNS_DIR}: ${errorText(err)}`);
     }
+    let out: CheckUnitResult[] | undefined;
     try {
-      const out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan, nonce, appProject }, known);
-      return [...early, ...refused, ...out];
+      out = await execute(ctx, deps, { env, developerDir, brand, xcode, compare, record, realRoot, runRel, plan, nonce, appProject }, known);
     } finally {
-      await removeTreeSafe(root, runRel).catch(() => undefined); // left to the next run's sweep
+      // a folder that can't be removed is left to the next run's sweep, and said (review 2 F13)
+      const left = await removeTreeSafe(root, runRel).then(() => null, (err: unknown) => renderedError(UNIT.run, `couldn't remove this run's folder ${runRel} (the next run's sweep removes it): ${errorText(err)}`));
+      if (left !== null) (out ?? known.infra).push(left);
     }
+    return [...early, ...refused, ...out];
   } catch (err) {
     return blocked(unitOf(err), errorText(err));
   }
@@ -592,7 +610,8 @@ async function builtApp(
 /**
  * Publishes what a developer needs to PUBLISHED_DIR: the summary, the timings, and the actual image of each snapshot
  * unit that failed (its path from the planned unit, never from the report). A file that can't be published never hides
- * a unit's own result: it is one ios:rendered:run error, or the failed snapshot unit's error when its image is missing.
+ * a unit's own result: it is a message of the one ios:rendered:run error. A failed snapshot whose image can't be
+ * published keeps its finding, whose message then still names the image in the run folder, which is removed at the end.
  */
 async function publish(root: string, i: RunInput, results: CheckUnitResult[], infra: CheckUnitResult[], mem: { summary: string | null; timings: string }): Promise<CheckUnitResult[]> {
   // Each artifact is its own step: a disk error is one ios:rendered:run error naming it, and replaces nothing (review D08).
@@ -619,17 +638,21 @@ async function publish(root: string, i: RunInput, results: CheckUnitResult[], in
     }
     const rel = snapshotRelativePath(p.run.component, p.run.state, p.run.configKey);
     try {
-      // read as a regular file of this run's folder, no link followed on the way (review D10)
+      // read as a regular file of this run's folder, no link followed on the way (review D10), never past the cap (review 2 F12)
       const src = `${i.runRel}/${FAILED}/${rel}`;
       const kind = await regularFile(root, src);
       const bad = (await linkedSegment(root, path.posix.dirname(src))) ?? (kind === 'file' ? null : kind === 'missing' ? `${src} is missing` : kind);
       if (bad !== null) throw new Error(bad);
-      await writeFileSafe(root, `${PUBLISHED_DIR}/${FAILED}/${rel}`, await readBytesSafe(root, src));
+      const image = await readBytesCapped(root, src, FAILED_IMAGE_MAX_BYTES);
+      if (image.tooLarge) throw new Error(`${src} is larger than ${FAILED_IMAGE_MAX_BYTES / MIB} MiB`);
+      await writeFileSafe(root, `${PUBLISHED_DIR}/${FAILED}/${rel}`, image.bytes);
       // only now, and only this unit's own image path, is the message pointed at the published copy (review D16)
       const from = path.join(runAbsOf(i), FAILED, rel);
       out.push({ ...r, findings: r.findings.map((f) => ({ ...f, message: replacePath(f.message, from, `${PUBLISHED_DIR}/${FAILED}/${rel}`) })) });
     } catch (err) {
-      out.push({ ...renderedError(r.unit, `the snapshot differs, but its actual image could not be published to ${PUBLISHED_DIR}/${FAILED}/${rel}: ${errorText(err)}`), ...(r.requires ? { requires: r.requires } : {}) });
+      // the report established the failure: it stays, with its finding (review 2 F03); the copy is the run's problem
+      out.push(r);
+      infra.push(renderedError(UNIT.run, `the actual image of ${r.unit} could not be published to ${PUBLISHED_DIR}/${FAILED}/${rel}: ${errorText(err)}`));
     }
   }
   return out;

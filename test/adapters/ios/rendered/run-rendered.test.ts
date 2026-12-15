@@ -1,5 +1,5 @@
 // runIosRendered with a fake Exec: every tool answers from a script (test input), the repository is a temp folder.
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -56,6 +56,11 @@ const ranClean = (u: RunPlan['units'][number]): UnitReport => ({
   id: u.id, status: 'ran', audits: u.expectedCanvas.includes('|size=large|') ? ALL7 : ALL7.filter((a) => a !== 'dynamic-type'), issues: [], snapshot: 'compared',
 });
 const writeReport = (plan: RunPlan, units: UnitReport[]) => writeFileSync(plan.reportPath, `${JSON.stringify({ version: 1, units })}\n`);
+const summaryOf = (over: (s: Record<string, unknown>) => void) => () => {
+  const s = JSON.parse(PASSED_SUMMARY) as Record<string, unknown>;
+  over(s);
+  return done(0, JSON.stringify(s));
+};
 const runValue = (plan: RunPlan) => plan.units[0]!.id.slice(plan.units[0]!.id.lastIndexOf('|run='));
 const cleanRunner = (plan: RunPlan) => {
   writeReport(plan, plan.units.map(ranClean));
@@ -124,7 +129,14 @@ async function setup(s: Setup = {}) {
     throw new Error(`unexpected spawn: ${file} ${args.join(' ')}`);
   });
   const deps: IosDeps = { ...d, exec, env: { ...d.env, ...s.env } };
-  return { root, ctx: c, deps, calls, plans, run: () => runIosRendered(c, deps) };
+  // every result of the stage answers each unit once (review 2 F13): checked on every run of every test
+  const run = async () => {
+    const r = await runIosRendered(c, deps);
+    const ids = r.map((u) => u.unit);
+    expect(ids.filter((id, n) => ids.indexOf(id) !== n), 'unit ids answered twice').toEqual([]);
+    return r;
+  };
+  return { root, ctx: c, deps, calls, plans, run };
 }
 
 const kinds = (calls: Call[]) => calls.map((c) => {
@@ -330,11 +342,6 @@ describe('runIosRendered', () => {
     for (const u of r) expect([u.outcome, u.detail]).toEqual(['error', expect.stringContaining('was ended by SIGKILL')]);
   });
 
-  const summaryOf = (over: (s: Record<string, unknown>) => void) => () => {
-    const s = JSON.parse(PASSED_SUMMARY) as Record<string, unknown>;
-    over(s);
-    return done(0, JSON.stringify(s));
-  };
   it.each([
     ['xcresulttool fails', () => done(1, '', 'test input: no bundle'), /xcresulttool/],
     ['the summary is not JSON', () => done(0, 'test input: not json'), /summary/],
@@ -396,7 +403,7 @@ describe('runIosRendered', () => {
     expect(readdirSync(target).sort()).toEqual([`${tag}-4194305-0000abcd`, 'failed-snapshots', 'result-summary.json']);
   });
 
-  it('a failed snapshot whose image is a link to a file elsewhere in the checkout is not published (D10)', async () => {
+  it('a failed snapshot whose image is a link to a file elsewhere in the checkout is not published; the snapshot still fails (D10, review 2 F03)', async () => {
     const t = await setup({ runner: (plan) => {
       const u = plan.units[0]!;
       const actual = path.join(path.dirname(plan.reportPath), 'failed-snapshots', snapshotRelativePath(u.component, u.state, u.configKey));
@@ -409,7 +416,62 @@ describe('runIosRendered', () => {
     } });
     const r = await t.run();
     const snap = r.find((u) => u.unit === 'ios:rendered:Button/default@izzy,light,ltr,default,en#snapshot')!;
-    expect([snap.outcome, snap.detail]).toEqual(['error', expect.stringMatching(/could not be published.*is a link/)]);
+    expect([snap.outcome, snap.findings.map((f) => f.rule)]).toEqual(['fail', ['ios/snapshot-mismatch']]);
+    expect(outcome(r, 'ios:rendered:run')!.detail).toMatch(/could not be published.*is a link/);
+    expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots'))).toBe(false);
+  });
+
+  it('two images that can\'t be published beside a proof failure: both snapshots still fail, one ios:rendered:run says all three (review 2 F03, F13)', async () => {
+    const t = await setup({
+      summary: summaryOf((s) => { s.passedTests = 0; s.skippedTests = 1; }),
+      runner: (plan) => {
+        // the report fails two snapshots, but the runner left neither image (test input)
+        const failedTwo = new Set(plan.units.slice(0, 2));
+        writeReport(plan, plan.units.map((x) => (failedTwo.has(x) ? { ...ranClean(x), issues: [{ rule: 'ios/snapshot-mismatch', message: 'test input: differs', element: 'snapshot' }] } : ranClean(x))));
+        return done(0);
+      },
+    });
+    const r = await t.run();
+    const failed = r.filter((u) => u.outcome === 'fail');
+    expect(failed.map((u) => [u.unit.endsWith('#snapshot'), u.findings[0]!.rule])).toEqual([[true, 'ios/snapshot-mismatch'], [true, 'ios/snapshot-mismatch']]);
+    const runUnits = r.filter((u) => u.unit === 'ios:rendered:run');
+    expect(runUnits).toHaveLength(1);
+    expect(runUnits[0]!.detail).toMatch(/does not prove its passes: the result bundle shows no test passed/);
+    expect(runUnits[0]!.detail!.match(/could not be published/g)).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a run folder that can\'t be removed is said in the one ios:rendered:run, beside a publish failure (review 2 F13)', async () => {
+    let runs = '';
+    const t = await setup({ runner: (plan) => {
+      const u = plan.units[0]!;
+      writeReport(plan, plan.units.map((x) => (x === u ? { ...ranClean(x), issues: [{ rule: 'ios/snapshot-mismatch', message: 'test input: differs', element: 'snapshot' }] } : ranClean(x))));
+      runs = path.dirname(path.dirname(plan.reportPath));
+      chmodSync(runs, 0o555); // test input: the runs folder refuses the removal of this run's folder
+      return done(0);
+    } });
+    try {
+      const r = await t.run();
+      const runUnits = r.filter((u) => u.unit === 'ios:rendered:run');
+      expect(runUnits).toHaveLength(1);
+      expect(runUnits[0]!.detail).toMatch(/could not be published.*; couldn't remove this run's folder/);
+    } finally {
+      chmodSync(runs, 0o755);
+    }
+  });
+
+  it('a failed-snapshot image past 64 MiB is not read whole nor published; the snapshot still fails (review 2 F12)', async () => {
+    const t = await setup({ runner: (plan) => {
+      const u = plan.units[0]!;
+      const actual = path.join(path.dirname(plan.reportPath), 'failed-snapshots', snapshotRelativePath(u.component, u.state, u.configKey));
+      mkdirSync(path.dirname(actual), { recursive: true });
+      writeFileSync(actual, '');
+      truncateSync(actual, 64 * 1024 * 1024 + 1); // test input: a sparse file one byte past the cap
+      writeReport(plan, plan.units.map((x) => (x === u ? { ...ranClean(x), issues: [{ rule: 'ios/snapshot-mismatch', message: `test input: differs; actual image at ${actual}`, element: 'snapshot' }] } : ranClean(x))));
+      return done(0);
+    } });
+    const r = await t.run();
+    expect(r.filter((u) => u.outcome === 'fail').map((u) => u.findings[0]!.rule)).toEqual(['ios/snapshot-mismatch']);
+    expect(outcome(r, 'ios:rendered:run')!.detail).toMatch(/could not be published.*larger than 64 MiB/);
     expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots'))).toBe(false);
   });
 
