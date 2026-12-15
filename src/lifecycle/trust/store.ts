@@ -99,8 +99,27 @@ interface Walk {
   entries: number;
   bytes: number;
   over: boolean;
+  unread: Unread;
 }
-const newWalk = (limits: TrustBudget): Walk => ({ problems: [], limits, entries: 0, bytes: 0, over: false });
+const newWalk = (limits: TrustBudget): Walk => ({
+  problems: [],
+  limits,
+  entries: 0,
+  bytes: 0,
+  over: false,
+  unread: { executables: new Set(), executablePaths: new Set() },
+});
+
+/**
+ * The executables a snapshot names but did not digest (`executables`) or resolve (`executablePaths`): past the budget, not a
+ * regular file, unreadable, changed while it was read. Each is null in the snapshot, as an absent one is, and a problem
+ * says why, so the snapshot is never trusted; this set keeps trustDifferences from also calling it gone (review 1 of PR
+ * #134, J1). It lives beside the snapshot, never in it: the trust file records only snapshots with no problem.
+ */
+export interface Unread {
+  executables: Set<string>;
+  executablePaths: Set<string>;
+}
 
 // Counts `n` of `kind` against the walk's budget; false (and one problem, naming `where` it was crossed: a package folder,
 // a repository file, an executable) once it is spent.
@@ -343,34 +362,28 @@ function nativeDigests(pkgReal: string, own: Map<string, string>, manifestBytes:
   return out;
 }
 
-// The digest of an executable a resolver names (null when absent): the file it resolves to (`real`, or its real path),
-// which must be a regular file, read without following a link swapped in after the lookup. Unlike a repository file it has
+// The digest of the executable a resolver names as `abs`, read at `real`, the real path it resolves to; undefined when it
+// isn't digested (a problem says why: not a regular file, past the budget, unreadable). `real` must be a regular file, read
+// without following a link swapped in after the lookup where the OS has O_NOFOLLOW (not Windows: there a last-component
+// link swapped in between is followed, and the containment and regular-file checks still hold). Unlike a repository file it has
 // no 64 MiB cap (a detekt-cli JAR is 85 MB): only the snapshot's byte budget bounds it, and it is streamed (digestStable),
 // so memory stays at one piece whatever its size. It may read at most what is left of the budget when its read starts: a
 // larger file is not read, and spend(), which judges after the read as other reads spend too, names it too large to verify.
-async function executableDigest(abs: string, w: Walk, resolved?: string): Promise<string | null> {
-  let real: string;
-  try {
-    real = resolved ?? (await realpath(abs));
-  } catch (e) {
-    if (isMissing(e)) return null;
-    w.problems.push(`${abs} can't be read: ${message(e)}`);
-    return null;
-  }
+async function executableDigest(abs: string, real: string, w: Walk): Promise<string | undefined> {
   try {
     if (!(await stat(real)).isFile()) {
       w.problems.push(`${abs} is not a regular file`);
-      return null;
+      return undefined;
     }
-    if (w.over) return null; // the budget is spent: no read starts
+    if (w.over) return undefined; // the budget is spent: no read starts
     const left = Math.max(0, w.limits.bytes - w.bytes);
     const read = await readSlot(() => digestStable(path.dirname(real), path.basename(real), left));
-    if (!spend(w, 'bytes', read.size, abs)) return null;
+    if (!spend(w, 'bytes', read.size, abs)) return undefined;
     if (read.tooLarge) throw new Error(`larger than the ${left} bytes left to read`); // spend() refuses it first: size > left
     return read.digest;
   } catch (e) {
     w.problems.push(`${abs} can't be read: ${message(e)}`);
-    return null;
+    return undefined;
   }
 }
 
@@ -389,15 +402,18 @@ async function executableDigests(
         w.problems.push(`${exe.path} is not an absolute path; a trust resolver must name an executable by its absolute path`);
         continue;
       }
+      // null when absent; undefined when it can't be resolved (a problem says why): neither path nor digest is known then
       const real = await realpath(exe.path).catch((e: unknown) => {
         if (isMissing(e)) return null;
         w.problems.push(`${exe.path} can't be read: ${message(e)}`);
-        return null;
+        return undefined;
       });
-      executablePaths[exe.path] = real;
-      const d = real === null ? null : await executableDigest(exe.path, w, real);
-      executables[exe.path] = d;
-      if (exe.expected !== undefined && d !== null && d !== exe.expected) w.problems.push(`${exe.path} doesn't match its pinned digest`);
+      if (real === undefined) w.unread.executablePaths.add(exe.path);
+      executablePaths[exe.path] = real ?? null;
+      const d = real === null ? null : real === undefined ? undefined : await executableDigest(exe.path, real, w);
+      if (d === undefined) w.unread.executables.add(exe.path);
+      executables[exe.path] = d ?? null;
+      if (exe.expected !== undefined && d != null && d !== exe.expected) w.problems.push(`${exe.path} doesn't match its pinned digest`);
     }
   }
   return { executables, executablePaths };
@@ -604,7 +620,11 @@ async function dependencyClosure(
 // is null when there is nothing to compare (izzy-ds not installed, its package unreadable). Each metadata file (the
 // config, the manifests, each package.json) is read once, bounded, and digested and parsed from the same bytes; the walk
 // stops at `budget` (TRUST_BUDGET) with "too large to verify".
-async function snapshotOf(realRoot: string, pkgRoot?: string, budget: TrustBudget = TRUST_BUDGET): Promise<{ snapshot: TrustSnapshot | null; problems: string[] }> {
+async function snapshotOf(
+  realRoot: string,
+  pkgRoot?: string,
+  budget: TrustBudget = TRUST_BUDGET,
+): Promise<{ snapshot: TrustSnapshot | null; problems: string[]; unread?: Unread }> {
   const w = newWalk(budget);
   const problems = w.problems;
   const cfg = await readConfig(realRoot, w);
@@ -646,7 +666,7 @@ async function snapshotOf(realRoot: string, pkgRoot?: string, budget: TrustBudge
     ...(await executableDigests(realRoot, config, w)),
     ...(await dependencyClosure(pkgReal, pj!, w)),
   };
-  return { snapshot, problems };
+  return { snapshot, problems, unread: w.unread };
 }
 
 /**
@@ -740,8 +760,18 @@ export function kitChanged(then: TrustSnapshot, now: TrustSnapshot): boolean {
   );
 }
 
-/** One line per item of `now` that differs from the trusted `then`. */
-export function trustDifferences(then: TrustSnapshot, now: TrustSnapshot): string[] {
+/**
+ * One line per item of `now` that differs from the trusted `then`. An executable `unread` names (taken with problems, so
+ * never trusted) is compared as `then` holds it: its problem says what happened, never also "gone" or "changed" (J1).
+ */
+export function trustDifferences(then: TrustSnapshot, taken: TrustSnapshot, unread?: Unread): string[] {
+  const asThen = (m: Record<string, string | null>, was: Record<string, string | null>, keys: ReadonlySet<string> | undefined) =>
+    keys === undefined || keys.size === 0 ? m : Object.fromEntries(Object.entries(m).map(([k, v]) => [k, keys.has(k) && Object.hasOwn(was, k) ? was[k]! : v]));
+  const now: TrustSnapshot = {
+    ...taken,
+    executables: asThen(taken.executables, then.executables, unread?.executables),
+    executablePaths: asThen(taken.executablePaths, then.executablePaths, unread?.executablePaths),
+  };
   const out: string[] = [];
   if (then.repo !== now.repo) out.push(`the repository is now ${now.repo}, not ${then.repo}`);
   if (then.kitVersion !== now.kitVersion) out.push(`the installed izzy-ds is ${now.kitVersion}, not the trusted ${then.kitVersion}`);
@@ -763,13 +793,13 @@ export function trustDifferences(then: TrustSnapshot, now: TrustSnapshot): strin
  * Whether the repository at `root` is trusted on this machine: a record for its real path, and a snapshot taken now with
  * no problem and nothing that differs from it. Never throws: whatever keeps it from being trusted is a reason.
  */
-export async function verifyTrust(root: string, env: NodeJS.ProcessEnv = process.env): Promise<TrustStatus> {
+export async function verifyTrust(root: string, env: NodeJS.ProcessEnv = process.env, budget: TrustBudget = TRUST_BUDGET): Promise<TrustStatus> {
   try {
     const realRoot = await realpath(root);
     const record = await recordFor(realRoot, env, process.platform);
     if (record === null) return { trusted: false, reasons: [`${realRoot} is not trusted on this machine`] };
-    const { snapshot, problems } = await snapshotOf(realRoot);
-    const reasons = [...problems, ...(snapshot === null ? [] : trustDifferences(record, snapshot))];
+    const { snapshot, problems, unread } = await snapshotOf(realRoot, undefined, budget);
+    const reasons = [...problems, ...(snapshot === null ? [] : trustDifferences(record, snapshot, unread))];
     return { trusted: reasons.length === 0, reasons, ...(snapshot !== null && kitChanged(record, snapshot) ? { kitChanged: true as const } : {}) };
   } catch (e) {
     return { trusted: false, reasons: [message(e)] };

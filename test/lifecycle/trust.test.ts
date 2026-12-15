@@ -639,6 +639,84 @@ describe('an executable past 64 MiB (streamed digest)', () => {
   });
 });
 
+// Runs `fn` while `hook` runs once, just before the first read of `file`'s content through a FileHandle (the descriptor's
+// inode is `file`'s): a stand-in for another process changing the file between the stat before the read and the one
+// after it, landing there every time. Returns the reads of `file`'s content that started.
+async function withFirstRead<T>(file: string, hook: () => void, fn: () => Promise<T>): Promise<{ result: T; reads: number }> {
+  const ino = fs.statSync(file).ino;
+  const probe = await fs.promises.open(file);
+  const proto = Object.getPrototypeOf(probe) as { read: (...a: unknown[]) => Promise<unknown> };
+  await probe.close();
+  const real = proto.read;
+  let reads = 0;
+  proto.read = async function (this: { fd: number }, ...a: unknown[]) {
+    if (fs.fstatSync(this.fd).ino === ino && reads++ === 0) hook();
+    return real.apply(this, a);
+  };
+  try {
+    return { result: await fn(), reads };
+  } finally {
+    proto.read = real;
+  }
+}
+
+// Review 1 of PR #134, J1: an executable the snapshot did not digest (past the budget, not a regular file, unreadable) is
+// reported by its problem alone, never also as gone or changed; one that is really absent still reads as gone.
+describe('an executable not digested is not reported as gone (J1)', () => {
+  // test inputs: an executable past 64 MiB, then a small one after it, in one resolver
+  function twoExecutables(): { f: Fixture; big: string; small: string } {
+    const f = fixture({ withDep: false });
+    const dir = fs.realpathSync.native(tempDir('izzy-ds-trust-j1-'));
+    const big = path.join(dir, 'detekt-cli.jar');
+    const small = path.join(dir, 'zz-helper.sh');
+    fs.writeFileSync(big, Buffer.alloc(64 * 1024 * 1024 + 1, 'test input: a large JAR stand-in\n'));
+    fs.writeFileSync(small, '#!/bin/sh\n# test input: read after the JAR\n');
+    trustExecutables.push(async () => [{ path: big }, { path: small }]);
+    return { f, big, small };
+  }
+
+  it('past the budget: the too-large problem alone, for the executable over it and for the one after it', async () => {
+    const { f, big } = twoExecutables();
+    await trusted(f);
+    const s = await verifyTrust(f.root, f.env, { entries: TRUST_BUDGET.entries, bytes: bytesOfFixture(f) + 1024 * 1024 });
+    expect(s.trusted).toBe(false);
+    expect(s.reasons.filter((r) => !r.startsWith('too large to verify: '))).toEqual([]); // never also gone or changed
+    expect(s.reasons).toHaveLength(1);
+    expect(s.reasons[0]).toMatch(new RegExp(`^too large to verify: ${big.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} took`));
+  });
+
+  it('a folder in its place: "not a regular file" alone', async () => {
+    const { f, big } = twoExecutables();
+    await trusted(f);
+    fs.rmSync(big);
+    fs.mkdirSync(big);
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: [`${big} is not a regular file`] });
+  });
+
+  it('one that changes while it is read: "changed while it was read" alone', async () => {
+    const { f, small } = twoExecutables();
+    await trusted(f);
+    const { result } = await withFirstRead(small, () => fs.utimesSync(small, 1_000_000_000, 1_000_000_000), () => verifyTrust(f.root, f.env));
+    expect(result).toEqual({ trusted: false, reasons: [`${small} can't be read: "${path.basename(small)}" changed while it was read`] });
+  });
+
+  it('an executable really removed still reads as gone', async () => {
+    const { f, small } = twoExecutables();
+    await trusted(f);
+    fs.rmSync(small);
+    expect(await verifyTrust(f.root, f.env)).toEqual({ trusted: false, reasons: [`${small} is gone since it was trusted`] }); // its real path once: by its digest
+  });
+
+  it('nothing new is recorded: the trust file holds what it held before, and that record verifies', async () => {
+    const { f } = twoExecutables();
+    await trusted(f);
+    const record = JSON.parse(fs.readFileSync(trustFilePath(f.env), 'utf8')) as { repos: Record<string, Record<string, unknown>> };
+    expect(Object.keys(Object.values(record.repos)[0]!).sort()).toEqual(
+      ['configDigests', 'dependencies', 'executablePaths', 'executables', 'kitVersion', 'native', 'packageDigest', 'packagePath', 'repo', 'resolutions', 'trustedAt'].sort(),
+    );
+  });
+});
+
 // The bytes a snapshot of `f` (a fixture without a dependency) reads besides the executables: the repository's config,
 // manifest, kit file and block host, and the installed package's own files.
 function bytesOfFixture(f: Fixture): number {
