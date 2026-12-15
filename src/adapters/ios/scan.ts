@@ -21,6 +21,7 @@ import { z } from 'zod';
 import { locate, positions, type Located } from '../../check/json-locate.js';
 import { markdownText as md } from '../../core/escape.js';
 import { expandRepoGlobs } from '../../core/glob.js';
+import { OUTPUT_DIR } from '../../core/layout.js';
 import { isRepoPath, readBytesCapped, readTextSafe } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { inSrgbGamut, toHex, type DtcgColor } from '../../tokens/color.js';
@@ -30,7 +31,10 @@ import { MAX_SWIFT_BYTES } from './source/inputs.js';
 import { IosToolError } from './toolchain.js';
 
 export const SCAN_CHUNK = 500; // Swift files per checker `scan` run, so one run stays well inside its timeout
-const SKIP_DIRS: readonly string[] = ['.izzy-ds', '.build', 'DerivedData', 'Pods', 'node_modules'];
+// Not the project's own source, skipped by name at every depth: izzy-ds's own folders (`.izzy-ds`: a consumer's home
+// mirror, the test kit, the tools package, the caches; OUTPUT_DIR: a home's generated token packages), build output and
+// dependencies.
+const SKIP_DIRS: readonly string[] = ['.izzy-ds', OUTPUT_DIR, '.build', 'DerivedData', 'Pods', 'node_modules'];
 const CONTEXTS = ['color', 'spacing', 'size', 'radius', 'font size'] as const;
 const NOT_IMPORTED = 'not imported';
 const MAX_ASSET_BYTES = 1024 * 1024; // a colour set's or a folder's Contents.json; Xcode writes a few hundred bytes
