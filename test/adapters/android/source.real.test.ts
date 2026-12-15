@@ -1,43 +1,37 @@
 // The source stage with the real pinned detekt engines (Plan 6 Task 8): runAndroidSource through the real runProcess,
 // on a copy of the real fixture repo (test/fixtures/android/reports/real/repo), so the arguments, exit codes and report
-// paths are proven on the tools themselves. It runs only where a JDK 21 is set (IZZY_DS_JAVA_HOME or JAVA_HOME) and the
-// pinned tools are in the cache (`izzy-ds tools fetch android --all`); otherwise the suite is skipped with the reason
-// in its name. CI has no Java, so it is skipped there.
-// What it can't prove: the kit's own rules JAR doesn't exist yet (Plan 6 Tasks 15 and 16), so the rules JAR is a stub
-// holding only the kit's config keys, and IzzyDs findings (DsUnparsableSource routing among them) come only from the
-// fake-runner tests. Lint needs a real Android project and the kit's Gradle plugin (Task 17): fake runner only.
+// paths are proven on the tools themselves. When it runs, skips or fails is real-readiness.ts (E13, G11 of PR #123): a
+// pinned tool not in the cache (`izzy-ds tools fetch android --all`) skips it whatever JDK is set.
+// The rules JAR here is a stub holding only the kit's config keys: no rules and no analysed-files listener, so it shows
+// on the real engines that a run whose rules JAR did not report the files it analysed proves nothing for any file (S01
+// of PR #108). The kit's real JARs on both engines are test/adapters/android/detekt.real.test.ts. Lint needs a real
+// Android project and the kit's Gradle plugin (Task 17): fake runner only.
 import { cpSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runProcess, type Runner } from '../../../src/adapters/android/exec.js';
-import { locateJava, probeJava } from '../../../src/adapters/android/java.js';
 import { androidOptionsSchema } from '../../../src/adapters/android/options.js';
 import { runAndroidSource } from '../../../src/adapters/android/source.js';
-import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath } from '../../../src/adapters/android/tools.js';
 import type { Registry } from '../../../src/core/registry.js';
 import type { CheckUnitResult } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureRoles } from './fixtures.js';
+import { judgeReadiness, realArtifacts } from './real-readiness.js';
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/android/reports/real/repo', import.meta.url));
 
-async function readiness(): Promise<{ java: string } | { skip: string }> {
-  const env = { ...process.env, PATH: '' }; // only an explicitly set JDK, never whatever is on PATH
-  const candidate = locateJava(androidOptionsSchema.parse({}), env);
-  if ('problem' in candidate) return { skip: `no JDK 21 set in IZZY_DS_JAVA_HOME or JAVA_HOME (${candidate.problem})` };
-  const java = await probeJava(candidate, env, runProcess);
-  if ('problem' in java) return { skip: java.problem };
-  for (const t of ANDROID_EXTERNAL_TOOLS) {
-    const state = await verifiedToolPath(t, process.env).catch((e: unknown) => ({ problem: String(e) }));
-    if ('problem' in state) return { skip: `${t.id} ${t.version} is not in the verified tools cache; run izzy-ds tools fetch android --all` };
-  }
-  return { java: java.bin };
-}
-const ready = await readiness();
+const ready = await judgeReadiness(realArtifacts(process.env, false), process.env, runProcess);
 const title = 'skip' in ready ? `runAndroidSource on the real detekt engines (skipped: ${ready.skip})` : 'runAndroidSource on the real detekt engines';
 
-describe.skipIf('skip' in ready)(title, () => {
+// present but not right: one failing test with the reason, never a skip
+describe.runIf('fail' in ready)('runAndroidSource on the real detekt engines: provisioning', () => {
+  it('the JDK and the cached tools pass their checks', () => {
+    throw new Error((ready as { fail: string }).fail);
+  });
+});
+
+describe.skipIf(!('java' in ready))(title, () => {
   let root: string;
   let work: string;
   const stubs: Record<string, string> = {};
@@ -51,8 +45,10 @@ describe.skipIf('skip' in ready)(title, () => {
     mkdirSync(path.join(root, 'tokens-dist/android'), { recursive: true });
     writeFileSync(path.join(root, 'tokens-dist/android/izzy-ds-material-roles.json'), JSON.stringify(fixtureRoles()));
     // The stub rules JAR: only the config keys the kit's rule set declares, so both engines accept izzy-ds's detekt.yml.
+    // Without analysedFilesReport among them, both refuse it (exit 3, "Property 'IzzyDs>analysedFilesReport' is misspelled
+    // or does not exist": evidence/probe-v1/stub.out in the ledger of Plan 6 Tasks 15 and 16).
     mkdirSync(path.join(work, 'config'));
-    writeFileSync(path.join(work, 'config/config.yml'), 'IzzyDs:\n  active: true\n  DsTokenUse:\n    active: true\n    registrySymbols: []\n    aliasSymbols: []\n');
+    writeFileSync(path.join(work, 'config/config.yml'), 'IzzyDs:\n  active: true\n  analysedFilesReport: \'\'\n  DsTokenUse:\n    active: true\n    registrySymbols: []\n    aliasSymbols: []\n');
     const jar = path.join(path.dirname((ready as { java: string }).java), process.platform === 'win32' ? 'jar.exe' : 'jar');
     for (const engine of ['v1', 'v2']) {
       stubs[engine] = path.join(work, `stub-rules-${engine}.jar`);
@@ -64,7 +60,7 @@ describe.skipIf('skip' in ready)(title, () => {
     for (const d of [root, work]) rmSync(d, { recursive: true, force: true });
   });
 
-  it('runs detekt 1.23.8 with compose-rules 0.4.24, and 2.0.0-alpha.6 for a path 1.23.8 cannot be given (whose report, without the kit rules, is refused)', async () => {
+  it('runs detekt 1.23.8 with compose-rules 0.4.24, and 2.0.0-alpha.6 for a path 1.23.8 cannot be given; without the kit\'s list no file passes, and a finding its report holds stays on the file\'s error unit', async () => {
     const registry: Registry = { version: 1, prefix: 'ds', tokens: [], generated: { web: [], ios: [], android: [] } };
     const options = { composeRules: true };
     const config = androidConfig({ platforms: { android: { level: 'strict', source: ['android/**/*.kt'], options } } });
@@ -85,18 +81,21 @@ describe.skipIf('skip' in ready)(title, () => {
     expect(jars).toEqual(expected);
     expect(calls.map((c) => c.code)).toEqual(process.platform === 'win32' ? [0, 2] : [0, 2, 0]);
     const at = (f: string) => units.find((u) => u.unit === `android:source:detekt:android/app/src/main/kotlin/demo/${f}`)!;
-    // The stub JAR holds no rules, and 2.0.0-alpha.6 lists the rules it loaded: its real report names none of the
-    // kit's, so the file it was given is an error (S01). 1.23.8's rule list is fixed, so its run can't show it.
-    const v2Error = process.platform === 'win32' ? [] : ['android:source:detekt:android/app/src/main/kotlin/demo/Comma,Screen.kt', 'android:source:detekt'];
-    expect(units.filter((u) => u.outcome === 'error' || u.outcome === 'not-run').map((u) => u.unit).sort()).toEqual(v2Error.sort());
-    for (const f of ['Screen.kt', 'Screen A.kt', 'Screen#1.kt', 'Screen%20A.kt', 'ui/sub/Nested.kt']) {
-      expect(at(f)).toMatchObject({ outcome: 'fail', detail: 'engine: detekt 1.23.8' });
-      expect(at(f).findings.map((x) => [x.rule, x.line])).toEqual([['android/compose-rules.ModifierMissing', 6]]);
-    }
-    expect(at('Clean.kt')).toMatchObject({ outcome: 'pass', detail: 'engine: detekt 1.23.8' });
-    if (process.platform !== 'win32') {
-      expect(at('Comma,Screen.kt').outcome).toBe('error');
-      expect(units.find((u) => u.unit === 'android:source:detekt')!.detail).toMatch(/is not a report detekt 2\.0\.0-alpha\.6 writes: its driver lists none of the izzy-ds rules/);
-    }
+    // The stub JAR holds no rules and no listener: neither engine reports which files it analysed with the kit's rules,
+    // so no file passes, whatever its report holds (S01). 2.0.0-alpha.6's report also lists none of the kit's rules.
+    const kotlin = units.filter((u) => u.unit.startsWith('android:source:detekt:'));
+    expect(kotlin.length).toBe(process.platform === 'win32' ? 6 : 7);
+    expect(kotlin.filter((u) => u.outcome !== 'error')).toEqual([]);
+    // a report that holds findings keeps them on the error unit; the list is what proves nothing (E03 of PR #123)
+    expect(at('Clean.kt').detail).toBe("detekt 1.23.8 can't show this file clean: its analysed-files list proves nothing (see android:source:detekt); its findings stand");
+    // compose-rules 0.4.24 on 1.23.8 reports ModifierMissing at ScreenPanel (line 6): once, with its file and line, on
+    // the file's error unit (G12 of PR #123); a clean file has none
+    const screen = 'android/app/src/main/kotlin/demo/Screen.kt';
+    expect(at('Screen.kt').findings.map((f) => [f.rule, f.file, f.line])).toEqual([['android/compose-rules.ModifierMissing', screen, 6]]);
+    expect(at('Screen.kt').detail).toBe(at('Clean.kt').detail);
+    expect(at('Clean.kt').findings).toEqual([]);
+    const problems = units.find((u) => u.unit === 'android:source:detekt')!.detail!;
+    expect(problems).toMatch(/detekt 1\.23\.8 on 6 file\(s\).*its analysed-files list \S+v1-0000\.files\.json could not be read/);
+    if (process.platform !== 'win32') expect(problems).toMatch(/is not a report detekt 2\.0\.0-alpha\.6 writes: its driver lists none of the izzy-ds rules/);
   }, 300_000);
 });

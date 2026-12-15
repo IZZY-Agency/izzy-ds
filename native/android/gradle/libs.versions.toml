@@ -3,6 +3,9 @@ kotlin = "2.4.21"
 # detekt 1.23.8 engine (v1) and the Kotlin it runs on.
 detekt-v1 = "1.23.8"
 kotlin-v1 = "2.0.21"
+# detekt 2.0.0-alpha.6 engine (v2) and the Kotlin it runs on.
+detekt-v2 = "2.0.0-alpha.6"
+kotlin-v2 = "2.4.10"
 junit-jupiter = "5.10.2"
 junit-platform = "1.10.2"
 
@@ -12,6 +15,11 @@ detekt-v1-test = { module = "io.gitlab.arturbosch.detekt:detekt-test", version.r
 detekt-v1-testutils = { module = "io.gitlab.arturbosch.detekt:detekt-test-utils", version.ref = "detekt-v1" }
 kotlin-v1-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin-v1" }
 kotlin-v1-testjunit5 = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref = "kotlin-v1" }
+detekt-v2-api = { module = "dev.detekt:detekt-api", version.ref = "detekt-v2" }
+detekt-v2-test = { module = "dev.detekt:detekt-test", version.ref = "detekt-v2" }
+detekt-v2-testutils = { module = "dev.detekt:detekt-test-utils", version.ref = "detekt-v2" }
+kotlin-v2-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin-v2" }
+kotlin-v2-testjunit5 = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref = "kotlin-v2" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
 

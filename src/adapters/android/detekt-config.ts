@@ -16,18 +16,22 @@ function list(indent: string, values: string[]): string {
 }
 
 /**
+ * `IzzyDs.analysedFilesReport`: the absolute path where the kit's file listener writes the files every kit rule was
+ * given and detekt finished (S01 of PR #108); one per chunk, inside the run's own folder. `processors.active` keeps
+ * detekt's file listeners, the kit's among them, on.
  * `IzzyDs.DsTokenUse.registrySymbols`: the bare Kotlin symbol of every registry token that has one (a `fontFamily`
  * token has none: Global Constraints); `aliasSymbols`: the Material role aliases. The engine changes nothing: both read
  * the same keys (Plan 6 Task 8), and the parameter stays so a later engine difference has one place to go.
  */
-export function renderDetektYaml(registry: Registry, roles: M3Mapping, options: AndroidOptions, engine: Engine): string {
+export function renderDetektYaml(registry: Registry, roles: M3Mapping, options: AndroidOptions, engine: Engine, analysedFilesReport: string): string {
   void engine;
   const symbols = [...new Set(registry.tokens.filter((t) => t.type !== 'fontFamily').map((t) => kotlinSymbolKey(t.names.android)))].sort(byCodePoint);
   const aliases = Object.keys(androidAliases(roles)).sort(byCodePoint);
   let out = '# Written by izzy-ds for one check run; never edit it.\n';
-  out += 'IzzyDs:\n  active: true\n  DsTokenUse:\n    active: true\n';
+  out += `IzzyDs:\n  active: true\n  analysedFilesReport: ${yamlScalar(analysedFilesReport)}\n  DsTokenUse:\n    active: true\n`;
   out += `    registrySymbols:${list('      ', symbols)}`;
   out += `    aliasSymbols:${list('      ', aliases)}`;
+  out += 'processors:\n  active: true\n';
   if (options.composeRules) out += 'Compose:\n  Material2:\n    active: true\n';
   return out;
 }

@@ -30,11 +30,10 @@ describe('dependency advisories', () => {
     expect(text).toMatch(/maintainer/i);
   });
 
-  it('makes the zod acceptance depend on Task 13 capping the linter input, and says who is affected', () => {
-    const text = entry('GHSA-mrhx-c7xc-m3w5');
-    expect(text).toContain('Plan 1 Task 13');
-    expect(text).toMatch(/cap/i);
-    expect(text).toMatch(/pull request/i);
-    expect(text).toMatch(/maintainer/i);
+  it('says the glob and minimatch acceptance rests on glob never being called, and who is affected', () => {
+    const text = entry('glob and minimatch');
+    expect(text).toContain('`src/tokens/style-dictionary.ts`');
+    expect(text).toMatch(/never called/);
+    expect(text).toMatch(/overrides/);
   });
 });

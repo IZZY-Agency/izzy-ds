@@ -381,7 +381,7 @@ describe('projectDesignMd on hand-built sets', () => {
   });
 });
 
-// JavaScript writes a number below 1e-6 or from 1e21 up with an exponent ("1e-7"). @google/design.md 0.4.0 reads a
+// JavaScript writes a number below 1e-6 or from 1e21 up with an exponent ("1e-7"). @google/design.md 0.5.0 reads a
 // dimension like "1e-7px" as no value at all, so every number in DESIGN.md is a plain decimal.
 describe('numbers in DESIGN.md', () => {
   // test inputs: values whose shortest JavaScript form has an exponent, and ones whose form has none
@@ -439,8 +439,8 @@ describe('numbers in DESIGN.md', () => {
   });
 });
 
-// @google/design.md 0.4.0 parses a dimension string of at most 64 characters (dist/linter/index.js:20925, checked at
-// :20929); a longer one is dropped without a lint error. The projection refuses it instead, so it never reaches a file.
+// @google/design.md 0.5.0 parses a dimension string of at most 64 characters (dist/linter/index.js:36651, checked at
+// :36655); a longer one is dropped without a lint error. The projection refuses it instead, so it never reaches a file.
 describe('dimension length in DESIGN.md', () => {
   // test inputs: 1e-60 renders as "0." + 59 zeros + "1px" (64 characters), 1e-61 as 65
   const AT_LIMIT = 1e-60;

@@ -31,13 +31,20 @@ export const COMPOSE_LINTS_IDS: readonly string[] = [
   'ComposeViewModelInjection', 'SlotReused',
 ];
 
+/**
+ * What both detekt engines accept in `@Suppress` for the kit's rule set (detekt-api 1.23.8 internal/Suppressions.kt and
+ * detekt-core 2.0.0-alpha.6 suppressors/Suppressions.kt, proven by detekt.real.test.ts): the rule set id, each rule id,
+ * and `all` in exactly these three cases.
+ */
+const KIT_SUPPRESSION_IDS = ['IzzyDs', 'DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource', 'all', 'ALL', 'All'] as const;
+
 export interface SuppressionIds {
   kotlin: string[];
   lint: string[];
 }
 
 export function suppressionIds(options: AndroidOptions): SuppressionIds {
-  const kotlin = ['IzzyDs', 'DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource', 'all'];
+  const kotlin: string[] = [...KIT_SUPPRESSION_IDS];
   if (options.composeRules) kotlin.push('Compose', ...COMPOSE_RULES_IDS);
   const lint = ['HardcodedText', 'AndroidLintHardcodedText', 'all'];
   if (options.composeLints) lint.push(...COMPOSE_LINTS_IDS);
@@ -45,19 +52,30 @@ export function suppressionIds(options: AndroidOptions): SuppressionIds {
 }
 
 /**
- * Strips only the qualifiers we know: an optional `detekt:`/`detekt.`, then an optional rule-set prefix
- * (`IzzyDs`, `Compose`, `compose-rules`) with `:` or `.`. What remains must be a known id as a whole, so
- * `ktlint:standard:all`, `com.acme.DsRawValue`, `sonar:Material2` and `lint:HardcodedText` are refused.
+ * Strips only the qualifiers we know: every `detekt:`/`detekt.` in any case and anywhere, as both engines remove them
+ * before comparing (DETEKT_QUALIFIER), then an optional rule-set prefix (`IzzyDs`, `Compose`, `compose-rules`) with `:`
+ * or `.`. What remains must be a known id as a whole, so `ktlint:standard:all`, `com.acme.DsRawValue`,
+ * `sonar:Material2` and `lint:HardcodedText` are refused.
  */
-const QUALIFIED = /^(?:detekt[:.])?(?:(?:IzzyDs|Compose|compose-rules)[:.])?(.+)$/;
+const DETEKT_QUALIFIER = /detekt[.:]/gi;
+const QUALIFIED = /^(?:(?:IzzyDs|Compose|compose-rules)[:.])?(.+)$/;
+// Only the kit's own rule set: what decides the answer for a file its engine's list lacks (G02 of PR #123).
+const KIT_QUALIFIED = /^(?:IzzyDs[:.])?(.+)$/;
+const stripDetekt = (raw: string): string => raw.replace(DETEKT_QUALIFIER, '');
+/**
+ * A `@Suppress` argument as both engines compare it: `detekt[.:]` removed, then every `"` (detekt-api 1.23.8
+ * internal/Suppressions.kt, detekt-core 2.0.0-alpha.6 suppressors/Suppressions.kt), so `"""Ds"RawValue"""` is
+ * `DsRawValue` and `"""detekt"."DsRawValue"""` keeps its prefix (proven by detekt.real.test.ts, G03 of PR #123).
+ */
+const kotlinArg = (raw: string): string => stripDetekt(raw).replaceAll('"', '');
 
 // XML and Kotlin markers share one id set (kotlin + lint): Lint honours @Suppress, and tools:ignore / @SuppressLint
 // can carry detekt-style ids, so an id counts wherever it is written.
-function matching(rawIds: string[], ids: SuppressionIds): string[] {
+function matching(rawIds: string[], ids: SuppressionIds, normal: (raw: string) => string = stripDetekt, qualified: RegExp = QUALIFIED): string[] {
   const known = new Set([...ids.kotlin, ...ids.lint]);
   const hits: string[] = [];
   for (const raw of rawIds) {
-    const id = QUALIFIED.exec(raw.trim())?.[1];
+    const id = qualified.exec(normal(raw.trim()))?.[1];
     if (id !== undefined && known.has(id) && !hits.includes(id)) hits.push(id);
   }
   return hits;
@@ -87,7 +105,9 @@ const clean = (reason: string | undefined): string | undefined => {
 const SUPPRESS_ANNOTATIONS = new Set([
   'Suppress', 'kotlin.Suppress', 'SuppressWarnings', 'java.lang.SuppressWarnings', 'SuppressLint', 'android.annotation.SuppressLint',
 ]);
-const USE_SITE = /@(?:(?:file|field|property|get|set|receiver|param|setparam|delegate|all):)?/y;
+// A use-site target may have Kotlin trivia (spaces, newlines, comments: blank in masked code) on either side of its
+// colon; both engines honour `@file: /* why */ Suppress(…)` as `@file:Suppress(…)` (G04 of PR #123).
+const USE_SITE = /@(?:(file|field|property|get|set|receiver|param|setparam|delegate|all)\s*:\s*)?/y;
 const ANNOTATION_NAME = /[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*/y;
 
 /** The offset just past the bracket that closes the one at `open`, in masked code. */
@@ -129,25 +149,9 @@ function annotationAt(src: string, code: string, at: number): { name: string; ar
   return { name, args: stringArgs(src, code, p + 1, k - 1), end: k };
 }
 
-export function findKotlinSuppressions(file: string, src: string, ids: SuppressionIds): Finding[] {
-  const { code, comments } = splitKotlin(src);
-  const starts = lineStartsOf(src);
-  const lineOf = (offset: number): number => lineAt(starts, offset);
-  // izzy-ds reasons by line, from a line comment that is the reason itself
-  const codeLines = code.split('\n');
-  const reasonByLine = new Map<number, string>();
-  for (const c of comments) {
-    if (!c.text.startsWith('//')) continue;
-    const m = KT_REASON.exec(c.text);
-    if (m) reasonByLine.set(c.line, m[1]!);
-  }
-  // Ruling: a reason is a comment line alone directly above the marker's first line. A trailing comment, on the
-  // marker's line or on the closing line of a multiline annotation, gives none.
-  const reasonFor = (line: number): string | undefined =>
-    (codeLines[line - 2] ?? '').trim() === '' ? clean(reasonByLine.get(line - 1)) : undefined;
-
-  const found: { line: number; finding: Finding }[] = [];
-
+/** Every annotation (or `@use-site:[…]` group) in masked `code`: where it is, whether it targets the file, and the string arguments of its suppression annotations. */
+function suppressAnnotations(src: string, code: string): { at: number; end: number; fileLevel: boolean; args: string[] }[] {
+  const out: { at: number; end: number; fileLevel: boolean; args: string[] }[] = [];
   for (let at = code.indexOf('@'); at !== -1; at = code.indexOf('@', at + 1)) {
     USE_SITE.lastIndex = at;
     const head = USE_SITE.exec(code)!;
@@ -175,11 +179,48 @@ export function findKotlinSuppressions(file: string, src: string, ids: Suppressi
       end = a.end;
     }
     const args = parts.filter((p) => SUPPRESS_ANNOTATIONS.has(p.name)).flatMap((p) => p.args);
-    const hits = matching(args, ids);
+    out.push({ at, end, fileLevel: head[1] === 'file', args });
+  }
+  return out;
+}
+
+/**
+ * The kit ids that file-level suppressions in this Kotlin source name (`@file:Suppress("all")`, `@file:Suppress("IzzyDs")`,
+ * …): the engine then keeps those kit rules off the whole file, so the file is missing from its analysed-files list for a
+ * reason the stage can show. Empty when no file-level suppression names the kit.
+ * Only the kit's own qualifier counts here (`IzzyDs.` or `IzzyDs:`, after the `detekt` prefixes go): it decides the
+ * answer for a file the list lacks, so `Compose.DsRawValue` is not the kit (G02 of PR #123); markers keep the wider match.
+ */
+export function kitFileSuppressions(src: string): string[] {
+  const { code } = splitKotlin(src);
+  const kit = { kotlin: [...KIT_SUPPRESSION_IDS], lint: [] };
+  return [...new Set(suppressAnnotations(src, code).filter((m) => m.fileLevel).flatMap((m) => matching(m.args, kit, kotlinArg, KIT_QUALIFIED)))];
+}
+
+export function findKotlinSuppressions(file: string, src: string, ids: SuppressionIds): Finding[] {
+  const { code, comments } = splitKotlin(src);
+  const starts = lineStartsOf(src);
+  const lineOf = (offset: number): number => lineAt(starts, offset);
+  // izzy-ds reasons by line, from a line comment that is the reason itself
+  const codeLines = code.split('\n');
+  const reasonByLine = new Map<number, string>();
+  for (const c of comments) {
+    if (!c.text.startsWith('//')) continue;
+    const m = KT_REASON.exec(c.text);
+    if (m) reasonByLine.set(c.line, m[1]!);
+  }
+  // Ruling: a reason is a comment line alone directly above the marker's first line. A trailing comment, on the
+  // marker's line or on the closing line of a multiline annotation, gives none.
+  const reasonFor = (line: number): string | undefined =>
+    (codeLines[line - 2] ?? '').trim() === '' ? clean(reasonByLine.get(line - 1)) : undefined;
+
+  const found: { line: number; finding: Finding }[] = [];
+
+  for (const m of suppressAnnotations(src, code)) {
+    const hits = matching(m.args, ids, kotlinArg);
     if (hits.length === 0) continue;
-    const marker = src.slice(at, end);
-    const line = lineOf(at);
-    found.push({ line, finding: finding(file, line, marker, hits, reasonFor(line)) });
+    const line = lineOf(m.at);
+    found.push({ line, finding: finding(file, line, src.slice(m.at, m.end), hits, reasonFor(line)) });
   }
 
   for (const c of comments) {
@@ -195,7 +236,7 @@ export function findKotlinSuppressions(file: string, src: string, ids: Suppressi
   return found.sort((a, b) => a.line - b.line).map((f) => f.finding);
 }
 
-const TOOLS_NS = 'http://schemas.android.com/tools';
+const TOOLS_NS ='http://schemas.android.com/tools';
 
 type XmlToken =
   | { kind: 'comment'; start: number; end: number; body: string }

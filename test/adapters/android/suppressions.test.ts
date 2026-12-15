@@ -5,6 +5,7 @@ import {
   COMPOSE_RULES_IDS,
   findKotlinSuppressions,
   findXmlSuppressions,
+  kitFileSuppressions,
   suppressionIds,
 } from '../../../src/adapters/android/suppressions.js';
 
@@ -28,8 +29,57 @@ describe('pack ids', () => {
 
 describe('suppressionIds', () => {
   it('defaults', () => {
-    expect(base.kotlin).toEqual(['IzzyDs', 'DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource', 'all']);
+    expect(base.kotlin).toEqual(['IzzyDs', 'DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource', 'all', 'ALL', 'All']);
     expect(base.lint).toEqual(['HardcodedText', 'AndroidLintHardcodedText', 'all']);
+  });
+  // the spellings both detekt engines accept (evidence of PR #123's first review; real runs in detekt.real.test.ts)
+  it.each(['ALL', 'All', 'Detekt:DsRawValue', 'DETEKT.IzzyDs.DsRawValue', 'detekt:detekt.DsRawValue', 'IzzyDs.detekt:DsRawValue'])('reports @Suppress("%s")', (sp) => {
+    const src = `// test input\n@Suppress("${sp}")\nval gap = 13.dp\n`;
+    expect(findKotlinSuppressions('A.kt', src, base)).toHaveLength(1);
+  });
+  it('G03: a quote inside a raw string is dropped after the detekt prefix, as both engines do (detekt.real.test.ts)', () => {
+    expect(kt('// test input\n@Suppress("""Ds"RawValue""")\nval a = 13.dp\n').map((f) => [f.line, f.message])).toEqual([[2, '@Suppress("""Ds"RawValue""") suppresses DsRawValue']]);
+    expect(kitFileSuppressions('// test input\n@file:Suppress("""Izzy"Ds""")\npackage p\n')).toEqual(['IzzyDs']);
+    // the prefix is stripped before the quotes go, so a quote between `detekt` and `.` keeps it: not honoured
+    expect(kt('// test input\n@Suppress("""detekt"."DsRawValue""")\nval a = 13.dp\n')).toEqual([]);
+    // an escaped quote leaves its backslash: not honoured
+    expect(kt('// test input\n@Suppress("Ds\\"RawValue")\nval a = 13.dp\n')).toEqual([]);
+  });
+
+  it('G04: spaces, newlines and comments around a use-site target\'s colon, reported at the original @', () => {
+    const cases: [string, boolean][] = [
+      ['@file: Suppress("DsRawValue")', true],
+      ['@file :Suppress("DsRawValue")', true],
+      ['@file:\nSuppress("DsRawValue")', true],
+      ['@file: /* why */ Suppress("DsRawValue")', true],
+      ['@file /* a */ : // b\n  [Suppress("DsRawValue")]', true],
+      ['@property: Suppress("DsRawValue")', false],
+      ['@get: [Suppress("DsRawValue")]', false],
+      ['@property:/* why */\nSuppress("DsRawValue")', false],
+    ];
+    for (const [marker, fileLevel] of cases) {
+      const src = fileLevel ? `// test input\n${marker}\npackage p\n` : `// test input\npackage p\n\n${marker}\nval a = 13.dp\n`;
+      const found = kt(src);
+      expect({ marker, found: found.map((f) => [f.line, f.snippet]) }).toEqual({ marker, found: [[fileLevel ? 2 : 4, marker]] });
+      expect({ marker, kit: kitFileSuppressions(src) }).toEqual({ marker, kit: fileLevel ? ['DsRawValue'] : [] });
+    }
+    // a use-site target without an annotation after it is not a marker, and an unrelated annotation stays one
+    expect(kt('// test input\n@file: JvmName("X")\npackage p\n')).toEqual([]);
+  });
+
+  it('G02: kitFileSuppressions takes the kit\'s own qualifier only; the markers keep the wider match', () => {
+    const src = '// test input\n@file:Suppress("Compose.DsRawValue", "compose-rules:IzzyDs")\npackage p\n';
+    expect(kitFileSuppressions(src)).toEqual([]);
+    expect(kitFileSuppressions('// test input\n@file:Suppress("IzzyDs.DsRawValue", "detekt:IzzyDs:DsTokenUse")\npackage p\n')).toEqual(['DsRawValue', 'DsTokenUse']);
+    expect(kt(src, suppressionIds(opts({ composeRules: true }))).map((f) => f.message)).toEqual(['@file:Suppress("Compose.DsRawValue", "compose-rules:IzzyDs") suppresses DsRawValue, IzzyDs']);
+  });
+
+  it('kitFileSuppressions names the kit ids of file-level markers only', () => {
+    expect(kitFileSuppressions('// test input\n@file:Suppress("ALL")\npackage p\n')).toEqual(['ALL']);
+    expect(kitFileSuppressions('// test input\n@file:[Suppress("detekt:IzzyDs") SuppressLint("x")]\npackage p\n')).toEqual(['IzzyDs']);
+    expect(kitFileSuppressions('// test input\n@file:Suppress("ModifierMissing", "DsRawValue")\npackage p\n')).toEqual(['DsRawValue']);
+    expect(kitFileSuppressions('// test input\npackage p\n@Suppress("all")\nval a = 1\n')).toEqual([]);
+    expect(kitFileSuppressions('// test input\n@file:Suppress("ModifierMissing")\npackage p\n')).toEqual([]);
   });
   it('adds the packs', () => {
     const ids = suppressionIds(opts({ composeRules: true, composeLints: true }));

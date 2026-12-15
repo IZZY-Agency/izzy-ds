@@ -8,7 +8,7 @@
 // - else an extensions list: `shadows` (shadow), `motion` (duration, cubicBezier, transition), `breakpoints`
 //   (a dimension whose first segment is `breakpoint`);
 // - else `notProjected`, with its reason.
-// A component token projects only onto one of the schema's 8 component properties (`@google/design.md` 0.4.0
+// A component token projects only onto one of the schema's 8 component properties (`@google/design.md` 0.5.0
 // spec-config.yaml `component_sub_tokens`), as a `{section.key}` reference when it aliases a token projected in the
 // section that property takes, else as a literal. A typography property has no literal form, so it needs that reference.
 //
@@ -108,7 +108,7 @@ const MOTION_TYPES: readonly DtcgType[] = ['duration', 'cubicBezier', 'transitio
 
 /**
  * `n` as a plain decimal: every digit of its shortest round-trip form, no exponent, no trailing zeros. JavaScript
- * writes a number below 1e-6 or from 1e21 up with an exponent ("1e-7"), and @google/design.md 0.4.0 reads a dimension
+ * writes a number below 1e-6 or from 1e21 up with an exponent ("1e-7"), and @google/design.md 0.5.0 reads a dimension
  * such as "1e-7px" as no value, so every number written to DESIGN.md goes through here.
  */
 export function plainNumber(n: number): string {
@@ -129,8 +129,8 @@ export function plainNumber(n: number): string {
 }
 
 /**
- * The longest dimension string DESIGN.md readers parse. @google/design.md 0.4.0 sets MAX_DIMENSION_LENGTH = 64
- * (dist/linter/index.js:20925) and parseDimensionParts returns null past it (:20929), so a longer spacing or rounded
+ * The longest dimension string DESIGN.md readers parse. @google/design.md 0.5.0 sets MAX_DIMENSION_LENGTH = 64
+ * (dist/linter/index.js:36651) and parseDimensionParts returns null past it (:36655), so a longer spacing or rounded
  * value is dropped without a lint error, and a typography loses its fontSize or letterSpacing.
  */
 export const DESIGN_MD_MAX_DIMENSION_LENGTH = 64;
