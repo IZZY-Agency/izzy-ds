@@ -367,7 +367,7 @@ describe('iosCompatVersions', () => {
     writeResolved(root, '.izzy-ds/ios/IzzyDSTestKit');
     const env = fakeXcode('Env');
     const { exec, calls } = recording(() => ok('0.65.1\n'));
-    expect(await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: env } }), undefined, { developerDir: '/nonexistent' }, 'edit'))
+    expect(await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: env } }), undefined, { developerDir: '/nonexistent' }, { tier: 'edit' }))
       .toEqual({ swiftlint: '0.65.1', 'swift-snapshot-testing': '1.19.7' });
     expect(calls.map((c) => c.env.DEVELOPER_DIR)).toEqual([realpathSync(env)]);
   });
@@ -375,15 +375,27 @@ describe('iosCompatVersions', () => {
   it('at edit, a configured dir and no DEVELOPER_DIR: the edit refusal, and nothing started', async () => {
     const dir = fakeXcode('Configured');
     const { exec, calls } = recording(() => ok('0.65.1\n'));
-    const r = await refusalOf(iosCompatVersions(repoWithSwiftLint(), deps({ exec, env: {} }), undefined, { developerDir: dir }, 'edit'));
+    const r = await refusalOf(iosCompatVersions(repoWithSwiftLint(), deps({ exec, env: {} }), undefined, { developerDir: dir }, { tier: 'edit' }));
     expect([...r.refusals.keys()]).toEqual(['xcode']);
     expect(r.refusals.get('xcode')).toBe(editDeveloperDirRefused(dir).message);
     expect(calls).toEqual([]);
   });
 
   it('at pr, the option comes first, as it is', async () => {
-    const r = await refusalOf(iosCompatVersions(repoWithSwiftLint(), deps({ env: { DEVELOPER_DIR: fakeXcode('Env') } }), undefined, { developerDir: '/nonexistent' }, 'pr'));
+    const r = await refusalOf(iosCompatVersions(repoWithSwiftLint(), deps({ env: { DEVELOPER_DIR: fakeXcode('Env') } }), undefined, { developerDir: '/nonexistent' }, { tier: 'pr' }));
     expect(r.refusals.get('xcode')).toMatch(/^platforms\.ios\.options\.developerDir is \/nonexistent, which is not a full Xcode/);
+  });
+
+  // review codex-1 R15: the snapshot runner's pin is compared only when the rendered stage runs (or no stage is named)
+  it('asks for the snapshot-testing pin only when the rendered stage is selected or the stages are not named', async () => {
+    const root = repoWithSwiftLint(); // test input: no test kit, so a compared pin would be missing
+    const { exec } = recording(() => ok('0.65.1\n'));
+    const d = deps({ exec, env: { DEVELOPER_DIR: fakeXcode() } });
+    expect(await iosCompatVersions(root, d, undefined, {}, { stages: ['source'] })).toEqual({ swiftlint: '0.65.1' });
+    expect(await iosCompatVersions(root, d, undefined, {}, { stages: ['source', 'rendered'] })).toEqual({ swiftlint: '0.65.1', 'swift-snapshot-testing': null });
+    expect(await iosCompatVersions(root, d)).toEqual({ swiftlint: '0.65.1', 'swift-snapshot-testing': null });
+    const off = deps({ exec, os: 'linux' });
+    expect(await iosCompatVersions(root, off, undefined, {}, { stages: ['source'] })).toEqual({ swiftlint: null });
   });
 
   it('every key is null off macOS, and nothing is spawned', async () => {

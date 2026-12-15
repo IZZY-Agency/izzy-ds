@@ -39,9 +39,9 @@ export function createIosAdapter(deps: () => IosDeps = defaultIosDeps) {
     // the xcode refusal (Task 11 real run)
     // the configured test kit and developer dir (the fix SET_ONE advises; ruling after the Task 11 report)
     // and the tier's developer dir (R03: at edit, the policy the source stage uses)
-    toolVersions: async (root, _stages, tier) => {
+    toolVersions: async (root, stages, tier) => {
       const o = await configuredOptions(root);
-      return iosCompatVersions(root, deps(), o?.testKit, o?.developerDir === undefined ? {} : { developerDir: o.developerDir }, tier);
+      return iosCompatVersions(root, deps(), o?.testKit, o?.developerDir === undefined ? {} : { developerDir: o.developerDir }, { tier, stages });
     },
     run: (ctx, stage) => (stage === 'source' ? runIosSource(ctx, deps()) : runIosRendered(ctx, deps())),
     tokenUsage: (ctx, files) => iosTokenUsage(ctx, files, deps()),
