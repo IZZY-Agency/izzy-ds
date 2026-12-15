@@ -761,7 +761,11 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
     );
   }
   stage.collectPaths('Lint', parsed);
-  const files = [...byFile(parsed.findings)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
+  // Lint analyses the whole module, the kit's sources and the generated tokens with it: what izzy-ds writes itself is never
+  // the project's to fix (the same folders sourceFiles leaves out), so its issues are left out (real run, Task 11)
+  const ours = [`${androidDistDir(ctx.config)}/`, '.izzy-ds/'];
+  const theirs = parsed.findings.filter((f) => !ours.some((dir) => f.file.startsWith(dir)));
+  const files = [...byFile(theirs)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
   return [incomplete.length > 0 ? errorUnit(invocation, incomplete.join('\n')) : unit(invocation, 'pass'), ...files];
 }
 

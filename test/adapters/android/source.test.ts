@@ -689,6 +689,24 @@ describe('runAndroidSource: Lint', () => {
     });
   });
 
+  it('leaves out Lint issues in what izzy-ds writes (the generated tokens, the kit and the home mirror under .izzy-ds)', async () => {
+    withGradle();
+    // test inputs: the compose-lints issue a real run reported in the generated theme, beside one in the app
+    const issue = (rel: string) =>
+      `<issue id="ComposeCompositionLocalUsage" severity="Warning" message="CompositionLocals are implicit dependencies" category="Productivity" priority="5" summary="CompositionLocals are discouraged"><location file="${path.join(root, rel)}" line="3" column="1"/></issue>`;
+    const kitWritten = [
+      'tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsTheme.kt',
+      '.izzy-ds/android/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsExtension.kt',
+      '.izzy-ds/home/tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsTheme.kt',
+    ];
+    const app = 'app/src/main/kotlin/A.kt';
+    for (const f of [...kitWritten, app]) write(f, 'package a\n'); // test input
+    const { run } = fake({ gradle: () => ({ xml: lintXml([...kitWritten, app].map(issue).join('')) }) });
+    const units = await runAndroidSource(ctx({ tier: 'pr', options: { composeLints: true } }), deps(run));
+    expect(units.filter((u) => u.unit.startsWith('android:source:lint:') && u.outcome === 'fail').map((u) => u.unit), JSON.stringify(units.map((u) => [u.unit, u.outcome, u.detail]))).toEqual([`android:source:lint:${app}`]);
+    expect(byUnit(units, 'android:source:lint::app:debug')).toMatchObject({ outcome: 'pass' });
+  });
+
   it('LintBaseline → error', async () => {
     withGradle();
     const baseline = '<issue id="LintBaseline" severity="Information" message="1 warning was filtered out because it is listed in the baseline file, lint-baseline.xml" category="Lint" priority="10" summary="Baseline Applied"><location file="lint-baseline.xml"/></issue>';
