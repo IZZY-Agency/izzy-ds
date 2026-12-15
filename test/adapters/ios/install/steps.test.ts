@@ -440,7 +440,37 @@ describe('iosInstallSteps', () => {
     const { exec: exec2 } = entryChecker();
     const withWorkspace = iosPlatform({ options: { ...SYNC_OPTIONS, workspace: 'FixtureApp.xcworkspace' } });
     const steps2 = await iosInstallSteps(ictx(fixtureRepo(), { config: withWorkspace }), deps(exec2, { pkgRoot: kitPkg() }));
-    expect(steps2.find((s) => s.kind === 'run' && s.command[0] === 'xcodebuild')).toMatchObject({ command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'FixtureApp.xcworkspace'], afterBuild: true });
+    expect(steps2.find((s) => s.kind === 'run' && s.command[0] === 'xcodebuild')).toMatchObject({ command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'FixtureApp.xcworkspace', '-scheme', 'FixtureApp'], afterBuild: true });
+    // review L04: xcodebuild takes a workspace only with a scheme; the resolve names the app's scheme
+    const { exec: exec3 } = entryChecker();
+    const named = iosPlatform({ options: { ...SYNC_OPTIONS, workspace: 'FixtureApp.xcworkspace', scheme: 'Fixture App (Dev)' } });
+    const steps3 = await iosInstallSteps(ictx(fixtureRepo(), { config: named }), deps(exec3, { pkgRoot: kitPkg() }));
+    expect(steps3.find((s) => s.kind === 'run' && s.command[0] === 'xcodebuild')).toMatchObject({ command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'FixtureApp.xcworkspace', '-scheme', 'Fixture App (Dev)'] });
+  });
+
+  // Review L05: a project, workspace or scheme name holding a character a reader can't see (here a zero width space, a
+  // no-break space and a Hangul filler: test inputs) is refused before the plan, naming the code point and the option.
+  it.each([
+    ['workspace', { workspace: 'Fixture\u200bApp.xcworkspace' }, 'U+200B'],
+    ['scheme', { scheme: 'Fixture\u00a0App' }, 'U+00A0'],
+    ['scheme', { scheme: 'FixtureApp\u3164' }, 'U+3164'],
+  ])('refuses an invisible character in the %s before the plan', async (key, over, code) => {
+    const { exec } = entryChecker();
+    const config = iosPlatform({ options: { ...SYNC_OPTIONS, ...over } });
+    const err = await iosInstallSteps(ictx(fixtureRepo(), { config }), deps(exec, { pkgRoot: kitPkg() })).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toContain(code);
+    expect((err as Error).message).toContain(`platforms.ios.options.${key}`);
+  });
+  it('refuses an invisible character in the project path before the plan', async () => {
+    const root = fixtureRepo();
+    renameSync(path.join(root, 'FixtureApp.xcodeproj'), path.join(root, 'Fixture\u2060App.xcodeproj')); // test input: a word joiner
+    const { exec } = entryChecker();
+    const config = iosPlatform({ options: { ...SYNC_OPTIONS, project: 'Fixture\u2060App.xcodeproj' } });
+    const err = await iosInstallSteps(ictx(root, { config }), deps(exec, { pkgRoot: kitPkg() })).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toContain('U+2060');
+    expect((err as Error).message).toContain('platforms.ios.options.project');
   });
 
   it('the .gitignore block holds the two SwiftPM build folders under marker izzy-ds-ios', async () => {

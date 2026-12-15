@@ -2,7 +2,9 @@
 // `npm run build:native:ios`): the install steps with the real Swift checker, applied to a temp copy of the `sync` test
 // input with the real example's DSTokens package and the real test kit; then Xcode resolves the packages and builds the
 // app for the simulator SDK with the SwiftLint build plugin active. Nothing boots a simulator: a build needs none.
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { defaultIosDeps } from '../../../../src/adapters/ios/deps.js';
@@ -38,6 +40,34 @@ const WIRED = (t: string) => t.replace('import SwiftUI\n', 'import SwiftUI\nimpo
 
 function xcodebuild(root: string, args: string[]): Promise<ExecResult> {
   return execFileExec(path.join(DEVELOPER_DIR, 'usr/bin/xcodebuild'), args, { cwd: root, env: toolEnv(DEVELOPER_DIR, process.env), timeoutMs: 30 * MINUTES });
+}
+/**
+ * Review L04: the opt-in test runs the planned resolve exactly as the plan holds it, adding nothing, so Xcode writes its
+ * DerivedData where it does for a developer: ~/Library/Developer/Xcode/DerivedData/<name>-<hash>, the hash being the MD5
+ * of the container's absolute path, each half as 14 base-26 letters (measured on Xcode 27.0: evidence/codex-2). This
+ * removes the folders of the temp copies these tests made, by that name (for the path as given and as resolved), and
+ * nothing else.
+ */
+const derivedDataName = (container: string): string => {
+  const digest = createHash('md5').update(container).digest();
+  const half = (at: number) => {
+    let n = digest.readBigUInt64BE(at);
+    let out = '';
+    for (let i = 0; i < 14; i++, n /= 26n) out = String.fromCharCode(97 + Number(n % 26n)) + out;
+    return out;
+  };
+  return `${path.basename(container, path.extname(container))}-${half(0)}${half(8)}`;
+};
+function dropDerivedData(root: string, container: string): void {
+  const base = path.join(os.homedir(), 'Library/Developer/Xcode/DerivedData');
+  for (const r of new Set([root, realpathSync(root)])) rmSync(path.join(base, derivedDataName(path.join(r, container))), { recursive: true, force: true });
+}
+/** The plan's one xcodebuild run, carried out as it is. */
+async function runPlannedResolve(root: string, steps: readonly PlanStep[]): Promise<{ command: string[]; result: ExecResult }> {
+  const planned = steps.filter((s) => s.kind === 'run' && s.command[0] === 'xcodebuild');
+  expect(planned).toHaveLength(1);
+  const command = (planned[0] as { command: string[] }).command;
+  return { command, result: await xcodebuild(root, command.slice(1)) };
 }
 const tail = (r: ExecResult) => `${r.stdout}\n${r.stderr}`.split('\n').slice(-60).join('\n');
 const label = (s: PlanStep) => (s.kind === 'run' ? `run ${s.command[0]}` : s.kind === 'set-platform-config' ? s.kind : `${s.kind} ${s.path}`);
@@ -78,7 +108,9 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
     await applyStepsForTest(root, steps);
 
     const derived = path.join(tempDir('izzy-ds-ios-install-dd-'), 'DerivedData'); // outside the repo, so the second plan reads none of it
-    const resolve = await xcodebuild(root, ['-resolvePackageDependencies', '-project', 'FixtureApp.xcodeproj', '-scheme', 'FixtureApp', '-derivedDataPath', derived]);
+    // review L04: the planned resolve as it is
+    const { command, result: resolve } = await runPlannedResolve(root, steps).finally(() => dropDerivedData(root, 'FixtureApp.xcodeproj'));
+    expect(command).toEqual(['xcodebuild', '-resolvePackageDependencies', '-project', 'FixtureApp.xcodeproj']);
     expect(resolve.code, tail(resolve)).toBe(0);
     const resolved = JSON.parse(readFileSync(path.join(root, 'FixtureApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'), 'utf8')) as { pins: { identity: string; state: { version?: string; revision: string } }[] };
     const swiftlint = resolved.pins.find((p) => p.identity === 'swiftlintplugins');
@@ -98,6 +130,32 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
 
     const again = await iosInstallSteps(await ctx(), defaultIosDeps());
     expect(again.map(label)).toEqual(['run swift', 'run xcodebuild']);
+  }, 60 * MINUTES);
+
+  // Review L04: with a workspace, the planned resolve names the app's scheme (xcodebuild exits 64 without one), and as
+  // planned it resolves the packages into the workspace's Package.resolved. The workspace is a test input that holds the
+  // sync project, as Xcode writes one.
+  it('L04: with a workspace, the planned resolve runs as it is and writes the workspace Package.resolved', async () => {
+    const root = tempDir('izzy-ds-ios-install-ws-e2e-');
+    cpSync('test/fixtures/ios/install/sync', root, { recursive: true });
+    mkdirSync(path.join(root, 'FixtureApp.xcworkspace'));
+    writeFileSync(path.join(root, 'FixtureApp.xcworkspace/contents.xcworkspacedata'), '<?xml version="1.0" encoding="UTF-8"?>\n<Workspace\n   version = "1.0">\n   <FileRef\n      location = "group:FixtureApp.xcodeproj">\n   </FileRef>\n</Workspace>\n');
+    mkdirSync(path.join(root, '.izzy-ds'));
+    const ios = { level: 'observe', source: [], generated: [], components: [], galleries: [], translations: [], options: { workspace: 'FixtureApp.xcworkspace' } };
+    writeFileSync(path.join(root, '.izzy-ds/config.json'), JSON.stringify({ version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' }, outputs: ['ios'], platforms: { ios } }));
+    const set = (await loadTokenSource(path.resolve('examples/izzy'))).set;
+    for (const f of await iosTokenOutput.generate(set, tokenConfig({ role: 'both', prefix: 'izzy' }))) {
+      mkdirSync(path.dirname(path.join(root, f.path)), { recursive: true });
+      writeFileSync(path.join(root, f.path), f.contents);
+    }
+    const steps = await iosInstallSteps({ root, config: await loadConfig(root), mode: 'init', packageManager: 'npm', plannedFiles: new Map() }, defaultIosDeps());
+    await applyStepsForTest(root, steps);
+    const { command, result } = await runPlannedResolve(root, steps).finally(() => dropDerivedData(root, 'FixtureApp.xcworkspace'));
+    console.log(`xcodebuild ${command.slice(1).join(' ')}: exit ${result.code}\n${tail(result)}`);
+    expect(command).toEqual(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'FixtureApp.xcworkspace', '-scheme', 'FixtureApp']);
+    expect(result.code, tail(result)).toBe(0);
+    const pins = JSON.parse(readFileSync(path.join(root, 'FixtureApp.xcworkspace/xcshareddata/swiftpm/Package.resolved'), 'utf8')) as { pins: { identity: string }[] };
+    expect(pins.pins.map((p) => p.identity)).toContain('swiftlintplugins');
   }, 60 * MINUTES);
 
   // Review H19: a new home has no generated iOS tokens until its setup plan's build runs, and the app's Xcode project links
@@ -130,7 +188,6 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
     const order = plan.steps.map((s) => (s.kind === 'run' ? `run ${s.command.slice(0, 2).join(' ')}` : `${s.kind} ${'path' in s ? s.path : ''}`));
     console.log(`plan order: ${order.join(' | ')}`);
 
-    const derived = path.join(tempDir('izzy-ds-ios-h19-dd-'), 'DerivedData');
     let resolved: ExecResult | null = null;
     for (const s of plan.steps) {
       if (s.kind !== 'run') {
@@ -145,7 +202,8 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
           writeFileSync(path.join(root, f.path), f.contents);
         }
       } else if (s.command[0] === 'xcodebuild') {
-        resolved = await xcodebuild(root, [...s.command.slice(1), '-scheme', 'FixtureApp', '-derivedDataPath', derived]);
+        // review L04: as planned, adding nothing
+        resolved = await xcodebuild(root, s.command.slice(1)).finally(() => dropDerivedData(root, 'FixtureApp.xcodeproj'));
         console.log(`xcodebuild exit ${resolved.code}\n${tail(resolved)}`);
         expect(resolved.code, tail(resolved)).toBe(0);
       }

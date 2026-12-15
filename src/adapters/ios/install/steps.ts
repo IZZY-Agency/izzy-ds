@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
 import { expandRepoGlobs } from '../../../core/glob.js';
+import { invisibleCodePoint } from '../../../core/invisible.js';
 import { loadNativeManifest } from '../../../core/native.js';
 import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
 import type { InstallContext, PlanStep } from '../../../core/seams.js';
@@ -193,6 +194,18 @@ async function sharedSchemes(root: string, project: string): Promise<{ name: str
 }
 
 const refuse = (key: string, why: string) => new IosInstallError(undefined, `${why}: set ${OPT}.${key} by hand`);
+/**
+ * Review L05: the names the plan's xcodebuild command carries (the project, the workspace, the scheme) hold no character a
+ * reader can't see or tell from a space, so the developer reads the command they approve; the run allowlist refuses them
+ * too. Refused before the plan, with the way out.
+ */
+function refuseInvisible(key: 'project' | 'workspace' | 'scheme', value: string | undefined): void {
+  const code = value === undefined ? undefined : invisibleCodePoint(value);
+  if (code === undefined) return;
+  const fix = key === 'scheme' ? 'rename the scheme in Xcode' : `rename the ${key} (or the folder that holds it)`;
+  throw new IosInstallError(undefined, `the ${key} ${JSON.stringify(value)} holds ${code}, a character a reader can't see or tell from a space: ` +
+    `${fix}, or set ${OPT}.${key} to a name without it, then plan again`);
+}
 
 /**
  * The config of an iOS app, read-only and without spawning anything. `options` holds the derived keys (or, when
@@ -207,6 +220,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   const given = isObj(current?.options) ? current.options : {};
   const text = (k: string) => (typeof given[k] === 'string' ? (given[k] as string) : undefined);
   const valid = iosOptionsSchema.safeParse(current?.options).success;
+  refuseInvisible('workspace', text('workspace'));
 
   let project = text('project');
   if (project === undefined) {
@@ -220,6 +234,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     }
     project = found[0]!.project;
   }
+  refuseInvisible('project', project);
   const pbx = await readProject(root, project);
   const { id: appTargetId, name: appTarget, target } = resolveAppTarget(pbx, text('appTarget'));
 
@@ -235,6 +250,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     const named = schemes.find((sc) => sc.name === scheme);
     if (named !== undefined && !named.builds.has(appTargetId)) throw refuse('scheme', `the shared scheme ${JSON.stringify(scheme)} of ${project} does not build the target ${appTarget}`);
   }
+  refuseInvisible('scheme', scheme);
   if (!operand.safeParse(scheme).success) {
     throw refuse('scheme', `the scheme ${JSON.stringify(scheme)} can't be passed to xcodebuild (it starts with "-" or holds a control character)`);
   }
@@ -385,7 +401,8 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
       description: `Link the izzy-ds test kit (IzzyDSGallery), the DSTokens package of brand ${brand} and the pinned SwiftLint build plugin to the target ${options.appTarget}, and add ${statesFile}`,
     });
   }
-  const container = options.workspace === undefined ? ['-project', options.project] : ['-workspace', options.workspace];
+  // review L04: xcodebuild takes a workspace only with a scheme (Xcode 27.0 exits 64 without one): the app's scheme
+  const container = options.workspace === undefined ? ['-project', options.project] : ['-workspace', options.workspace, '-scheme', options.scheme];
   const resolved = options.workspace === undefined ? `${options.project}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` : `${options.workspace}/xcshareddata/swiftpm/Package.resolved`;
   steps.push({
     kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', ...container],

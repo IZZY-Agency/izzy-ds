@@ -856,7 +856,14 @@ export async function rollbackPending(root: string, env?: NodeJS.ProcessEnv): Pr
     - The binary must be the plan's `packageManager`, so a `pnpm` step in an npm repo is refused.
   - `['izzy-ds', 'build']`, and `['izzy-ds', 'tools', 'fetch', <platform>, ('--root', <relative dir>)?, ('--all')?]`. The second is Plan 6's step, which downloads into a per-user cache after checking size and SHA-256. `check` never downloads.
   - `['swift', 'package', '--package-path', <dir>, 'resolve']`: Plan 5's iOS tools-package resolve. `<dir>` is a relative POSIX path strictly under `.izzy-ds/ios/` (for example `.izzy-ds/ios/tools`), with no empty, `.` or `..` segment, and `resolveInside` must keep it inside the root.
-  - `['xcodebuild', '-resolvePackageDependencies', '-project', <path>]` or `['xcodebuild', '-resolvePackageDependencies', '-workspace', <path>]`: Plan 5's post-install package resolve (Task 10 step 5a), exactly four elements. `<path>` is a repo-relative POSIX path that passes Plan 0's `isRepoPath` (so no `..`, no empty or `\` segment, not absolute), does not start with `-`, and ends in `.xcodeproj` for `-project` or `.xcworkspace` for `-workspace`. Any other flag or extra argument is refused.
+  - `['xcodebuild', '-resolvePackageDependencies', '-project', <path>]` (exactly four elements) or `['xcodebuild', '-resolvePackageDependencies', '-workspace', <path>, '-scheme', <scheme>]` (exactly six): Plan 5's post-install package resolve (Task 10 step 5a). `<path>` is a repo-relative POSIX path that passes Plan 0's `isRepoPath` (so no `..`, no empty or `\` segment, not absolute), does not start with `-`, and ends in `.xcodeproj` for `-project` or `.xcworkspace` for `-workspace`. Any other flag or extra argument is refused.
+    > **Correction (2026-12-15, review L04, L05 of Plan 5 Task 10).** `xcodebuild` takes a workspace only with a scheme
+    > (Xcode 27.0 exits 64: "If you specify a workspace then you must also specify a scheme"), so the workspace form carries
+    > `-scheme <scheme>` and the four-element workspace form is refused. `<scheme>` is a typed operand: not empty, no leading
+    > `-`. Neither `<path>` nor `<scheme>` may hold a character a reader can't see or tell from a space (Unicode Cc, Cf, Co,
+    > Cs, Cn, Zl, Zp, every Zs but U+0020, and the other default-ignorable code points); the refusal names the code point.
+    > The plan's preview shows each run argument the allowlist's character set covers as it is and any other as one
+    > shell word (`shellWord`), so `My App.xcodeproj` reads as one argument.
   - `['npx', 'impeccable@<compat.tools.impeccable>', 'install', '-y', '--providers=<p>', '--scope=project']`, where `<p>` is a comma list of distinct values from `claude`, `codex` and `cursor`. `npx` ships with Node whatever the package manager.
 - **The plan-time check.** This task adds one call to `finalizePlan` (Task 2): every kept `run` step goes through `assertRunAllowed(step.command, await loadCompat(), draft.packageManager ?? null, draft.packageDir ?? '.')`. So a bad step, an adapter's included, fails when the plan is made, before it reaches `plan.json` or the diff. `applyPlan` repeats the check (Step 3.2).
 - **`set-platform-config` at apply time** (defensive: no Plan 3 command leaves one in a plan, see Task 1):
@@ -882,7 +889,7 @@ export async function rollbackPending(root: string, env?: NodeJS.ProcessEnv): Pr
   - `['yarn','--cwd','site','add','--dev','--exact','stylelint@17.16.0']` with `pm: 'yarn-berry'` and `packageDir: 'site'`
   - `['izzy-ds','tools','fetch','android','--all']`
   - `['swift','package','--package-path','.izzy-ds/ios/tools','resolve']`
-  - `['xcodebuild','-resolvePackageDependencies','-project','ios/App.xcodeproj']` and `['xcodebuild','-resolvePackageDependencies','-workspace','ios/App.xcworkspace']`
+  - `['xcodebuild','-resolvePackageDependencies','-project','ios/App.xcodeproj']` and `['xcodebuild','-resolvePackageDependencies','-workspace','ios/App.xcworkspace','-scheme','App']`
 - Each of these is refused:
   - `impeccable@4.6.0` while compat says 4.7.0
   - `['sh','-c','x']`
@@ -894,7 +901,7 @@ export async function rollbackPending(root: string, env?: NodeJS.ProcessEnv): Pr
   - the pnpm form with `pm: 'npm'`
   - `['izzy-ds','tools','fetch','android','--root','../x']`
   - the swift resolve with `--package-path` `../x`, `Sources/tools`, `.izzy-ds/ios`, or `.izzy-ds/ios/../../x`
-  - the xcodebuild resolve with `-project` `/abs/App.xcodeproj` (absolute), `../App.xcodeproj`, `-App.xcodeproj` (leading `-`) or `ios/App.xcworkspace` (wrong extension for `-project`); with `-workspace` `ios/App.xcodeproj`; with an extra trailing argument (`['xcodebuild','-resolvePackageDependencies','-project','ios/App.xcodeproj','-skipPackagePluginValidation']`); and `['xcodebuild','build','-project','ios/App.xcodeproj']`
+  - the xcodebuild resolve with `-project` `/abs/App.xcodeproj` (absolute), `../App.xcodeproj`, `-App.xcodeproj` (leading `-`) or `ios/App.xcworkspace` (wrong extension for `-project`); with `-workspace` `ios/App.xcodeproj`; the workspace without `-scheme <scheme>` (review L04); with an extra trailing argument (`['xcodebuild','-resolvePackageDependencies','-project','ios/App.xcodeproj','-skipPackagePluginValidation']`); and `['xcodebuild','build','-project','ios/App.xcodeproj']`
   - an argument containing `&` or a space
   - `--providers=claude,claude`
 - `finalizePlan` throws `OwnershipError` with rule `run-allowlist` for a `run` step `['sh','-c','x']`, and for `['pnpm','install']` in a draft whose `packageManager` is `npm`. Neither reaches `plan.json`.

@@ -58,7 +58,7 @@ const opts = (over: Partial<SetupOptions> = {}): SetupOptions => ({
 const file = (p: string): PlanStep => ({ kind: 'create', path: p, contents: `${p} (test input)\n`, owner: 'kit' });
 const UNMARKED: PlanStep = { kind: 'run', command: ['swift', 'package', '--package-path', '.izzy-ds/ios/tools', 'resolve'], description: 'an unmarked run (test input)' };
 const MARKED: PlanStep = { kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-project', 'App.xcodeproj'], description: 'a marked run (test input)', afterBuild: true };
-const MARKED_2: PlanStep = { kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'App.xcworkspace'], description: 'a second marked run (test input)', afterBuild: true };
+const MARKED_2: PlanStep = { kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'App.xcworkspace', '-scheme', 'App'], description: 'a second marked run (test input)', afterBuild: true };
 const stubs = () => [
   lifecycleStub('web', { detect: true, installSteps: () => [file('src/izzy-ds/web-a.txt'), UNMARKED, MARKED, file('src/izzy-ds/web-b.txt')] }),
   lifecycleStub('ios', { detect: true, installSteps: () => [file('src/izzy-ds/ios-a.txt'), MARKED_2, file('src/izzy-ds/ios-b.txt')] }),
