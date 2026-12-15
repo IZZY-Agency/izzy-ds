@@ -280,8 +280,9 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
 
     it('a plugin applied through a catalog alias of another catalog, when the module is not named in the options', async () => {
       const root = copyFixture();
+      edit(root, SETTINGS, (t) => t.replace('include(":app")', 'include(":app", ":other")'));
       write(root, 'android/other/build.gradle.kts', 'plugins {\n    alias(tools.plugins.android)\n}\n');
-      expect(await refusal(root, {}, androidProjectConfig({ gradleRoot: 'android' }))).toMatch(/catalog alias[^]*platforms\.android\.options\.module/);
+      expect(await refusal(root, {}, androidProjectConfig({ gradleRoot: 'android' }))).toMatch(/android\/other\/build\.gradle\.kts, line 2[^]*tools\.plugins\.android[^]*platforms\.android\.options\.module/);
     });
 
     it('a file that is too large for izzy-ds to read is refused whole', async () => {
