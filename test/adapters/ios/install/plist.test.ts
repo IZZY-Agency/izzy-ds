@@ -1,0 +1,124 @@
+// The kit's reader of Xcode's old-style property list (Plan 5 Task 10; coordinator ruling of 2026-12-15): every node keeps
+// its offsets into the text, so the project-file splice inserts at exact places. Every input here is a test input.
+// The differential cases compare it with @bacons/xcode's own `parse` (a devDependency, the oracle only) on every
+// project file in the repository.
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { parse } from '@bacons/xcode/json';
+import { describe, expect, it } from 'vitest';
+import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
+import { MAX_PLIST_DEPTH, readPlist, type PlistDict, type PlistNode } from '../../../../src/adapters/ios/install/plist.js';
+
+const FILE = 'App.xcodeproj/project.pbxproj';
+const read = (text: string): PlistDict => readPlist(text, FILE);
+const entry = (d: PlistDict, key: string): PlistNode => d.byKey.get(key)!.value;
+
+/** The failure as thrown: an IosInstallError naming the file, with its message. */
+function failure(text: string): IosInstallError {
+  try {
+    read(text);
+  } catch (err) {
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as IosInstallError).file).toBe(FILE);
+    return err as IosInstallError;
+  }
+  throw new Error('expected the reader to refuse the text');
+}
+
+// @bacons/xcode types bare all-digit and decimal values as numbers (and leaves quoted ones strings); the comparison uses
+// the oracle's own typing for a bare string, so the two readers are compared on what they read, not on that choice.
+const oracleTyping = (bare: string): unknown => (parse(`{ v = ${bare}; }`) as Record<string, unknown>).v;
+function plain(n: PlistNode): unknown {
+  switch (n.kind) {
+    case 'string':
+      return n.quoted ? n.value : oracleTyping(n.value);
+    case 'data':
+      return Buffer.from(n.hex, 'hex');
+    case 'array':
+      return n.items.map(plain);
+    case 'dict':
+      return Object.fromEntries(n.entries.map((e) => [e.key.value, plain(e.value)]));
+  }
+}
+
+describe('readPlist', () => {
+  it('reads dictionaries, arrays, bare and quoted strings, and data, with each node\'s offsets', () => {
+    const text = '// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tlist = (\n\t\tA1 /* one */,\n\t\t"two words",\n\t);\n\tblob = <0fA1 2b>;\n}\n';
+    const root = read(text);
+    expect(text.slice(root.start, root.end)).toBe(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+    const version = root.byKey.get('archiveVersion')!;
+    expect(text.slice(version.key.start, version.end)).toBe('archiveVersion = 1;');
+    expect(version.value).toMatchObject({ kind: 'string', value: '1', quoted: false });
+    const list = entry(root, 'list');
+    expect(list.kind).toBe('array');
+    if (list.kind !== 'array') return;
+    expect(text.slice(list.start, list.end)).toBe('(\n\t\tA1 /* one */,\n\t\t"two words",\n\t)');
+    expect(list.items.map((i) => (i.kind === 'string' ? [i.value, i.quoted, text.slice(i.start, i.end)] : null))).toEqual([
+      ['A1', false, 'A1'],
+      ['two words', true, '"two words"'],
+    ]);
+    expect(entry(root, 'blob')).toMatchObject({ kind: 'data', hex: '0fa12b' });
+  });
+
+  it('decodes the escapes Xcode writes, \\U escapes and octal escapes below 0x80', () => {
+    const root = read('{ a = "q\\"b\\\\c\\n\\t"; b = "\\U00e9t\\U00E9"; c = "\\101\\102"; d = \'single\'; e = "\\z"; }');
+    expect(root.entries.map((e) => (e.value.kind === 'string' ? e.value.value : null))).toEqual([
+      'q"b\\c\n\t',
+      '\u00e9t\u00e9',
+      'AB',
+      'single',
+      '\\z',
+    ]);
+  });
+
+  it('keeps a bare value as written, "//" included, as Xcode\'s own reader does', () => {
+    expect(entry(read('{ url = https://example.com/a-b; }'), 'url')).toMatchObject({ value: 'https://example.com/a-b', quoted: false });
+  });
+
+  it('refuses an octal escape of 0x80 or more (a NeXTSTEP character), naming the line', () => {
+    expect(failure('{\n\ta = "ok";\n\tb = "\\351";\n}').message).toMatch(/line 3.*octal escape/);
+  });
+
+  it('refuses an unterminated comment, string or structure, naming the line', () => {
+    expect(failure('{\n\ta = 1;\n/* open\n}').message).toMatch(/line 3/);
+    expect(failure('{\n\ta = "open;\n}').message).toMatch(/line 2/);
+    expect(failure('{\n\ta = (\n\t\tb,\n').message).toMatch(/line 4|end of the file/);
+  });
+
+  it('refuses a key given twice in one dictionary', () => {
+    expect(failure('{\n\ta = 1;\n\ta = 2;\n}').message).toMatch(/line 3.*"a".*twice/);
+  });
+
+  it('refuses text after the root dictionary', () => {
+    expect(failure('{ a = 1; }\n}').message).toMatch(/line 2/);
+  });
+
+  it(`refuses nesting deeper than ${MAX_PLIST_DEPTH}`, () => {
+    const deep = `{ a = ${'('.repeat(MAX_PLIST_DEPTH + 1)}${')'.repeat(MAX_PLIST_DEPTH + 1)}; }`;
+    expect(failure(deep).message).toMatch(new RegExp(`deeper than ${MAX_PLIST_DEPTH}`));
+    const ok = `{ a = ${'('.repeat(MAX_PLIST_DEPTH - 1)}${')'.repeat(MAX_PLIST_DEPTH - 1)}; }`;
+    expect(read(ok).entries).toHaveLength(1);
+  });
+
+  it('reads a large file in one pass (100,000 objects)', { timeout: 30_000 }, () => {
+    const lines = Array.from({ length: 100_000 }, (_, i) => `\t\t${i.toString(16).toUpperCase().padStart(24, '0')} /* f${i}.swift */ = {isa = PBXFileReference; path = "f${i}.swift"; sourceTree = "<group>"; };`);
+    const root = read(`// !$*UTF8*$!\n{\n\tobjects = {\n${lines.join('\n')}\n\t};\n}\n`);
+    const objects = entry(root, 'objects');
+    expect(objects.kind === 'dict' && objects.entries.length).toBe(100_000);
+    // a long run of backslashes in one string is read once, not rescanned
+    expect(entry(read(`{ a = "${'\\\\'.repeat(200_000)}"; }`), 'a')).toMatchObject({ value: '\\'.repeat(200_000) });
+  });
+});
+
+describe('readPlist against @bacons/xcode (oracle)', () => {
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.pbxproj'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+
+  it('finds the repository\'s project files', () => {
+    expect(files.length).toBeGreaterThanOrEqual(9);
+  });
+
+  it.each(files)('reads %s as the oracle does', (file) => {
+    const text = readFileSync(file, 'utf8');
+    expect(plain(readPlist(text, file))).toEqual(parse(text));
+  });
+});

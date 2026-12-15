@@ -77,6 +77,7 @@
   "devDependencies": {
     "@astrojs/compiler-rs": "0.5.2",
     "@axe-core/playwright": "4.14.0",
+    "@bacons/xcode": "1.0.0-alpha.33",
     "@playwright/test": "1.64.1",
     "@types/cross-spawn": "6.0.6",
     "@types/culori": "4.0.1",

@@ -7,3 +7,5 @@ examples/izzy/fonts/*.ttf binary
 examples/izzy/fonts/OFL-*.txt -text !eol
 # cmd.exe needs CRLF in a batch file (the Gradle wrapper): stored with LF, checked out with CRLF everywhere.
 *.bat text eol=crlf
+# A test input kept with CRLF line endings (Plan 5 Task 10: the project-file splice keeps a file's own line endings).
+test/fixtures/ios/install/crlf/FixtureApp.xcodeproj/project.pbxproj -text !eol
