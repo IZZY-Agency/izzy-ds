@@ -1,0 +1,372 @@
+// The iOS install steps (Plan 5 Task 10): deriveIosConfig and iosInstallSteps on the test-input projects in
+// test/fixtures/ios/install, with a fake izzy-ds package (its kit files and manifest are test inputs) and a fake Exec
+// that answers the checker's `entry` the way the real checker does (EntryTests.swift pins the shape). Runs on Linux.
+import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
+import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
+import { deriveIosConfig, iosInstallSteps } from '../../../../src/adapters/ios/install/steps.js';
+import { projectSwiftlintYaml } from '../../../../src/adapters/ios/install/templates.js';
+import { swiftlintConfigYaml } from '../../../../src/adapters/ios/source/swiftlint-config.js';
+import { loadConfig, type Config } from '../../../../src/core/config.js';
+import { isRepoPath, sha256 } from '../../../../src/core/safe-fs.js';
+import type { InstallContext, PackageManager, PlanStep } from '../../../../src/core/seams.js';
+import { upsertBlock } from '../../../../src/lifecycle/plan/blocks.js';
+import { applyStepsForTest } from '../../../support/apply-steps.js';
+import { testConfig } from '../../../support/fixtures.js';
+import { tempDir } from '../../../helpers/temp.js';
+import { CHECKER, deps, fakePkg, RULES, tools, type Call } from '../source/support.js';
+
+const FIX = 'test/fixtures/ios/install';
+const INDEX = 'tokens-dist/ios/izzy-ds-ios.json';
+const CONSUMER_INDEX = '.izzy-ds/home/tokens-dist/ios/izzy-ds-ios.json';
+const index = (brands: string[], defaultBrand: string) => JSON.stringify({ version: 1, defaultBrand, brands }); // test input
+const KIT = 'native-dist/ios/IzzyDSTestKit';
+// test input: a home pin, as test/lifecycle/ownership.test.ts writes one
+const HOME_PIN = { url: 'https://example.com/design-home.git', ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` };
+const KIT_FILES: Record<string, string> = {
+  // test input: stand-ins for the shipped kit, text like the real one
+  'Package.swift': '// swift-tools-version: 6.0\n// test input: a stand-in for the test kit manifest\n',
+  'Runner/IzzyDSRunner.xcodeproj/project.pbxproj': '// test input: a stand-in for the runner project\n',
+};
+
+/** A fake izzy-ds package: support.ts's checker and rules plus the kit files, all in one manifest. */
+function kitPkg(): string {
+  const pkg = fakePkg();
+  const files: Record<string, string> = {};
+  for (const rel of [CHECKER, RULES]) files[rel] = sha256(readFileSync(path.join(pkg, rel)));
+  for (const [rel, text] of Object.entries(KIT_FILES)) {
+    mkdirSync(path.dirname(path.join(pkg, KIT, rel)), { recursive: true });
+    writeFileSync(path.join(pkg, KIT, rel), text);
+    files[`${KIT}/${rel}`] = sha256(text);
+  }
+  writeFileSync(path.join(pkg, 'native-dist/manifest.json'), JSON.stringify({ version: 1, files }));
+  return pkg;
+}
+
+function fixtureRepo(name = 'sync', extra: Record<string, string> = {}): string {
+  const root = tempDir('izzy-ds-ios-steps-');
+  cpSync(path.join(FIX, name), root, { recursive: true });
+  for (const [rel, text] of Object.entries(extra)) {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), text);
+  }
+  return root;
+}
+
+/** The checker's `entry` answer for a fixture entry file: the shape the real checker locates (EntryTests.swift). */
+function entryChecker() {
+  return tools({
+    checker: (c: Call) => {
+      const { text } = JSON.parse(c.opts.input!) as { text: string };
+      const lines = text.split('\n');
+      const importLine = lines.findLastIndex((l) => l.startsWith('import ')) + 1;
+      const end = text.indexOf('ContentView()') + 'ContentView()'.length;
+      return { stdout: JSON.stringify({ version: 1, found: true, importLine, modifierOffset: Buffer.byteLength(text.slice(0, end)), galleryImported: false }) };
+    },
+  });
+}
+
+function ictx(root: string, over: { config?: Record<string, unknown>; config2?: Config; pm?: PackageManager; planned?: Record<string, string> } = {}): InstallContext {
+  return {
+    root,
+    config: over.config2 ?? testConfig(over.config),
+    mode: 'init',
+    packageManager: over.pm ?? 'npm',
+    plannedFiles: new Map(Object.entries(over.planned ?? { [INDEX]: index(['izzy'], 'izzy') })),
+  };
+}
+const iosPlatform = (over: Record<string, unknown>) => ({
+  outputs: ['ios'],
+  platforms: { ios: { level: 'observe', source: [], generated: [], components: [], galleries: [], translations: [], ...over } },
+});
+
+const label = (s: PlanStep): string =>
+  s.kind === 'run' ? `run ${s.command.slice(0, 2).join(' ')}` : s.kind === 'set-platform-config' ? 'set-platform-config' : `${s.kind} ${s.path}`;
+
+/** Every file's bytes under root, so a test can say nothing was written. */
+function digest(root: string): string {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const abs = path.join(dir, name);
+      if (statSync(abs).isDirectory()) walk(abs);
+      else out.push(`${path.relative(root, abs)} ${sha256(readFileSync(abs))}`);
+    }
+  };
+  walk(root);
+  return out.join('\n');
+}
+
+const SYNC_OPTIONS = {
+  project: 'FixtureApp.xcodeproj',
+  scheme: 'FixtureApp',
+  appTarget: 'FixtureApp',
+  bundleId: 'agency.izzy.test-input.fixture-app',
+  catalogBuilds: [{ scheme: 'FixtureApp', destination: 'generic/platform=iOS Simulator' }],
+  snapshots: 'IzzyDSSnapshots',
+};
+
+describe('deriveIosConfig', () => {
+  it('derives the options and every list key but components, spawning nothing and writing nothing', async () => {
+    const root = fixtureRepo();
+    const before = digest(root);
+    const { exec, calls } = tools();
+    const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
+    expect(got.options).toEqual(SYNC_OPTIONS);
+    expect(got.entryFile).toBe('FixtureApp/FixtureAppApp.swift');
+    expect(got.patch).toEqual({
+      source: ['**/*.swift'],
+      generated: ['tokens-dist/ios/**'],
+      galleries: ['FixtureApp/IzzyGalleryStates.swift', 'FixtureApp/Gallery/<component>Gallery.swift', 'IzzyDSSnapshots/**'],
+      translations: ['**/*.xcstrings'],
+      options: SYNC_OPTIONS,
+    });
+    expect(calls).toEqual([]);
+    expect(digest(root)).toBe(before);
+  });
+
+  it('a consumer: generated is under the synced home', async () => {
+    const { exec } = tools();
+    const got = await deriveIosConfig(fixtureRepo(), { role: 'consumer' }, undefined, deps(exec));
+    expect(got.patch.generated).toEqual(['.izzy-ds/home/tokens-dist/ios/**']);
+  });
+
+  it('the classic project: the entry file is found through the Sources phase', async () => {
+    const { exec } = tools();
+    const got = await deriveIosConfig(fixtureRepo('classic'), { role: 'both' }, undefined, deps(exec));
+    expect(got.entryFile).toBe('FixtureApp/FixtureAppApp.swift');
+    expect(got.options.appTarget).toBe('FixtureApp');
+  });
+
+  it('keeps what the config already holds: no source and no options in the patch', async () => {
+    const { exec } = tools();
+    const current = { level: 'observe' as const, gaps: [], source: ['App/**/*.swift'], generated: [], components: [], galleries: [], translations: [], options: SYNC_OPTIONS };
+    const got = await deriveIosConfig(fixtureRepo(), { role: 'both' }, current, deps(exec));
+    expect(got.patch).not.toHaveProperty('source');
+    expect(got.patch).not.toHaveProperty('options');
+    expect(got.patch).toHaveProperty('generated');
+  });
+
+  it('fills invalid options from the derived ones, the team keys winning, without the schema defaults', async () => {
+    const { exec } = tools();
+    const current = { level: 'observe' as const, gaps: [], source: [], generated: [], components: [], galleries: [], translations: [], options: { scheme: 'Team' } };
+    const got = await deriveIosConfig(fixtureRepo(), { role: 'both' }, current, deps(exec));
+    expect(got.patch.options).toEqual({ ...SYNC_OPTIONS, scheme: 'Team', catalogBuilds: [{ scheme: 'Team', destination: 'generic/platform=iOS Simulator' }] });
+  });
+
+  it('refuses two application targets, naming appTarget', async () => {
+    const root = fixtureRepo('first-target');
+    const pbx = path.join(root, 'Fixture.xcodeproj/project.pbxproj');
+    writeFileSync(pbx, readFileSync(pbx, 'utf8').replace('com.apple.product-type.framework', 'com.apple.product-type.application'));
+    const { exec } = tools();
+    const err = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toContain('platforms.ios.options.appTarget');
+  });
+
+  it('refuses a bundle id built from a setting, naming bundleId', async () => {
+    const root = fixtureRepo();
+    const pbx = path.join(root, 'FixtureApp.xcodeproj/project.pbxproj');
+    writeFileSync(pbx, readFileSync(pbx, 'utf8').replaceAll('"agency.izzy.test-input.fixture-app"', '"$(BASE_ID).app"'));
+    const { exec } = tools();
+    const err = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toContain('platforms.ios.options.bundleId');
+  });
+
+  it('refuses to derive a scheme that starts with "-" or holds a control character, naming scheme', async () => {
+    for (const name of ['-Fixture', 'Fixture\u0007App']) {
+      const root = fixtureRepo();
+      const pbx = path.join(root, 'FixtureApp.xcodeproj/project.pbxproj');
+      const quoted = JSON.stringify(name).replace('\\u0007', '\\007'); // the old-style plist escape (test input)
+      writeFileSync(pbx, readFileSync(pbx, 'utf8').replaceAll(/name = FixtureApp;/g, `name = ${quoted};`));
+      const { exec } = tools();
+      const err = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toContain('platforms.ios.options.scheme');
+    }
+  });
+
+  it('refuses zero or several projects, naming project', async () => {
+    const { exec } = tools();
+    const none = await deriveIosConfig(tempDir('izzy-ds-ios-empty-'), { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect((none as Error).message).toContain('platforms.ios.options.project');
+    const root = fixtureRepo();
+    cpSync(path.join(FIX, 'classic'), path.join(root, 'Other'), { recursive: true });
+    const two = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect(two).toBeInstanceOf(IosInstallError);
+    expect((two as Error).message).toMatch(/FixtureApp\.xcodeproj.*Other\/FixtureApp\.xcodeproj.*platforms\.ios\.options\.project/s);
+  });
+
+  it('refuses a project folder reached through a link, naming it', async () => {
+    const root = tempDir('izzy-ds-ios-link-');
+    cpSync(path.join(FIX, 'sync'), path.join(root, 'real'), { recursive: true });
+    symlinkSync('real', path.join(root, 'ios'));
+    const { exec } = tools();
+    const current = { level: 'observe' as const, gaps: [], source: [], generated: [], components: [], galleries: [], translations: [], options: { ...SYNC_OPTIONS, project: 'ios/FixtureApp.xcodeproj' } };
+    const err = await deriveIosConfig(root, { role: 'both' }, current, deps(exec)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toMatch(/ios.*link/);
+  });
+});
+
+describe('iosInstallSteps', () => {
+  const EXPECTED = [
+    'set-platform-config',
+    `create .izzy-ds/ios/IzzyDSTestKit/Package.swift`,
+    `create .izzy-ds/ios/IzzyDSTestKit/Runner/IzzyDSRunner.xcodeproj/project.pbxproj`,
+    'create .izzy-ds/ios/tools/Package.swift',
+    'run swift package',
+    'create .izzy-ds/ios/swiftlint.yml',
+    'create .swiftlint.yml',
+    'integrate FixtureApp.xcodeproj/project.pbxproj',
+    'run xcodebuild -resolvePackageDependencies',
+    'create FixtureApp/IzzyGalleryStates.swift',
+    'integrate FixtureApp/FixtureAppApp.swift',
+    'create .github/workflows/izzy-ds-ios.yml',
+    'managed-block .gitignore',
+  ];
+
+  it('gives the steps in the plan order, every path inside the root, none on the config file', async () => {
+    const root = fixtureRepo();
+    const { exec } = entryChecker();
+    const steps = await iosInstallSteps(ictx(root), deps(exec, { pkgRoot: kitPkg() }));
+    expect(steps.map(label)).toEqual(EXPECTED);
+    for (const s of steps) {
+      if ('path' in s) {
+        expect(isRepoPath(s.path)).toBe(true);
+        expect(s.path).not.toBe('.izzy-ds/config.json');
+      }
+    }
+  });
+
+  it('copies the kit with its manifest key as source', async () => {
+    const pkg = kitPkg();
+    const { exec } = entryChecker();
+    const steps = await iosInstallSteps(ictx(fixtureRepo()), deps(exec, { pkgRoot: pkg }));
+    const manifest = JSON.parse(readFileSync(path.join(pkg, 'native-dist/manifest.json'), 'utf8')) as { files: Record<string, string> };
+    const kit = steps.filter((s): s is Extract<PlanStep, { kind: 'create' }> => s.kind === 'create' && s.path.startsWith('.izzy-ds/ios/IzzyDSTestKit/'));
+    expect(kit).toHaveLength(2);
+    for (const s of kit) {
+      const rel = s.path.slice('.izzy-ds/ios/IzzyDSTestKit/'.length);
+      expect(s).toEqual({ kind: 'create', path: s.path, contents: KIT_FILES[rel], owner: 'kit', source: `${KIT}/${rel}` });
+      expect(manifest.files).toHaveProperty(s.source!);
+    }
+  });
+
+  it('refuses a kit file whose bytes do not match the manifest', async () => {
+    const pkg = kitPkg();
+    writeFileSync(path.join(pkg, KIT, 'Package.swift'), '// test input: changed\n');
+    const { exec } = entryChecker();
+    await expect(iosInstallSteps(ictx(fixtureRepo()), deps(exec, { pkgRoot: pkg }))).rejects.toThrow(IosInstallError);
+  });
+
+  it('the kit SwiftLint config carries the severity of the level', async () => {
+    for (const [level, severity] of [['observe', 'warning'], ['baseline', 'warning'], ['strict', 'error'], [undefined, 'warning']] as const) {
+      const { exec } = entryChecker();
+      const config = level === undefined ? {} : iosPlatform({ level });
+      const steps = await iosInstallSteps(ictx(fixtureRepo(), { config }), deps(exec, { pkgRoot: kitPkg() }));
+      const step = steps.find((s) => 'path' in s && s.path === '.izzy-ds/ios/swiftlint.yml');
+      expect(step?.kind === 'create' && step.contents).toBe(swiftlintConfigYaml(severity));
+    }
+  });
+
+  it('resolves SwiftLint right after the tools package, and the Xcode packages right after the project edit', async () => {
+    const { exec } = entryChecker();
+    const steps = await iosInstallSteps(ictx(fixtureRepo()), deps(exec, { pkgRoot: kitPkg() }));
+    const at = (p: string) => steps.findIndex((s) => 'path' in s && s.path === p);
+    expect(steps[at('.izzy-ds/ios/tools/Package.swift') + 1]).toMatchObject({ kind: 'run', command: ['swift', 'package', '--package-path', '.izzy-ds/ios/tools', 'resolve'] });
+    const resolve = steps[at('FixtureApp.xcodeproj/project.pbxproj') + 1]!;
+    expect(resolve).toMatchObject({ kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-project', 'FixtureApp.xcodeproj'] });
+    expect(resolve.kind === 'run' && resolve.description).toContain('Package.resolved');
+
+    const { exec: exec2 } = entryChecker();
+    const withWorkspace = iosPlatform({ options: { ...SYNC_OPTIONS, workspace: 'FixtureApp.xcworkspace' } });
+    const steps2 = await iosInstallSteps(ictx(fixtureRepo(), { config: withWorkspace }), deps(exec2, { pkgRoot: kitPkg() }));
+    expect(steps2.find((s) => s.kind === 'run' && s.command[0] === 'xcodebuild')).toMatchObject({ command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'FixtureApp.xcworkspace'] });
+  });
+
+  it('the .gitignore block holds the two SwiftPM build folders under marker izzy-ds-ios', async () => {
+    const { exec } = entryChecker();
+    const steps = await iosInstallSteps(ictx(fixtureRepo()), deps(exec, { pkgRoot: kitPkg() }));
+    expect(steps.find((s) => s.kind === 'managed-block')).toEqual({
+      kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-ios', block: '.izzy-ds/ios/tools/.build/\n.izzy-ds/ios/IzzyDSTestKit/.build/\n',
+    });
+  });
+
+  it('a consumer links the default brand of the planned synced index', async () => {
+    const { exec } = entryChecker();
+    const planned = { [CONSUMER_INDEX]: index(['fixture-a', 'fixture-b'], 'fixture-b') };
+    const steps = await iosInstallSteps(ictx(fixtureRepo(), { config: { role: 'consumer', home: HOME_PIN }, planned }), deps(exec, { pkgRoot: kitPkg() }));
+    const pbx = steps.find((s) => 'path' in s && s.path === 'FixtureApp.xcodeproj/project.pbxproj');
+    expect(pbx?.kind === 'integrate' && pbx.after).toContain('relativePath = ".izzy-ds/home/tokens-dist/ios/fixture-b/DSTokens";');
+  });
+
+  describe('the project .swiftlint.yml', () => {
+    const swiftlintStep = async (text: string | undefined) => {
+      const { exec } = entryChecker();
+      const root = fixtureRepo('sync', text === undefined ? {} : { '.swiftlint.yml': text });
+      const steps = await iosInstallSteps(ictx(root), deps(exec, { pkgRoot: kitPkg() }));
+      return steps.filter((s) => 'path' in s && s.path === '.swiftlint.yml');
+    };
+    const PARENT = 'parent_config: .izzy-ds/ios/swiftlint.yml';
+
+    it('absent: a project create holding parent_config and the seven rules', async () => {
+      const [step] = await swiftlintStep(undefined);
+      expect(step).toEqual({ kind: 'create', path: '.swiftlint.yml', contents: projectSwiftlintYaml('.izzy-ds/ios/swiftlint.yml'), owner: 'project' });
+      expect(parseYaml((step as { contents: string }).contents)).toHaveProperty('parent_config', '.izzy-ds/ios/swiftlint.yml');
+    });
+    it('plain: the parent_config line is prepended', async () => {
+      const text = 'disabled_rules:\n  - todo\n'; // test input
+      expect(await swiftlintStep(text)).toEqual([{ kind: 'integrate', path: '.swiftlint.yml', before: text, after: `${PARENT}\n${text}`, description: expect.stringContaining('parent_config') }]);
+    });
+    it('only_rules without parent_config: a create that collides', async () => {
+      expect(await swiftlintStep('only_rules:\n  - todo\n')).toEqual([{ kind: 'create', path: '.swiftlint.yml', contents: projectSwiftlintYaml('.izzy-ds/ios/swiftlint.yml'), owner: 'project' }]);
+    });
+    it('the parent_config line already there: no step', async () => {
+      expect(await swiftlintStep(`${PARENT}\nonly_rules:\n  - izzy_ds_color_literal\n`)).toEqual([]);
+    });
+  });
+
+  it('off macOS: refuses at the entry edit and spawns nothing', async () => {
+    const { exec, calls } = entryChecker();
+    await expect(iosInstallSteps(ictx(fixtureRepo()), deps(exec, { pkgRoot: kitPkg(), os: 'linux' }))).rejects.toThrow(IosInstallError);
+    expect(calls).toEqual([]);
+  });
+
+  for (const fixture of ['sync', 'classic']) {
+    it(`${fixture}: applied once, a second plan holds only the run steps`, async () => {
+      const config = { version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' } }; // test input
+      const root = fixtureRepo(fixture, { '.izzy-ds/config.json': JSON.stringify(config) });
+      const pkg = kitPkg();
+      const first = await iosInstallSteps(ictx(root, { config2: await loadConfig(root) }), deps(entryChecker().exec, { pkgRoot: pkg }));
+      await applyStepsForTest(root, first);
+      const { exec, calls } = entryChecker();
+      const second = await iosInstallSteps(ictx(root, { config2: await loadConfig(root) }), deps(exec, { pkgRoot: pkg }));
+      expect(second.map(label)).toEqual(['run swift package', 'run xcodebuild -resolvePackageDependencies']);
+      expect(calls).toEqual([]);
+    });
+  }
+});
+
+describe('applyStepsForTest', () => {
+  it('writes a managed block through upsertBlock', async () => {
+    const root = tempDir('izzy-ds-apply-');
+    writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n');
+    await applyStepsForTest(root, [{ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-ios', block: 'x/\n' }]);
+    expect(readFileSync(path.join(root, '.gitignore'), 'utf8')).toBe(upsertBlock('node_modules/\n', '.gitignore', 'izzy-ds-ios', 'x/\n'));
+  });
+  it('never overwrites with a create, and refuses an integrate whose before is stale', async () => {
+    const root = tempDir('izzy-ds-apply-');
+    writeFileSync(path.join(root, 'a.txt'), 'one\n');
+    await applyStepsForTest(root, [{ kind: 'create', path: 'a.txt', contents: 'one\n', owner: 'project' }]);
+    await expect(applyStepsForTest(root, [{ kind: 'create', path: 'a.txt', contents: 'two\n', owner: 'project' }])).rejects.toThrow();
+    await expect(applyStepsForTest(root, [{ kind: 'integrate', path: 'a.txt', before: 'zero\n', after: 'two\n', description: 'test input' }])).rejects.toThrow();
+    expect(readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('one\n');
+  });
+  it('throws on a kind it does not know', async () => {
+    await expect(applyStepsForTest(tempDir('izzy-ds-apply-'), [{ kind: 'nope' } as unknown as PlanStep])).rejects.toThrow();
+  });
+});

@@ -32,14 +32,17 @@ type EntryAnswer = z.infer<typeof answerSchema>;
 
 interface Candidate { file: string; bytes: Uint8Array; text: string }
 
-/** Refuses a path any of whose components (below `root`) is a link: the edit must land in the file the plan names. */
-async function refuseLinks(root: string, rel: string): Promise<void> {
+/**
+ * Refuses a path any of whose components (below `root`) is a link: the edit must land in the file the plan names.
+ * `advice` ends the message (default: the two entry lines to add by hand).
+ */
+export async function refuseLinks(root: string, rel: string, advice = BY_HAND): Promise<void> {
   const base = await resolveInside(root, '.');
   const parts = rel.split('/');
   for (let i = 1; i <= parts.length; i++) {
     const at = parts.slice(0, i).join('/');
     const st = await lstat(path.join(base, ...parts.slice(0, i))).catch(() => null);
-    if (st?.isSymbolicLink()) throw new IosInstallError(rel, `is reached through a link (${at}); izzy-ds edits only a file inside the repository that is not reached through a link, so ${BY_HAND}`);
+    if (st?.isSymbolicLink()) throw new IosInstallError(rel, `is reached through a link (${at}); izzy-ds edits only a file inside the repository that is not reached through a link, so ${advice}`);
   }
 }
 
