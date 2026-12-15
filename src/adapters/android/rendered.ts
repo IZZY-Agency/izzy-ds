@@ -10,6 +10,8 @@ import path from 'node:path';
 import type { AdapterContext } from '../../core/adapter.js';
 import { isCI } from '../../core/env.js';
 import { homeFilesCommand } from '../../core/layout.js';
+import { NATIVE_DIR, loadNativeManifest } from '../../core/native.js';
+import { cliCommand } from '../../lifecycle/package.js';
 import { mkdirSafe, readTextSafe, removeFileSafe, removeTreeSafe, sha256, type FolderIdentity } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/types.js';
 import { renderedUnitId } from '../../check/units.js';
@@ -56,8 +58,20 @@ export const GALLERY_A11Y_TEST = 'agency.izzy.ds.kit.IzzyDsGalleryA11yTest';
 /** The Gradle plugin id that applies the kit's gallery and preview tester (Task 17). */
 export const KIT_PLUGIN_ID = 'agency.izzy.ds.android';
 
+/** The kit's JVM preview tester (Task 22) and emulator test class (Task 24), where the kit installs them. The stage runs
+ * Gradle for them by name, so a project whose installed kit lacks the source can only fail inside Gradle. */
+export const PREVIEW_TESTER_SOURCE = 'sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt';
+export const GALLERY_A11Y_SOURCE = 'sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt';
+
+/** Whether the running izzy-ds ships the kit file `rel` (kit-relative), by its own native manifest. */
+async function nativeKitShips(rel: string): Promise<boolean> {
+  return `${NATIVE_DIR}/android/kit/${rel}` in (await loadNativeManifest()).files;
+}
+
 export interface RenderedDeps {
   run: Runner;
+  /** Whether the running izzy-ds ships a kit file (kit-relative path); default: its native manifest. A test seam. */
+  kitShips?: (rel: string) => Promise<boolean>;
   env: NodeJS.ProcessEnv;
   runId?: string; // default newRunId()
   platform?: NodeJS.Platform;
@@ -292,8 +306,31 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     }));
   }
 
-  // ---- the runs ----
+  // ---- the kit's test sources ----
+  // Both run by name, so a kit that lacks them could only end in a Gradle error. One not-run that says what is true.
   const inCi = isCI(deps.env);
+  const sources = inCi ? [PREVIEW_TESTER_SOURCE, GALLERY_A11Y_SOURCE] : [PREVIEW_TESTER_SOURCE];
+  const absent: string[] = [];
+  for (const rel of sources) if ((await readOrNull(root, `${KIT_DIR}/${rel}`)) === null) absent.push(rel);
+  if (absent.length > 0) {
+    const names = absent.map((rel) => path.posix.basename(rel)).join(' and ');
+    const shipped: boolean[] = [];
+    let unreadable: string | null = null;
+    try {
+      for (const rel of absent) shipped.push(await (deps.kitShips ?? nativeKitShips)(rel));
+    } catch (err) {
+      unreadable = (err as Error).message;
+    }
+    const where = absent.map((rel) => `${KIT_DIR}/${rel}`).join(', ');
+    const detail = unreadable !== null
+      ? `the installed kit has no ${names} (${where}), and izzy-ds's own file list can't be read (${unreadable}), so it can't be said whether this version ships it; reinstall izzy-ds, then run ${await cliCommand(root, config.packageDir)} update`
+      : shipped.every((s) => s)
+        ? `the installed kit has no ${names} (${where}): the kit in this project is older than this izzy-ds; run ${await cliCommand(root, config.packageDir)} update, then check again`
+        : `rendered checks for Compose are not in this version of izzy-ds (its kit has no ${names}); ${await cliCommand(root, config.packageDir)} check --platform android --stage source checks the rest`;
+    return [{ ...base(JVM_UNIT), outcome: 'not-run', findings: [], detail }];
+  }
+
+  // ---- the runs ----
   const requires = inCi ? ('ci-environment' as const) : undefined;
   // why nothing was rendered, on every unit; with no spec unit (screens only), on the run's own: never an empty result
   const noRun = (detail: string) => {
