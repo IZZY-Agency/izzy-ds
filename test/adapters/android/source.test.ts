@@ -1431,6 +1431,26 @@ describe('runAndroidSource: the analysed-files list each engine writes (S01 of P
     expect(units.filter((u) => u.unit.startsWith('android:source:suppressions:'))).toEqual([]);
   });
 
+  it('G06: a file that ends as error for its list keeps a trace of the engine reporting it could not parse it', async () => {
+    const MOD = 'app/src/main/kotlin/demo/Modern.kt';
+    const unparsable = [{ rule: 'IzzyDs.DsUnparsableSource', file: MOD }];
+    const lists: [string, (p: { engine: Engine; abs: string[] }) => unknown][] = [
+      ['malformed', () => '{"version":1,'],
+      ['short rules', (p) => ({ ...listOf(p.engine, p.abs), rules: ['DsTokenUse'] })],
+      ['file omitted', (p) => listOf(p.engine, p.abs.filter((a) => !a.endsWith('/Modern.kt')))],
+    ];
+    for (const [name, list] of lists) {
+      project();
+      const { run, calls } = fake({ detekt: () => ({ code: 2, sarif: sarif(unparsable), list }) });
+      const units = await runAndroidSource(ctx(), deps(run));
+      const u = byUnit(units, `android:source:detekt:${MOD}`);
+      expect({ name, outcome: u?.outcome, findings: u?.findings }).toEqual({ name, outcome: 'error', findings: [] });
+      expect({ name, detail: u?.detail }).toEqual({ name, detail: expect.stringContaining('detekt 1.23.8 also reported that it could not parse this file') });
+      // not handed on: only 1.23.8 ran
+      expect({ name, engines: calls.filter((c) => c.args[0] === '-jar').length }).toEqual({ name, engines: 1 });
+    }
+  });
+
   it('G02, G03, G04: only the kit\'s own qualifier decides an omitted file; trivia after @file: and a quote in a raw string do not hide a marker', async () => {
     project();
     const foreign = 'app/src/main/kotlin/demo/Foreign.kt';

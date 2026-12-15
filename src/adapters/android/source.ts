@@ -633,9 +633,11 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
       }
       const unparsable = new Set(c.findings.filter((f) => f.ruleId === UNPARSABLE).map((f) => f.file));
       const found = byFile(c.findings.filter((f) => f.ruleId !== UNPARSABLE));
+      // A file that ends as an error for its list is not handed on, so its parse-health result leaves a trace (G06 of PR #123).
+      const parsed = (f: string) => (unparsable.has(f) ? `; ${label} also reported that it could not parse this file` : '');
       if (!(c.analysed instanceof Set)) {
         problems.push(c.analysed.problem);
-        for (const f of c.files) finish(f, found.get(f) ?? [], `${label} can't show this file clean: its analysed-files list proves nothing (see android:source:detekt); its findings stand`, 'error');
+        for (const f of c.files) finish(f, found.get(f) ?? [], `${label} can't show this file clean: its analysed-files list proves nothing (see android:source:detekt); its findings stand${parsed(f)}`, 'error');
         continue;
       }
       for (const f of c.files) {
@@ -643,7 +645,7 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
         if (!c.analysed.has(f) && off.length > 0) {
           finish(f, found.get(f) ?? [], `${label} did not run ${off.join(', ')} on this file: its file-level suppression keeps the izzy-ds rules off it`, 'fail');
         } else if (!c.analysed.has(f)) {
-          finish(f, found.get(f) ?? [], `${label} did not list this file as analysed with the izzy-ds rules (${c.list}), so it can't be shown clean: the kit's rules JAR was not loaded or did not finish this file`, 'error');
+          finish(f, found.get(f) ?? [], `${label} did not list this file as analysed with the izzy-ds rules (${c.list}), so it can't be shown clean: the kit's rules JAR was not loaded or did not finish this file${parsed(f)}`, 'error');
         } else if (unparsable.has(f)) onUnparsable(f);
         else if (c.lost.length > 0 && !found.has(f)) {
           units.push(errorUnit(`android:source:detekt:${f}`, `a finding of this ${label} run could not be placed, so this file can't be shown clean: ${c.lost.join('; ')}`));

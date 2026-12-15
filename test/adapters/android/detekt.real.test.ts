@@ -268,6 +268,14 @@ describe.skipIf(!('jars' in ready))(title, () => {
     }
   }, 300_000);
 
+  it('G06: 1.23.8 lists a file it cannot parse (all four rules finished it), so the stage hands it on to 2.0.0-alpha.6', async () => {
+    // the route itself is the first test here: Modern.kt ends on 2.0.0-alpha.6; this is the engine's half of it
+    const run = await direct('v1', [`${DEMO}/Modern.kt`], 'g06');
+    expect(run.results.filter((x) => x.file === 'Modern.kt').map((x) => x.rule)).toContain('DsUnparsableSource');
+    expect(run.rules).toEqual(['DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource']);
+    expect(run.listed).toEqual(['Modern.kt']);
+  }, 300_000);
+
   it('E02: a JAR whose rule set does not load writes a list naming no rule and no file, on both engines', async () => {
     for (const engine of ['v1', 'v2'] as const) {
       const run = await direct(engine, [`${DEMO}/Clean.kt`], 'norules', { jar: broken[engine] });
