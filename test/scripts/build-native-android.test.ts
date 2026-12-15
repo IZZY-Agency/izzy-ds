@@ -55,15 +55,17 @@ function tree(o: { gradle?: string; manifest?: string; kit?: 'real' | 'small' } 
     write(path.join(root, KIT, 'src/main/kotlin/Plugin.kt'));
     write(path.join(root, KIT, 'src/test/kotlin/PluginTest.kt'));
   }
+  write(path.join(root, 'compat.json'), '{"tools":{"java":"21"}}\n'); // test input: the JDK the build needs
   writeFileSync(path.join(root, '.gitignore'), 'native-dist/\nbuild/\ngradle.log\n');
   git(root, ['init', '-q']);
-  git(root, ['add', '-A', '--', 'scripts', 'native', '.gitignore']);
+  git(root, ['add', '-A', '--', 'scripts', 'native', '.gitignore', 'compat.json']);
   return root;
 }
 
-function jdk(): string {
+/** Test input: a JDK folder whose bin/java reports `spec` as java.specification.version, as `java -XshowSettings:properties -version` does. */
+function jdk(spec = '21', mode = 0o755): string {
   const home = realpathSync(tempDir('izzy-ds-build-android-jdk-'));
-  write(path.join(home, 'bin/java'), '#!/bin/sh\nexit 0\n'); // test input: never run by the script
+  chmodSync(write(path.join(home, 'bin/java'), `#!/bin/sh\necho "    java.specification.version = ${spec}" >&2\necho 'openjdk version "${spec}"' >&2\nexit 0\n`), mode);
   return home;
 }
 
@@ -155,6 +157,11 @@ describe.skipIf(process.platform === 'win32')('scripts/build-native-android.mjs'
     ['native-dist/android', 'keep.txt'],
     ['native-dist', 'android/keep.txt'],
     ['native/android/detekt-v1/build', 'libs/izzy-ds-detekt-rules-v1.jar'],
+    // E08 of PR #123: Gradle's own state paths
+    ['native/android/.gradle', 'keep.txt'],
+    ['native/android/.kotlin', 'keep.txt'],
+    ['native/android/build', 'keep.txt'],
+    ['native/android/detekt-v2/build', 'keep.txt'],
   ])('refuses a symbolic link at %s, deletes nothing and leaves its target alone', (linked, inside) => {
     const root = tree();
     const target = realpathSync(tempDir('izzy-ds-build-android-target-'));
@@ -201,13 +208,71 @@ describe.skipIf(process.platform === 'win32')('scripts/build-native-android.mjs'
   it.each([
     ['no JAVA_HOME', null],
     ['a JAVA_HOME without bin/java', '/test-input/no-jdk'],
-  ])('%s: refused before anything is deleted', (_name, javaHome) => {
+    // E12 of PR #123
+    ['a bin/java that is not executable', () => jdk('21', 0o644)],
+    ['a JDK 17', () => jdk('17')],
+  ] as const)('%s: refused before anything is deleted', (_name, javaHome) => {
     const root = tree();
     const stale = write(path.join(outIn(root), 'stale.txt'));
-    const r = run(root, { javaHome });
+    const r = run(root, { javaHome: typeof javaHome === 'function' ? javaHome() : javaHome });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('JAVA_HOME must name a JDK 21');
     expect(existsSync(stale)).toBe(true);
+    expect(existsSync(path.join(root, 'native/android/gradle.log'))).toBe(false);
+  });
+
+  it('E07: a scripts folder that links into another checkout is refused, and that checkout\'s output survives', () => {
+    const a = tree();
+    const b = tree();
+    const staleB = write(path.join(outIn(b), 'stale.txt'));
+    rmSync(path.join(a, 'scripts'), { recursive: true });
+    symlinkSync(path.join(b, 'scripts'), path.join(a, 'scripts'));
+    const r = run(a);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('scripts is a symbolic link');
+    expect(existsSync(staleB)).toBe(true);
+    expect(existsSync(path.join(b, 'native/android/gradle.log'))).toBe(false);
+  });
+
+  it('E09: kit-files.json must be a tracked regular file, not a link, and must itself ship', () => {
+    const linked = tree();
+    const elsewhere = realpathSync(tempDir('izzy-ds-build-android-catalog-'));
+    write(path.join(elsewhere, 'kit-files.json'), '["settings.gradle.kts","src/main/**"]\n'); // test input: omits itself
+    rmSync(path.join(linked, KIT, 'kit-files.json'));
+    symlinkSync(path.join(elsewhere, 'kit-files.json'), path.join(linked, KIT, 'kit-files.json'));
+    const untracked = tree();
+    git(untracked, ['rm', '-q', '--cached', `${KIT}/kit-files.json`]);
+    const omitted = tree();
+    write(path.join(omitted, KIT, 'kit-files.json'), '["settings.gradle.kts","src/main/**"]\n');
+    git(omitted, ['add', '--', `${KIT}/kit-files.json`]);
+    for (const [root, why] of [[linked, `${KIT}/kit-files.json is not a regular file`], [untracked, `git does not track ${KIT}/kit-files.json`], [omitted, 'kit-files.json must match itself']] as const) {
+      const stale = write(path.join(outIn(root), 'stale.txt'));
+      const r = run(root);
+      expect(r.status, why).toBe(1);
+      expect(r.stderr).toContain(why);
+      expect(existsSync(stale)).toBe(true);
+    }
+  });
+
+  it('E10: a tracked hidden file under src/main is selected as the kit\'s own reader selects it (not shipped)', async () => {
+    const root = tree();
+    write(path.join(root, KIT, 'src/main/.notes'));
+    write(path.join(root, KIT, 'src/main/.hidden/Hidden.kt'));
+    git(root, ['add', '--', KIT]);
+    const r = run(root, { args: ['--no-manifest'] });
+    expect(r.status, r.stderr).toBe(0);
+    const shipped = execFileSync('find', ['.', '-type', 'f'], { cwd: path.join(outIn(root), 'kit'), encoding: 'utf8' }).trim().split('\n').map((f) => f.slice(2)).sort();
+    expect(shipped).toEqual(await kitFiles(path.join(root, KIT)));
+    expect(shipped).not.toContain('src/main/.notes');
+  });
+
+  it('E11: a checkout whose folder name ends in a space builds', () => {
+    const parent = realpathSync(tempDir('izzy-ds-build-android-space-'));
+    const root = path.join(parent, 'checkout ');
+    cpSync(tree(), root, { recursive: true });
+    const r = run(root, { args: ['--no-manifest'] });
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(path.join(outIn(root), 'izzy-ds-detekt-rules-v1.jar'))).toBe(true);
   });
 
   it('a missing kit-files.json, a glob that matches no tracked file, or a tracked link in the kit: refused before anything is deleted', () => {

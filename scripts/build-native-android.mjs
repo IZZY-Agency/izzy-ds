@@ -15,14 +15,17 @@
 // that fails, at any step, leaves no native-dist/android/ and exits with the failing step's status.
 //
 // It DELETES native-dist/android first, so that a failed build can never leave an old JAR that looks current. Before
-// that it proves where it is: the repository root is the folder above this script, that folder is the top of a git
-// work tree that tracks this script, and no symbolic link sits at native-dist, native-dist/android or any folder the
-// build reads or writes. What ships besides the JARs is copied only from git's list of tracked files (a tracked link
-// is refused), so nothing untracked or ignored can. Gradle runs with --no-daemon and with JAVA_HOME, which must name a
-// JDK 21 (compat.json `java`); nothing else in the environment picks the JDK. macOS and Linux only.
+// that it proves where it is: the repository root is the folder above the `scripts` folder the script was invoked
+// through (a real folder, never a link into another checkout), the running file is that root's script, that folder is
+// the top of a git work tree that tracks this script, and no symbolic link sits at native-dist, native-dist/android,
+// Gradle's state paths or any folder the build reads or writes. What ships besides the JARs is copied only from git's
+// list of tracked files (a tracked link is refused), selected by kit-files.json with the kit reader's own rule
+// (kitFiles in src/adapters/android/kit-catalog.ts), so nothing untracked or ignored can. Gradle runs with --no-daemon
+// and with JAVA_HOME, whose bin/java must be an executable file of the Java major version compat.json `tools.java`
+// names; nothing else in the environment picks the JDK. macOS and Linux only.
 // Plain ESM on Node's own modules.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +38,9 @@ const TOOLS = `${ANDROID}/external-tools.json`;
 const ENGINES = ['v1', 'v2'];
 const jarName = (engine) => `izzy-ds-detekt-rules-${engine}.jar`;
 const jarRel = (engine) => `${ANDROID}/detekt-${engine}/build/libs/${jarName(engine)}`;
+const CATALOG = `${KIT}/kit-files.json`;
+// What the kit's reader leaves out whatever the globs say (kitFiles: expandRepoGlobs with KIT_BUILD_OUTPUT).
+const KIT_PRUNED = ['build', '.gradle', '.kotlin'];
 
 class Stop extends Error {
   constructor(message, status = 1) {
@@ -68,46 +74,48 @@ function git(root, env, args) {
 
 /**
  * kit-files.json's globs, as the kit's own reader accepts them (src/adapters/android/kit-catalog.ts kitFiles): a
- * non-empty array of kit-relative POSIX globs. This script matches them with literal segments, `*` inside a segment
- * and a whole-segment `**`; any other glob syntax is refused rather than read differently.
+ * non-empty array of kit-relative POSIX globs (isRepoPath). The catalog is read only once git tracks it as a regular
+ * file and it is one on disk, reached through real folders (E09 of PR #123).
  */
-function kitGlobs(root) {
-  const file = path.join(root, KIT, 'kit-files.json');
+function kitGlobs(root, env) {
+  const tracked = git(root, env, ['ls-files', '-s', '-z', '--', CATALOG]);
+  const mode = tracked.ok ? tracked.out.slice(0, tracked.out.indexOf(' ')) : '';
+  if (!tracked.ok || tracked.out === '') throw new Stop(`git does not track ${CATALOG}; the kit can't ship without it, nothing was changed`);
+  if (mode !== '100644' && mode !== '100755') throw new Stop(`${CATALOG} has the git mode ${mode}; it must be a regular file, nothing was changed`);
+  checkSource(root, CATALOG);
   let globs;
   try {
-    globs = JSON.parse(readFileSync(file, 'utf8'));
+    globs = JSON.parse(readFileSync(path.join(root, CATALOG), 'utf8'));
   } catch (err) {
-    throw new Stop(`cannot read ${KIT}/kit-files.json (${err.message}); the kit can't ship without it, nothing was changed`);
+    throw new Stop(`cannot read ${CATALOG} (${err.message}); the kit can't ship without it, nothing was changed`);
   }
   if (!Array.isArray(globs) || globs.length === 0 || !globs.every((g) => typeof g === 'string')) {
-    throw new Stop(`${KIT}/kit-files.json must be a non-empty array of glob strings; nothing was changed`);
+    throw new Stop(`${CATALOG} must be a non-empty array of glob strings; nothing was changed`);
   }
   for (const g of globs) {
-    const parts = g.split('/');
-    if (g.startsWith('/') || parts.some((s) => s === '' || s === '.' || s === '..') || /[?[\]{}!\\]/.test(g) || parts.some((s) => s.includes('**') && s !== '**')) {
-      throw new Stop(`${KIT}/kit-files.json holds ${JSON.stringify(g)}, which is not a glob this script reads; nothing was changed`);
-    }
+    if (!isRepoPath(g)) throw new Stop(`${CATALOG} holds ${JSON.stringify(g)}, which is not a kit-relative POSIX glob; nothing was changed`);
   }
   return globs;
 }
 
-function segmentMatches(pattern, segment) {
-  const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
-  return re.test(segment);
+// src/core/safe-fs.ts isRepoPath, which the kit's reader applies to each glob and each file
+function isRepoPath(p) {
+  if (typeof p !== 'string' || p === '') return false;
+  if (path.posix.isAbsolute(p) || path.win32.isAbsolute(p)) return false;
+  if (/^[A-Za-z]:/.test(p)) return false;
+  if (p.includes('\\') || /[\u0000-\u001f\u007f]/.test(p)) return false;
+  return p.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
 }
 
-function globMatches(glob, rel) {
-  const g = glob.split('/');
-  const r = rel.split('/');
-  const walk = (i, j) => {
-    if (i === g.length) return j === r.length;
-    if (g[i] === '**') {
-      for (let k = j; k <= r.length; k++) if (walk(i + 1, k)) return true;
-      return false;
-    }
-    return j < r.length && segmentMatches(g[i], r[j]) && walk(i + 1, j + 1);
-  };
-  return walk(0, 0);
+/**
+ * Whether the kit's reader lists the kit-relative file `rel` for `glob`: expandRepoGlobs's rule over kitDir with the
+ * KIT_BUILD_OUTPUT excludes (pruned folders at the kit's root, `node_modules` at any depth, the root's `.git`), then
+ * `path.posix.matchesGlob` (so `**` takes no dot entry). test/scripts/build-native-android.test.ts proves the two agree.
+ */
+function kitSelects(glob, rel) {
+  const parts = rel.split('/');
+  if (!isRepoPath(rel) || KIT_PRUNED.includes(parts[0]) || parts[0] === '.git' || parts.slice(0, -1).includes('node_modules')) return false;
+  return path.posix.matchesGlob(rel, glob);
 }
 
 /** Every tracked regular file to copy, as [repo path, path under OUT]; refuses a tracked link or submodule. */
@@ -124,7 +132,7 @@ function payload(root, env, globs) {
     if (file === TOOLS) tools = true;
     else if (!file.startsWith(`${KIT}/`)) throw new Stop(`git listed ${file}, which is neither ${TOOLS} nor under ${KIT}/`);
     const rel = file === TOOLS ? undefined : file.slice(KIT.length + 1);
-    const hits = rel === undefined ? [] : globs.filter((g) => globMatches(g, rel));
+    const hits = rel === undefined ? [] : globs.filter((g) => kitSelects(g, rel));
     if (rel !== undefined && hits.length === 0) continue;
     if (mode === '120000') throw new Stop(`${file} is a symbolic link in git; the payload holds regular files only`);
     if (mode !== '100644' && mode !== '100755') throw new Stop(`${file} has the git mode ${mode}; the payload holds regular files only`);
@@ -132,6 +140,7 @@ function payload(root, env, globs) {
     copies.push([file, rel === undefined ? 'external-tools.json' : `kit/${rel}`]);
   }
   if (!tools) throw new Stop(`git does not track ${TOOLS}`);
+  if (!copies.some(([file]) => file === CATALOG)) throw new Stop(`${CATALOG} must match itself: the kit's reader needs it in what ships`);
   const unmatched = globs.filter((g) => !matched.has(g));
   if (unmatched.length > 0) throw new Stop(`${KIT}/kit-files.json glob ${unmatched.join(', ')} matches no tracked file`);
   return copies;
@@ -153,6 +162,42 @@ function checkSource(root, file) {
   if (!st.isFile()) throw new Stop(`${file} is not a regular file`);
 }
 
+/**
+ * JAVA_HOME, once its bin/java is an executable regular file that reports the Java major version the build needs:
+ * compat.json `tools.java`, the JDK the kit's Gradle builds are pinned to (E12 of PR #123).
+ */
+function checkJava(root, env) {
+  let need;
+  try {
+    need = JSON.parse(readFileSync(path.join(root, 'compat.json'), 'utf8')).tools.java;
+  } catch (err) {
+    throw new Stop(`cannot read the Java version the build needs from compat.json (${err.message}); nothing was changed`);
+  }
+  if (typeof need !== 'string' || !/^[0-9]+$/.test(need)) throw new Stop(`compat.json tools.java is ${JSON.stringify(need)}, not a Java major version; nothing was changed`);
+  const refuse = (why) => new Stop(`JAVA_HOME must name a JDK ${need} (${why}); Gradle is given nothing else; nothing was changed`);
+  const javaHome = process.env.JAVA_HOME;
+  if (javaHome === undefined || javaHome === '' || !path.isAbsolute(javaHome)) throw refuse('an absolute folder holding bin/java');
+  const java = path.join(javaHome, 'bin', 'java');
+  let st;
+  try {
+    st = lstatSync(java);
+    if (st.isSymbolicLink()) st = lstatSync(realpathSync(java)); // a JDK's own links (Homebrew's) lead to its launcher
+  } catch {
+    throw refuse(`${java} does not exist`);
+  }
+  if (!st.isFile()) throw refuse(`${java} is not a regular file`);
+  try {
+    accessSync(java, constants.X_OK);
+  } catch {
+    throw refuse(`${java} is not executable`);
+  }
+  const r = spawnSync(java, ['-XshowSettings:properties', '-version'], { encoding: 'utf8', env: { ...env, JAVA_HOME: javaHome }, timeout: 60_000 });
+  const spec = /^\s*java\.specification\.version = (\S+)\s*$/m.exec(r.stderr ?? '')?.[1];
+  if (r.error !== undefined || r.status !== 0 || spec === undefined) throw refuse(`${java} -XshowSettings:properties -version did not report its version`);
+  if (spec !== need) throw refuse(`${java} is Java ${spec}`);
+  return javaHome;
+}
+
 function run(cmd, args, opts) {
   const r = spawnSync(cmd, args, { stdio: 'inherit', ...opts });
   if (r.error !== undefined) throw new Stop(`${path.basename(cmd)} could not start: ${r.error.message}`);
@@ -167,27 +212,33 @@ function preflight(argv) {
     throw new Stop(`usage: node ${SCRIPT_REL} [--no-manifest]\n  writes ${OUT_REL}/ (deleted first), Gradle build state under ${ANDROID}/, and, without --no-manifest, native-dist/manifest.json`, 2);
   }
   if (process.platform !== 'darwin' && process.platform !== 'linux') throw new Stop(`building the Android rules JARs needs macOS or Linux; nothing was changed`);
-  const invoked = process.argv[1] === undefined ? undefined : path.resolve(process.argv[1]);
-  if (invoked !== undefined && isLink(invoked)) throw new Stop(`${invoked} is a symbolic link; run the script from its own place in the repository`);
+  // The root comes from the path the script was invoked by, as written: its `scripts` folder is checked before anything
+  // follows it, since the module's own URL is already resolved through any link (E07 of PR #123).
+  if (process.argv[1] === undefined) throw new Stop(`cannot tell how this script was invoked; run node ${SCRIPT_REL}`);
+  const invoked = path.resolve(process.argv[1]);
+  if (isLink(invoked)) throw new Stop(`${invoked} is a symbolic link; run the script from its own place in the repository`);
+  const scripts = path.dirname(invoked);
+  if (isLink(scripts)) throw new Stop(`${scripts} is a symbolic link; run the script from its own place in the repository`);
+  const root = path.dirname(scripts);
+  if (root === path.parse(root).root || path.basename(scripts) !== 'scripts') throw new Stop(`cannot tell which repository this script is in (got ${invoked})`);
+  if (!lstatSync(scripts).isDirectory()) throw new Stop(`${scripts} is not a real folder`);
   const self = fileURLToPath(import.meta.url);
-  const root = path.dirname(path.dirname(self));
-  if (root === path.parse(root).root) throw new Stop(`cannot tell which repository this script is in (got ${root})`);
-  if (isLink(path.join(root, 'scripts')) || !lstatSync(path.join(root, 'scripts')).isDirectory()) throw new Stop(`${root}/scripts is not a real folder`);
   if (realpathSync(path.join(root, SCRIPT_REL)) !== realpathSync(self)) throw new Stop(`${self} is not ${root}/${SCRIPT_REL}`);
   const env = gitEnv();
   const top = git(root, env, ['rev-parse', '--show-toplevel']);
-  if (!top.ok || realpathSync(top.out.trim()) !== realpathSync(root)) throw new Stop(`${root} is not the top of a git checkout`);
+  // only git's own final newline goes: a folder name may end in a space (E11 of PR #123)
+  const topPath = top.out.endsWith('\n') ? top.out.slice(0, -1) : top.out;
+  if (!top.ok || realpathSync(topPath) !== realpathSync(root)) throw new Stop(`${root} is not the top of a git checkout`);
   if (!git(root, env, ['ls-files', '--error-unmatch', '--', SCRIPT_REL]).ok) throw new Stop(`git does not track ${SCRIPT_REL} in ${root}`);
   // Every path the run deletes, builds in, copies from or runs: a link left at one would lead it somewhere else.
-  const used = ['native-dist', OUT_REL, 'native', ANDROID, `${ANDROID}/gradlew`, KIT, 'scripts/write-native-manifest.mjs'];
+  // Gradle's state paths (E08 of PR #123): its project cache, Kotlin's, and each project's build folder.
+  const used = ['native-dist', OUT_REL, 'native', ANDROID, `${ANDROID}/gradlew`, KIT, 'scripts/write-native-manifest.mjs', 'compat.json'];
+  used.push(`${ANDROID}/.gradle`, `${ANDROID}/.kotlin`, `${ANDROID}/build`);
   for (const e of ENGINES) used.push(`${ANDROID}/detekt-${e}`, `${ANDROID}/detekt-${e}/build`, `${ANDROID}/detekt-${e}/build/libs`, jarRel(e));
   for (const u of used) if (isLink(path.join(root, u))) throw new Stop(`${u} is a symbolic link; remove it, the build follows no link there`);
   if (!existsSync(path.join(root, ANDROID, 'gradlew')) || !existsSync(path.join(root, 'scripts/write-native-manifest.mjs'))) throw new Stop(`${root} is not the izzy-ds repository`);
-  const javaHome = process.env.JAVA_HOME;
-  if (javaHome === undefined || javaHome === '' || !path.isAbsolute(javaHome) || !existsSync(path.join(javaHome, 'bin', 'java'))) {
-    throw new Stop('JAVA_HOME must name a JDK 21 (an absolute folder holding bin/java); Gradle is given nothing else; nothing was changed');
-  }
-  const copies = payload(root, env, kitGlobs(root));
+  const javaHome = checkJava(root, env);
+  const copies = payload(root, env, kitGlobs(root, env));
   for (const [file] of copies) checkSource(root, file);
   return { root, env, manifest, javaHome, copies };
 }
