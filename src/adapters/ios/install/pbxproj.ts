@@ -191,13 +191,22 @@ const comment = (c: string) => `/* ${c.replace(/\*\//g, '* /')} */`;
 const normal = (p: string | undefined) => (p === undefined ? undefined : path.posix.normalize(p).replace(/\/+$/, ''));
 const sameUrl = (a: string | undefined, b: string) => a !== undefined && a.toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '') === b.toLowerCase();
 
+const addByHand = (target: string, testKit: string, tokens: string, statesFile: string): string =>
+  `add them by hand in Xcode, to ${target}: the local packages ${testKit} (product ${GALLERY_PRODUCT}) and ` +
+  `${tokens} (product ${TOKENS_PRODUCT}), the package ${SWIFTLINT_PLUGINS_URL} at exactly ${SWIFTLINT_VERSION} with its ` +
+  `SwiftLintBuildToolPlugin under Run Build Tool Plug-ins, and the file ${statesFile}`;
+
 function manualSteps(i: PbxIntegration): string {
   const rel = (p: string) => path.posix.relative(i.projectDir, p) || '.';
-  return (
-    `add them by hand in Xcode, to the target ${i.appTarget}: the local packages ${rel(i.testKitDir)} (product ${GALLERY_PRODUCT}) and ` +
-    `${rel(i.tokensDir)} (product ${TOKENS_PRODUCT}), the package ${SWIFTLINT_PLUGINS_URL} at exactly ${SWIFTLINT_VERSION} with its ` +
-    `SwiftLintBuildToolPlugin under Run Build Tool Plug-ins, and the file ${i.statesFile}`
-  );
+  return addByHand(`the target ${i.appTarget}`, rel(i.testKitDir), rel(i.tokensDir), i.statesFile);
+}
+
+/**
+ * The by-hand lines when the project file can't be read (review L01): what the install would add, named as far as it is
+ * known before the file is read (repo-relative; the brand and the entry file's folder come from the project).
+ */
+export function manualStepsUnread(testKitDir: string, iosDistDir: string, statesFile: string): string {
+  return addByHand("the app's target", testKitDir, `${iosDistDir}/<brand>/DSTokens`, `${statesFile} beside the app's entry file`);
 }
 
 /** What the edit adds: new objects and the ids appended to existing arrays. Throws when the project can't take it. */

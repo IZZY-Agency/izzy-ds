@@ -16,14 +16,14 @@ import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../
 import type { InstallContext, PlanStep } from '../../../core/seams.js';
 import { upsertBlock } from '../../../lifecycle/plan/blocks.js';
 import type { IosDeps } from '../deps.js';
-import { iosOptionsSchema, operand, type IosOptions } from '../options.js';
+import { DEFAULT_TEST_KIT, iosOptionsSchema, operand, type IosOptions } from '../options.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
 import { IosInstallError } from './error.js';
 import { declaresRegistry, REGISTRY } from './registry.js';
-import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, readPbx, resolveAppTarget, str, syncedMembership, type Pbx } from './pbxproj.js';
+import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, manualStepsUnread, readPbx, resolveAppTarget, str, syncedMembership, type Pbx } from './pbxproj.js';
 import type { PlistDict } from './plist.js';
 import { galleryStatesSwift, IOS_WORKFLOW_PATH, iosWorkflowYaml, projectSwiftlintYaml, TOOLS_PACKAGE_DIR, toolsPackageSwift } from './templates.js';
 
@@ -68,13 +68,20 @@ async function findProjects(root: string): Promise<string[]> {
   return files.filter((f) => f.endsWith('.xcodeproj/project.pbxproj')).map((f) => f.slice(0, -'/project.pbxproj'.length));
 }
 
-async function readProject(root: string, project: string): Promise<Pbx> {
+async function readProject(root: string, project: string, byHand: string): Promise<Pbx> {
   const advice = `set ${OPT}.project to the app's project inside the repository`;
   await refuseLinks(root, `${project}/project.pbxproj`, advice);
   const file = `${project}/project.pbxproj`;
   const text = await readText(root, file, MAX_PBXPROJ_BYTES, advice);
   if (text === null) throw new IosInstallError(file, `is missing; ${advice}`);
-  return readPbx(text, file);
+  try {
+    return readPbx(text, file);
+  } catch (err) {
+    // review L01: a file that does not parse gets the way back and the way on, as the edit's own refusals do
+    if (!(err instanceof IosInstallError)) throw err;
+    throw new IosInstallError(file, `${err.reason}: repair the file first if it is damaged (a merge that left its conflict markers in it is the ` +
+      `ordinary cause), then plan again; or ${byHand}`);
+  }
 }
 
 /**
@@ -223,13 +230,14 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   const given = isObj(current?.options) ? current.options : {};
   const text = (k: string) => (typeof given[k] === 'string' ? (given[k] as string) : undefined);
   const valid = iosOptionsSchema.safeParse(current?.options).success;
+  const unreadByHand = manualStepsUnread(text('testKit') ?? DEFAULT_TEST_KIT, iosDistDir(config), STATES_FILE);
   refuseInvisible('workspace', text('workspace'));
 
   let project = text('project');
   if (project === undefined) {
     const found: { project: string; pbx: Pbx }[] = [];
     for (const p of await findProjects(root)) {
-      const pbx = await readProject(root, p);
+      const pbx = await readProject(root, p, unreadByHand);
       if (iosAppTargets(pbx).length > 0) found.push({ project: p, pbx });
     }
     if (found.length !== 1) {
@@ -238,7 +246,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     project = found[0]!.project;
   }
   refuseInvisible('project', project);
-  const pbx = await readProject(root, project);
+  const pbx = await readProject(root, project, unreadByHand);
   const { id: appTargetId, name: appTarget, target } = resolveAppTarget(pbx, text('appTarget'));
 
   // The scheme (review H16): the one shared scheme that builds the app target, else the target's name (Xcode makes that
@@ -395,7 +403,7 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   if (lint !== null) steps.push(lint);
   // 5. the Xcode project, then 5a. resolving its packages
   const pbxFile = `${options.project}/project.pbxproj`;
-  const pbxText = (await readProject(root, options.project)).text;
+  const pbxText = (await readProject(root, options.project, manualStepsUnread(options.testKit, iosDistDir(config), STATES_FILE))).text;
   let brand: string;
   try {
     brand = await resolveIosBrand(root, config, options, ctx.plannedFiles);

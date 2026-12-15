@@ -580,6 +580,30 @@ describe('iosInstallSteps', () => {
     });
   });
 
+  // Review L01: a project file that does not parse (a merge left its conflict markers in it, a test input) is refused
+  // with the line, the advice to repair it first, and what the install would add, as the other project refusals give
+  it('a project.pbxproj that does not parse says to repair it first and names what the install would add', async () => {
+    const root = fixtureRepo();
+    const pbx = path.join(root, 'FixtureApp.xcodeproj/project.pbxproj');
+    const text = readFileSync(pbx, 'utf8');
+    const at = text.indexOf('\n\tobjects = {') + 1;
+    expect(at).toBeGreaterThan(1);
+    writeFileSync(pbx, `${text.slice(0, at)}<<<<<<< HEAD\n\tobjectVersion = 77;\n=======\n\tobjectVersion = 70;\n>>>>>>> feature\n${text.slice(at)}`);
+    for (const options of [undefined, SYNC_OPTIONS]) { // the project found, and the project named
+      const { exec } = entryChecker();
+      const config = options === undefined ? undefined : iosPlatform({ options });
+      const err = await iosInstallSteps(ictx(root, { config }), deps(exec, { pkgRoot: kitPkg() })).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(IosInstallError);
+      const message = (err as Error).message;
+      expect(message).toMatch(/^FixtureApp\.xcodeproj\/project\.pbxproj: line \d+: /);
+      expect(message).toContain('repair the file first');
+      expect(message).toContain('merge');
+      for (const added of ['.izzy-ds/ios/IzzyDSTestKit', 'IzzyDSGallery', 'tokens-dist/ios/<brand>/DSTokens', 'DSTokens', 'https://github.com/SimplyDanny/SwiftLintPlugins', '0.65.1', 'SwiftLintBuildToolPlugin', 'IzzyGalleryStates.swift']) {
+        expect(message, added).toContain(added);
+      }
+    }
+  });
+
   describe('H18: the gallery registry', () => {
     const plan = async (extra: Record<string, string>) => {
       const { exec } = entryChecker();
