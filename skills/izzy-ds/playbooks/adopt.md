@@ -4,7 +4,7 @@ Use this when a developer wants izzy-ds in a project that already has code and s
 
 It ends with `check` exiting 0 with every scope at `baseline`, a spec drafted for each existing component the developer names, and the first wave ready to plan.
 
-This version checks web projects and SwiftUI apps. Jetpack Compose is not in this version, so on a project with only an Android app, or an iOS app whose entry is not a SwiftUI `App` (UIKit, React Native, Flutter, Capacitor), the scan's report says `No supported platform was detected.` Stop there and tell the developer. The iOS scan runs only on macOS, and setting iOS up needs a full Xcode there.
+This version checks web projects and SwiftUI apps. Jetpack Compose is not in this version, so on a project with only an Android app, or an iOS app whose entry is not a SwiftUI `App` (UIKit, React Native, Flutter) or is a Capacitor app's, the scan's report says `No supported platform was detected.` Stop there and tell the developer. The iOS scan runs only on macOS, and setting iOS up needs a full Xcode there.
 
 Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Run each command the way the last line izzy-ds printed names it. Below, `npx izzy-ds <command>` is the short form.
 
