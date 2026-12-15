@@ -23,7 +23,9 @@ import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
 import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from './install-gradle.js';
 import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, moduleCandidates, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, versionProblems } from './install-project.js';
-import { blocksNamed, dialectOf, mentions } from './gradle-script.js';
+import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
+import { XMLValidator } from 'fast-xml-parser';
+import { attrsOf, childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
 import { ANDROID_WORKFLOW_PATH, renderAndroidWorkflow } from './workflow.js';
 
 export { AndroidInstallError } from './install-io.js';
@@ -39,68 +41,166 @@ const GALLERY_ACTIVITY = 'agency.izzy.ds.kit.IzzyDsGalleryActivity';
 // A comment or CDATA of a manifest blanked, the length kept
 const maskXml = (text: string): string => text.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, (m) => m.replace(/[^\r\n]/g, ' '));
 
-function activityXml(namespace: string, indent: string, eol: string): string {
+const ANDROID_NS = 'http://schemas.android.com/apk/res/android';
+const TOOLS_NS = 'http://schemas.android.com/tools';
+
+function activityXml(p: string, gallery: string, indent: string, eol: string): string {
   const lines = [
     '<activity',
-    `    android:name="${GALLERY_ACTIVITY}"`,
-    '    android:exported="false">',
+    `    ${p}:name="${GALLERY_ACTIVITY}"`,
+    `    ${p}:exported="false">`,
     '    <meta-data',
-    '        android:name="izzyds.gallery"',
-    `        android:value="${xmlAttr(`${namespace}.izzyds.AppGallery`)}" />`,
+    `        ${p}:name="izzyds.gallery"`,
+    `        ${p}:value="${xmlAttr(gallery)}" />`,
     '</activity>',
   ];
   return lines.map((l) => `${indent}${l}${eol}`).join('');
 }
 
-function planManifest(file: string, text: string | null, namespace: string): PlanStep | null {
+const lineOf = (text: string, offset: number): number => text.slice(0, offset).split('\n').length;
+
+/** What a debug manifest holds of the gallery wiring, read from its parsed structure. */
+interface ManifestState {
+  prefix: string | null; // the prefix the root element binds to the Android namespace
+  gallery: string | null; // the class the wired activity's izzyds.gallery meta-data names, when it is wired
+  missing: string | null; // why an activity that is there is not wired (a half-wired one), or null
+  applications: number;
+}
+
+function readManifest(file: string, text: string): ManifestState {
+  if (XMLValidator.validate(text) !== true) throw new AndroidInstallError(file, `${file} can't be read as XML, so izzy-ds cannot tell whether the gallery activity is there. Fix the file, then run the install again.`);
+  const tree = RES_PARSER.parse(text) as XmlNode[];
+  const root = tree.find((n) => tagOf(n) === 'manifest');
+  if (root === undefined) throw new AndroidInstallError(file, `${file} has no <manifest> root element, so izzy-ds does not edit it. Fix the file, then run the install again.`);
+  const attrs = attrsOf(root);
+  const bound = (ns: string) => {
+    const names = Object.keys(attrs).filter((k) => k.startsWith('xmlns:') && attrs[k] === ns).map((k) => k.slice('xmlns:'.length));
+    return names.includes('android') ? 'android' : (names[0] ?? null);
+  };
+  const p = bound(ANDROID_NS);
+  const t = bound(TOOLS_NS);
+  const apps = childrenOf(root, 'manifest').filter((n) => tagOf(n) === 'application');
+  const state: ManifestState = { prefix: p, gallery: null, missing: null, applications: apps.length };
+  if (p === null || apps.length !== 1) return state;
+  const activities = childrenOf(apps[0]!, 'application').filter((n) => tagOf(n) === 'activity' && attrsOf(n)[`${p}:name`] === GALLERY_ACTIVITY);
+  if (activities.length === 0) return state;
+  const at = (n: XmlNode) => `line ${lineOf(text, startOf(n))}`;
+  if (activities.length > 1) return { ...state, missing: `${activities.length} activity elements name ${GALLERY_ACTIVITY} (${activities.map(at).join(', ')}); keep one` };
+  const activity = activities[0]!;
+  const removing = (n: XmlNode) => t !== null && ['remove', 'removeAll'].includes(attrsOf(n)[`${t}:node`] ?? '');
+  if (removing(activity)) return { ...state, missing: `the activity ${GALLERY_ACTIVITY} (${at(activity)}) has ${t}:node="${attrsOf(activity)[`${t}:node`]}", which removes it from the merged manifest; remove that attribute` };
+  const meta = childrenOf(activity, 'activity').filter((n) => tagOf(n) === 'meta-data' && attrsOf(n)[`${p}:name`] === 'izzyds.gallery' && !removing(n));
+  const value = meta.length === 1 ? attrsOf(meta[0]!)[`${p}:value`] : undefined;
+  if (value === undefined || value === '') {
+    return { ...state, missing: `the activity ${GALLERY_ACTIVITY} (${at(activity)}) has ${meta.length > 1 ? 'more than one' : 'no'} <meta-data ${p}:name="izzyds.gallery" ${p}:value="<the gallery object>" /> child${meta.length > 1 ? '' : ', which names the gallery object'}` };
+  }
+  return { ...state, gallery: value };
+}
+
+/** The manifest step (null when the gallery activity is wired) and the gallery class the manifest names, or will. */
+function planManifest(file: string, text: string | null, defaultGallery: string): { step: PlanStep | null; gallery: string } {
   if (text === null) {
     const eol = '\n';
     const body = [
       '<?xml version="1.0" encoding="utf-8"?>',
-      '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+      `<manifest xmlns:android="${ANDROID_NS}">`,
       '',
       '    <application>',
-      activityXml(namespace, '        ', eol).replace(/\n$/, ''),
+      activityXml('android', defaultGallery, '        ', eol).replace(/\n$/, ''),
       '    </application>',
       '',
       '</manifest>',
       '',
     ].join(eol);
-    return { kind: 'create', path: file, contents: body, owner: 'project' };
+    return { step: { kind: 'create', path: file, contents: body, owner: 'project' }, gallery: defaultGallery };
   }
-  const masked = maskXml(text);
-  if (masked.includes(GALLERY_ACTIVITY)) return null;
-  const byHand = `add \`<activity android:name="${GALLERY_ACTIVITY}" android:exported="false"><meta-data android:name="izzyds.gallery" android:value="${namespace}.izzyds.AppGallery"/></activity>\` inside the application element of ${file}.`;
-  const closes = [...masked.matchAll(/<\/application\s*>/g)];
-  if (closes.length !== 1) {
-    throw new AndroidInstallError(file, `${file} has ${closes.length} closing application tags (an application element written as <application … /> has none), and izzy-ds adds the gallery activity only before exactly one. The install is refused whole, never half: ${byHand}`);
+  const state = readManifest(file, text);
+  const byHand = (p: string) => `add \`<activity ${p}:name="${GALLERY_ACTIVITY}" ${p}:exported="false"><meta-data ${p}:name="izzyds.gallery" ${p}:value="${defaultGallery}"/></activity>\` inside the application element of ${file}.`;
+  if (state.prefix === null) {
+    throw new AndroidInstallError(file, `${file}: its manifest element binds no prefix to the Android namespace, so the gallery activity's attributes would have none. Add \`xmlns:android="${ANDROID_NS}"\` to the <manifest> element, then run the install again (or ${byHand('android')})`);
+  }
+  if (state.missing !== null) throw new AndroidInstallError(file, `${file}: ${state.missing}. izzy-ds does not edit a half-wired gallery activity; the install is refused whole, never half. Or remove the activity and run the install again.`);
+  if (state.gallery !== null) return { step: null, gallery: state.gallery };
+  const closes = [...maskXml(text).matchAll(/<\/application\s*>/g)];
+  if (state.applications !== 1 || closes.length !== 1) {
+    throw new AndroidInstallError(file, `${file} has ${state.applications} application elements${closes.length === 0 && state.applications === 1 ? ', written as <application … /> with no end tag' : ''}, and izzy-ds adds the gallery activity only inside exactly one with an end tag. The install is refused whole, never half: ${byHand(state.prefix)}`);
   }
   const at = closes[0]!.index;
-  const start = text.lastIndexOf('\n', at - 1) + 1;
-  if (!/^[ \t]*$/.test(text.slice(start, at))) {
-    throw new AndroidInstallError(file, `${file}: the closing application tag is not on a line of its own, so izzy-ds cannot add a line before it safely. The install is refused whole, never half: ${byHand}`);
-  }
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const indent = `${/^[ \t]*/.exec(text.slice(start))![0]}    `;
-  const after = text.slice(0, start) + activityXml(namespace, indent, eol) + text.slice(start);
-  return { kind: 'integrate', path: file, before: text, after, description: `Add the kit's gallery activity to ${file} (debug builds only: the file is in src/debug)` };
+  const start = text.lastIndexOf('\n', at - 1) + 1;
+  const ownLine = /^[ \t]*$/.test(text.slice(start, at));
+  const closeIndent = /^[ \t]*/.exec(text.slice(start))![0];
+  const piece = activityXml(state.prefix, defaultGallery, `${closeIndent}    `, eol);
+  const after = ownLine ? text.slice(0, start) + piece + text.slice(start) : `${text.slice(0, at)}${eol}${piece}${closeIndent}${text.slice(at)}`;
+  const again = readManifest(file, after);
+  if (again.gallery !== defaultGallery) throw new AndroidInstallError(file, `${file}: izzy-ds could not add the gallery activity and read it back for certain, so it changed nothing. ${byHand(state.prefix)}`);
+  return { step: { kind: 'integrate', path: file, before: text, after, description: `Add the kit's gallery activity to ${file} (debug builds only: the file is in src/debug)` }, gallery: defaultGallery };
 }
 
-function galleryObject(namespace: string): string {
-  const pkg = [...namespace.split('.').map((s) => kotlinIdentifier(s)), 'izzyds'].join('.');
+function galleryObject(pkg: string, name: string): string {
   return [
     '// The app\'s component gallery for izzy-ds: list the entries the rendered checks should show.',
-    `package ${pkg}`,
+    `package ${pkg.split('.').map((s) => kotlinIdentifier(s)).join('.')}`,
     '',
     'import agency.izzy.ds.kit.DsGallery',
     'import agency.izzy.ds.kit.DsGalleryEntry',
     '',
-    'object AppGallery : DsGallery {',
+    `object ${kotlinIdentifier(name)} : DsGallery {`,
     '    override val entries: List<DsGalleryEntry> = emptyList()',
     '}',
     '',
   ].join('\n');
 }
+
+const SOURCE_ROOTS = ['src/debug/kotlin', 'src/debug/java', 'src/main/kotlin', 'src/main/java'];
+const MAX_SOURCES = 5000;
+
+/**
+ * Where the module's debug or main sources declare `fqn` (a top-level class, object or interface in its package),
+ * found by its tokens; the file name is only a cheap filter. `unread` lists the files that mention the name but can't be
+ * read for certain.
+ */
+async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: string): Promise<{ found: string[]; unread: string[] }> {
+  const dot = fqn.lastIndexOf('.');
+  const pkg = dot < 0 ? '' : fqn.slice(0, dot);
+  const name = fqn.slice(dot + 1);
+  const found: string[] = [];
+  const unread: string[] = [];
+  const sources: string[] = [];
+  const walkDir = async (dir: string, depth: number): Promise<void> => {
+    for (const e of await files.list(dir)) {
+      if (sources.length > MAX_SOURCES) return;
+      if (e.dir) {
+        if (depth < 20) await walkDir(join(dir, e.name), depth + 1);
+      } else if (/\.(kt|java)$/.test(e.name)) sources.push(join(dir, e.name));
+    }
+  };
+  for (const r of SOURCE_ROOTS) await walkDir(join(moduleDir, r), 0);
+  for (const p of ctxPlannedSources(files, moduleDir)) if (!sources.includes(p)) sources.push(p);
+  for (const rel of sources) {
+    const text = await files.text(rel);
+    if (text === null || !text.includes(name)) continue;
+    let tokens;
+    try {
+      tokens = lexGradle(text, 'kotlin');
+    } catch {
+      unread.push(rel);
+      continue;
+    }
+    const pk = tokens.findIndex((t) => t.depth === 0 && t.kind === 'ident' && t.text === 'package');
+    let filePkg = '';
+    if (pk >= 0) {
+      const parts: string[] = [];
+      for (let j = pk + 1; j < tokens.length && tokens[j]!.line === tokens[pk]!.line; j++) if (tokens[j]!.kind === 'ident') parts.push(tokens[j]!.text);
+      filePkg = parts.join('.');
+    }
+    if (filePkg !== pkg) continue;
+    if (tokens.some((t, k) => t.depth === 0 && t.kind === 'ident' && t.text === name && ['object', 'class', 'interface'].includes(tokens[k - 1]?.text ?? ''))) found.push(rel);
+  }
+  return { found, unread };
+}
+
+const ctxPlannedSources = (files: ProjectFiles, moduleDir: string): string[] => SOURCE_ROOTS.flatMap((r) => files.plannedUnder(join(moduleDir, r))).filter((p) => /\.(kt|java)$/.test(p));
 
 /** The Android install steps for `ctx.config` (see the header). Reads, never writes. */
 export async function androidInstallSteps(ctx: InstallContext, kitDir = path.join(packageRoot(), 'native-dist/android/kit')): Promise<PlanStep[]> {
@@ -247,6 +347,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const { namespace } = namespaceOf(moduleFile, moduleTokens, '');
 
   const steps: PlanStep[] = [];
+  const galleryNext: string[] = [];
   // 1. the kit's files
   const catalogPath = `${KIT_DIR_REL}/gradle/libs.versions.toml`;
   for (const f of await kitFiles(kitDir)) {
@@ -260,17 +361,33 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   if (plan.planned !== null) steps.push({ kind: 'integrate', path: moduleFile, before: moduleText, after: plan.planned.after, description: `Apply the kit's plugin in ${moduleFile} and configure it (izzyDs), with the app's Compose BOM for the instrumented tests` });
   // 4. the debug manifest and the gallery object
   const manifestFile = join(moduleDir, 'src/debug/AndroidManifest.xml');
-  const manifest = planManifest(manifestFile, await files.text(manifestFile), namespace);
-  if (manifest !== null) steps.push(manifest);
-  const galleryFile = join(moduleDir, `src/debug/kotlin/${namespace.split('.').join('/')}/izzyds/AppGallery.kt`);
-  if ((await files.text(galleryFile)) === null) steps.push({ kind: 'create', path: galleryFile, contents: galleryObject(namespace), owner: 'project' });
+  const manifest = planManifest(manifestFile, await files.text(manifestFile), `${namespace}.izzyds.AppGallery`);
+  if (manifest.step !== null) steps.push(manifest.step);
+  // the gallery object: the class the manifest names, created only where the module's sources declare it nowhere
+  const gallery = manifest.gallery;
+  const segments = gallery.split('.');
+  const valid = segments.length > 1 && segments.every((s) => {
+    try {
+      return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s) && kotlinIdentifier(s) !== '';
+    } catch {
+      return false;
+    }
+  });
+  if (!valid) throw new AndroidInstallError(manifestFile, `${manifestFile}: the izzyds.gallery meta-data names ${JSON.stringify(gallery)}, which is not a class name in a package. Write the gallery object's full name there (for example ${namespace}.izzyds.AppGallery).`);
+  const { found, unread } = await declarationsOf(files, moduleDir, gallery);
+  const galleryFile = join(moduleDir, `src/debug/kotlin/${segments.join('/')}.kt`);
+  if (found.length === 0 && unread.length === 0) {
+    steps.push({ kind: 'create', path: galleryFile, contents: galleryObject(segments.slice(0, -1).join('.'), segments.at(-1)!), owner: 'project' });
+  } else if (found.length === 0) {
+    galleryNext.push(`${unread.join(', ')} ${unread.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unread.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
+  }
   // 5. the workflow
   steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir), owner: 'kit' });
 
   const m = globDir;
   const existing = config.platforms.android;
   const union = (prior: string[] | undefined, added: string[]) => [...new Set([...(prior ?? []), ...added])];
-  const next = [...versions.next, ...variantNext, ...plan.next];
+  const next = [...versions.next, ...variantNext, ...plan.next, ...galleryNext];
   steps.push({
     kind: 'set-platform-config',
     platform: 'android',

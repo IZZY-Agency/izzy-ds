@@ -251,10 +251,10 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
       write(none, 'android/app/src/debug/AndroidManifest.xml', '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application android:name=".Dbg" />\n</manifest>\n');
       expect(await refusal(none)).toMatch(/android\/app\/src\/debug\/AndroidManifest\.xml[^]*application/);
       const two = copyFixture();
-      write(two, 'android/app/src/debug/AndroidManifest.xml', '<manifest>\n<application>\n</application>\n<application>\n</application>\n</manifest>\n');
+      write(two, 'android/app/src/debug/AndroidManifest.xml', '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n<application>\n</application>\n<application>\n</application>\n</manifest>\n');
       expect(await refusal(two)).toMatch(/android\/app\/src\/debug\/AndroidManifest\.xml/);
       const commented = copyFixture();
-      write(commented, 'android/app/src/debug/AndroidManifest.xml', '<manifest>\n<!-- </application> -->\n<application>\n</application>\n</manifest>\n');
+      write(commented, 'android/app/src/debug/AndroidManifest.xml', '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n<!-- </application> -->\n<application>\n</application>\n</manifest>\n');
       expect(integrateOf(await steps(commented), 'android/app/src/debug/AndroidManifest.xml')?.after).toContain('IzzyDsGalleryActivity');
     });
 
