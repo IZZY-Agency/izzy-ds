@@ -8,7 +8,7 @@ license: MIT AND CC-BY-4.0
 
 The izzy-ds command line does the mechanical steps: it plans changes, applies them, builds the token files and checks the project. You do the work that needs a decision, with the developer. The kit never invents a value. Neither do you.
 
-This version covers web projects: setting up a new one, adopting an existing one, building a component, changing a token, and migrating raw values to tokens in waves. SwiftUI and Jetpack Compose are not in this version: there is no iOS or Android adapter, so no step runs a native review, linter or build. The one command that is not built is named below, so you never reach for it.
+This version covers web projects: setting up a new one, adopting an existing one, building a component, changing a token, and migrating raw values to tokens in waves. It also sets up, adopts and checks SwiftUI apps, on macOS with a full Xcode; on another system `check` reports their iOS units as not run. Native reviews and Jetpack Compose are not in this version: components are built and reviewed on the web, and there is no Android adapter. The one command that is not built is named below, so you never reach for it.
 
 ## Hard rules
 

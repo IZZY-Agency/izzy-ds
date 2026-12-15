@@ -15,13 +15,16 @@ const CHECKLIST = 'skills/izzy-ds/unslop.md';
 const PROBES = ['test/fixtures/unslop/probe.css', 'test/fixtures/unslop/probe.html'];
 
 // The rules this plan adds (Tasks 2-4, and Plan 4 Task 12's rendered one): the checklist tells the agent not to review them.
-const PLAN_RULES = ['web/copy-emoji', 'web/copy-exclamation', 'web/transition-all', 'web/animated-layout-property', 'web/hover-scale', 'web/looping-animation'];
+const PLAN_RULES = [
+  'web/copy-emoji', 'web/copy-exclamation', 'web/transition-all', 'web/animated-layout-property', 'web/hover-scale', 'web/looping-animation',
+  'ios/copy-emoji', 'ios/copy-exclamation', // Plan 5 Task 5's String Catalog copy units, cited once the adapter is registered (Task 11)
+];
 
 // Markdown paragraphs: the blocks between blank lines, headings left out.
 const paragraphs = (md: string) => md.split(/\n[ \t]*\n/).map((b) => b.trim()).filter((b) => b !== '' && !b.startsWith('#'));
 // The distinct ids a pattern's first group captures, sorted.
 const cited = (md: string, pattern: RegExp) => [...new Set([...md.matchAll(pattern)].map((m) => m[1]!))].sort();
-const KIT_CITE = /`(web\/[^`\s]+)`/g;
+const KIT_CITE = /`((?:web|ios)\/[^`\s]+)`/g;
 const IMPECCABLE_CITE = /`impeccable:([^`\s]+)`/g;
 
 // PR #16 row 7, with round 2's row 13: what impeccable 4.7.0's detector reads each cited rule in, from
@@ -60,8 +63,9 @@ describe('the unslop review checklist', () => {
     const ids = cited(read(CHECKLIST), KIT_CITE);
     expect(ids).toEqual(expect.arrayContaining(PLAN_RULES));
     const src = sourceText('src');
-    // A platform's copy rule ids are composed from COPY_RULE (copy.ts: `web/${COPY_RULE[kind]}`), not written out.
-    const composed = Object.values(COPY_RULE).map((rule) => `web/${rule}`);
+    // A platform's copy rule ids are composed from COPY_RULE (copy.ts: `web/${COPY_RULE[kind]}`, ios/source/copy.ts:
+    // `ios/${COPY_RULE[kind]}`), not written out.
+    const composed = ['web', 'ios'].flatMap((p) => Object.values(COPY_RULE).map((rule) => `${p}/${rule}`));
     const exists = (id: string) => src.includes(`'${id}'`) || composed.includes(id);
     expect(ids.filter((id) => !exists(id))).toEqual([]);
   });

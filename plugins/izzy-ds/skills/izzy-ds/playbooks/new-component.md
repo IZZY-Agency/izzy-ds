@@ -2,7 +2,7 @@
 
 Use this when the developer asks for a component other code will build on: a button, a field, a card. It starts from a spec, builds the component on the web, runs the checks and the reviews, records the screenshots, and records that the reviews ran. A component is done when it meets the definition of done at the end of this file, the same list the AGENTS.md block gives.
 
-This version builds and checks the web only. SwiftUI and Jetpack Compose are not in this version: a spec lists `web` alone.
+This version builds and reviews components on the web only. Native reviews and Jetpack Compose are not in this version: a spec lists `web` alone, in a SwiftUI app too.
 
 Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Below, `npx izzy-ds <command>` is the short form of the command as izzy-ds prints it.
 

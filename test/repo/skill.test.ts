@@ -325,9 +325,11 @@ describe('the skill folder', () => {
   const OWN = [...PLAYBOOKS, 'SKILL.md', 'reference/proposal.md'];
   function platformProblems(text: string): string[] {
     const withoutFront = text.replace(/^---\n[\s\S]*?\n---\n/, '');
-    const problems = [...withoutFront.matchAll(/audit\.native|swiftlint|detekt|xcodebuild|gradle|xcode/gi)].map((m) => `names ${m[0]}`);
+    // SwiftUI apps are in this version (Plan 5 Task 11): a skill text may name iOS, SwiftUI and Xcode. Native reviews,
+    // Jetpack Compose and Android are not, and no step runs a native tool by hand.
+    const problems = [...withoutFront.matchAll(/audit\.native|swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
     const sentences = withoutFront.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
-    for (const s of sentences.filter((x) => /SwiftUI|Jetpack Compose|\biOS\b|\bAndroid\b|\bnative\b/.test(x))) {
+    for (const s of sentences.filter((x) => /Jetpack Compose|\bAndroid\b|\bnative\b/.test(x))) {
       if (!/not in this version/.test(s)) problems.push(`names a native platform as if it were here: ${s}`);
     }
     return problems;
@@ -337,10 +339,14 @@ describe('the skill folder', () => {
   });
   it.each([
     ['a native audit', 'Then run `audit.native` for the platforms the spec lists.'],
-    ['a native build', 'Build it with Xcode.'],
-    ['a platform over a line break', 'Write the SwiftUI\nview too. It is checked.'],
+    ['a native build by hand', 'Build it with xcodebuild.'],
+    ['a platform over a line break', 'Write the Jetpack\nCompose view too. It is checked.'],
+    ['a native review', 'Review the native screens too.'],
   ])('fails a skill text that names %s', (_name, text) => {
     expect(platformProblems(text)).not.toEqual([]);
+  });
+  it('passes a skill text that names iOS, SwiftUI and Xcode', () => {
+    expect(platformProblems('A SwiftUI app is checked on macOS with a full Xcode. The iOS units run there.')).toEqual([]);
   });
 
   // The definition of done is written twice: the new-component playbook's list and the AGENTS.md block's "Before calling a

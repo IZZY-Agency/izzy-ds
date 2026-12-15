@@ -4,7 +4,7 @@ Use this when a developer wants izzy-ds in a project that already has code and s
 
 It ends with `check` exiting 0 with every scope at `baseline`, a spec drafted for each existing component the developer names, and the first wave ready to plan.
 
-This version checks web projects only. SwiftUI and Jetpack Compose are not in this version: on a project with only an iOS or Android app, the scan's report says `No supported platform was detected.` Stop there and tell the developer.
+This version checks web projects and SwiftUI apps. Jetpack Compose is not in this version, so on a project with only an Android app, or an iOS app whose entry is not a SwiftUI `App` (UIKit, React Native, Flutter, Capacitor), the scan's report says `No supported platform was detected.` Stop there and tell the developer. The iOS scan runs only on macOS, and setting iOS up needs a full Xcode there.
 
 Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Run each command the way the last line izzy-ds printed names it. Below, `npx izzy-ds <command>` is the short form.
 
@@ -38,7 +38,7 @@ Read `../SKILL.md` first: its hard rules apply to every step, and every apply go
    - The plan may have carried a note: `after apply, check still fails on these units, which a baseline can't hold`. Then `check` exits 1 on them. A unit that did not run blocks at `baseline`. Either make it able to run, or, on the developer's decision, list it in `.izzy-ds/config.json` under the scope's `gaps`, with their reason: `{ "unit": "<unit>", "reason": "<who>: <why>" }`. Run `npx izzy-ds check` again: the unit shows as `GAP` with that reason, and the check exits 0.
 7. **Draft specs for the existing components only.** Ask the developer which components the project has that other code builds on. For each one, copy `.izzy-ds/templates/specs/component.md` to `specs/components/<kebab-case-name>.md` and fill it in from the component's real code, with the developer:
    - `status: draft`. A draft needs no review record. It becomes `stable` through the new-component playbook's definition of done ([new-component.md](new-component.md)).
-   - `platforms: [web]`, and remove the `ios` and `android` entries under `tokens`, `a11y.min-target` and `implementations`. SwiftUI and Jetpack Compose are not in this version.
+   - `platforms: [web]`, and remove the `ios` and `android` entries under `tokens`, `a11y.min-target` and `implementations`. Native reviews are not in this version.
    - `tokens.web` lists only the tokens the code really uses, by their token names. `check` fails a listed token that no file of the component uses (`web/spec-token-stale`). A custom property the code uses that is not a token here (another prefix, a value the proposal skipped) is not listed.
    - No `__PLACEHOLDER__` left, and no new component: specs describe what exists.
 
