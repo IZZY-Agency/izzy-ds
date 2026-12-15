@@ -690,6 +690,17 @@ describe('runIosRendered', () => {
     expect(outcome(r, 'ios:rendered:run')!.detail).toMatch(/test input: spawn EAGAIN/);
   });
 
+  it('a tool that rejects with a value that can\'t become text still answers every planned unit (review 2 F09)', async () => {
+    const t = await setup();
+    const exec = t.deps.exec;
+    // test input: a null-prototype object, which String() can't convert
+    t.deps.exec = async (file, args, opts) => { if (args[1] === 'list') throw Object.create(null) as unknown; return exec(file, args, opts); };
+    const r = await t.run();
+    expect(renderedIds(r)).toEqual(PLANNED);
+    expect(r.filter((u) => renderedIds([u]).length > 0).every((u) => u.outcome === 'error')).toBe(true);
+    expect(outcome(r, 'ios:rendered:run')!.detail).toMatch(/a value izzy-ds can't show as text/);
+  });
+
   it('a thrown xcresulttool for the runner or the tokens test: no pass from that bundle, the rest is kept (D08)', async () => {
     const t = await setup();
     const exec = t.deps.exec;

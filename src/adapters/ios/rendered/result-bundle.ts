@@ -10,7 +10,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Exec } from '../exec.js';
 import { XCRUN } from './simulator.js';
-import { succeeded } from './tool.js';
+import { errorText, succeeded } from './tool.js';
 
 const SUMMARY_TIMEOUT_MS = 120_000;
 
@@ -43,7 +43,7 @@ export async function readSummary(bundlePath: string, env: Record<string, string
   try {
     r = await exec(XCRUN, ['xcresulttool', 'get', 'test-results', 'summary', '--path', bundlePath, '--compact'], { cwd: '/', env, timeoutMs: SUMMARY_TIMEOUT_MS });
   } catch (err) {
-    return { problem: `xcrun xcresulttool could not run: ${err instanceof Error ? err.message : String(err)}` };
+    return { problem: `xcrun xcresulttool could not run: ${errorText(err)}` };
   }
   if (!succeeded(r)) {
     const how = r.timedOut ? 'timed out' : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;

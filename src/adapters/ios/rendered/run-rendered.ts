@@ -38,7 +38,7 @@ import { readSummary, summaryProblem, withResultBundle } from './result-bundle.j
 import { linkedSegment, regularFile, replacePath, snapshotRootProblem } from './paths.js';
 import { encodeRunPlan, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan, type RunReport, type RunUnit } from './run-plan.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator, XCRUN } from './simulator.js';
-import { succeeded } from './tool.js';
+import { errorText, succeeded } from './tool.js';
 
 export const RUNS_DIR = '.izzy-ds/cache/ios/runs';
 export const PUBLISHED_DIR = '.izzy-ds/cache/ios/run';
@@ -74,7 +74,6 @@ const UNIT = {
 
 const notRun = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], detail });
 const pass = (unit: string): CheckUnitResult => ({ unit, scope: 'ios', stage: 'rendered', outcome: 'pass', findings: [] });
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const isMissing = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 const how = (r: ExecResult, minutes: number) => (r.timedOut ? `timed out after ${minutes} min` : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`);
 const isCi = (env: NodeJS.ProcessEnv) => env.CI !== undefined && env.CI !== '' && env.CI !== 'false' && env.CI !== '0';

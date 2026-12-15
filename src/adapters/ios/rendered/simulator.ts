@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { withHint } from '../../../check/hints.js';
 import type { Exec, ExecResult } from '../exec.js';
 import { IosToolError } from '../toolchain.js';
-import { succeeded } from './tool.js';
+import { errorText, succeeded } from './tool.js';
 
 export interface Simulator { udid: string; state: string } // state as simctl reports it, e.g. 'Booted', 'Shutdown'
 
@@ -71,8 +71,8 @@ export async function bootIfNeeded(sim: Simulator, env: Record<string, string>, 
     if (succeeded(wait)) return booted;
     problem = `xcrun simctl bootstatus ${ended(wait)}${said(wait)}`;
   } catch (err) {
-    problem = `xcrun simctl bootstatus could not run: ${err instanceof Error ? err.message : String(err)}`;
+    problem = `xcrun simctl bootstatus could not run: ${errorText(err)}`;
   }
-  const off = booted ? await shutdownSimulator(sim.udid, env, exec).catch((err: unknown) => `xcrun simctl shutdown could not run: ${String(err)}`) : null;
+  const off = booted ? await shutdownSimulator(sim.udid, env, exec).catch((err: unknown) => `xcrun simctl shutdown could not run: ${errorText(err)}`) : null;
   throw new IosToolError('simulator', withHint(problem, off === null ? '' : `then ${off}`));
 }
