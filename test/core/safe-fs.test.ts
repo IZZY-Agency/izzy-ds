@@ -1036,7 +1036,7 @@ describe('digestStable: a streamed digest with readBytesStable\'s guarantees', (
     }
   });
 
-  it('holds no buffer of the file\'s size: every read is of at most 1 MiB', async () => {
+  it('streams: every read goes into the one buffer of 1 MiB, at its start, a whole piece at a time (J4)', async () => {
     const big = path.join(root, 'big.bin');
     fs.writeFileSync(big, 'x');
     fs.truncateSync(big, 8 * 1024 * 1024); // a sparse 8 MiB test input
@@ -1044,9 +1044,14 @@ describe('digestStable: a streamed digest with readBytesStable\'s guarantees', (
     const read = vi.spyOn(proto, 'read');
     try {
       expect((await digestStable(root, 'big.bin', 64 * 1024 * 1024)).tooLarge).toBe(false);
-      const sizes = read.mock.calls.map((c) => (c[0] as Uint8Array).length);
-      expect(sizes.length).toBeGreaterThanOrEqual(8);
-      expect(Math.max(...sizes)).toBeLessThanOrEqual(1024 * 1024);
+      const calls = read.mock.calls as [Uint8Array, number, number, number][];
+      expect(calls.length).toBe(9); // 8 pieces, then the read that finds the end
+      // one buffer reused, never a new one per piece and never one of the file's size: what a stream holds is that piece
+      expect(new Set(calls.map((c) => c[0])).size).toBe(1);
+      expect(calls[0]![0].length).toBe(1024 * 1024);
+      // each read fills that buffer from its start, a whole 1 MiB piece (a reader that keeps every chunk reads 64 KiB ones)
+      expect(calls.map((c) => [c[1], c[2]])).toEqual(calls.map(() => [0, 1024 * 1024]));
+      expect(calls.map((c) => c[3])).toEqual(calls.map((_, i) => i * 1024 * 1024));
     } finally {
       read.mockRestore();
     }
@@ -1074,44 +1079,56 @@ describe('digestStable: a streamed digest with readBytesStable\'s guarantees', (
     }
   });
 
+  // Runs `hook` once, just before the helper's first read of the file's content: after the stat before the read and
+  // before the one after it, every time (review 1 of PR #134, J3: never a timer that may miss that interval).
+  async function onFirstRead(file: string, hook: () => void) {
+    const proto = await handleProto(file);
+    const real = proto.read;
+    let done = false;
+    return vi.spyOn(proto, 'read').mockImplementation(async function (this: unknown, ...a: unknown[]) {
+      if (!done) {
+        done = true;
+        hook();
+      }
+      return real.apply(this, a);
+    });
+  }
+
   it('refuses a file whose mtime changes during the read', async () => {
     const file = path.join(root, 'big.bin');
-    fs.writeFileSync(file, Buffer.alloc(16 * 1024 * 1024, 1)); // 16 MiB of test input
-    let done = false;
-    let t = 1_000_000_000;
-    const touch = () => {
-      if (done) return;
-      fs.utimesSync(file, t, t++);
-      setImmediate(touch);
-    };
-    setImmediate(touch);
+    fs.writeFileSync(file, Buffer.alloc(4 * 1024 * 1024, 1)); // 4 MiB of test input, written now
+    const read = await onFirstRead(file, () => fs.utimesSync(file, 1_000_000_000, 1_000_000_000)); // a mtime in 2001
     try {
       await expect(digestStable(root, 'big.bin', 64 * 1024 * 1024)).rejects.toThrow(/changed while it was read/);
     } finally {
-      done = true;
+      read.mockRestore();
     }
   });
 
-  it('refuses a same-size rewrite during the read whose mtime is set back (ctime, X06)', async () => {
+  it('refuses a same-size rewrite during the read whose mtime is set back: only its ctime differs (X06)', async () => {
     const file = path.join(root, 'big.bin');
-    fs.writeFileSync(file, Buffer.alloc(16 * 1024 * 1024, 1)); // 16 MiB of test input
-    fs.utimesSync(file, 1_000_000_000, 1_000_000_000);
-    let done = false;
-    let b = 2;
-    const rewrite = () => {
-      if (done) return;
-      const fd = fs.openSync(file, 'r+');
-      fs.writeSync(fd, Buffer.from([b++ & 0xff]), 0, 1, 0); // same size, other bytes
-      fs.closeSync(fd);
-      fs.utimesSync(file, 1_000_000_000, 1_000_000_000); // mtime put back as it was
-      setImmediate(rewrite);
-    };
-    setImmediate(rewrite);
+    fs.writeFileSync(file, Buffer.alloc(4 * 1024 * 1024, 1)); // 4 MiB of test input
+    fs.utimesSync(file, 1_000_000_000, 1_000_000_000); // a whole-second mtime, so setting it back restores it exactly
+    const before = fs.statSync(file, { bigint: true });
+    const read = await onFirstRead(file, () => {
+      // rewrite one byte and put the mtime back until the file system shows another ctime (its clock may be coarse)
+      const until = Date.now() + 5_000;
+      for (let b = 2; fs.statSync(file, { bigint: true }).ctimeNs === before.ctimeNs; b++) {
+        if (Date.now() > until) throw new Error('the file system kept the same ctime for 5 s (test setup)');
+        const fd = fs.openSync(file, 'r+');
+        fs.writeSync(fd, Buffer.from([b & 0xff]), 0, 1, 0); // same size, other bytes
+        fs.closeSync(fd);
+        fs.utimesSync(file, 1_000_000_000, 1_000_000_000);
+      }
+    });
     try {
       await expect(digestStable(root, 'big.bin', 64 * 1024 * 1024)).rejects.toThrow(/changed while it was read/);
     } finally {
-      done = true;
+      read.mockRestore();
     }
+    const after = fs.statSync(file, { bigint: true });
+    expect([after.size, after.mtimeNs, after.ino]).toEqual([before.size, before.mtimeNs, before.ino]); // the ctime alone tells
+    expect(after.ctimeNs).not.toBe(before.ctimeNs);
   });
 
   it.skipIf(noSymlinks || noNoFollow)('refuses a file swapped for an outside symlink after it resolved', async () => {

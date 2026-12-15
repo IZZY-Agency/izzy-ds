@@ -584,9 +584,16 @@ describe('an executable past 64 MiB (streamed digest)', () => {
     // the bytes the rest of the snapshot reads: every digested file of the fixture, the executable aside
     const rest = bytesOfFixture(f);
     expect((await computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: rest + OVER })).executables[big]).toBe(bigDigest);
-    await expect(computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: rest + OVER - 1 })).rejects.toThrow(
-      /too large to verify: .*detekt-cli\.jar took/,
+    // one byte over: refused by its size before any read of its content starts (J5: the store passes what is left)
+    const over = withFirstRead(big, () => undefined, () =>
+      computeTrustSnapshot(f.root, undefined, { entries: TRUST_BUDGET.entries, bytes: rest + OVER - 1 }).then(
+        () => 'trusted',
+        (e: unknown) => String(e),
+      ),
     );
+    const { result, reads } = await over;
+    expect(result).toMatch(/too large to verify: .*detekt-cli\.jar took/);
+    expect(reads).toBe(0);
   });
 
   // Links need a privilege on Windows, which has no O_NOFOLLOW either.
@@ -623,19 +630,10 @@ describe('an executable past 64 MiB (streamed digest)', () => {
     const file = path.join(fs.realpathSync.native(tempDir('izzy-ds-trust-big-')), 'moving.jar');
     fs.copyFileSync(big, file);
     resolver(file);
-    let done = false;
-    let t = 1_000_000_000;
-    const touch = () => {
-      if (done) return;
-      fs.utimesSync(file, t, t++);
-      setImmediate(touch);
-    };
-    setImmediate(touch);
-    try {
-      await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/moving\.jar can't be read: .*changed while it was read/);
-    } finally {
-      done = true;
-    }
+    const later = fs.statSync(file).mtimeMs / 1000 + 1000; // another mtime, set once between the two stats (J3)
+    await expect(withFirstRead(file, () => fs.utimesSync(file, later, later), () => computeTrustSnapshot(f.root))).rejects.toThrow(
+      /moving\.jar can't be read: .*changed while it was read/,
+    );
   });
 });
 
