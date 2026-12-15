@@ -156,15 +156,29 @@ describe('withResultBundle (the one write outside the repository)', () => {
     expect(await readSummary('/b', ENV, fakeExec(() => { throw new Error('test input: spawn failed'); }).exec)).toEqual({ problem: 'xcrun xcresulttool could not run: test input: spawn failed' });
   });
 
-  it('summaryProblem: only a Passed summary of at least one test on the selected device, with no failure, proves a pass', async () => {
+  it('summaryProblem: only a Passed summary with passed tests and none failed, every record on the selected device, proves a pass (review 2 F01, F02)', async () => {
     const passed = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8');
     const r = await readSummary('/b', ENV, fakeExec(() => done(0, passed)).exec);
     if (!('summary' in r)) throw new Error('unreadable');
+    expect(r.summary).toMatchObject({ passed: 1, failed: 0, skipped: 0, deviceIds: [IPHONE_17] });
     expect(summaryProblem(r.summary, IPHONE_17)).toBeNull();
+    expect(summaryProblem(r.summary, IPHONE_17.toLowerCase())).toBeNull(); // the selected id in another letter case
+    expect(summaryProblem({ ...r.summary, deviceIds: [IPHONE_17, IPHONE_17] }, IPHONE_17)).toBeNull(); // repeated configurations
     expect(summaryProblem(r.summary, '00000000-0000-4000-8000-000000000099')).toMatch(/another device/);
-    expect(summaryProblem({ ...r.summary, deviceIds: [] }, IPHONE_17)).toBeNull(); // a summary without the device
-    expect(summaryProblem({ ...r.summary, totalTestCount: 0 }, IPHONE_17)).toBe('the result bundle shows no test ran');
+    expect(summaryProblem({ ...r.summary, deviceIds: [IPHONE_17, '00000000-0000-4000-8000-000000000099'] }, IPHONE_17)).toMatch(/another device/);
+    expect(summaryProblem({ ...r.summary, deviceIds: [] }, IPHONE_17)).toMatch(/names no device/); // F01: no device record proves nothing
+    // F02: a run of skipped tests only proves nothing; a failed count contradicts Passed
+    expect(summaryProblem({ ...r.summary, totalTestCount: 1, passed: 0, skipped: 1 }, IPHONE_17)).toMatch(/no test passed \(1 skipped\)/);
+    expect(summaryProblem({ ...r.summary, failed: 1 }, IPHONE_17)).toMatch(/1 failed/);
     expect(summaryProblem({ ...r.summary, result: 'Failed' }, IPHONE_17)).toBe('the result bundle says Failed');
     expect(summaryProblem({ ...r.summary, failures: ['x'] }, IPHONE_17)).toMatch(/does not explain: x/);
+  });
+
+  it('readSummary: a summary without the counts or the device records of schema 0.4.0 can\'t be read (review 2 F01, F02)', async () => {
+    const passed = JSON.parse(readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8')) as Record<string, unknown>;
+    for (const key of ['passedTests', 'failedTests', 'skippedTests', 'devicesAndConfigurations']) {
+      const { [key]: _gone, ...rest } = passed;
+      expect(await readSummary('/b', ENV, fakeExec(() => done(0, JSON.stringify(rest))).exec)).toHaveProperty('problem');
+    }
   });
 });

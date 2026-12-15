@@ -340,6 +340,8 @@ describe('runIosRendered', () => {
     ['the summary is not JSON', () => done(0, 'test input: not json'), /summary/],
     ['the summary says Failed', () => done(0, FAILED_SUMMARY), /Failed/],
     ['the summary ran no test', summaryOf((s) => { s.totalTestCount = 0; s.passedTests = 0; }), /no test/],
+    ['the summary skipped its one test (review 2 F02)', summaryOf((s) => { s.passedTests = 0; s.skippedTests = 1; }), /no test passed \(1 skipped\)/],
+    ['the summary has no device record (review 2 F01)', summaryOf((s) => { s.devicesAndConfigurations = []; }), /names no device/],
     ['the summary is of another device', summaryOf((s) => { (s.devicesAndConfigurations as { device: { deviceId: string } }[])[0]!.device.deviceId = '00000000-0000-4000-8000-000000000099'; }), /another device|00000000-0000-4000-8000-000000000099/],
     ['the summary lists a failure the report does not explain', summaryOf((s) => { s.testFailures = [{ failureText: 'test input: unexplained' }]; }), /unexplained/],
   ] as const)('exit 0 and a clean report, but %s: no unit passes, one ios:rendered:run error says why (D02)', async (_name, summary, why) => {
@@ -533,7 +535,9 @@ describe('runIosRendered', () => {
   });
 
   it.each([
-    ['ran no test', () => { const x = JSON.parse(TOKENS_SUMMARY) as Record<string, unknown>; x.totalTestCount = 0; return done(0, JSON.stringify(x)); }, /no test ran/],
+    ['ran no test', () => { const x = JSON.parse(TOKENS_SUMMARY) as Record<string, unknown>; x.totalTestCount = 0; x.passedTests = 0; return done(0, JSON.stringify(x)); }, /no test passed/],
+    ['skipped every test (review 2 F02)', () => { const x = JSON.parse(TOKENS_SUMMARY) as Record<string, unknown>; x.skippedTests = x.passedTests; x.passedTests = 0; return done(0, JSON.stringify(x)); }, /no test passed \(14 skipped\)/],
+    ['names no device (review 2 F01)', () => { const x = JSON.parse(TOKENS_SUMMARY) as Record<string, unknown>; x.devicesAndConfigurations = []; return done(0, JSON.stringify(x)); }, /names no device/],
     ['has no readable summary', () => done(1, '', 'test input: no bundle'), /xcresulttool exited 1/],
   ] as const)('a DSTokens test that exits 0 but %s is error ios:rendered:tokens-test, never a pass (D04)', async (_name, tokensSummary, why) => {
     const r = await (await setup({ tokensSummary })).run();
