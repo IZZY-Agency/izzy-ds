@@ -12,7 +12,7 @@ import { blocksNamed, dialectOf, GradleScriptError, lexGradle, mentions, startsS
 
 export const KIT_ID = 'agency.izzy.ds.android';
 export const KIT_DIR_REL = '.izzy-ds/android';
-const ROBORAZZI_ID = 'io.github.takahirom.roborazzi';
+export const ROBORAZZI_ID = 'io.github.takahirom.roborazzi';
 const ROBORAZZI_PLUGIN_MODULE = 'io.github.takahirom.roborazzi:roborazzi-gradle-plugin';
 const AGP_MODULE = 'com.android.tools.build:gradle';
 const SKIP_DIRS = new Set(['build', '.gradle', 'node_modules', '.git', '.izzy-ds', '.idea', '.kotlin', '.github']);
@@ -39,6 +39,7 @@ export interface Unresolved {
   file: string;
   line: number;
   expr: string; // the alias expression, e.g. tools.plugins.lint
+  applyFalse: boolean; // requested with apply false: never what makes its project an app
 }
 export interface KitMention {
   file: string;
@@ -225,7 +226,7 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
           ? [...(libs.catalog.tables.plugins?.entries() ?? [])].find(([key]) => accessorOf(key) === parts.slice(2).join('.'))
           : undefined;
       if (entry === undefined) {
-        unresolved.push({ file: rel, line: t.line, expr: expr === '' ? 'alias(…)' : expr });
+        unresolved.push({ file: rel, line: t.line, expr: expr === '' ? 'alias(…)' : expr, applyFalse: applyFalseAfter(tokens, k) });
         return;
       }
       const id = pluginIdOf(entry[1]);
@@ -421,6 +422,7 @@ export const AGP_MIN = '9.2.0';
 export interface Reach {
   module: string; // ':app'
   gradleRoot: string;
+  gradle: string; // the command the lines print: './gradlew' when the Gradle root has the wrapper, else 'gradle'
   files: string[]; // the files looked at, for the messages
   requests: Request[]; // from the module's build file, the root build file and the settings' pluginManagement
   unread: ScannedFile[]; // of those files, the ones izzy-ds could not read
@@ -433,7 +435,7 @@ export function versionProblems(reach: Reach, roborazziMin: string): { refuse: A
   const next: string[] = [];
   const min = parseVersion(roborazziMin)!;
   const need = (kind: Request['kind']) => (kind === 'agp' ? `${AGP_MIN} or a later 9.x` : `${roborazziMin} or later`);
-  const env = `\`./gradlew ${reach.module}:buildEnvironment\` in ${reach.gradleRoot}`;
+  const env = `\`${reach.gradle} ${reach.module}:buildEnvironment\` in ${reach.gradleRoot}`;
   for (const f of reach.unread) {
     next.push(`${f.rel}: izzy-ds could not read this file (${f.lexError}), so it did not check it for an Android Gradle plugin older than ${AGP_MIN} or a Roborazzi older than ${roborazziMin}. Run ${env} and check both: the kit needs ${need('agp')} and Roborazzi ${need('roborazzi')}.`);
   }

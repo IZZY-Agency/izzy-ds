@@ -144,9 +144,11 @@ describe('M07: versions are checked only where they can reach the module', () =>
     expect(await refusal(dotted)).toMatch(/8\.6\.0/);
   });
 
-  it("the settings' pluginManagement plugins are checked", async () => {
+  it("the settings' pluginManagement plugins are checked where a request without a version takes them (N06)", async () => {
     const root = copyFixture();
     edit(root, SETTINGS, (t) => t.replace('pluginManagement {\n', 'pluginManagement {\n    plugins {\n        id("com.android.application") version "8.2.0"\n    }\n'));
+    edit(root, ROOT_BUILD, (t) => t.replace('alias(libs.plugins.android.application) apply false', 'id("com.android.application") apply false'));
+    edit(root, APP, (t) => t.replace('alias(libs.plugins.android.application)', 'id("com.android.application")'));
     expect(await refusal(root)).toMatch(/android\/settings\.gradle\.kts[^]*8\.2\.0/);
   });
 

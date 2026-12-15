@@ -24,7 +24,7 @@ import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
 import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from './install-gradle.js';
-import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, moduleCandidates, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, versionProblems } from './install-project.js';
+import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, moduleCandidates, ROBORAZZI_ID, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, versionProblems, type Request } from './install-project.js';
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
 import { attrsOf, childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
@@ -220,6 +220,8 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     throw new AndroidInstallError(gradleRoot, `${gradleRoot} has no settings.gradle(.kts), so it is not a Gradle root. Set platforms.android.options.gradleRoot in .izzy-ds/config.json to the folder that holds it.`);
   }
   const settingsText = (await files.text(settingsFile))!;
+  // the Gradle command the `next` lines print: the root's wrapper when it has one, else an installed Gradle
+  const gradleCmd = (await files.list(gradleRoot)).some((e) => !e.dir && e.name === 'gradlew') ? './gradlew' : 'gradle';
   const kitRel = path.posix.relative(gradleRoot === '.' ? '' : gradleRoot, KIT_DIR_REL);
   const settingsTokens = lexOrRefuse(settingsFile, settingsText, `add \`includeBuild("${kitRel}")\` as the first line of the \`pluginManagement { }\` block at the top of ${settingsFile}.`);
   const membership = settingsMembership(settingsFile, settingsTokens, gradleRoot);
@@ -235,7 +237,12 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
       throw new AndroidInstallError(settingsFile, `${membership.unread}, so izzy-ds cannot tell which projects the build has. Set platforms.android.options.module in .izzy-ds/config.json to the app module (for example ":app"); its build file must be where Gradle looks by default, and the settings must say nothing else about it.`);
     }
     const included = [buildFileIn(scanned, gradleRoot), ...[...membership.modules!.values()].map((dir) => buildFileIn(scanned, dir))].filter((f) => f !== undefined);
-    const aliases = included.flatMap((f) => f.unresolved);
+    const unreadIncluded = included.filter((f) => f.lexError !== null);
+    if (unreadIncluded.length > 0) {
+      throw new AndroidInstallError(unreadIncluded[0]!.rel, `${unreadIncluded.map((f) => `${f.rel}, ${f.lexError}`).join('; ')}: izzy-ds cannot read ${unreadIncluded.length === 1 ? 'this build file' : 'these build files'} of a project that ${settingsFile} includes, so it cannot tell whether ${unreadIncluded.length === 1 ? 'that project is' : 'those projects are'} the app. Set platforms.android.options.module in .izzy-ds/config.json to the app module (for example ":app").`);
+    }
+    // a request with apply false never makes its project an app, resolved or not
+    const aliases = included.flatMap((f) => f.unresolved.filter((u) => !u.applyFalse));
     if (aliases.length > 0) {
       throw new AndroidInstallError(aliases[0]!.file, `${aliases.map((u) => `${u.file}, line ${u.line} applies the plugin alias ${u.expr}`).join('; ')}: izzy-ds cannot resolve it${libsNote}, so it cannot tell which module is the app. Set platforms.android.options.module in .izzy-ds/config.json (for example ":app").`);
     }
@@ -255,9 +262,13 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   }
   if (membership.unread !== null) {
     // the settings can't be read whole: the module option is taken only where Gradle's defaults are sure to hold for it
-    const said = membership.named.get(module);
-    if (membership.movesAny !== null || said !== undefined) {
-      throw new AndroidInstallError(settingsFile, `${membership.unread}, and ${membership.movesAny !== null ? `${membership.movesAny} may change any project's folder or build file` : `${settingsFile}, line ${said} names ${module}`}: izzy-ds cannot tell which build file Gradle reads for ${module}. Set up this module by hand, or make the settings include it by a literal include with its build file where Gradle looks by default.`);
+    // the module and every project it is inside: a parent's folder moves the module's with it
+    const parts = module.slice(1).split(':');
+    const chain = [':', ...parts.map((_, i) => `:${parts.slice(0, i + 1).join(':')}`)];
+    const saidOf = chain.map((p) => ({ p, line: membership.named.get(p) })).find((x) => x.line !== undefined);
+    if (membership.movesAny !== null || saidOf !== undefined) {
+      const why = membership.movesAny !== null ? `${membership.movesAny} may change any project's folder or build file` : `${settingsFile}, line ${saidOf!.line} names ${saidOf!.p}${saidOf!.p === module ? '' : `, a project ${module} is inside`}`;
+      throw new AndroidInstallError(settingsFile, `${membership.unread}, and ${why}: izzy-ds cannot tell which build file Gradle reads for ${module}. Set up this module by hand, or make the settings include it by a literal include with its build file where Gradle looks by default.`);
     }
   }
   const moduleDir = join(gradleRoot, module.slice(1).split(':').join('/'));
@@ -295,7 +306,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const cap = `${variant[0]!.toUpperCase()}${variant.slice(1)}`;
   const unknown = [...moduleScan.pluginIds.filter((p) => !KNOWN_PLUGIN.test(p.id)).map((p) => `${p.id} (line ${p.line})`), ...moduleScan.unresolved.map((u) => `${u.expr} (line ${u.line})`)];
   if (unknown.length > 0) {
-    variantNext.push(`${moduleFile} applies ${unknown.join(', ')}, which izzy-ds cannot read: it may add flavors, change the tests' build type or turn variants off. Run \`./gradlew ${module}:tasks --all\` in ${gradleRoot} and check that test${cap}UnitTest and connected${cap}AndroidTest are listed; otherwise set platforms.android.options.variant in .izzy-ds/config.json.`);
+    variantNext.push(`${moduleFile} applies ${unknown.join(', ')}, which izzy-ds cannot read: it may add flavors, change the tests' build type or turn variants off. Run \`${gradleCmd} ${module}:tasks --all\` in ${gradleRoot} and check that test${cap}UnitTest and connected${cap}AndroidTest are listed; otherwise set platforms.android.options.variant in .izzy-ds/config.json.`);
   }
   const sourceSets = ['main', 'debug'];
   if (variant !== 'debug') {
@@ -321,10 +332,20 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   if (kitProblem !== null) throw kitProblem;
   const compatRoborazzi = compat.tools.roborazzi;
   if (compatRoborazzi === undefined) throw new Error('compat.json has no roborazzi entry');
+  // a project inside the module that the settings name outside an include may be moved: izzy-ds does not follow it
+  // (no model of Gradle), and does not read the file at its default folder as its own; a `next` line says what to check
+  const movedBelow = [...membership.named].filter(([q]) => q.startsWith(`${module}:`));
+  const isMoved = (p: string) => movedBelow.some(([q]) => p === q || p.startsWith(`${q}:`));
+  const movedDirs = movedBelow.map(([q]) => join(gradleRoot, q.slice(1).split(':').join('/')));
   const descendants =
     membership.modules !== null
-      ? [...membership.modules].filter(([p]) => p.startsWith(`${module}:`)).map(([, dir]) => buildFileIn(scanned, dir)).filter((f) => f !== undefined)
-      : scanned.filter((f) => f.rel.startsWith(`${moduleDir}/`) && f.rel !== moduleFile && /(^|\/)build\.gradle(\.kts)?$/.test(f.rel));
+      ? [...membership.modules].filter(([p]) => p.startsWith(`${module}:`) && !isMoved(p)).map(([, dir]) => buildFileIn(scanned, dir)).filter((f) => f !== undefined)
+      : scanned.filter((f) => f.rel.startsWith(`${moduleDir}/`) && f.rel !== moduleFile && /(^|\/)build\.gradle(\.kts)?$/.test(f.rel) && !movedDirs.some((d) => f.rel.startsWith(`${d}/`)));
+  const movedNext = movedBelow.map(
+    ([q, line]) =>
+      `${settingsFile}, line ${line} names ${q}, a project inside ${module}, outside an include, so it may move that project's folder or build file: izzy-ds did not look for a Roborazzi with a version of its own in that project's build file. ` +
+      `If it asks for one, Gradle fails when it configures the build ("Error resolving plugin [id: '${ROBORAZZI_ID}', version: '…'] > … the plugin is already on the classpath with an unknown version"), because the kit applied to ${module} brings Roborazzi ${compatRoborazzi}: drop the version from that request.`,
+  );
   const pluginsAt = blocksNamed(moduleTokens, 'plugins').find((b) => b.topLevel);
   const underModule = roborazziUnderModule(descendants, moduleFile, plan.kitOwnToken !== null ? moduleTokens[plan.kitOwnToken]!.line : (pluginsAt === undefined ? 1 : moduleTokens[pluginsAt.nameAt]!.line), compatRoborazzi);
   if (underModule !== null) throw underModule;
@@ -332,12 +353,23 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const pm = blocksNamed(settingsTokens, 'pluginManagement').find((b) => b.topLevel);
   const settingsScan = scanTokens(settingsFile, settingsTokens, scan.libs);
   const inPm = (k: number) => pm !== undefined && k > pm.open && k < pm.close;
+  // pluginManagement { plugins { } }: a version there is a default, which counts only for a request of that plugin
+  // that has no version of its own
+  const pmPlugins = pm === undefined ? [] : blocksNamed(settingsTokens, 'plugins').filter((b) => b.open > pm.open && b.close < pm.close);
+  const isDefault = (k: number) => pmPlugins.some((b) => k > b.open && k < b.close);
+  const defaults = settingsScan.requests.filter((r) => inPm(r.k) && isDefault(r.k) && r.version !== null);
+  const withDefault = (r: Request): Request => {
+    if (r.version !== null) return r;
+    const d = defaults.find((x) => x.id === r.id);
+    return d === undefined ? r : { ...r, version: d.version };
+  };
   const versions = versionProblems(
     {
       module,
       gradleRoot,
       files: [moduleFile, ...(rootBuild === undefined ? [] : [rootBuild.rel]), settingsFile],
-      requests: [...moduleScan.requests, ...(rootBuild?.requests ?? []), ...settingsScan.requests.filter((r) => inPm(r.k))],
+      gradle: gradleCmd,
+      requests: [...[...moduleScan.requests, ...(rootBuild?.requests ?? [])].map(withDefault), ...settingsScan.requests.filter((r) => inPm(r.k) && !isDefault(r.k))],
       unread: rootBuild !== undefined && rootBuild.lexError !== null ? [rootBuild] : [],
       unresolved: [...moduleScan.unresolved, ...(rootBuild?.unresolved ?? []), ...settingsScan.unresolved.filter((u) => pm !== undefined && u.line >= settingsTokens[pm.open]!.line && u.line <= settingsTokens[pm.close]!.line)],
       moduleRoborazzi: moduleScan.requests.some((r) => r.kind === 'roborazzi'),
@@ -394,7 +426,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     typeof raw.javaHome === 'string'
       ? [`platforms.android.options.javaHome is ${JSON.stringify(raw.javaHome)} in .izzy-ds/config.json, which every machine shares: the CI runner has no JDK at that path (the workflow sets up Temurin 21), so the checks fail there. Remove javaHome from the config and set IZZY_DS_JAVA_HOME (or JAVA_HOME) to that JDK on your own machine instead.`]
       : [];
-  const next = [...versions.next, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
+  const next = [...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
   steps.push({
     kind: 'set-platform-config',
     platform: 'android',
