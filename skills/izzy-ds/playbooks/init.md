@@ -2,7 +2,7 @@
 
 Use this when a developer wants izzy-ds in a project that has no design system source yet. A project that already has code and styles to keep is adopted instead ([adopt.md](adopt.md)). It ends with `init`, `build` and `check` exiting 0, and Button taken through the new-component playbook.
 
-This version sets up web projects and SwiftUI apps. A SwiftUI app is set up only on macOS with a full Xcode, and only when its app's entry is a SwiftUI `App`: `init` refuses anything else and says why. Native reviews and Jetpack Compose are not in this version: "every platform" in the steps below and in what izzy-ds prints is the web and iOS, and a component spec lists `web` alone.
+This version sets up web projects and SwiftUI apps. A SwiftUI app is set up only when its app's entry is a SwiftUI `App`, and only on macOS: `init` refuses anything else and says why. It also needs a full Xcode: with the Command Line Tools alone, the apply stops at the Xcode step and rolls back. Native reviews and Jetpack Compose are not in this version: "every platform" in the steps below and in what izzy-ds prints is the web and iOS, and a component spec lists `web` alone.
 
 You and the developer split the work. The commands plan and apply. The developer decides the brand, the locales and the accessibility level. You write down what they decide. You never make a value up to get past a step.
 
