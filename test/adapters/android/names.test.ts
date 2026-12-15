@@ -59,6 +59,31 @@ describe('K03: DsTheme locals never take a token group name', () => {
   });
 });
 
+// Issue M01 and M02 of the tokens review, reachable once the adapter is registered
+describe('M01: a typography group named color-scheme beside the scheme dispatcher', () => {
+  it('is accepted: the two dsColorSchemeFor functions differ in their parameters, and both are generated', async () => {
+    const { material } = await ktOf({ extra: () => [...typographyTokens(), typographyIn('color-scheme', 'caption')] });
+    expect(material).toMatch(/fun dsColorSchemeFor\(brand: DsBrand, appearance: DsAppearance\)/);
+    expect(material).toMatch(/fun dsColorSchemeFor\(brand: DsBrand, appearance: DsAppearance, fonts: DsFonts\)/);
+  });
+
+  it('two functions of one name and one arity are still refused', async () => {
+    // the typography group named fonts etc. stay refused above; here a theme value group of the scheme dispatcher's own name
+    const err = await caught(() => ktOf({ extra: () => [...typographyTokens(), typographyIn('values')] }));
+    expect(err).toBeInstanceOf(TokenValueError);
+  });
+});
+
+describe('M02: the JVM classes of DsTheme.kt and DsMaterialTheme.kt', () => {
+  it.each([['theme-kt', 'DsThemeKt'], ['material-theme-kt', 'DsMaterialThemeKt']])('a constant group %s is refused as %s, naming the token', async (group, object) => {
+    const err = await caught(() => ktOf({ extra: () => [...typographyTokens(), tok(`${group}.gap`, 'dimension', px(4))] }));
+    expect(err).toBeInstanceOf(TokenValueError);
+    expect(err.message).toContain(`${group}.gap`);
+    expect(err.message).toContain(object);
+    expect(err.message).toMatch(/rename/);
+  });
+});
+
 describe('K04: one suffix per brand and appearance pair', () => {
   it('pairSuffix keeps the names of ordinary sets', () => {
     expect(pairSuffix('izzy', 'dark')).toBe('IzzyDark');
