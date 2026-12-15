@@ -13,7 +13,14 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { tempDir } from '../helpers/temp.js';
 
 const SOURCE = path.resolve(import.meta.dirname, '../..');
-const ON_REQUEST = process.platform !== 'win32' && process.env.IZZY_DS_ANDROID_E2E === '1' && (process.env.JAVA_HOME ?? '') !== '';
+const ON_REQUEST = process.platform !== 'win32' && process.env.IZZY_DS_ANDROID_E2E === '1';
+
+// asked for but not provisioned: a failure, never a silent skip (E13 of PR #123)
+describe.runIf(ON_REQUEST && (process.env.JAVA_HOME ?? '') === '')('scripts/build-native-android.mjs, the real build: provisioning', () => {
+  it('JAVA_HOME names the JDK the build needs', () => {
+    throw new Error('IZZY_DS_ANDROID_E2E=1 asks for the real build, but JAVA_HOME is not set; set it to a JDK 21');
+  });
+});
 const BUILD_MS = 900_000;
 
 // a git hook's variables would point git, and the script, at another repository
@@ -44,7 +51,7 @@ function build(root: string): Record<string, string> {
   return { v1: digest('izzy-ds-detekt-rules-v1.jar'), v2: digest('izzy-ds-detekt-rules-v2.jar') };
 }
 
-describe.runIf(ON_REQUEST)('scripts/build-native-android.mjs, the real build (IZZY_DS_ANDROID_E2E=1)', () => {
+describe.runIf(ON_REQUEST && (process.env.JAVA_HOME ?? '') !== '')('scripts/build-native-android.mjs, the real build (IZZY_DS_ANDROID_E2E=1)', () => {
   const made: string[] = [];
   afterAll(() => {
     for (const d of made) rmSync(d, { recursive: true, force: true });

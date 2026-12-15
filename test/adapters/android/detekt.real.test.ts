@@ -2,10 +2,12 @@
 // runProcess, with the rules JARs `npm run build:native:android` built and native-dist/manifest.json verifies, on a copy
 // of test/fixtures/android/source-repo. It proves what the stage may take from each engine: a file passes only when
 // the engine's analysed-files list names it (review S01 of PR #108), a file the list lacks is an error, and a JAR whose
-// rules don't load is an error for every file. It runs only where a JDK 21 is set (IZZY_DS_JAVA_HOME or JAVA_HOME), the
-// pinned tools are in the cache (`izzy-ds tools fetch android --all`) and the JARs are built; otherwise the suite is
-// skipped with the reason in its name. CI has no Java (Task 27 adds the job), so it is skipped there.
-import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+// rules don't load is an error for every file. It is skipped, with the reason in its name, only where the job is not
+// provisioned at all: no JDK set (IZZY_DS_JAVA_HOME or JAVA_HOME), a pinned tool not in the cache (`izzy-ds tools fetch
+// android --all`), or no JARs in native-dist/android (`npm run build:native:android`). What is there but fails its check
+// (a JDK that is not 21, a cached tool or a JAR whose digest is not the pinned or recorded one) FAILS the suite with the
+// reason (E13 of PR #123). CI has no Java (Task 27 adds the job), so it is skipped there.
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -26,28 +28,39 @@ const FIXTURE = fileURLToPath(new URL('../../fixtures/android/source-repo', impo
 const DEMO = 'app/src/main/kotlin/demo';
 const SERVICE: Record<Engine, string> = { v1: 'META-INF/services/io.gitlab.arturbosch.detekt.api.RuleSetProvider', v2: 'META-INF/services/dev.detekt.api.RuleSetProvider' };
 
-async function readiness(): Promise<{ java: string; jars: Record<Engine, string> } | { skip: string }> {
+const REPO = fileURLToPath(new URL('../../..', import.meta.url));
+
+async function readiness(): Promise<{ java: string; jars: Record<Engine, string> } | { skip: string } | { fail: string }> {
   const env = { ...process.env, PATH: '' }; // only an explicitly set JDK, never whatever is on PATH
   const candidate = locateJava(androidOptionsSchema.parse({}), env);
   if ('problem' in candidate) return { skip: `no JDK 21 set in IZZY_DS_JAVA_HOME or JAVA_HOME (${candidate.problem})` };
   const java = await probeJava(candidate, env, runProcess);
-  if ('problem' in java) return { skip: java.problem };
+  if ('problem' in java) return { fail: `the JDK set is not usable: ${java.problem}` };
   for (const t of ANDROID_EXTERNAL_TOOLS) {
-    const state = await verifiedToolPath(t, process.env).catch((e: unknown) => ({ problem: String(e) }));
-    if ('problem' in state) return { skip: `${t.id} ${t.version} is not in the verified tools cache; run izzy-ds tools fetch android --all` };
+    const state = await verifiedToolPath(t, process.env);
+    if ('problem' in state && state.problem === 'missing') return { skip: `${t.id} ${t.version} is not in the tools cache; run izzy-ds tools fetch android --all` };
+    if ('problem' in state) return { fail: `${t.id} ${t.version} in the tools cache is not the pinned file (${state.problem}: ${state.path}); run izzy-ds tools fetch android --all` };
   }
   const jars = {} as Record<Engine, string>;
   for (const e of ['v1', 'v2'] as const) {
+    if (!existsSync(path.join(REPO, `native-dist/android/izzy-ds-detekt-rules-${e}.jar`))) return { skip: `the ${e} rules JAR is not built; run npm run build:native:android` };
     try {
       jars[e] = await rulesJarPath(e);
     } catch (err) {
-      return { skip: `the ${e} rules JAR is not built and verified (${(err as Error).message}); run npm run build:native:android` };
+      return { fail: `the ${e} rules JAR is built but fails its check (${(err as Error).message}); run npm run build:native:android` };
     }
   }
   return { java: java.bin, jars };
 }
 const ready = await readiness();
 const title = 'skip' in ready ? `the kit's detekt rules on the real engines (skipped: ${ready.skip})` : "the kit's detekt rules on the real engines";
+
+// present but not right: one failing test with the reason, never a skip
+describe.runIf('fail' in ready)("the kit's detekt rules on the real engines: provisioning", () => {
+  it('the JDK, the cached tools and the built JARs pass their checks', () => {
+    throw new Error((ready as { fail: string }).fail);
+  });
+});
 
 // test input: the registry token Bad.kt and NoModifier.kt reach
 const registry: Registry = {
@@ -57,7 +70,7 @@ const registry: Registry = {
   generated: { web: [], ios: [], android: [] },
 };
 
-describe.skipIf('skip' in ready)(title, () => {
+describe.skipIf(!('jars' in ready))(title, () => {
   const { java, jars } = ready as { java: string; jars: Record<Engine, string> };
   let root: string;
   let work: string;

@@ -1,8 +1,9 @@
 // The source stage with the real pinned detekt engines (Plan 6 Task 8): runAndroidSource through the real runProcess,
 // on a copy of the real fixture repo (test/fixtures/android/reports/real/repo), so the arguments, exit codes and report
-// paths are proven on the tools themselves. It runs only where a JDK 21 is set (IZZY_DS_JAVA_HOME or JAVA_HOME) and the
-// pinned tools are in the cache (`izzy-ds tools fetch android --all`); otherwise the suite is skipped with the reason
-// in its name. CI has no Java, so it is skipped there.
+// paths are proven on the tools themselves. It is skipped, with the reason in its name, only where no JDK is set
+// (IZZY_DS_JAVA_HOME or JAVA_HOME) or a pinned tool is not in the cache (`izzy-ds tools fetch android --all`); a JDK
+// that is not 21 or a cached tool that is not the pinned file FAILS the suite with the reason (E13 of PR #123). CI has
+// no Java, so it is skipped there.
 // The rules JAR here is a stub holding only the kit's config keys: no rules and no analysed-files listener, so it shows
 // on the real engines that a run whose rules JAR did not report the files it analysed proves nothing for any file (S01
 // of PR #108). The kit's real JARs on both engines are test/adapters/android/detekt.real.test.ts. Lint needs a real
@@ -23,22 +24,30 @@ import { androidConfig, fixtureRoles } from './fixtures.js';
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/android/reports/real/repo', import.meta.url));
 
-async function readiness(): Promise<{ java: string } | { skip: string }> {
+async function readiness(): Promise<{ java: string } | { skip: string } | { fail: string }> {
   const env = { ...process.env, PATH: '' }; // only an explicitly set JDK, never whatever is on PATH
   const candidate = locateJava(androidOptionsSchema.parse({}), env);
   if ('problem' in candidate) return { skip: `no JDK 21 set in IZZY_DS_JAVA_HOME or JAVA_HOME (${candidate.problem})` };
   const java = await probeJava(candidate, env, runProcess);
-  if ('problem' in java) return { skip: java.problem };
+  if ('problem' in java) return { fail: `the JDK set is not usable: ${java.problem}` };
   for (const t of ANDROID_EXTERNAL_TOOLS) {
-    const state = await verifiedToolPath(t, process.env).catch((e: unknown) => ({ problem: String(e) }));
-    if ('problem' in state) return { skip: `${t.id} ${t.version} is not in the verified tools cache; run izzy-ds tools fetch android --all` };
+    const state = await verifiedToolPath(t, process.env);
+    if ('problem' in state && state.problem === 'missing') return { skip: `${t.id} ${t.version} is not in the tools cache; run izzy-ds tools fetch android --all` };
+    if ('problem' in state) return { fail: `${t.id} ${t.version} in the tools cache is not the pinned file (${state.problem}: ${state.path}); run izzy-ds tools fetch android --all` };
   }
   return { java: java.bin };
 }
 const ready = await readiness();
 const title = 'skip' in ready ? `runAndroidSource on the real detekt engines (skipped: ${ready.skip})` : 'runAndroidSource on the real detekt engines';
 
-describe.skipIf('skip' in ready)(title, () => {
+// present but not right: one failing test with the reason, never a skip
+describe.runIf('fail' in ready)('runAndroidSource on the real detekt engines: provisioning', () => {
+  it('the JDK and the cached tools pass their checks', () => {
+    throw new Error((ready as { fail: string }).fail);
+  });
+});
+
+describe.skipIf(!('java' in ready))(title, () => {
   let root: string;
   let work: string;
   const stubs: Record<string, string> = {};
