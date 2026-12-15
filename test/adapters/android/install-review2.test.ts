@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { PlanStep } from '../../../src/core/seams.js';
 import { androidInstallSteps, AndroidInstallError } from '../../../src/adapters/android/install.js';
 import { blocksNamed, lexGradle, statementsOf } from '../../../src/adapters/android/gradle-script.js';
-import { androidProjectConfig, context, copyFixture, edit, KIT_DIR, read, write } from './install-helpers.js';
+import { androidProjectConfig, applyFileSteps, context, copyFixture, edit, KIT_DIR, read, write } from './install-helpers.js';
 
 const SETTINGS = 'android/settings.gradle.kts';
 const APP = 'android/app/build.gradle.kts';
@@ -207,5 +207,87 @@ describe('N08: printed Gradle commands use the wrapper only when the Gradle root
     const line = nextOf(await plan(root)).find((l) => l.includes('found no version of the Android Gradle plugin'));
     expect(line).toContain('`./gradlew :app:buildEnvironment` in android');
     expect(line).toContain('`./gradlew :buildSrc:dependencies --configuration runtimeClasspath` in android');
+  });
+});
+
+const GALLERY_KT = 'android/app/src/debug/kotlin/com/example/app/izzyds/AppGallery.kt';
+const MANIFEST = 'android/app/src/debug/AndroidManifest.xml';
+const galleryObject = 'package com.example.app.izzyds\n\n// test input: the gallery object, moved by the developer\nobject AppGallery\n';
+const createdAt = (list: PlanStep[], file: string) => list.find((s) => s.kind === 'create' && s.path === file);
+
+describe('N09: the gallery is looked for in every source set the selected variant compiles', () => {
+  const FREE = { gradleRoot: 'android', module: ':app', variant: 'freeDebug' };
+  it.each([['src/freeDebug/kotlin'], ['src/free/kotlin'], ['src/free/java']])('freeDebug, declared under %s: no second gallery object', async (dir) => {
+    const root = copyFixture();
+    write(root, `android/app/${dir}/com/example/app/izzyds/AppGallery.kt`, galleryObject);
+    expect(createdAt(await plan(root, FREE), GALLERY_KT)).toBeUndefined();
+  });
+  it('freeDebug, declared only under src/paid/kotlin (not compiled by freeDebug): the gallery object is created', async () => {
+    const root = copyFixture();
+    write(root, 'android/app/src/paid/kotlin/com/example/app/izzyds/AppGallery.kt', galleryObject);
+    expect(createdAt(await plan(root, FREE), GALLERY_KT)).toBeDefined();
+  });
+});
+
+describe('N10: a previewPackages that is provably empty gets a next line with the expected setting', () => {
+  async function installedWith(previewLine: string | null): Promise<string[]> {
+    const root = copyFixture();
+    applyFileSteps(root, await plan(root));
+    if (previewLine !== null) edit(root, APP, (t) => t.replace(/previewPackages\.set\([^\n]*\)\n/, `${previewLine}\n`));
+    return nextOf(await plan(root));
+  }
+  it.each([['previewPackages.set(emptyList())'], ['previewPackages.set(listOf())'], ['previewPackages.set(emptyList<String>())'], ['previewPackages.set(listOf<String>())']])('%s', async (line) => {
+    const next = (await installedWith(line)).join('\n');
+    expect(next).toMatch(/previewPackages is empty/);
+    expect(next).toContain('previewPackages.set(listOf("com.example.app"))');
+  });
+  it('a filled list is the developer’s: no line', async () => {
+    expect((await installedWith('previewPackages.set(listOf("com.example.other"))')).join('\n')).not.toMatch(/previewPackages/);
+    expect((await installedWith(null)).join('\n')).not.toMatch(/previewPackages/);
+  });
+});
+
+describe('N11, N12: manifest attributes are matched by namespace and local name, in the scope of their element', () => {
+  async function wired(): Promise<{ root: string; xml: string; activity: string }> {
+    const root = copyFixture();
+    const step = (await plan(root)).find((s): s is Extract<PlanStep, { kind: 'create' }> => s.kind === 'create' && s.path === MANIFEST);
+    expect(step, 'the fixture has no debug manifest: the install creates it').toBeDefined();
+    const activity = /<activity[^>]*android:name="([^"]+)"/.exec(step!.contents)![1]!;
+    return { root, xml: step!.contents, activity };
+  }
+  const activities = (xml: string) => xml.split('<activity').length - 1;
+
+  it('N11: the gallery activity written with a prefix its own element binds is recognised: no second one', async () => {
+    const { root, xml } = await wired();
+    const start = xml.indexOf('<activity');
+    const end = xml.indexOf('</activity>') + '</activity>'.length;
+    const local = xml.slice(start, end).replaceAll('android:', 'a:').replace('<activity', '<activity xmlns:a="http://schemas.android.com/apk/res/android"');
+    write(root, MANIFEST, xml.slice(0, start) + local + xml.slice(end));
+    const list = await plan(root);
+    expect(list.find((s) => 'path' in s && s.path === MANIFEST)).toBeUndefined();
+  });
+
+  it('N12: the class name in another attribute does not wire the activity: the gallery activity is added once', async () => {
+    const { root, xml, activity } = await wired();
+    write(root, MANIFEST, `<?xml version="1.0" encoding="utf-8"?>\n<!-- test input -->\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application>\n        <activity android:name="com.example.app.Other" android:label="${activity}" />\n    </application>\n</manifest>\n`);
+    const step = integrated(await plan(root), MANIFEST);
+    expect(step, xml).toBeDefined();
+    expect(activities(step!.after)).toBe(2);
+  });
+
+  it('N12: a prefix the activity binds to another namespace does not wire it: the gallery activity is added once', async () => {
+    const { root, activity } = await wired();
+    write(root, MANIFEST, `<?xml version="1.0" encoding="utf-8"?>\n<!-- test input -->\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application>\n        <activity xmlns:a="https://example.com/not-android" a:name="${activity}" android:name="com.example.app.Other" />\n    </application>\n</manifest>\n`);
+    const step = integrated(await plan(root), MANIFEST);
+    expect(step).toBeDefined();
+    expect(activities(step!.after)).toBe(2);
+  });
+
+  it('N12: the class name in an attribute of another namespace does not wire it either', async () => {
+    const { root, activity } = await wired();
+    write(root, MANIFEST, `<?xml version="1.0" encoding="utf-8"?>\n<!-- test input -->\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:other="https://example.com/other">\n    <application>\n        <activity other:name="${activity}" android:name="com.example.app.Other" />\n    </application>\n</manifest>\n`);
+    const step = integrated(await plan(root), MANIFEST);
+    expect(step).toBeDefined();
+    expect(activities(step!.after)).toBe(2);
   });
 });

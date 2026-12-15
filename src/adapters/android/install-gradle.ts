@@ -288,6 +288,10 @@ const sameBom = (a: Bom, b: Bom): boolean =>
   a.x.replace(/\s+/g, '') === b.x.replace(/\s+/g, '') || (a.coords !== null && b.coords !== null && a.coords.version !== null && a.coords.module === b.coords.module && a.coords.version === b.coords.version);
 const coordsText = (b: Bom): string => (b.coords === null ? 'izzy-ds cannot read which BOM it is' : `${b.coords.module}${b.coords.version === null ? ', its version unread' : `:${b.coords.version}`}`);
 
+// A previewPackages statement that sets no package, its tokens joined: `.set(emptyList())`, `.set(listOf<String>())`,
+// `= mutableListOf()`, Groovy's `.set([])`, `.empty()`.
+const EMPTY_LIST = /^previewPackages(?:\.set\((?:(?:emptyList|listOf|mutableListOf|arrayListOf)(?:<[A-Za-z.?]+>)?\(\)|\[\])\)|=(?:(?:emptyList|listOf|mutableListOf|arrayListOf)(?:<[A-Za-z.?]+>)?\(\)|\[\])|\.empty\(\))$/;
+
 // The four settings of the izzyDs block, as the install writes them.
 function izzySettings(d: Dialect, paths: ModuleInput['izzyDs'], namespace: string): { name: string; line: string; path: boolean }[] {
   const q = (s: string) => quote(d, s);
@@ -318,7 +322,14 @@ function izzyBlockNext(input: ModuleInput, block: Block, namespace: string): str
       next.push(`${file}, line ${tokens[block.nameAt]!.line}: the izzyDs block does not set ${want.name}, which the kit needs. izzy-ds never edits that block: add the line \`${want.line}\` to it.`);
       continue;
     }
-    if (!want.path) continue;
+    if (!want.path) {
+      // previewPackages: a list the developer filled is theirs; one that is provably empty, the kit rejects
+      for (const [a, b] of found) {
+        const written = tokens.slice(a, b + 1).map((t) => t.text).join('');
+        if (EMPTY_LIST.test(written)) next.push(`${file}, line ${tokens[a]!.line}: izzyDs.${want.name} is empty (\`${text.slice(tokens[a]!.start, tokens[b]!.end)}\`), and the kit needs the packages whose previews it renders: it stops the build on an empty list. izzy-ds never edits the izzyDs block: write \`${want.line}\` there (or the packages of your previews).`);
+      }
+      continue;
+    }
     const key = lexGradle(want.line, d).map((t) => t.text).join(' ');
     for (const [a, b] of found) {
       if (tokens.slice(a, b + 1).map((t) => t.text).join(' ') === key) continue;

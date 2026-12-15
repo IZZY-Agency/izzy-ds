@@ -61,12 +61,36 @@ function activityXml(p: string, gallery: string, indent: string, eol: string): s
 
 const lineOf = (text: string, offset: number): number => text.slice(0, offset).split('\n').length;
 
+// The namespace bindings in scope at an element: its parent's, then its own xmlns:<prefix> attributes.
+type Scope = ReadonlyMap<string, string>;
+function scopeOf(n: XmlNode, parent: Scope): Scope {
+  const own = Object.entries(attrsOf(n)).filter(([k]) => k.startsWith('xmlns:'));
+  if (own.length === 0) return parent;
+  const s = new Map(parent);
+  for (const [k, v] of own) s.set(k.slice('xmlns:'.length), v);
+  return s;
+}
+
+// The value of the attribute `local` of namespace `ns` on an element, matched by the bindings in scope there (an attribute
+// without a prefix is in no namespace). Two attributes resolving to the same name are not namespace-well-formed XML.
+function nsAttr(file: string, text: string, n: XmlNode, scope: Scope, ns: string, local: string): string | undefined {
+  const hits = Object.entries(attrsOf(n)).filter(([k]) => {
+    const i = k.indexOf(':');
+    return i > 0 && k.slice(0, i) !== 'xmlns' && k.slice(i + 1) === local && scope.get(k.slice(0, i)) === ns;
+  });
+  if (hits.length > 1) {
+    throw new AndroidInstallError(file, `${file}, line ${lineOf(text, startOf(n))}: ${hits.map(([k]) => k).join(' and ')} name the same attribute (${ns} ${local}), which XML namespaces do not allow. Keep one, then run the install again.`);
+  }
+  return hits[0]?.[1];
+}
+
 /** What a debug manifest holds of the gallery wiring, read from its parsed structure. */
 interface ManifestState {
   prefix: string | null; // the prefix the root element binds to the Android namespace
   gallery: string | null; // the class the wired activity's izzyds.gallery meta-data names, when it is wired
   missing: string | null; // why an activity that is there is not wired (a half-wired one), or null
   applications: number;
+  galleryActivities: number; // the application's activity elements whose Android name is the gallery activity
 }
 
 function readManifest(file: string, text: string): ManifestState {
@@ -79,20 +103,30 @@ function readManifest(file: string, text: string): ManifestState {
     const names = Object.keys(attrs).filter((k) => k.startsWith('xmlns:') && attrs[k] === ns).map((k) => k.slice('xmlns:'.length));
     return names.includes('android') ? 'android' : (names[0] ?? null);
   };
+  // the prefix the install writes its activity with: the root's; every attribute is read by namespace and local name
   const p = bound(ANDROID_NS);
-  const t = bound(TOOLS_NS);
+  const rootScope = scopeOf(root, new Map());
   const apps = childrenOf(root, 'manifest').filter((n) => tagOf(n) === 'application');
-  const state: ManifestState = { prefix: p, gallery: null, missing: null, applications: apps.length };
+  const state: ManifestState = { prefix: p, gallery: null, missing: null, applications: apps.length, galleryActivities: 0 };
   if (p === null || apps.length !== 1) return state;
-  const activities = childrenOf(apps[0]!, 'application').filter((n) => tagOf(n) === 'activity' && attrsOf(n)[`${p}:name`] === GALLERY_ACTIVITY);
+  const appScope = scopeOf(apps[0]!, rootScope);
+  const activities = childrenOf(apps[0]!, 'application')
+    .filter((n) => tagOf(n) === 'activity')
+    .map((n) => ({ n, scope: scopeOf(n, appScope) }))
+    .filter(({ n, scope }) => nsAttr(file, text, n, scope, ANDROID_NS, 'name') === GALLERY_ACTIVITY);
+  state.galleryActivities = activities.length;
   if (activities.length === 0) return state;
   const at = (n: XmlNode) => `line ${lineOf(text, startOf(n))}`;
-  if (activities.length > 1) return { ...state, missing: `${activities.length} activity elements name ${GALLERY_ACTIVITY} (${activities.map(at).join(', ')}); keep one` };
-  const activity = activities[0]!;
-  const removing = (n: XmlNode) => t !== null && ['remove', 'removeAll'].includes(attrsOf(n)[`${t}:node`] ?? '');
-  if (removing(activity)) return { ...state, missing: `the activity ${GALLERY_ACTIVITY} (${at(activity)}) has ${t}:node="${attrsOf(activity)[`${t}:node`]}", which removes it from the merged manifest; remove that attribute` };
-  const meta = childrenOf(activity, 'activity').filter((n) => tagOf(n) === 'meta-data' && attrsOf(n)[`${p}:name`] === 'izzyds.gallery' && !removing(n));
-  const value = meta.length === 1 ? attrsOf(meta[0]!)[`${p}:value`] : undefined;
+  if (activities.length > 1) return { ...state, missing: `${activities.length} activity elements name ${GALLERY_ACTIVITY} (${activities.map(({ n }) => at(n)).join(', ')}); keep one` };
+  const { n: activity, scope } = activities[0]!;
+  const nodeOf = (n: XmlNode, sc: Scope) => nsAttr(file, text, n, sc, TOOLS_NS, 'node') ?? '';
+  const removing = (n: XmlNode, sc: Scope) => ['remove', 'removeAll'].includes(nodeOf(n, sc));
+  if (removing(activity, scope)) return { ...state, missing: `the activity ${GALLERY_ACTIVITY} (${at(activity)}) has tools:node="${nodeOf(activity, scope)}", which removes it from the merged manifest; remove that attribute` };
+  const meta = childrenOf(activity, 'activity')
+    .filter((n) => tagOf(n) === 'meta-data')
+    .map((n) => ({ n, sc: scopeOf(n, scope) }))
+    .filter(({ n, sc }) => nsAttr(file, text, n, sc, ANDROID_NS, 'name') === 'izzyds.gallery' && !removing(n, sc));
+  const value = meta.length === 1 ? nsAttr(file, text, meta[0]!.n, meta[0]!.sc, ANDROID_NS, 'value') : undefined;
   if (value === undefined || value === '') {
     return { ...state, missing: `the activity ${GALLERY_ACTIVITY} (${at(activity)}) has ${meta.length > 1 ? 'more than one' : 'no'} <meta-data ${p}:name="izzyds.gallery" ${p}:value="<the gallery object>" /> child${meta.length > 1 ? '' : ', which names the gallery object'}` };
   }
@@ -135,7 +169,7 @@ function planManifest(file: string, text: string | null, defaultGallery: string)
   const piece = activityXml(state.prefix, defaultGallery, `${closeIndent}    `, eol);
   const after = ownLine ? text.slice(0, start) + piece + text.slice(start) : `${text.slice(0, at)}${eol}${piece}${closeIndent}${text.slice(at)}`;
   const again = readManifest(file, after);
-  if (again.gallery !== defaultGallery) throw new AndroidInstallError(file, `${file}: izzy-ds could not add the gallery activity and read it back for certain, so it changed nothing. ${byHand(state.prefix)}`);
+  if (again.galleryActivities !== 1 || again.missing !== null || again.gallery !== defaultGallery) throw new AndroidInstallError(file, `${file}: izzy-ds could not add the gallery activity and read it back for certain, so it changed nothing. ${byHand(state.prefix)}`);
   return { step: { kind: 'integrate', path: file, before: text, after, description: `Add the kit's gallery activity to ${file} (debug builds only: the file is in src/debug)` }, gallery: defaultGallery };
 }
 
@@ -154,7 +188,9 @@ function galleryObject(pkg: string, name: string): string {
   ].join('\n');
 }
 
-const SOURCE_ROOTS = ['src/debug/kotlin', 'src/debug/java', 'src/main/kotlin', 'src/main/java'];
+// the source roots of the source sets the selected variant compiles (main, debug, and for <flavors>Debug the flavors'
+// and the variant's own: the same list the source globs use)
+const sourceRoots = (sourceSets: readonly string[]): string[] => sourceSets.flatMap((s) => [`src/${s}/kotlin`, `src/${s}/java`]);
 const MAX_SOURCES = 5000;
 
 /**
@@ -162,7 +198,7 @@ const MAX_SOURCES = 5000;
  * found by its tokens; the file name is only a cheap filter. `unread` lists the files that mention the name but can't be
  * read for certain.
  */
-async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: string): Promise<{ found: string[]; unread: string[] }> {
+async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: string, sourceSets: readonly string[]): Promise<{ found: string[]; unread: string[] }> {
   const dot = fqn.lastIndexOf('.');
   const pkg = dot < 0 ? '' : fqn.slice(0, dot);
   const name = fqn.slice(dot + 1);
@@ -177,8 +213,8 @@ async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: strin
       } else if (/\.(kt|java)$/.test(e.name)) sources.push(join(dir, e.name));
     }
   };
-  for (const r of SOURCE_ROOTS) await walkDir(join(moduleDir, r), 0);
-  for (const p of ctxPlannedSources(files, moduleDir)) if (!sources.includes(p)) sources.push(p);
+  for (const r of sourceRoots(sourceSets)) await walkDir(join(moduleDir, r), 0);
+  for (const p of ctxPlannedSources(files, moduleDir, sourceSets)) if (!sources.includes(p)) sources.push(p);
   for (const rel of sources) {
     const text = await files.text(rel);
     if (text === null || !text.includes(name)) continue;
@@ -202,7 +238,7 @@ async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: strin
   return { found, unread };
 }
 
-const ctxPlannedSources = (files: ProjectFiles, moduleDir: string): string[] => SOURCE_ROOTS.flatMap((r) => files.plannedUnder(join(moduleDir, r))).filter((p) => /\.(kt|java)$/.test(p));
+const ctxPlannedSources = (files: ProjectFiles, moduleDir: string, sourceSets: readonly string[]): string[] => sourceRoots(sourceSets).flatMap((r) => files.plannedUnder(join(moduleDir, r))).filter((p) => /\.(kt|java)$/.test(p));
 
 /** The Android install steps for `ctx.config` (see the header). Reads, never writes. */
 export async function androidInstallSteps(ctx: InstallContext, kitDir = path.join(packageRoot(), 'native-dist/android/kit')): Promise<PlanStep[]> {
@@ -411,7 +447,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     }
   });
   if (!valid) throw new AndroidInstallError(manifestFile, `${manifestFile}: the izzyds.gallery meta-data names ${JSON.stringify(gallery)}, which is not a class name in a package. Write the gallery object's full name there (for example ${namespace}.izzyds.AppGallery).`);
-  const { found, unread } = await declarationsOf(files, moduleDir, gallery);
+  const { found, unread } = await declarationsOf(files, moduleDir, gallery, sourceSets);
   const galleryFile = join(moduleDir, `src/debug/kotlin/${segments.join('/')}.kt`);
   if (found.length === 0 && unread.length === 0) {
     steps.push({ kind: 'create', path: galleryFile, contents: galleryObject(segments.slice(0, -1).join('.'), segments.at(-1)!), owner: 'project' });
