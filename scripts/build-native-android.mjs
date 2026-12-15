@@ -191,7 +191,10 @@ function checkJava(root, env) {
   } catch {
     throw refuse(`${java} is not executable`);
   }
-  const r = spawnSync(java, ['-XshowSettings:properties', '-version'], { encoding: 'utf8', env: { ...env, JAVA_HOME: javaHome }, timeout: 60_000 });
+  // SIGKILL at the deadline: a launcher that ignores SIGTERM would otherwise hold the probe forever (G09 of PR #123).
+  // IZZY_DS_BUILD_JAVA_PROBE_MS shortens the deadline for the script's own tests.
+  const ms = /^[1-9][0-9]{0,5}$/.test(process.env.IZZY_DS_BUILD_JAVA_PROBE_MS ?? '') ? Number(process.env.IZZY_DS_BUILD_JAVA_PROBE_MS) : 60_000;
+  const r = spawnSync(java, ['-XshowSettings:properties', '-version'], { encoding: 'utf8', env: { ...env, JAVA_HOME: javaHome }, timeout: ms, killSignal: 'SIGKILL' });
   const spec = /^\s*java\.specification\.version = (\S+)\s*$/m.exec(r.stderr ?? '')?.[1];
   if (r.error !== undefined || r.status !== 0 || spec === undefined) throw refuse(`${java} -XshowSettings:properties -version did not report its version`);
   if (spec !== need) throw refuse(`${java} is Java ${spec}`);
@@ -219,7 +222,7 @@ function preflight(argv) {
   if (isLink(invoked)) throw new Stop(`${invoked} is a symbolic link; run the script from its own place in the repository`);
   const scripts = path.dirname(invoked);
   if (isLink(scripts)) throw new Stop(`${scripts} is a symbolic link; run the script from its own place in the repository`);
-  const root = path.dirname(scripts);
+  let root = path.dirname(scripts);
   if (root === path.parse(root).root || path.basename(scripts) !== 'scripts') throw new Stop(`cannot tell which repository this script is in (got ${invoked})`);
   if (!lstatSync(scripts).isDirectory()) throw new Stop(`${scripts} is not a real folder`);
   const self = fileURLToPath(import.meta.url);
@@ -229,6 +232,8 @@ function preflight(argv) {
   // only git's own final newline goes: a folder name may end in a space (E11 of PR #123)
   const topPath = top.out.endsWith('\n') ? top.out.slice(0, -1) : top.out;
   if (!top.ok || realpathSync(topPath) !== realpathSync(root)) throw new Stop(`${root} is not the top of a git checkout`);
+  // From here on only the canonical checkout it proved: every later read, deletion and Gradle call (G08 of PR #123).
+  root = realpathSync(root);
   if (!git(root, env, ['ls-files', '--error-unmatch', '--', SCRIPT_REL]).ok) throw new Stop(`git does not track ${SCRIPT_REL} in ${root}`);
   // Every path the run deletes, builds in, copies from or runs: a link left at one would lead it somewhere else.
   // Gradle's state paths (E08 of PR #123): its project cache, Kotlin's, and each project's build folder.

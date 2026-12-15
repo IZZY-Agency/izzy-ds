@@ -69,8 +69,8 @@ function jdk(spec = '21', mode = 0o755): string {
   return home;
 }
 
-function run(root: string, o: { args?: string[]; cwd?: string; javaHome?: string | null } = {}) {
-  const env: Record<string, string> = { ...(cleanEnv() as Record<string, string>) };
+function run(root: string, o: { args?: string[]; cwd?: string; javaHome?: string | null; env?: Record<string, string> } = {}) {
+  const env: Record<string, string> = { ...(cleanEnv() as Record<string, string>), ...o.env };
   if (o.javaHome !== null) env.JAVA_HOME = o.javaHome ?? jdk();
   return spawnSync(process.execPath, [path.join(root, 'scripts/build-native-android.mjs'), ...(o.args ?? [])], { cwd: o.cwd ?? root, encoding: 'utf8', env });
 }
@@ -233,6 +233,36 @@ describe.skipIf(process.platform === 'win32')('scripts/build-native-android.mjs'
     expect(existsSync(staleB)).toBe(true);
     expect(existsSync(path.join(b, 'native/android/gradle.log'))).toBe(false);
   });
+
+  it('G08: invoked through a linked parent folder, every later read, deletion and launch uses the canonical checkout', () => {
+    // test input: gradlew and the manifest script record the path they were started by
+    const root = tree({
+      gradle: `#!/bin/sh\necho "$0" > "$(dirname "$0")/argv0.log"\n${gradlew().split('\n').slice(1).join('\n')}`,
+      manifest: "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('native-dist', { recursive: true });\nwriteFileSync('native-dist/manifest.json', '{}\\n');\nwriteFileSync('native-dist/argv1.log', process.argv[1]); // test input\n",
+    });
+    const linkParent = path.join(realpathSync(tempDir('izzy-ds-build-android-link-')), 'parent');
+    symlinkSync(path.dirname(root), linkParent);
+    const viaLink = path.join(linkParent, path.basename(root));
+    const r = run(viaLink, { cwd: viaLink });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(path.join(root, 'native/android/argv0.log'), 'utf8').trim()).toBe(path.join(root, 'native/android/gradlew'));
+    expect(readFileSync(path.join(root, 'native-dist/argv1.log'), 'utf8')).toBe(path.join(root, 'scripts/write-native-manifest.mjs'));
+  });
+
+  it('G09: a Java launcher that ignores SIGTERM is killed at the probe\'s deadline: a refusal, and the older output untouched', () => {
+    const root = tree();
+    const old = write(path.join(outIn(root), 'old.txt'));
+    // test input: a launcher that ignores SIGTERM (kept across exec) and would sleep for 30 s
+    const home = realpathSync(tempDir('izzy-ds-build-android-jdk-hang-'));
+    chmodSync(write(path.join(home, 'bin/java'), "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n"), 0o755);
+    const start = performance.now();
+    const r = run(root, { javaHome: home, env: { IZZY_DS_BUILD_JAVA_PROBE_MS: '500' } });
+    expect(performance.now() - start).toBeLessThan(15_000);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('did not report its version');
+    expect(existsSync(old)).toBe(true);
+    expect(existsSync(path.join(root, 'native/android/gradle.log'))).toBe(false);
+  }, 60_000);
 
   it('E09: kit-files.json must be a tracked regular file, not a link, and must itself ship', () => {
     const linked = tree();
