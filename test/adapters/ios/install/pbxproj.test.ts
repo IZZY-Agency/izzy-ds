@@ -259,5 +259,50 @@ describe('integrateXcodeProject', () => {
     expect(err.message).toMatch(/packageProductDependencies.*target FixtureApp.*not a list/s);
     expect(err.message).toMatch(BY_HAND_LINES);
   });
+
+  const done = () => integrateRaw(SYNC(), plan())!;
+  const countOf = (text: string, isa: string, pred: (v: Obj) => boolean) => ofIsa(objects(text), isa).filter(([, v]) => pred(v)).length;
+
+  it('H04: DSTokens linked from another brand\'s package is refused, naming that package and the brand option', () => {
+    const err = refusal(done(), { tokensDir: 'tokens-dist/ios/other/DSTokens' });
+    expect(err.message).toMatch(/DSTokens.*tokens-dist\/ios\/izzy\/DSTokens.*platforms\.ios\.options\.brand/s);
+  });
+
+  it('H04: a product in Frameworks but missing from the target\'s products is completed without a second product', () => {
+    const text = done().replace(/\n\t\t\t\t\w{24} \/\* DSTokens \*\/,(?=\n\t\t\t\);\n\t\t\tproductName)/, '');
+    expect(target(objects(text), 'FixtureApp').packageProductDependencies as string[]).toHaveLength(1);
+    const after = integrateXcodeProject(text, plan())!;
+    expect(countOf(after, 'XCSwiftPackageProductDependency', (v) => v.productName === 'DSTokens')).toBe(1);
+    expect(countOf(after, 'PBXBuildFile', (v) => typeof v.productRef === 'string')).toBe(2);
+    const o = objects(after);
+    expect((target(o, 'FixtureApp').packageProductDependencies as string[]).map((id) => o[id]!.productName)).toEqual(['IzzyDSGallery', 'DSTokens']);
+  });
+
+  it('H04: a product on the target but not in Frameworks gets only its build file', () => {
+    const text = done().replace(/\n\t\t\t\t\w{24} \/\* DSTokens in Frameworks \*\/,/, '');
+    const after = integrateXcodeProject(text, plan())!;
+    expect(countOf(after, 'XCSwiftPackageProductDependency', (v) => v.productName === 'DSTokens')).toBe(1);
+    expect(after.split('\n').length - text.split('\n').length).toBe(2); // one object line, one array line
+  });
+
+  it('H05: an installed plugin whose package is pinned to another version is refused, naming the line and the pin', () => {
+    const text = done().replace('version = 0.65.1;', 'version = 0.64.0;');
+    const line = text.split('\n').findIndex((l) => l.includes('requirement = {')) + 1;
+    const err = refusal(text);
+    expect(err.message).toMatch(new RegExp(`SwiftLintPlugins.*line ${line}.*0\\.65\\.1`, 's'));
+  });
+
+  it('H05: an existing SwiftLintPlugins reference with a range requirement is not reused for the plugin', () => {
+    const text = done()
+      .replace(/\n\t\t\t\t\w{24} \/\* PBXTargetDependency \*\/,/, '')
+      .replace('kind = exactVersion;\n\t\t\t\tversion = 0.65.1;', 'kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 0.60.0;');
+    expect(refusal(text).message).toMatch(/SwiftLintPlugins.*line \d+.*exactly 0\.65\.1/s);
+  });
+
+  it('H05: the plugin product pointing at another package reference is refused', () => {
+    const local = /(\w{24}) \/\* XCLocalSwiftPackageReference "tokens-dist/.exec(done())![1]!;
+    const text = done().replace(/package = \w{24} \/\* XCRemoteSwiftPackageReference "SwiftLintPlugins" \*\/;/, `package = ${local} /* XCLocalSwiftPackageReference "tokens-dist/ios/izzy/DSTokens" */;`);
+    expect(refusal(text).message).toMatch(/plugin:SwiftLintBuildToolPlugin.*not .*SwiftLintPlugins/s);
+  });
 });
 

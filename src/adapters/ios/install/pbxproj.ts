@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isIosSdk } from '../sdk.js';
 import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IosInstallError } from './error.js';
-import { readPlist, type PlistArray, type PlistDict, type PlistNode } from './plist.js';
+import { lineAt, readPlist, type PlistArray, type PlistDict, type PlistNode } from './plist.js';
 
 export const SWIFTLINT_PLUGINS_URL = 'https://github.com/SimplyDanny/SwiftLintPlugins';
 export const SWIFTLINT_PLUGIN_PRODUCT = 'plugin:SwiftLintBuildToolPlugin';
@@ -197,13 +197,38 @@ function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Ad
       ['productName', { text: name }],
     ]);
 
-  // Products linked into the app: a product dependency on the target and a build file in its Frameworks phase.
-  for (const [dir, name] of [[i.testKitDir, GALLERY_PRODUCT], [i.tokensDir, TOKENS_PRODUCT]] as const) {
-    let dep = idList(target, 'packageProductDependencies').find((d) => isa(d) === 'XCSwiftPackageProductDependency' && str(pbx.byId.get(d), 'productName') === name);
-    if (dep === undefined) {
-      dep = productDep(localRef(dir), name);
-      adds.push({ owner: targetId, key: 'packageProductDependencies', id: dep, comment: name });
+  // Products linked into the app (review H04): a product dependency on the target and a build file in a Frameworks
+  // phase, each matched by product name and by package. A link from another package is refused; what is missing of a
+  // link that is uniquely identifiable is completed, never duplicated.
+  const lineOf = (id: string): number => {
+    const e = pbx.objects.byKey.get(id);
+    return e === undefined ? 0 : lineAt(pbx.text, e.key.start);
+  };
+  const packageName = (ref: string | undefined): string => {
+    const r = pbx.byId.get(ref ?? '');
+    return str(r, 'relativePath') ?? str(r, 'repositoryURL') ?? (ref === undefined ? 'no package' : `the object ${ref}`);
+  };
+  const isProduct = (d: string, name: string) => isa(d) === 'XCSwiftPackageProductDependency' && str(pbx.byId.get(d), 'productName') === name;
+  const frameworkProducts = (name: string) =>
+    phases('PBXFrameworksBuildPhase').flatMap((ph) => idList(pbx.byId.get(ph), 'files').flatMap((f) => str(pbx.byId.get(f), 'productRef') ?? [])).filter((d) => isProduct(d, name));
+  for (const [dir, name, option] of [[i.testKitDir, GALLERY_PRODUCT, 'testKit'], [i.tokensDir, TOKENS_PRODUCT, 'brand']] as const) {
+    const rel = path.posix.relative(i.projectDir, dir) || '.';
+    const wanted = refs.filter((r) => isa(r) === 'XCLocalSwiftPackageReference' && normal(str(pbx.byId.get(r), 'relativePath')) === rel);
+    if (wanted.length > 1) throw fail(`it references the local package ${rel} more than once (${wanted.join(', ')}); ${manualSteps(i)}`);
+    const onTarget = idList(target, 'packageProductDependencies').filter((d) => isProduct(d, name));
+    const linked = [...new Set([...onTarget, ...frameworkProducts(name)])];
+    for (const d of linked) {
+      const pkg = str(pbx.byId.get(d), 'package');
+      if (pkg === undefined || !wanted.includes(pkg)) {
+        throw fail(
+          `the target ${i.appTarget} links ${name} (line ${lineOf(d)}) from ${packageName(pkg)}, not from ${rel}: set platforms.ios.options.${option} to match the package the app links, ` +
+            `or remove that link in Xcode and plan again; ${manualSteps(i)}`,
+        );
+      }
     }
+    if (linked.length > 1) throw fail(`the target ${i.appTarget} links ${name} more than once (${linked.map((d) => `line ${lineOf(d)}`).join(', ')}); ${manualSteps(i)}`);
+    const dep = linked[0] ?? productDep(localRef(dir), name);
+    if (!onTarget.includes(dep)) adds.push({ owner: targetId, key: 'packageProductDependencies', id: dep, comment: name });
     if (!inPhases('PBXFrameworksBuildPhase', 'productRef', dep)) {
       const frameworks = phase('PBXFrameworksBuildPhase');
       const bf = create(`PBXBuildFile ${name} in Frameworks`, 'PBXBuildFile', `${name} in Frameworks`, [['productRef', { ref: dep, comment: name }]], true);
@@ -211,9 +236,33 @@ function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Ad
     }
   }
 
-  // The SwiftLint build-tool plugin: a target dependency on the plugin product of the pinned package.
-  const hasPlugin = idList(target, 'dependencies').some((d) => str(pbx.byId.get(str(pbx.byId.get(d), 'productRef') ?? ''), 'productName') === SWIFTLINT_PLUGIN_PRODUCT);
-  if (!hasPlugin) {
+  // The SwiftLint build-tool plugin (review H05): a target dependency on the plugin product of the SwiftLintPlugins
+  // package reference, whose requirement is exactly the pinned version (the kit's rules are checked against it only).
+  const remotes = refs.filter((r) => isa(r) === 'XCRemoteSwiftPackageReference' && sameUrl(str(pbx.byId.get(r), 'repositoryURL'), SWIFTLINT_PLUGINS_URL));
+  if (remotes.length > 1) throw fail(`it references ${SWIFTLINT_PLUGINS_URL} more than once (${remotes.map((r) => `line ${lineOf(r)}`).join(', ')}); ${manualSteps(i)}`);
+  const requirePin = (ref: string): void => {
+    const r = pbx.byId.get(ref)!;
+    const req = r.byKey.get('requirement');
+    const d = dictAt(r, 'requirement');
+    const exact = d !== undefined && d.entries.length === 2 && str(d, 'kind') === 'exactVersion' && str(d, 'version') === SWIFTLINT_VERSION;
+    if (!exact) {
+      const line = req === undefined ? lineOf(ref) : lineAt(pbx.text, req.key.start);
+      throw fail(
+        `the package ${SWIFTLINT_PLUGINS_URL} (line ${line}) is not required at exactly ${SWIFTLINT_VERSION}: change its requirement (line ${line}) to Exact Version ${SWIFTLINT_VERSION} ` +
+          `in Xcode (izzy-ds's SwiftLint rules are checked against that version only); ${manualSteps(i)}`,
+      );
+    }
+  };
+  const pluginDeps = idList(target, 'dependencies').flatMap((td) => str(pbx.byId.get(td), 'productRef') ?? []).filter((d) => isProduct(d, SWIFTLINT_PLUGIN_PRODUCT));
+  for (const d of pluginDeps) {
+    const pkg = str(pbx.byId.get(d), 'package');
+    if (pkg === undefined || !remotes.includes(pkg)) {
+      throw fail(`the target ${i.appTarget}'s ${SWIFTLINT_PLUGIN_PRODUCT} (line ${lineOf(d)}) is from ${packageName(pkg)}, not from the SwiftLintPlugins package ${SWIFTLINT_PLUGINS_URL}; ${manualSteps(i)}`);
+    }
+    requirePin(pkg);
+  }
+  if (pluginDeps.length === 0) {
+    if (remotes.length === 1) requirePin(remotes[0]!);
     const dep = productDep(remoteRef(), SWIFTLINT_PLUGIN_PRODUCT);
     const td = create(`PBXTargetDependency ${SWIFTLINT_PLUGIN_PRODUCT}`, 'PBXTargetDependency', 'PBXTargetDependency', [['productRef', { ref: dep, comment: SWIFTLINT_PLUGIN_PRODUCT }]]);
     adds.push({ owner: targetId, key: 'dependencies', id: td, comment: 'PBXTargetDependency' });
