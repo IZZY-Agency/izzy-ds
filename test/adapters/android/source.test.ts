@@ -1430,4 +1430,20 @@ describe('runAndroidSource: the analysed-files list each engine writes (S01 of P
     // each marker is reported once, on the file's detekt unit
     expect(units.filter((u) => u.unit.startsWith('android:source:suppressions:'))).toEqual([]);
   });
+
+  it('G02, G03, G04: only the kit\'s own qualifier decides an omitted file; trivia after @file: and a quote in a raw string do not hide a marker', async () => {
+    project();
+    const foreign = 'app/src/main/kotlin/demo/Foreign.kt';
+    const comment = 'app/src/main/kotlin/demo/Comment.kt';
+    const quoted = 'app/src/main/kotlin/demo/Quoted.kt';
+    write(foreign, '// test input\n@file:Suppress("Compose.DsRawValue")\npackage demo\n');
+    write(comment, '// test input\n@file: /* why */ Suppress("DsRawValue")\npackage demo\n');
+    write(quoted, '// test input\npackage demo\n\n@Suppress("""Ds"RawValue""")\nval gap = 13.dp\n');
+    // Foreign.kt and Comment.kt off the list; Quoted.kt listed, as both engines do (detekt.real.test.ts)
+    const { run } = fake({ detekt: (engine) => ({ code: 0, list: ({ abs }) => listOf(engine, abs.filter((a) => !/\/(Foreign|Comment)\.kt$/.test(a))) }) });
+    const units = await runAndroidSource(ctx(), deps(run));
+    expect(byUnit(units, `android:source:detekt:${foreign}`)).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, `android:source:detekt:${comment}`)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/inline-suppression', line: 2 }] });
+    expect(byUnit(units, `android:source:detekt:${quoted}`)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/inline-suppression', line: 4 }] });
+  });
 });

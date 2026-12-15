@@ -59,14 +59,23 @@ export function suppressionIds(options: AndroidOptions): SuppressionIds {
  */
 const DETEKT_QUALIFIER = /detekt[.:]/gi;
 const QUALIFIED = /^(?:(?:IzzyDs|Compose|compose-rules)[:.])?(.+)$/;
+// Only the kit's own rule set: what decides the answer for a file its engine's list lacks (G02 of PR #123).
+const KIT_QUALIFIED = /^(?:IzzyDs[:.])?(.+)$/;
+const stripDetekt = (raw: string): string => raw.replace(DETEKT_QUALIFIER, '');
+/**
+ * A `@Suppress` argument as both engines compare it: `detekt[.:]` removed, then every `"` (detekt-api 1.23.8
+ * internal/Suppressions.kt, detekt-core 2.0.0-alpha.6 suppressors/Suppressions.kt), so `"""Ds"RawValue"""` is
+ * `DsRawValue` and `"""detekt"."DsRawValue"""` keeps its prefix (proven by detekt.real.test.ts, G03 of PR #123).
+ */
+const kotlinArg = (raw: string): string => stripDetekt(raw).replaceAll('"', '');
 
 // XML and Kotlin markers share one id set (kotlin + lint): Lint honours @Suppress, and tools:ignore / @SuppressLint
 // can carry detekt-style ids, so an id counts wherever it is written.
-function matching(rawIds: string[], ids: SuppressionIds): string[] {
+function matching(rawIds: string[], ids: SuppressionIds, normal: (raw: string) => string = stripDetekt, qualified: RegExp = QUALIFIED): string[] {
   const known = new Set([...ids.kotlin, ...ids.lint]);
   const hits: string[] = [];
   for (const raw of rawIds) {
-    const id = QUALIFIED.exec(raw.trim().replace(DETEKT_QUALIFIER, ''))?.[1];
+    const id = qualified.exec(normal(raw.trim()))?.[1];
     if (id !== undefined && known.has(id) && !hits.includes(id)) hits.push(id);
   }
   return hits;
@@ -96,7 +105,9 @@ const clean = (reason: string | undefined): string | undefined => {
 const SUPPRESS_ANNOTATIONS = new Set([
   'Suppress', 'kotlin.Suppress', 'SuppressWarnings', 'java.lang.SuppressWarnings', 'SuppressLint', 'android.annotation.SuppressLint',
 ]);
-const USE_SITE = /@(?:(?:file|field|property|get|set|receiver|param|setparam|delegate|all):)?/y;
+// A use-site target may have Kotlin trivia (spaces, newlines, comments: blank in masked code) on either side of its
+// colon; both engines honour `@file: /* why */ Suppress(…)` as `@file:Suppress(…)` (G04 of PR #123).
+const USE_SITE = /@(?:(file|field|property|get|set|receiver|param|setparam|delegate|all)\s*:\s*)?/y;
 const ANNOTATION_NAME = /[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*/y;
 
 /** The offset just past the bracket that closes the one at `open`, in masked code. */
@@ -168,7 +179,7 @@ function suppressAnnotations(src: string, code: string): { at: number; end: numb
       end = a.end;
     }
     const args = parts.filter((p) => SUPPRESS_ANNOTATIONS.has(p.name)).flatMap((p) => p.args);
-    out.push({ at, end, fileLevel: head[0] === '@file:', args });
+    out.push({ at, end, fileLevel: head[1] === 'file', args });
   }
   return out;
 }
@@ -177,11 +188,13 @@ function suppressAnnotations(src: string, code: string): { at: number; end: numb
  * The kit ids that file-level suppressions in this Kotlin source name (`@file:Suppress("all")`, `@file:Suppress("IzzyDs")`,
  * …): the engine then keeps those kit rules off the whole file, so the file is missing from its analysed-files list for a
  * reason the stage can show. Empty when no file-level suppression names the kit.
+ * Only the kit's own qualifier counts here (`IzzyDs.` or `IzzyDs:`, after the `detekt` prefixes go): it decides the
+ * answer for a file the list lacks, so `Compose.DsRawValue` is not the kit (G02 of PR #123); markers keep the wider match.
  */
 export function kitFileSuppressions(src: string): string[] {
   const { code } = splitKotlin(src);
   const kit = { kotlin: [...KIT_SUPPRESSION_IDS], lint: [] };
-  return [...new Set(suppressAnnotations(src, code).filter((m) => m.fileLevel).flatMap((m) => matching(m.args, kit)))];
+  return [...new Set(suppressAnnotations(src, code).filter((m) => m.fileLevel).flatMap((m) => matching(m.args, kit, kotlinArg, KIT_QUALIFIED)))];
 }
 
 export function findKotlinSuppressions(file: string, src: string, ids: SuppressionIds): Finding[] {
@@ -204,7 +217,7 @@ export function findKotlinSuppressions(file: string, src: string, ids: Suppressi
   const found: { line: number; finding: Finding }[] = [];
 
   for (const m of suppressAnnotations(src, code)) {
-    const hits = matching(m.args, ids);
+    const hits = matching(m.args, ids, kotlinArg);
     if (hits.length === 0) continue;
     const line = lineOf(m.at);
     found.push({ line, finding: finding(file, line, src.slice(m.at, m.end), hits, reasonFor(line)) });

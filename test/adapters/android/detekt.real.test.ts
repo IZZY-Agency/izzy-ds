@@ -83,8 +83,8 @@ describe.skipIf(!('jars' in ready))(title, () => {
     if (args[0] === '-jar') after?.(args);
     return r;
   };
-  const check = (options: Record<string, unknown>, run: Runner, rulesJar: (e: Engine) => Promise<string> = async (e) => jars[e]) => {
-    const config = androidConfig({ platforms: { android: { level: 'strict', source: ['**/*.kt'], options } } });
+  const check = (options: Record<string, unknown>, run: Runner, rulesJar: (e: Engine) => Promise<string> = async (e) => jars[e], source = ['**/*.kt']) => {
+    const config = androidConfig({ platforms: { android: { level: 'strict', source, options } } });
     return runAndroidSource(
       { root, config, options: androidOptionsSchema.parse(options), registry, specs: [], tier: 'edit', scope: { all: true } },
       { run, env: process.env, rulesJar, trusted: async () => false },
@@ -213,6 +213,58 @@ describe.skipIf(!('jars' in ready))(title, () => {
     for (const f of forms) {
       expect({ f: f.name, markers: findKotlinSuppressions(f.name, f.src, ids).length }).toEqual({ f: f.name, markers: 1 });
       expect({ f: f.name, fileLevel: kitFileSuppressions(f.src).length > 0 }).toEqual({ f: f.name, fileLevel: f.fileLevel });
+    }
+  }, 300_000);
+
+  it('G03, G04: a raw string holding a quote, and trivia after a use-site target, on both engines', async () => {
+    // test inputs: each written at file level and at the declaration (with a use-site target where it needs one)
+    const rows: { name: string; src: string; fileLevel: boolean }[] = [
+      { name: 'G03File.kt', fileLevel: true, src: '// test input\n@file:Suppress("""Ds"RawValue""")\npackage demo\n\nval g03f = 13.dp\n' },
+      { name: 'G03Element.kt', fileLevel: false, src: '// test input\npackage demo\n\n@Suppress("""Ds"RawValue""")\nval g03e = 13.dp\n' },
+      { name: 'G03Prefix.kt', fileLevel: false, src: '// test input\npackage demo\n\n@Suppress("""detekt"."DsRawValue""")\nval g03p = 13.dp\n' },
+      { name: 'G04FileSpace.kt', fileLevel: true, src: '// test input\n@file: Suppress("DsRawValue")\npackage demo\n\nval g04a = 13.dp\n' },
+      { name: 'G04FileBeforeColon.kt', fileLevel: true, src: '// test input\n@file :Suppress("DsRawValue")\npackage demo\n\nval g04b = 13.dp\n' },
+      { name: 'G04FileNewline.kt', fileLevel: true, src: '// test input\n@file:\nSuppress("DsRawValue")\npackage demo\n\nval g04c = 13.dp\n' },
+      { name: 'G04FileComment.kt', fileLevel: true, src: '// test input\n@file: /* why */ Suppress("DsRawValue")\npackage demo\n\nval g04d = 13.dp\n' },
+      { name: 'G04FileGroup.kt', fileLevel: true, src: '// test input\n@file: /* why */ [Suppress("DsRawValue")]\npackage demo\n\nval g04e = 13.dp\n' },
+      { name: 'G04Property.kt', fileLevel: false, src: '// test input\npackage demo\n\n@property: Suppress("DsRawValue")\nval g04f = 13.dp\n' },
+      { name: 'G04PropertyComment.kt', fileLevel: false, src: '// test input\npackage demo\n\n@property:/* why */\nSuppress("DsRawValue")\nval g04g = 13.dp\n' },
+      { name: 'G04GetGroup.kt', fileLevel: false, src: '// test input\npackage demo\n\n@get: [Suppress("DsRawValue")]\nval g04h = 13.dp\n' },
+    ];
+    const dir = 'app/src/main/kotlin/trivia';
+    mkdirSync(path.join(root, dir), { recursive: true });
+    for (const f of rows) writeFileSync(path.join(root, dir, f.name), f.src);
+    const table: Record<string, unknown>[] = [];
+    for (const engine of ['v1', 'v2'] as const) {
+      const run = await direct(engine, rows.map((f) => `${dir}/${f.name}`), 'trivia');
+      for (const f of rows) {
+        const results = run.results.filter((x) => x.file === f.name).map((x) => x.rule);
+        table.push({ engine, file: f.name, results, listed: run.listed.includes(f.name) });
+      }
+    }
+    console.info(JSON.stringify(table));
+    // Both engines strip `detekt[.:]`, then every `"`, from the argument's source text: a quote inside a raw string is
+    // dropped, and one between `detekt` and `.` keeps the prefix (G03Prefix is not suppressed). Kotlin's trivia after a
+    // use-site target (or before its colon) changes nothing for either engine (G04).
+    for (const engine of ['v1', 'v2'] as const) {
+      for (const f of rows) {
+        const honoured = f.name !== 'G03Prefix.kt';
+        expect(table).toContainEqual({ engine, file: f.name, results: honoured ? [] : ['DsRawValue'], listed: !(honoured && f.fileLevel) });
+      }
+    }
+    // the scanner reports each honoured one at its `@`, and only those, and knows the file-level ones keep the kit off
+    const ids = suppressionIds(androidOptionsSchema.parse({}));
+    for (const f of rows) {
+      const honoured = f.name !== 'G03Prefix.kt';
+      const markers = findKotlinSuppressions(f.name, f.src, ids);
+      expect({ f: f.name, markers: markers.map((m) => [m.line, m.snippet?.[0]]) }).toEqual({ f: f.name, markers: honoured ? [[f.src.slice(0, f.src.indexOf('@')).split('\n').length, '@']] : [] });
+      expect({ f: f.name, fileLevel: kitFileSuppressions(f.src).length > 0 }).toEqual({ f: f.name, fileLevel: honoured && f.fileLevel });
+    }
+    // and the stage answers fail for both kinds: a listed file by its marker, an omitted one by its file-level marker
+    const units = await check({}, recording([]), undefined, [`${dir}/G03Element.kt`, `${dir}/G04FileComment.kt`, `${dir}/G04GetGroup.kt`]);
+    for (const f of ['G03Element.kt', 'G04FileComment.kt', 'G04GetGroup.kt']) {
+      const u = units.find((x) => x.unit === `android:source:detekt:${dir}/${f}`);
+      expect({ f, outcome: u?.outcome, rules: [...new Set(u?.findings.map((x) => x.rule))] }).toEqual({ f, outcome: 'fail', rules: ['android/inline-suppression'] });
     }
   }, 300_000);
 
