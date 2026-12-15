@@ -12,13 +12,12 @@ import type { InstallContext, PlanStep } from '../../../core/seams.js';
 import { upsertBlock } from '../../../lifecycle/plan/blocks.js';
 import type { IosDeps } from '../deps.js';
 import { iosOptionsSchema, type IosOptions } from '../options.js';
-import { isIosSdk } from '../sdk.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
 import { IosInstallError } from './error.js';
-import { dictAt, groupPaths, idList, integrateXcodeProject, readPbx, str, type Pbx } from './pbxproj.js';
+import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, readPbx, resolveAppTarget, str, type Pbx } from './pbxproj.js';
 import type { PlistDict } from './plist.js';
 import { galleryStatesSwift, IOS_WORKFLOW_PATH, iosWorkflowYaml, projectSwiftlintYaml, TOOLS_PACKAGE_DIR, toolsPackageSwift } from './templates.js';
 
@@ -30,7 +29,6 @@ const KIT_PREFIX = 'native-dist/ios/IzzyDSTestKit/';
 const KIT_SWIFTLINT = '.izzy-ds/ios/swiftlint.yml';
 const STATES_FILE = 'IzzyGalleryStates.swift';
 const DESTINATION = 'generic/platform=iOS Simulator';
-const APPLICATION = 'com.apple.product-type.application';
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 type DerivedKeys = Pick<IosOptions, 'project' | 'scheme' | 'appTarget' | 'bundleId' | 'catalogBuilds' | 'snapshots'>;
@@ -56,28 +54,6 @@ async function readText(root: string, rel: string, maxBytes: number, advice: str
   } catch {
     throw new IosInstallError(rel, `is not UTF-8 text; ${advice}`);
   }
-}
-
-/** Debug build settings of a target or project (its configuration list's `Debug`). */
-function debugSettings(pbx: Pbx, owner: PlistDict | undefined): PlistDict | undefined {
-  const list = pbx.byId.get(str(owner, 'buildConfigurationList') ?? '');
-  const debug = idList(list, 'buildConfigurations').map((id) => pbx.byId.get(id)).find((c) => str(c, 'name') === 'Debug');
-  return dictAt(debug, 'buildSettings');
-}
-
-/** The project's iOS application targets: product type application whose effective Debug settings build for iOS (sdk.ts). */
-function appTargets(pbx: Pbx): { name: string; target: PlistDict }[] {
-  const out: { name: string; target: PlistDict }[] = [];
-  const projectSettings = debugSettings(pbx, pbx.project);
-  for (const id of idList(pbx.project, 'targets')) {
-    const target = pbx.byId.get(id);
-    if (str(target, 'isa') !== 'PBXNativeTarget' || str(target, 'productType') !== APPLICATION) continue;
-    const own = debugSettings(pbx, target);
-    const effective = (key: string) => str(own, key) ?? str(projectSettings, key);
-    const name = str(target, 'name');
-    if (isIosSdk(effective('SDKROOT'), effective('SUPPORTED_PLATFORMS')) && name !== undefined) out.push({ name, target: target! });
-  }
-  return out;
 }
 
 async function findProjects(root: string): Promise<string[]> {
@@ -127,7 +103,7 @@ const refuse = (key: string, why: string) => new IosInstallError(undefined, `${w
  * merged as `{ ...derived, ...current.options }`. Values the config already sets are used in place of derived ones.
  */
 export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>, current: PlatformConfig | undefined, deps: IosDeps): Promise<{
-  options: IosOptions; entryFile: string; patch: Patch;
+  options: IosOptions; appTargetId: string; entryFile: string; patch: Patch;
 }> {
   void deps; // spawns nothing: the checker is asked only by the entry step
   const given = isObj(current?.options) ? current.options : {};
@@ -139,7 +115,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     const found: { project: string; pbx: Pbx }[] = [];
     for (const p of await findProjects(root)) {
       const pbx = await readProject(root, p);
-      if (appTargets(pbx).length > 0) found.push({ project: p, pbx });
+      if (iosAppTargets(pbx).length > 0) found.push({ project: p, pbx });
     }
     if (found.length !== 1) {
       throw refuse('project', found.length === 0 ? 'no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target' : `several Xcode projects have an iOS application target (${found.map((f) => f.project).join(', ')})`);
@@ -147,13 +123,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     project = found[0]!.project;
   }
   const pbx = await readProject(root, project);
-  const apps = appTargets(pbx);
-  const appTarget = text('appTarget') ?? (apps.length === 1 ? apps[0]!.name : undefined);
-  if (appTarget === undefined) {
-    throw refuse('appTarget', apps.length === 0 ? `${project} has no iOS application target` : `${project} has several iOS application targets (${apps.map((a) => a.name).join(', ')})`);
-  }
-  const target = idList(pbx.project, 'targets').map((id) => pbx.byId.get(id)).find((t) => str(t, 'isa') === 'PBXNativeTarget' && str(t, 'name') === appTarget);
-  if (target === undefined) throw refuse('appTarget', `${project} has no target named ${JSON.stringify(appTarget)}`);
+  const { id: appTargetId, name: appTarget, target } = resolveAppTarget(pbx, text('appTarget'));
 
   const scheme = text('scheme') ?? appTarget;
   if (text('scheme') === undefined && (scheme.startsWith('-') || CONTROL.test(scheme))) {
@@ -189,7 +159,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     }
     patch.options = merged;
   }
-  return { options: (valid ? given : derived) as IosOptions, entryFile, patch };
+  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, patch };
 }
 
 /** The kit's test kit files, checked against the package's native manifest, each as [package path, text]. */
@@ -275,7 +245,7 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   }
   const statesFile = under(path.posix.dirname(derived.entryFile), STATES_FILE);
   const after = integrateXcodeProject(pbxText, {
-    project: options.project, appTarget: options.appTarget, projectDir, testKitDir: options.testKit, tokensDir: tokensPackageDir(config, brand), statesFile,
+    project: options.project, appTarget: options.appTarget, appTargetId: derived.appTargetId, projectDir, testKitDir: options.testKit, tokensDir: tokensPackageDir(config, brand), statesFile,
   });
   if (after !== null) {
     steps.push({

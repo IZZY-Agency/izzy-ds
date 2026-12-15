@@ -150,6 +150,24 @@ describe('integrateXcodeProject', () => {
     expect(() => integrateXcodeProject(fixture('sync'), plan({ appTarget: 'Nope' }))).toThrow(/platforms\.ios\.options\.appTarget/);
   });
 
+  // test input: first-target's framework renamed to the app's name, so two targets are named FixtureApp, the framework first
+  const sameName = () => fixture('first-target', 'Fixture').replace('name = FixtureKit;', 'name = FixtureApp;');
+
+  it('H03: two targets with one name: the edit goes to the iOS application, never the framework listed first', () => {
+    const after = integrateXcodeProject(sameName(), plan({ project: 'Fixture.xcodeproj' }))!;
+    const o = objects(after);
+    const [kit, app] = ofIsa(o, 'PBXNativeTarget').map(([, v]) => v).sort((a) => (a.productType === 'com.apple.product-type.framework' ? -1 : 1));
+    expect(kit!.packageProductDependencies ?? []).toEqual([]);
+    expect((app!.packageProductDependencies as string[]).map((id) => o[id]!.productName)).toEqual(['IzzyDSGallery', 'DSTokens']);
+  });
+
+  it('H03: an appTarget that names no iOS application, or an id that is not the resolved app, is refused naming the option', () => {
+    expect(() => integrateXcodeProject(fixture('first-target', 'Fixture'), plan({ project: 'Fixture.xcodeproj', appTarget: 'FixtureKit' }))).toThrow(/platforms\.ios\.options\.appTarget/);
+    expect(() => integrateXcodeProject(sameName(), plan({ project: 'Fixture.xcodeproj', appTargetId: 'E10000000000000000000020' }))).toThrow(/platforms\.ios\.options\.appTarget/);
+    const twoApps = sameName().replace('com.apple.product-type.framework', 'com.apple.product-type.application');
+    expect(() => integrateXcodeProject(twoApps, plan({ project: 'Fixture.xcodeproj' }))).toThrow(/several iOS application targets.*platforms\.ios\.options\.appTarget/s);
+  });
+
   it('refuses a file it can\'t read, naming the file, the line and what to add by hand', () => {
     const bad = fixture('sync').replace('path = FixtureApp;', 'path = "Fixture\\351App";');
     let err: unknown;

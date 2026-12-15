@@ -182,6 +182,25 @@ describe('deriveIosConfig', () => {
     expect((err as Error).message).toContain('platforms.ios.options.project');
   });
 
+  it('H03: a framework sharing the app target\'s name: derive picks the iOS application by its id', async () => {
+    const root = fixtureRepo('first-target');
+    const pbx = path.join(root, 'Fixture.xcodeproj/project.pbxproj');
+    writeFileSync(pbx, readFileSync(pbx, 'utf8').replace('name = FixtureKit;', 'name = FixtureApp;')); // test input
+    const { exec } = tools();
+    const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
+    expect(got.options.appTarget).toBe('FixtureApp');
+    expect(got.appTargetId).not.toBe('E10000000000000000000020');
+    expect(got.entryFile).toBe('FixtureApp/FixtureAppApp.swift');
+  });
+
+  it('H03: an explicit appTarget naming a framework is refused, naming appTarget', async () => {
+    const { exec } = tools();
+    const current = { level: 'observe' as const, gaps: [], source: [], generated: [], components: [], galleries: [], translations: [], options: { ...SYNC_OPTIONS, project: 'Fixture.xcodeproj', appTarget: 'FixtureKit' } };
+    const err = await deriveIosConfig(fixtureRepo('first-target'), { role: 'both' }, current, deps(exec)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toMatch(/FixtureKit.*platforms\.ios\.options\.appTarget/s);
+  });
+
   it('refuses two application targets, naming appTarget', async () => {
     const root = fixtureRepo('first-target');
     const pbx = path.join(root, 'Fixture.xcodeproj/project.pbxproj');

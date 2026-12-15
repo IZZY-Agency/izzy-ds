@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { isIosSdk } from '../sdk.js';
 import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IosInstallError } from './error.js';
 import { readPlist, type PlistDict, type PlistNode } from './plist.js';
@@ -18,8 +19,11 @@ export const SWIFTLINT_PLUGIN_PRODUCT = 'plugin:SwiftLintBuildToolPlugin';
 export const GALLERY_PRODUCT = 'IzzyDSGallery';
 export const TOKENS_PRODUCT = 'DSTokens';
 
-/** Repo-relative paths, except `appTarget` (a target name). `project` is the `.xcodeproj` the edit is for. */
-export interface PbxIntegration { project: string; appTarget: string; projectDir: string; testKitDir: string; tokensDir: string; statesFile: string }
+/**
+ * Repo-relative paths, except `appTarget` (a target name) and `appTargetId` (its object id, when the caller resolved it
+ * already: it must be the target resolveAppTarget gives). `project` is the `.xcodeproj` the edit is for.
+ */
+export interface PbxIntegration { project: string; appTarget: string; appTargetId?: string; projectDir: string; testKitDir: string; tokensDir: string; statesFile: string }
 
 export interface Pbx { text: string; file: string; root: PlistDict; objects: PlistDict; byId: ReadonlyMap<string, PlistDict>; project: PlistDict; projectId: string }
 
@@ -47,6 +51,48 @@ export function readPbx(text: string, file: string): Pbx {
   const project = byId.get(rootObject);
   if (str(project, 'isa') !== 'PBXProject') throw new IosInstallError(file, `its root object ${rootObject} is not a PBXProject`);
   return { text, file, root, objects, byId, project: project!, projectId: rootObject };
+}
+
+const APPLICATION = 'com.apple.product-type.application';
+const APP_TARGET_OPTION = 'platforms.ios.options.appTarget';
+
+/** Debug build settings of a target or project (its configuration list's `Debug`). */
+export function debugSettings(pbx: Pbx, owner: PlistDict | undefined): PlistDict | undefined {
+  const list = pbx.byId.get(str(owner, 'buildConfigurationList') ?? '');
+  const debug = idList(list, 'buildConfigurations').map((id) => pbx.byId.get(id)).find((c) => str(c, 'name') === 'Debug');
+  return dictAt(debug, 'buildSettings');
+}
+
+export interface AppTarget { id: string; name: string; target: PlistDict }
+
+/** The project's iOS application targets: product type application whose effective Debug settings build for iOS (sdk.ts). */
+export function iosAppTargets(pbx: Pbx): AppTarget[] {
+  const out: AppTarget[] = [];
+  const projectSettings = debugSettings(pbx, pbx.project);
+  for (const id of idList(pbx.project, 'targets')) {
+    const target = pbx.byId.get(id);
+    if (str(target, 'isa') !== 'PBXNativeTarget' || str(target, 'productType') !== APPLICATION) continue;
+    const own = debugSettings(pbx, target);
+    const effective = (key: string) => str(own, key) ?? str(projectSettings, key);
+    const name = str(target, 'name');
+    if (isIosSdk(effective('SDKROOT'), effective('SUPPORTED_PLATFORMS')) && name !== undefined) out.push({ id, name, target: target! });
+  }
+  return out;
+}
+
+/**
+ * The one iOS application target, by its object id (review H03): the only one when `name` is not given, else the only
+ * one of that name (a framework or a macOS app of the same name is never it). Anything else is an IosInstallError
+ * naming platforms.ios.options.appTarget; `id`, when given, must be the target this rule picks.
+ */
+export function resolveAppTarget(pbx: Pbx, name: string | undefined, id?: string): AppTarget {
+  const apps = iosAppTargets(pbx);
+  const named = name === undefined ? apps : apps.filter((a) => a.name === name);
+  const where = name === undefined ? '' : ` named ${JSON.stringify(name)}`;
+  if (named.length === 0) throw new IosInstallError(pbx.file, `it has no iOS application target${where}: set ${APP_TARGET_OPTION} to the app's target`);
+  if (named.length > 1) throw new IosInstallError(pbx.file, `it has several iOS application targets${where} (${named.map((a) => `${a.name} ${a.id}`).join(', ')}): set ${APP_TARGET_OPTION} to the app's target, or rename one`);
+  if (id !== undefined && named[0]!.id !== id) throw new IosInstallError(pbx.file, `the target ${id} is not the iOS application target${where}: set ${APP_TARGET_OPTION} to the app's target`);
+  return named[0]!;
 }
 
 /**
@@ -115,9 +161,7 @@ function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Ad
   };
   const isa = (id: string) => str(pbx.byId.get(id), 'isa');
 
-  const targetId = idList(pbx.project, 'targets').find((t) => isa(t) === 'PBXNativeTarget' && str(pbx.byId.get(t), 'name') === i.appTarget);
-  if (targetId === undefined) throw fail(`it has no target named ${JSON.stringify(i.appTarget)}: set platforms.ios.options.appTarget to the app's target`);
-  const target = pbx.byId.get(targetId)!;
+  const { id: targetId, target } = resolveAppTarget(pbx, i.appTarget, i.appTargetId);
   const phase = (kind: string): string => {
     const id = idList(target, 'buildPhases').find((p) => isa(p) === kind);
     if (id === undefined) throw fail(`the target ${i.appTarget} has no ${kind}; ${manualSteps(i)}`);
