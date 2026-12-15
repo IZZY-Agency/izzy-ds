@@ -98,6 +98,9 @@ export interface InstallContext {
   root: string;
   config: Config;
   mode: 'init' | 'adopt';
+  // the paths of the plan's steps the caller keeps; absent: all of them. An adapter may leave out checks that only the
+  // other steps need.
+  only?: readonly string[];
   packageManager: PackageManager;
   // repo-relative path -> contents of every file earlier steps of the SAME plan will create or replace (Plan 3 fills it);
   // installers read a planned file here before disk, e.g. a consumer's synced .izzy-ds/home/** or a home's freshly

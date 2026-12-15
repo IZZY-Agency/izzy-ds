@@ -358,6 +358,17 @@ describe('adopt --level', { timeout: SLOW }, () => {
       expect(plan.steps.map((s) => ('path' in s ? `${s.kind}:${s.path}` : s.kind))).toEqual([`integrate:${CONFIG_PATH}`]);
     });
 
+    // ruling 2 (2026-12-15): the raise tells the adapter it keeps the kit's SwiftLint config alone, so the iOS adapter
+    // leaves out the Xcode refusal its xcodebuild run would need (test/adapters/ios/install/steps.test.ts)
+    it('tells the adapter which steps it keeps: the SwiftLint config alone', async () => {
+      const r = repo({ [CONFIG_PATH]: configText({ ios: 'strict' }), [SWIFTLINT]: swiftlintYaml('error') });
+      await saveManifest(r.root, { version: 1, kit: VERSION, files: { [SWIFTLINT]: { digest: sha256(swiftlintYaml('error')), source: null } }, blocks: {} });
+      const only: unknown[] = [];
+      const adapter = stub('ios', { installSteps: (ctx) => (only.push(ctx.only), []) });
+      await planLevelChange(r.root, { scope: 'ios', to: 'baseline', reason: REASON, date: DATE }, { adapters: [adapter], env: r.env, createdAt: NOW });
+      expect(only).toEqual([[SWIFTLINT]]);
+    });
+
     it('replaces the kit file with the warning severity when lowering from strict', async () => {
       const r = repo({ [CONFIG_PATH]: configText({ ios: 'strict' }), [SWIFTLINT]: swiftlintYaml('error') });
       await saveManifest(r.root, { version: 1, kit: VERSION, files: { [SWIFTLINT]: { digest: sha256(swiftlintYaml('error')), source: null } }, blocks: {} });

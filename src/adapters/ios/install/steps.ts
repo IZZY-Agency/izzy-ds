@@ -19,6 +19,7 @@ import type { IosDeps } from '../deps.js';
 import { DEFAULT_TEST_KIT, iosOptionsSchema, operand, type IosOptions } from '../options.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
+import { IosToolError, resolveDeveloperDir } from '../toolchain.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
 import { IosInstallError } from './error.js';
@@ -456,5 +457,18 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   const ignore = (await disk('.gitignore')) ?? '';
   const block = `${TOOLS_PACKAGE_DIR}/.build/\n${options.testKit}/.build/\n`;
   if (upsertBlock(ignore, '.gitignore', 'izzy-ds-ios', block) !== ignore) steps.push({ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-ios', block });
+  // 10. a full Xcode, on macOS. Setup runs xcodebuild (5a), so without one its apply would stop at that run and roll
+  // back: it refuses now, at plan time. Update refuses too, without looking at what is left of its plan (it drops the runs
+  // when no file step is left): its pins move for all platforms together, and its runs have to finish on that machine.
+  // Last, so a refusal of the project itself (one no Xcode cures) comes first. A caller that sets `only` keeps no run (a
+  // run has no path), so a level change doesn't need Xcode. Off macOS the entry step (7) refused already.
+  if (ctx.only === undefined && deps.os === 'darwin') {
+    try {
+      await resolveDeveloperDir(options, deps);
+    } catch (err) {
+      if (!(err instanceof IosToolError)) throw err;
+      throw new IosInstallError(undefined, `izzy-ds sets up and updates an iOS app only on a Mac with a full Xcode, where the plan's runs can finish (xcodebuild resolves the app's Swift packages): ${err.message}`);
+    }
+  }
   return steps;
 }

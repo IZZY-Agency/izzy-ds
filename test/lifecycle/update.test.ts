@@ -12,6 +12,8 @@ import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { previewSteps, updateCommand } from '../../src/cli/commands/update.js';
 import { buildProgram } from '../../src/cli/program.js';
 import { adapters as registeredAdapters } from '../../src/adapters/index.js';
+import { iosAdapter } from '../../src/adapters/ios/index.js';
+import { iosInstallSteps } from '../../src/adapters/ios/install/steps.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { loadCompat } from '../../src/core/compat.js';
@@ -36,7 +38,9 @@ import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { fakeIO } from '../support/repo.js';
+import { fakeXcode } from '../adapters/ios/source/support.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
+import { iosWithoutXcode, macWithoutXcode, xcodeMessage } from './helpers/ios-without-xcode.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 import { readTreeAndFolders } from './helpers/tree.js';
 
@@ -764,5 +768,28 @@ describe('update, review 1', { timeout: SLOW }, () => {
         note: `${CODEX}: the izzy-ds hook is kept as it is, so update doesn't change its command; set it by hand to ${fields}`,
       });
     }
+  });
+});
+
+// Ruling 2 (2026-12-15, as corrected): an update of a repository with an iOS app needs a Mac with a full Xcode, because its
+// pins move for all platforms together and its runs have to finish on that machine; so it refuses at plan time without
+// one, like setup, whatever is left of the plan (runsNeedFileSteps may drop the runs).
+describe('update of an iOS app on a Mac without a full Xcode', { timeout: SLOW }, () => {
+  it('refuses at plan time with the developer-dir message, writing nothing', async () => {
+    // the labelled install fixture as the app, set up on a Mac with an Xcode (test input: support.ts's fake one)
+    const app = path.join(import.meta.dirname, '../fixtures/ios/install/classic');
+    const files: Record<string, string> = {};
+    for (const rel of fs.readdirSync(app, { recursive: true, encoding: 'utf8' })) {
+      if (fs.statSync(path.join(app, rel)).isFile()) files[`apps/ios/${rel.split(path.sep).join('/')}`] = read(app, rel);
+    }
+    const withXcode: Adapter = { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, { ...macWithoutXcode(), env: { PATH: '/usr/bin', DEVELOPER_DIR: fakeXcode() } }) };
+    const r = await setUp({ files, adapters: [webStub(), withXcode] });
+    const before = await treeDigest(r.root);
+    const e: unknown = await planUpdate(r.root, { createdAt: LATER }, { adapters: [webStub(), iosWithoutXcode()], pkgRoot: r.pkg, env: r.env }).then(() => null, (err: unknown) => err);
+    expect(e).toBeInstanceOf(PlanError);
+    expect((e as PlanError).message).toMatch(/^ios: /);
+    expect((e as PlanError).message).toContain('sets up and updates an iOS app only on a Mac with a full Xcode');
+    expect((e as PlanError).message).toContain(await xcodeMessage());
+    expect(await treeDigest(r.root)).toBe(before);
   });
 });

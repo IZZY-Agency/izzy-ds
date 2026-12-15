@@ -318,7 +318,7 @@ export async function planLevelChange(
     // no ios adapter registered (before Plan 5): the config step alone; the kit file, if any, follows on the next update
     if (ios !== undefined) {
       const { pm } = await packageInfo(root, config.packageDir);
-      const planned = await ios.installSteps({ root, config: next, mode: 'adopt', packageManager: pm, plannedFiles: await plannedContents(root, steps) });
+      const planned = await ios.installSteps({ root, config: next, mode: 'adopt', only: [SWIFTLINT_CONFIG_PATH], packageManager: pm, plannedFiles: await plannedContents(root, steps) });
       for (const s of planned) if (s.kind === 'create' && s.path === SWIFTLINT_CONFIG_PATH) steps.push(s);
     }
   }
