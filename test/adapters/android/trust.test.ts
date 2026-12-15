@@ -99,12 +99,22 @@ describe('androidTrustResolver', () => {
 });
 
 describe('javaHomeFiles', () => {
-  it('skips a link that stays inside the home (it resolves to a file already listed)', async () => {
+  it('lists a link to a file inside the home under its own path (the store records where it resolves)', async () => {
     const home = fakeJdk();
     fs.symlinkSync('modules', path.join(home, 'lib/alias'));
     const files = (await javaHomeFiles(home, '/repo')).map((e) => e.path);
-    expect(files).not.toContain(`${home}/lib/alias`);
+    expect(files).toContain(`${home}/lib/alias`);
     expect(files).toContain(`${home}/lib/modules`);
+  });
+
+  it('walks a link to a folder inside the home under its own path, and stops at a cycle', async () => {
+    const home = fakeJdk();
+    fs.symlinkSync('server', path.join(home, 'lib/vm'));
+    fs.symlinkSync('..', path.join(home, 'lib/up')); // test input: a link back to the home itself
+    const files = (await javaHomeFiles(home, '/repo')).map((e) => e.path);
+    expect(files).toContain(`${home}/lib/vm/libjvm.so`);
+    expect(files).toContain(`${home}/lib/server/libjvm.so`);
+    expect(files.filter((f) => f.includes('/up/'))).toEqual([]);
   });
 
   it('refuses a link that leaves the home, an unreadable folder, the root folder and a home that holds the repository', async () => {
@@ -161,6 +171,18 @@ describe('the trust store over the JDK set', () => {
     fs.rmSync(path.join(jdk, 'lib/planted.so'));
     expect((await verifyTrust(root, env)).trusted).toBe(true);
     fs.rmSync(path.join(jdk, 'lib/modules'));
+    expect((await verifyTrust(root, env)).trusted).toBe(false);
+  });
+
+  it('an alias moved between two unchanged files makes the repository untrusted', async () => {
+    const jdk = fakeJdk();
+    fs.symlinkSync('modules', path.join(jdk, 'lib/alias'));
+    const { root, env } = installed();
+    trustExecutables.push(async () => javaHomeFiles(jdk, root));
+    await recordTrust(await computeTrustSnapshot(root), '2026-12-15T10:00:00.000Z', env);
+    expect(await verifyTrust(root, env)).toEqual({ trusted: true, reasons: [] });
+    fs.rmSync(path.join(jdk, 'lib/alias'));
+    fs.symlinkSync('server/libjvm.so', path.join(jdk, 'lib/alias'));
     expect((await verifyTrust(root, env)).trusted).toBe(false);
   });
 
