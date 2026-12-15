@@ -5,7 +5,15 @@ import { readFileSync } from 'node:fs';
 import { parse } from '@bacons/xcode/json';
 import { describe, expect, it } from 'vitest';
 import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
-import { integrateXcodeProject, SWIFTLINT_PLUGINS_URL, type PbxIntegration } from '../../../../src/adapters/ios/install/pbxproj.js';
+import { integrateXcodeProject as integrateRaw, SWIFTLINT_PLUGINS_URL, type PbxIntegration } from '../../../../src/adapters/ios/install/pbxproj.js';
+import { expectPlutilAccepts, onMac } from './plutil.js';
+
+/** The edit, and on macOS Apple's reader on every edited result (review H01, H21). */
+function integrateXcodeProject(text: string, i: PbxIntegration): string | null {
+  const after = integrateRaw(text, i);
+  if (after !== null && onMac) expectPlutilAccepts(after);
+  return after;
+}
 
 type Obj = Record<string, unknown> & { isa: string };
 const FIX = 'test/fixtures/ios/install';
@@ -181,4 +189,75 @@ describe('integrateXcodeProject', () => {
     expect((err as Error).message).toMatch(/line \d+/);
     expect((err as Error).message).toMatch(/by hand.*IzzyDSGallery.*DSTokens.*SwiftLintPlugins/s);
   });
+
+  const SYNC = () => fixture('sync');
+  const refusal = (text: string, over: Partial<PbxIntegration> = {}): IosInstallError => {
+    try {
+      integrateXcodeProject(text, plan(over));
+    } catch (err) {
+      expect(err).toBeInstanceOf(IosInstallError);
+      return err as IosInstallError;
+    }
+    throw new Error('expected a refusal');
+  };
+  const BY_HAND_LINES = /by hand.*IzzyDSGallery.*DSTokens.*SwiftLintPlugins/s;
+
+  it('H01: an array it must extend whose last item has no comma is refused, naming the array and the line', () => {
+    // test input: remote-url with Xcode's comma after the last package reference removed (plutil accepts that file)
+    const text = fixture('remote-url').replace('XCRemoteSwiftPackageReference "KeychainAccess" */,\n\t\t\t);', 'XCRemoteSwiftPackageReference "KeychainAccess" */\n\t\t\t);');
+    const err = refusal(text);
+    expect(err.message).toMatch(/packageReferences.*line 97/s);
+    expect(err.message).toMatch(BY_HAND_LINES);
+  });
+
+  it('H02: an inline array that holds only whitespace is written out; one with a comment or items is refused', () => {
+    const blank = SYNC().replace('dependencies = (\n\t\t\t);', 'dependencies = ( );');
+    expect(integrateXcodeProject(blank, plan())).toContain('dependencies = (\n\t\t\t\t');
+    for (const inline of ['( /* keep this note */ )', '( A10000000000000000000099 /* note */ )', '()']) {
+      const text = SYNC().replace('packageProductDependencies = (\n\t\t\t);', `packageProductDependencies = ${inline};`);
+      if (inline === '()') {
+        expect(integrateXcodeProject(text, plan())).toContain('packageProductDependencies = (\n');
+        continue;
+      }
+      const err = refusal(text);
+      expect(err.message, inline).toMatch(/packageProductDependencies.*FixtureApp.*on one line/s);
+      expect(err.message).toMatch(BY_HAND_LINES);
+    }
+  });
+
+  // test input: a second, empty Frameworks phase listed before the app's own
+  const secondFrameworks = (text: string) =>
+    text
+      .replace('/* End PBXFrameworksBuildPhase section */', '\t\tA100000000000000000000F6 /* Frameworks */ = {\n\t\t\tisa = PBXFrameworksBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n\t\t\t);\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t};\n/* End PBXFrameworksBuildPhase section */')
+      .replace('\t\t\t\tA10000000000000000000005 /* Sources */,\n', '\t\t\t\tA10000000000000000000005 /* Sources */,\n\t\t\t\tA100000000000000000000F6 /* Frameworks */,\n');
+
+  it('H06: a link in any Frameworks phase counts; adding one with several Frameworks phases is refused', () => {
+    expect(integrateXcodeProject(secondFrameworks(integrateRaw(SYNC(), plan())!), plan())).toBeNull();
+    const err = refusal(secondFrameworks(SYNC()));
+    expect(err.message).toMatch(/FixtureApp has several PBXFrameworksBuildPhases/s);
+    expect(err.message).toMatch(BY_HAND_LINES);
+  });
+
+  it('H06: adding the states file to a target with several Sources phases is refused', () => {
+    const c = fixture('classic');
+    const id = /(\w{24}) \/\* Sources \*\/ = \{/.exec(c)![1]!;
+    const text = c.replace(`\t\t\t\t${id} /* Sources */,\n`, `\t\t\t\t${id} /* Sources */,\n\t\t\t\t${id} /* Sources */,\n`);
+    expect(refusal(text).message).toMatch(/FixtureApp has several PBXSourcesBuildPhases.*by hand/s);
+  });
+
+  it('H22: a target written on one line is refused with the by-hand lines, naming the target', () => {
+    const start = SYNC().indexOf('\t\tA10000000000000000000001 /* FixtureApp */ = {');
+    const end = SYNC().indexOf('/* End PBXNativeTarget section */');
+    const oneLine = SYNC().slice(0, start) + `\t\t${SYNC().slice(start, end).replace(/\n\t*/g, ' ').trim()}\n` + SYNC().slice(end);
+    const err = refusal(oneLine);
+    expect(err.message).toMatch(/target FixtureApp.*one line/s);
+    expect(err.message).toMatch(BY_HAND_LINES);
+  });
+
+  it('H22: a key that is not a list is refused with the by-hand lines, naming the target', () => {
+    const err = refusal(SYNC().replace('packageProductDependencies = (\n\t\t\t);', 'packageProductDependencies = none;'));
+    expect(err.message).toMatch(/packageProductDependencies.*target FixtureApp.*not a list/s);
+    expect(err.message).toMatch(BY_HAND_LINES);
+  });
 });
+

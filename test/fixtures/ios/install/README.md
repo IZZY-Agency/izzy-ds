@@ -34,3 +34,13 @@ Each project was then checked with Xcode 27.0 (27A266a) on a copy in a scratch f
 lists the targets, the `Debug` and `Release` configurations and the schemes, and leaves `project.pbxproj` byte for byte
 unchanged. `remote-url/` resolved KeychainAccess 4.2.2 from GitHub for that check. The kit's reader and
 @bacons/xcode's `parse` read each one to the same graph (`test/adapters/ios/install/plist.test.ts`).
+
+## Who wrote them, and what judges them
+
+None of these files was saved by Xcode itself: the library (`@bacons/xcode`'s `build`) wrote each one in Xcode's layout,
+and the edits above were made by the script. A file the library and the kit's reader both accept could still share
+their mistakes, so Apple's own reader is the judge of the format (review H21): on macOS, `plist.test.ts` asks `plutil`
+(`-convert xml1`, `test/adapters/ios/install/plutil.ts`) about every project file in the repository and about
+hand-edited inputs (a comma-less last item, a missing separator, comments in odd places), and requires the same accept
+or refuse, and the same graph, as the kit's reader; `pbxproj.test.ts` requires every edited result to pass `plutil`
+too. A fixture saved by Xcode itself needs Xcode's window, which no worker can drive: it is asked of the owner.

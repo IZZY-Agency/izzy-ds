@@ -4,8 +4,8 @@
 // the splice and its check all read through it. A project file is untrusted input: one pass, no backtracking (each
 // character is looked at a bounded number of times), nesting at most MAX_PLIST_DEPTH, and every refusal is an
 // IosInstallError naming the file and the line. The grammar is @bacons/xcode's (its `parse` is the oracle of the
-// differential test): dictionaries, arrays with optional commas, bare and quoted strings, `//` and `/* */` comments,
-// `<hex>` data. One difference: an octal escape of 0x80 or more names a NeXTSTEP-encoded character, which Xcode does not
+// differential test), except that array items need their commas, as plutil requires (the last one optional):
+// dictionaries, arrays, bare and quoted strings, `//` and `/* */` comments, `<hex>` data. One difference: an octal escape of 0x80 or more names a NeXTSTEP-encoded character, which Xcode does not
 // write (it writes UTF-8); it is refused, never guessed.
 import { IosInstallError } from './error.js';
 
@@ -14,7 +14,8 @@ export const MAX_PLIST_DEPTH = 64;
 export interface Span { start: number; end: number }
 export interface PlistString extends Span { kind: 'string'; value: string; quoted: boolean }
 export interface PlistData extends Span { kind: 'data'; hex: string }
-export interface PlistArray extends Span { kind: 'array'; items: PlistNode[] }
+/** `trailingComma`: the last item is followed by a comma (plutil allows it either way). */
+export interface PlistArray extends Span { kind: 'array'; items: PlistNode[]; trailingComma: boolean }
 /** `end` is just after the entry's ';'. */
 export interface PlistEntry { key: PlistString; value: PlistNode; end: number }
 export interface PlistDict extends Span { kind: 'dict'; entries: PlistEntry[]; byKey: ReadonlyMap<string, PlistEntry> }
@@ -128,16 +129,20 @@ export function readPlist(text: string, file: string): PlistDict {
   const array = (depth: number): PlistArray => {
     const start = pos++;
     const items: PlistNode[] = [];
+    let trailingComma = false;
     for (;;) {
       skip();
       if (pos >= text.length) atEnd(start, 'an array');
       if (text.charCodeAt(pos) === 41) break;
       items.push(value(depth));
       skip();
-      if (text.charCodeAt(pos) === 44) pos++;
+      // As plutil reads it (review H01): items are separated by commas, the last comma optional.
+      trailingComma = text.charCodeAt(pos) === 44;
+      if (trailingComma) pos++;
+      else if (pos < text.length && text.charCodeAt(pos) !== 41) fail(pos, `expected "," or ")" after an item of the array opened on line ${lineAt(text, start)}`);
     }
     pos++;
-    return { kind: 'array', items, start, end: pos };
+    return { kind: 'array', items, trailingComma, start, end: pos };
   };
 
   const dict = (depth: number): PlistDict => {

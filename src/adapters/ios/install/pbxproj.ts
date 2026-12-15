@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isIosSdk } from '../sdk.js';
 import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IosInstallError } from './error.js';
-import { readPlist, type PlistDict, type PlistNode } from './plist.js';
+import { readPlist, type PlistArray, type PlistDict, type PlistNode } from './plist.js';
 
 export const SWIFTLINT_PLUGINS_URL = 'https://github.com/SimplyDanny/SwiftLintPlugins';
 export const SWIFTLINT_PLUGIN_PRODUCT = 'plugin:SwiftLintBuildToolPlugin';
@@ -162,11 +162,15 @@ function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Ad
   const isa = (id: string) => str(pbx.byId.get(id), 'isa');
 
   const { id: targetId, target } = resolveAppTarget(pbx, i.appTarget, i.appTargetId);
+  // The target's phases of a kind (review H06): a link in any of them counts; one is added only when there is exactly one.
+  const phases = (kind: string): string[] => idList(target, 'buildPhases').filter((p) => isa(p) === kind);
   const phase = (kind: string): string => {
-    const id = idList(target, 'buildPhases').find((p) => isa(p) === kind);
-    if (id === undefined) throw fail(`the target ${i.appTarget} has no ${kind}; ${manualSteps(i)}`);
-    return id;
+    const all = phases(kind);
+    if (all.length === 0) throw fail(`the target ${i.appTarget} has no ${kind}; ${manualSteps(i)}`);
+    if (all.length > 1) throw fail(`the target ${i.appTarget} has several ${kind}s (${all.join(', ')}), so izzy-ds can't tell which one to add to; ${manualSteps(i)}`);
+    return all[0]!;
   };
+  const inPhases = (kind: string, field: string, ref: string) => phases(kind).some((ph) => idList(pbx.byId.get(ph), 'files').some((f) => str(pbx.byId.get(f), field) === ref));
 
   const refs = idList(pbx.project, 'packageReferences');
   const localRef = (dir: string): string => {
@@ -194,15 +198,14 @@ function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Ad
     ]);
 
   // Products linked into the app: a product dependency on the target and a build file in its Frameworks phase.
-  const frameworks = phase('PBXFrameworksBuildPhase');
   for (const [dir, name] of [[i.testKitDir, GALLERY_PRODUCT], [i.tokensDir, TOKENS_PRODUCT]] as const) {
     let dep = idList(target, 'packageProductDependencies').find((d) => isa(d) === 'XCSwiftPackageProductDependency' && str(pbx.byId.get(d), 'productName') === name);
     if (dep === undefined) {
       dep = productDep(localRef(dir), name);
       adds.push({ owner: targetId, key: 'packageProductDependencies', id: dep, comment: name });
     }
-    const linked = idList(pbx.byId.get(frameworks), 'files').some((f) => str(pbx.byId.get(f), 'productRef') === dep);
-    if (!linked) {
+    if (!inPhases('PBXFrameworksBuildPhase', 'productRef', dep)) {
+      const frameworks = phase('PBXFrameworksBuildPhase');
       const bf = create(`PBXBuildFile ${name} in Frameworks`, 'PBXBuildFile', `${name} in Frameworks`, [['productRef', { ref: dep, comment: name }]], true);
       adds.push({ owner: frameworks, key: 'files', id: bf, comment: `${name} in Frameworks` });
     }
@@ -237,8 +240,8 @@ function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Ad
       ], true);
       adds.push({ owner: group, key: 'children', id: ref, comment: name });
     }
-    const sources = phase('PBXSourcesBuildPhase');
-    if (!idList(pbx.byId.get(sources), 'files').some((f) => str(pbx.byId.get(f), 'fileRef') === ref)) {
+    if (!inPhases('PBXSourcesBuildPhase', 'fileRef', ref)) {
+      const sources = phase('PBXSourcesBuildPhase');
       const bf = create(`PBXBuildFile ${i.statesFile} in Sources`, 'PBXBuildFile', `${name} in Sources`, [['fileRef', { ref: ref!, comment: name }]], true);
       adds.push({ owner: sources, key: 'files', id: bf, comment: `${name} in Sources` });
     }
@@ -280,7 +283,9 @@ export function integrateXcodeProject(pbxproj: string, i: PbxIntegration): strin
   }
   const edit = planEdit(pbx, i);
   if (edit.objects.length === 0 && edit.adds.length === 0) return null;
-  const { text, replaced } = render(pbx, edit);
+  const { text, replaced } = render(pbx, edit, (message) => {
+    throw new IosInstallError(file, `${message}; ${manualSteps(i)}`);
+  }, (id) => ownerName(pbx, id, i.appTarget));
 
   // The check: the result reads as the old graph plus exactly the planned additions, and keeps the old lines in order.
   const refuse = (why: string): never => {
@@ -310,8 +315,21 @@ export function integrateXcodeProject(pbxproj: string, i: PbxIntegration): strin
   return text;
 }
 
-/** The edited text, and the old line numbers (0-based) the edit replaced (inline arrays made multi-line). */
-function render(pbx: Pbx, edit: { objects: NewObject[]; adds: Add[] }): { text: string; replaced: Set<number> } {
+/** What an object the edit adds to is, for a refusal (review H22): the target, its phase, the project or a group. */
+function ownerName(pbx: Pbx, id: string, appTarget: string): string {
+  const o = pbx.byId.get(id);
+  const kind = str(o, 'isa');
+  if (id === pbx.projectId) return 'the project';
+  if (kind === 'PBXNativeTarget') return `the target ${str(o, 'name') ?? id}`;
+  if (kind?.endsWith('BuildPhase')) return `the ${kind} ${id} of the target ${appTarget}`;
+  return `the ${kind ?? 'object'} ${id}${str(o, 'path') === undefined ? '' : ` (${str(o, 'path')})`}`;
+}
+
+/**
+ * The edited text, and the old line numbers (0-based) the edit replaced (whitespace-only inline arrays made
+ * multi-line). `refuse` throws for a shape the edit does not make (it adds the by-hand lines); `owner` names an object.
+ */
+function render(pbx: Pbx, edit: { objects: NewObject[]; adds: Add[] }, refuse: (message: string) => never, owner: (id: string) => string): { text: string; replaced: Set<number> } {
   const t = pbx.text;
   const eol = t.includes('\r\n') ? '\r\n' : '\n';
   const lineStart = (at: number) => t.lastIndexOf('\n', at - 1) + 1;
@@ -380,28 +398,32 @@ function render(pbx: Pbx, edit: { objects: NewObject[]; adds: Add[] }): { text: 
   for (const a of edit.adds) groups.set(`${a.owner}\0${a.key}`, [...(groups.get(`${a.owner}\0${a.key}`) ?? []), a]);
   for (const list of groups.values()) {
     const { owner: ownerId, key } = list[0]!;
-    const owner = pbx.byId.get(ownerId)!;
+    const ownerObj = pbx.byId.get(ownerId)!;
     const item = (indent: string, a: Add) => `${indent}${a.id} ${comment(a.comment)},${eol}`;
-    const entry = owner.byKey.get(key);
-    const keyIndent = indentAt(owner.entries[0]?.key.start ?? owner.start);
-    if (keyIndent === undefined) throw new IosInstallError(pbx.file, `the object ${ownerId} is written on one line, so izzy-ds can't add ${key} to it`);
+    const entry = ownerObj.byKey.get(key);
+    const keyIndent = indentAt(ownerObj.entries[0]?.key.start ?? ownerObj.start);
+    if (keyIndent === undefined) refuse(`${owner(ownerId)} is written on one line (line ${lineNo(ownerObj.start) + 1}), so izzy-ds can't add ${key} to it`);
     if (entry === undefined) {
-      const next = owner.entries.find((e) => e.key.value !== 'isa' && e.key.value > key);
-      const at = next === undefined ? nextLine(owner.entries[owner.entries.length - 1]!.end) : lineStart(next.key.start);
+      const next = ownerObj.entries.find((e) => e.key.value !== 'isa' && e.key.value > key);
+      const at = next === undefined ? nextLine(ownerObj.entries[ownerObj.entries.length - 1]!.end) : lineStart(next.key.start);
       edits.push({ at, end: -1, text: `${keyIndent}${key} = (${eol}${list.map((a) => item(keyIndent + unit, a)).join('')}${keyIndent});${eol}`, seq: seq++ });
       continue;
     }
-    if (entry.value.kind !== 'array') throw new IosInstallError(pbx.file, `the ${key} of ${ownerId} is not a list`);
-    const arr = entry.value;
+    if (entry.value.kind !== 'array') refuse(`the ${key} of ${owner(ownerId)} (line ${lineNo(entry.key.start) + 1}) is not a list`);
+    const arr = entry.value as PlistArray;
     const closeIndent = indentAt(arr.end - 1);
     if (closeIndent !== undefined) {
+      // The edit changes no existing line (review H01): a last item without its comma would need one.
+      const last = arr.items.at(-1);
+      if (last !== undefined && !arr.trailingComma) refuse(`the last item of the ${key} of ${owner(ownerId)} (line ${lineNo(last.start) + 1}) has no comma after it, so a new item can't be added without changing that line`);
       const itemIndent = (arr.items.length > 0 ? indentAt(arr.items[0]!.start) : undefined) ?? closeIndent + unit;
       edits.push({ at: lineStart(arr.end - 1), end: -1, text: list.map((a) => item(itemIndent, a)).join(''), seq: seq++ });
       continue;
     }
-    // An inline array: written out one item per line (the one change to an existing line).
-    const kept = arr.items.map((it, k) => t.slice(it.start, k + 1 < arr.items.length ? arr.items[k + 1]!.start : arr.end - 1).replace(/[\s,]*$/, ''));
-    const lines = [...kept.map((s) => `${keyIndent}${unit}${s},${eol}`), ...list.map((a) => item(keyIndent + unit, a))].join('');
+    // An inline array: written out one item per line (the one change to an existing line), only when nothing but
+    // whitespace is between its parentheses, so nothing can be dropped (review H02).
+    if (!/^\([ \t]*\)$/.test(t.slice(arr.start, arr.end))) refuse(`the ${key} of ${owner(ownerId)} is written on one line (line ${lineNo(arr.start) + 1}) with more than spaces in it`);
+    const lines = list.map((a) => item(keyIndent + unit, a)).join('');
     for (let l = lineNo(arr.start); l <= lineNo(arr.end); l++) replaced.add(l);
     edits.push({ at: arr.start, end: arr.end, text: `(${eol}${lines}${keyIndent})`, seq: seq++ });
   }

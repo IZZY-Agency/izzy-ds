@@ -8,6 +8,7 @@ import { parse } from '@bacons/xcode/json';
 import { describe, expect, it } from 'vitest';
 import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
 import { MAX_PLIST_DEPTH, readPlist, type PlistDict, type PlistNode } from '../../../../src/adapters/ios/install/plist.js';
+import { expectSameVerdict, onMac } from './plutil.js';
 
 const FILE = 'App.xcodeproj/project.pbxproj';
 const read = (text: string): PlistDict => readPlist(text, FILE);
@@ -85,6 +86,19 @@ describe('readPlist', () => {
     expect(failure('{\n\ta = (\n\t\tb,\n').message).toMatch(/line 4|end of the file/);
   });
 
+  it('H01: an array\'s items are separated by commas, the last comma optional, as plutil reads it', () => {
+    const items = (t: string) => {
+      const a = entry(read(t), 'a');
+      return a.kind === 'array' ? a.items.map((i) => (i.kind === 'string' ? i.value : null)) : null;
+    };
+    expect(items('{ a = ( x, y ); }')).toEqual(['x', 'y']);
+    expect(items('{ a = ( x, y, ); }')).toEqual(['x', 'y']);
+    expect(items('{ a = ( ); }')).toEqual([]);
+    expect(failure('{\n\ta = (\n\t\tx\n\t\ty\n\t);\n}').message).toMatch(/line 4.*expected "," or "\)"/);
+    expect(failure('{ a = ( , ); }').message).toMatch(/line 1/);
+    expect(failure('{ a = ( x,, y ); }').message).toMatch(/line 1/);
+  });
+
   it('refuses a key given twice in one dictionary', () => {
     expect(failure('{\n\ta = 1;\n\ta = 2;\n}').message).toMatch(/line 3.*"a".*twice/);
   });
@@ -120,5 +134,32 @@ describe('readPlist against @bacons/xcode (oracle)', () => {
   it.each(files)('reads %s as the oracle does', (file) => {
     const text = readFileSync(file, 'utf8');
     expect(plain(readPlist(text, file))).toEqual(parse(text));
+  });
+});
+
+// Apple's reader as the judge of the format (review H21): on every project file of the repository and on hand-edited
+// inputs, plutil and the kit's reader both accept with the same graph, or both refuse.
+describe.skipIf(!onMac)('readPlist against plutil (macOS)', () => {
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.pbxproj'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+  it.each(files)('%s: same verdict and graph', (file) => {
+    expect(expectSameVerdict(readFileSync(file, 'utf8'), file)).toBe(true);
+  });
+
+  // test inputs: hand-edited shapes
+  const sync = readFileSync('test/fixtures/ios/install/sync/FixtureApp.xcodeproj/project.pbxproj', 'utf8');
+  const lastItem = /(\t\t\t\t[0-9A-F]{24} \/\* [^*]+ \*\/),(\n\t\t\t\);)/;
+  it.each([
+    ['a comma-less last item', sync.replace(lastItem, '$1$2')],
+    ['a missing separator', sync.replace(lastItem, '$1 $1$2')],
+    ['a leading comma', '{ a = ( , x ); }'],
+    ['two commas', '{ a = ( x,, y ); }'],
+    ['a missing ";"', '{ a = b }'],
+    ['comments in odd places', '// head\n{ /* a */ a /* b */ = /* c */ ( /* d */ x /* e */ , // f\n y /* g */ ) /* h */ ; /* i */ }\n// tail'],
+    ['an empty inline array', '{ a = (); b = ( /* note */ ); }'],
+    ['quoted keys and single quotes', '{ "a b" = \'c d\'; e = "f\\"g"; }'],
+    ['the escapes Xcode writes and \\U', '{ a = "q\\"b\\\\c\\n\\t"; b = "\\U00e9t"; c = "\\101"; }'],
+    ['data', '{ a = <0fA1 2b>; }'],
+  ])('%s: same verdict and graph', (label, text) => {
+    expectSameVerdict(text, label);
   });
 });
