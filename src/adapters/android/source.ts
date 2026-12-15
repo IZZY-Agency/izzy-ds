@@ -36,7 +36,7 @@ import type { Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
 import { locateJava, probeJava, type JavaCandidate } from './java.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
-import { findingRuleId, lintRecordProblem, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
+import { findingMessage, findingRuleId, lintRecordProblem, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
 import { COMPOSE_LINTS_IDS, findKotlinSuppressions, findXmlSuppressions, kitFileSuppressions, suppressionIds } from './suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type Engine, type ExternalTool } from './tools.js';
 import { loadMaterialRoles, MATERIAL_ROLES_FILE } from './tokens/output.js';
@@ -560,7 +560,7 @@ const toFinding = (f: ToolFinding): Finding => ({
   rule: findingRuleId(f),
   scope: 'android',
   stage: 'source',
-  message: f.message,
+  message: findingMessage(f),
   file: f.file,
   ...(f.line === undefined ? {} : { line: f.line }),
   ...(f.symbol === undefined ? {} : { symbol: f.symbol }),

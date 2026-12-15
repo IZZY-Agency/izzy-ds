@@ -294,6 +294,15 @@ const IZZY_RULES: Record<string, string> = {
   'IzzyDs.DsHardcodedText': 'android/ds-hardcoded-text',
 };
 
+/** The message of a finding: the tool's own, and for Lint skipping the kit's Compose checks (an Android Gradle plugin whose
+ * Lint can't load them), the fact that they did not run and the ways out; the developer did not choose those checks. */
+export function findingMessage(f: ToolFinding): string {
+  if (f.tool === 'lint' && f.ruleId === 'ObsoleteLintCustomCheck' && f.message.includes('ComposeLintsIssueRegistry')) {
+    return `${f.message}\n\nThese are the kit's Compose lint checks (compose-lint-checks): they did not run. Use the Android Gradle plugin version the kit installs with, or set platforms.android.options.composeLints to false in .izzy-ds/config.json.`;
+  }
+  return f.message;
+}
+
 export function findingRuleId(f: ToolFinding): string {
   if (f.tool === 'lint') return `android/lint.${f.ruleId}`;
   const mapped = IZZY_RULES[f.ruleId];
