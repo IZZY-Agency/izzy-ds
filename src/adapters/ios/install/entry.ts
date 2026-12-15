@@ -6,7 +6,7 @@ import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { PlanStep } from '../../../core/seams.js';
-import { readBytesCapped, resolveInside } from '../../../core/safe-fs.js';
+import { isRepoPath, readBytesCapped, resolveInside } from '../../../core/safe-fs.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
 import { CHECKER_PROTOCOL, spawnChecker } from '../source/checker.js';
@@ -33,10 +33,12 @@ type EntryAnswer = z.infer<typeof answerSchema>;
 interface Candidate { file: string; bytes: Uint8Array; text: string }
 
 /**
- * Refuses a path any of whose components (below `root`) is a link: the edit must land in the file the plan names.
+ * Refuses a path that is not repo-relative (isRepoPath), or any of whose components (below `root`) is a link: the edit must land in the file the plan names.
  * `advice` ends the message (default: the two entry lines to add by hand).
  */
 export async function refuseLinks(root: string, rel: string, advice = BY_HAND): Promise<void> {
+  // Review H14: the path's form is checked before any file system call, so a path that leaves the repository is never walked.
+  if (!isRepoPath(rel)) throw new IosInstallError(rel === '' ? undefined : rel, `${JSON.stringify(rel)} is not a repo-relative path (no "..", ".", empty segment or absolute form), so izzy-ds doesn't read it; ${advice}`);
   const base = await resolveInside(root, '.');
   const parts = rel.split('/');
   for (let i = 1; i <= parts.length; i++) {
