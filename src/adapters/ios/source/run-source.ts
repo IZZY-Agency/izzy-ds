@@ -14,8 +14,9 @@
 // - at `pr` and `nightly`, the String Catalog gate's units (catalog/gate.ts), once per run, whatever the tools above
 //   gave: the gate reports its own refusals (no macOS, no Xcode, packages not resolved) as units in its own words.
 // At `edit` nothing else runs, and only SwiftLint and the checker are spawned (never xcode-select, xcodebuild or xcrun);
-// a developer dir the config names is refused there (one `ios:source:xcode` error), because the trust record can't hold
-// what SwiftLint loads from it (trust.ts).
+// a developer dir the config names is refused there unless DEVELOPER_DIR is set, because the trust record can't hold what
+// SwiftLint loads from it (trust.ts). Compat applies the same policy (toolchain.ts tierDeveloperDir), so `check` gives
+// one error, `ios:compat:xcode`, before this stage; the stage on its own gives `ios:source:xcode`.
 // Off macOS nothing is spawned: the stage reports itself `not-run`, as runCheck does for a darwin-only adapter.
 import { realpath } from 'node:fs/promises';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -24,7 +25,7 @@ import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { CATALOG_BUILD_UNIT, runCatalogGate } from '../catalog/gate.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
-import { IosToolError, resolveChecker, resolveDeveloperDir } from '../toolchain.js';
+import { IosToolError, resolveChecker, tierDeveloperDir } from '../toolchain.js';
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
 import { iosCopyUnits } from './copy.js';
 import { iosSourceFiles } from './files.js';
@@ -64,20 +65,6 @@ export function dedupe(checker: Finding[], swiftlint: Finding[]): Finding[] {
   });
 }
 
-/**
- * At `edit` the developer dir comes only from the environment or the default (Task 11 trust ruling; with the option set,
- * only from DEVELOPER_DIR, which the refusal below asks for): SwiftLint loads
- * sourcekitd from it, and what that loads from a developer dir the repository names can't be listed completely for the
- * trust record (trust.ts). The tiers the developer starts use the option as it is.
- */
-function editDeveloperDirRefused(dir: string): IosToolError {
-  return new IosToolError(
-    'xcode',
-    `platforms.ios.options.developerDir names ${dir}, which the edit tier doesn't use: SwiftLint loads Xcode's sourcekitd from it, and izzy-ds can't list everything that loads for this repository's trust record, so nothing was run; ` +
-      `set DEVELOPER_DIR in the environment to that Xcode's Contents/Developer folder instead (check at the pr and nightly tiers uses the option as it is)`,
-  );
-}
-
 async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   const files = await iosSourceFiles(ctx);
   const linkUnits = files.links.map((file) => errorUnit(`ios:source:${file}`, `${file} is a symbolic link or lies under one: izzy-ds does not follow links, so it is not checked; check the file at its real place instead`));
@@ -95,9 +82,8 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
     known = [...contextUnit, ...byUnit([...refusedUnits, ...linkUnits])];
     const ready = files.inScope.filter((f) => inputs.ready.has(f));
     const context = files.all.filter((f) => !inputs.refused.has(f));
-    // at edit the option is refused unless DEVELOPER_DIR is set, as the refusal advises; then DEVELOPER_DIR is used
-    if (ctx.tier === 'edit' && ctx.options.developerDir !== undefined && deps.env.DEVELOPER_DIR === undefined) throw editDeveloperDirRefused(ctx.options.developerDir);
-    const developerDir = await resolveDeveloperDir(ctx.tier === 'edit' ? { ...ctx.options, developerDir: undefined } : ctx.options, deps);
+    // the tier's developer dir: at edit the option is refused unless DEVELOPER_DIR is set, as the refusal advises (R03)
+    const developerDir = await tierDeveloperDir(ctx.options, deps, ctx.tier);
     const swiftlint = await pinnedSwiftLint(ctx.root, developerDir, deps);
     await resolveChecker(deps);
     const request = await checkerRequest(realRoot, { inScope: ready, all: context }, checkerRegistry(ctx), deps);

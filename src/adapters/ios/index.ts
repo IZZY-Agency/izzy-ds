@@ -4,7 +4,7 @@
 // adapter, and src/core/trust-executables.ts lists its trust resolver (trust.ts).
 import { defineAdapter } from '../../core/adapter.js';
 import { loadConfig } from '../../core/config.js';
-import { defaultIosDeps } from './deps.js';
+import { defaultIosDeps, type IosDeps } from './deps.js';
 import { detectIos } from './detect.js';
 import { iosInstallSteps } from './install/steps.js';
 import { iosOptionsSchema, iosOutputOptionsSchema, type IosOptions } from './options.js';
@@ -25,25 +25,31 @@ async function configuredOptions(root: string): Promise<IosOptions | null> {
   }
 }
 
-export const iosAdapter = defineAdapter<IosOptions>({
-  platform: 'ios',
-  optionsSchema: iosOptionsSchema,
-  outputOptionsSchema: iosOutputOptionsSchema,
-  hosts: ['darwin'],
-  tokenOutput: iosTokenOutput,
-  detect: detectIos,
-  // only the tools compat.json pins: runCheck makes any other key an error that stops the platform (src/check/run.ts
-  // compareCompat), and Xcode stays out of compat.json on purpose (its snapshot pin is PINNED_XCODE); a missing Xcode is
-  // the xcode refusal (Task 11 real run)
-  // the configured test kit and developer dir (the fix SET_ONE advises; ruling after the Task 11 report)
-  toolVersions: async (root) => {
-    const o = await configuredOptions(root);
-    return iosCompatVersions(root, defaultIosDeps(), o?.testKit, o?.developerDir === undefined ? {} : { developerDir: o.developerDir });
-  },
-  run: (ctx, stage) => (stage === 'source' ? runIosSource(ctx, defaultIosDeps()) : runIosRendered(ctx, defaultIosDeps())),
-  tokenUsage: (ctx, files) => iosTokenUsage(ctx, files, defaultIosDeps()),
-  // spec §7.1: Swift import closures aren't resolved in v1, so every iOS file's closure is unknown
-  dependencies: async () => null,
-  scan: (root) => scanIos(root, defaultIosDeps()),
-  installSteps: (ctx) => iosInstallSteps(ctx, defaultIosDeps()),
-});
+/** The iOS adapter over `deps`, read at each call (tests pass controlled ones; review codex-1 R22). */
+export function createIosAdapter(deps: () => IosDeps = defaultIosDeps) {
+    return defineAdapter<IosOptions>({
+    platform: 'ios',
+    optionsSchema: iosOptionsSchema,
+    outputOptionsSchema: iosOutputOptionsSchema,
+    hosts: ['darwin'],
+    tokenOutput: iosTokenOutput,
+    detect: detectIos,
+    // only the tools compat.json pins: runCheck makes any other key an error that stops the platform (src/check/run.ts
+    // compareCompat), and Xcode stays out of compat.json on purpose (its snapshot pin is PINNED_XCODE); a missing Xcode is
+    // the xcode refusal (Task 11 real run)
+    // the configured test kit and developer dir (the fix SET_ONE advises; ruling after the Task 11 report)
+    // and the tier's developer dir (R03: at edit, the policy the source stage uses)
+    toolVersions: async (root, _stages, tier) => {
+      const o = await configuredOptions(root);
+      return iosCompatVersions(root, deps(), o?.testKit, o?.developerDir === undefined ? {} : { developerDir: o.developerDir }, tier);
+    },
+    run: (ctx, stage) => (stage === 'source' ? runIosSource(ctx, deps()) : runIosRendered(ctx, deps())),
+    tokenUsage: (ctx, files) => iosTokenUsage(ctx, files, deps()),
+    // spec §7.1: Swift import closures aren't resolved in v1, so every iOS file's closure is unknown
+    dependencies: async () => null,
+    scan: (root) => scanIos(root, deps()),
+    installSteps: (ctx) => iosInstallSteps(ctx, deps()),
+  });
+}
+
+export const iosAdapter = createIosAdapter();

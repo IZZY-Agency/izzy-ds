@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { IosDeps } from '../../../src/adapters/ios/deps.js';
 import { KILL_GRACE_MS, execFileExec, type Exec, type ExecResult } from '../../../src/adapters/ios/exec.js';
 import {
-  DEFAULT_DEVELOPER_DIR, IosToolError, PINNED_DEVELOPER_DIR, PINNED_XCODE, SWIFTLINT_BIN, iosCompatVersions, resolveChecker,
+  DEFAULT_DEVELOPER_DIR, editDeveloperDirRefused, IosToolError, PINNED_DEVELOPER_DIR, PINNED_XCODE, SWIFTLINT_BIN, iosCompatVersions, resolveChecker,
   resolveDeveloperDir, resolveSwiftLint, SWIFTLINT_SHA256, toolEnv, xcodeVersion,
 } from '../../../src/adapters/ios/toolchain.js';
 import { ToolRefusals } from '../../../src/check/tool-refusals.js';
@@ -358,6 +358,32 @@ describe('iosCompatVersions', () => {
     const { exec, calls } = recording(() => ok('0.65.1\n'));
     await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: env } }));
     expect(calls.map((c) => c.env.DEVELOPER_DIR)).toEqual([realpathSync(env)]);
+  });
+
+  // review codex-1 R03: at edit, the source stage's policy (tierDeveloperDir), so the developer gets one error and its
+  // advice works: DEVELOPER_DIR when it is set; else, with the option set, the edit refusal and nothing started
+  it('at edit, a stale configured dir with a good DEVELOPER_DIR: the versions, with DEVELOPER_DIR', async () => {
+    const root = repoWithSwiftLint();
+    writeResolved(root, '.izzy-ds/ios/IzzyDSTestKit');
+    const env = fakeXcode('Env');
+    const { exec, calls } = recording(() => ok('0.65.1\n'));
+    expect(await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: env } }), undefined, { developerDir: '/nonexistent' }, 'edit'))
+      .toEqual({ swiftlint: '0.65.1', 'swift-snapshot-testing': '1.19.7' });
+    expect(calls.map((c) => c.env.DEVELOPER_DIR)).toEqual([realpathSync(env)]);
+  });
+
+  it('at edit, a configured dir and no DEVELOPER_DIR: the edit refusal, and nothing started', async () => {
+    const dir = fakeXcode('Configured');
+    const { exec, calls } = recording(() => ok('0.65.1\n'));
+    const r = await refusalOf(iosCompatVersions(repoWithSwiftLint(), deps({ exec, env: {} }), undefined, { developerDir: dir }, 'edit'));
+    expect([...r.refusals.keys()]).toEqual(['xcode']);
+    expect(r.refusals.get('xcode')).toBe(editDeveloperDirRefused(dir).message);
+    expect(calls).toEqual([]);
+  });
+
+  it('at pr, the option comes first, as it is', async () => {
+    const r = await refusalOf(iosCompatVersions(repoWithSwiftLint(), deps({ env: { DEVELOPER_DIR: fakeXcode('Env') } }), undefined, { developerDir: '/nonexistent' }, 'pr'));
+    expect(r.refusals.get('xcode')).toMatch(/^platforms\.ios\.options\.developerDir is \/nonexistent, which is not a full Xcode/);
   });
 
   it('every key is null off macOS, and nothing is spawned', async () => {

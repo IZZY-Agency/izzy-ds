@@ -196,7 +196,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
   let pinned: Promise<Compat> | undefined;
   const compat = () => (pinned ??= deps.compat ? Promise.resolve(deps.compat) : loadCompat());
-  const compared = await Promise.all(toRun.map(({ pa, stages: st }) => compareCompat(pa, root, compat, st)));
+  const compared = await Promise.all(toRun.map(({ pa, stages: st }) => compareCompat(pa, root, compat, st, tier)));
   // `tools` is also the rendered stage's tool versions (Task 11): toolVersions runs at most once per platform.
   const passed: { pa: PreparedAdapter; stages: AdapterStage[]; tools: Record<string, string | null> }[] = [];
   toRun.forEach((entry, i) => {
@@ -314,13 +314,14 @@ export async function compareCompat(
   root: string,
   compat: () => Promise<Compat>,
   stages: readonly AdapterStage[],
+  tier?: Tier,
 ): Promise<{ tools?: Record<string, string | null>; errors: CheckUnitResult[] }> {
   const p = pa.platform;
   try {
     const errors: CheckUnitResult[] = [];
     let installed: Record<string, string | null>;
     try {
-      installed = await pa.adapter.toolVersions(root, stages);
+      installed = await pa.adapter.toolVersions(root, stages, tier);
     } catch (err) {
       // a refusal that belongs to one tool is that tool's compat error; the rest are still compared
       if (!(err instanceof ToolRefusals)) throw err;
