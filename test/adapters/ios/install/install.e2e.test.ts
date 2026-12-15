@@ -132,6 +132,36 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
     expect(again.map(label)).toEqual(['run swift', 'run xcodebuild']);
   }, 60 * MINUTES);
 
+  // Review L02, with the real checker: whether a file declares the gallery registry is the checker's answer from the
+  // syntax tree. The sync project is installed, then its files are changed
+  // as a developer might (test inputs); a re-run plans no file step (only the two runs, which the setup and update
+  // planners drop when no file step goes with them).
+  it('L02: the real checker tells a registry from its uses', async () => {
+    const root = tempDir('izzy-ds-ios-registry-e2e-');
+    cpSync('test/fixtures/ios/install/sync', root, { recursive: true });
+    mkdirSync(path.join(root, '.izzy-ds'));
+    writeFileSync(path.join(root, '.izzy-ds/config.json'), JSON.stringify({ version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' } }));
+    const set = (await loadTokenSource(path.resolve('examples/izzy'))).set;
+    for (const f of await iosTokenOutput.generate(set, tokenConfig({ role: 'both', prefix: 'izzy' }))) {
+      mkdirSync(path.dirname(path.join(root, f.path)), { recursive: true });
+      writeFileSync(path.join(root, f.path), f.contents);
+    }
+    const plan = async () => iosInstallSteps({ root, config: await loadConfig(root), mode: 'init', packageManager: 'npm', plannedFiles: new Map() }, defaultIosDeps());
+    await applyStepsForTest(root, await plan());
+    const entryFile = path.join(root, 'FixtureApp/FixtureAppApp.swift');
+    const statesFile = path.join(root, 'FixtureApp/IzzyGalleryStates.swift');
+    const wired = readFileSync(entryFile, 'utf8');
+    expect(wired).toContain('ContentView().izzyDSGallery(IzzyGalleryStates.self)');
+
+    // the modifier call written over several lines is not a second registry
+    writeFileSync(entryFile, wired.replace('ContentView().izzyDSGallery(IzzyGalleryStates.self)', 'ContentView()\n                .izzyDSGallery(\n                    IzzyGalleryStates.self\n                )'));
+    expect((await plan()).map(label)).toEqual(['run swift', 'run xcodebuild']);
+    // a commented-out registry at its path declares none: refused, not reused
+    writeFileSync(entryFile, wired);
+    writeFileSync(statesFile, readFileSync(statesFile, 'utf8').split('\n').map((l) => `// ${l}`).join('\n'));
+    await expect(plan()).rejects.toThrow(/IzzyGalleryStates\.swift: exists but declares no IzzyGalleryStates/);
+  }, 5 * MINUTES);
+
   // Review L04: with a workspace, the planned resolve names the app's scheme (xcodebuild exits 64 without one), and as
   // planned it resolves the packages into the workspace's Package.resolved. The workspace is a test input that holds the
   // sync project, as Xcode writes one.

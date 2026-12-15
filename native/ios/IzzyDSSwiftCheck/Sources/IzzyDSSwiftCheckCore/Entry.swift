@@ -176,21 +176,29 @@ public func runEntry(_ request: EntryRequest) throws -> EntryResponse {
                          modifierOffset: view.endPositionBeforeTrailingTrivia.utf8Offset, message: nil)
 }
 
-/// The whole `entry` subcommand on bytes: request JSON in, response JSON out. An unknown key is refused.
-public func runEntry(requestData: Data) throws -> Data {
-    if let object = try? JSONSerialization.jsonObject(with: requestData) as? [String: Any] {
-        let allowed: Set<String> = ["version", "file", "text"]
+/// A request of `entry` or `registry` from its JSON bytes: an unknown key, a missing one or a wrong type is refused.
+func decodeStrictRequest<T: Decodable>(_ data: Data, allowed: Set<String>) throws -> T {
+    if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
         if let extra = object.keys.sorted().first(where: { !allowed.contains($0) }) {
             throw CheckError("malformed request: unknown key \"\(extra)\"")
         }
     }
-    let request: EntryRequest
     do {
-        request = try JSONDecoder().decode(EntryRequest.self, from: requestData)
+        return try JSONDecoder().decode(T.self, from: data)
     } catch let error as DecodingError {
         throw CheckError("malformed request: \(describe(error))")
     }
+}
+
+/// An answer as the checker prints it: pretty, sorted keys, slashes as they are, one trailing newline.
+func encodeAnswer<T: Encodable>(_ answer: T) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    return try encoder.encode(runEntry(request)) + Data("\n".utf8)
+    return try encoder.encode(answer) + Data("\n".utf8)
+}
+
+/// The whole `entry` subcommand on bytes: request JSON in, response JSON out. An unknown key is refused.
+public func runEntry(requestData: Data) throws -> Data {
+    let request: EntryRequest = try decodeStrictRequest(requestData, allowed: ["version", "file", "text"])
+    return try encodeAnswer(runEntry(request))
 }

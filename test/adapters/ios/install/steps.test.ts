@@ -57,11 +57,22 @@ function fixtureRepo(name = 'sync', extra: Record<string, string> = {}): string 
   return root;
 }
 
+/**
+ * The checker's `registry` answer (review L02), as the real one reads these test inputs (RegistryTests.swift): a top-level
+ * type named IzzyGalleryStates at a line's start; a line holding `syntax error` stands for one, at that line.
+ */
+function registryAnswer(text: string): object {
+  const broken = text.split('\n').findIndex((l) => l.includes('syntax error'));
+  if (broken !== -1) return { version: 1, declared: false, message: `it has a syntax error at line ${broken + 1}` };
+  return { version: 1, declared: /^(?:public |final )*(?:enum|struct|class|actor|protocol|typealias) IzzyGalleryStates\b/m.test(text) };
+}
+
 /** The checker's `entry` answer for a fixture entry file: the shape the real checker locates (EntryTests.swift). */
 function entryChecker() {
   return tools({
     checker: (c: Call) => {
       const { text } = JSON.parse(c.opts.input!) as { text: string };
+      if (c.args[0] === 'registry') return { stdout: JSON.stringify(registryAnswer(text)) };
       const lines = text.split('\n');
       const importLines = lines.findLastIndex((l) => l.startsWith('import ')) + 1;
       const importOffset = Buffer.byteLength(lines.slice(0, importLines).map((l) => `${l}\n`).join(''));
@@ -586,6 +597,32 @@ describe('iosInstallSteps', () => {
       const steps = (await plan({ 'FixtureApp/IzzyGalleryStates.swift': galleryStatesSwift() })) as PlanStep[];
       expect(steps.map(label)).not.toContain('create FixtureApp/IzzyGalleryStates.swift');
     });
+
+    // Review L02: whether a file declares the registry is the checker's answer, from the syntax tree; the text search
+    // only chooses which files to ask about
+    it('a commented-out registry at its path is refused: it declares none', async () => {
+      const err = await plan({ 'FixtureApp/IzzyGalleryStates.swift': '// test input\n// enum IzzyGalleryStates: IzzyGalleryRegistry {}\n' });
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toMatch(/FixtureApp\/IzzyGalleryStates\.swift.*declares no IzzyGalleryStates/s);
+    });
+    it('the gallery modifier written over several lines in the entry file is not a second registry', async () => {
+      const entry = readFileSync(path.join(FIX, 'sync/FixtureApp/FixtureAppApp.swift'), 'utf8');
+      const wired = entry.replace('ContentView()', 'ContentView()\n                .izzyDSGallery(\n                    IzzyGalleryStates.self\n                )'); // test input
+      expect(wired).not.toBe(entry);
+      const steps = await plan({ 'FixtureApp/FixtureAppApp.swift': wired, 'FixtureApp/IzzyGalleryStates.swift': galleryStatesSwift() });
+      expect(steps).not.toBeInstanceOf(Error);
+    });
+    it('asks the checker only about the files whose text holds the name', async () => {
+      const { exec, calls } = entryChecker();
+      await iosInstallSteps(ictx(fixtureRepo('sync', { 'FixtureApp/IzzyGalleryStates.swift': galleryStatesSwift() })), deps(exec, { pkgRoot: kitPkg() }));
+      const asked = calls.filter((c) => c.args[0] === 'registry').map((c) => (JSON.parse(c.opts.input!) as { file: string }).file);
+      expect(asked).toEqual(['FixtureApp/IzzyGalleryStates.swift']);
+    });
+    it('a file that mentions the name and does not parse is refused, naming its line', async () => {
+      const err = await plan({ 'FixtureApp/Other.swift': '// test input\nenum IzzyGalleryStates { // syntax error\n' });
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toMatch(/^FixtureApp\/Other\.swift: it has a syntax error at line 2, so izzy-ds can't tell whether it declares the gallery registry IzzyGalleryStates/);
+    });
   });
 
   it('off macOS: refuses at the entry edit and spawns nothing', async () => {
@@ -604,7 +641,8 @@ describe('iosInstallSteps', () => {
       const { exec, calls } = entryChecker();
       const second = await iosInstallSteps(ictx(root, { config2: await loadConfig(root) }), deps(exec, { pkgRoot: pkg }));
       expect(second.map(label)).toEqual(['run swift package', 'run xcodebuild -resolvePackageDependencies']);
-      expect(calls.map((c) => c.args)).toEqual([['entry', '--request', '-']]); // the checker, not a text search, says it is wired (H11)
+      // the checker, not a text search, says it is wired (H11) and where the registry is declared (L02)
+      expect(calls.map((c) => c.args)).toEqual([['registry', '--request', '-'], ['registry', '--request', '-'], ['entry', '--request', '-']]);
     });
   }
 });

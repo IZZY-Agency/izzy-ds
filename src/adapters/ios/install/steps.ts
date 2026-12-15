@@ -22,6 +22,7 @@ import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-conf
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
 import { IosInstallError } from './error.js';
+import { declaresRegistry, REGISTRY } from './registry.js';
 import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, readPbx, resolveAppTarget, str, syncedMembership, type Pbx } from './pbxproj.js';
 import type { PlistDict } from './plist.js';
 import { galleryStatesSwift, IOS_WORKFLOW_PATH, iosWorkflowYaml, projectSwiftlintYaml, TOOLS_PACKAGE_DIR, toolsPackageSwift } from './templates.js';
@@ -113,14 +114,10 @@ async function swiftFilesUnder(root: string, dir: string): Promise<string[]> {
   return out;
 }
 
-/** The one Swift file of the app target holding `@main`, found through its synchronized groups and its Sources phase. */
-const REGISTRY = 'IzzyGalleryStates';
-const REGISTRY_USE = '.izzyDSGallery(IzzyGalleryStates.self)';
-
 /**
- * The app target's entry file, and the target's Swift files that mention IzzyGalleryStates other than in the gallery
- * modifier (review H18). That text search can only cause a refusal, never an edit: a mention that is not a declaration
- * is refused too, and a file without the name surely declares no registry.
+ * The app target's entry file (the one Swift file holding `@main`, found through its synchronized groups and its Sources
+ * phase), and the target's Swift files whose text holds IzzyGalleryStates (review H18). That text search only chooses
+ * which files the Swift checker is asked about (review L02): a file without the name surely declares no registry.
  */
 async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: PlistDict, appTarget: string, projectDir: string): Promise<{ entryFile: string; registryMentions: string[] }> {
   const paths = groupPaths(pbx, projectDir);
@@ -146,7 +143,7 @@ async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: Pli
   for (const file of [...swift].sort()) {
     const text = await readText(root, file, MAX_SWIFT_BYTES, `if it is the app's entry file, ${BY_HAND}`);
     if (text?.includes('@main')) mains.push(file);
-    if (text !== null && text.split(REGISTRY).length - text.split(REGISTRY_USE).length > 0) registryMentions.push(file);
+    if (text?.includes(REGISTRY)) registryMentions.push(file);
   }
   const unsure = mains.find((f) => uncertain.has(f));
   if (unsure !== undefined) {
@@ -394,13 +391,18 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   }
   const statesFile = under(path.posix.dirname(derived.entryFile), STATES_FILE);
   // The gallery registry (review H18): never a second declaration, never a file at its path that is something else.
-  const elsewhere = derived.registryMentions.filter((f) => f !== statesFile);
-  if (elsewhere.length > 0) {
-    throw new IosInstallError(elsewhere[0], `mentions ${REGISTRY}, which izzy-ds would declare in ${statesFile}; if it declares the gallery registry, izzy-ds creates no second one: ` +
-      `wire it by hand instead (make sure the target ${options.appTarget} compiles it, and in the app's entry file, ${BY_HAND}), else rename it, then plan again`);
+  // Review L02: whether a file declares it is the Swift checker's answer, from the syntax tree.
+  const byHand = `wire it by hand (make sure the target ${options.appTarget} compiles the file that declares ${REGISTRY}, and in the app's entry file, ${BY_HAND}), or fix the file, then plan again`;
+  for (const file of derived.registryMentions) {
+    if (file === statesFile) continue;
+    const text = await readText(root, file, MAX_SWIFT_BYTES, byHand);
+    if (text !== null && (await declaresRegistry(root, file, text, deps, byHand))) {
+      throw new IosInstallError(file, `declares ${REGISTRY}, which izzy-ds would declare in ${statesFile}, so izzy-ds creates no second one: ` +
+        `wire it by hand instead (make sure the target ${options.appTarget} compiles it, and in the app's entry file, ${BY_HAND}), else rename it, then plan again`);
+    }
   }
   const statesText = await disk(statesFile);
-  if (statesText !== null && !statesText.includes(REGISTRY)) {
+  if (statesText !== null && !(await declaresRegistry(root, statesFile, statesText, deps, byHand))) {
     throw new IosInstallError(statesFile, `exists but declares no ${REGISTRY}, the gallery registry izzy-ds puts there: rename or move that file, or declare the registry in it by hand, then plan again`);
   }
   const after = integrateXcodeProject(pbxText, {
