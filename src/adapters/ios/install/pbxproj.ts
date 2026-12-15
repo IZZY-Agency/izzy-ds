@@ -1,0 +1,373 @@
+// The Xcode project edit of the install steps (Plan 5 Task 10 step 5; coordinator ruling of 2026-12-15). The team's
+// project.pbxproj is read with the kit's own reader (plist.ts) and edited by inserting text only: new objects go into
+// their section (at their id's place when the section is sorted, else at its end; a missing section is created in its
+// alphabetical place), new ids are appended to existing arrays, a missing array key is added in its alphabetical place.
+// No other line changes, except an inline `( … )` array that has to become multi-line. The result is then read again
+// and must be the old graph plus exactly the planned objects and references, with the old lines still there in order;
+// anything else is an IosInstallError that says what to add by hand, never a partial edit. New ids are the first 24 hex
+// digits of a sha256 of what the object is, so planning twice gives the same bytes. Values are written in Xcode's form.
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
+import { IosInstallError } from './error.js';
+import { readPlist, type PlistDict, type PlistNode } from './plist.js';
+
+export const SWIFTLINT_PLUGINS_URL = 'https://github.com/SimplyDanny/SwiftLintPlugins';
+export const SWIFTLINT_PLUGIN_PRODUCT = 'plugin:SwiftLintBuildToolPlugin';
+export const GALLERY_PRODUCT = 'IzzyDSGallery';
+export const TOKENS_PRODUCT = 'DSTokens';
+
+/** Repo-relative paths, except `appTarget` (a target name). `project` is the `.xcodeproj` the edit is for. */
+export interface PbxIntegration { project: string; appTarget: string; projectDir: string; testKitDir: string; tokensDir: string; statesFile: string }
+
+export interface Pbx { text: string; file: string; root: PlistDict; objects: PlistDict; byId: ReadonlyMap<string, PlistDict>; project: PlistDict; projectId: string }
+
+export const str = (d: PlistDict | undefined, key: string): string | undefined => {
+  const v = d?.byKey.get(key)?.value;
+  return v?.kind === 'string' ? v.value : undefined;
+};
+export const idList = (d: PlistDict | undefined, key: string): string[] => {
+  const v = d?.byKey.get(key)?.value;
+  return v?.kind === 'array' ? v.items.flatMap((i) => (i.kind === 'string' ? [i.value] : [])) : [];
+};
+export const dictAt = (d: PlistDict | undefined, key: string): PlistDict | undefined => {
+  const v = d?.byKey.get(key)?.value;
+  return v?.kind === 'dict' ? v : undefined;
+};
+
+/** Reads a project file: its objects by id and its PBXProject. */
+export function readPbx(text: string, file: string): Pbx {
+  const root = readPlist(text, file);
+  const objects = root.byKey.get('objects')?.value;
+  const rootObject = str(root, 'rootObject');
+  if (objects?.kind !== 'dict' || rootObject === undefined) throw new IosInstallError(file, 'it has no objects or no root object');
+  const byId = new Map<string, PlistDict>();
+  for (const e of objects.entries) if (e.value.kind === 'dict') byId.set(e.key.value, e.value);
+  const project = byId.get(rootObject);
+  if (str(project, 'isa') !== 'PBXProject') throw new IosInstallError(file, `its root object ${rootObject} is not a PBXProject`);
+  return { text, file, root, objects, byId, project: project!, projectId: rootObject };
+}
+
+/**
+ * The repo-relative path of every group, synchronized group and file reference reachable from the main group whose
+ * path Xcode resolves from the project folder (`<group>` and `SOURCE_ROOT`); others (built products, the SDK) are left out.
+ */
+export function groupPaths(pbx: Pbx, projectDir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (id: string, parent: string, depth: number) => {
+    const o = pbx.byId.get(id);
+    if (o === undefined || out.has(id) || depth > 64) return;
+    const tree = str(o, 'sourceTree');
+    const own = str(o, 'path') ?? '';
+    const base = tree === '<group>' ? parent : tree === 'SOURCE_ROOT' ? projectDir : undefined;
+    if (base === undefined) return;
+    const p = path.posix.normalize(path.posix.join(base, own));
+    out.set(id, p);
+    for (const child of idList(o, 'children')) walk(child, p, depth + 1);
+  };
+  const main = str(pbx.project, 'mainGroup');
+  if (main !== undefined) walk(main, projectDir, 0);
+  return out;
+}
+
+type Value = { ref: string; comment: string } | { text: string } | { dict: [string, Value][] };
+interface NewObject { id: string; isa: string; comment: string; oneLine: boolean; fields: [string, Value][] }
+interface Add { owner: string; key: string; id: string; comment: string }
+
+const BARE_OUT = /^[A-Za-z0-9_./]+$/;
+const quote = (v: string) => (BARE_OUT.test(v) ? v : `"${v.replace(/[\\"]/g, '\\$&')}"`);
+const comment = (c: string) => `/* ${c.replace(/\*\//g, '* /')} */`;
+const normal = (p: string | undefined) => (p === undefined ? undefined : path.posix.normalize(p).replace(/\/+$/, ''));
+const sameUrl = (a: string | undefined, b: string) => a !== undefined && a.toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '') === b.toLowerCase();
+
+function manualSteps(i: PbxIntegration): string {
+  const rel = (p: string) => path.posix.relative(i.projectDir, p) || '.';
+  return (
+    `add them by hand in Xcode, to the target ${i.appTarget}: the local packages ${rel(i.testKitDir)} (product ${GALLERY_PRODUCT}) and ` +
+    `${rel(i.tokensDir)} (product ${TOKENS_PRODUCT}), the package ${SWIFTLINT_PLUGINS_URL} at exactly ${SWIFTLINT_VERSION} with its ` +
+    `SwiftLintBuildToolPlugin under Run Build Tool Plug-ins, and the file ${i.statesFile}`
+  );
+}
+
+/** What the edit adds: new objects and the ids appended to existing arrays. Throws when the project can't take it. */
+function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Add[] } {
+  const fail = (message: string) => new IosInstallError(pbx.file, message);
+  const taken = new Set(pbx.byId.keys());
+  const newId = (what: string): string => {
+    for (let n = 0; ; n++) {
+      const id = createHash('sha256').update(`izzy-ds\0${i.project}\0${what}${n === 0 ? '' : `\0${n}`}`).digest('hex').slice(0, 24).toUpperCase();
+      if (!taken.has(id)) {
+        taken.add(id);
+        return id;
+      }
+    }
+  };
+  const objects: NewObject[] = [];
+  const adds: Add[] = [];
+  const comments = new Map<string, string>();
+  const commentOf = (id: string): string => comments.get(id) ?? existingComment(pbx, id);
+  const create = (what: string, isa: string, note: string, fields: [string, Value][], oneLine = false): string => {
+    const id = newId(what);
+    objects.push({ id, isa, comment: note, oneLine, fields });
+    comments.set(id, note);
+    return id;
+  };
+  const isa = (id: string) => str(pbx.byId.get(id), 'isa');
+
+  const targetId = idList(pbx.project, 'targets').find((t) => isa(t) === 'PBXNativeTarget' && str(pbx.byId.get(t), 'name') === i.appTarget);
+  if (targetId === undefined) throw fail(`it has no target named ${JSON.stringify(i.appTarget)}: set platforms.ios.options.appTarget to the app's target`);
+  const target = pbx.byId.get(targetId)!;
+  const phase = (kind: string): string => {
+    const id = idList(target, 'buildPhases').find((p) => isa(p) === kind);
+    if (id === undefined) throw fail(`the target ${i.appTarget} has no ${kind}; ${manualSteps(i)}`);
+    return id;
+  };
+
+  const refs = idList(pbx.project, 'packageReferences');
+  const localRef = (dir: string): string => {
+    const rel = path.posix.relative(i.projectDir, dir) || '.';
+    const found = refs.find((r) => isa(r) === 'XCLocalSwiftPackageReference' && normal(str(pbx.byId.get(r), 'relativePath')) === rel);
+    if (found !== undefined) return found;
+    const id = create(`XCLocalSwiftPackageReference ${rel}`, 'XCLocalSwiftPackageReference', `XCLocalSwiftPackageReference "${rel}"`, [['relativePath', { text: rel }]]);
+    adds.push({ owner: pbx.projectId, key: 'packageReferences', id, comment: commentOf(id) });
+    return id;
+  };
+  const remoteRef = (): string => {
+    const found = refs.find((r) => isa(r) === 'XCRemoteSwiftPackageReference' && sameUrl(str(pbx.byId.get(r), 'repositoryURL'), SWIFTLINT_PLUGINS_URL));
+    if (found !== undefined) return found;
+    const id = create(`XCRemoteSwiftPackageReference ${SWIFTLINT_PLUGINS_URL}`, 'XCRemoteSwiftPackageReference', 'XCRemoteSwiftPackageReference "SwiftLintPlugins"', [
+      ['repositoryURL', { text: SWIFTLINT_PLUGINS_URL }],
+      ['requirement', { dict: [['kind', { text: 'exactVersion' }], ['version', { text: SWIFTLINT_VERSION }]] }],
+    ]);
+    adds.push({ owner: pbx.projectId, key: 'packageReferences', id, comment: commentOf(id) });
+    return id;
+  };
+  const productDep = (pkg: string, name: string): string =>
+    create(`XCSwiftPackageProductDependency ${name}`, 'XCSwiftPackageProductDependency', name, [
+      ['package', { ref: pkg, comment: commentOf(pkg) }],
+      ['productName', { text: name }],
+    ]);
+
+  // Products linked into the app: a product dependency on the target and a build file in its Frameworks phase.
+  const frameworks = phase('PBXFrameworksBuildPhase');
+  for (const [dir, name] of [[i.testKitDir, GALLERY_PRODUCT], [i.tokensDir, TOKENS_PRODUCT]] as const) {
+    let dep = idList(target, 'packageProductDependencies').find((d) => isa(d) === 'XCSwiftPackageProductDependency' && str(pbx.byId.get(d), 'productName') === name);
+    if (dep === undefined) {
+      dep = productDep(localRef(dir), name);
+      adds.push({ owner: targetId, key: 'packageProductDependencies', id: dep, comment: name });
+    }
+    const linked = idList(pbx.byId.get(frameworks), 'files').some((f) => str(pbx.byId.get(f), 'productRef') === dep);
+    if (!linked) {
+      const bf = create(`PBXBuildFile ${name} in Frameworks`, 'PBXBuildFile', `${name} in Frameworks`, [['productRef', { ref: dep, comment: name }]], true);
+      adds.push({ owner: frameworks, key: 'files', id: bf, comment: `${name} in Frameworks` });
+    }
+  }
+
+  // The SwiftLint build-tool plugin: a target dependency on the plugin product of the pinned package.
+  const hasPlugin = idList(target, 'dependencies').some((d) => str(pbx.byId.get(str(pbx.byId.get(d), 'productRef') ?? ''), 'productName') === SWIFTLINT_PLUGIN_PRODUCT);
+  if (!hasPlugin) {
+    const dep = productDep(remoteRef(), SWIFTLINT_PLUGIN_PRODUCT);
+    const td = create(`PBXTargetDependency ${SWIFTLINT_PLUGIN_PRODUCT}`, 'PBXTargetDependency', 'PBXTargetDependency', [['productRef', { ref: dep, comment: SWIFTLINT_PLUGIN_PRODUCT }]]);
+    adds.push({ owner: targetId, key: 'dependencies', id: td, comment: 'PBXTargetDependency' });
+  }
+
+  // The gallery states file: nothing when a synchronized group of the target holds its folder; else a file reference
+  // in the group of that folder and a build file in the Sources phase.
+  const paths = groupPaths(pbx, i.projectDir);
+  const statesDir = path.posix.dirname(i.statesFile);
+  const synced = idList(target, 'fileSystemSynchronizedGroups').some((g) => {
+    const p = paths.get(g);
+    return p !== undefined && (statesDir === p || statesDir.startsWith(`${p}/`) || p === '.');
+  });
+  if (!synced) {
+    const name = path.posix.basename(i.statesFile);
+    const group = [...paths].find(([id, p]) => p === statesDir && isa(id) === 'PBXGroup')?.[0];
+    if (group === undefined) throw fail(`no group of the project is the folder ${statesDir}; ${manualSteps(i)}`);
+    let ref = idList(pbx.byId.get(group), 'children').find((c) => paths.get(c) === i.statesFile);
+    if (ref === undefined) {
+      ref = create(`PBXFileReference ${i.statesFile}`, 'PBXFileReference', name, [
+        ['lastKnownFileType', { text: 'sourcecode.swift' }],
+        ['path', { text: name }],
+        ['sourceTree', { text: '<group>' }],
+      ], true);
+      adds.push({ owner: group, key: 'children', id: ref, comment: name });
+    }
+    const sources = phase('PBXSourcesBuildPhase');
+    if (!idList(pbx.byId.get(sources), 'files').some((f) => str(pbx.byId.get(f), 'fileRef') === ref)) {
+      const bf = create(`PBXBuildFile ${i.statesFile} in Sources`, 'PBXBuildFile', `${name} in Sources`, [['fileRef', { ref: ref!, comment: name }]], true);
+      adds.push({ owner: sources, key: 'files', id: bf, comment: `${name} in Sources` });
+    }
+  }
+  return { objects, adds };
+}
+
+/** The comment Xcode wrote after an object's id, e.g. `XCLocalSwiftPackageReference ".."`. */
+function existingComment(pbx: Pbx, id: string): string {
+  const e = pbx.objects.byKey.get(id);
+  const m = e === undefined ? null : /^\s*\/\*\s*(.*?)\s*\*\//.exec(pbx.text.slice(e.key.end, e.value.start));
+  return m?.[1] ?? str(pbx.byId.get(id), 'isa') ?? id;
+}
+
+function plain(n: PlistNode): unknown {
+  if (n.kind === 'string') return n.value;
+  if (n.kind === 'data') return `<${n.hex}>`;
+  if (n.kind === 'array') return n.items.map(plain);
+  return Object.fromEntries(n.entries.map((e) => [e.key.value, plain(e.value)]));
+}
+function plainValue(v: Value): unknown {
+  if ('ref' in v) return v.ref;
+  if ('text' in v) return v.text;
+  return Object.fromEntries(v.dict.map(([k, x]) => [k, plainValue(x)]));
+}
+
+/**
+ * The project file with the test kit, the tokens package, the pinned SwiftLint plugin and the gallery states file
+ * added to the app target, or null when nothing is missing. Throws IosInstallError (naming what to add by hand).
+ */
+export function integrateXcodeProject(pbxproj: string, i: PbxIntegration): string | null {
+  const file = `${i.project}/project.pbxproj`;
+  let pbx: Pbx;
+  try {
+    pbx = readPbx(pbxproj, file);
+  } catch (err) {
+    if (err instanceof IosInstallError) throw new IosInstallError(file, `${err.reason}; ${manualSteps(i)}`);
+    throw err;
+  }
+  const edit = planEdit(pbx, i);
+  if (edit.objects.length === 0 && edit.adds.length === 0) return null;
+  const { text, replaced } = render(pbx, edit);
+
+  // The check: the result reads as the old graph plus exactly the planned additions, and keeps the old lines in order.
+  const refuse = (why: string): never => {
+    throw new IosInstallError(file, `izzy-ds could not add its packages to the project safely (${why}); ${manualSteps(i)}`);
+  };
+  let after: Pbx;
+  try {
+    after = readPbx(text, file);
+  } catch (err) {
+    return refuse(`the edited file does not read: ${(err as Error).message}`);
+  }
+  const expected = plain(pbx.root) as { objects: Record<string, Record<string, unknown>> };
+  for (const o of edit.objects) expected.objects[o.id] = Object.fromEntries([['isa', o.isa], ...o.fields.map(([k, v]) => [k, plainValue(v)])]);
+  for (const a of edit.adds) {
+    const owner = expected.objects[a.owner]!;
+    owner[a.key] = [...((owner[a.key] as unknown[] | undefined) ?? []), a.id];
+  }
+  if (!isDeepStrictEqual(plain(after!.root), expected)) refuse('the edited file holds more or less than the planned additions');
+  const old = pbxproj.split('\n');
+  let j = 0;
+  for (const line of text.split('\n')) {
+    while (j < old.length && replaced.has(j)) j++;
+    if (j < old.length && line === old[j]) j++;
+  }
+  while (j < old.length && replaced.has(j)) j++;
+  if (j !== old.length) refuse('an existing line would change');
+  return text;
+}
+
+/** The edited text, and the old line numbers (0-based) the edit replaced (inline arrays made multi-line). */
+function render(pbx: Pbx, edit: { objects: NewObject[]; adds: Add[] }): { text: string; replaced: Set<number> } {
+  const t = pbx.text;
+  const eol = t.includes('\r\n') ? '\r\n' : '\n';
+  const lineStart = (at: number) => t.lastIndexOf('\n', at - 1) + 1;
+  const nextLine = (at: number) => {
+    const n = t.indexOf('\n', at);
+    return n === -1 ? t.length : n + 1;
+  };
+  const indentAt = (at: number): string | undefined => {
+    const s = t.slice(lineStart(at), at);
+    return /^[ \t]*$/.test(s) ? s : undefined;
+  };
+  const entries = pbx.objects.entries;
+  const ind = (entries.length > 0 ? indentAt(entries[0]!.key.start) : undefined) ?? '\t\t';
+  const unit = ind.length >= 2 && ind.length % 2 === 0 ? ind.slice(0, ind.length / 2) : '\t';
+  const edits: { at: number; end: number; text: string; seq: number }[] = [];
+  const replaced = new Set<number>();
+  const lineNo = (at: number) => t.slice(0, at).split('\n').length - 1;
+  let seq = 0;
+
+  const value = (v: Value, inner: string): string => {
+    if ('ref' in v) return `${v.ref} ${comment(v.comment)}`;
+    if ('text' in v) return quote(v.text);
+    return `{${eol}${v.dict.map(([k, x]) => `${inner}${unit}${k} = ${value(x, inner + unit)};${eol}`).join('')}${inner}}`;
+  };
+  const objectText = (o: NewObject): string => {
+    if (o.oneLine) return `${ind}${o.id} ${comment(o.comment)} = {isa = ${o.isa}; ${o.fields.map(([k, v]) => `${k} = ${value(v, '')}; `).join('')}};${eol}`;
+    const inner = ind + unit;
+    return `${ind}${o.id} ${comment(o.comment)} = {${eol}${inner}isa = ${o.isa};${eol}${o.fields.map(([k, v]) => `${inner}${k} = ${value(v, inner)};${eol}`).join('')}${ind}};${eol}`;
+  };
+  const isaOf = (e: (typeof entries)[number]) => (e.value.kind === 'dict' ? str(e.value, 'isa') : undefined);
+
+  // New objects, grouped by isa, in id order.
+  const byIsa = new Map<string, NewObject[]>();
+  for (const o of [...edit.objects].sort((a, b) => (a.id < b.id ? -1 : 1))) byIsa.set(o.isa, [...(byIsa.get(o.isa) ?? []), o]);
+  for (const [isa, list] of [...byIsa].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const same = entries.filter((e) => isaOf(e) === isa);
+    if (same.length > 0) {
+      const sorted = same.every((e, k) => k === 0 || same[k - 1]!.key.value < e.key.value);
+      for (const o of list) {
+        const before = sorted ? same.find((e) => e.key.value > o.id) : undefined;
+        edits.push({ at: before === undefined ? nextLine(same[same.length - 1]!.end) : lineStart(before.key.start), end: -1, text: objectText(o), seq: seq++ });
+      }
+      continue;
+    }
+    const body = list.map(objectText).join('');
+    const after = entries.find((e) => (isaOf(e) ?? '') > isa);
+    if (after !== undefined) {
+      const prevEnd = entries[entries.indexOf(after) - 1]?.end ?? pbx.objects.start + 1;
+      const begin = t.lastIndexOf('/* Begin ', after.key.start);
+      const at = begin >= prevEnd ? lineStart(begin) : lineStart(after.key.start);
+      const text = begin >= prevEnd ? `/* Begin ${isa} section */${eol}${body}/* End ${isa} section */${eol}${eol}` : body;
+      edits.push({ at, end: -1, text, seq: seq++ });
+    } else {
+      const last = entries[entries.length - 1];
+      const from = last?.end ?? pbx.objects.start + 1;
+      const close = pbx.objects.end - 1;
+      const endComment = t.indexOf('/* End ', from);
+      const at = endComment !== -1 && endComment < close ? nextLine(endComment) : nextLine(from);
+      const text = endComment !== -1 && endComment < close ? `${eol}/* Begin ${isa} section */${eol}${body}/* End ${isa} section */${eol}` : body;
+      edits.push({ at, end: -1, text, seq: seq++ });
+    }
+  }
+
+  // Ids appended to existing arrays, or a missing array key added in its alphabetical place.
+  const groups = new Map<string, Add[]>();
+  for (const a of edit.adds) groups.set(`${a.owner}\0${a.key}`, [...(groups.get(`${a.owner}\0${a.key}`) ?? []), a]);
+  for (const list of groups.values()) {
+    const { owner: ownerId, key } = list[0]!;
+    const owner = pbx.byId.get(ownerId)!;
+    const item = (indent: string, a: Add) => `${indent}${a.id} ${comment(a.comment)},${eol}`;
+    const entry = owner.byKey.get(key);
+    const keyIndent = indentAt(owner.entries[0]?.key.start ?? owner.start);
+    if (keyIndent === undefined) throw new IosInstallError(pbx.file, `the object ${ownerId} is written on one line, so izzy-ds can't add ${key} to it`);
+    if (entry === undefined) {
+      const next = owner.entries.find((e) => e.key.value !== 'isa' && e.key.value > key);
+      const at = next === undefined ? nextLine(owner.entries[owner.entries.length - 1]!.end) : lineStart(next.key.start);
+      edits.push({ at, end: -1, text: `${keyIndent}${key} = (${eol}${list.map((a) => item(keyIndent + unit, a)).join('')}${keyIndent});${eol}`, seq: seq++ });
+      continue;
+    }
+    if (entry.value.kind !== 'array') throw new IosInstallError(pbx.file, `the ${key} of ${ownerId} is not a list`);
+    const arr = entry.value;
+    const closeIndent = indentAt(arr.end - 1);
+    if (closeIndent !== undefined) {
+      const itemIndent = (arr.items.length > 0 ? indentAt(arr.items[0]!.start) : undefined) ?? closeIndent + unit;
+      edits.push({ at: lineStart(arr.end - 1), end: -1, text: list.map((a) => item(itemIndent, a)).join(''), seq: seq++ });
+      continue;
+    }
+    // An inline array: written out one item per line (the one change to an existing line).
+    const kept = arr.items.map((it, k) => t.slice(it.start, k + 1 < arr.items.length ? arr.items[k + 1]!.start : arr.end - 1).replace(/[\s,]*$/, ''));
+    const lines = [...kept.map((s) => `${keyIndent}${unit}${s},${eol}`), ...list.map((a) => item(keyIndent + unit, a))].join('');
+    for (let l = lineNo(arr.start); l <= lineNo(arr.end); l++) replaced.add(l);
+    edits.push({ at: arr.start, end: arr.end, text: `(${eol}${lines}${keyIndent})`, seq: seq++ });
+  }
+
+  edits.sort((a, b) => a.at - b.at || a.seq - b.seq);
+  let out = '';
+  let prev = 0;
+  for (const e of edits) {
+    out += t.slice(prev, e.at) + e.text;
+    prev = e.end === -1 ? e.at : e.end;
+  }
+  return { text: out + t.slice(prev), replaced };
+}
