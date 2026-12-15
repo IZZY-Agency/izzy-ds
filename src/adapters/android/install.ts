@@ -221,7 +221,9 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   }
   const settingsText = (await files.text(settingsFile))!;
   // the Gradle command the `next` lines print: the root's wrapper when it has one, else an installed Gradle
-  const gradleCmd = (await files.list(gradleRoot)).some((e) => !e.dir && e.name === 'gradlew') ? './gradlew' : 'gradle';
+  const rootEntries = await files.list(gradleRoot);
+  const gradleCmd = rootEntries.some((e) => !e.dir && e.name === 'gradlew') ? './gradlew' : 'gradle';
+  const hasBuildSrc = rootEntries.some((e) => e.dir && e.name === 'buildSrc');
   const kitRel = path.posix.relative(gradleRoot === '.' ? '' : gradleRoot, KIT_DIR_REL);
   const settingsTokens = lexOrRefuse(settingsFile, settingsText, `add \`includeBuild("${kitRel}")\` as the first line of the \`pluginManagement { }\` block at the top of ${settingsFile}.`);
   const membership = settingsMembership(settingsFile, settingsTokens, gradleRoot);
@@ -369,6 +371,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
       gradleRoot,
       files: [moduleFile, ...(rootBuild === undefined ? [] : [rootBuild.rel]), settingsFile],
       gradle: gradleCmd,
+      buildSrc: hasBuildSrc,
       requests: [...[...moduleScan.requests, ...(rootBuild?.requests ?? [])].map(withDefault), ...settingsScan.requests.filter((r) => inPm(r.k) && !isDefault(r.k))],
       unread: rootBuild !== undefined && rootBuild.lexError !== null ? [rootBuild] : [],
       unresolved: [...moduleScan.unresolved, ...(rootBuild?.unresolved ?? []), ...settingsScan.unresolved.filter((u) => pm !== undefined && u.line >= settingsTokens[pm.open]!.line && u.line <= settingsTokens[pm.close]!.line)],

@@ -5,7 +5,7 @@
 // Gradle refuses is refused by the install as well, the one Gradle takes is installed. Never starts an emulator.
 // Skips visibly where nothing is provisioned (no JDK 21, no Android SDK, Windows); IZZY_DS_REAL_OUT=<folder> keeps each
 // run's output there.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -52,6 +52,25 @@ async function gradle(label: string, root: string): Promise<{ code: number | nul
   if (keep) {
     mkdirSync(keep, { recursive: true });
     writeFileSync(path.join(keep, `${label}.txt`), `exit ${r.code}\n${out}`);
+  }
+  return { code: r.code, out };
+}
+
+// a command a `next` line prints (`<command> <args>` in <folder>), run as it is written
+async function printed(label: string, root: string, command: string, dir: string): Promise<{ code: number | null; out: string }> {
+  const p = ready as { java: string; sdk: string };
+  const [bin, ...args] = command.split(' ');
+  const cwd = path.join(root, dir);
+  const r = await runProcess(bin === './gradlew' ? path.join(cwd, 'gradlew') : bin!, [...args, '--no-daemon', '--console=plain'], {
+    cwd,
+    env: { ...process.env, JAVA_HOME: p.java, ANDROID_HOME: p.sdk },
+    timeoutMs: 14 * 60_000,
+  });
+  const out = `${r.stdout}\n${r.stderr}`;
+  const keep = process.env.IZZY_DS_REAL_OUT;
+  if (keep) {
+    mkdirSync(keep, { recursive: true });
+    writeFileSync(path.join(keep, `${label}.txt`), `exit ${r.code}\n$ ${command} (in ${dir})\n${out}`);
   }
   return { code: r.code, out };
 }
@@ -180,5 +199,55 @@ describe.skipIf(!('java' in ready))(title, () => {
     expect(run.code, run.out.slice(-3000)).toBe(0);
     expect(run.out).toContain('{"pseudoLocales":');
   }, 15 * 60_000);
-});
 
+  // review codex-2, N08: the commands the `next` lines print, run as printed, answer what the lines say they answer
+  it("N08: a plugin version from buildSrc: the printed buildSrc command shows it where buildEnvironment does not, the printed tasks --all lists the variant's tasks", async () => {
+    let steps: Awaited<ReturnType<typeof androidInstallSteps>> = [];
+    const shape = (r: string) => {
+      // the Gradle root gets a wrapper (the kit's own), so the lines print ./gradlew
+      cpSync(WRAPPER, path.join(r, 'android/gradlew'));
+      chmodSync(path.join(r, 'android/gradlew'), 0o755);
+      cpSync(path.join(path.dirname(WRAPPER), 'gradle/wrapper'), path.join(r, 'android/gradle/wrapper'), { recursive: true });
+      // test input: the Android Gradle plugin's version comes from buildSrc, which izzy-ds does not read for versions
+      write(r, 'android/buildSrc/build.gradle.kts', 'plugins {\n    java\n}\n\nrepositories {\n    google()\n    mavenCentral()\n}\n\ndependencies {\n    implementation("com.android.tools.build:gradle:9.4.1")\n}\n');
+      edit(r, ROOT_BUILD, (x) => x.replace('alias(libs.plugins.android.application) apply false', 'id("com.android.application") apply false'));
+      // test input: a plugin izzy-ds cannot read (Gradle's own jacoco) beside the Android one
+      edit(r, APP, (x) => x.replace('    alias(libs.plugins.android.application)\n', '    id("com.android.application")\n    id("jacoco")\n'));
+    };
+    const root = copyFixture();
+    shape(root);
+    const config = androidProjectConfig(undefined, { outputOptions: { android: fixtureRoles() } });
+    for (const f of await androidTokenOutput.generate(fixtureSet({ extra: typographyTokens }), config)) {
+      write(root, f.path, typeof f.contents === 'string' ? f.contents : Buffer.from(f.contents).toString('latin1'));
+    }
+    steps = await androidInstallSteps(context(root, {}, config), KIT_DIR);
+    applyFileSteps(root, steps);
+    const next = steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+    const command = (pattern: RegExp) => {
+      const line = next.find((l) => pattern.test(l));
+      expect(line, next.join('\n')).toBeDefined();
+      const m = /`(\.\/gradlew [^`]+)` in (\S+?)(?=[ .,])/.exec(line!);
+      expect(m, line).not.toBeNull();
+      return { command: m![1]!, dir: m![2]! };
+    };
+    const env = command(/found no version of the Android Gradle plugin/);
+    expect(env.command).toBe('./gradlew :app:buildEnvironment');
+    const envRun = await printed('n08-build-environment', root, env.command, env.dir);
+    expect(envRun.code, envRun.out.slice(-3000)).toBe(0);
+    // buildEnvironment lists the kit's included build, not what buildSrc puts on the classpath: the line says so and
+    // prints the command that lists it
+    expect(envRun.out).toContain("project ':android'");
+    expect(envRun.out).not.toMatch(/com\.android\.tools\.build:gradle:9\.4\.1/);
+    const fromBuildSrc = /`(\.\/gradlew :buildSrc:dependencies --configuration runtimeClasspath)` in (\S+?)\)/.exec(next.find((l) => l.includes('found no version of the Android Gradle plugin'))!);
+    expect(fromBuildSrc).not.toBeNull();
+    const srcRun = await printed('n08-buildsrc-dependencies', root, fromBuildSrc![1]!, fromBuildSrc![2]!);
+    expect(srcRun.code, srcRun.out.slice(-3000)).toBe(0);
+    expect(srcRun.out).toMatch(/com\.android\.tools\.build:gradle:9\.4\.1/);
+    const tasks = command(/applies jacoco/);
+    expect(tasks.command).toBe('./gradlew :app:tasks --all');
+    const tasksRun = await printed('n08-tasks-all', root, tasks.command, tasks.dir);
+    expect(tasksRun.code, tasksRun.out.slice(-3000)).toBe(0);
+    expect(tasksRun.out).toMatch(/^testDebugUnitTest\b/m);
+    expect(tasksRun.out).toMatch(/^connectedDebugAndroidTest\b/m);
+  }, 30 * 60_000);
+});

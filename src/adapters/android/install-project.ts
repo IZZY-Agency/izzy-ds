@@ -423,6 +423,7 @@ export interface Reach {
   module: string; // ':app'
   gradleRoot: string;
   gradle: string; // the command the lines print: './gradlew' when the Gradle root has the wrapper, else 'gradle'
+  buildSrc: boolean; // the Gradle root has a buildSrc folder, whose classpath buildEnvironment does not list
   files: string[]; // the files looked at, for the messages
   requests: Request[]; // from the module's build file, the root build file and the settings' pluginManagement
   unread: ScannedFile[]; // of those files, the ones izzy-ds could not read
@@ -435,7 +436,11 @@ export function versionProblems(reach: Reach, roborazziMin: string): { refuse: A
   const next: string[] = [];
   const min = parseVersion(roborazziMin)!;
   const need = (kind: Request['kind']) => (kind === 'agp' ? `${AGP_MIN} or a later 9.x` : `${roborazziMin} or later`);
-  const env = `\`${reach.gradle} ${reach.module}:buildEnvironment\` in ${reach.gradleRoot}`;
+  // buildEnvironment lists a project's plugin classpath, the included builds' too, but not what buildSrc puts on it (a
+  // real run: an Android Gradle plugin from buildSrc is missing there and listed by buildSrc's runtimeClasspath)
+  const env =
+    `\`${reach.gradle} ${reach.module}:buildEnvironment\` in ${reach.gradleRoot}` +
+    (reach.buildSrc ? ` (it does not list what buildSrc puts on the classpath: for that, run \`${reach.gradle} :buildSrc:dependencies --configuration runtimeClasspath\` in ${reach.gradleRoot})` : '');
   for (const f of reach.unread) {
     next.push(`${f.rel}: izzy-ds could not read this file (${f.lexError}), so it did not check it for an Android Gradle plugin older than ${AGP_MIN} or a Roborazzi older than ${roborazziMin}. Run ${env} and check both: the kit needs ${need('agp')} and Roborazzi ${need('roborazzi')}.`);
   }

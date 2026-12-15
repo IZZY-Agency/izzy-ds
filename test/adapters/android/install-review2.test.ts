@@ -197,5 +197,15 @@ describe('N08: printed Gradle commands use the wrapper only when the Gradle root
     const next = nextOf(await plan(root)).join('\n');
     expect(next).toContain('`./gradlew :app:buildEnvironment` in android');
     expect(next).toContain('`./gradlew :app:tasks --all` in android');
+    expect(next).not.toContain('buildSrc');
+  });
+  it('a buildSrc: buildEnvironment does not list its classpath (a real run shows it), so the line adds the command that does', async () => {
+    const root = copyFixture();
+    versionless(root);
+    write(root, 'android/gradlew', '#!/bin/sh\n# test input: a wrapper script\n');
+    write(root, 'android/buildSrc/build.gradle.kts', 'plugins {\n    java\n}\n'); // test input
+    const line = nextOf(await plan(root)).find((l) => l.includes('found no version of the Android Gradle plugin'));
+    expect(line).toContain('`./gradlew :app:buildEnvironment` in android');
+    expect(line).toContain('`./gradlew :buildSrc:dependencies --configuration runtimeClasspath` in android');
   });
 });
