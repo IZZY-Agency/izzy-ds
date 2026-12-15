@@ -149,14 +149,14 @@ describe('renderMatrixKt', () => {
     expect(kt.split('\n').filter((l) => l.startsWith('@Preview')).every((l) => l.endsWith(')'))).toBe(true);
   });
 
-  // Issue #105 (M03): Studio applies no high-contrast override, so a label naming an appearance Studio does not show says
-  // what Studio shows; `name` stays the matrix key the rendered stage reads.
+  // Issue #105 (M03): Studio applies no brand or high-contrast override, so a label naming a brand or an appearance Studio
+  // does not show says what Studio shows; `name` stays the matrix key the rendered stage reads.
   const groupOf = (kt: string, key: string) => kt.split('\n').find((l) => l.startsWith(`@Preview(name = "${key}"`))?.match(/group = ("(?:[^"\\]|\\.)*")/)?.[1];
 
   it('says which appearance Studio shows when the group names another (light/dark follow the system)', () => {
     const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark', 'light', 'high-contrast'] }), androidConfig(), options());
     const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', { light: 'light', dark: 'dark' }, 'dark');
-    expect(groupOf(kt, 'izzy.high-contrast.ltr.default.en')).toBe(kotlinString('izzy/high-contrast (Studio: light)'));
+    expect(groupOf(kt, 'izzy.high-contrast.ltr.default.en')).toBe(kotlinString('izzy/high-contrast (Studio: izzy/light)'));
     expect(groupOf(kt, 'izzy.dark.ltr.default.en')).toBe(kotlinString('izzy/dark'));
     expect(groupOf(kt, 'izzy.light.ltr.default.en')).toBe(kotlinString('izzy/light'));
   });
@@ -164,7 +164,15 @@ describe('renderMatrixKt', () => {
   it('names the default appearance when Studio cannot follow the system', () => {
     const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark', 'high-contrast'] }), androidConfig(), options());
     const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', { light: null, dark: 'dark' }, 'dark');
-    expect(groupOf(kt, 'izzy.high-contrast.ltr.default.en')).toBe(kotlinString('izzy/high-contrast (Studio: dark)'));
+    expect(groupOf(kt, 'izzy.high-contrast.ltr.default.en')).toBe(kotlinString('izzy/high-contrast (Studio: izzy/dark)'));
+    expect(groupOf(kt, 'izzy.dark.ltr.default.en')).toBe(kotlinString('izzy/dark'));
+  });
+
+  it('says which brand Studio shows when the group names another brand', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy', 'beta'], appearances: ['dark', 'light'] }), androidConfig(), options({ brands: ['izzy', 'beta'] }));
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark');
+    expect(groupOf(kt, 'beta.dark.ltr.default.en')).toBe(kotlinString('beta/dark (Studio: izzy/dark)'));
+    expect(groupOf(kt, 'beta.light.ltr.default.en')).toBe(kotlinString('beta/light (Studio: izzy/light)'));
     expect(groupOf(kt, 'izzy.dark.ltr.default.en')).toBe(kotlinString('izzy/dark'));
   });
 

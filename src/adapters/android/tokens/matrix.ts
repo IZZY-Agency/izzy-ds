@@ -190,9 +190,9 @@ export function buildRenderMatrix(set: ResolvedSet, config: Config, options: And
 
 /**
  * `annotation class DsMatrix` with one @Preview per config the JVM renders. `system` and `defaultAppearance` are the
- * model's (`systemAppearances`): what DsTheme shows in Android Studio, which applies no override. A group naming another
- * appearance (high contrast) says what Studio shows: `izzy/high-contrast (Studio: light)` (issue #105). Nothing reads
- * the group; `name` is the matrix key the rendered stage reads.
+ * model's (`systemAppearances`): what DsTheme shows in Android Studio, which applies no override (the default brand).
+ * A group naming another brand or appearance says what Studio shows: `izzy/high-contrast (Studio: izzy/light)`,
+ * `beta/dark (Studio: izzy/dark)` (issue #105). Nothing reads the group; `name` is the matrix key the rendered stage reads.
  */
 export function renderMatrixKt(
   matrix: RenderMatrix,
@@ -207,7 +207,8 @@ export function renderMatrixKt(
     .map((c) => {
       const night = c.night ? 'Configuration.UI_MODE_NIGHT_YES' : 'Configuration.UI_MODE_NIGHT_NO';
       const shown = studioShows(c.night);
-      const group = `${c.config.brand}/${c.config.appearance}${shown === c.config.appearance ? '' : ` (Studio: ${shown})`}`;
+      const same = c.config.brand === matrix.defaultBrand && shown === c.config.appearance;
+      const group = `${c.config.brand}/${c.config.appearance}${same ? '' : ` (Studio: ${matrix.defaultBrand}/${shown})`}`;
       return (
         (c.note === undefined ? '' : `// ${c.key.replace(/[\r\n]/g, ' ')}: ${c.note}\n`) +
         `@Preview(name = ${kotlinString(c.key)}, group = ${kotlinString(group)}, ` +

@@ -692,7 +692,7 @@ The matrix is generated in the home over the theme's brands. Each app narrows it
 
   Android Studio applies no brand or high-contrast override, so it shows those previews in the default theme. The kit tester applies the bridge.
 
-  > **2026-12-15 (issue #105, M03):** when the appearance Studio shows (DsTheme's `dsSystemAppearance()` for the preview's `uiMode`) is not the group's, the group says so: `group = "izzy/high-contrast (Studio: light)"`. `name` is unchanged; nothing reads the group.
+  > **2026-12-15 (issue #105, M03):** when the brand or appearance Studio shows (the default brand; DsTheme's `dsSystemAppearance()` for the preview's `uiMode`) is not the group's, the group says what Studio shows: `group = "izzy/high-contrast (Studio: izzy/light)"`, `group = "beta/dark (Studio: izzy/dark)"`. A one-brand set without high contrast keeps its file byte for byte. `name` is unchanged; nothing reads the group.
 
 - [ ] **Step 1: Write the failing tests**
 
