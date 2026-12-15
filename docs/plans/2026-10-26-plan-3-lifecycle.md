@@ -1985,6 +1985,12 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
      - `plannedFiles` (Plan 0's `InstallContext.plannedFiles`) is `plannedContents(root, <every step planned before this adapter>)`. It is recomputed for each adapter, so it also holds earlier adapters' steps. It includes step 2's files: a home's `tokens/**` from an approved proposal, or a consumer's mirror under `.izzy-ds/home/**`. So Plan 5's iOS installer can read the planned resolver or brand index during `init --scaffold` and `adopt --home` before either is on disk.
      - Their `set-platform-config` patches are folded into step 1's config contents, through `mergePlatformPatch` and the adapter's `optionsSchema`, so the diff shows one finished config.
      - Their other steps are kept in order.
+     - > **2026-12-15, Plan 5 Task 10 review H19.** A `run` step an adapter marks `afterBuild: true` (Plan 0's `PlanStep`;
+       > iOS marks its `xcodebuild -resolvePackageDependencies`, which reads the DSTokens package the build writes) is taken
+       > out of the adapter's list and pushed right after step 10's build run, in the adapter's order and then the adapters'
+       > order. A consumer plans no build, so there a marked run keeps its place. An unmarked run (the web adapter's
+       > package-manager install) keeps its place. The mark is the planner's to read and never reaches the plan; `update`
+       > (no build run) only drops it, and `planLevelChange` keeps no run at all.
      - A thrown error, such as Plan 5's `IosInstallError`, becomes `PlanError('invalid')` with the message `<platform>: <message>`, and the command returns 2 with that line.
   5. `ciWorkflowStep(pm, packageDir)`, the core workflow. The adapters' steps carry their platform workflows, which use `ciInstallSteps(pm, packageDir)` (Task 6) for the install.
   6. `OWNERS_PATH`, a project `create` of the parsed owners one per line, when `owners` is given.

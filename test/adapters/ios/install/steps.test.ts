@@ -433,11 +433,14 @@ describe('iosInstallSteps', () => {
     const resolve = steps[at('FixtureApp.xcodeproj/project.pbxproj') + 1]!;
     expect(resolve).toMatchObject({ kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-project', 'FixtureApp.xcodeproj'] });
     expect(resolve.kind === 'run' && resolve.description).toContain('Package.resolved');
+    // review H19: the Xcode resolve reads the generated tokens package, so it is marked to run after the home's build; it
+    // is the only run marked (SwiftLint's resolve reads nothing the build writes)
+    expect(steps.filter((s) => s.kind === 'run' && s.afterBuild === true)).toEqual([resolve]);
 
     const { exec: exec2 } = entryChecker();
     const withWorkspace = iosPlatform({ options: { ...SYNC_OPTIONS, workspace: 'FixtureApp.xcworkspace' } });
     const steps2 = await iosInstallSteps(ictx(fixtureRepo(), { config: withWorkspace }), deps(exec2, { pkgRoot: kitPkg() }));
-    expect(steps2.find((s) => s.kind === 'run' && s.command[0] === 'xcodebuild')).toMatchObject({ command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'FixtureApp.xcworkspace'] });
+    expect(steps2.find((s) => s.kind === 'run' && s.command[0] === 'xcodebuild')).toMatchObject({ command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'FixtureApp.xcworkspace'], afterBuild: true });
   });
 
   it('the .gitignore block holds the two SwiftPM build folders under marker izzy-ds-ios', async () => {

@@ -390,6 +390,9 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   steps.push({
     kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', ...container],
     description: `Resolve Swift package dependencies; commit Package.resolved (${resolved}) so builds use the pinned versions`,
+    // review H19: it reads the DSTokens package the home's build generates, so setup runs it after that build; the list
+    // keeps it right after the project edit
+    afterBuild: true,
   });
   // 6. the gallery states file: starter content, so no step once it exists
   if (statesText === null) steps.push({ kind: 'create', path: statesFile, contents: galleryStatesSwift(), owner: 'project' });
