@@ -153,12 +153,22 @@ describe('entryEdit', () => {
 
   it('refuses an answer that does not fit the file (an offset inside a character, or past its end)', async () => {
     const root = repoWith({ 'App/FixtureApp.swift': B });
-    for (const over of [{ modifierOffset: 19 }, { modifierOffset: 1000 }, { importOffset: 5 }, { importOffset: 1000 }, { importOffset: 17, modifierOffset: 16 }]) {
+    for (const over of [{ modifierOffset: 19 }, { modifierOffset: 1000 }, { importOffset: 5 }, { importOffset: 1000 }]) {
       const { exec } = checker({ 'App/FixtureApp.swift': answer({ modifierOffset: 116, ...over }) });
       expect((await refusal(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec)))).message, JSON.stringify(over)).toMatch(/checker/);
     }
     const { exec } = checker({ 'App/FixtureApp.swift': { ...answer({}), extra: 1 } });
     await expect(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec))).rejects.toThrow(/checker/);
+  });
+
+  // Review L10: the import is placed after the modifier. Offset 35 is a real line start in B (after `import SwiftUI\n` and
+  // the 20 bytes of `// \u00c9cran d'accueil\n`) and 14 a valid modifier offset before it, so only the order guard refuses.
+  it('refuses an answer whose import offset is after the modifier offset, saying so', async () => {
+    const root = repoWith({ 'App/FixtureApp.swift': B });
+    expect(Buffer.from(B).subarray(0, 35).toString()).toBe("import SwiftUI\n// \u00c9cran d'accueil\n");
+    const { exec } = checker({ 'App/FixtureApp.swift': answer({ importOffset: 35, modifierOffset: 14 }) });
+    const err = await refusal(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec)));
+    expect(err.message).toContain("import offset 35 is after the modifier's offset 14");
   });
 
   it('refuses an entry file reached through a link, naming it, and spawns nothing', async () => {
