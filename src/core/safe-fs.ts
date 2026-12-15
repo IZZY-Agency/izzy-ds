@@ -12,8 +12,8 @@
 // (8) the temp file is renamed over the leaf. A delete runs (1), (2), the leaf `lstat` (a symlink is refused), the
 // directory re-check and the `unlink`. The directory re-check compares the folder, so a name a volume stores in
 // another Unicode form (HFS+ keeps NFD) still counts as the folder that was checked. A read resolves `rel` inside the
-// root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow and non-blocking, and
-// checks the descriptor is a regular file too.
+// root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow (where the OS has O_NOFOLLOW;
+// not Windows) and non-blocking, and checks the descriptor is a regular file too.
 // `mkdirSafe` makes one folder level the same way: (1), (2), the leaf `lstat` (a symlink is refused), a non-recursive
 // `mkdir`, and the directory re-check (Plan 3 Task 3, round 5); with `place`, under a temp name the caller derives,
 // renamed into place once the caller has its identity (rounds 6 and 7; its documented limit is at mkdirSafe).
@@ -159,7 +159,9 @@ function assertRegularFile(rel: string, st: Stats): void {
 }
 
 // The one read path: `rel` resolved inside the root, checked to be a regular file, then opened read-only, no-follow and
-// non-blocking, checked again on the descriptor, and handed to `read`.
+// non-blocking, checked again on the descriptor, and handed to `read`. No-follow rests on O_NOFOLLOW, which Windows
+// lacks: there a last-component link swapped in after the resolve is followed, and what still holds is the containment
+// of the resolved path and the regular-file checks on the path and on the descriptor.
 async function readContained<T>(root: string, rel: string, read: (fh: FileHandle, abs: string) => Promise<T>): Promise<T> {
   const abs = await resolveInside(root, rel);
   assertRegularFile(rel, await fsp.stat(abs));
@@ -329,8 +331,9 @@ const DIGEST_CHUNK = 1024 * 1024;
 
 /**
  * The sha256 (`sha256:<hex>`, the string sha256() gives for the same bytes) of a file of any size up to `maxBytes`,
- * computed as a stream: read through the one checked descriptor (readContained: contained, a regular file, opened
- * without following a link, non-blocking) in pieces of at most 1 MiB, never from one buffer of the file's size, with
+ * computed as a stream: read through the one checked descriptor (readContained: contained, a regular file, non-blocking,
+ * and opened without following a link where the OS has O_NOFOLLOW; on Windows, which lacks it, a last-component link
+ * swapped in after the resolve is followed, and the containment and regular-file checks still hold) in pieces of at most 1 MiB, never from one buffer of the file's size, with
  * readBytesStable's check around the read (stableRead), so a file that changed while it was read is UnsafePathError and
  * never a digest. A file whose descriptor is larger than `maxBytes` is `tooLarge` with that size and isn't read at all;
  * one that grows past it during the read stops one byte past it (and changed while it was read). The trust store
