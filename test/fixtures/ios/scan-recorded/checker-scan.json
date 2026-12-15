@@ -1,0 +1,91 @@
+{
+  "files": {
+    "App/ContentView.swift": {
+      "disableComments": 2,
+      "skipped": [
+        {
+          "line": 11,
+          "reason": "a negative number; not imported",
+          "snippet": "-4"
+        }
+      ],
+      "uikitView": false,
+      "values": [
+        {
+          "context": "spacing",
+          "line": 7,
+          "type": "dimension",
+          "value": "8px"
+        },
+        {
+          "context": "spacing",
+          "line": 8,
+          "type": "dimension",
+          "value": "13px"
+        },
+        {
+          "context": "font size",
+          "line": 9,
+          "type": "dimension",
+          "value": "17px"
+        },
+        {
+          "color": {
+            "alpha": 1,
+            "colorSpace": "srgb",
+            "components": [
+              0.2,
+              0.4,
+              0.6
+            ]
+          },
+          "context": "color",
+          "line": 10,
+          "type": "color"
+        }
+      ]
+    },
+    "App/Legacy/CardView.swift": {
+      "disableComments": 0,
+      "skipped": [],
+      "uikitView": true,
+      "values": [
+        {
+          "color": {
+            "alpha": 1,
+            "colorSpace": "srgb",
+            "components": [
+              1,
+              1,
+              1
+            ]
+          },
+          "context": "color",
+          "line": 7,
+          "type": "color"
+        }
+      ]
+    },
+    "App/Legacy/Latin1.swift": {
+      "disableComments": 0,
+      "error": "it isn't valid UTF-8",
+      "skipped": [],
+      "uikitView": false,
+      "values": []
+    },
+    "App/\u00c9cran Test.swift": {
+      "disableComments": 0,
+      "skipped": [],
+      "uikitView": false,
+      "values": [
+        {
+          "context": "size",
+          "line": 4,
+          "type": "dimension",
+          "value": "30px"
+        }
+      ]
+    }
+  },
+  "version": 1
+}

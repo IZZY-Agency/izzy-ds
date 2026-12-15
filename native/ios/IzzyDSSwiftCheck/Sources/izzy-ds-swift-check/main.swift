@@ -4,7 +4,7 @@ import IzzyDSSwiftCheckCore
 // izzy-ds-swift-check: the iOS adapter's syntax-tree checker. Subcommands: `check` (Task 3);
 // `scan` and `entry` come with Tasks 9 and 10. Every error is one stderr line and exit code 2.
 
-let usage = "usage: izzy-ds-swift-check --version | check --request <absolute path | ->"
+let usage = "usage: izzy-ds-swift-check --version | check --request <absolute path | -> | scan --request <absolute path | ->"
 
 func fail(_ message: String) -> Never {
     let line = message.split(whereSeparator: \.isNewline).joined(separator: " ")
@@ -32,6 +32,15 @@ case "check":
     let request = readRequest(arguments.dropFirst())
     do {
         FileHandle.standardOutput.write(try runCheck(requestData: request))
+    } catch let error as CheckError {
+        fail(error.message)
+    } catch {
+        fail(error.localizedDescription)
+    }
+case "scan":
+    let request = readRequest(arguments.dropFirst())
+    do {
+        FileHandle.standardOutput.write(try runScan(requestData: request))
     } catch let error as CheckError {
         fail(error.message)
     } catch {

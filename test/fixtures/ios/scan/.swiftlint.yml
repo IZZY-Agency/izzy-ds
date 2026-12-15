@@ -1,0 +1,4 @@
+# test input (Plan 5 Task 9)
+included:
+  - App
+baseline: Baseline.json
