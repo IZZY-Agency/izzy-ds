@@ -1,0 +1,62 @@
+// The run plan TS writes and the report the kit's XCUITest runner writes (Plan 5 Task 8). Both are fixed by the Swift
+// side as built: native/ios/IzzyDSTestKit/Sources/IzzyDSUITestKit/{RunPlan,RunReport}.swift and the shared fixtures
+// Tests/IzzyDSTestKitTests/Fixtures/{run-plan.json,run-report.json}.
+import { z, type ZodType } from 'zod';
+
+export interface SnapshotSettings { directory: string; compare: boolean; record: 'never' | 'missing' | 'all'; precision: number; perceptualPrecision: number }
+export interface RunUnit { id: string; component: string; state: string; configKey: string; launchArguments: string[]; expectedCanvas: string; minTarget: number }
+export interface RunPlan { version: 1; bundleId: string; reportPath: string; snapshot: SnapshotSettings; units: RunUnit[] }
+
+export interface Issue { rule: string; message: string; element: string }
+export interface UnitReport {
+  id: string;
+  status: 'ran' | 'error';
+  detail?: string;
+  audits: string[]; // the audit types judged in full; [] when the unit stopped before or during the audit
+  issues: Issue[];
+  snapshot: 'compared' | 'recorded' | 'skipped';
+}
+export interface RunReport { version: 1; units: UnitReport[] }
+
+/** Written into every plan: the comparison is exact in pixels, with the perceptual tolerance of Task 7. */
+export const SNAPSHOT_PRECISION = 1;
+export const SNAPSHOT_PERCEPTUAL_PRECISION = 0.98;
+
+export const runPlanSchema: ZodType<RunPlan> = z.strictObject({
+  version: z.literal(1),
+  bundleId: z.string(),
+  reportPath: z.string(),
+  snapshot: z.strictObject({
+    directory: z.string(), compare: z.boolean(), record: z.enum(['never', 'missing', 'all']), precision: z.number(), perceptualPrecision: z.number(),
+  }),
+  units: z.array(z.strictObject({
+    id: z.string(), component: z.string(), state: z.string(), configKey: z.string(), launchArguments: z.array(z.string()), expectedCanvas: z.string(), minTarget: z.number(),
+  })),
+});
+
+export const runReportSchema: ZodType<RunReport> = z.strictObject({
+  version: z.literal(1),
+  units: z.array(z.strictObject({
+    id: z.string(),
+    status: z.enum(['ran', 'error']),
+    detail: z.string().optional(),
+    audits: z.array(z.string()),
+    issues: z.array(z.strictObject({ rule: z.string(), message: z.string(), element: z.string() })),
+    snapshot: z.enum(['compared', 'recorded', 'skipped']),
+  })),
+});
+
+/** The plan's bytes: two-space JSON with keys in the Swift structs' field order (not sorted), and one newline. */
+export function encodeRunPlan(p: RunPlan): string {
+  const s = p.snapshot;
+  const ordered = {
+    version: p.version,
+    bundleId: p.bundleId,
+    reportPath: p.reportPath,
+    snapshot: { directory: s.directory, compare: s.compare, record: s.record, precision: s.precision, perceptualPrecision: s.perceptualPrecision },
+    units: p.units.map((u) => ({
+      id: u.id, component: u.component, state: u.state, configKey: u.configKey, launchArguments: u.launchArguments, expectedCanvas: u.expectedCanvas, minTarget: u.minTarget,
+    })),
+  };
+  return `${JSON.stringify(ordered, null, 2)}\n`;
+}
