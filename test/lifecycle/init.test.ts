@@ -1008,6 +1008,16 @@ describe('a home setup whose first build would fail', { timeout: SLOW }, () => {
   });
 });
 
+// review codex-1 R17: iOS proposes neither source nor translations; its installer fills both, scoped to the app's project
+// and the local packages it references (test/adapters/ios/install/steps.test.ts)
+describe('proposePlatformConfig for iOS', () => {
+  it('proposes no source and no translations, whatever Swift files and catalogs the repository holds', async () => {
+    const r = repo({ 'apps/ios/App/App.swift': '// test input\n', 'apps/ios/App/Localizable.xcstrings': '{}\n', 'tools/Script.swift': '// test input\n' });
+    const ios = await proposePlatformConfig(r.root, 'ios', 'observe');
+    expect([ios.source, ios.translations]).toEqual([[], []]);
+  });
+});
+
 describe('proposePlatformConfig under a package folder', () => {
   it('prefixes the web candidates, .storybook included, with packageDir', async () => {
     const r = repo({ 'web/src/locales/en.json': '{}\n', 'web/src/components/Button.tsx': 'export {};\n', 'web/.storybook/main.ts': 'export default {};\n', 'src/app.tsx': 'export {};\n' });

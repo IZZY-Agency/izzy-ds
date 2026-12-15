@@ -140,6 +140,54 @@ describe('deriveIosConfig', () => {
     expect(got.entryFile).toBe('app/App/AppApp.swift');
   });
 
+  // review codex-1 R17: the project's lists cover the same app's local Swift packages outside its folder (screens kept in
+  // Packages/Feature), never the kit's own packages, nor a second app the project doesn't reference
+  it('R17: source and translations hold the local packages the project references outside its folder, not the kit nor another app', async () => {
+    const root = tempDir('izzy-ds-ios-packages-');
+    cpSync(path.join(FIX, 'sync'), path.join(root, 'apps/ios'), { recursive: true });
+    const pbx = path.join(root, 'apps/ios/FixtureApp.xcodeproj/project.pbxproj');
+    // test input: two local package references, as Xcode 27 writes them: the app's feature package and the test kit
+    const ref = (id: string, rel: string) => `\t\t${id} /* XCLocalSwiftPackageReference "${rel}" */ = {\n\t\t\tisa = XCLocalSwiftPackageReference;\n\t\t\trelativePath = ${rel};\n\t\t};\n`;
+    const refs = ref('AA00000000000000000000F1', '../../Packages/Feature') + ref('AA00000000000000000000F2', '../../.izzy-ds/ios/IzzyDSTestKit');
+    writeFileSync(pbx, readFileSync(pbx, 'utf8')
+      .replace('/* Begin PBXProject section */', `/* Begin XCLocalSwiftPackageReference section */\n${refs}/* End XCLocalSwiftPackageReference section */\n\n/* Begin PBXProject section */`)
+      .replace('isa = PBXProject;', 'isa = PBXProject;\n\t\t\tpackageReferences = (\n\t\t\t\tAA00000000000000000000F1,\n\t\t\t\tAA00000000000000000000F2,\n\t\t\t);'));
+    // test inputs: the package's sources and catalog, and a second app the project does not reference
+    for (const [rel, text] of Object.entries({
+      'Packages/Feature/Package.swift': '// swift-tools-version: 6.0\n// test input\n',
+      'Packages/Feature/Sources/Feature/Screen.swift': '// test input\n',
+      'Packages/Feature/Sources/Feature/Localizable.xcstrings': '{ "sourceLanguage" : "en", "strings" : {}, "version" : "1.0" }\n',
+      'apps/mac/Other/OtherApp.swift': '// test input: another app\n',
+    })) {
+      mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      writeFileSync(path.join(root, rel), text);
+    }
+    const { exec } = tools();
+    const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
+    expect(got.patch.source).toEqual(['apps/ios/**/*.swift', 'Packages/Feature/**/*.swift']);
+    expect(got.patch.translations).toEqual(['apps/ios/**/*.xcstrings', 'Packages/Feature/**/*.xcstrings']);
+    // lists the project wrote stay as they are
+    const current = { level: 'observe' as const, gaps: [], source: ['apps/ios/App/**/*.swift'], generated: [], components: [], galleries: [], translations: [] };
+    const kept = await deriveIosConfig(root, { role: 'both' }, current, deps(exec));
+    expect(kept.patch.source).toBeUndefined();
+    expect(kept.patch.translations).toEqual(['apps/ios/**/*.xcstrings', 'Packages/Feature/**/*.xcstrings']);
+  });
+
+  it('R17: a package linked by a folder reference (no package reference) is named in a next line, with where to add it', async () => {
+    const root = fixtureRepo();
+    const pbx = path.join(root, 'FixtureApp.xcodeproj/project.pbxproj');
+    // test input: a product dependency as older Xcode writes one for a local package dragged in as a folder
+    const dep = '\t\tAA00000000000000000000F3 /* Feature */ = {\n\t\t\tisa = XCSwiftPackageProductDependency;\n\t\t\tproductName = Feature;\n\t\t};\n';
+    writeFileSync(pbx, readFileSync(pbx, 'utf8').replace('/* Begin PBXProject section */', `/* Begin XCSwiftPackageProductDependency section */\n${dep}/* End XCSwiftPackageProductDependency section */\n\n/* Begin PBXProject section */`));
+    const { exec } = tools();
+    const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
+    expect(got.next).toEqual([
+      'FixtureApp.xcodeproj links "Feature" from local Swift packages by a folder reference, which izzy-ds doesn\'t read, so their files aren\'t checked: if they hold this app\'s code, add each package folder\'s `<folder>/**/*.swift` to platforms.ios.source and `<folder>/**/*.xcstrings` to platforms.ios.translations',
+    ]);
+    const steps = await iosInstallSteps(ictx(root), deps(entryChecker().exec, { pkgRoot: kitPkg() }));
+    expect(steps.find((s) => s.kind === 'set-platform-config')).toMatchObject({ next: got.next });
+  });
+
   it('H15: a target whose Debug SDKROOT is iphonesimulator is an iOS app; macosx is not', async () => {
     const { exec } = tools();
     const sim = fixtureRepo();

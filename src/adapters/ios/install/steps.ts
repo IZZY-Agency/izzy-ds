@@ -225,7 +225,7 @@ function refuseInvisible(key: 'project' | 'workspace' | 'scheme', value: string 
  * merged as `{ ...derived, ...current.options }`. Values the config already sets are used in place of derived ones.
  */
 export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>, current: PlatformConfig | undefined, deps: IosDeps): Promise<{
-  options: IosOptions; appTargetId: string; entryFile: string; registryMentions: string[]; patch: Patch;
+  options: IosOptions; appTargetId: string; entryFile: string; registryMentions: string[]; patch: Patch; next: string[];
 }> {
   void deps; // spawns nothing: the checker is asked only by the entry step
   const given = isObj(current?.options) ? current.options : {};
@@ -284,13 +284,14 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
 
   const { entryFile, registryMentions } = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
   const entryDir = path.posix.dirname(entryFile);
-  const projectGlob = globLiteral(projectDir);
   const entryGlob = globLiteral(entryDir);
+  // the app's code: its project's folder, and the local packages the project references outside it (review codex-1 R17)
+  const codeGlobs = [projectDir, ...localPackageDirs(pbx, projectDir, [text('testKit') ?? DEFAULT_TEST_KIT, iosDistDir(config)])].map(globLiteral);
   const lists: Record<ListKey, string[]> = {
-    source: [under(projectGlob, '**/*.swift')],
+    source: codeGlobs.map((g) => under(g, '**/*.swift')),
     generated: [`${iosDistDir(config)}/**`],
     galleries: [under(entryGlob, STATES_FILE), under(entryGlob, 'Gallery/<component>Gallery.swift'), `${globLiteral(snapshots)}/**`],
-    translations: [under(projectGlob, '**/*.xcstrings')],
+    translations: codeGlobs.map((g) => under(g, '**/*.xcstrings')),
   };
   const patch: Patch = {};
   for (const k of ['source', 'generated', 'galleries', 'translations'] as const) if ((current?.[k] ?? []).length === 0) patch[k] = lists[k];
@@ -303,7 +304,13 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     }
     patch.options = merged;
   }
-  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch };
+  // a local package the project links by a folder reference (older Xcode: its product dependency names no package) isn't
+  // read: the developer is told which, and where to add it, when the lists are filled here (R17)
+  const byFolder = Object.keys(patch).includes('source') ? folderLinkedProducts(pbx) : [];
+  const next = byFolder.length === 0 ? [] : [
+    `${project} links ${byFolder.map((p) => JSON.stringify(p)).join(', ')} from local Swift packages by a folder reference, which izzy-ds doesn't read, so their files aren't checked: if they hold this app's code, add each package folder's \`<folder>/**/*.swift\` to platforms.ios.source and \`<folder>/**/*.xcstrings\` to platforms.ios.translations`,
+  ];
+  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch, next };
 }
 
 /** The kit's test kit files, checked against the package's native manifest, each as [package path, text]. */
@@ -383,6 +390,38 @@ function ownKitSteps(config: Config): Map<string, PlanStep> {
 }
 
 /**
+ * The repo-relative folders of the local Swift packages the project references (its PBXProject's packageReferences of isa
+ * XCLocalSwiftPackageReference; relativePath is relative to the project's folder) that lie outside the project's folder
+ * and inside the repository, without the kit's own (`kitDirs`: the test kit, the tokens packages). Screens kept in such
+ * a package (App/App.xcodeproj beside Packages/Feature) are the same app's code (review codex-1 R17).
+ */
+/** The product names the project links from a package it names no reference to (a local package by folder reference). */
+function folderLinkedProducts(pbx: Pbx): string[] {
+  const out: string[] = [];
+  for (const d of pbx.byId.values()) {
+    if (str(d, 'isa') !== 'XCSwiftPackageProductDependency' || str(d, 'package') !== undefined) continue;
+    const name = str(d, 'productName');
+    if (name !== undefined && !out.includes(name)) out.push(name);
+  }
+  return out.sort();
+}
+
+function localPackageDirs(pbx: Pbx, projectDir: string, kitDirs: readonly string[]): string[] {
+  const within = (p: string, dir: string) => dir === '.' || p === dir || p.startsWith(`${dir}/`);
+  const out: string[] = [];
+  for (const id of idList(pbx.project, 'packageReferences')) {
+    const ref = pbx.byId.get(id);
+    const rel = str(ref, 'relativePath');
+    if (str(ref, 'isa') !== 'XCLocalSwiftPackageReference' || rel === undefined) continue;
+    const dir = path.posix.normalize(path.posix.join(projectDir, rel)).replace(/\/+$/, '');
+    if (dir === '..' || dir.startsWith('../') || path.posix.isAbsolute(dir) || within(dir, projectDir)) continue;
+    if (kitDirs.some((k) => within(dir, k)) || out.includes(dir)) continue;
+    out.push(dir);
+  }
+  return out;
+}
+
+/**
  * The steps that install izzy-ds into an iOS app, in Plan 5 Task 10's order. With `ctx.only`, just the steps of those
  * paths (review codex-1 R16): when each is a kit file no project read decides (a level change keeps the SwiftLint config),
  * without the installer's other work, so no project read, no checker and no Xcode, on any host; else the whole plan's.
@@ -409,7 +448,7 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
   };
 
   // 0. the config
-  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch });
+  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(derived.next.length > 0 ? { next: derived.next } : {}) });
   // 1. the test kit
   for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint
