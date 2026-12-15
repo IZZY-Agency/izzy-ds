@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { parse } from '@bacons/xcode/json';
 import { describe, expect, it } from 'vitest';
 import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
-import { MAX_PLIST_DEPTH, readPlist, type PlistDict, type PlistNode } from '../../../../src/adapters/ios/install/plist.js';
+import { MAX_PLIST_DEPTH, MAX_PLIST_NODES, MAX_PLIST_VALUE_CHARS, readPlist, type PlistDict, type PlistNode } from '../../../../src/adapters/ios/install/plist.js';
 import { expectSameVerdict, onMac } from './plutil.js';
 
 const FILE = 'App.xcodeproj/project.pbxproj';
@@ -61,15 +61,40 @@ describe('readPlist', () => {
     expect(entry(root, 'blob')).toMatchObject({ kind: 'data', hex: '0fa12b' });
   });
 
-  it('decodes the escapes Xcode writes, \\U escapes and octal escapes below 0x80', () => {
-    const root = read('{ a = "q\\"b\\\\c\\n\\t"; b = "\\U00e9t\\U00E9"; c = "\\101\\102"; d = \'single\'; e = "\\z"; }');
+  it('decodes escapes as plutil does: Xcode\'s, \\U with one to four hex digits, octal below 0x80, an unknown one as its character (H09)', () => {
+    const root = read('{ a = "q\\"b\\\\c\\n\\t"; b = "\\U00e9t\\U00E9"; c = "\\101\\102"; d = \'single\'; e = "q\\zr"; f = "\\U00e9A\\U00e"; g = "\\x41\\8"; }');
     expect(root.entries.map((e) => (e.value.kind === 'string' ? e.value.value : null))).toEqual([
       'q"b\\c\n\t',
       '\u00e9t\u00e9',
       'AB',
       'single',
-      '\\z',
+      'qzr',
+      '\u00e9A\u000e',
+      'x418',
     ]);
+    expect(failure('{ a = "\\Uzz"; }').message).toMatch(/line 1.*\\U/);
+  });
+
+  it('H09: a byte-order mark before the project is read as plutil and xcodebuild read it, the offsets unchanged', () => {
+    const text = '\ufeff// !$*UTF8*$!\n{ a = b; }\n';
+    const root = read(text);
+    expect(text.slice(root.start, root.end)).toBe('{ a = b; }');
+    expect(failure('{ a = b; }\ufeff').message).toMatch(/line 1/);
+  });
+
+  it(`H08: refuses more than ${MAX_PLIST_NODES} values quickly, before reading them all`, () => {
+    const text = `{ a = (${'x,'.repeat(MAX_PLIST_NODES + 10)}); }`; // test input: inside the 64 MiB cap
+    const t0 = performance.now();
+    expect(failure(text).message).toMatch(new RegExp(`more than ${MAX_PLIST_NODES} values`));
+    expect(performance.now() - t0).toBeLessThan(10_000); // loose, for loaded CI machines
+  });
+
+  it(`H08: refuses a value longer than ${MAX_PLIST_VALUE_CHARS} characters (quoted, bare or data)`, () => {
+    const n = MAX_PLIST_VALUE_CHARS + 1;
+    expect(failure(`{ a = "${'q'.repeat(n)}"; }`).message).toMatch(/line 1.*longer than/);
+    expect(failure(`{ a = ${'q'.repeat(n)}; }`).message).toMatch(/line 1.*longer than/);
+    expect(failure(`{ a = <${'0'.repeat(n + 1)}>; }`).message).toMatch(/line 1.*longer than/);
+    expect(entry(read(`{ a = "${'q'.repeat(MAX_PLIST_VALUE_CHARS)}"; }`), 'a')).toMatchObject({ kind: 'string' });
   });
 
   it('keeps a bare value as written, "//" included, as Xcode\'s own reader does', () => {
@@ -159,6 +184,11 @@ describe.skipIf(!onMac)('readPlist against plutil (macOS)', () => {
     ['quoted keys and single quotes', '{ "a b" = \'c d\'; e = "f\\"g"; }'],
     ['the escapes Xcode writes and \\U', '{ a = "q\\"b\\\\c\\n\\t"; b = "\\U00e9t"; c = "\\101"; }'],
     ['data', '{ a = <0fA1 2b>; }'],
+    ['a byte-order mark', `\ufeff${sync}`],
+    ['an unknown escape', '{ a = "q\\zr\\x41\\8"; }'],
+    ['a short \\U escape', '{ a = "\\U00e9A\\U00e"; }'],
+    ['an empty \\U escape', '{ a = "\\Uzz"; }'],
+    ['octal escapes', '{ a = "\\101\\0101"; }'], // not \\0: plutil reads it, but XML can't hold the NUL it writes
   ])('%s: same verdict and graph', (label, text) => {
     expectSameVerdict(text, label);
   });

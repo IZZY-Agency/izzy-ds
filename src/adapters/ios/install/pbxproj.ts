@@ -371,6 +371,69 @@ function existingComment(pbx: Pbx, id: string): string {
   return m?.[1] ?? str(pbx.byId.get(id), 'isa') ?? id;
 }
 
+/** Two nodes hold the same graph (offsets and dictionary order aside). */
+function sameNode(a: PlistNode, b: PlistNode): boolean {
+  if (a.kind === 'string') return b.kind === 'string' && a.value === b.value;
+  if (a.kind === 'data') return b.kind === 'data' && a.hex === b.hex;
+  if (a.kind === 'array') return b.kind === 'array' && a.items.length === b.items.length && a.items.every((x, k) => sameNode(x, b.items[k]!));
+  return b.kind === 'dict' && a.entries.length === b.entries.length && a.entries.every((e) => {
+    const o = b.byKey.get(e.key.value);
+    return o !== undefined && sameNode(e.value, o.value);
+  });
+}
+
+/**
+ * The edited file's graph is the old one plus exactly the planned objects and array items, checked in one pass over
+ * the two trees (review H08: no plain copies of either graph are made).
+ */
+function matchesPlan(before: Pbx, after: Pbx, edit: { objects: NewObject[]; adds: Add[] }): boolean {
+  const rootKeys = before.root.entries.filter((e) => e.key.value !== 'objects');
+  if (after.root.entries.length !== before.root.entries.length || !rootKeys.every((e) => {
+    const o = after.root.byKey.get(e.key.value);
+    return o !== undefined && sameNode(e.value, o.value);
+  })) return false;
+  if (after.objects.entries.length !== before.objects.entries.length + edit.objects.length) return false;
+  for (const o of edit.objects) {
+    const got = after.objects.byKey.get(o.id)?.value;
+    const want = Object.fromEntries([['isa', o.isa], ...o.fields.map(([k, v]) => [k, plainValue(v)])]);
+    if (got === undefined || !isDeepStrictEqual(plain(got), want)) return false;
+  }
+  const added = new Map<string, Map<string, string[]>>();
+  for (const a of edit.adds) {
+    const byKey = added.get(a.owner) ?? new Map<string, string[]>();
+    byKey.set(a.key, [...(byKey.get(a.key) ?? []), a.id]);
+    added.set(a.owner, byKey);
+  }
+  for (const e of before.objects.entries) {
+    const got = after.objects.byKey.get(e.key.value)?.value;
+    if (got === undefined) return false;
+    const adds = added.get(e.key.value);
+    if (adds === undefined) {
+      if (!sameNode(e.value, got)) return false;
+      continue;
+    }
+    if (e.value.kind !== 'dict' || got.kind !== 'dict') return false;
+    const old = e.value;
+    const newKeys = [...adds.keys()].filter((k) => !old.byKey.has(k)).length;
+    if (got.entries.length !== old.entries.length + newKeys) return false;
+    for (const g of got.entries) {
+      const k = g.key.value;
+      const was = old.byKey.get(k)?.value;
+      const ids = adds.get(k);
+      if (ids === undefined) {
+        if (was === undefined || !sameNode(was, g.value)) return false;
+        continue;
+      }
+      const oldItems = was === undefined ? [] : was.kind === 'array' ? was.items : null;
+      if (oldItems === null || g.value.kind !== 'array' || g.value.items.length !== oldItems.length + ids.length) return false;
+      const items = g.value.items;
+      if (!oldItems.every((x, n) => sameNode(x, items[n]!))) return false;
+      if (!ids.every((id, n) => { const it = items[oldItems.length + n]!; return it.kind === 'string' && it.value === id; })) return false;
+    }
+  }
+  return true;
+}
+
 function plain(n: PlistNode): unknown {
   if (n.kind === 'string') return n.value;
   if (n.kind === 'data') return `<${n.hex}>`;
@@ -412,13 +475,7 @@ export function integrateXcodeProject(pbxproj: string, i: PbxIntegration): strin
   } catch (err) {
     return refuse(`the edited file does not read: ${(err as Error).message}`);
   }
-  const expected = plain(pbx.root) as { objects: Record<string, Record<string, unknown>> };
-  for (const o of edit.objects) expected.objects[o.id] = Object.fromEntries([['isa', o.isa], ...o.fields.map(([k, v]) => [k, plainValue(v)])]);
-  for (const a of edit.adds) {
-    const owner = expected.objects[a.owner]!;
-    owner[a.key] = [...((owner[a.key] as unknown[] | undefined) ?? []), a.id];
-  }
-  if (!isDeepStrictEqual(plain(after!.root), expected)) refuse('the edited file holds more or less than the planned additions');
+  if (!matchesPlan(pbx, after!, edit)) refuse('the edited file holds more or less than the planned additions');
   const old = pbxproj.split('\n');
   let j = 0;
   for (const line of text.split('\n')) {

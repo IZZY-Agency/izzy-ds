@@ -308,6 +308,14 @@ describe('integrateXcodeProject', () => {
 
 });
 
+describe('integrateXcodeProject, the byte-order mark (review H09)', () => {
+  it('keeps a byte-order mark at the start, every edit in its place', () => {
+    const plainAfter = integrateRaw(fixture('sync'), plan())!;
+    const after = integrateXcodeProject(`\ufeff${fixture('sync')}`, plan())!;
+    expect(after).toBe(`\ufeff${plainAfter}`);
+  });
+});
+
 describe('integrateXcodeProject and synchronized-folder exceptions (review H07)', () => {
   const SYNC = () => fixture('sync');
   const refused = (text: string): string => {
@@ -340,4 +348,3 @@ describe('integrateXcodeProject and synchronized-folder exceptions (review H07)'
     }
   });
 });
-
