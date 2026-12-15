@@ -188,12 +188,12 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
   it("fails naming the platform when an adapter's scan isn't built, and writes nothing", async () => {
     const r = repo();
     const before = digestTree(r.root);
-    const ios = scanNotBuiltStub('ios');
+    const android = scanNotBuiltStub('android'); // Plan 6's adapter isn't registered; iOS's scan is built (Plan 5 Task 11)
     for (const opts of [{}, { propose: true }]) {
       const o = io(r.root, r.env);
-      expect(await adoptCommand(opts, o, { adapters: [ios] })).toBe(2);
+      expect(await adoptCommand(opts, o, { adapters: [android] })).toBe(2);
       const err = o.stderr.join('');
-      expect(err).toContain("izzy-ds adopt: the ios adoption scan isn't built");
+      expect(err).toContain("izzy-ds adopt: the android adoption scan isn't built");
       expect(err).toContain('adopt --import'); // what works today
       expect(err).toContain('nothing was written');
       expect(digestTree(r.root)).toEqual(before);
@@ -330,7 +330,9 @@ describe('adopt --level', { timeout: SLOW }, () => {
     });
   });
 
-  describe("the ios SwiftLint config follows the level (stub ios adapter; Plan 5's adapter isn't on main)", () => {
+  // a stand-in ios adapter whose install steps say what the real one's would (Task 10): the level logic is what is tested
+  // here; the real adapter's run is in test/adapters/ios/install
+  describe('the ios SwiftLint config follows the level', () => {
     const iosStub = (seen: string[]) =>
       stub('ios', {
         installSteps: (ctx) => {
@@ -564,7 +566,7 @@ describe('adopt --import and --home', { timeout: SLOW }, () => {
 });
 
 describe('review round 1: one flag table per phase (D08) and recoveries that work today (D07)', { timeout: SLOW }, () => {
-  const notBuiltIos = () => scanNotBuiltStub('ios');
+  const notBuiltAndroid = () => scanNotBuiltStub('android');
 
   it('D08: refuses a flag or role its phase does not take, and writes nothing', async () => {
     const r = repo();
@@ -588,7 +590,7 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
   });
 
   it("D07/D08: the wire planned by adopt names each setup phase with its own flags, and the manual route where the scan isn't built", async () => {
-    for (const [adapters, route] of [[[], 'adopt --propose'], [[notBuiltIos()], 'init --page']] as const) {
+    for (const [adapters, route] of [[[], 'adopt --propose'], [[notBuiltAndroid()], 'init --page']] as const) {
       const r = repo();
       expect(await adoptCommand({ wire: true, agents: 'codex' }, io(r.root, r.env), { adapters })).toBe(0);
       const next = (await planOf(r)).next.join('\n');
@@ -600,7 +602,7 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
   });
 
   it('D07: no token source names a route that works today and the whole retry', async () => {
-    for (const [adapters, route] of [[[stub('web', { detect: true })], 'adopt --propose'], [[notBuiltIos()], 'by hand or with your agent']] as const) {
+    for (const [adapters, route] of [[[stub('web', { detect: true })], 'adopt --propose'], [[notBuiltAndroid()], 'by hand or with your agent']] as const) {
       const r = repo({ 'PRODUCT.md': PRODUCT });
       const o = io(r.root, r.env);
       expect(await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy' }, o, { adapters })).toBe(2);
@@ -624,7 +626,7 @@ describe('review round 1: one flag table per phase (D08) and recoveries that wor
   it("D07: the scan-not-built and missing-config messages name the setup with its required flags", async () => {
     const r = repo();
     let o = io(r.root, r.env);
-    expect(await adoptCommand({}, o, { adapters: [notBuiltIos()] })).toBe(2);
+    expect(await adoptCommand({}, o, { adapters: [notBuiltAndroid()] })).toBe(2);
     expect(o.stderr.join('')).toContain('adopt --import --role <home|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>');
     expect(o.stderr.join('')).toContain('init --page');
     o = io(r.root, r.env);
@@ -720,7 +722,7 @@ describe("an unbuilt adoption scan is declared, so planning runs none", { timeou
   const scans = (a: ReturnType<typeof stub>) => a.calls.filter((c) => c.method === 'scan').length;
 
   it('adopt --wire planning calls no scan(), of a built adapter or a declared one', async () => {
-    for (const [adapter, route] of [[stub('web', { detect: true }), 'adopt --propose'], [scanNotBuiltStub('ios'), 'init --page']] as const) {
+    for (const [adapter, route] of [[stub('web', { detect: true }), 'adopt --propose'], [scanNotBuiltStub('android'), 'init --page']] as const) {
       const r = repo();
       expect(await adoptCommand({ wire: true, agents: 'codex' }, io(r.root, r.env), { adapters: [adapter] })).toBe(0);
       expect((await planOf(r)).next.join('\n')).toContain(route);
@@ -729,7 +731,7 @@ describe("an unbuilt adoption scan is declared, so planning runs none", { timeou
   });
 
   it('the "no token source" refusal calls no scan()', async () => {
-    for (const [adapter, route] of [[stub('web', { detect: true }), 'adopt --propose'], [scanNotBuiltStub('ios'), 'by hand or with your agent']] as const) {
+    for (const [adapter, route] of [[stub('web', { detect: true }), 'adopt --propose'], [scanNotBuiltStub('android'), 'by hand or with your agent']] as const) {
       const r = repo({ 'PRODUCT.md': PRODUCT });
       const o = io(r.root, r.env);
       expect(await adoptCommand({ import: true, role: 'home', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'izzy' }, o, { adapters: [adapter] })).toBe(2);
@@ -740,7 +742,7 @@ describe("an unbuilt adoption scan is declared, so planning runs none", { timeou
 
   it('every adapter that declares it throws NotBuiltError from scan(), and no other one does', async () => {
     expect(registered.length).toBeGreaterThan(0);
-    for (const adapter of [...registered, stub('web'), scanNotBuiltStub('ios')]) {
+    for (const adapter of [...registered, stub('web'), scanNotBuiltStub('android')]) {
       const empty = tempDir('izzy-ds-empty-');
       const thrown: unknown = await adapter.scan(empty).then(() => null, (e: unknown) => e);
       expect([adapter.platform, isNotBuilt(thrown)]).toEqual([adapter.platform, adapter.scanNotBuilt === true]);

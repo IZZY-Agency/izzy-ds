@@ -216,8 +216,7 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
       { createdAt: '2026-12-15T09:00:00.000Z', mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', agents: [], owners: ['@octo-org/design-system'], prefix: 'izzy', platforms: ['ios'] },
       { adapters: [ios], env },
     );
-    // the one conflict until Task 11 registers the iOS token output: the registered build can't write the iOS tokens
-    expect(plan.conflicts.filter((c) => !c.reason.startsWith('no token output registered for platform ios'))).toEqual([]);
+    expect(plan.conflicts).toEqual([]);
     const order = plan.steps.map((s) => (s.kind === 'run' ? `run ${s.command.slice(0, 2).join(' ')}` : `${s.kind} ${'path' in s ? s.path : ''}`));
     console.log(`plan order: ${order.join(' | ')}`);
 
