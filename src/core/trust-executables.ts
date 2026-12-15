@@ -1,3 +1,4 @@
+import { iosTrustExecutables } from '../adapters/ios/trust.js';
 import type { Config } from './config.js';
 
 export interface TrustedExecutable {
@@ -16,4 +17,4 @@ export interface TrustedExecutable {
 export type TrustExecutableResolver = (root: string, config: Config) => Promise<TrustedExecutable[]>;
 
 // The fifth registry: Plans 5 and 6 append; Plan 3's trust store and hook read it.
-export const trustExecutables: TrustExecutableResolver[] = [];
+export const trustExecutables: TrustExecutableResolver[] = [iosTrustExecutables];
