@@ -2,7 +2,7 @@
   "izzyDs": "0.0.0",
   "tools": {
     "style-dictionary": "5.7.1",
-    "@google/design.md": "0.4.0",
+    "@google/design.md": "0.5.0",
     "impeccable": "4.7.0",
     "stylelint": "17.16.0",
     "stylelint-declaration-strict-value": "1.12.1",
