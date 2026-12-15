@@ -2,10 +2,13 @@
 // kit's sample app (native/ios/IzzyDSTestKit/Tests/SampleApp, a test input) as the app, the kit's runner, the real Swift
 // checker, and the pinned simulator (iPhone 17, iOS 27.0), which must exist; nothing creates one.
 // Mac only, on request: IZZY_DS_IOS_E2E=1, DEVELOPER_DIR naming Xcode 27.0, and the checker as in source.e2e.test.ts
-// (native-dist/ios/izzy-ds-swift-check, else IZZY_DS_IOS_CHECKER). IZZY_DS_IOS_E2E_OUT, when set, receives the units.
+// (native-dist/ios/izzy-ds-swift-check, else IZZY_DS_IOS_CHECKER). The units and each spawn's exit always go to a file:
+// IZZY_DS_IOS_E2E_OUT when set, else one in the system temp folder named by the run's time; a failing case prints its path,
+// and each assertion on a unit carries that unit's outcome, detail and rules, so a failure explains itself.
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { defaultIosDeps, type IosDeps } from '../../../../src/adapters/ios/deps.js';
 import type { Exec } from '../../../../src/adapters/ios/exec.js';
 import { PUBLISHED_DIR, RUNS_DIR, runIosRendered } from '../../../../src/adapters/ios/rendered/run-rendered.js';
@@ -28,6 +31,10 @@ const KIT = 'kit/IzzyDSTestKit';
 const SAMPLE = `${KIT}/Tests/SampleApp`;
 const SKIP = new Set(['.build', '.swiftpm', 'xcuserdata']);
 // Bytes under `dir` (files only, links not followed): how large the stage's cache folders get after one run.
+// What a unit said, for an assertion's message.
+const about = (u: CheckUnitResult | undefined): string => (u === undefined ? 'no such unit' : JSON.stringify({
+  unit: u.unit, outcome: u.outcome, detail: u.detail, rules: u.findings.map((f) => f.rule),
+}));
 const sizeOf = (dir: string): number => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).reduce((n, e) => {
   const p = path.join(dir, e.name);
   return n + (e.isDirectory() ? sizeOf(p) : e.isFile() ? lstatSync(p).size : 0);
@@ -40,6 +47,9 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
   let units: CheckUnitResult[];
   let bootedBefore: boolean;
   let udid: string;
+  const outFile = process.env.IZZY_DS_IOS_E2E_OUT || path.join(tmpdir(), `izzy-ds-ios-e2e-units-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+  const told = () => console.error(`rendered.e2e: the units and each spawn's exit are in ${outFile}`);
+  beforeEach(({ onTestFailed }) => onTestFailed(told));
 
   beforeAll(async () => {
     root = tempDir('izzy-ds-ios-rendered-e2e-');
@@ -77,9 +87,19 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
         testKit: KIT, snapshots: 'snapshots',
       },
     });
-    units = await runIosRendered(c, deps);
-    const cacheMiB = Object.fromEntries(['DerivedData', 'RunnerDerivedData', 'TokensDerivedData'].map((d) => [d, Math.round(sizeOf(path.join(root, '.izzy-ds/cache/ios', d)) / 2 ** 20)]));
-    if (process.env.IZZY_DS_IOS_E2E_OUT) writeFileSync(process.env.IZZY_DS_IOS_E2E_OUT, `${JSON.stringify({ cacheMiB, units, spawns: spawns.map((s) => [path.basename(s.file), ...s.args.slice(0, 3), `exit ${s.code} ${s.signal}`]) }, null, 2)}\n`);
+    let thrown: unknown;
+    try {
+      units = await runIosRendered(c, deps);
+    } catch (err) {
+      thrown = err;
+      throw err;
+    } finally {
+      const cacheMiB = Object.fromEntries(['DerivedData', 'RunnerDerivedData', 'TokensDerivedData'].map((d) => [d, Math.round(sizeOf(path.join(root, '.izzy-ds/cache/ios', d)) / 2 ** 20)]));
+      writeFileSync(outFile, `${JSON.stringify({
+        cacheMiB, ...(thrown === undefined ? {} : { thrown: String(thrown) }), units, spawns: spawns.map((s) => [path.basename(s.file), ...s.args.slice(0, 3), `exit ${s.code} ${s.signal}`]),
+      }, null, 2)}\n`);
+      if (thrown !== undefined) told();
+    }
   }, 120 * MINUTES);
   // the DerivedData folders hold gigabytes: removing them takes longer than the shared afterAll's 10 s
   afterAll(() => removeFileTemps(), 10 * MINUTES);
@@ -89,29 +109,32 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
 
   it('answers every planned unit: the five sample states × nine configs, two units each, plus the tokens test', () => {
     const rendered = units.filter((u) => u.unit.startsWith('ios:rendered:Sample/'));
-    expect(rendered).toHaveLength(5 * 9 * 2);
-    expect(unit('ios:rendered:tokens-test')?.outcome).toBe('pass');
+    expect(rendered, rendered.map((u) => u.unit).join(', ')).toHaveLength(5 * 9 * 2);
+    expect(unit('ios:rendered:tokens-test')?.outcome, about(unit('ios:rendered:tokens-test'))).toBe('pass');
     expect(units.filter((u) => !u.unit.startsWith('ios:rendered:Sample/') && u.unit !== 'ios:rendered:tokens-test')).toEqual([]);
   });
 
   it('the passing state passes its audits; the failing state fails on contrast and target size', () => {
-    expect(unit(`ios:rendered:Sample/passing@${LIGHT}`)?.outcome).toBe('pass');
+    const passing = unit(`ios:rendered:Sample/passing@${LIGHT}`);
     const failing = unit(`ios:rendered:Sample/failing@${LIGHT}`)!;
-    expect(failing.outcome).toBe('fail');
-    expect(new Set(failing.findings.map((f) => f.rule))).toEqual(new Set(['ios/a11y-contrast', 'ios/target-size']));
-    expect(failing.findings.every((f) => f.render?.config.appearance === 'light')).toBe(true);
+    // both units in every message: the one failure seen in five runs (2026-12-08) left no trace of either
+    const both = `passing: ${about(passing)}; failing: ${about(failing)}`;
+    expect(passing?.outcome, both).toBe('pass');
+    expect(failing.outcome, both).toBe('fail');
+    expect(new Set(failing.findings.map((f) => f.rule)), both).toEqual(new Set(['ios/a11y-contrast', 'ios/target-size']));
+    expect(failing.findings.every((f) => f.render?.config.appearance === 'light'), both).toBe(true);
   });
 
   it('the state with two canvases is an error, never a pass', () => {
     const u = unit(`ios:rendered:Sample/two-canvases@${LIGHT}`)!;
-    expect(u.outcome).toBe('error');
-    expect(u.detail).toMatch(/gallery canvas not usable/);
+    expect(u.outcome, about(u)).toBe('error');
+    expect(u.detail, about(u)).toMatch(/gallery canvas not usable/);
   });
 
   it('with no references, each compared snapshot fails as missing, and its actual image is published where the message says', () => {
     const snap = unit(`ios:rendered:Sample/passing@${LIGHT}#snapshot`)!;
-    expect(snap.outcome).toBe('fail');
-    expect(snap.findings.map((f) => f.rule)).toEqual(['ios/snapshot-missing']);
+    expect(snap.outcome, about(snap)).toBe('fail');
+    expect(snap.findings.map((f) => f.rule), about(snap)).toEqual(['ios/snapshot-missing']);
     const m = /(\.izzy-ds\/cache\/ios\/run\/failed-snapshots\/\S+\.png)/.exec(snap.findings[0]!.message);
     expect(m, snap.findings[0]!.message).not.toBeNull();
     expect(existsSync(path.join(root, m![1]!))).toBe(true);
