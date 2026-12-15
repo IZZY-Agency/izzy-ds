@@ -12,6 +12,7 @@ import type { InstallContext, PlanStep } from '../../../core/seams.js';
 import { upsertBlock } from '../../../lifecycle/plan/blocks.js';
 import type { IosDeps } from '../deps.js';
 import { iosOptionsSchema, type IosOptions } from '../options.js';
+import { isIosSdk } from '../sdk.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
@@ -64,15 +65,17 @@ function debugSettings(pbx: Pbx, owner: PlistDict | undefined): PlistDict | unde
   return dictAt(debug, 'buildSettings');
 }
 
-/** The project's iOS application targets: product type application, SDKROOT iphoneos (the target's, else the project's). */
+/** The project's iOS application targets: product type application whose effective Debug settings build for iOS (sdk.ts). */
 function appTargets(pbx: Pbx): { name: string; target: PlistDict }[] {
   const out: { name: string; target: PlistDict }[] = [];
+  const projectSettings = debugSettings(pbx, pbx.project);
   for (const id of idList(pbx.project, 'targets')) {
     const target = pbx.byId.get(id);
     if (str(target, 'isa') !== 'PBXNativeTarget' || str(target, 'productType') !== APPLICATION) continue;
-    const sdk = str(debugSettings(pbx, target), 'SDKROOT') ?? str(debugSettings(pbx, pbx.project), 'SDKROOT');
+    const own = debugSettings(pbx, target);
+    const effective = (key: string) => str(own, key) ?? str(projectSettings, key);
     const name = str(target, 'name');
-    if (sdk === 'iphoneos' && name !== undefined) out.push({ name, target: target! });
+    if (isIosSdk(effective('SDKROOT'), effective('SUPPORTED_PLATFORMS')) && name !== undefined) out.push({ name, target: target! });
   }
   return out;
 }

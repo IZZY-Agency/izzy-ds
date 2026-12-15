@@ -156,6 +156,32 @@ describe('deriveIosConfig', () => {
     expect(got.patch.options).toEqual({ ...SYNC_OPTIONS, scheme: 'Team', catalogBuilds: [{ scheme: 'Team', destination: 'generic/platform=iOS Simulator' }] });
   });
 
+  it("H15: the detect fixture's Xcode 27 multiplatform app (SDKROOT auto, iphoneos in SUPPORTED_PLATFORMS) derives", async () => {
+    const root = tempDir('izzy-ds-ios-multi-');
+    cpSync('test/fixtures/ios/detect/multiplatform-app', root, { recursive: true });
+    // test input: the app's entry file, which the detect fixture does not need
+    mkdirSync(path.join(root, 'app/App'), { recursive: true });
+    writeFileSync(path.join(root, 'app/App/AppApp.swift'), 'import SwiftUI\n\n@main\nstruct AppApp: App {\n    var body: some Scene { WindowGroup { Text("x") } }\n}\n');
+    const { exec } = tools();
+    const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
+    expect(got.options.project).toBe('app/App.xcodeproj');
+    expect(got.options.appTarget).toBe('App');
+    expect(got.entryFile).toBe('app/App/AppApp.swift');
+  });
+
+  it('H15: a target whose Debug SDKROOT is iphonesimulator is an iOS app; macosx is not', async () => {
+    const { exec } = tools();
+    const sim = fixtureRepo();
+    const pbx = path.join(sim, 'FixtureApp.xcodeproj/project.pbxproj');
+    writeFileSync(pbx, readFileSync(pbx, 'utf8').replaceAll('SDKROOT = iphoneos;', 'SDKROOT = iphonesimulator;'));
+    expect((await deriveIosConfig(sim, { role: 'both' }, undefined, deps(exec))).options.appTarget).toBe('FixtureApp');
+    const mac = fixtureRepo();
+    const pbx2 = path.join(mac, 'FixtureApp.xcodeproj/project.pbxproj');
+    writeFileSync(pbx2, readFileSync(pbx2, 'utf8').replaceAll('SDKROOT = iphoneos;', 'SDKROOT = macosx;'));
+    const err = await deriveIosConfig(mac, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect((err as Error).message).toContain('platforms.ios.options.project');
+  });
+
   it('refuses two application targets, naming appTarget', async () => {
     const root = fixtureRepo('first-target');
     const pbx = path.join(root, 'Fixture.xcodeproj/project.pbxproj');
