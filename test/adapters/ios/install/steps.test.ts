@@ -612,7 +612,8 @@ describe('iosInstallSteps', () => {
   });
 
   for (const fixture of ['sync', 'classic']) {
-    it(`${fixture}: applied once, a second plan holds only the run steps`, async () => {
+    // review codex-1 R01: the kit's files come back every time, each the bytes on disk, which the planner drops as unchanged
+    it(`${fixture}: applied once, a second plan holds only the run steps and the kit's files as they are`, async () => {
       const config = { version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' } }; // test input
       const root = fixtureRepo(fixture, { '.izzy-ds/config.json': JSON.stringify(config) });
       const pkg = kitPkg();
@@ -620,7 +621,16 @@ describe('iosInstallSteps', () => {
       await applyStepsForTest(root, first);
       const { exec, calls } = entryChecker();
       const second = await iosInstallSteps(ictx(root, { config2: await loadConfig(root) }), deps(exec, { pkgRoot: pkg }));
-      expect(second.map(label)).toEqual(['run swift package', 'run xcodebuild -resolvePackageDependencies']);
+      expect(second.map(label)).toEqual([
+        `create .izzy-ds/ios/IzzyDSTestKit/Package.swift`,
+        `create .izzy-ds/ios/IzzyDSTestKit/Runner/IzzyDSRunner.xcodeproj/project.pbxproj`,
+        'create .izzy-ds/ios/tools/Package.swift',
+        'run swift package',
+        'create .izzy-ds/ios/swiftlint.yml',
+        'run xcodebuild -resolvePackageDependencies',
+        'create .github/workflows/izzy-ds-ios.yml',
+      ]);
+      for (const s of second) if (s.kind === 'create') expect([s.owner, readFileSync(path.join(root, s.path), 'utf8')]).toEqual(['kit', s.contents]);
       // the checker, not a text search, says it is wired (H11) and where the registry is declared (L02)
       expect(calls.map((c) => c.args)).toEqual([['registry', '--request', '-'], ['registry', '--request', '-'], ['entry', '--request', '-']]);
     });

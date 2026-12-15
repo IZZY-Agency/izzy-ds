@@ -384,19 +384,21 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   const options = iosOptionsSchema.parse(derived.patch.options ?? current?.options);
   const steps: PlanStep[] = [];
   const disk = (rel: string, advice = 'fix or remove it, then plan again') => readText(root, rel, MAX_TEXT_BYTES, advice);
-  const createUnlessSame = async (rel: string, contents: string, owner: 'kit' | 'project', source?: string) => {
-    if ((await disk(rel)) !== contents) steps.push({ kind: 'create', path: rel, contents, owner, ...(source === undefined ? {} : { source }) });
+  // review codex-1 R01: every kit file, also one whose bytes are already on disk, as the web and Android adapters return
+  // them: the planner drops a create that changes nothing, and update deletes a manifest file no step creates
+  const createKit = (rel: string, contents: string, source?: string) => {
+    steps.push({ kind: 'create', path: rel, contents, owner: 'kit', ...(source === undefined ? {} : { source }) });
   };
 
   // 0. the config
   if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch });
   // 1. the test kit
-  for (const [key, text] of await kitFiles(deps.pkgRoot)) await createUnlessSame(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, 'kit', key);
+  for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint
-  await createUnlessSame(`${TOOLS_PACKAGE_DIR}/Package.swift`, toolsPackageSwift(), 'kit');
+  createKit(`${TOOLS_PACKAGE_DIR}/Package.swift`, toolsPackageSwift());
   steps.push({ kind: 'run', command: ['swift', 'package', '--package-path', TOOLS_PACKAGE_DIR, 'resolve'], description: 'Resolve the pinned SwiftLint binary' });
   // 3. the kit's SwiftLint config; a first install starts at observe
-  await createUnlessSame(KIT_SWIFTLINT, swiftlintConfigYaml(swiftlintSeverity(current?.level ?? 'observe')), 'kit');
+  createKit(KIT_SWIFTLINT, swiftlintConfigYaml(swiftlintSeverity(current?.level ?? 'observe')));
   // 4. the project's SwiftLint config, for the Xcode plugin
   const projectDir = path.posix.dirname(options.project);
   const lintFile = under(projectDir, '.swiftlint.yml');
@@ -452,7 +454,7 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   const entry = await entryEdit(root, options, [derived.entryFile], deps);
   if (entry !== null) steps.push(entry);
   // 8. the CI workflow
-  await createUnlessSame(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options.timeouts), 'kit');
+  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options.timeouts));
   // 9. the ignore rules: SwiftPM's build folders (.izzy-ds/cache/ is already ignored by the kit's own block)
   const ignore = (await disk('.gitignore')) ?? '';
   const block = `${TOOLS_PACKAGE_DIR}/.build/\n${options.testKit}/.build/\n`;

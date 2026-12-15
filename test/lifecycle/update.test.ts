@@ -774,16 +774,36 @@ describe('update, review 1', { timeout: SLOW }, () => {
 // Ruling 2 (2026-12-15, as corrected): an update of a repository with an iOS app needs a Mac with a full Xcode, because its
 // pins move for all platforms together and its runs have to finish on that machine; so it refuses at plan time without
 // one, like setup, whatever is left of the plan (runsNeedFileSteps may drop the runs).
+// the labelled install fixture as an iOS app at apps/ios, and the registered iOS adapter on a Mac with an Xcode (test input:
+// support.ts's fake one) and the fake checker and kit of test/adapters/ios/install/support.ts
+function iosAppFiles(): Record<string, string> {
+  const app = path.join(import.meta.dirname, '../fixtures/ios/install/classic');
+  const files: Record<string, string> = {};
+  for (const rel of fs.readdirSync(app, { recursive: true, encoding: 'utf8' })) {
+    if (fs.statSync(path.join(app, rel)).isFile()) files[`apps/ios/${rel.split(path.sep).join('/')}`] = read(app, rel);
+  }
+  return files;
+}
+const iosWithXcode = (): Adapter => {
+  const d = { ...macWithoutXcode(), env: { PATH: '/usr/bin', DEVELOPER_DIR: fakeXcode() } };
+  return { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, d) };
+};
+
+describe('update of an iOS app', { timeout: SLOW }, () => {
+  // review codex-1 R01: the adapter left out a kit file whose bytes were unchanged, so step 8 took it for one the kit no
+  // longer produces and deleted it
+  it('at the same version plans nothing for iOS, and deletes none of its kit files', async () => {
+    const r = await setUp({ files: iosAppFiles(), adapters: [webStub(), iosWithXcode()] });
+    const kit = Object.keys((await loadManifest(r.root)).files).filter((p) => p.startsWith('.izzy-ds/ios/') || p === '.github/workflows/izzy-ds-ios.yml');
+    expect(kit.length).toBeGreaterThan(0);
+    const plan = await planUpdate(r.root, { createdAt: LATER }, { adapters: [webStub(), iosWithXcode()], pkgRoot: r.pkg, env: r.env });
+    expect(plan.steps.map((s) => (s.kind === 'run' ? `run ${s.command.join(' ')}` : 'path' in s ? `${s.kind} ${s.path}` : s.kind))).toEqual([]);
+  });
+});
+
 describe('update of an iOS app on a Mac without a full Xcode', { timeout: SLOW }, () => {
   it('refuses at plan time with the developer-dir message, writing nothing', async () => {
-    // the labelled install fixture as the app, set up on a Mac with an Xcode (test input: support.ts's fake one)
-    const app = path.join(import.meta.dirname, '../fixtures/ios/install/classic');
-    const files: Record<string, string> = {};
-    for (const rel of fs.readdirSync(app, { recursive: true, encoding: 'utf8' })) {
-      if (fs.statSync(path.join(app, rel)).isFile()) files[`apps/ios/${rel.split(path.sep).join('/')}`] = read(app, rel);
-    }
-    const withXcode: Adapter = { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, { ...macWithoutXcode(), env: { PATH: '/usr/bin', DEVELOPER_DIR: fakeXcode() } }) };
-    const r = await setUp({ files, adapters: [webStub(), withXcode] });
+    const r = await setUp({ files: iosAppFiles(), adapters: [webStub(), iosWithXcode()] });
     const before = await treeDigest(r.root);
     const e: unknown = await planUpdate(r.root, { createdAt: LATER }, { adapters: [webStub(), iosWithoutXcode()], pkgRoot: r.pkg, env: r.env }).then(() => null, (err: unknown) => err);
     expect(e).toBeInstanceOf(PlanError);
