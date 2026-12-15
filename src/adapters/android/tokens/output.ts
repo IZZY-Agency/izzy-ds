@@ -45,7 +45,7 @@ export const androidTokenOutput: PlatformTokenOutput = {
       ...(await constantObjectFiles(set, model, options, config.prefix)),
       { path: `${kt}/DsTheme.kt`, contents: renderThemeKt(model) },
       { path: `${kt}/DsMaterialTheme.kt`, contents: renderMaterialKt(model, options, roles) },
-      { path: `${kt}/DsMatrix.kt`, contents: renderMatrixKt(matrix, model.packageName) },
+      { path: `${kt}/DsMatrix.kt`, contents: renderMatrixKt(matrix, model.packageName, model.system, model.defaultAppearance) },
       { path: `${packageDir(BRIDGE_PACKAGE)}/IzzyDsThemeBridge.kt`, contents: renderThemeBridgeKt(model) },
       { path: posix.join(ANDROID_DIST, RENDER_MATRIX_FILE), contents: json(matrix) },
       { path: posix.join(ANDROID_DIST, MATERIAL_ROLES_FILE), contents: json(roles) },
