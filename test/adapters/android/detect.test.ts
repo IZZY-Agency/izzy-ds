@@ -39,20 +39,70 @@ describe('android detection', () => {
     expect(await detectAndroid(dir)).toBe(false);
   });
 
-  it('active declarations count in each form (A23)', async () => {
-    for (const [file, text] of [
-      ['app/build.gradle.kts', 'plugins { id("com.android.application") }'],
-      ['app/build.gradle', "plugins { id 'com.android.library' }"],
-      ['app/build.gradle', "apply plugin: 'com.android.application'"],
-      ['gradle/libs.versions.toml', '[plugins]\nandroid-application = { id = "com.android.application", version = "9.0.0" }\n'],
-      ['gradle/libs.versions.toml', '[plugins]\nandroid-library = "com.android.library:9.0.0"\n'],
+  const APP_KTS = 'plugins {\n  id("com.android.application")\n  id("org.jetbrains.kotlin.plugin.compose")\n}\n';
+
+  it('every way of applying the application plugin counts, beside the Compose compiler plugin (A23)', async () => {
+    for (const [file, text, catalog] of [
+      ['app/build.gradle.kts', 'plugins {\n  id("com.android.application")\n  id("org.jetbrains.kotlin.plugin.compose")\n}\n', null],
+      ['app/build.gradle', "plugins {\n  id 'com.android.application'\n  id 'org.jetbrains.kotlin.plugin.compose'\n}\n", null],
+      ['app/build.gradle', "apply plugin: 'com.android.application'\napply plugin: 'org.jetbrains.kotlin.plugin.compose'\n", null],
+      ['app/build.gradle.kts', 'apply(plugin = "com.android.application")\nplugins {\n  kotlin("plugin.compose")\n}\n', null],
+      ['app/build.gradle.kts', 'plugins {\n  alias(libs.plugins.android.application)\n  alias(libs.plugins.kotlin.compose)\n}\n',
+        '[plugins]\nandroid-application = { id = "com.android.application", version = "9.4.1" }\nkotlin-compose = "org.jetbrains.kotlin.plugin.compose:2.4.21"\n'],
     ] as const) {
-      expect(await detectAndroid(project({ 'settings.gradle.kts': '', [file]: text })), `${file}: ${text}`).toBe(true);
+      const files: Record<string, string> = { 'settings.gradle.kts': 'include(":app")\n', [file]: text };
+      if (catalog !== null) files['gradle/libs.versions.toml'] = catalog;
+      expect(await detectAndroid(project(files)), `${file}: ${text}`).toBe(true);
     }
   });
 
+  it('the older buildFeatures switch counts as Compose, in each spelling; compose = false does not', async () => {
+    for (const [file, text, want] of [
+      ['app/build.gradle.kts', 'plugins { id("com.android.application") }\nandroid {\n  buildFeatures {\n    compose = true\n  }\n}\n', true],
+      ['app/build.gradle', "plugins { id 'com.android.application' }\nandroid {\n  buildFeatures {\n    compose true\n  }\n}\n", true],
+      ['app/build.gradle.kts', 'plugins { id("com.android.application") }\nandroid.buildFeatures.compose = true\n', true],
+      ['app/build.gradle.kts', 'plugins { id("com.android.application") }\nandroid {\n  buildFeatures {\n    compose = false\n    viewBinding = true\n  }\n}\n', false],
+      ['app/build.gradle.kts', 'plugins { id("com.android.application") }\nandroid {\n  buildFeatures {\n    // compose = true\n  }\n}\nval compose = true\n', false],
+    ] as const) {
+      expect(await detectAndroid(project({ 'settings.gradle.kts': '', [file]: text })), `${file}: ${text}`).toBe(want);
+    }
+  });
+
+  it('an Android app without Compose, a Compose library without an app, and a root-only Compose plugin are not claimed', async () => {
+    // a Views app
+    expect(await detectAndroid(project({ 'settings.gradle.kts': '', 'app/build.gradle.kts': 'plugins { id("com.android.application") }\n' }))).toBe(false);
+    // a Compose library, no app module
+    expect(await detectAndroid(project({ 'settings.gradle.kts': '', 'lib/build.gradle.kts': 'plugins {\n  id("com.android.library")\n  id("org.jetbrains.kotlin.plugin.compose")\n}\n' }))).toBe(false);
+    // the Compose plugin declared with apply false at the root, the app module without it
+    expect(
+      await detectAndroid(
+        project({
+          'settings.gradle.kts': '',
+          'build.gradle.kts': 'plugins {\n  id("com.android.application") version "9.4.1" apply false\n  id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false\n}\n',
+          'app/build.gradle.kts': 'plugins { id("com.android.application") }\n',
+        }),
+      ),
+    ).toBe(false);
+    // an app applied with apply false only
+    expect(await detectAndroid(project({ 'settings.gradle.kts': '', 'build.gradle.kts': 'plugins {\n  id("com.android.application") apply false\n  id("org.jetbrains.kotlin.plugin.compose") apply false\n}\n' }))).toBe(false);
+  });
+
+  it('a config that names platforms.android is Android, whatever the Gradle files say', async () => {
+    const config = JSON.stringify({ version: 1, role: 'home', prefix: 'ds', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' }, outputs: ['android'], platforms: { android: { level: 'observe', source: ['app/**/*.kt'] } } }); // test input
+    expect(await detectAndroid(project({ '.izzy-ds/config.json': config }))).toBe(true);
+  });
+
+  it('the real templates: React Native, Flutter and Capacitor apps are not Compose apps; Android\'s Compose templates are', async () => {
+    const entry = (n: string) => path.join(import.meta.dirname, '../../fixtures/android/detect/entries', n);
+    expect(await detectAndroid(entry('react-native'))).toBe(false);
+    expect(await detectAndroid(entry('flutter'))).toBe(false);
+    expect(await detectAndroid(entry('capacitor'))).toBe(false);
+    expect(await detectAndroid(entry('architecture-template'))).toBe(true);
+    expect(await detectAndroid(path.join(import.meta.dirname, '../../fixtures/android/install-app'))).toBe(true);
+  });
+
   it('a declaration deeper than four levels below the Gradle root counts: the depth limit is the root search only (A23)', async () => {
-    const dir = project({ 'settings.gradle.kts': '', 'a/b/c/d/e/app/build.gradle.kts': 'plugins { id("com.android.application") }' });
+    const dir = project({ 'settings.gradle.kts': '', 'a/b/c/d/e/app/build.gradle.kts': APP_KTS });
     expect(await detectAndroid(dir)).toBe(true);
   });
 });
