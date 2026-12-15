@@ -493,7 +493,10 @@ describe('planSetup', { timeout: SLOW }, () => {
     const ios = lifecycleStub('ios', { detect: true, installSteps: () => new Error('no Xcode project found') });
     const out = io(r.root, r.env);
     expect(await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'fx' }, out, { adapters: [ios] })).toBe(2);
-    expect(out.stderr.join('')).toBe('izzy-ds init: ios: no Xcode project found\n');
+    // detected, not named: the refusal also says how to go on without it (Plan 5 Task 11, setup-detected-refusal.test.ts)
+    expect(out.stderr.join('')).toBe(
+      'izzy-ds init: ios: no Xcode project found; ios was set up because it was detected, and no other platform was: to set up izzy-ds without it, run this again with --platforms naming the platforms to set up (ios)\n',
+    );
   });
 
   // Example finding 6: a next step names only agents the plan set up; the Codex hook approval only when Codex is chosen.
