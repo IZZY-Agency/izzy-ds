@@ -2,12 +2,14 @@
 // project file through the kit's own reader (pbxproj.ts) and spawns nothing; iosInstallSteps returns the steps in the
 // plan's order 0-9, and leaves out every step whose result is already on disk, so a second plan holds only the `run`
 // steps. Every refusal is an IosInstallError naming the file or the option to set by hand.
+import type { Dirent } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
 import { expandRepoGlobs } from '../../../core/glob.js';
 import { loadNativeManifest } from '../../../core/native.js';
-import { readBytesCapped, readBytesSafe, sha256 } from '../../../core/safe-fs.js';
+import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
 import type { InstallContext, PlanStep } from '../../../core/seams.js';
 import { upsertBlock } from '../../../lifecycle/plan/blocks.js';
 import type { IosDeps } from '../deps.js';
@@ -72,13 +74,52 @@ async function readProject(root: string, project: string): Promise<Pbx> {
   return readPbx(text, file);
 }
 
+/**
+ * A folder path as a config glob that matches only it (review H13): each character Node's glob matcher reads as magic
+ * is put in a one-character class (`App[1]` → `App[[]1[]]`). Braces can't be escaped that way (brace expansion runs
+ * first; evidence H13-glob-escape-probe.txt), and a leading `!` or a backslash is ambiguous: such a name is refused.
+ */
+function globLiteral(dir: string): string {
+  if (dir === '.') return dir;
+  for (const seg of dir.split('/')) {
+    if (/[{}\\]/.test(seg) || seg.startsWith('!')) {
+      throw new IosInstallError(undefined, `the folder ${JSON.stringify(dir)} has a name a config glob can't hold literally ({, }, \\ or a leading !): set platforms.ios.source, galleries and translations by hand, or rename the folder`);
+    }
+  }
+  return dir.replace(/[*?[\]()+@]/g, '[$&]');
+}
+
+/** Every Swift file below a literal repo folder (review H13: a folder name is never a glob); links are not followed. */
+async function swiftFilesUnder(root: string, dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (rel: string, depth: number): Promise<void> => {
+    if (depth > 64) return;
+    let entries: Dirent[];
+    try {
+      entries = await readdir(await resolveInside(root, rel), { withFileTypes: true });
+    } catch (err) {
+      if (isMissing(err)) return;
+      throw new IosInstallError(rel, `can't be read (${(err as Error).message}); in the app's entry file, ${BY_HAND}`);
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const child = rel === '.' ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory() && !SKIP.includes(e.name)) await walk(child, depth + 1);
+      else if (e.isFile() && e.name.endsWith('.swift')) out.push(child);
+    }
+  };
+  await walk(dir, 0);
+  return out;
+}
+
 /** The one Swift file of the app target holding `@main`, found through its synchronized groups and its Sources phase. */
 async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: PlistDict, appTarget: string, projectDir: string): Promise<string> {
   const paths = groupPaths(pbx, projectDir);
   const synced = idList(target, 'fileSystemSynchronizedGroups').flatMap((g) => paths.get(g) ?? []);
   const uncertain = new Map<string, string>();
   const swift = new Set<string>();
-  for (const f of synced.length === 0 ? [] : await expandRepoGlobs(root, synced.map((p) => under(p, '**/*.swift')), [], { skipNames: SKIP })) {
+  const found = new Set<string>();
+  for (const dir of synced) for (const f of await swiftFilesUnder(root, dir)) found.add(f);
+  for (const f of found) {
     const m = syncedMembership(pbx, targetId, paths, f); // review H07: the folder's exceptions decide
     if (m.kind === 'uncertain') uncertain.set(f, m.why);
     if (m.kind === 'member' || m.kind === 'uncertain') swift.add(f);
@@ -152,11 +193,13 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
 
   const entryFile = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
   const entryDir = path.posix.dirname(entryFile);
+  const projectGlob = globLiteral(projectDir);
+  const entryGlob = globLiteral(entryDir);
   const lists: Record<ListKey, string[]> = {
-    source: [under(projectDir, '**/*.swift')],
+    source: [under(projectGlob, '**/*.swift')],
     generated: [`${iosDistDir(config)}/**`],
-    galleries: [under(entryDir, STATES_FILE), under(entryDir, 'Gallery/<component>Gallery.swift'), `${snapshots}/**`],
-    translations: [under(projectDir, '**/*.xcstrings')],
+    galleries: [under(entryGlob, STATES_FILE), under(entryGlob, 'Gallery/<component>Gallery.swift'), `${globLiteral(snapshots)}/**`],
+    translations: [under(projectGlob, '**/*.xcstrings')],
   };
   const patch: Patch = {};
   for (const k of ['source', 'generated', 'galleries', 'translations'] as const) if ((current?.[k] ?? []).length === 0) patch[k] = lists[k];

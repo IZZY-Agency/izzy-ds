@@ -1,7 +1,7 @@
 // The iOS install steps (Plan 5 Task 10): deriveIosConfig and iosInstallSteps on the test-input projects in
 // test/fixtures/ios/install, with a fake izzy-ds package (its kit files and manifest are test inputs) and a fake Exec
 // that answers the checker's `entry` the way the real checker does (EntryTests.swift pins the shape). Runs on Linux.
-import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
@@ -10,6 +10,7 @@ import { deriveIosConfig, iosInstallSteps } from '../../../../src/adapters/ios/i
 import { projectSwiftlintYaml } from '../../../../src/adapters/ios/install/templates.js';
 import { swiftlintConfigYaml } from '../../../../src/adapters/ios/source/swiftlint-config.js';
 import { loadConfig, type Config } from '../../../../src/core/config.js';
+import { expandRepoGlobs } from '../../../../src/core/glob.js';
 import { isRepoPath, sha256 } from '../../../../src/core/safe-fs.js';
 import type { InstallContext, PackageManager, PlanStep } from '../../../../src/core/seams.js';
 import { upsertBlock } from '../../../../src/lifecycle/plan/blocks.js';
@@ -219,6 +220,51 @@ describe('deriveIosConfig', () => {
     writeFileSync(pbx, withException(readFileSync(path.join(FIX, 'sync/FixtureApp.xcodeproj/project.pbxproj'), 'utf8'), excluding(['Other.swift'], undefined, '\t\t\tattributesByRelativePath = {\n\t\t\t\tOld/OldApp.swift = (\n\t\t\t\t\tno_codegen,\n\t\t\t\t);\n\t\t\t};\n')));
     const uncertain = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
     expect((uncertain as Error).message).toMatch(/Old\/OldApp\.swift.*uncertain/s);
+  });
+
+  /** test input: the sync fixture with its synchronized folder renamed, and the project under `dir` ('' for the root) */
+  function renamedSync(folder: string, dir = ''): string {
+    const root = tempDir('izzy-ds-ios-names-');
+    const base = path.join(root, dir);
+    cpSync(path.join(FIX, 'sync'), base, { recursive: true });
+    renameSync(path.join(base, 'FixtureApp'), path.join(base, folder));
+    const pbx = path.join(base, 'FixtureApp.xcodeproj/project.pbxproj');
+    writeFileSync(pbx, readFileSync(pbx, 'utf8').replace('path = FixtureApp;', `path = ${JSON.stringify(folder)};`));
+    return root;
+  }
+
+  it('H13: a synchronized folder named App[1] is a literal: its sibling App1 is never read', async () => {
+    const root = renamedSync('App[1]');
+    // test input: a sibling whose @main a glob App[1]/** would match
+    mkdirSync(path.join(root, 'App1'));
+    writeFileSync(path.join(root, 'App1/OtherApp.swift'), 'import SwiftUI\n@main struct OtherApp: App { var body: some Scene { WindowGroup { Text("x") } } }\n');
+    const { exec } = tools();
+    const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
+    expect(got.entryFile).toBe('App[1]/FixtureAppApp.swift');
+    expect(got.patch.galleries).toEqual(['App[[]1[]]/IzzyGalleryStates.swift', 'App[[]1[]]/Gallery/<component>Gallery.swift', 'IzzyDSSnapshots/**']);
+    expect(await expandRepoGlobs(root, got.patch.galleries!.slice(0, 1).map((g) => g.replace('IzzyGalleryStates', 'FixtureAppApp')))).toEqual(['App[1]/FixtureAppApp.swift']);
+  });
+
+  it.skipIf(process.platform === 'win32')('H13: a project folder named with *, ? and a space gets escaped globs that match only it', async () => {
+    const root = renamedSync('FixtureApp', 'My *App? x');
+    mkdirSync(path.join(root, 'My xAppZ x')); // test input: what the unescaped glob would also match
+    writeFileSync(path.join(root, 'My xAppZ x/Other.swift'), '// test input\n');
+    const { exec } = tools();
+    const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
+    expect(got.options.project).toBe('My *App? x/FixtureApp.xcodeproj');
+    expect(got.patch.source).toEqual(['My [*]App[?] x/**/*.swift']);
+    expect(got.patch.translations).toEqual(['My [*]App[?] x/**/*.xcstrings']);
+    const swift = await expandRepoGlobs(root, got.patch.source!);
+    expect(swift.length).toBeGreaterThan(0);
+    expect(swift.every((f) => f.startsWith('My *App? x/'))).toBe(true);
+  });
+
+  it('H13: a folder name a glob cannot hold literally ({ or }) is refused, naming it and the keys to set', async () => {
+    const root = renamedSync('FixtureApp', 'App{x}');
+    const { exec } = tools();
+    const err = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toMatch(/App\{x\}.*platforms\.ios\.source/s);
   });
 
   it('refuses two application targets, naming appTarget', async () => {
