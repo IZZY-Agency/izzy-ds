@@ -395,7 +395,7 @@ async function onDevice(
     const detail = buildFailure(`xcodebuild build of ${options.scheme}`, build, buildMinutes);
     return [...all('not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.build, detail)];
   }
-  const app = await builtApp(root, i, deps, { xcodebuild, appArgs, bundleId: options.bundleId, scheme: options.scheme });
+  const app = await builtApp(root, i, deps, { xcodebuild, appArgs, bundleId: options.bundleId, scheme: options.scheme, appTarget: options.appTarget });
   if ('error' in app) return [...all('not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.build, app.error)];
   const install = await deps.exec(XCRUN, ['simctl', 'install', udid, app.path], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
   if (!succeeded(install)) {
@@ -526,11 +526,14 @@ async function readReport(root: string, runRel: string, nonce: string): Promise<
 }
 
 // `xcodebuild -showBuildSettings -json` (recorded on Xcode 27.0): one entry per target the scheme builds. It prints
-// /private/tmp as /tmp, so the product's folder is compared by its real path.
-const settingsSchema = z.array(z.object({
-  target: z.string(),
-  buildSettings: z.object({ TARGET_BUILD_DIR: z.string(), FULL_PRODUCT_NAME: z.string(), PRODUCT_BUNDLE_IDENTIFIER: z.string().optional() }),
-}));
+// /private/tmp as /tmp, so the product's folder is compared by its real path. Read in two steps (review 2 F07): the
+// envelope leniently (an aggregate or script target has no product settings, and is skipped), then the application
+// product strictly.
+const settingsSchema = z.array(z.object({ target: z.string(), buildSettings: z.record(z.string(), z.unknown()) }));
+const APP_PRODUCT_TYPE = 'com.apple.product-type.application';
+const appSettingsSchema = z.object({
+  PRODUCT_TYPE: z.literal(APP_PRODUCT_TYPE), TARGET_BUILD_DIR: z.string().min(1), FULL_PRODUCT_NAME: z.string().min(1), PRODUCT_BUNDLE_IDENTIFIER: z.string().min(1),
+});
 
 /**
  * The app this build made (review D06): named by the build's own settings for the same scheme, destination and derived
@@ -538,7 +541,7 @@ const settingsSchema = z.array(z.object({
  * the shared DerivedData, so an older app left there is never installed.
  */
 async function builtApp(
-  root: string, i: RunInput, deps: IosDeps, a: { xcodebuild: string; appArgs: string[]; bundleId: string; scheme: string },
+  root: string, i: RunInput, deps: IosDeps, a: { xcodebuild: string; appArgs: string[]; bundleId: string; scheme: string; appTarget: string },
 ): Promise<{ path: string } | { error: string }> {
   const r = await deps.exec(a.xcodebuild, ['-showBuildSettings', '-json', ...a.appArgs], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
   if (!succeeded(r)) return { error: buildFailure(`xcodebuild -showBuildSettings of ${a.scheme}`, r, 10) };
@@ -548,17 +551,31 @@ async function builtApp(
   } catch {
     return { error: `xcodebuild -showBuildSettings -json of ${a.scheme} printed something izzy-ds can't read as build settings` };
   }
-  const apps = entries.filter((e) => e.buildSettings.FULL_PRODUCT_NAME.endsWith('.app'));
-  const matches = apps.filter((e) => e.buildSettings.PRODUCT_BUNDLE_IDENTIFIER === a.bundleId);
+  const apps = entries.filter((e) => e.buildSettings.PRODUCT_TYPE === APP_PRODUCT_TYPE);
+  const named = (e: (typeof entries)[number]) => `${e.target} (${String(e.buildSettings.FULL_PRODUCT_NAME ?? 'no product name')}, ${String(e.buildSettings.PRODUCT_BUNDLE_IDENTIFIER ?? 'no bundle id')})`;
+  let matches = apps.filter((e) => e.buildSettings.PRODUCT_BUNDLE_IDENTIFIER === a.bundleId);
+  // two products with one identifier: appTarget names the one this check installs
+  if (matches.length > 1) matches = matches.filter((e) => e.target === a.appTarget);
   if (matches.length !== 1) {
-    const what = apps.length === 0 ? 'no app' : apps.map((e) => `${e.buildSettings.FULL_PRODUCT_NAME} (${e.buildSettings.PRODUCT_BUNDLE_IDENTIFIER ?? 'no bundle id'})`).join(', ');
-    return { error: matches.length === 0
+    const all = apps.filter((e) => e.buildSettings.PRODUCT_BUNDLE_IDENTIFIER === a.bundleId);
+    const what = apps.length === 0 ? 'no app' : apps.map(named).join(', ');
+    return { error: all.length === 0
       ? `the scheme ${a.scheme} builds no app with the bundle id ${a.bundleId} (platforms.ios.options.bundleId); its products: ${what}`
-      : `the scheme ${a.scheme} builds ${matches.length} apps with the bundle id ${a.bundleId}: ${what}` };
+      : `the scheme ${a.scheme} builds ${all.length} apps with the bundle id ${a.bundleId}, and none is the target ${a.appTarget} (platforms.ios.options.appTarget): ${all.map(named).join(', ')}` };
   }
-  const s = matches[0]!.buildSettings;
-  const products = path.join(i.realRoot, DERIVED_DATA);
+  const strict = appSettingsSchema.safeParse(matches[0]!.buildSettings);
+  if (!strict.success) {
+    return { error: `xcodebuild -showBuildSettings -json of ${a.scheme} names the app ${named(matches[0]!)} without the settings izzy-ds needs (at ${strict.error.issues[0]!.path.join('.')}: ${strict.error.issues[0]!.message})` };
+  }
+  const s = strict.data;
+  // the developer may point DerivedData elsewhere through a link (review 2 F05): the boundary is its real path too
+  let products: string;
   let app: string;
+  try {
+    products = await realpath(path.join(i.realRoot, DERIVED_DATA));
+  } catch (err) {
+    return { error: `${DERIVED_DATA}, where this run built the app, can't be resolved: ${errorText(err)}` };
+  }
   try {
     app = await realpath(path.join(s.TARGET_BUILD_DIR, s.FULL_PRODUCT_NAME));
   } catch (err) {

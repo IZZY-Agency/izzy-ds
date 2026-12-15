@@ -27,6 +27,7 @@ const FIRST_FAILURE = (JSON.parse(FAILED_SUMMARY) as { testFailures: { failureTe
 const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const BUNDLE = 'agency.izzy.test';
 const PRODUCTS = '.izzy-ds/cache/ios/DerivedData/Build/Products/Debug-iphonesimulator';
+const APP_TYPE = 'com.apple.product-type.application'; // PRODUCT_TYPE of an app, as recorded from Xcode 27.0
 
 // Recorded 2026-12-08 on Xcode 27.0: part of `xcodebuild test -scheme DSTokens` on the example's generated package with
 // one expected byte changed (the lines between the run's start and its summary).
@@ -104,7 +105,7 @@ async function setup(s: Setup = {}) {
       // test input in the shape recorded from Xcode 27.0: one entry per target of the scheme
       const settings = s.settings?.(root) ?? Object.entries(plutil).map(([app, id]) => ({
         action: 'build', target: app.replace(/\.app$/, ''),
-        buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: app, PRODUCT_BUNDLE_IDENTIFIER: id, WRAPPER_EXTENSION: 'app' },
+        buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: app, PRODUCT_BUNDLE_IDENTIFIER: id, WRAPPER_EXTENSION: 'app', PRODUCT_TYPE: APP_TYPE },
       }));
       return done(0, JSON.stringify(settings));
     }
@@ -721,7 +722,7 @@ describe('runIosRendered', () => {
 
   it('an older matching app in DerivedData, but the scheme’s products hold none: error ios:rendered:build, nothing installed (D06)', async () => {
     // App.app (the configured bundle id) is in DerivedData from an earlier run; this build's scheme makes only the widget
-    const t = await setup({ settings: (root) => [{ action: 'build', target: 'Widget', buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'Widget.app', PRODUCT_BUNDLE_IDENTIFIER: 'agency.izzy.test.widget', WRAPPER_EXTENSION: 'app' } }] });
+    const t = await setup({ settings: (root) => [{ action: 'build', target: 'Widget', buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'Widget.app', PRODUCT_BUNDLE_IDENTIFIER: 'agency.izzy.test.widget', WRAPPER_EXTENSION: 'app', PRODUCT_TYPE: APP_TYPE } }] });
     const r = await t.run();
     expect(existsSync(path.join(t.root, PRODUCTS, 'App.app'))).toBe(true);
     expect(outcome(r, 'ios:rendered:build')!.detail).toMatch(/builds no app with the bundle id agency\.izzy\.test/);
@@ -729,11 +730,77 @@ describe('runIosRendered', () => {
   });
 
   it('the product the settings name must be in this run’s DerivedData and carry the bundle id in its Info.plist (D06)', async () => {
-    const elsewhere = await setup({ settings: (root) => [{ action: 'build', target: 'App', buildSettings: { TARGET_BUILD_DIR: (mkdirSync(path.join(root, 'elsewhere/App.app'), { recursive: true }), path.join(root, 'elsewhere')), FULL_PRODUCT_NAME: 'App.app', PRODUCT_BUNDLE_IDENTIFIER: BUNDLE, WRAPPER_EXTENSION: 'app' } }] });
+    const elsewhere = await setup({ settings: (root) => [{ action: 'build', target: 'App', buildSettings: { TARGET_BUILD_DIR: (mkdirSync(path.join(root, 'elsewhere/App.app'), { recursive: true }), path.join(root, 'elsewhere')), FULL_PRODUCT_NAME: 'App.app', PRODUCT_BUNDLE_IDENTIFIER: BUNDLE, WRAPPER_EXTENSION: 'app', PRODUCT_TYPE: APP_TYPE } }] });
     expect(outcome(await elsewhere.run(), 'ios:rendered:build')!.detail).toMatch(/not in .*DerivedData/);
-    const wrongPlist = await setup({ plutil: { 'App.app': 'agency.izzy.other' }, settings: (root) => [{ action: 'build', target: 'App', buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'App.app', PRODUCT_BUNDLE_IDENTIFIER: BUNDLE, WRAPPER_EXTENSION: 'app' } }] });
+    const wrongPlist = await setup({ plutil: { 'App.app': 'agency.izzy.other' }, settings: (root) => [{ action: 'build', target: 'App', buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'App.app', PRODUCT_BUNDLE_IDENTIFIER: BUNDLE, WRAPPER_EXTENSION: 'app', PRODUCT_TYPE: APP_TYPE } }] });
     expect(outcome(await wrongPlist.run(), 'ios:rendered:build')!.detail).toMatch(/Info\.plist/);
     expect(kinds(wrongPlist.calls)).not.toContain('xcrun simctl install');
+  });
+
+  it('a DerivedData folder linked elsewhere by the developer: the app built there is installed (review 2 F05)', async () => {
+    const t = await setup();
+    const cache = tempDirOutside();
+    mkdirSync(path.join(t.root, '.izzy-ds/cache/ios'), { recursive: true });
+    symlinkSync(cache, path.join(t.root, '.izzy-ds/cache/ios/DerivedData'));
+    const r = await t.run();
+    expect(r.filter((u) => u.outcome !== 'pass')).toEqual([]);
+    const { realpath } = await import('node:fs/promises');
+    expect(t.calls.find((c) => c.args[1] === 'install')!.args.at(-1)).toBe(path.join(await realpath(cache), 'Build/Products/Debug-iphonesimulator/App.app'));
+  });
+
+  it('a product that resolves outside the resolved DerivedData is refused, also under a linked DerivedData (review 2 F05)', async () => {
+    for (const linked of [false, true]) {
+      const t = await setup();
+      if (linked) {
+        mkdirSync(path.join(t.root, '.izzy-ds/cache/ios'), { recursive: true });
+        symlinkSync(tempDirOutside(), path.join(t.root, '.izzy-ds/cache/ios/DerivedData'));
+      }
+      const exec = t.deps.exec;
+      // the build leaves App.app in DerivedData as a link to a folder outside it (test input)
+      t.deps.exec = async (file, args, opts) => {
+        const res = await exec(file, args, opts);
+        if (args[0] === 'build') {
+          const app = path.join(t.root, PRODUCTS, 'App.app');
+          const out = path.join(tempDirOutside(), 'App.app');
+          mkdirSync(out);
+          writeFileSync(path.join(out, 'Info.plist'), 'test input');
+          const { rmSync } = await import('node:fs');
+          rmSync(app, { recursive: true });
+          symlinkSync(out, app);
+        }
+        return res;
+      };
+      const r = await t.run();
+      expect(outcome(r, 'ios:rendered:build')!.detail).toMatch(/not in .*DerivedData/);
+      expect(kinds(t.calls)).not.toContain('xcrun simctl install');
+    }
+  });
+
+  it('a mixed settings answer: the app is found beside an extension and an aggregate target without product settings (review 2 F07)', async () => {
+    // test input in the recorded shape: an aggregate or script target has no product settings at all
+    const t = await setup({ settings: (root) => [
+      { action: 'build', target: 'Lint', buildSettings: { ACTION: 'build', TARGET_NAME: 'Lint' } },
+      { action: 'build', target: 'Widget', buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'Widget.appex', PRODUCT_BUNDLE_IDENTIFIER: 'agency.izzy.test.widget', WRAPPER_EXTENSION: 'appex', PRODUCT_TYPE: 'com.apple.product-type.app-extension' } },
+      { action: 'build', target: 'App', buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'App.app', PRODUCT_BUNDLE_IDENTIFIER: BUNDLE, WRAPPER_EXTENSION: 'app', PRODUCT_TYPE: APP_TYPE } },
+    ] });
+    const r = await t.run();
+    expect(r.filter((u) => u.outcome !== 'pass')).toEqual([]);
+    expect(t.calls.find((c) => c.args[1] === 'install')!.args.at(-1)).toBe(path.join(await realRoot(t.root), PRODUCTS, 'App.app'));
+  });
+
+  it('two app products with the configured bundle id: appTarget names the one installed; without a match it is an error (review 2 F07)', async () => {
+    const two = (root: string, second: string) => [
+      { action: 'build', target: second, buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'Widget.app', PRODUCT_BUNDLE_IDENTIFIER: BUNDLE, WRAPPER_EXTENSION: 'app', PRODUCT_TYPE: APP_TYPE } },
+      { action: 'build', target: 'App', buildSettings: { TARGET_BUILD_DIR: path.join(root, PRODUCTS), FULL_PRODUCT_NAME: 'App.app', PRODUCT_BUNDLE_IDENTIFIER: BUNDLE, WRAPPER_EXTENSION: 'app', PRODUCT_TYPE: APP_TYPE } },
+    ];
+    const t = await setup({ settings: (root) => two(root, 'AppCopy') });
+    const r = await t.run();
+    expect(r.filter((u) => u.outcome !== 'pass')).toEqual([]);
+    expect(t.calls.find((c) => c.args[1] === 'install')!.args.at(-1)).toBe(path.join(await realRoot(t.root), PRODUCTS, 'App.app'));
+    const other = await setup({ options: { appTarget: 'Neither' }, settings: (root) => two(root, 'AppCopy') });
+    const r2 = await other.run();
+    expect(outcome(r2, 'ios:rendered:build')!.detail).toMatch(/2 apps with the bundle id agency\.izzy\.test.*appTarget/);
+    expect(kinds(other.calls)).not.toContain('xcrun simctl install');
   });
 
   it('a shutdown that fails after this run booted the device is its own error, and the results are kept', async () => {
