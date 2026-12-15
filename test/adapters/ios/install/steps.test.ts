@@ -14,6 +14,7 @@ import { isRepoPath, sha256 } from '../../../../src/core/safe-fs.js';
 import type { InstallContext, PackageManager, PlanStep } from '../../../../src/core/seams.js';
 import { upsertBlock } from '../../../../src/lifecycle/plan/blocks.js';
 import { applyStepsForTest } from '../../../support/apply-steps.js';
+import { excluding, withException } from './sync-exceptions.js';
 import { testConfig } from '../../../support/fixtures.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { CHECKER, deps, fakePkg, RULES, tools, type Call } from '../source/support.js';
@@ -199,6 +200,20 @@ describe('deriveIosConfig', () => {
     const err = await deriveIosConfig(fixtureRepo('first-target'), { role: 'both' }, current, deps(exec)).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(IosInstallError);
     expect((err as Error).message).toMatch(/FixtureKit.*platforms\.ios\.options\.appTarget/s);
+  });
+
+  it('H07: a Swift file excluded from the app target by its synchronized folder is not an entry candidate', async () => {
+    // test input: a second @main file the folder's exception set excludes from FixtureApp
+    const root = fixtureRepo('sync', { 'FixtureApp/Old/OldApp.swift': 'import SwiftUI\n\n@main\nstruct OldApp: App {\n    var body: some Scene { WindowGroup { Text("old") } }\n}\n' });
+    const pbx = path.join(root, 'FixtureApp.xcodeproj/project.pbxproj');
+    const { exec } = tools();
+    const before = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect((before as Error).message).toMatch(/several Swift files holding @main/);
+    writeFileSync(pbx, withException(readFileSync(pbx, 'utf8'), excluding(['Old/OldApp.swift'])));
+    expect((await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec))).entryFile).toBe('FixtureApp/FixtureAppApp.swift');
+    writeFileSync(pbx, withException(readFileSync(path.join(FIX, 'sync/FixtureApp.xcodeproj/project.pbxproj'), 'utf8'), excluding(['Other.swift'], undefined, '\t\t\tattributesByRelativePath = {\n\t\t\t\tOld/OldApp.swift = (\n\t\t\t\t\tno_codegen,\n\t\t\t\t);\n\t\t\t};\n')));
+    const uncertain = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect((uncertain as Error).message).toMatch(/Old\/OldApp\.swift.*uncertain/s);
   });
 
   it('refuses two application targets, naming appTarget', async () => {

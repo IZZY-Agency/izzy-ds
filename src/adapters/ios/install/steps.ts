@@ -17,7 +17,7 @@ import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-conf
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
 import { IosInstallError } from './error.js';
-import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, readPbx, resolveAppTarget, str, type Pbx } from './pbxproj.js';
+import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, readPbx, resolveAppTarget, str, syncedMembership, type Pbx } from './pbxproj.js';
 import type { PlistDict } from './plist.js';
 import { galleryStatesSwift, IOS_WORKFLOW_PATH, iosWorkflowYaml, projectSwiftlintYaml, TOOLS_PACKAGE_DIR, toolsPackageSwift } from './templates.js';
 
@@ -73,10 +73,16 @@ async function readProject(root: string, project: string): Promise<Pbx> {
 }
 
 /** The one Swift file of the app target holding `@main`, found through its synchronized groups and its Sources phase. */
-async function entryFileOf(root: string, pbx: Pbx, target: PlistDict, appTarget: string, projectDir: string): Promise<string> {
+async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: PlistDict, appTarget: string, projectDir: string): Promise<string> {
   const paths = groupPaths(pbx, projectDir);
   const synced = idList(target, 'fileSystemSynchronizedGroups').flatMap((g) => paths.get(g) ?? []);
-  const swift = new Set(synced.length === 0 ? [] : await expandRepoGlobs(root, synced.map((p) => under(p, '**/*.swift')), [], { skipNames: SKIP }));
+  const uncertain = new Map<string, string>();
+  const swift = new Set<string>();
+  for (const f of synced.length === 0 ? [] : await expandRepoGlobs(root, synced.map((p) => under(p, '**/*.swift')), [], { skipNames: SKIP })) {
+    const m = syncedMembership(pbx, targetId, paths, f); // review H07: the folder's exceptions decide
+    if (m.kind === 'uncertain') uncertain.set(f, m.why);
+    if (m.kind === 'member' || m.kind === 'uncertain') swift.add(f);
+  }
   for (const phase of idList(target, 'buildPhases').map((id) => pbx.byId.get(id))) {
     if (str(phase, 'isa') !== 'PBXSourcesBuildPhase') continue;
     for (const bf of idList(phase, 'files')) {
@@ -88,6 +94,10 @@ async function entryFileOf(root: string, pbx: Pbx, target: PlistDict, appTarget:
   for (const file of [...swift].sort()) {
     const text = await readText(root, file, MAX_SWIFT_BYTES, `if it is the app's entry file, ${BY_HAND}`);
     if (text?.includes('@main')) mains.push(file);
+  }
+  const unsure = mains.find((f) => uncertain.has(f));
+  if (unsure !== undefined) {
+    throw new IosInstallError(unsure, `holds @main, but whether the target ${appTarget} compiles it is uncertain (${uncertain.get(unsure)}), so izzy-ds can't tell the app's entry file; in it, ${BY_HAND}`);
   }
   if (mains.length === 1) return mains[0]!;
   const what = mains.length === 0 ? 'no Swift file holding @main' : `several Swift files holding @main (${mains.join(', ')})`;
@@ -140,7 +150,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   const catalogBuilds = Array.isArray(given.catalogBuilds) ? (given.catalogBuilds as IosOptions['catalogBuilds']) : [{ scheme, destination: DESTINATION }];
   const derived: DerivedKeys = { project, scheme, appTarget, bundleId, catalogBuilds, snapshots };
 
-  const entryFile = await entryFileOf(root, pbx, target, appTarget, projectDir);
+  const entryFile = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
   const entryDir = path.posix.dirname(entryFile);
   const lists: Record<ListKey, string[]> = {
     source: [under(projectDir, '**/*.swift')],

@@ -117,6 +117,70 @@ export function groupPaths(pbx: Pbx, projectDir: string): Map<string, string> {
   return out;
 }
 
+// Synchronized folders (review H07): a file under a target's synchronized folder belongs to the target unless the
+// folder's exceptions say otherwise. The kinds and keys are the ones Xcode 27's DevToolsCore names (evidence
+// H07-xcode-exception-kinds.txt): a PBXFileSystemSynchronizedBuildFileExceptionSet for a target lists in
+// `membershipExceptions` the paths (files or folders, relative to the folder) that target leaves out; per-path keys
+// (`attributesByRelativePath`, `platformFiltersByRelativePath`, …), a build-phase exception set of one of the target's
+// phases, a file-type override (`explicitFileTypes`), an `explicitFolders` entry, or any key or kind not known here make
+// membership uncertain, and the caller refuses rather than guess.
+const BUILD_FILE_EXCEPTION_KEYS = new Set(['isa', 'target', 'membershipExceptions', 'attributesByRelativePath', 'additionalCompilerFlagsByRelativePath', 'platformFiltersByRelativePath', 'assetTagsByRelativePath', 'publicHeaders', 'privateHeaders']);
+const PHASE_EXCEPTION_KEYS = new Set(['isa', 'buildPhase', 'membershipExceptions', 'attributesByRelativePath', 'additionalCompilerFlagsByRelativePath', 'platformFiltersByRelativePath']);
+const ROOT_GROUP_KEYS = new Set(['isa', 'exceptions', 'explicitFileTypes', 'explicitFolders', 'path', 'name', 'sourceTree']);
+
+export type Membership = { kind: 'outside' } | { kind: 'member' } | { kind: 'excluded' | 'uncertain'; why: string };
+
+/** Whether `file` (repo-relative) is compiled into the target through one of its synchronized folders. */
+export function syncedMembership(pbx: Pbx, targetId: string, paths: ReadonlyMap<string, string>, file: string): Membership {
+  const target = pbx.byId.get(targetId);
+  const holders = idList(target, 'fileSystemSynchronizedGroups').flatMap((g) => {
+    const p = paths.get(g);
+    return p !== undefined && (p === '.' || file.startsWith(`${p}/`)) ? [{ g, rel: p === '.' ? file : file.slice(p.length + 1) }] : [];
+  });
+  if (holders.length === 0) return { kind: 'outside' };
+  if (holders.length > 1) return { kind: 'uncertain', why: `it is under several synchronized folders of the target (${holders.map((h) => h.g).join(', ')})` };
+  const { g, rel } = holders[0]!;
+  const group = pbx.byId.get(g)!;
+  const covers = (p: string) => rel === p || rel.startsWith(`${p.replace(/\/+$/, '')}/`);
+  const listed = (d: PlistDict, key: string): boolean => {
+    const v = d.byKey.get(key)?.value;
+    if (v === undefined) return false;
+    if (v.kind === 'array') return v.items.some((it) => it.kind === 'string' && covers(it.value));
+    if (v.kind === 'dict') return v.entries.some((e) => covers(e.key.value));
+    return true; // a shape not known here
+  };
+  const unknownKey = (d: PlistDict, known: ReadonlySet<string>) => d.entries.find((e) => !known.has(e.key.value))?.key.value;
+  const odd = unknownKey(group, ROOT_GROUP_KEYS);
+  if (odd !== undefined) return { kind: 'uncertain', why: `its synchronized folder ${g} has the key ${odd}, which izzy-ds does not know` };
+  if (listed(group, 'explicitFileTypes') || listed(group, 'explicitFolders')) return { kind: 'uncertain', why: `its synchronized folder ${g} overrides its file type or treats a folder of it as one item` };
+  let excludedBy: string | undefined;
+  const phasesOfTarget = new Set(idList(target, 'buildPhases'));
+  for (const id of idList(group, 'exceptions')) {
+    const set = pbx.byId.get(id);
+    const kind = str(set, 'isa');
+    if (set === undefined) return { kind: 'uncertain', why: `the exception set ${id} of its synchronized folder is missing` };
+    if (kind === 'PBXFileSystemSynchronizedBuildFileExceptionSet') {
+      if (str(set, 'target') !== targetId) continue;
+      const k = unknownKey(set, BUILD_FILE_EXCEPTION_KEYS);
+      if (k !== undefined) return { kind: 'uncertain', why: `the exception set ${id} has the key ${k}, which izzy-ds does not know` };
+      for (const key of BUILD_FILE_EXCEPTION_KEYS) {
+        if (key === 'isa' || key === 'target' || key === 'membershipExceptions' || !listed(set, key)) continue;
+        return { kind: 'uncertain', why: `the exception set ${id} gives it ${key}` };
+      }
+      if (listed(set, 'membershipExceptions')) excludedBy = id;
+    } else if (kind === 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet') {
+      if (!phasesOfTarget.has(str(set, 'buildPhase') ?? '')) continue;
+      const k = unknownKey(set, PHASE_EXCEPTION_KEYS);
+      if (k !== undefined || [...PHASE_EXCEPTION_KEYS].some((key) => key !== 'isa' && key !== 'buildPhase' && listed(set, key))) {
+        return { kind: 'uncertain', why: `the build-phase exception set ${id} names it or a folder of it` };
+      }
+    } else {
+      return { kind: 'uncertain', why: `its synchronized folder has an exception set ${id} of a kind izzy-ds does not know (${kind ?? 'none'})` };
+    }
+  }
+  return excludedBy === undefined ? { kind: 'member' } : { kind: 'excluded', why: `the exception set ${excludedBy} of its synchronized folder excludes it from the target` };
+}
+
 type Value = { ref: string; comment: string } | { text: string } | { dict: [string, Value][] };
 interface NewObject { id: string; isa: string; comment: string; oneLine: boolean; fields: [string, Value][] }
 interface Add { owner: string; key: string; id: string; comment: string }
@@ -272,10 +336,12 @@ function planEdit(pbx: Pbx, i: PbxIntegration): { objects: NewObject[]; adds: Ad
   // in the group of that folder and a build file in the Sources phase.
   const paths = groupPaths(pbx, i.projectDir);
   const statesDir = path.posix.dirname(i.statesFile);
-  const synced = idList(target, 'fileSystemSynchronizedGroups').some((g) => {
-    const p = paths.get(g);
-    return p !== undefined && (statesDir === p || statesDir.startsWith(`${p}/`) || p === '.');
-  });
+  const membership = syncedMembership(pbx, targetId, paths, i.statesFile);
+  if (membership.kind === 'excluded' || membership.kind === 'uncertain') {
+    const what = membership.kind === 'excluded' ? 'is excluded' : 'has an uncertain membership';
+    throw fail(`${i.statesFile} ${what} in the target ${i.appTarget} (${membership.why}), so izzy-ds can't tell it will be compiled; ${manualSteps(i)}, and make sure the target compiles it`);
+  }
+  const synced = membership.kind === 'member';
   if (!synced) {
     const name = path.posix.basename(i.statesFile);
     const group = [...paths].find(([id, p]) => p === statesDir && isa(id) === 'PBXGroup')?.[0];

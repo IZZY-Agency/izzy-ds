@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
 import { integrateXcodeProject as integrateRaw, SWIFTLINT_PLUGINS_URL, type PbxIntegration } from '../../../../src/adapters/ios/install/pbxproj.js';
 import { expectPlutilAccepts, onMac } from './plutil.js';
+import { excluding, withException } from './sync-exceptions.js';
 
 /** The edit, and on macOS Apple's reader on every edited result (review H01, H21). */
 function integrateXcodeProject(text: string, i: PbxIntegration): string | null {
@@ -303,6 +304,40 @@ describe('integrateXcodeProject', () => {
     const local = /(\w{24}) \/\* XCLocalSwiftPackageReference "tokens-dist/.exec(done())![1]!;
     const text = done().replace(/package = \w{24} \/\* XCRemoteSwiftPackageReference "SwiftLintPlugins" \*\/;/, `package = ${local} /* XCLocalSwiftPackageReference "tokens-dist/ios/izzy/DSTokens" */;`);
     expect(refusal(text).message).toMatch(/plugin:SwiftLintBuildToolPlugin.*not .*SwiftLintPlugins/s);
+  });
+
+});
+
+describe('integrateXcodeProject and synchronized-folder exceptions (review H07)', () => {
+  const SYNC = () => fixture('sync');
+  const refused = (text: string): string => {
+    try {
+      integrateXcodeProject(text, plan());
+    } catch (err) {
+      expect(err).toBeInstanceOf(IosInstallError);
+      return (err as Error).message;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('an exception for another target changes nothing', () => {
+    const text = withException(SYNC(), excluding(['IzzyGalleryStates.swift'], 'A100000000000000000000F9'));
+    const o = objects(integrateXcodeProject(text, plan())!);
+    expect(ofIsa(o, 'PBXFileReference').map(([, v]) => v.path)).toEqual(['FixtureApp.app']);
+  });
+
+  it('the states file excluded from the app target is refused, naming the exception set', () => {
+    expect(refused(withException(SYNC(), excluding(['IzzyGalleryStates.swift'])))).toMatch(/IzzyGalleryStates\.swift.*excluded.*A100000000000000000000E1.*by hand/s);
+  });
+
+  it('a file-type override, an unknown key or a per-file attribute makes membership uncertain: refused', () => {
+    for (const text of [
+      withException(SYNC(), excluding(['Other.swift']), '\t\t\texplicitFileTypes = {\n\t\t\t\tIzzyGalleryStates.swift = text;\n\t\t\t};\n'),
+      withException(SYNC(), excluding(['Other.swift'], undefined, '\t\t\tfutureKey = yes;\n')),
+      withException(SYNC(), excluding(['Other.swift'], undefined, '\t\t\tplatformFiltersByRelativePath = {\n\t\t\t\tIzzyGalleryStates.swift = (\n\t\t\t\t\tmacos,\n\t\t\t\t);\n\t\t\t};\n')),
+    ]) {
+      expect(refused(text)).toMatch(/IzzyGalleryStates\.swift.*uncertain.*by hand/s);
+    }
   });
 });
 
