@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UnsafePathError,
+  digestStable,
   isRepoPath,
   mkdirSafe,
   readBytesSafe,
@@ -996,5 +997,158 @@ describe('readBytesStable compares ctime too (review 2 of PR #67, X06)', () => {
     fs.writeFileSync(path.join(root, 'still'), 'still (test input)\n');
     expect(await readBytesStable(root, 'empty', 1024)).toEqual({ bytes: new Uint8Array(0), tooLarge: false });
     expect(Buffer.from((await readBytesStable(root, 'still', 1024)).bytes).toString()).toBe('still (test input)\n');
+  });
+});
+
+// digestStable (trust store, executables past 64 MiB): readBytesStable's guarantees for a digest streamed in chunks.
+describe('digestStable: a streamed digest with readBytesStable\'s guarantees', () => {
+  // the FileHandle prototype, to watch each read the helper makes
+  async function handleProto(file: string) {
+    const probe = await fs.promises.open(file);
+    const proto = Object.getPrototypeOf(probe) as { read: (...a: unknown[]) => Promise<{ bytesRead: number }> };
+    await probe.close();
+    return proto;
+  }
+
+  it('gives the same sha256 string as sha256 of readBytesStable\'s bytes: empty, small, and across many chunks', async () => {
+    const files: [string, Uint8Array][] = [
+      ['empty', new Uint8Array(0)],
+      ['small', Buffer.from('small (test input)\n')],
+      ['multi', Buffer.alloc(3 * 1024 * 1024 + 7, 'test input: bytes across chunks\n')],
+    ];
+    for (const [name, bytes] of files) {
+      fs.writeFileSync(path.join(root, name), bytes);
+      const old = await readBytesStable(root, name, 64 * 1024 * 1024);
+      expect(await digestStable(root, name, 64 * 1024 * 1024)).toEqual({ digest: sha256(old.bytes), size: bytes.length, tooLarge: false });
+    }
+  });
+
+  it('a file of exactly maxBytes is digested; one byte more is tooLarge with its size and not read at all', async () => {
+    fs.writeFileSync(path.join(root, 'f.bin'), Buffer.alloc(4096, 7)); // test input
+    expect((await digestStable(root, 'f.bin', 4096)).tooLarge).toBe(false);
+    const proto = await handleProto(path.join(root, 'f.bin'));
+    const read = vi.spyOn(proto, 'read');
+    try {
+      expect(await digestStable(root, 'f.bin', 4095)).toEqual({ tooLarge: true, size: 4096 });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('streams: every read goes into the one buffer of 1 MiB, at its start, a whole piece at a time (J4)', async () => {
+    const big = path.join(root, 'big.bin');
+    fs.writeFileSync(big, 'x');
+    fs.truncateSync(big, 8 * 1024 * 1024); // a sparse 8 MiB test input
+    const proto = await handleProto(big);
+    const read = vi.spyOn(proto, 'read');
+    try {
+      expect((await digestStable(root, 'big.bin', 64 * 1024 * 1024)).tooLarge).toBe(false);
+      const calls = read.mock.calls as [Uint8Array, number, number, number][];
+      expect(calls.length).toBe(9); // 8 pieces, then the read that finds the end
+      // one buffer reused, never a new one per piece and never one of the file's size: what a stream holds is that piece
+      expect(new Set(calls.map((c) => c[0])).size).toBe(1);
+      expect(calls[0]![0].length).toBe(1024 * 1024);
+      // each read fills that buffer from its start, a whole 1 MiB piece (a reader that keeps every chunk reads 64 KiB ones)
+      expect(calls.map((c) => [c[1], c[2]])).toEqual(calls.map(() => [0, 1024 * 1024]));
+      expect(calls.map((c) => c[3])).toEqual(calls.map((_, i) => i * 1024 * 1024));
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('a file that grows past maxBytes while it is read stops at one byte past it and changed while it was read', async () => {
+    const file = path.join(root, 'grows.bin');
+    fs.writeFileSync(file, Buffer.alloc(1024 * 1024, 1)); // test input
+    const proto = await handleProto(file);
+    const real = proto.read;
+    let grown = false;
+    const read = vi.spyOn(proto, 'read').mockImplementation(async function (this: unknown, ...a: unknown[]) {
+      if (!grown) {
+        grown = true;
+        fs.appendFileSync(file, Buffer.alloc(4 * 1024 * 1024, 2)); // another process appends (test input)
+      }
+      return real.apply(this, a);
+    });
+    try {
+      await expect(digestStable(root, 'grows.bin', 2 * 1024 * 1024)).rejects.toThrow(/changed while it was read/);
+      const bytes = (await Promise.all(read.mock.results.map((r) => r.value as Promise<{ bytesRead: number }>))).reduce((n, r) => n + r.bytesRead, 0);
+      expect(bytes).toBeLessThanOrEqual(2 * 1024 * 1024 + 1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  // Runs `hook` once, just before the helper's first read of the file's content: after the stat before the read and
+  // before the one after it, every time (review 1 of PR #134, J3: never a timer that may miss that interval).
+  async function onFirstRead(file: string, hook: () => void) {
+    const proto = await handleProto(file);
+    const real = proto.read;
+    let done = false;
+    return vi.spyOn(proto, 'read').mockImplementation(async function (this: unknown, ...a: unknown[]) {
+      if (!done) {
+        done = true;
+        hook();
+      }
+      return real.apply(this, a);
+    });
+  }
+
+  it('refuses a file whose mtime changes during the read', async () => {
+    const file = path.join(root, 'big.bin');
+    fs.writeFileSync(file, Buffer.alloc(4 * 1024 * 1024, 1)); // 4 MiB of test input, written now
+    const read = await onFirstRead(file, () => fs.utimesSync(file, 1_000_000_000, 1_000_000_000)); // a mtime in 2001
+    try {
+      await expect(digestStable(root, 'big.bin', 64 * 1024 * 1024)).rejects.toThrow(/changed while it was read/);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('refuses a same-size rewrite during the read whose mtime is set back: only its ctime differs (X06)', async () => {
+    const file = path.join(root, 'big.bin');
+    fs.writeFileSync(file, Buffer.alloc(4 * 1024 * 1024, 1)); // 4 MiB of test input
+    fs.utimesSync(file, 1_000_000_000, 1_000_000_000); // a whole-second mtime, so setting it back restores it exactly
+    const before = fs.statSync(file, { bigint: true });
+    const read = await onFirstRead(file, () => {
+      // rewrite one byte and put the mtime back until the file system shows another ctime (its clock may be coarse)
+      const until = Date.now() + 5_000;
+      for (let b = 2; fs.statSync(file, { bigint: true }).ctimeNs === before.ctimeNs; b++) {
+        if (Date.now() > until) throw new Error('the file system kept the same ctime for 5 s (test setup)');
+        const fd = fs.openSync(file, 'r+');
+        fs.writeSync(fd, Buffer.from([b & 0xff]), 0, 1, 0); // same size, other bytes
+        fs.closeSync(fd);
+        fs.utimesSync(file, 1_000_000_000, 1_000_000_000);
+      }
+    });
+    try {
+      await expect(digestStable(root, 'big.bin', 64 * 1024 * 1024)).rejects.toThrow(/changed while it was read/);
+    } finally {
+      read.mockRestore();
+    }
+    const after = fs.statSync(file, { bigint: true });
+    expect([after.size, after.mtimeNs, after.ino]).toEqual([before.size, before.mtimeNs, before.ino]); // the ctime alone tells
+    expect(after.ctimeNs).not.toBe(before.ctimeNs);
+  });
+
+  it.skipIf(noSymlinks || noNoFollow)('refuses a file swapped for an outside symlink after it resolved', async () => {
+    fs.writeFileSync(path.join(tmp, 'secret.bin'), 'outside');
+    fs.writeFileSync(path.join(root, 'f.bin'), 'inside');
+    let swapped = false;
+    const onRealpath = (p: string) => {
+      if (swapped || !p.endsWith(`${path.sep}f.bin`)) return;
+      swapped = true;
+      fs.renameSync(path.join(root, 'f.bin'), path.join(root, 'f-moved.bin'));
+      fs.symlinkSync(path.join(tmp, 'secret.bin'), path.join(root, 'f.bin'));
+    };
+    await withRace({ realpath: onRealpath }, async () => {
+      await expectUnsafe(digestStable(root, 'f.bin', 1024), 'f.bin');
+    });
+    expect(swapped).toBe(true);
+  });
+
+  it('refuses what is not a regular file', async () => {
+    fs.mkdirSync(path.join(root, 'd'));
+    await expectUnsafe(digestStable(root, 'd', 1024), 'd');
   });
 });
