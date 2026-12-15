@@ -13,7 +13,9 @@
 //   others without it as context. A tool that fails keeps the linked and refused sources' units beside its own;
 // - at `pr` and `nightly`, the String Catalog gate's units (catalog/gate.ts), once per run, whatever the tools above
 //   gave: the gate reports its own refusals (no macOS, no Xcode, packages not resolved) as units in its own words.
-// At `edit` nothing else runs, and only SwiftLint and the checker are spawned (never xcode-select, xcodebuild or xcrun).
+// At `edit` nothing else runs, and only SwiftLint and the checker are spawned (never xcode-select, xcodebuild or xcrun);
+// a developer dir the config names is refused there (one `ios:source:xcode` error), because the trust record can't hold
+// what SwiftLint loads from it (trust.ts).
 // Off macOS nothing is spawned: the stage reports itself `not-run`, as runCheck does for a darwin-only adapter.
 import { realpath } from 'node:fs/promises';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -62,6 +64,19 @@ export function dedupe(checker: Finding[], swiftlint: Finding[]): Finding[] {
   });
 }
 
+/**
+ * At `edit` the developer dir comes only from the environment or the default (Task 11 trust ruling): SwiftLint loads
+ * sourcekitd from it, and what that loads from a developer dir the repository names can't be listed completely for the
+ * trust record (trust.ts). The tiers the developer starts use the option as it is.
+ */
+function editDeveloperDirRefused(dir: string): IosToolError {
+  return new IosToolError(
+    'xcode',
+    `platforms.ios.options.developerDir names ${dir}, which the edit tier doesn't use: SwiftLint loads Xcode's sourcekitd from it, and izzy-ds can't list everything that loads for this repository's trust record, so nothing was run; ` +
+      `set DEVELOPER_DIR in the environment to that Xcode's Contents/Developer folder instead (check at the pr and nightly tiers uses the option as it is)`,
+  );
+}
+
 async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   const files = await iosSourceFiles(ctx);
   const linkUnits = files.links.map((file) => errorUnit(`ios:source:${file}`, `${file} is a symbolic link or lies under one: izzy-ds does not follow links, so it is not checked; check the file at its real place instead`));
@@ -79,6 +94,7 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
     known = [...contextUnit, ...byUnit([...refusedUnits, ...linkUnits])];
     const ready = files.inScope.filter((f) => inputs.ready.has(f));
     const context = files.all.filter((f) => !inputs.refused.has(f));
+    if (ctx.tier === 'edit' && ctx.options.developerDir !== undefined) throw editDeveloperDirRefused(ctx.options.developerDir);
     const developerDir = await resolveDeveloperDir(ctx.options, deps);
     const swiftlint = await pinnedSwiftLint(ctx.root, developerDir, deps);
     await resolveChecker(deps);

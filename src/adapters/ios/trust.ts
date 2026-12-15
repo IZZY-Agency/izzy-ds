@@ -19,8 +19,10 @@
 // - The SwiftLint configurations. The edit tier passes only the kit's generated `.izzy-ds/cache/ios/swiftlint.yml`
 //   (`--config`), which it writes again from its own text before every lint (swiftlint.ts writeConfig), and with
 //   `--config` SwiftLint reads no `.swiftlint.yml` of the project, at the root or nested (SwiftLint 0.65.1 README,
-//   "Nested Configurations"). A SwiftLint configuration names rules, paths and a reporter; nothing in it starts a
-//   program or loads code (the evidence is in the Task 11 report).
+//   "Nested Configurations"). A SwiftLint 0.65.1 configuration names rules and their regexes, paths, a built-in
+//   reporter, a cache or baseline file, and parent or child configurations (files, or URLs it fetches); none of its keys
+//   starts a program or loads code (the `Key` enum of its Configuration+Parsing.swift). The kit's own holds only
+//   `custom_rules` (swiftlint-config.ts).
 // - The Swift sources and String Catalogs the tools read: they are the input being checked, never run.
 import path from 'node:path';
 import type { Config } from '../../core/config.js';
