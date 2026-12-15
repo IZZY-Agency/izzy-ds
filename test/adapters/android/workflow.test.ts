@@ -1,10 +1,7 @@
 // The Android CI workflow (Plan 6 Task 11): pinned actions, the hygiene gate, the install steps of Plan 3, the KVM step
 // the emulator runner's README gives, and the check command. Inputs are test inputs.
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { packageRoot } from '../../../src/core/package-root.js';
 import type { PackageManager } from '../../../src/core/seams.js';
 import { ACTION_PINS } from '../../../src/lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
@@ -31,15 +28,8 @@ describe('the pins', () => {
       'sudo udevadm control --reload-rules',
       'sudo udevadm trigger --name-match=kvm',
     ]);
-    // the README the evidence folder holds (fetched at commit a421e43): the same three lines
-    const readme = path.join(packageRoot(), '.superpowers/sdd/2026-12-15-android-install/evidence/emulator-runner-README-a421e43.md');
-    let text = '';
-    try {
-      text = readFileSync(readme, 'utf8');
-    } catch {
-      return; // the ledger is not part of a checkout: the lines above are the check
-    }
-    for (const line of KVM_STEP.run.split('\n')) expect(text).toContain(line);
+    // the three lines were compared with the action's README at commit a421e43 when the pin was written; the check is the
+    // literal above, and reads nothing outside the repository
   });
 });
 

@@ -1,13 +1,12 @@
 // What the trust store digests for Android (Plan 6 Task 11): the pinned detekt JARs, the bundled rules JARs and, when the
 // project names its own JDK, every regular file of that JDK. Never registered here: the registration is a separate PR.
-// The JARs the store verifies are small test files (the store's 64 MiB cap is another branch's fix); the rules JARs
-// and the manifest digests are the package's real ones.
+// The JARs the store verifies are small test files. The package root is one the test makes (the resolver's `pkgRoot`
+// seam), with a native manifest of its own: a checkout has no native-dist/ until the native build runs, and CI builds
+// none for these tests.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadNativeManifest } from '../../../src/core/native.js';
-import { packageRoot } from '../../../src/core/package-root.js';
 import { trustExecutables } from '../../../src/core/trust-executables.js';
 import { computeTrustSnapshot, recordTrust, verifyTrust } from '../../../src/lifecycle/trust/store.js';
 import { androidTrustExecutables, androidTrustResolver, javaHomeFiles } from '../../../src/adapters/android/trust.js';
@@ -35,29 +34,45 @@ function fakeJdk(): string {
   return home;
 }
 
+// test input: a package root holding only a native manifest that pins the two rules JARs (the digests are test inputs)
+const RULES = { v1: sha('test input: the v1 rules JAR'), v2: sha('test input: the v2 rules JAR') };
+function fakePackage(files: Record<string, string> = { 'native-dist/android/izzy-ds-detekt-rules-v1.jar': RULES.v1, 'native-dist/android/izzy-ds-detekt-rules-v2.jar': RULES.v2 }): string {
+  const pkg = fs.realpathSync.native(tempDir('izzy-android-pkg-'));
+  fs.mkdirSync(path.join(pkg, 'native-dist'), { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'native-dist/manifest.json'), JSON.stringify({ version: 1, files }));
+  return pkg;
+}
+
 describe('androidTrustResolver', () => {
   it('lists nothing for a project with no Android platform', async () => {
-    const resolver = androidTrustResolver({ env: { IZZY_DS_CACHE_DIR: '/cache' } });
+    const resolver = androidTrustResolver({ env: { IZZY_DS_CACHE_DIR: '/cache' }, pkgRoot: fakePackage() });
     expect(await resolver('/repo', androidConfig())).toEqual([]);
   });
 
   it("lists both detekt CLI JARs at the cache with the pinned digests, and both rules JARs with the package's manifest digests", async () => {
     const env = { IZZY_DS_CACHE_DIR: '/cache' };
-    const list = await androidTrustResolver({ env })('/repo', withAndroid());
+    const pkg = fakePackage();
+    const list = await androidTrustResolver({ env, pkgRoot: pkg })('/repo', withAndroid());
     const cli = toolsFor(null, false);
     expect(cli.map((t) => t.id)).toEqual(['detekt-cli', 'detekt-cli']);
     for (const t of cli) expect(list).toContainEqual({ path: `/cache/tools/${t.file}`, expected: t.sha256 });
-    const manifest = await loadNativeManifest();
-    for (const engine of ['v1', 'v2']) {
-      const rel = `native-dist/android/izzy-ds-detekt-rules-${engine}.jar`;
-      expect(list).toContainEqual({ path: path.join(packageRoot(), rel), expected: manifest.files[rel] });
+    for (const engine of ['v1', 'v2'] as const) {
+      expect(list).toContainEqual({ path: path.join(pkg, `native-dist/android/izzy-ds-detekt-rules-${engine}.jar`), expected: RULES[engine] });
     }
     expect(list).toHaveLength(4);
   });
 
+  it('offers no launch when the package has no native build, or its manifest lacks a rules JAR', async () => {
+    const env = { IZZY_DS_CACHE_DIR: '/cache' };
+    const empty = fs.realpathSync.native(tempDir('izzy-android-pkg-empty-'));
+    expect(await androidTrustResolver({ env, pkgRoot: empty })('/repo', withAndroid())).toEqual([]);
+    const half = fakePackage({ 'native-dist/android/izzy-ds-detekt-rules-v1.jar': RULES.v1 });
+    expect(await androidTrustResolver({ env, pkgRoot: half })('/repo', withAndroid())).toEqual([]);
+  });
+
   it('adds the compose-rules JARs only when the project turns them on', async () => {
     const env = { IZZY_DS_CACHE_DIR: '/cache' };
-    const list = await androidTrustResolver({ env })('/repo', withAndroid({ composeRules: true }));
+    const list = await androidTrustResolver({ env, pkgRoot: fakePackage() })('/repo', withAndroid({ composeRules: true }));
     const optional = ANDROID_EXTERNAL_TOOLS.filter((t) => t.optional);
     expect(optional.length).toBeGreaterThan(0);
     for (const t of optional) expect(list).toContainEqual({ path: `/cache/tools/${t.file}`, expected: t.sha256 });
@@ -67,12 +82,14 @@ describe('androidTrustResolver', () => {
   it('lists a JDK only when it comes from platforms.android.options.javaHome: every regular file, as the config spells the path', async () => {
     const home = fakeJdk();
     const env = { IZZY_DS_CACHE_DIR: '/cache' };
-    const list = await androidTrustResolver({ env })('/repo', withAndroid({ javaHome: home }));
+    const pkgRoot = fakePackage();
+    const list = await androidTrustResolver({ env, pkgRoot })('/repo', withAndroid({ javaHome: home }));
     const jdk = list.filter((e) => e.path.startsWith(`${home}/`)).map((e) => e.path).sort();
     expect(jdk).toEqual([`${home}/bin/java`, `${home}/lib/modules`, `${home}/lib/server/libjvm.so`, `${home}/release`]);
     expect(list.find((e) => e.path === `${home}/bin/java`)).toEqual({ path: `${home}/bin/java` });
     // a JDK that the environment names (JAVA_HOME, IZZY_DS_JAVA_HOME or PATH) is not this project's choice: not listed
-    const viaEnv = await androidTrustResolver({ env: { ...env, JAVA_HOME: home } })('/repo', withAndroid());
+    const viaEnv = await androidTrustResolver({ env: { ...env, JAVA_HOME: home }, pkgRoot })('/repo', withAndroid());
+    expect(viaEnv).toHaveLength(4);
     expect(viaEnv.filter((e) => e.path.startsWith(home))).toEqual([]);
   });
 
