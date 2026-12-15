@@ -893,6 +893,7 @@ export function tokenUsageInSource(src: string, index: Map<string, RegistryToken
 - The marker must name an id in `ids`, after normalising `RuleSet:Rule`, `detekt:` and `detekt.`:
   - `ids.kotlin` = `['IzzyDs','DsTokenUse','DsRawValue','DsHardcodedText','DsUnparsableSource','all']`, plus, when `composeRules` is on, `Compose` and every `COMPOSE_RULES_IDS` entry. `Compose:<Id>` and `compose-rules:<Id>` normalise to `<Id>`, and `Compose` alone names the whole pack;
   - `ids.lint` = `['HardcodedText','AndroidLintHardcodedText','all']`, plus every `COMPOSE_LINTS_IDS` entry when `composeLints` is on.
+  > **2026-12-15 (review codex-1 of PR #123): the spellings the engines accept.** Both detekt engines (1.23.8 `internal/Suppressions.kt`, 2.0.0-alpha.6 `suppressors/Suppressions.kt`) accept, for a kit rule `R`: `R`, `ALL`, `all`, `All` (exactly those three cases), `IzzyDs`, `IzzyDs.R`, `IzzyDs:R`, each after removing every `detekt.`/`detekt:` in any case anywhere in the argument, and after removing quotes (so `"""R"""` counts). `ids.kotlin` therefore also holds `ALL` and `All`, and the scanner strips `detekt[.:]` case-insensitively anywhere before matching. They differ at element level: 1.23.8 stops before the file's own annotations and reads only the first `@Suppress` entry of an element, while 2.0.0-alpha.6 reads every entry and the file too. `kitFileSuppressions(src)` returns the kit ids that `@file:` markers name, which the stage uses for a file missing from the engine's list. Each spelling is proven at file and element level on both real engines in `detekt.real.test.ts`.
 - The reason (Global Constraints) is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML, on the same line or the line directly above.
 - Each marker becomes `{ rule: 'android/inline-suppression', scope: 'android', stage: 'source', file, line, message: '<marker> suppresses <ids>', snippet: <marker>, suppression: { marker, reason } }`.
 
@@ -1869,6 +1870,18 @@ git commit -m "feat(native-android): build the detekt 1.23.8 rules JAR and verif
 > - **Real-tool tests** follow main, not `test/integration/android/` behind `IZZY_DS_ANDROID_INTEGRATION=1`: `test/adapters/android/detekt.real.test.ts` (this task's `detekt-cli.int.test.ts` and Task 16's `routing.int.test.ts` in one file) runs when a JDK 21, the fetched tools and the built, manifest-verified JARs are there, and is skipped with the reason in its title otherwise. Fixtures: `test/fixtures/android/source-repo/` (also `Clean.kt`, and a project `detekt.yml` and `config/detekt/detekt.yml` that would switch the kit off if detekt read them).
 > - **compose-rules 0.4.24 on 1.23.8 stays** (state of main); the 0.4.28 fallback paragraph above is out of date.
 > - The rules JAR's default `config/config.yml` declares `analysedFilesReport`; a JAR whose config lacks it makes both engines refuse the stage's yml (exit 3, "Property 'IzzyDs>analysedFilesReport' is misspelled or does not exist").
+>
+> **2026-12-15 (review codex-1 of PR #123): the list contract as it is now.** This replaces the note above where they differ.
+> - A kit rule marks a file at the end of its own visit of it, once its analyzer ran and its findings were converted. A rule detekt does not run on a file (inactive, path-filtered, kept off by a file-level suppression) never marks it, and neither does a rule that throws. The 2.0.0-alpha.6 ThreadLocal is gone.
+> - A file is listed when all four kit rules finished it and `onProcessComplete` ran for it.
+> - `rules` lists the kit rules detekt built in this run (each registers when built; the listener's `onStart` clears what came before), in the rule set's order. A JAR whose rule set does not load writes `"rules":[]`, which the stage's schema refuses.
+> - The stage's answer for a requested file the list lacks: `fail` when the file's own `@file:` suppression names a kit id (`kitFileSuppressions`), with its markers and findings; otherwise `error`, with its validated findings. It is never `pass`.
+> - A missing or malformed list is an `error` for every file of the chunk, and each keeps its validated findings.
+> - A chunk whose yml cannot be written is that chunk's error.
+> - The list is read through the capped reader (`readBytesCapped`).
+> - `DsTokenUse`'s `registrySymbols` and `aliasSymbols` must be lists of strings (absent: empty). Anything else fails the run on both engines with a message naming the key.
+> - The build script also refuses a linked invocation `scripts` folder, links at Gradle's state paths (`.gradle`, `.kotlin`, `build`, each module's `build`), a `kit-files.json` that is untracked, a link, or does not ship itself, and a `JAVA_HOME` whose `bin/java` is not executable or does not report compat.json's `tools.java`. It selects kit files with the kit reader's rule (`path.posix.matchesGlob`, so `**` takes no dot entry).
+> - The real suites skip only when nothing is provisioned. Present artifacts that fail their check fail the suite.
 
 ### Task 16: detekt 2.0.0-alpha.6 wrappers, the v2 JAR and engine-routing integration
 
@@ -1941,6 +1954,8 @@ git commit -m "feat(native-android): add the detekt 2.0 engine for files 1.23.8 
 > **2026-12-08 (review S01 of PR #108):** the same as the Task 15 note, for the 2.0.0-alpha.6 wrapper: the engine must report every file it analysed, through the same contract, and the stage treats a requested file the list lacks as an `error`.
 
 > **2026-12-08 (Task 16 as built, android-detekt):** `Modern.kt` uses Kotlin 2.2 **context parameters** (`context(logger: Logger) fun log()`): detekt 1.23.8 parses guard conditions and multi-dollar interpolation (real run, ledger `evidence/probe-v2-syntax`), and reports only context parameters as `DsUnparsableSource`. detekt-test and detekt-test-utils 2.0.0-alpha.6 declare no JUnit in their POMs, so `:detekt-v2` uses the catalog's JUnit Jupiter 5.10.2, as `:detekt-v1` does. 2.0.0-alpha.6's `RuleSet(id, list)` builds each rule once with `Config.empty` to read its name; the rules mark a file only while the listener holds one on that thread, so that build marks nothing.
+
+> **2026-12-15 (review codex-1 of PR #123):** the Task 15 note of this date applies to the 2.0.0-alpha.6 wrapper too. Its rules mark a file at the end of `visit` and register when built, and the build before `onStart` (for the rule's metadata) does not count. Position parity is now proven on one source: the raw SARIF rule, marker, line and column of `Bad.kt`, `Broken.kt`, `NoModifier.kt` and `Clean.kt` are equal on both engines.
 
 ### Task 17: Kit Gradle plugin and gallery sources
 

@@ -172,16 +172,22 @@ describe.skipIf(!('jars' in ready))(title, () => {
   // One engine straight on `files` (repo-relative), with the stage's own arguments and config and only the kit's JAR:
   // the raw SARIF results (rule id's last segment, file name, start line and column, the message) and the list.
   type Raw = { rule: string; file: string; line: number; column: number; message: string };
-  const direct = async (engine: Engine, files: string[], tag: string): Promise<{ results: Raw[]; listed: string[]; rules: string[]; code: number | null }> => {
+  const direct = async (
+    engine: Engine,
+    files: string[],
+    tag: string,
+    o: { jar?: string; yml?: (text: string) => string } = {},
+  ): Promise<{ results: Raw[]; listed: string[]; rules: string[]; code: number | null }> => {
     const tool = ANDROID_EXTERNAL_TOOLS.find((t) => t.id === 'detekt-cli' && t.engine === engine)!;
     const cli = await verifiedToolPath(tool, process.env);
     if ('problem' in cli) throw new Error(`${tool.id} ${engine}: ${cli.problem}`);
     const dir = `.izzy-ds-direct-${tag}-${engine}`;
     mkdirSync(path.join(root, dir));
     const list = path.join(root, dir, 'files.json');
-    writeFileSync(path.join(root, dir, 'detekt.yml'), renderDetektYaml(registry, fixtureRoles(), androidOptionsSchema.parse({}), engine, list));
+    const yml = renderDetektYaml(registry, fixtureRoles(), androidOptionsSchema.parse({}), engine, list);
+    writeFileSync(path.join(root, dir, 'detekt.yml'), o.yml === undefined ? yml : o.yml(yml));
     const sarif = `${dir}/report.sarif`;
-    const args = detektArgs(engine, { cli: cli.path, files, yml: `${dir}/detekt.yml`, plugins: [jars[engine]], realRoot: root, sarif });
+    const args = detektArgs(engine, { cli: cli.path, files, yml: `${dir}/detekt.yml`, plugins: [o.jar ?? jars[engine]], realRoot: root, sarif });
     const r = await runProcess(java, args, { cwd: root, timeoutMs: 240_000 });
     if (r.code !== 0 && r.code !== 2) throw new Error(`detekt ${engine} exited ${r.code}: ${r.stderr.slice(-2000)}`);
     type Sarif = { runs: { results: { ruleId: string; message: { text: string }; locations: { physicalLocation: { artifactLocation: { uri: string }; region: { startLine: number; startColumn: number } } }[] }[] }[] };
@@ -230,6 +236,23 @@ describe.skipIf(!('jars' in ready))(title, () => {
     for (const f of forms) {
       expect({ f: f.name, markers: findKotlinSuppressions(f.name, f.src, ids).length }).toEqual({ f: f.name, markers: 1 });
       expect({ f: f.name, fileLevel: kitFileSuppressions(f.src).length > 0 }).toEqual({ f: f.name, fileLevel: f.fileLevel });
+    }
+  }, 300_000);
+
+  it('E02: a JAR whose rule set does not load writes a list naming no rule and no file, on both engines', async () => {
+    for (const engine of ['v1', 'v2'] as const) {
+      const run = await direct(engine, [`${DEMO}/Clean.kt`], 'norules', { jar: broken[engine] });
+      expect({ engine, rules: run.rules, listed: run.listed }).toEqual({ engine, rules: [], listed: [] });
+    }
+  }, 300_000);
+
+  it('E06: a symbol list that is not a list of strings fails the run on both engines, naming the key', async () => {
+    for (const engine of ['v1', 'v2'] as const) {
+      // test input: the allowlist written as one scalar
+      const scalar = (yml: string) => yml.replace(/registrySymbols:\n(?: {6}- .*\n)+/, 'registrySymbols: DsSpace.inlineMd\n');
+      const failed = await direct(engine, [`${DEMO}/Clean.kt`], 'scalar', { yml: scalar }).then(() => '', (err: Error) => err.message);
+      expect(failed, engine).toMatch(/exited [1-9]/);
+      expect(failed, engine).toContain('IzzyDs.DsTokenUse.registrySymbols');
     }
   }, 300_000);
 
