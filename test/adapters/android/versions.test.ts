@@ -71,13 +71,12 @@ describe('parseVersionCatalog', () => {
 });
 
 describe('androidToolVersions', () => {
-  it('reports the catalog and wrapper versions, null for what is not installed', async () => {
+  it('reports the kit catalog versions, null for what is not installed', async () => {
     project(true);
     expect(await androidToolVersions(tmp, deps())).toEqual({
       java: null,
       detekt: null,
       'detekt-2': null,
-      gradle: '9.7.1',
       roborazzi: '1.77.0',
       robolectric: '4.17',
       'accessibility-test-framework': '4.1.1',
@@ -87,9 +86,17 @@ describe('androidToolVersions', () => {
     });
   });
 
-  it('gradle is null without the wrapper file; a missing catalog nulls its keys', async () => {
+  it("never reports the project's own Gradle: a 9.5.0 wrapper, a 9.7.1 one or none give no gradle key (Task 11 ruling)", async () => {
     project(false);
-    expect((await androidToolVersions(tmp, deps())).gradle).toBeNull();
+    expect(Object.keys(await androidToolVersions(tmp, deps()))).not.toContain('gradle');
+    write('android/gradle/wrapper/gradle-wrapper.properties', WRAPPER.replace('9.7.1', '9.5.0'));
+    expect(Object.keys(await androidToolVersions(tmp, deps()))).not.toContain('gradle');
+    write('android/gradle/wrapper/gradle-wrapper.properties', WRAPPER);
+    expect(Object.keys(await androidToolVersions(tmp, deps()))).not.toContain('gradle');
+  });
+
+  it('a missing catalog nulls its keys', async () => {
+    project(false);
     rmSync(join(tmp, KIT_DIR), { recursive: true });
     const v = await androidToolVersions(tmp, deps());
     expect(v.roborazzi).toBeNull();

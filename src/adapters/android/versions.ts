@@ -55,7 +55,13 @@ async function verifiedVersion(tools: ExternalTool[], env: NodeJS.ProcessEnv): P
   return tools[0]!.version;
 }
 
-/** A key for every pinned tool the adapter drives; each is also a compat.json key. null = not installed / unreadable. */
+/**
+ * A key for every pinned tool the adapter drives; each is also a compat.json key. null = not installed / unreadable.
+ * Only the kit's own tools and copied files: the fetched detekt JARs, the kit catalog izzy-ds renders into .izzy-ds/android,
+ * and the JDK the detekt launch runs on. Never a version the project chose: the project's Gradle wrapper is its own (the
+ * install accepts every Android Gradle plugin from 9.2.0 and never touches the wrapper), and a Gradle that can't build
+ * the kit fails the Lint and rendered units through Gradle itself (Task 11 ruling, 2026-12-15).
+ */
 export async function androidToolVersions(
   root: string,
   // `trusted`: the caller's trust check (trustExecutables, Task 8) for a launcher the repository's config named; without
@@ -69,9 +75,6 @@ export async function androidToolVersions(
   const candidate = locateJava(options, env);
   const cleared = 'problem' in candidate ? null : candidate.source !== 'config' || ((await deps.trusted?.(candidate)) ?? false) ? candidate : null;
   const java = cleared === null ? { problem: 'not run' } : await probeJava(cleared, env, run);
-  const wrapper = await readOrNull(root, posix.join(options.gradleRoot, 'gradle/wrapper/gradle-wrapper.properties'));
-  const distribution = wrapper === null ? null : /^distributionUrl\s*=\s*(.+)$/m.exec(wrapper)?.[1];
-  const gradle = distribution ? (/gradle-(\d[^/]*?)-(?:bin|all)\.zip/.exec(distribution)?.[1] ?? null) : null;
   const catalogText = await readOrNull(root, `${KIT_DIR}/gradle/libs.versions.toml`);
   const catalog = catalogText === null ? {} : parseVersionCatalog(catalogText);
   const fromCatalog = (key: string): string | null => (Object.hasOwn(catalog, key) ? catalog[key]! : null);
@@ -80,7 +83,6 @@ export async function androidToolVersions(
     java: 'major' in java ? String(java.major) : null,
     detekt: await verifiedVersion(pin('detekt-cli', 'v1'), env),
     'detekt-2': await verifiedVersion(pin('detekt-cli', 'v2'), env),
-    gradle,
   };
   for (const key of ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api']) {
     out[key] = fromCatalog(key);

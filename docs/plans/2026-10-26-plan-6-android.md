@@ -1004,6 +1004,8 @@ export function androidToolVersions(root: string, deps?: { env?: NodeJS.ProcessE
 - `roborazzi`, `robolectric`, `accessibility-test-framework`, `composable-preview-scanner`, `kotlin` and `android-gradle-plugin-api`, from `.izzy-ds/android/gradle/libs.versions.toml`, each or `null`;
 - `compose-rules`, `compose-rules-2` and `compose-lint-checks`, only when enabled.
 
+> **2026-12-15 (Task 11, real run; ruling):** `gradle` is gone from `androidToolVersions` and from `compat.json`. It was the project's own wrapper version, compared exactly, so right after `init` every check of an app not on exactly 9.7.1 (or without a wrapper) stopped at `android:compat:gradle`, the edit tier too, which starts no Gradle. The install accepts every Android Gradle plugin from 9.2.0 and never touches the wrapper; a Gradle that can't build the kit fails the Lint and rendered units through Gradle itself. Every key left describes the kit's own tools or copied files (the fetched JARs, `.izzy-ds/android/gradle/libs.versions.toml`) or the JDK the detekt launch runs on, never a version the project chose. Nothing else read `compat.json`'s `gradle`. The rendered result cache digests the tool versions, but Android's closures are unresolved (`dependencies` is `null`), so its rendered units are never cached: when Android gains closures, its digest must take the wrapper's `gradle-wrapper.properties` as an input, so that a Gradle change still invalidates cached results.
+
 - [ ] **Step 1: Write the failing tests**
 
 - `ANDROID_EXTERNAL_TOOLS` has 6 entries, and the v2 `detekt-cli` entry has `sha256 === 'sha256:d46ca62ea4d62769b5d5c3ba94d49fa9b80ba11c7dba74ddb6df7fcc2c19c5fd'`.
@@ -1018,6 +1020,7 @@ export function androidToolVersions(root: string, deps?: { env?: NodeJS.ProcessE
   - stderr `openjdk version "21.0.5" 2024-10-15` → `{ major: 21 }`, with `bin` an absolute path;
   - `"25.0.1"` → a problem matching `/21.*9772/`.
 - `androidToolVersions(root, { env: { IZZY_DS_CACHE_DIR: <empty temp dir> }, run: <stub runner where java is missing> })`, on a fixture with a kit catalog and a Gradle 9.7.1 wrapper properties file under `gradleRoot`, deep-equals `{ java: null, detekt: null, 'detekt-2': null, gradle: '9.7.1', roborazzi: '1.77.0', robolectric: '4.17', 'accessibility-test-framework': '4.1.1', 'composable-preview-scanner': '0.9.3', kotlin: '2.4.21', 'android-gradle-plugin-api': '9.4.1' }`. Without the wrapper file, `gradle` is `null`.
+  > **2026-12-15 (Task 11):** no `gradle` key any more (see the note above): the test deep-equals the object without it, and a 9.5.0 wrapper, a 9.7.1 one or none give no `gradle` key.
 - `test/cli/tools.test.ts`: `izzy-ds tools fetch ios` exits 2 naming the supported platforms; `tools fetch android` with an injected fake fetch prints 2 lines (no optional packs).
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1358,6 +1361,8 @@ git commit -m "feat(android): scan colours, dimensions, literals and tool baseli
 ### Task 11: Install steps, kit catalog, compat entries and adapter registration
 
 > **2026-12-08 (from Task 9, review 1 of PR #113):** the rendered stage no longer reads the module's build file. With the kit installed (`.izzy-ds/android/settings.gradle.kts`) it runs Gradle, and a run that writes no run record (`module.json`) is an `error` at every tier the stage runs, `pr` included. Its hint: "may not apply agency.izzy.ds.android, or the installed kit is older than the CLI". So registration and install must never leave a project with the kit installed and the plugin not applied to `platforms.android.options.module` without telling the developer: either apply the plugin in the same step, or say that the `pr` check will error until it is applied. `gradleLaunch` is async and takes the repository root (`await gradleLaunch(gradleDir, platform, root)`).
+
+> **2026-12-15 (registration, real run):** `toolVersions` returns only keys `compat.json` pins (a test holds every returned key to the shipped file), and no longer the project's Gradle wrapper version (ruling; see the dated note under Task 7). Detection claims only a Compose app: a module that applies `com.android.application` and the Compose compiler plugin (or `buildFeatures.compose`), read by tokens; React Native, Flutter and Capacitor apps are not claimed. Lint issues in the generated tokens and under `.izzy-ds/` are left out, as the source stage leaves those folders out.
 
 **Files:**
 - Create: `src/adapters/android/kit-catalog.ts`, `src/adapters/android/install.ts`, `src/adapters/android/workflow.ts`, `src/adapters/android/trust.ts`, `src/adapters/android/index.ts`

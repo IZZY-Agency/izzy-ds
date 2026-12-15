@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
+import { compareCompat } from '../../../src/check/run.js';
 import { androidTrustExecutables } from '../../../src/adapters/android/trust.js';
 import { adapters } from '../../../src/adapters/index.js';
 import { loadCompat } from '../../../src/core/compat.js';
@@ -57,7 +58,7 @@ describe('the android adapter', () => {
     expect(keys.length).toBeGreaterThan(0);
     const pinned = (await loadCompat()).tools;
     expect(keys.filter((k) => !Object.hasOwn(pinned, k))).toEqual([]);
-    expect(keys).toEqual(expect.arrayContaining(['java', 'detekt', 'detekt-2', 'gradle', 'compose-rules', 'compose-rules-2', 'compose-lint-checks']));
+    expect(keys).toEqual(expect.arrayContaining(['java', 'detekt', 'detekt-2', 'compose-rules', 'compose-rules-2', 'compose-lint-checks']));
   });
 
   it('token usage reads Kotlin files only, and a file that is not Kotlin maps to []', async () => {
@@ -71,5 +72,15 @@ describe('the android adapter', () => {
       'android/app/src/main/kotlin/A.kt': ['space.inline.md'],
       'android/app/src/main/res/font/a.ttf': [],
     });
+  });
+
+  it("the project's own Gradle wrapper, 9.5.0 or none, gives no android:compat:gradle (Task 11 ruling)", async () => {
+    write('.izzy-ds/config.json', config({ gradleRoot: 'android' }));
+    const pa = { platform: 'android', adapter: androidAdapter, ctx: { config: parseConfig(config({ gradleRoot: 'android' })) } } as never;
+    const units = async () => (await compareCompat(pa, tmp, loadCompat, ['source'])).errors.map((u) => u.unit);
+    expect(await units()).not.toContain('android:compat:gradle');
+    // test input: the wrapper file of a project on Gradle 9.5.0 (Flutter's template version)
+    write('android/gradle/wrapper/gradle-wrapper.properties', 'distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip\n');
+    expect(await units()).not.toContain('android:compat:gradle');
   });
 });
