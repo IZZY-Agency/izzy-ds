@@ -1,27 +1,17 @@
 // Helpers of the Android install tests: a copy of the fixture app (test/fixtures/android/install-app) in a temp folder,
 // edited by a test to the shape it needs. Every project here is a test input.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
 import type { Config } from '../../../src/core/config.js';
 import type { InstallContext, PackageManager, PlanStep } from '../../../src/core/seams.js';
+import { tempDir as makeTemp } from '../../helpers/temp.js';
 import { androidConfig } from './fixtures.js';
 
 export const FIXTURE = path.join(packageRoot(), 'test/fixtures/android/install-app');
 export const KIT_DIR = path.join(packageRoot(), 'native/android/kit');
 
-const made: string[] = [];
-afterEach(() => {
-  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
-});
-
-export function tempDir(): string {
-  const d = mkdtempSync(path.join(tmpdir(), 'izzy-android-install-'));
-  made.push(d);
-  return d;
-}
+export const tempDir = (): string => makeTemp('izzy-android-install-'); // removed by the shared helper's own cleanup
 
 /** A copy of the fixture app in a temp folder; returns the repository root. */
 export function copyFixture(): string {
