@@ -35,7 +35,7 @@ import { readySwiftFiles } from '../source/inputs.js';
 import { configKey, expectedCanvas, launchArguments, parseMinTarget, renderMatrix, snapshotRelativePath } from './matrix.js';
 import { bothError, renderedError, reportToResults, snapshotUnitId, type PlannedUnit } from './report.js';
 import { readSummary, summaryProblem, withResultBundle } from './result-bundle.js';
-import { linkedSegment, regularFile, replacePath, snapshotRootProblem } from './paths.js';
+import { linkedSegment, recordFolderProblem, regularFile, replacePath, snapshotRootProblem } from './paths.js';
 import { encodeRunPlan, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan, type RunReport, type RunUnit } from './run-plan.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator, XCRUN } from './simulator.js';
 import { errorText, succeeded } from './tool.js';
@@ -312,6 +312,12 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
     }
     const snapshotRoot = await snapshotRootProblem(root, options.snapshots);
     if (snapshotRoot !== null) return blocked(UNIT.snapshots, snapshotRoot);
+    if (record !== 'never') {
+      // the runner writes each reference in its component folder: each planned one is checked too (review 2 F11)
+      const folders = plan.map((p) => snapshotRelativePath(p.run.component, p.run.state, p.run.configKey).split('/')[0]!);
+      const dest = await recordFolderProblem(root, options.snapshots, folders);
+      if (dest !== null) return blocked(UNIT.snapshots, dest);
+    }
     // Before anything is swept, spawned or published: the folders the stage deletes in and writes to are real folders
     // all the way down from the repository root, never links (review D10). PUBLISHED_DIR/FAILED covers every parent.
     for (const rel of [RUNS_DIR, `${PUBLISHED_DIR}/${FAILED}`]) {

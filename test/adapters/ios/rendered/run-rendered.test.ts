@@ -636,6 +636,31 @@ describe('runIosRendered', () => {
     expect(t.plans[0]!.snapshot.record).toBe('all');
   });
 
+  it('recording with a component folder that is a link (out of the repository or not): ios:rendered:snapshots, nothing recorded (review 2 F11)', async () => {
+    for (const target of ['outside', 'inside'] as const) {
+      const t = await setup({ env: { IZZY_DS_IOS_RECORD_SNAPSHOTS: 'missing' } });
+      mkdirSync(path.join(t.root, 'ios/Snapshots/Other'), { recursive: true });
+      symlinkSync(target === 'outside' ? tempDirOutside() : path.join(t.root, 'ios/Snapshots/Other'), path.join(t.root, 'ios/Snapshots/Button'));
+      const r = await t.run();
+      expect(outcome(r, 'ios:rendered:snapshots')!.detail).toMatch(/ios\/Snapshots\/Button is a link/);
+      expect(renderedIds(r)).toEqual(PLANNED);
+      expect(r.filter((u) => renderedIds([u]).length > 0).every((u) => u.outcome === 'error')).toBe(true);
+      expect(kinds(t.calls)).toEqual(['checker check']);
+    }
+    // comparing only reads the references: the same folder does not block a run that records nothing
+    const t = await setup();
+    mkdirSync(path.join(t.root, 'ios/Snapshots/Other'), { recursive: true });
+    symlinkSync(path.join(t.root, 'ios/Snapshots/Other'), path.join(t.root, 'ios/Snapshots/Button'));
+    expect(outcome(await t.run(), 'ios:rendered:snapshots')).toBeUndefined();
+  });
+
+  it('recording with a component folder that is a file: ios:rendered:snapshots (review 2 F11)', async () => {
+    const t = await setup({ env: { IZZY_DS_IOS_RECORD_SNAPSHOTS: 'all' } });
+    mkdirSync(path.join(t.root, 'ios/Snapshots'), { recursive: true });
+    writeFileSync(path.join(t.root, 'ios/Snapshots/ServicesScreen'), 'test input');
+    expect(outcome(await t.run(), 'ios:rendered:snapshots')!.detail).toMatch(/ios\/Snapshots\/ServicesScreen is not a folder/);
+  });
+
   it('Xcode 27.1: outside CI the plan does not compare and audits still run; in CI it is an error; recording is refused', async () => {
     const t = await setup({ xcode: '27.1', runner: (plan) => { writeReport(plan, plan.units.map((u) => ({ ...ranClean(u), snapshot: 'skipped' }))); return done(0); } });
     const r = await t.run();

@@ -66,6 +66,31 @@ export async function snapshotRootProblem(root: string, rel: string): Promise<st
   }
 }
 
+/**
+ * Why a planned recording destination can't be written (review 2 F11); null when each one that exists is a real folder
+ * whose real path is inside the resolved snapshot root. `folders` are the component folders, relative to `snapshotsRel`;
+ * the runner writes the references there, so a link (wherever it points) is refused. Missing ones are made by recording.
+ */
+export async function recordFolderProblem(root: string, snapshotsRel: string, folders: string[]): Promise<string | null> {
+  let realSnapshots: string | null = null;
+  for (const folder of [...new Set(folders)].sort()) {
+    const rel = `${snapshotsRel}/${folder}`;
+    let st;
+    try {
+      st = await lstat(path.join(root, rel));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
+    if (st.isSymbolicLink()) return `${rel} is a link: recording writes the references there, so it must be a real folder`;
+    if (!st.isDirectory()) return `${rel} is not a folder: recording writes the references there`;
+    realSnapshots ??= await realpath(path.join(root, snapshotsRel));
+    const real = await realpath(path.join(root, rel));
+    if (!real.startsWith(`${realSnapshots}/`)) return `${rel} is ${real} once links are followed, outside the snapshot folder ${snapshotsRel}`;
+  }
+  return null;
+}
+
 // A character that can continue a path: a match that touches one is part of a longer path, not the image's own.
 const PATH_CHAR = /[A-Za-z0-9._%,~+@/-]/;
 
