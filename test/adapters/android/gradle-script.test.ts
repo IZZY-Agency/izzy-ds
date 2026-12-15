@@ -102,3 +102,69 @@ describe('blocksNamed and statementsOf', () => {
     expect(texts).toEqual(['id ( "a" ) version "1" apply false', 'id ( "b" )', 'alias ( libs . plugins . c ) . apply ( false )']);
   });
 });
+
+// The attack on the lexer (every edit is made at the offsets it reports): inputs it must read right or refuse.
+describe('lexGradle: attacks', () => {
+  const refuse = (src: string, d: Dialect) => expect(() => lexGradle(src, d)).toThrow(GradleScriptError);
+
+  it("Groovy's triple-quoted string ends at the first triple quote: a fourth quote is a new, unclosed string", () => {
+    refuse('def a = """x""""\nplugins { }\n', 'groovy');
+    refuse("def a = '''x''''\nplugins { }\n", 'groovy');
+    expect(strings('def a = """x"""\n', 'groovy')).toEqual(['x']);
+  });
+
+  it('a Kotlin raw string with a quote or a dollar near its end', () => {
+    expect(strings('x("""a$""")', 'kotlin')).toEqual(['a$']);
+    expect(strings('x("""a"""")', 'kotlin')).toEqual(['a"']);
+    expect(strings('x("""a\\""" + "b")', 'kotlin')).toEqual(['a\\', 'b']); // no escapes in a raw string: the quotes end it
+    expect(idents('x("""${"""}"""}""") ; plugins { }', 'kotlin')).toEqual(['x', 'plugins']); // a raw string inside a template of a raw string
+  });
+
+  it('a template that holds braces, strings and comments with braces', () => {
+    const src = 'val a = "${ listOf("}", \'}\').first() /* } */ }" ; plugins { }';
+    expect(idents(src, 'kotlin')).toEqual(['val', 'a', 'plugins']);
+    expect(idents('val a = "${ x // }\n }" ; plugins { }', 'kotlin')).toEqual(['val', 'a', 'plugins']);
+    expect(idents('def a = "${ [1].collect { it } }" ; plugins { }', 'groovy')).toEqual(['def', 'a', 'plugins']);
+  });
+
+  it('// inside a string is not a comment, a quote inside a char literal is not a string', () => {
+    expect(idents('val u = "https://x.test/a" ; plugins { }', 'kotlin')).toEqual(['val', 'u', 'plugins']);
+    expect(idents('def u = \'https://x.test/a\' ; plugins { }', 'groovy')).toEqual(['def', 'u', 'plugins']);
+    expect(idents("val q = '\"' ; plugins { }", 'kotlin')).toEqual(['val', 'q', 'plugins']);
+    expect(idents("val q = '}' ; plugins { }", 'kotlin')).toEqual(['val', 'q', 'plugins']);
+    refuse("val q = 'ab'\n", 'kotlin');
+  });
+
+  it('a Groovy division sign is refused, as are slashy strings in any position', () => {
+    refuse('def a = x / 2\n', 'groovy');
+    refuse('def a = "${ x / 2 }"\n', 'groovy');
+    refuse('def a = ~/x{/\n', 'groovy');
+    refuse('def a = $/x/$\n', 'groovy');
+  });
+
+  it('CRLF line endings and a byte-order mark give the same tokens, and the same offsets shifted', () => {
+    const lf = 'plugins {\n  id("a")\n}\n';
+    const crlf = lf.replaceAll('\n', '\r\n');
+    const plain = lexGradle(lf, 'kotlin');
+    const withCr = lexGradle(`﻿${crlf}`, 'kotlin');
+    expect(withCr.map((t) => [t.text, t.line])).toEqual(plain.map((t) => [t.text, t.line]));
+    expect(withCr[0]!.start).toBe(1);
+    refuse('x("abc\r\n")\r\n', 'kotlin');
+    refuse("x('abc\r\n')\r\n", 'groovy');
+  });
+
+  it('a file that ends inside a string, a template, a comment or a block is refused', () => {
+    refuse('x("""abc', 'kotlin');
+    refuse("x('''abc", 'groovy');
+    refuse('x("a', 'kotlin');
+    refuse('x("${a', 'kotlin');
+    refuse('/* x /* y */', 'kotlin');
+    refuse('plugins { id("a")', 'kotlin');
+    refuse('x("a\\', 'groovy');
+  });
+
+  it('a statement after a multi-line string on its closing line is not at the start of a statement', () => {
+    const src = 'val s = """\nx\n""" plugins {\n}\n';
+    expect(blocksNamed(lexGradle(src, 'kotlin'), 'plugins')).toHaveLength(0);
+  });
+});

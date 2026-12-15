@@ -15,6 +15,7 @@ export interface Token {
   start: number; // offset of the first character
   end: number; // offset after the last character
   line: number; // 1-based line of `start`
+  endLine: number; // 1-based line of the last character (a multi-line string ends below its start)
   value?: string | null; // string tokens: the decoded value, or null when the string holds a template
   depth: number; // bracket depth before the token (an opening bracket has the depth outside it)
 }
@@ -90,7 +91,7 @@ class Lexer {
     while (this.i < n) {
       const c = s[this.i]!;
       const start = this.i;
-      if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === ' ' || c === '﻿') {
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\u00a0' || c === '\ufeff') {
         this.i++;
       } else if (c === '/' && s[this.i + 1] === '/') {
         this.skipLine();
@@ -142,7 +143,7 @@ class Lexer {
   }
 
   private push(kind: Token['kind'], start: number, end: number, ident?: string, value?: string | null): void {
-    const t: Token = { kind, text: ident ?? this.src.slice(start, end), start, end, line: this.lineOf(start), depth: this.stack.length };
+    const t: Token = { kind, text: ident ?? this.src.slice(start, end), start, end, line: this.lineOf(start), endLine: this.lineOf(Math.max(start, end - 1)), depth: this.stack.length };
     if (CLOSE.has(t.text) && kind === 'punct') t.depth = this.stack.length; // after the pop: the depth outside it
     if (kind === 'string') t.value = value ?? null;
     this.tokens.push(t);
@@ -208,9 +209,10 @@ class Lexer {
       const c = s[k]!;
       if (!triple && c === '\n') this.fail(start, 'a string is never closed on its line');
       if (triple && s.startsWith(q.repeat(3), k)) {
-        // Kotlin's raw string ends at the last """ of a run of quotes: extra quotes before it are content
+        // Kotlin's raw string ends at the last """ of a run of quotes: extra quotes before it are content. Groovy's ends
+        // at the first triple: a further quote opens a string of its own, which the lexer then reads (or refuses).
         let run = 3;
-        while (s[k + run] === q) run++;
+        if (this.dialect === 'kotlin') while (s[k + run] === q) run++;
         value += q.repeat(run - 3);
         k += run;
         break;
@@ -283,7 +285,7 @@ export function closeOf(tokens: readonly Token[], open: number): number {
 export function startsStatement(tokens: readonly Token[], k: number): boolean {
   if (k === 0) return true;
   const prev = tokens[k - 1]!;
-  return prev.line < tokens[k]!.line || (prev.kind === 'punct' && (prev.text === ';' || prev.text === '{' || prev.text === '}'));
+  return prev.endLine < tokens[k]!.line || (prev.kind === 'punct' && (prev.text === ';' || prev.text === '{' || prev.text === '}'));
 }
 
 export interface Block {
