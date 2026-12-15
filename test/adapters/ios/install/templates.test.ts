@@ -1,0 +1,98 @@
+// The texts the iOS install steps create (Plan 5 Task 10 steps 2, 4, 6 and 8).
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import {
+  galleryStatesSwift, iosWorkflowYaml, IOS_WORKFLOW_PATH, projectSwiftlintYaml, toolsPackageSwift,
+} from '../../../../src/adapters/ios/install/templates.js';
+import { IZZY_SWIFTLINT_RULES } from '../../../../src/adapters/ios/source/swiftlint-config.js';
+import { PINNED_DEVELOPER_DIR } from '../../../../src/adapters/ios/toolchain.js';
+import { workflowHygieneProblems } from '../../../../src/lifecycle/ci/hygiene.js';
+import { ACTION_PINS } from '../../../../src/lifecycle/ci/pins.js';
+import { ciInstallSteps } from '../../../../src/lifecycle/ci/workflow.js';
+import type { PackageManager } from '../../../../src/core/seams.js';
+
+type Obj = Record<string, unknown>;
+const TIMEOUTS = { buildMinutes: 20, testMinutes: 60 };
+
+describe('toolsPackageSwift', () => {
+  it("equals Task 5's test input, without the fixture's own test-input comment lines", () => {
+    // The fixture marks itself as a test input in a comment that starts `// test input:` and continues on the next
+    // comment line; the file izzy-ds writes into a team's repository carries no such comment, so the two are compared
+    // after removing exactly those marked lines.
+    const lines = readFileSync('test/fixtures/ios/source/.izzy-ds/ios/tools/Package.swift', 'utf8').split('\n');
+    const mark = lines.findIndex((l) => l.startsWith('// test input:'));
+    expect(mark).toBeGreaterThan(0);
+    let end = mark + 1;
+    while (lines[end]?.startsWith('// ')) end++;
+    expect(toolsPackageSwift()).toBe([...lines.slice(0, mark), ...lines.slice(end)].join('\n'));
+    expect(toolsPackageSwift()).not.toContain('test input');
+  });
+});
+
+describe('projectSwiftlintYaml', () => {
+  it('parses to exactly parent_config and the seven rule ids', () => {
+    expect(parse(projectSwiftlintYaml('../.izzy-ds/ios/swiftlint.yml'))).toEqual({
+      parent_config: '../.izzy-ds/ios/swiftlint.yml',
+      only_rules: IZZY_SWIFTLINT_RULES.map((r) => r.id),
+    });
+    expect(IZZY_SWIFTLINT_RULES).toHaveLength(7);
+  });
+});
+
+describe('galleryStatesSwift', () => {
+  it('declares the registry with states in the DEBUG branch only', () => {
+    const text = galleryStatesSwift();
+    expect(text).toMatch(/^import SwiftUI\nimport IzzyDSGallery\n/);
+    expect(text).toContain('enum IzzyGalleryStates: IzzyGalleryRegistry {');
+    expect(text).toMatch(/#if DEBUG\n {4}static let states: \[IzzyGalleryState\] = \[\]\n#else\n {4}static let states: \[IzzyGalleryState\] = \[\]\n#endif\n\}\n$/);
+    expect(text).toMatch(/DEBUG/);
+  });
+});
+
+describe('iosWorkflowYaml', () => {
+  const steps = (text: string) => ((parse(text) as { jobs: { ios: { steps: Obj[] } } }).jobs.ios.steps);
+
+  it('passes the hygiene rules and pins the Xcode', () => {
+    expect(IOS_WORKFLOW_PATH).toBe('.github/workflows/izzy-ds-ios.yml');
+    const text = iosWorkflowYaml('npm', '.', TIMEOUTS);
+    expect(workflowHygieneProblems(text)).toEqual([]);
+    const doc = parse(text) as { on: Obj; permissions: Obj; jobs: { ios: Obj } };
+    expect(doc.on).toEqual({ pull_request: null, push: { branches: ['main'] } });
+    expect(doc.permissions).toEqual({ contents: 'read' });
+    expect(doc.jobs.ios['runs-on']).toBe('xcode-27');
+    expect(doc.jobs.ios['timeout-minutes']).toBe(80);
+    expect(doc.jobs.ios.env).toEqual({ DEVELOPER_DIR: PINNED_DEVELOPER_DIR });
+    expect(steps(text)[0]).toEqual({ uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } });
+    expect(text).toContain(`uses: ${ACTION_PINS.checkout.uses} # ${ACTION_PINS.checkout.tag}\n`);
+    expect(text).not.toMatch(/pull_request_target|secrets|write/);
+  });
+
+  for (const pm of ['npm', 'pnpm', 'yarn-classic', 'yarn-berry'] as PackageManager[]) {
+    it(`${pm}: the steps after checkout begin with ciInstallSteps, then resolve SwiftLint and run the check`, () => {
+      const text = iosWorkflowYaml(pm, '.', TIMEOUTS);
+      const install = ciInstallSteps(pm, '.');
+      const after = steps(text).slice(1);
+      expect(after.slice(0, install.length)).toEqual(install);
+      expect(after.slice(install.length)).toEqual([
+        { run: 'swift package --package-path .izzy-ds/ios/tools resolve' },
+        { run: "./node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios" },
+      ]);
+      if (pm === 'pnpm') expect(text).not.toContain('npm ci');
+      expect(workflowHygieneProblems(text)).toEqual([]);
+    });
+  }
+
+  it("packageDir 'web': installs there, resolves from the root and runs the package's izzy-ds", () => {
+    const text = iosWorkflowYaml('npm', 'web', TIMEOUTS);
+    const install = ciInstallSteps('npm', 'web');
+    expect(install[0]).toMatchObject({ with: { 'cache-dependency-path': 'web/package-lock.json' } });
+    const after = steps(text).slice(1);
+    expect(after.slice(0, install.length)).toEqual(install);
+    const [swift, check] = after.slice(install.length);
+    expect(swift).toEqual({ run: 'swift package --package-path .izzy-ds/ios/tools resolve' });
+    expect(String(check!.run)).toMatch(/^\.\/web\/node_modules\/\.bin\/izzy-ds check .*--platform ios$/);
+    expect(check).not.toHaveProperty('working-directory');
+    expect(workflowHygieneProblems(text)).toEqual([]);
+  });
+});
