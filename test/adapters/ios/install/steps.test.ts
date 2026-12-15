@@ -290,6 +290,19 @@ describe('deriveIosConfig', () => {
       expect((await derive(root)).options.scheme).toBe('FixtureApp');
     });
 
+    // Review L08: a scheme file is checked by fast-xml-parser's validator and must hold a Scheme element before its build
+    // entries are read, so a scheme cut short in a merge is never taken for one that builds nothing
+    it.each([
+      ['cut short (a merge left half of it)', (t: string) => t.slice(0, t.indexOf('</BuildActionEntries>'))],
+      ['whose root is not a Scheme', (t: string) => t.replace(/<Scheme\b/, '<Schema').replace('</Scheme>', '</Schema>')],
+    ])('a scheme file %s is refused by path, naming scheme', async (_, damage) => {
+      const root = fixtureRepo();
+      writeFileSync(path.join(root, SCHEMES, 'FixtureApp.xcscheme'), damage(shared(root))); // test input
+      const err = await derive(root).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toMatch(/^FixtureApp\.xcodeproj\/xcshareddata\/xcschemes\/FixtureApp\.xcscheme: is not a scheme izzy-ds can read \(.+\); set platforms\.ios\.options\.scheme by hand$/s);
+    });
+
     it('several shared schemes that build the target are refused, naming scheme', async () => {
       const root = fixtureRepo();
       writeFileSync(path.join(root, SCHEMES, 'FixtureApp QA.xcscheme'), shared(root)); // test input

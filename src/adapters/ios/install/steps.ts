@@ -5,7 +5,7 @@
 import type { Dirent } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { XMLParser } from 'fast-xml-parser';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { isDeepStrictEqual } from 'node:util';
 import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
@@ -177,12 +177,18 @@ async function sharedSchemes(root: string, project: string): Promise<{ name: str
   for (const file of names) {
     const rel = `${dir}/${file}`;
     const text = await readText(root, rel, MAX_TEXT_BYTES, `set ${OPT}.scheme by hand`);
+    const unreadable = (why: string) => new IosInstallError(rel, `is not a scheme izzy-ds can read (${why}); set ${OPT}.scheme by hand`);
+    // Review L08: the parser takes XML its validator refuses (a scheme cut short in a merge parses to one that builds
+    // nothing), so the file is validated, and must hold a Scheme element, before its build entries are read
+    const valid = XMLValidator.validate(text ?? '');
+    if (valid !== true) throw unreadable(`${valid.err.msg} at line ${valid.err.line}`);
     let doc: { Scheme?: { BuildAction?: { BuildActionEntries?: { BuildActionEntry?: { BuildableReference?: Record<string, string> }[] } } } };
     try {
       doc = SCHEME_PARSER.parse(text ?? '') as typeof doc;
     } catch (err) {
-      throw new IosInstallError(rel, `is not a scheme izzy-ds can read (${(err as Error).message}); set ${OPT}.scheme by hand`);
+      throw unreadable((err as Error).message);
     }
+    if (doc.Scheme === undefined) throw unreadable('it holds no Scheme element');
     const builds = new Set<string>();
     for (const entry of doc.Scheme?.BuildAction?.BuildActionEntries?.BuildActionEntry ?? []) {
       const ref = entry.BuildableReference;
