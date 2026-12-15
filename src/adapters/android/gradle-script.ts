@@ -1,0 +1,345 @@
+// A small lexer for Gradle build and settings scripts, in Kotlin (`.gradle.kts`) and Groovy (`.gradle`), for the install
+// steps (Plan 6 Task 11). It knows exactly what decides where code is: comments (Kotlin's nest, Groovy's don't), every
+// string form with its templates (`$name`, `${…}` holding code with strings of its own), Kotlin's char literals and
+// backticked names, and brackets. What it can't read for certain it refuses (GradleScriptError, with the line), never
+// guesses: an unterminated string or comment, unbalanced brackets, and in Groovy a `/` outside a comment or string,
+// which may open a slashy string (`/…/`, `$/…/$`) that only a full Groovy parser tells from a division.
+// The install edits a file only at the offsets of the tokens it found here, so a `plugins {` in a comment or a string,
+// or an `includeBuild` that is commented out, is never mistaken for code.
+
+export type Dialect = 'kotlin' | 'groovy';
+
+export interface Token {
+  kind: 'ident' | 'string' | 'number' | 'punct';
+  text: string; // the source text of the token (a string token: its whole literal, quotes included)
+  start: number; // offset of the first character
+  end: number; // offset after the last character
+  line: number; // 1-based line of `start`
+  value?: string | null; // string tokens: the decoded value, or null when the string holds a template
+  depth: number; // bracket depth before the token (an opening bracket has the depth outside it)
+}
+
+export class GradleScriptError extends Error {
+  readonly line: number;
+  constructor(line: number, message: string) {
+    super(`line ${line}: ${message}`);
+    this.name = 'GradleScriptError';
+    this.line = line;
+  }
+}
+
+const IDENT_START = /[\p{L}_$]/u;
+const IDENT_PART = /[\p{L}\p{Nd}_$]/u;
+const OPEN: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+const CLOSE = new Set([')', ']', '}']);
+
+const SIMPLE_ESCAPES: Record<string, string> = { t: '\t', b: '\b', n: '\n', r: '\r', "'": "'", '"': '"', '\\': '\\', $: '$', f: '\f' };
+
+class Lexer {
+  readonly tokens: Token[] = [];
+  private i = 0;
+  private readonly lineStarts: number[] = [0];
+  private readonly stack: { ch: string; line: number }[] = [];
+
+  private readonly src: string;
+  private readonly dialect: Dialect;
+
+  constructor(src: string, dialect: Dialect) {
+    this.src = src;
+    this.dialect = dialect;
+    for (let k = 0; k < src.length; k++) if (src[k] === '\n') this.lineStarts.push(k + 1);
+  }
+
+  lineOf(offset: number): number {
+    let lo = 0;
+    let hi = this.lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (this.lineStarts[mid]! <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  }
+
+  private fail(offset: number, message: string): never {
+    throw new GradleScriptError(this.lineOf(offset), message);
+  }
+
+  run(): Token[] {
+    const s = this.src;
+    if (s.charCodeAt(0) === 0xfeff) this.i = 1;
+    if (s.startsWith('#!', this.i)) this.skipLine();
+    this.code(null);
+    if (this.stack.length > 0) {
+      const open = this.stack[this.stack.length - 1]!;
+      throw new GradleScriptError(open.line, `the ${JSON.stringify(open.ch)} opened here is never closed`);
+    }
+    return this.tokens;
+  }
+
+  private skipLine(): void {
+    const end = this.src.indexOf('\n', this.i);
+    this.i = end < 0 ? this.src.length : end;
+  }
+
+  // Code until the end of the file, or (inside a `${…}` template, `until` = the stack height it began at) the `}` that
+  // closes the template.
+  private code(until: number | null, opened = 0): void {
+    const s = this.src;
+    const n = s.length;
+    while (this.i < n) {
+      const c = s[this.i]!;
+      const start = this.i;
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === ' ' || c === '﻿') {
+        this.i++;
+      } else if (c === '/' && s[this.i + 1] === '/') {
+        this.skipLine();
+      } else if (c === '/' && s[this.i + 1] === '*') {
+        this.blockComment();
+      } else if (c === '"' || (c === "'" && this.dialect === 'groovy')) {
+        this.string(c);
+      } else if (c === "'") {
+        this.charLiteral();
+      } else if (c === '`' && this.dialect === 'kotlin') {
+        const close = s.indexOf('`', this.i + 1);
+        const nl = s.indexOf('\n', this.i + 1);
+        if (close < 0 || (nl >= 0 && nl < close) || close === this.i + 1) this.fail(start, 'a backticked name is never closed on its line');
+        this.push('ident', start, close + 1, s.slice(this.i + 1, close));
+        this.i = close + 1;
+      } else if (this.dialect === 'groovy' && c === '$' && s[this.i + 1] === '/') {
+        this.fail(start, 'a dollar-slashy string ($/…/$): izzy-ds reads no slashy strings');
+      } else if (this.dialect === 'groovy' && c === '/') {
+        this.fail(start, 'a "/" outside a comment or string: in Groovy it may open a slashy string, which izzy-ds does not read');
+      } else if (IDENT_START.test(c)) {
+        let k = this.i + 1;
+        while (k < n && IDENT_PART.test(s[k]!)) k++;
+        this.push('ident', start, k);
+        this.i = k;
+      } else if (c >= '0' && c <= '9') {
+        let k = this.i + 1;
+        while (k < n && /[0-9A-Za-z_.]/.test(s[k]!) && !(s[k] === '.' && s[k + 1] === '.')) k++;
+        this.push('number', start, k);
+        this.i = k;
+      } else if (c in OPEN) {
+        this.push('punct', start, start + 1);
+        this.stack.push({ ch: c, line: this.lineOf(start) });
+        this.i++;
+      } else if (CLOSE.has(c)) {
+        if (until !== null && c === '}' && this.stack.length === until) {
+          this.i++;
+          return; // the template's closing brace
+        }
+        const open = this.stack.pop();
+        if (open === undefined || OPEN[open.ch] !== c) this.fail(start, `${JSON.stringify(c)} closes ${open === undefined ? 'nothing' : `the ${JSON.stringify(open.ch)} of line ${open.line}`}`);
+        this.push('punct', start, start + 1);
+        this.i++;
+      } else {
+        this.push('punct', start, start + 1);
+        this.i++;
+      }
+    }
+    if (until !== null) this.fail(opened, 'a ${…} template is never closed');
+  }
+
+  private push(kind: Token['kind'], start: number, end: number, ident?: string, value?: string | null): void {
+    const t: Token = { kind, text: ident ?? this.src.slice(start, end), start, end, line: this.lineOf(start), depth: this.stack.length };
+    if (CLOSE.has(t.text) && kind === 'punct') t.depth = this.stack.length; // after the pop: the depth outside it
+    if (kind === 'string') t.value = value ?? null;
+    this.tokens.push(t);
+  }
+
+  private blockComment(): void {
+    const s = this.src;
+    const start = this.i;
+    let depth = 0;
+    let k = this.i;
+    while (k < s.length) {
+      if (s.startsWith('/*', k)) {
+        if (this.dialect === 'groovy' && depth === 1) {
+          k += 2; // Groovy comments don't nest
+          continue;
+        }
+        depth++;
+        k += 2;
+      } else if (s.startsWith('*/', k)) {
+        depth--;
+        k += 2;
+        if (depth === 0) {
+          this.i = k;
+          return;
+        }
+      } else k++;
+    }
+    this.fail(start, 'a /* comment is never closed');
+  }
+
+  private charLiteral(): void {
+    const s = this.src;
+    const start = this.i;
+    let k = this.i + 1;
+    if (s[k] === '\\') {
+      if (s[k + 1] === 'u') {
+        if (!/^[0-9a-fA-F]{4}$/.test(s.slice(k + 2, k + 6))) this.fail(start, 'a char literal with a broken \\u escape');
+        k += 6;
+      } else k += 2;
+    } else {
+      const cp = s.codePointAt(k);
+      if (cp === undefined || s[k] === '\n' || s[k] === "'") this.fail(start, 'an empty or broken char literal');
+      k += cp > 0xffff ? 2 : 1;
+    }
+    if (s[k] !== "'") this.fail(start, 'a char literal is never closed');
+    this.push('string', start, k + 1, undefined, null);
+    this.i = k + 1;
+  }
+
+  // A string from its opening quote. Kotlin: "…" and """…""" (raw: no escapes), both with templates. Groovy: '…' and
+  // '''…''' (no templates), "…" and """…""" (templates); every Groovy form reads escapes.
+  private string(q: string): void {
+    const s = this.src;
+    const start = this.i;
+    const triple = s.startsWith(q.repeat(3), this.i);
+    const templates = q === '"';
+    const escapes = this.dialect === 'groovy' || !triple;
+    let k = this.i + (triple ? 3 : 1);
+    let value = '';
+    let dynamic = false;
+    for (;;) {
+      if (k >= s.length) this.fail(start, 'a string is never closed');
+      const c = s[k]!;
+      if (!triple && c === '\n') this.fail(start, 'a string is never closed on its line');
+      if (triple && s.startsWith(q.repeat(3), k)) {
+        // Kotlin's raw string ends at the last """ of a run of quotes: extra quotes before it are content
+        let run = 3;
+        while (s[k + run] === q) run++;
+        value += q.repeat(run - 3);
+        k += run;
+        break;
+      }
+      if (!triple && c === q) {
+        k++;
+        break;
+      }
+      if (escapes && c === '\\') {
+        const e = s[k + 1];
+        if (e === undefined) this.fail(start, 'a string is never closed');
+        if (e === 'u') {
+          const hex = s.slice(k + 2, k + 6);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) this.fail(k, 'a broken \\u escape');
+          value += String.fromCharCode(parseInt(hex, 16));
+          k += 6;
+        } else if (e === '\n' && this.dialect === 'groovy') {
+          k += 2; // a line continuation
+        } else if (Object.hasOwn(SIMPLE_ESCAPES, e)) {
+          value += SIMPLE_ESCAPES[e];
+          k += 2;
+        } else {
+          dynamic = true; // an escape izzy-ds doesn't decode: the value isn't known for certain
+          k += 2;
+        }
+        continue;
+      }
+      if (templates && c === '$' && s[k + 1] === '{') {
+        // a template's code is lexed (its strings and brackets) but yields no tokens: it is part of the string
+        dynamic = true;
+        const kept = this.tokens.length;
+        this.i = k + 2;
+        this.code(this.stack.length, k);
+        this.tokens.length = kept;
+        k = this.i;
+        continue;
+      }
+      if (templates && c === '$' && s[k + 1] !== undefined && IDENT_START.test(s[k + 1]!) && s[k + 1] !== '$') {
+        dynamic = true;
+      }
+      value += c;
+      k++;
+    }
+    this.push('string', start, k, undefined, dynamic ? null : value);
+    this.i = k;
+  }
+}
+
+/** The tokens of a Gradle script, comments and whitespace left out. Throws GradleScriptError where it can't read it. */
+export function lexGradle(src: string, dialect: Dialect): Token[] {
+  return new Lexer(src, dialect).run();
+}
+
+export function dialectOf(file: string): Dialect {
+  return file.endsWith('.kts') ? 'kotlin' : 'groovy';
+}
+
+/** The index of the token that closes the bracket at `open`. */
+export function closeOf(tokens: readonly Token[], open: number): number {
+  const want = OPEN[tokens[open]!.text]!;
+  const depth = tokens[open]!.depth;
+  for (let k = open + 1; k < tokens.length; k++) {
+    const t = tokens[k]!;
+    if (t.kind === 'punct' && t.text === want && t.depth === depth) return k;
+  }
+  throw new Error(`unbalanced ${tokens[open]!.text} at line ${tokens[open]!.line}`); // lexGradle already refused it
+}
+
+/** True when the token at `k` begins a statement: the first token, or after a line break, a `;`, a `{` or a `}`. */
+export function startsStatement(tokens: readonly Token[], k: number): boolean {
+  if (k === 0) return true;
+  const prev = tokens[k - 1]!;
+  return prev.line < tokens[k]!.line || (prev.kind === 'punct' && (prev.text === ';' || prev.text === '{' || prev.text === '}'));
+}
+
+export interface Block {
+  name: string;
+  nameAt: number; // index of the name token
+  open: number; // index of `{`
+  close: number; // index of the matching `}`
+  topLevel: boolean;
+}
+
+/**
+ * Every call of `name` with a trailing block (`name {` as a statement, at any depth): the shape `plugins {`,
+ * `pluginManagement {`, `dependencies {`. `x.name {` and `name(…) {` are not this shape and are reported by
+ * `mentions` instead.
+ */
+export function blocksNamed(tokens: readonly Token[], name: string): Block[] {
+  const out: Block[] = [];
+  for (let k = 0; k + 1 < tokens.length; k++) {
+    const t = tokens[k]!;
+    const next = tokens[k + 1]!;
+    if (t.kind !== 'ident' || t.text !== name || next.text !== '{' || next.kind !== 'punct') continue;
+    if (!startsStatement(tokens, k)) continue;
+    out.push({ name, nameAt: k, open: k + 1, close: closeOf(tokens, k + 1), topLevel: t.depth === 0 });
+  }
+  return out;
+}
+
+/** Indexes of every identifier token spelled `name`. */
+export function mentions(tokens: readonly Token[], name: string): number[] {
+  const out: number[] = [];
+  tokens.forEach((t, k) => {
+    if (t.kind === 'ident' && t.text === name) out.push(k);
+  });
+  return out;
+}
+
+/** The statements directly inside a block: [first token index, last token index] of each, in order. */
+export function statementsOf(tokens: readonly Token[], block: Pick<Block, 'open' | 'close'>): [number, number][] {
+  const inner = tokens[block.open]!.depth + 1;
+  const out: [number, number][] = [];
+  let first = -1;
+  let last = -1;
+  for (let k = block.open + 1; k < block.close; k++) {
+    const t = tokens[k]!;
+    if (t.depth === inner && t.kind === 'punct' && t.text === ';') {
+      if (first >= 0) out.push([first, last]);
+      first = -1;
+      continue;
+    }
+    if (first >= 0 && t.depth === inner && startsStatement(tokens, k) && !(t.kind === 'punct' && (t.text === '.' || t.text === '?'))) {
+      out.push([first, last]);
+      first = -1;
+    }
+    if (first < 0) first = k;
+    last = k;
+  }
+  if (first >= 0) out.push([first, last]);
+  return out;
+}
