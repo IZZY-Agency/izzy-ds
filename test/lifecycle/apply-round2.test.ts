@@ -211,7 +211,11 @@ describe('M-5: one lock primitive for the apply lock and both record locks', () 
       expect(stopped).toBe(true);
       const started = Date.now();
       expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
-      expect(Date.now() - started).toBeLessThan(3000);
+      // Held up means waiting for the record lock: RECORD_LOCK_WAIT_MS (src/lifecycle/user-dir.ts), 10 s, and then a
+      // refusal. The bound only has to tell that wait from the apply's own work, which takes about a second on CI's
+      // Windows job and took 5.1 s in a slow spell of that runner (run 49596144706, where files beside this one ran 3 to
+      // 5 times slower too), so it sits below the wait and not at 3 s.
+      expect(Date.now() - started).toBeLessThan(8000);
     } finally {
       undo();
     }
