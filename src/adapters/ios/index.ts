@@ -12,7 +12,7 @@ import { runIosRendered } from './rendered/run-rendered.js';
 import { scanIos } from './scan.js';
 import { runIosSource } from './source/run-source.js';
 import { iosTokenUsage } from './source/token-usage.js';
-import { iosToolVersions } from './toolchain.js';
+import { iosCompatVersions } from './toolchain.js';
 import { iosTokenOutput } from './tokens/output.js';
 
 /** The test kit `platforms.ios.options` names, when the config loads and the options parse; else undefined (the default). */
@@ -33,11 +33,9 @@ export const iosAdapter = defineAdapter<IosOptions>({
   tokenOutput: iosTokenOutput,
   detect: detectIos,
   // only the tools compat.json pins: runCheck makes any other key an error that stops the platform (src/check/run.ts
-  // compareCompat), and Xcode stays out of compat.json on purpose (its snapshot pin is PINNED_XCODE; Task 11 real run)
-  toolVersions: async (root) => {
-    const { xcode: _xcode, ...pinned } = await iosToolVersions(root, defaultIosDeps(), await configuredTestKit(root));
-    return pinned;
-  },
+  // compareCompat), and Xcode stays out of compat.json on purpose (its snapshot pin is PINNED_XCODE); a missing Xcode is
+  // the xcode refusal (Task 11 real run)
+  toolVersions: async (root) => iosCompatVersions(root, defaultIosDeps(), await configuredTestKit(root)),
   run: (ctx, stage) => (stage === 'source' ? runIosSource(ctx, defaultIosDeps()) : runIosRendered(ctx, defaultIosDeps())),
   tokenUsage: (ctx, files) => iosTokenUsage(ctx, files, defaultIosDeps()),
   // spec §7.1: Swift import closures aren't resolved in v1, so every iOS file's closure is unknown

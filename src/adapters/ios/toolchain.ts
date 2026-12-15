@@ -4,6 +4,7 @@
 // only SwiftLint and the checker, never xcode-select, xcodebuild or xcrun.
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { ToolRefusals } from '../../check/tool-refusals.js';
 import { NativeIntegrityError, verifiedNativePath } from '../../core/native.js';
 import { UnsafePathError, readBytesStableAt, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
 import type { IosDeps } from './deps.js';
@@ -180,18 +181,29 @@ async function snapshotPin(root: string, testKit: string): Promise<string | null
 }
 
 /**
- * The versions Plan 2 compares with compat.json: Xcode (version.plist), SwiftLint (its `version`) and the runner's
- * swift-snapshot-testing pin, for the developer dir `o` configures (resolveDeveloperDir). A tool that is missing is null; off macOS every key is null. Spawns only SwiftLint.
+ * What Plan 2's compat step compares (the adapter's `toolVersions`): only the tools compat.json pins, SwiftLint and the
+ * runner's swift-snapshot-testing. Xcode isn't one (its snapshot pin is PINNED_XCODE), but a developer dir that isn't a
+ * full Xcode is the `xcode` refusal, and a SwiftLint that can't be read the `swiftlint` refusal (ToolRefusals): each
+ * message says what is wrong and how to fix it, where a null would read as "not installed". A refused tool is left out
+ * of the versions, so it isn't also reported missing. Off macOS every key is null and nothing is spawned.
  */
-export async function iosToolVersions(
+export async function iosCompatVersions(
   root: string,
   deps: IosDeps,
   testKit = '.izzy-ds/ios/IzzyDSTestKit',
   o: Pick<IosOptions, 'developerDir'> = {},
-): Promise<Record<'xcode' | 'swiftlint' | 'swift-snapshot-testing', string | null>> {
-  if (deps.os !== 'darwin') return { xcode: null, swiftlint: null, 'swift-snapshot-testing': null };
-  const developerDir = await resolveDeveloperDir(o, deps).catch(() => null);
-  const xcode = developerDir === null ? null : await xcodeVersion(developerDir).catch(() => null);
-  const swiftlint = developerDir === null ? null : await resolveSwiftLint(root, developerDir, deps).then((s) => s.version, () => null);
-  return { xcode, swiftlint, 'swift-snapshot-testing': await snapshotPin(root, testKit) };
+): Promise<Record<'swiftlint' | 'swift-snapshot-testing', string | null>> {
+  if (deps.os !== 'darwin') return { swiftlint: null, 'swift-snapshot-testing': null };
+  const snapshot = await snapshotPin(root, testKit);
+  const refusals = new Map<string, string>();
+  const refused = (err: unknown): null => {
+    if (!(err instanceof IosToolError)) throw err;
+    refusals.set(err.tool, err.message);
+    return null;
+  };
+  const developerDir = await resolveDeveloperDir(o, deps).catch(refused);
+  const swiftlint = developerDir === null ? null : await resolveSwiftLint(root, developerDir, deps).then((s) => s.version, refused);
+  // a refusal is Xcode's or SwiftLint's, and either way SwiftLint's version is unknown
+  if (refusals.size > 0) throw new ToolRefusals({ 'swift-snapshot-testing': snapshot }, refusals);
+  return { swiftlint, 'swift-snapshot-testing': snapshot };
 }

@@ -13,6 +13,7 @@ import { SWIFTLINT_BIN, SWIFTLINT_SHA256 } from '../../../src/adapters/ios/toolc
 import { iosTokenOutput } from '../../../src/adapters/ios/tokens/output.js';
 import { iosTrustExecutables, makeIosTrust } from '../../../src/adapters/ios/trust.js';
 import { prepareAdapters } from '../../../src/check/prepare.js';
+import { ToolRefusals } from '../../../src/check/tool-refusals.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
@@ -57,6 +58,16 @@ function pkgRoot(manifest: Record<string, string> | null): { root: string; check
   return { root, checker: digests['native-dist/ios/izzy-ds-swift-check']!, rules: digests['native-dist/ios/rules.json']! };
 }
 
+// toolVersions' result, or what a ToolRefusals carries: the versions it read and the tools it refused
+async function versionsOf(root: string): Promise<{ versions: Record<string, string | null>; refused: string[] }> {
+  try {
+    return { versions: await iosAdapter.toolVersions(root), refused: [] };
+  } catch (err) {
+    if (!(err instanceof ToolRefusals)) throw err;
+    return { versions: { ...err.versions }, refused: [...err.refusals.keys()] };
+  }
+}
+
 describe('iosAdapter', () => {
   it('is registered once, for ios, on macOS only, with the Task 1 schemas and the Task 2 token output', () => {
     expect(adapters.filter((a) => a.platform === 'ios')).toEqual([iosAdapter]);
@@ -83,8 +94,9 @@ describe('iosAdapter', () => {
   it('gives a version for exactly swiftlint and swift-snapshot-testing, each pinned in the shipped compat.json (null off macOS)', async () => {
     const root = tempDir('ios-versions-');
     writeConfig(root, IOS);
-    const v = await iosAdapter.toolVersions(root);
-    expect(Object.keys(v).sort()).toEqual(['swift-snapshot-testing', 'swiftlint']);
+    // on macOS this temp repo has no resolved SwiftLint, so it is refused (with the reason); the versions are the rest
+    const { versions: v, refused } = await versionsOf(root);
+    expect([...Object.keys(v), ...refused].sort()).toEqual(['swift-snapshot-testing', 'swiftlint']);
     const pinned = (JSON.parse(readFileSync(path.join(packageRoot(), 'compat.json'), 'utf8')) as { tools: Record<string, string> }).tools;
     expect(Object.keys(v).filter((k) => !Object.hasOwn(pinned, k))).toEqual([]);
     if (process.platform !== 'darwin') expect(v).toEqual({ swiftlint: null, 'swift-snapshot-testing': null });
@@ -97,9 +109,9 @@ describe('iosAdapter', () => {
     mkdirSync(resolved, { recursive: true });
     // test input: a Package.resolved holding only the pin the versions read
     writeFileSync(path.join(resolved, 'Package.resolved'), JSON.stringify({ pins: [{ identity: 'swift-snapshot-testing', state: { version: '1.19.7' } }] }));
-    expect((await iosAdapter.toolVersions(root))['swift-snapshot-testing']).toBe('1.19.7');
+    expect((await versionsOf(root)).versions['swift-snapshot-testing']).toBe('1.19.7');
     writeConfig(root, { ...IOS, options: { ...OPTIONS, x: 1 } }); // options that don't parse: the default kit path
-    expect((await iosAdapter.toolVersions(root))['swift-snapshot-testing']).toBeNull();
+    expect((await versionsOf(root)).versions['swift-snapshot-testing']).toBeNull();
   });
 
   it('scans through scanIos with the real dependencies', async () => {
