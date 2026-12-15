@@ -489,4 +489,3 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   }
   return steps;
 }
-
