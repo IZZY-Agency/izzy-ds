@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DETECT_LIMITS, detectIos } from '../../../src/adapters/ios/detect.js';
+import { DETECT_LIMITS, declaresSwiftUiApp, detectIos, mainIsNonAppClass } from '../../../src/adapters/ios/detect.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // Test inputs in test/fixtures/ios/detect/ (how each was made is in their README.md): the smallest project.pbxproj
@@ -184,5 +184,68 @@ describe('detectIos', () => {
     const padded = withPbxproj((t) => t, `// test input ${'x'.repeat(2048)}\n${SWIFTUI_APP}`);
     expect(await detectIos(padded, { maxSwiftFiles: 10, maxSwiftBytes: 1024 })).toBe(false);
     expect(await detectIos(padded, { maxSwiftFiles: 10, maxSwiftBytes: 4096 })).toBe(true);
+  });
+
+  // Review codex-1 R08 to R11 (test inputs): what ordinary Swift holds around an entry.
+  const BODY = ' {\n  var body: some Scene { WindowGroup { EmptyView() } }\n}\n';
+  const APP = `@main struct MyApp: App${BODY}`;
+  it.each([
+    ['R08: a raw string holding a quote before the real entry', `let s = #"one " quote"#\n${APP}`, true],
+    ['R08: a raw string whose code an embedded quote would expose', 'let s = #"x " @main struct C: App {} " y"#\n', false],
+    ['R08: a multi-line raw string holding an entry', 'let s = #"""\n"""\n@main struct C: App {}\n"""#\n', false],
+    ['R08: a quoted argument inside an interpolation before the real entry', `let s = "\\(d["k"]) "\n${APP}`, true],
+    ['R08: an entry in a string inside an interpolation', 'let s = "v: \\(d["@main struct C: App {}"])"\n', false],
+    ['R08: a raw interpolation with its quotes', `let s = #"\\#(d["k"]) ""#\n${APP}`, true],
+    ['R10: a Unicode type name', `@main struct ÉcranApp: App${BODY}`, true],
+    ['R10: a backticked type name', `@main struct \`MyApp\`: App${BODY}`, true],
+    ['R10: conformance through an extension in the same file', `@main struct MyApp${BODY}extension MyApp: App {}\n`, true],
+    ['R10: an extension giving another type App', `@main struct MyApp${BODY}extension Other: App {}\n`, false],
+    ['R11: App only as a generic argument', '@main class AppDelegate: Delegate<App> {}\n', false],
+    ['R11: App only as a nested type of another module', '@main struct MyApp: Kit.App {}\n', false],
+    ['R11: a scoped import of Capacitor', `import class Capacitor.CAPBridgeViewController\n${APP}`, false],
+    ['R11: a scoped import of another module', `import struct Foundation.URL\n${APP}`, true],
+    ['R09: @main alone under #if os(iOS) before a shared declaration', `#if os(iOS)\n@main\n#endif\nstruct MyApp: App${BODY}`, true],
+    ['R09: a directive among attributes and modifiers', `@MainActor\n#if DEBUG && !os(macOS)\n@main\n#elseif swift(>=6.0)\n@main\n#else\n@main\n#endif\npublic struct MyApp: App${BODY}`, true],
+    ['R09: an entry under #if os(macOS) (conditions are not evaluated)', `#if os(macOS)\n${APP}#endif\n`, true],
+  ])('%s', async (_, app, expected) => {
+    expect(declaresSwiftUiApp(`import SwiftUI\n${app}`)).toBe(expected);
+    expect(await detectIos(withPbxproj((t) => t, `// test input\nimport SwiftUI\n${app}`))).toBe(expected);
+  });
+
+  it('an Expo app delegate is not a SwiftUI App', async () => {
+    expect(await detectIos(withPbxproj((t) => t, entry('expo-appdelegate.swift')))).toBe(false);
+  });
+
+  it('stops once the Swift file budget is spent, so a later project is not searched', async () => {
+    const root = withPbxproj((t) => t, null); // ios/: an iOS project without an App
+    for (const n of [1, 2]) writeFileSync(path.join(root, `ios/Decoy${n}.swift`), '// test input\nstruct Decoy {}\n');
+    mkdirSync(path.join(root, 'z/App.xcodeproj'), { recursive: true }); // a second project, after ios/ in the walk
+    writeFileSync(path.join(root, 'z/App.xcodeproj/project.pbxproj'), readFileSync(IOS_PBXPROJ, 'utf8'));
+    writeFileSync(path.join(root, 'z/AppApp.swift'), SWIFTUI_APP);
+    expect(await detectIos(root, { maxSwiftFiles: 3, maxSwiftBytes: 1024 })).toBe(true);
+    expect(await detectIos(root, { maxSwiftFiles: 2, maxSwiftBytes: 1024 })).toBe(false);
+  });
+});
+
+// Review codex-1 R12: the installer's categorical refusal needs a recognised app delegate in the class's own clause.
+describe('mainIsNonAppClass', () => {
+  it.each(['uikit-appdelegate.swift', 'react-native-appdelegate.swift', 'flutter-appdelegate.swift', 'expo-appdelegate.swift'])('%s is an app delegate', (name) => {
+    expect(mainIsNonAppClass(entry(name))).toBe(true);
+  });
+
+  it.each([
+    ['a class with no clause', '@main final class MyApp {}\n'],
+    ['a class inheriting from an unknown class', '@main class MyApp: BaseApp {}\n'],
+    ['a class whose App conformance is in another file', '@main final class MyApp: NSObject {}\n'],
+    ['a delegate class given App by an extension', '@main class AppDelegate: UIResponder, UIApplicationDelegate {}\nextension AppDelegate: SwiftUI.App {}\n'],
+    ['a SwiftUI App', SWIFTUI_APP],
+    ['no @main', 'class AppDelegate: UIResponder, UIApplicationDelegate {}\n'],
+  ])('%s goes to the checker', (_, text) => {
+    expect(mainIsNonAppClass(`// test input\n${text}`)).toBe(false);
+  });
+
+  it('a delegate named after its module, and one under #if, is an app delegate', () => {
+    expect(mainIsNonAppClass('// test input\n@main\nclass AppDelegate: UIKit.UIResponder, UIKit.UIApplicationDelegate {}\n')).toBe(true);
+    expect(mainIsNonAppClass('// test input\n#if os(iOS)\n@main\n#endif\nclass AppDelegate: FlutterAppDelegate {}\n')).toBe(true);
   });
 });

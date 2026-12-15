@@ -34,6 +34,9 @@ the token scan ignores). Detection must count only the first (Plan 5 Task 11 rul
 - `flutter-appdelegate.swift`: flutter/flutter at cb7b7dfe86c77265e7ab50cbb0dba95d5d0d42a9,
   `packages/flutter_tools/templates/app/ios.tmpl/Runner/AppDelegate.swift` (BSD-3-Clause, Copyright 2014 The Flutter
   Authors).
+- `expo-appdelegate.swift`: expo/expo at fcefa874f80577b1b4f8f41b3454f143e7f93de0,
+  `templates/expo-template-bare-minimum/ios/HelloWorld/AppDelegate.swift` (MIT, Copyright (c) 2015-present 650
+  Industries, Inc. (aka Expo)): `@main class AppDelegate: ExpoAppDelegate, …`.
 - `capacitor-app.swift`: ionic-team/capacitor at cd933557e48d24effbd387a5eee98d3b06bee611,
   `ios-spm-template/App/App/App.swift` (MIT, Copyright (c) 2017-present Drifty Co.): a SwiftUI App that imports
   Capacitor and hosts its web view.
