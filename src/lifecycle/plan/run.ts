@@ -142,7 +142,10 @@ const relativeArg = (p: string | undefined): p is string => p !== undefined && i
 // Why `argv` isn't on the allowlist, or null when it is.
 function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager | null, packageDir: string): string | null {
   if (argv.length === 0) return 'an empty command';
-  const unsafe = argv.find((a) => !SAFE_ARG.test(a));
+  // Review H20: the container of `xcodebuild -resolvePackageDependencies` is judged below as a typed repo-relative path
+  // (spaces and non-ASCII letters are ordinary in an Xcode project's name); every other argument stays in SAFE_ARG.
+  const typedAt = argv[0] === 'xcodebuild' && argv.length === 4 ? 3 : -1;
+  const unsafe = argv.find((a, i) => i !== typedAt && !SAFE_ARG.test(a));
   if (unsafe !== undefined) return `the argument ${JSON.stringify(unsafe)} holds a character outside [A-Za-z0-9@._/:=,+-]`;
   const [bin, ...rest] = argv;
 
@@ -194,7 +197,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
     const [action, flag, target] = rest;
     if (rest.length === 3 && action === '-resolvePackageDependencies' && (flag === '-project' || flag === '-workspace')) {
       const ext = flag === '-project' ? '.xcodeproj' : '.xcworkspace';
-      if (relativeArg(target) && target.endsWith(ext)) return null;
+      if (relativeArg(target) && target.endsWith(ext) && !/\p{Cc}/u.test(target)) return null;
       return `${flag} takes a repo-relative path ending in ${ext}, not ${JSON.stringify(target)}`;
     }
     return 'xcodebuild runs only -resolvePackageDependencies -project <…>.xcodeproj or -workspace <…>.xcworkspace';
