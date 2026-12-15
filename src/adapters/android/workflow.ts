@@ -1,0 +1,63 @@
+// The Android CI workflow (Plan 6 Task 11): `izzy-ds check --platform android` on an emulator, on pull requests (tier pr)
+// and on main (tier nightly), after Plan 3's install steps for the project's package manager. Built as an object and
+// serialised with yaml, like Plan 3's core workflow, so the hygiene gate reads what is written.
+import { stringify } from 'yaml';
+import type { PackageManager } from '../../core/seams.js';
+import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
+import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
+import { shellWord } from '../../lifecycle/shell.js';
+
+export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
+
+// The actions Plan 3's ACTION_PINS doesn't hold, each by the commit its release tag points at (Plan 6 Global
+// Constraints' pin table). Verified 2026-12-15 against each repository's tag (ledger evidence/pins-check.txt): the two
+// annotated tags (gradle/actions v6.4.0, android-emulator-runner v2.38.0) dereferenced to the commit written here.
+export const ANDROID_ACTION_PINS = {
+  setupJava: { uses: 'actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6', tag: 'v6.0.1' },
+  setupGradle: { uses: 'gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6', tag: 'v6.4.0' },
+  emulatorRunner: { uses: 'ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d', tag: 'v2.38.0' },
+} as const;
+
+// The emulator runner's README step for hosted Linux runners, verbatim at the pinned commit a421e43.
+export const KVM_STEP = {
+  name: 'Enable KVM group perms',
+  run: [
+    'echo \'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"\' | sudo tee /etc/udev/rules.d/99-kvm4all.rules',
+    'sudo udevadm control --reload-rules',
+    'sudo udevadm trigger --name-match=kvm',
+  ].join('\n'),
+} as const;
+
+const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
+
+export function renderAndroidWorkflow(pm: PackageManager, packageDir: string): string {
+  const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
+  const bin = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
+  const workflow = {
+    name: 'izzy-ds-android',
+    on: { pull_request: null, push: { branches: ['main'] } },
+    permissions: { contents: 'read' },
+    concurrency: { group: 'izzy-ds-android-${{ github.ref }}', 'cancel-in-progress': true },
+    jobs: {
+      android: {
+        'runs-on': 'ubuntu-24.04',
+        'timeout-minutes': 60,
+        steps: [
+          { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
+          { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
+          { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+          ...install,
+          { run: `${bin} tools fetch android` },
+          { name: KVM_STEP.name, run: KVM_STEP.run },
+          {
+            uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
+            with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER}` },
+          },
+        ],
+      },
+    },
+  };
+  let text = stringify(workflow, { lineWidth: 0 });
+  for (const pin of [...Object.values(ACTION_PINS), ...Object.values(ANDROID_ACTION_PINS)]) text = text.replaceAll(`uses: ${pin.uses}\n`, `uses: ${pin.uses} # ${pin.tag}\n`);
+  return text;
+}
