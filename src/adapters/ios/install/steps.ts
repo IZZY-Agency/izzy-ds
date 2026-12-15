@@ -328,7 +328,8 @@ async function kitFiles(pkgRoot: string): Promise<[string, string][]> {
  * Judged by its parsed form (review H17): the top-level `parent_config` value, quoted or not, decides "already
  * inheriting"; the line is added only to one block mapping, at the line of its first key, and only when the result
  * parses to the old document plus that one key. Anything else (a `---` marker, a flow mapping, several documents, a
- * parse error, another parent, `only_rules`) is the `create` that Plan 3 reports as a collision; never overwritten.
+ * parse error, a value that can't be built (review L09), another parent, `only_rules`) is the `create` that Plan 3 reports as
+ * a collision; never overwritten.
  */
 function projectSwiftlintStep(file: string, disk: string | null, parent: string): PlanStep | null {
   const collision: PlanStep = { kind: 'create', path: file, contents: projectSwiftlintYaml(parent), owner: 'project' };
@@ -337,7 +338,18 @@ function projectSwiftlintStep(file: string, disk: string | null, parent: string)
   if (!Array.isArray(docs) || docs.length > 1) return collision;
   const doc = docs[0];
   if (doc !== undefined && doc.errors.length > 0) return collision;
-  const js: unknown = doc?.toJS() ?? null;
+  // review L09: a document can parse and still not turn into a value (an alias whose anchor was renamed, too many
+  // aliases): that is the collision too, before and after the edit
+  const value = (d: (typeof docs)[number] | undefined): { ok: true; js: unknown } | { ok: false } => {
+    try {
+      return { ok: true, js: d?.toJS() ?? null };
+    } catch {
+      return { ok: false };
+    }
+  };
+  const read = value(doc);
+  if (!read.ok) return collision;
+  const js = read.js;
   if (isObj(js) && js.parent_config === parent) return null;
   if (doc !== undefined && (doc.directives?.docStart || !(doc.contents === null || (isMap(doc.contents) && !doc.contents.flow)))) return collision;
   if (isObj(js) && ('parent_config' in js || 'only_rules' in js)) return collision;
@@ -349,7 +361,8 @@ function projectSwiftlintStep(file: string, disk: string | null, parent: string)
   const sep = at === disk.length && disk !== '' && !disk.endsWith('\n') ? eol : '';
   const after = `${disk.slice(0, at)}${sep}${line}${eol}${disk.slice(at)}`;
   const again = parseAllDocuments(after);
-  const ok = Array.isArray(again) && again.length === 1 && again[0]!.errors.length === 0 && isDeepStrictEqual(again[0]!.toJS(), { ...(isObj(js) ? js : {}), parent_config: parent });
+  const reread = Array.isArray(again) && again.length === 1 && again[0]!.errors.length === 0 ? value(again[0]) : { ok: false as const };
+  const ok = reread.ok && isDeepStrictEqual(reread.js, { ...(isObj(js) ? js : {}), parent_config: parent });
   if (!ok) return collision;
   return { kind: 'integrate', path: file, before: disk, after, description: `Inherit izzy-ds's SwiftLint rules in the Xcode build: add \`${line}\`` };
 }

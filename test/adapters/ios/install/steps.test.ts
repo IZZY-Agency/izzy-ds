@@ -564,6 +564,9 @@ describe('iosInstallSteps', () => {
       ['a parse error', 'disabled_rules: [todo\n'],
       ['another parent', 'parent_config: other.yml\n'],
       ['a list at the top', '- todo\n'],
+      // review L09: an anchor renamed leaves an alias that resolves to nothing; the document parses, its value doesn't
+      ['an unresolved alias', 'base: &lint\n  - todo\ndisabled_rules: *lints\n'],
+      ['an alias before its anchor', 'disabled_rules: *lint\nbase: &lint\n  - todo\n'],
     ])('H17: %s: the create that Plan 3 reports as a collision', async (_, text) => {
       expect(await swiftlintStep(text)).toEqual(collision);
     });
