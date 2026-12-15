@@ -326,13 +326,38 @@ describe('iosCompatVersions', () => {
     expect((await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: fakeXcode() } }), 'kit'))['swift-snapshot-testing']).toBe('1.19.7');
   });
 
-  // I06: the configured developer dir decides; the SwiftLint probe uses that one installation.
-  it('probes SwiftLint with the configured developerDir', async () => {
-    const configured = fakeXcode('Configured', { version: '27.1' });
+  // Ruling after the report: compat honours platforms.ios.options.developerDir, the fix SET_ONE advises, but toolVersions
+  // runs at edit too, where nothing is started with a developer dir the repository names: SwiftLint's `version` runs with
+  // DEVELOPER_DIR left out of its environment (it reads no sourcekitd; verified on 0.65.1 with the Command Line Tools
+  // selected).
+  it('with a configured developerDir, valid, no DEVELOPER_DIR and no default Xcode: the versions, no refusal', async () => {
+    const root = repoWithSwiftLint();
+    writeResolved(root, '.izzy-ds/ios/IzzyDSTestKit');
+    const { exec } = recording(() => ok('0.65.1\n'));
+    expect(await iosCompatVersions(root, deps({ exec, env: {} }), undefined, { developerDir: fakeXcode('Configured') }))
+      .toEqual({ swiftlint: '0.65.1', 'swift-snapshot-testing': '1.19.7' });
+  });
+
+  it('a configured developerDir that is no full Xcode is the xcode refusal naming the option', async () => {
+    const r = await refusalOf(iosCompatVersions(repoWithSwiftLint(), deps({ env: {} }), undefined, { developerDir: '/nonexistent' }));
+    expect(r.refusals.get('xcode')).toMatch(/^platforms\.ios\.options\.developerDir is \/nonexistent, which is not a full Xcode/);
+  });
+
+  it("never starts SwiftLint with the configured dir in DEVELOPER_DIR, nor with the environment's", async () => {
     const root = repoWithSwiftLint();
     const { exec, calls } = recording(() => ok('0.65.1\n'));
-    await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: fakeXcode('Env', { version: '26.4' }) } }), undefined, { developerDir: configured });
-    expect(calls.map((c) => c.env.DEVELOPER_DIR)).toEqual([realpathSync(configured)]);
+    await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: fakeXcode('Env', { version: '26.4' }), PATH: '/usr/bin' } }), undefined, { developerDir: fakeXcode('Configured', { version: '27.1' }) });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.env.DEVELOPER_DIR).toBeUndefined();
+    expect(calls[0]!.env.PATH).toBe('/usr/bin');
+  });
+
+  it('starts SwiftLint with DEVELOPER_DIR from the environment when no option names one', async () => {
+    const root = repoWithSwiftLint();
+    const env = fakeXcode('Env');
+    const { exec, calls } = recording(() => ok('0.65.1\n'));
+    await iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: env } }));
+    expect(calls.map((c) => c.env.DEVELOPER_DIR)).toEqual([realpathSync(env)]);
   });
 
   it('every key is null off macOS, and nothing is spawned', async () => {

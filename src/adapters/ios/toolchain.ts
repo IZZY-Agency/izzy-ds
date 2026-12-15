@@ -125,7 +125,12 @@ function outcome(r: { code: number | null; signal: string | null; timedOut: bool
   return r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;
 }
 
-export async function resolveSwiftLint(root: string, developerDir: string, deps: IosDeps): Promise<{ path: string; version: string }> {
+/**
+ * The pinned SwiftLint and its version. `version` runs with `developerDir` in DEVELOPER_DIR, or, with `withDeveloperDir`
+ * false, with DEVELOPER_DIR left out of its environment (a developer dir the repository names is never handed to a tool
+ * that may run at `edit`; `version` loads no sourcekitd).
+ */
+export async function resolveSwiftLint(root: string, developerDir: string, deps: IosDeps, withDeveloperDir = true): Promise<{ path: string; version: string }> {
   let bin: string;
   try {
     bin = await resolveInside(root, SWIFTLINT_BIN); // every folder on the way resolved: none may lead outside
@@ -143,7 +148,9 @@ export async function resolveSwiftLint(root: string, developerDir: string, deps:
     throw new IosToolError('swiftlint', `SwiftLint is not resolved (${SWIFTLINT_BIN}): run swift package --package-path ${TOOLS_PACKAGE} resolve`);
   }
   const hashed = await verifySwiftLint(root, deps);
-  const r = await deps.exec(hashed, ['version'], { cwd: root, env: toolEnv(developerDir, deps.env), timeoutMs: VERSION_TIMEOUT_MS });
+  const env = toolEnv(developerDir, deps.env);
+  if (!withDeveloperDir) delete env.DEVELOPER_DIR;
+  const r = await deps.exec(hashed, ['version'], { cwd: root, env, timeoutMs: VERSION_TIMEOUT_MS });
   const version = r.stdout.trim();
   if (r.code !== 0 || r.timedOut || version === '') {
     throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} version ${outcome(r)}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').at(-1)}`}`);
@@ -202,7 +209,8 @@ export async function iosCompatVersions(
     return null;
   };
   const developerDir = await resolveDeveloperDir(o, deps).catch(refused);
-  const swiftlint = developerDir === null ? null : await resolveSwiftLint(root, developerDir, deps).then((s) => s.version, refused);
+  // a configured dir is resolved (reads only) but never put in SwiftLint's environment: toolVersions runs at edit too
+  const swiftlint = developerDir === null ? null : await resolveSwiftLint(root, developerDir, deps, o.developerDir === undefined).then((s) => s.version, refused);
   // a refusal is Xcode's or SwiftLint's, and either way SwiftLint's version is unknown
   if (refusals.size > 0) throw new ToolRefusals({ 'swift-snapshot-testing': snapshot }, refusals);
   return { swiftlint, 'swift-snapshot-testing': snapshot };

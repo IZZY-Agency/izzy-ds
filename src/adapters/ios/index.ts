@@ -15,13 +15,13 @@ import { iosTokenUsage } from './source/token-usage.js';
 import { iosCompatVersions } from './toolchain.js';
 import { iosTokenOutput } from './tokens/output.js';
 
-/** The test kit `platforms.ios.options` names, when the config loads and the options parse; else undefined (the default). */
-async function configuredTestKit(root: string): Promise<string | undefined> {
+/** `platforms.ios.options`, when the config loads and the options parse; else null (the defaults). */
+async function configuredOptions(root: string): Promise<IosOptions | null> {
   try {
     const parsed = iosOptionsSchema.safeParse((await loadConfig(root)).platforms.ios?.options ?? null);
-    return parsed.success ? parsed.data.testKit : undefined;
+    return parsed.success ? parsed.data : null;
   } catch {
-    return undefined; // no config, or one that doesn't load: the check reports that itself
+    return null; // no config, or one that doesn't load: the check reports that itself
   }
 }
 
@@ -35,7 +35,11 @@ export const iosAdapter = defineAdapter<IosOptions>({
   // only the tools compat.json pins: runCheck makes any other key an error that stops the platform (src/check/run.ts
   // compareCompat), and Xcode stays out of compat.json on purpose (its snapshot pin is PINNED_XCODE); a missing Xcode is
   // the xcode refusal (Task 11 real run)
-  toolVersions: async (root) => iosCompatVersions(root, defaultIosDeps(), await configuredTestKit(root)),
+  // the configured test kit and developer dir (the fix SET_ONE advises; ruling after the Task 11 report)
+  toolVersions: async (root) => {
+    const o = await configuredOptions(root);
+    return iosCompatVersions(root, defaultIosDeps(), o?.testKit, o?.developerDir === undefined ? {} : { developerDir: o.developerDir });
+  },
   run: (ctx, stage) => (stage === 'source' ? runIosSource(ctx, defaultIosDeps()) : runIosRendered(ctx, defaultIosDeps())),
   tokenUsage: (ctx, files) => iosTokenUsage(ctx, files, defaultIosDeps()),
   // spec §7.1: Swift import closures aren't resolved in v1, so every iOS file's closure is unknown

@@ -65,7 +65,8 @@ export function dedupe(checker: Finding[], swiftlint: Finding[]): Finding[] {
 }
 
 /**
- * At `edit` the developer dir comes only from the environment or the default (Task 11 trust ruling): SwiftLint loads
+ * At `edit` the developer dir comes only from the environment or the default (Task 11 trust ruling; with the option set,
+ * only from DEVELOPER_DIR, which the refusal below asks for): SwiftLint loads
  * sourcekitd from it, and what that loads from a developer dir the repository names can't be listed completely for the
  * trust record (trust.ts). The tiers the developer starts use the option as it is.
  */
@@ -94,8 +95,9 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
     known = [...contextUnit, ...byUnit([...refusedUnits, ...linkUnits])];
     const ready = files.inScope.filter((f) => inputs.ready.has(f));
     const context = files.all.filter((f) => !inputs.refused.has(f));
-    if (ctx.tier === 'edit' && ctx.options.developerDir !== undefined) throw editDeveloperDirRefused(ctx.options.developerDir);
-    const developerDir = await resolveDeveloperDir(ctx.options, deps);
+    // at edit the option is refused unless DEVELOPER_DIR is set, as the refusal advises; then DEVELOPER_DIR is used
+    if (ctx.tier === 'edit' && ctx.options.developerDir !== undefined && deps.env.DEVELOPER_DIR === undefined) throw editDeveloperDirRefused(ctx.options.developerDir);
+    const developerDir = await resolveDeveloperDir(ctx.tier === 'edit' ? { ...ctx.options, developerDir: undefined } : ctx.options, deps);
     const swiftlint = await pinnedSwiftLint(ctx.root, developerDir, deps);
     await resolveChecker(deps);
     const request = await checkerRequest(realRoot, { inScope: ready, all: context }, checkerRegistry(ctx), deps);

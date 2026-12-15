@@ -102,6 +102,15 @@ describe('iosAdapter', () => {
     if (process.platform !== 'darwin') expect(v).toEqual({ swiftlint: null, 'swift-snapshot-testing': null });
   });
 
+  // ruling after the report: compat uses the developer dir the config names, the fix SET_ONE advises
+  it.skipIf(process.platform !== 'darwin')('passes the configured developerDir to the compat versions (macOS)', async () => {
+    const root = tempDir('ios-versions-devdir-');
+    writeConfig(root, { ...IOS, options: { ...OPTIONS, developerDir: '/nonexistent' } });
+    const e: unknown = await iosAdapter.toolVersions(root).then(() => null, (err: unknown) => err);
+    expect(e).toBeInstanceOf(ToolRefusals);
+    expect((e as ToolRefusals).refusals.get('xcode')).toMatch(/^platforms\.ios\.options\.developerDir is \/nonexistent, /);
+  });
+
   it.skipIf(process.platform !== 'darwin')('reads the snapshot pin from the test kit the config names (macOS: off it every version is null)', async () => {
     const root = tempDir('ios-versions-kit-');
     writeConfig(root, { ...IOS, options: { ...OPTIONS, testKit: 'Kit' } });

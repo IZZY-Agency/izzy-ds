@@ -19,7 +19,7 @@ describe('a developer dir the repository names', () => {
     const root = await repo(SWIFT);
     const dir = fakeXcode();
     const { exec, calls } = tools();
-    const units = await runIosSource(ctx(root, { tier: 'edit', options: { developerDir: dir } }), deps(exec));
+    const units = await runIosSource(ctx(root, { tier: 'edit', options: { developerDir: dir } }), deps(exec, { env: { PATH: '/usr/bin' } }));
     expect(units).toEqual([{
       unit: 'ios:source:xcode', scope: 'ios', stage: 'source', outcome: 'error', findings: [],
       detail: `platforms.ios.options.developerDir names ${dir}, which the edit tier doesn't use: SwiftLint loads Xcode's sourcekitd from it, and izzy-ds can't list everything that loads for this repository's trust record, so nothing was run; set DEVELOPER_DIR in the environment to that Xcode's Contents/Developer folder instead (check at the pr and nightly tiers uses the option as it is)`,
@@ -35,6 +35,18 @@ describe('a developer dir the repository names', () => {
     expect(units.map((u) => [u.unit, u.outcome])).toEqual([['ios:source:ios/App/A.swift', 'pass']]);
     const lint = calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint');
     expect(lint.map((c) => c.opts.env.DEVELOPER_DIR)).toEqual([realpathSync(dir)]);
+  });
+
+  // ruling (d) after the report: the refusal's advice works when followed. With DEVELOPER_DIR set, the edit tier uses it
+  // and leaves the option to the tiers the developer starts.
+  it('at edit, with the option set and DEVELOPER_DIR set as the refusal advises, runs with DEVELOPER_DIR', async () => {
+    const root = await repo(SWIFT);
+    const env = fakeXcode();
+    const { exec, calls } = tools();
+    const units = await runIosSource(ctx(root, { tier: 'edit', options: { developerDir: fakeXcode() } }), deps(exec, { env: { DEVELOPER_DIR: env, PATH: '/usr/bin' } }));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['ios:source:ios/App/A.swift', 'pass']]);
+    const lint = calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint');
+    expect(lint.map((c) => c.opts.env.DEVELOPER_DIR)).toEqual([realpathSync(env)]);
   });
 
   it('DEVELOPER_DIR from the environment runs at edit', async () => {
