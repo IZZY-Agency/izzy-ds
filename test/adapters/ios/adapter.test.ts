@@ -1,6 +1,6 @@
 // The registered iOS adapter (Plan 5 Task 11): one entry in the adapter list and one in the trust resolvers, each method
 // handing its task's function the real dependencies. Every config, manifest and file here is a test input.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { adapters } from '../../../src/adapters/index.js';
@@ -14,6 +14,7 @@ import { iosTokenOutput } from '../../../src/adapters/ios/tokens/output.js';
 import { iosTrustExecutables, makeIosTrust } from '../../../src/adapters/ios/trust.js';
 import { prepareAdapters } from '../../../src/check/prepare.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
+import { packageRoot } from '../../../src/core/package-root.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
 import { trustExecutables } from '../../../src/core/trust-executables.js';
 import { testConfig, testRegistry } from '../../support/fixtures.js';
@@ -76,12 +77,17 @@ describe('iosAdapter', () => {
     expect(await iosAdapter.dependencies(ctx, ['App/ContentView.swift'])).toBeNull();
   });
 
-  it('gives a version for exactly xcode, swiftlint and swift-snapshot-testing (all null off macOS)', async () => {
+  // Task 11 real run: runCheck makes every toolVersions key that compat.json doesn't pin an error unit and stops the
+  // platform (src/check/run.ts compareCompat), and Xcode is kept out of compat.json on purpose (the snapshot pin is
+  // PINNED_XCODE), so the adapter gives only the two pinned tools.
+  it('gives a version for exactly swiftlint and swift-snapshot-testing, each pinned in the shipped compat.json (null off macOS)', async () => {
     const root = tempDir('ios-versions-');
     writeConfig(root, IOS);
     const v = await iosAdapter.toolVersions(root);
-    expect(Object.keys(v).sort()).toEqual(['swift-snapshot-testing', 'swiftlint', 'xcode']);
-    if (process.platform !== 'darwin') expect(v).toEqual({ xcode: null, swiftlint: null, 'swift-snapshot-testing': null });
+    expect(Object.keys(v).sort()).toEqual(['swift-snapshot-testing', 'swiftlint']);
+    const pinned = (JSON.parse(readFileSync(path.join(packageRoot(), 'compat.json'), 'utf8')) as { tools: Record<string, string> }).tools;
+    expect(Object.keys(v).filter((k) => !Object.hasOwn(pinned, k))).toEqual([]);
+    if (process.platform !== 'darwin') expect(v).toEqual({ swiftlint: null, 'swift-snapshot-testing': null });
   });
 
   it.skipIf(process.platform !== 'darwin')('reads the snapshot pin from the test kit the config names (macOS: off it every version is null)', async () => {

@@ -32,7 +32,12 @@ export const iosAdapter = defineAdapter<IosOptions>({
   hosts: ['darwin'],
   tokenOutput: iosTokenOutput,
   detect: detectIos,
-  toolVersions: async (root) => iosToolVersions(root, defaultIosDeps(), await configuredTestKit(root)),
+  // only the tools compat.json pins: runCheck makes any other key an error that stops the platform (src/check/run.ts
+  // compareCompat), and Xcode stays out of compat.json on purpose (its snapshot pin is PINNED_XCODE; Task 11 real run)
+  toolVersions: async (root) => {
+    const { xcode: _xcode, ...pinned } = await iosToolVersions(root, defaultIosDeps(), await configuredTestKit(root));
+    return pinned;
+  },
   run: (ctx, stage) => (stage === 'source' ? runIosSource(ctx, defaultIosDeps()) : runIosRendered(ctx, defaultIosDeps())),
   tokenUsage: (ctx, files) => iosTokenUsage(ctx, files, defaultIosDeps()),
   // spec §7.1: Swift import closures aren't resolved in v1, so every iOS file's closure is unknown

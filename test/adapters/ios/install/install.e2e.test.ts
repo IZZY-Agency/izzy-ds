@@ -10,7 +10,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { defaultIosDeps } from '../../../../src/adapters/ios/deps.js';
 import { execFileExec, type ExecResult } from '../../../../src/adapters/ios/exec.js';
 import { entryEdit } from '../../../../src/adapters/ios/install/entry.js';
+import { iosAdapter } from '../../../../src/adapters/ios/index.js';
 import { iosInstallSteps } from '../../../../src/adapters/ios/install/steps.js';
+import { generators } from '../../../../src/build/generators.js';
+import { runBuild } from '../../../../src/build/run-build.js';
 import { iosOptionsSchema } from '../../../../src/adapters/ios/options.js';
 import { iosTokenOutput } from '../../../../src/adapters/ios/tokens/output.js';
 import { CHECKER_BIN, DEFAULT_DEVELOPER_DIR, toolEnv } from '../../../../src/adapters/ios/toolchain.js';
@@ -20,7 +23,6 @@ import { planSetup } from '../../../../src/lifecycle/setup.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
 import { applyStepsForTest } from '../../../support/apply-steps.js';
 import { isolateGit } from '../../../support/git.js';
-import { lifecycleStub } from '../../../lifecycle/helpers/adapter-stub.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { config as tokenConfig } from '../tokens/sets.js';
 import { OPTIONS } from '../source/support.js';
@@ -194,10 +196,8 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
   // Review H19: a new home has no generated iOS tokens until its setup plan's build runs, and the app's Xcode project links
   // the DSTokens package the build writes. The real setup planner orders the real install steps of a fresh home (the real
   // example's token source, the sync project, no tokens-dist/); the steps are carried out in that order and the Xcode
-  // resolve exits 0 with a Package.resolved. Stand-ins, each named: the adapter object (Task 11 registers the real one)
-  // wraps the real iosInstallSteps; the build run is the real iOS token output on the same source, as the test above
-  // writes it (the registered build has no iOS output before Task 11); SwiftLint's `swift package resolve` is skipped,
-  // as above.
+  // resolve exits 0 with a Package.resolved. The adapter is the registered one and the build run is the registered build
+  // (Task 11); SwiftLint's `swift package resolve` is skipped, as above.
   it('H19: a fresh home, its setup plan carried out in order, resolves the Xcode packages', async () => {
     isolateGit();
     const root = tempDir('izzy-ds-ios-h19-e2e-');
@@ -207,14 +207,11 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
     writeFileSync(path.join(root, 'package.json'), '{\n  "name": "fixture-home",\n  "version": "1.0.0",\n  "private": true\n}\n'); // test input
     writeFileSync(path.join(root, 'package-lock.json'), '{\n  "name": "fixture-home",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": {}\n}\n'); // test input
     expect(existsSync(path.join(root, 'tokens-dist'))).toBe(false);
-    const ios = lifecycleStub('ios', { detect: true });
-    ios.installSteps = (ctx) => iosInstallSteps(ctx, defaultIosDeps());
-    ios.optionsSchema = iosOptionsSchema; // setup checks the installer's options with the adapter's own schema
     const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
     const plan = await planSetup(
       root,
       { createdAt: '2026-12-15T09:00:00.000Z', mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', agents: [], owners: ['@octo-org/design-system'], prefix: 'izzy', platforms: ['ios'] },
-      { adapters: [ios], env },
+      { adapters: [iosAdapter], env },
     );
     expect(plan.conflicts).toEqual([]);
     const order = plan.steps.map((s) => (s.kind === 'run' ? `run ${s.command.slice(0, 2).join(' ')}` : `${s.kind} ${'path' in s ? s.path : ''}`));
@@ -227,12 +224,7 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
         continue;
       }
       if (s.command[0] === 'izzy-ds' && s.command[1] === 'build') {
-        const config = await loadConfig(root);
-        const set = (await loadTokenSource(root)).set;
-        for (const f of await iosTokenOutput.generate(set, tokenConfig({ role: 'both', prefix: config.prefix }))) {
-          mkdirSync(path.dirname(path.join(root, f.path)), { recursive: true });
-          writeFileSync(path.join(root, f.path), f.contents);
-        }
+        await runBuild(root, await loadConfig(root), generators);
       } else if (s.command[0] === 'xcodebuild') {
         // review L04: as planned, adding nothing
         resolved = await xcodebuild(root, s.command.slice(1)).finally(() => dropDerivedData(root, 'FixtureApp.xcodeproj'));
