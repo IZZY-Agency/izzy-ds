@@ -101,6 +101,10 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     expect(first).not.toMatch(/emulator-runner|kvm/i);
     await apply(without);
     expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(first);
+    // 1a. R01: an update at the same version, with the same kit, plans nothing: no step, above all no delete of a kit file
+    const noKitTester = await kit([]);
+    const same = await planUpdate(root, { createdAt: `${DATE}T10:15:00.000Z` }, { adapters: [web, androidWith(noKitTester)], pkgRoot: pkg, env });
+    expect(same.steps).toEqual([]);
     // 1b. the tester alone (Task 22 before Task 24): still the source-only job, or CI would boot an emulator and fail
     const testerOnly = await planUpdate(root, { createdAt: `${DATE}T10:30:00.000Z` }, { adapters: [web, androidWith(await kit([PREVIEW_TESTER_SOURCE]))], pkgRoot: pkg, env });
     expect(testerOnly.steps.some((s) => s.kind === 'create' && s.path === ANDROID_WORKFLOW_PATH && s.contents !== first)).toBe(false);
@@ -112,6 +116,9 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     expect(withTester.conflicts).toEqual([]);
     await apply(withTester);
     expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(second);
+    // 2a. R01 again with the full kit: the next update at the same version plans nothing
+    const again = await planUpdate(root, { createdAt: `${DATE}T11:30:00.000Z` }, { adapters: [web, androidWith(await kit(CI_RENDERED_SOURCES))], pkgRoot: pkg, env });
+    expect(again.steps).toEqual([]);
     // 3. and the kit's tester source is installed with it
     expect(fs.existsSync(path.join(root, '.izzy-ds/android', PREVIEW_TESTER_SOURCE))).toBe(true);
   });
