@@ -1,6 +1,9 @@
 import { posix } from 'node:path';
+import { ToolRefusals } from '../../check/tool-refusals.js';
+import { loadCompat } from '../../core/compat.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { readTextSafe } from '../../core/safe-fs.js';
+import { cliCommand } from '../../lifecycle/package.js';
 import { runProcess, type Runner } from './exec.js';
 import { locateJava, probeJava, type JavaCandidate } from './java.js';
 import { androidOptionsFrom, androidOptionsSchema, type AndroidOptions } from './options.js';
@@ -52,18 +55,32 @@ async function optionsAt(root: string): Promise<AndroidOptions> {
 function pin(id: ExternalTool['id'], engine: ExternalTool['engine']): ExternalTool[] {
   return ANDROID_EXTERNAL_TOOLS.filter((t) => t.id === id && t.engine === engine);
 }
-// The pinned version when every cached file of the group verifies, else null.
-async function verifiedVersion(tools: ExternalTool[], env: NodeJS.ProcessEnv): Promise<string | null> {
-  if (tools.length === 0) return null;
+// The pinned version when every cached file of the group verifies, else why not (the tools cache holds nothing, or a file
+// that is not the pinned one).
+async function verifiedVersion(tools: ExternalTool[], env: NodeJS.ProcessEnv): Promise<{ version: string } | { problem: 'missing' | 'size-mismatch' | 'digest-mismatch' }> {
+  if (tools.length === 0) return { problem: 'missing' };
   for (const t of tools) {
     const state = await verifiedToolPath(t, env);
-    if ('problem' in state) return null;
+    if ('problem' in state) return { problem: state.problem };
   }
-  return tools[0]!.version;
+  return { version: tools[0]!.version };
+}
+
+async function cliAt(root: string): Promise<string> {
+  let packageDir = '.';
+  try {
+    packageDir = (await loadConfig(root)).packageDir;
+  } catch {
+    // no readable config: the command is the repository's own form for the root
+  }
+  return cliCommand(root, packageDir);
 }
 
 /**
- * A key for every pinned tool the adapter drives; each is also a compat.json key. null = not installed / unreadable.
+ * A key for every pinned tool the adapter drives; each is also a compat.json key. A tool izzy-ds can explain is a refusal
+ * (ToolRefusals, thrown with the versions it does know), so the developer is told what is missing and how to fix it where
+ * a null reads only "not installed": no JDK, a JDK of another major, a JDK the repository chose and nobody trusted yet, and
+ * the detekt files not fetched. A refused tool is left out of the versions, so it is not also reported missing.
  * Only the kit's own tools and copied files: the fetched detekt JARs, the kit catalog izzy-ds renders into .izzy-ds/android,
  * and the JDK the detekt launch runs on. Never a version the project chose: the project's Gradle wrapper is its own (the
  * install accepts every Android Gradle plugin from 9.2.0 and never touches the wrapper), and a Gradle that can't build
@@ -72,32 +89,55 @@ async function verifiedVersion(tools: ExternalTool[], env: NodeJS.ProcessEnv): P
 export async function androidToolVersions(
   root: string,
   // `trusted`: the caller's trust check (trustExecutables, Task 8) for a launcher the repository's config named; without
-  // one, that launcher is never run and java reads null.
+  // one, that launcher is never run and java is refused as untrusted.
   deps: { env?: NodeJS.ProcessEnv; run?: Runner; trusted?: (candidate: JavaCandidate) => Promise<boolean> } = {},
 ): Promise<Record<string, string | null>> {
   const env = deps.env ?? process.env;
   const run = deps.run ?? runProcess;
   const options = await optionsAt(root);
+  const refusals = new Map<string, string>();
+  const cli = await cliAt(root);
 
+  // java: the pinned major, or the one refusal that says what to change
+  const pinnedJava = (await loadCompat()).tools['java'];
+  let java: string | null = null;
   const candidate = locateJava(options, env);
-  const cleared = 'problem' in candidate ? null : candidate.source !== 'config' || ((await deps.trusted?.(candidate)) ?? false) ? candidate : null;
-  const java = cleared === null ? { problem: 'not run' } : await probeJava(cleared, env, run);
+  if ('problem' in candidate) refusals.set('java', candidate.problem);
+  else if (candidate.source === 'config' && !((await deps.trusted?.(candidate)) ?? false)) {
+    refusals.set('java', `platforms.android.options.javaHome names ${candidate.bin}, which the repository chose, so izzy-ds does not run it until it is trusted: ask the developer to run ${cli} trust in a terminal, or remove javaHome and use JAVA_HOME or a JDK ${pinnedJava ?? ''} on PATH`.replace('  ', ' '));
+  } else {
+    const probed = await probeJava(candidate, env, run);
+    if ('problem' in probed) refusals.set('java', probed.problem);
+    else if (pinnedJava !== undefined && String(probed.major) !== pinnedJava) {
+      refusals.set('java', `java ${probed.major} is installed (${probed.bin}), compat.json requires ${pinnedJava}: install JDK ${pinnedJava} and point JAVA_HOME or platforms.android.options.javaHome at it`);
+    } else java = String(probed.major);
+  }
+
   const catalogText = await readOrNull(root, `${KIT_DIR}/gradle/libs.versions.toml`);
   const catalog = catalogText === null ? {} : parseVersionCatalog(catalogText);
   const fromCatalog = (key: string): string | null => (Object.hasOwn(catalog, key) ? catalog[key]! : null);
 
-  const out: Record<string, string | null> = {
-    java: 'major' in java ? String(java.major) : null,
-    detekt: await verifiedVersion(pin('detekt-cli', 'v1'), env),
-    'detekt-2': await verifiedVersion(pin('detekt-cli', 'v2'), env),
+  const out: Record<string, string | null> = {};
+  if (java !== null) out['java'] = java;
+  // the fetched files: one short instruction, the same for each engine
+  const fetched = async (key: string, tools: ExternalTool[]) => {
+    const v = await verifiedVersion(tools, env);
+    if ('version' in v) out[key] = v.version;
+    else {
+      const why = v.problem === 'missing' ? 'is not fetched' : `has a cached file that is not the pinned one (${v.problem})`;
+      refusals.set(key, `${key} ${why}; run ${cli} tools fetch android`);
+    }
   };
+  await fetched('detekt', pin('detekt-cli', 'v1'));
+  await fetched('detekt-2', pin('detekt-cli', 'v2'));
   for (const key of ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api']) {
     out[key] = fromCatalog(key);
   }
   if (options.composeRules) {
-    out['compose-rules'] = await verifiedVersion([...pin('compose-rules-detekt', 'v1'), ...pin('compose-rules-common-detekt', 'v1')], env);
-    out['compose-rules-2'] = await verifiedVersion([...pin('compose-rules-detekt', 'v2'), ...pin('compose-rules-common-detekt', 'v2')], env);
+    await fetched('compose-rules', [...pin('compose-rules-detekt', 'v1'), ...pin('compose-rules-common-detekt', 'v1')]);
+    await fetched('compose-rules-2', [...pin('compose-rules-detekt', 'v2'), ...pin('compose-rules-common-detekt', 'v2')]);
   }
   if (options.composeLints) out['compose-lint-checks'] = fromCatalog('compose-lint-checks');
+  if (refusals.size > 0) throw new ToolRefusals(out, refusals);
   return out;
 }

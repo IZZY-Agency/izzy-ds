@@ -6,6 +6,7 @@ import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { compareCompat } from '../../../src/check/run.js';
 import { androidTrustExecutables } from '../../../src/adapters/android/trust.js';
 import { adapters } from '../../../src/adapters/index.js';
+import { ToolRefusals } from '../../../src/check/tool-refusals.js';
 import { loadCompat } from '../../../src/core/compat.js';
 import { parseConfig } from '../../../src/core/config.js';
 import { trustExecutables } from '../../../src/core/trust-executables.js';
@@ -54,7 +55,14 @@ describe('the android adapter', () => {
 
   it('every key toolVersions returns is pinned in the shipped compat.json (an unpinned key stops the platform)', async () => {
     write('.izzy-ds/config.json', config({ composeRules: true, composeLints: true }));
-    const keys = Object.keys(await androidAdapter.toolVersions(tmp));
+    // nothing is fetched and the JDK is whatever this machine has: a refusal names its tool as a key of its own
+    const keys = await androidAdapter.toolVersions(tmp).then(
+      (v) => Object.keys(v),
+      (e: unknown) => {
+        if (!(e instanceof ToolRefusals)) throw e;
+        return [...Object.keys(e.versions), ...e.refusals.keys()];
+      },
+    );
     expect(keys.length).toBeGreaterThan(0);
     const pinned = (await loadCompat()).tools;
     expect(keys.filter((k) => !Object.hasOwn(pinned, k))).toEqual([]);

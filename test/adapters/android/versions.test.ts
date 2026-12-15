@@ -3,6 +3,7 @@ import { tempDir } from '../../helpers/temp.js';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner } from '../../../src/adapters/android/exec.js';
+import { ToolRefusals } from '../../../src/check/tool-refusals.js';
 import { javaLauncherName } from '../../../src/adapters/android/java.js';
 import { androidToolVersions, KIT_DIR, parseVersionCatalog } from '../../../src/adapters/android/versions.js';
 
@@ -54,6 +55,15 @@ const CONFIG = (options: Record<string, unknown>) => ({
 const noJava: Runner = async () => {
   throw Object.assign(new Error('spawn java ENOENT'), { code: 'ENOENT' });
 };
+/** What androidToolVersions says: the versions it knows, and the tools it refuses (a ToolRefusals) with their messages. */
+async function seen(root: string, d: Parameters<typeof androidToolVersions>[1]): Promise<{ versions: Record<string, string | null>; refusals: Map<string, string> }> {
+  try {
+    return { versions: await androidToolVersions(root, d), refusals: new Map() };
+  } catch (err) {
+    if (!(err instanceof ToolRefusals)) throw err;
+    return { versions: { ...err.versions }, refusals: new Map(err.refusals) };
+  }
+}
 const deps = () => ({ env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), PATH: join(tmp, 'nothing') }, run: noJava });
 
 describe('parseVersionCatalog', () => {
@@ -71,12 +81,10 @@ describe('parseVersionCatalog', () => {
 });
 
 describe('androidToolVersions', () => {
-  it('reports the kit catalog versions, null for what is not installed', async () => {
+  it('with no JDK and nothing fetched: the catalog versions, and a refusal for each of java, detekt and detekt-2 that says how to fix it', async () => {
     project(true);
-    expect(await androidToolVersions(tmp, deps())).toEqual({
-      java: null,
-      detekt: null,
-      'detekt-2': null,
+    const { versions, refusals } = await seen(tmp, deps());
+    expect(versions).toEqual({
       roborazzi: '1.77.0',
       robolectric: '4.17',
       'accessibility-test-framework': '4.1.1',
@@ -84,55 +92,82 @@ describe('androidToolVersions', () => {
       kotlin: '2.4.21',
       'android-gradle-plugin-api': '9.4.1',
     });
+    expect([...refusals.keys()].sort()).toEqual(['detekt', 'detekt-2', 'java']);
+    expect(refusals.get('java')).toMatch(/no java found/);
+    expect(refusals.get('java')).toMatch(/JAVA_HOME/);
+    expect(refusals.get('java')).toMatch(/platforms\.android\.options\.javaHome/);
+    // one short instruction, the same for both engines
+    for (const tool of ['detekt', 'detekt-2']) {
+      expect(refusals.get(tool)).toMatch(/is not fetched; run .*izzy-ds.* tools fetch android$/);
+    }
+    expect(refusals.get('detekt')!.replace('detekt-2', 'detekt')).toContain('detekt');
   });
 
   it("never reports the project's own Gradle: a 9.5.0 wrapper, a 9.7.1 one or none give no gradle key (Task 11 ruling)", async () => {
     project(false);
-    expect(Object.keys(await androidToolVersions(tmp, deps()))).not.toContain('gradle');
+    expect(Object.keys((await seen(tmp, deps())).versions)).not.toContain('gradle');
     write('android/gradle/wrapper/gradle-wrapper.properties', WRAPPER.replace('9.7.1', '9.5.0'));
-    expect(Object.keys(await androidToolVersions(tmp, deps()))).not.toContain('gradle');
+    expect(Object.keys((await seen(tmp, deps())).versions)).not.toContain('gradle');
     write('android/gradle/wrapper/gradle-wrapper.properties', WRAPPER);
-    expect(Object.keys(await androidToolVersions(tmp, deps()))).not.toContain('gradle');
+    expect(Object.keys((await seen(tmp, deps())).versions)).not.toContain('gradle');
   });
 
   it('a missing catalog nulls its keys', async () => {
     project(false);
     rmSync(join(tmp, KIT_DIR), { recursive: true });
-    const v = await androidToolVersions(tmp, deps());
+    const v = (await seen(tmp, deps())).versions;
     expect(v.roborazzi).toBeNull();
     expect(v.kotlin).toBeNull();
   });
 
-  it('adds the compose keys only when enabled, and java from the resolver', async () => {
-    project(true, { composeRules: true, composeLints: true });
-    const home = join(tmp, 'jdk');
+  const jdk = (name: string) => {
+    const home = join(tmp, name);
     mkdirSync(join(home, 'bin'), { recursive: true });
     writeFileSync(join(home, 'bin', javaLauncherName()), '');
     chmodSync(join(home, 'bin', javaLauncherName()), 0o755);
-    const run: Runner = async () => ({ code: 0, stdout: '', stderr: 'openjdk version "21.0.5"', timedOut: false });
-    const v = await androidToolVersions(tmp, { env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), IZZY_DS_JAVA_HOME: home }, run });
+    return home;
+  };
+  const jdkSays = (version: string): Runner => async () => ({ code: 0, stdout: '', stderr: `openjdk version "${version}"`, timedOut: false });
+
+  it('adds the compose keys only when enabled, and java from the resolver', async () => {
+    project(true, { composeRules: true, composeLints: true });
+    const { versions: v, refusals } = await seen(tmp, { env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), IZZY_DS_JAVA_HOME: jdk('jdk') }, run: jdkSays('21.0.5') });
     expect(v.java).toBe('21');
-    expect(Object.keys(v)).toEqual(expect.arrayContaining(['compose-rules', 'compose-rules-2', 'compose-lint-checks']));
-    expect(v['compose-rules']).toBeNull();
+    expect(Object.keys(v)).toEqual(expect.arrayContaining(['java', 'compose-lint-checks']));
+    expect([...refusals.keys()].sort()).toEqual(['compose-rules', 'compose-rules-2', 'detekt', 'detekt-2']);
+    expect(refusals.get('compose-rules')).toMatch(/is not fetched; run .* tools fetch android$/);
     expect(v['compose-lint-checks']).toBeNull(); // not in this catalog
   });
 
-  it('never runs a launcher the repository config names unless the caller trusts it (A02)', async () => {
-    const home = join(tmp, 'cfgjdk');
-    mkdirSync(join(home, 'bin'), { recursive: true });
-    writeFileSync(join(home, 'bin', javaLauncherName()), '');
-    chmodSync(join(home, 'bin', javaLauncherName()), 0o755);
+  it('a JDK of another major is the java refusal: what it found, what is needed, how to point at one', async () => {
+    project(true);
+    const { versions, refusals } = await seen(tmp, { env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), IZZY_DS_JAVA_HOME: jdk('jdk17') }, run: jdkSays('17.0.9') });
+    expect(Object.keys(versions)).not.toContain('java');
+    const text = refusals.get('java')!;
+    expect(text).toContain('17');
+    expect(text).toContain('21');
+    expect(text).toMatch(/JAVA_HOME/);
+    expect(text).toMatch(/javaHome/);
+  });
+
+  it('never runs a launcher the repository config names unless the caller trusts it (A02); the refusal says to trust it', async () => {
+    const home = jdk('cfgjdk');
     project(true, { javaHome: home });
     const calls: string[] = [];
-    const run: Runner = async (cmd) => {
+    const run: Runner = async (cmd, args, o) => {
       calls.push(cmd);
-      return { code: 0, stdout: '', stderr: 'openjdk version "21.0.5"', timedOut: false };
+      return jdkSays('21.0.5')(cmd, args, o);
     };
     const env = { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache') };
-    expect((await androidToolVersions(tmp, { env, run })).java).toBeNull();
-    expect((await androidToolVersions(tmp, { env, run, trusted: async () => false })).java).toBeNull();
+    for (const d of [{ env, run }, { env, run, trusted: async () => false }]) {
+      const { versions, refusals } = await seen(tmp, d);
+      expect(Object.keys(versions)).not.toContain('java');
+      const text = refusals.get('java')!;
+      expect(text).toMatch(/javaHome/);
+      expect(text).toMatch(/trust/);
+    }
     expect(calls).toEqual([]);
-    expect((await androidToolVersions(tmp, { env, run, trusted: async () => true })).java).toBe('21');
+    expect((await seen(tmp, { env, run, trusted: async () => true })).versions.java).toBe('21');
     expect(calls).toHaveLength(1);
   });
 });
