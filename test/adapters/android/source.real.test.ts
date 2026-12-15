@@ -1,9 +1,7 @@
 // The source stage with the real pinned detekt engines (Plan 6 Task 8): runAndroidSource through the real runProcess,
 // on a copy of the real fixture repo (test/fixtures/android/reports/real/repo), so the arguments, exit codes and report
-// paths are proven on the tools themselves. It is skipped, with the reason in its name, only where no JDK is set
-// (IZZY_DS_JAVA_HOME or JAVA_HOME) or a pinned tool is not in the cache (`izzy-ds tools fetch android --all`); a JDK
-// that is not 21 or a cached tool that is not the pinned file FAILS the suite with the reason (E13 of PR #123). CI has
-// no Java, so it is skipped there.
+// paths are proven on the tools themselves. When it runs, skips or fails is real-readiness.ts (E13, G11 of PR #123): a
+// pinned tool not in the cache (`izzy-ds tools fetch android --all`) skips it whatever JDK is set.
 // The rules JAR here is a stub holding only the kit's config keys: no rules and no analysed-files listener, so it shows
 // on the real engines that a run whose rules JAR did not report the files it analysed proves nothing for any file (S01
 // of PR #108). The kit's real JARs on both engines are test/adapters/android/detekt.real.test.ts. Lint needs a real
@@ -13,31 +11,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runProcess, type Runner } from '../../../src/adapters/android/exec.js';
-import { locateJava, probeJava } from '../../../src/adapters/android/java.js';
 import { androidOptionsSchema } from '../../../src/adapters/android/options.js';
 import { runAndroidSource } from '../../../src/adapters/android/source.js';
-import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath } from '../../../src/adapters/android/tools.js';
 import type { Registry } from '../../../src/core/registry.js';
 import type { CheckUnitResult } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureRoles } from './fixtures.js';
+import { judgeReadiness, realArtifacts } from './real-readiness.js';
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/android/reports/real/repo', import.meta.url));
 
-async function readiness(): Promise<{ java: string } | { skip: string } | { fail: string }> {
-  const env = { ...process.env, PATH: '' }; // only an explicitly set JDK, never whatever is on PATH
-  const candidate = locateJava(androidOptionsSchema.parse({}), env);
-  if ('problem' in candidate) return { skip: `no JDK 21 set in IZZY_DS_JAVA_HOME or JAVA_HOME (${candidate.problem})` };
-  const java = await probeJava(candidate, env, runProcess);
-  if ('problem' in java) return { fail: `the JDK set is not usable: ${java.problem}` };
-  for (const t of ANDROID_EXTERNAL_TOOLS) {
-    const state = await verifiedToolPath(t, process.env);
-    if ('problem' in state && state.problem === 'missing') return { skip: `${t.id} ${t.version} is not in the tools cache; run izzy-ds tools fetch android --all` };
-    if ('problem' in state) return { fail: `${t.id} ${t.version} in the tools cache is not the pinned file (${state.problem}: ${state.path}); run izzy-ds tools fetch android --all` };
-  }
-  return { java: java.bin };
-}
-const ready = await readiness();
+const ready = await judgeReadiness(realArtifacts(process.env, false), process.env, runProcess);
 const title = 'skip' in ready ? `runAndroidSource on the real detekt engines (skipped: ${ready.skip})` : 'runAndroidSource on the real detekt engines';
 
 // present but not right: one failing test with the reason, never a skip
