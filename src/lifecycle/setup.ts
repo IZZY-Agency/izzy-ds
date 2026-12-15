@@ -653,6 +653,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
 
   // 4. the adapters' install steps; their config patches are folded into step 1's config (a re-run's into `config` alone)
   const installNext: string[] = [];
+  // review H19: the adapters' runs marked afterBuild, in the adapter's order and the adapters' order, for step 10
+  const afterBuild: PlanStep[] = [];
   let rerunText = configStep === null ? await readTextOptional(root, CONFIG_PATH) : null;
   for (const p of chosen) {
     const adapter = deps.adapters.find((a) => a.platform === p);
@@ -665,6 +667,14 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       throw e;
     }
     for (const s of planned) {
+      if (s.kind === 'run' && s.afterBuild !== undefined) {
+        // the mark is the planner's to read: the plan holds the run without it (its schema is strict). A consumer plans no
+        // build, so its marked run keeps its place
+        const { afterBuild: _mark, ...run } = s;
+        if (consumer) steps.push(run);
+        else afterBuild.push(run);
+        continue;
+      }
       if (s.kind !== 'set-platform-config') {
         steps.push(s);
         continue;
@@ -736,6 +746,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     // the build the apply runs deletes only what this plan names (Codex re-check R4-5, cross item c/1) and writes outside
     // tokens-dist/ only what it names (Codex re-check 4 T3-6, T4-2)
     steps.push({ kind: 'run', command: [...BUILD, onlyDeleteArg(deletes), onlyWriteArg(writes)], description });
+    // review H19: an adapter's run that reads the build's outputs (iOS resolves the generated tokens package) comes after it
+    steps.push(...afterBuild);
   }
 
   const next = [

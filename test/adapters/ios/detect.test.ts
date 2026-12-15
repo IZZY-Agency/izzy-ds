@@ -72,6 +72,10 @@ describe('detectIos', () => {
     expect(await detectIos(withPbxproj((t) => t.replaceAll('SDKROOT = iphoneos;', line)))).toBe(true);
   });
 
+  it('H15: SDKROOT = auto with only iphonesimulator in SUPPORTED_PLATFORMS is iOS (the rule install uses too)', async () => {
+    expect(await detectIos(withPbxproj((t) => t.replaceAll('SDKROOT = iphoneos;', 'SDKROOT = auto;\n\t\t\t\tSUPPORTED_PLATFORMS = iphonesimulator;')))).toBe(true);
+  });
+
   it('SDKROOT = auto with only macosx in SUPPORTED_PLATFORMS is not', async () => {
     expect(await detectIos(withPbxproj((t) => t.replaceAll('SDKROOT = iphoneos;', 'SDKROOT = auto;\n\t\t\t\tSUPPORTED_PLATFORMS = macosx;')))).toBe(false);
   });

@@ -71,7 +71,17 @@ export type PlanStep =
   // e.g. AGENTS.md, CODEOWNERS
   | { kind: 'managed-block'; path: string; marker: string; block: string }
   // e.g. ['npx','impeccable@4.7.0','install','-y','--providers=claude,codex','--scope=project']
-  | { kind: 'run'; command: string[]; description: string }
+  | {
+      kind: 'run';
+      command: string[];
+      description: string;
+      // review H19: set by an adapter's installSteps on a run that needs the home's build outputs (iOS's xcodebuild
+      // -resolvePackageDependencies reads the generated tokens package). A planner consumes it and never writes it into
+      // the plan: setup carries a marked run out right after a home's build run (the adapter's order, then the adapters'
+      // order) and leaves it in place in a consumer, which plans no build; a planner with no build run only drops it.
+      // An unmarked run (the web adapter's package-manager install) keeps its place in the adapter's list.
+      afterBuild?: true;
+    }
   // Plan 3 merges the patch into .izzy-ds/config.json platforms.<platform>, validating `options` with that adapter's optionsSchema
   | {
       kind: 'set-platform-config';

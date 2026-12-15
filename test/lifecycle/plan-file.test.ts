@@ -275,6 +275,23 @@ describe('renderPlanDiff', () => {
     await expect(readTextSafe(root, PLAN_DIFF_PATH)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  // Review L05 (a): each argument of a run is shown so its limits can be read. One the allowlist's characters cover
+  // ([A-Za-z0-9@._/:=,+-]) is shown as it is, so no allowlisted command's preview changes; any other is a shell word.
+  // The Xcode names are test inputs.
+  it('shows a run argument with a space as one quoted word, and the others as they are', async () => {
+    const plan = basePlan([
+      { kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-project', 'My App.xcodeproj'], description: 'resolve' },
+      { kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-workspace', 'App.xcworkspace', '-scheme', 'My Scheme'], description: 'resolve' },
+      { kind: 'run', command: ['izzy-ds', 'build', '--only-delete=tokens-dist/css/a.css,tokens-dist/css/b.css'], description: 'build' },
+      { kind: 'run', command: ['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude,codex', '--scope=project'], description: 'impeccable' },
+    ]);
+    const out = await renderPlanDiff(root, plan);
+    expect(out).toContain("$ xcodebuild -resolvePackageDependencies -project 'My App.xcodeproj'\n");
+    expect(out).toContain("$ xcodebuild -resolvePackageDependencies -workspace App.xcworkspace -scheme 'My Scheme'\n");
+    expect(out).toContain('$ izzy-ds build --only-delete=tokens-dist/css/a.css,tokens-dist/css/b.css\n');
+    expect(out).toContain('$ npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project\n');
+  });
+
   it('escapes control and bidi characters everywhere, one per line', async () => {
     const plan = withDigest({
       ...basePlan([
@@ -291,7 +308,9 @@ describe('renderPlanDiff', () => {
     // eslint-disable-next-line no-control-regex
     expect(out).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
     expect(out).toContain('a\\u001b[2Jb\\u000dc\\u202ed');
-    expect(out).toContain('$ echo x\\u001b[1Ay\\u202ez\\u000dw');
+    // review L05: an argument the run allowlist's characters don't cover is one shell word (shellWord), each unsafe
+    // character as its printf bytes, so the raw escape never reaches the output (asserted above) and the word stays one
+    expect(out).toContain(`$ echo 'x'"$(printf '\\033')"'[1Ay'"$(printf '\\342\\200\\256')"'z'"$(printf '\\015')"'w'`);
     expect(out).toContain('n\\u001b[2J');
     expect(out).toContain('go\\u202e');
     expect(out).toContain('cmd\\u000dx\\u202e');

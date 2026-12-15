@@ -99,7 +99,7 @@ describe('assertRunAllowed', () => {
     ok(['izzy-ds', 'tools', 'fetch', 'ios', '--root', 'apps/ios', '--all'], null);
     ok(['swift', 'package', '--package-path', '.izzy-ds/ios/tools', 'resolve'], null);
     ok(['xcodebuild', '-resolvePackageDependencies', '-project', 'ios/App.xcodeproj'], null);
-    ok(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/App.xcworkspace'], null);
+    ok(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/App.xcworkspace', '-scheme', 'App'], null); // review L04
     ok(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude', '--scope=project'], 'pnpm');
     ok(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude,codex,cursor', '--scope=project'], 'npm');
   });
@@ -146,6 +146,7 @@ describe('assertRunAllowed', () => {
       refused(['xcodebuild', '-resolvePackageDependencies', '-project', p], null);
     }
     refused(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/App.xcodeproj'], null);
+    refused(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/App.xcworkspace'], null); // review L04: xcodebuild needs a scheme
     refused(['xcodebuild', '-resolvePackageDependencies', '-project', 'ios/App.xcodeproj', '-skipPackagePluginValidation'], null);
     refused(['xcodebuild', 'build', '-project', 'ios/App.xcodeproj'], null);
     refused(['npm', 'install', 'a&b'], 'npm');

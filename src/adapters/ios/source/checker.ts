@@ -73,9 +73,9 @@ const firstLine = (s: string): string | undefined => {
 /**
  * Runs `<checker> <sub> <args…>` with `input` on stdin and returns its stdout parsed as JSON. Exit 2, any other non-zero
  * code, a signal, a timeout, an overflow or stdout that is not JSON → IosToolError('checker', …), whose message carries
- * the checker's first stderr line. Tasks 9 (`scan`) and 10 (`entry`) use it too.
+ * the checker's first stderr line. Tasks 9 (`scan`) and 10 (`entry`, `registry`) use it too.
  */
-export async function spawnChecker(sub: 'check' | 'scan' | 'entry', args: string[], deps: IosDeps, cwd: string, input?: string): Promise<unknown> {
+export async function spawnChecker(sub: 'check' | 'scan' | 'entry' | 'registry', args: string[], deps: IosDeps, cwd: string, input?: string): Promise<unknown> {
   const bin = await resolveChecker(deps);
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(deps.env)) if (v !== undefined) env[k] = v;

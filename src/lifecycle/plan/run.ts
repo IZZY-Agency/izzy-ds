@@ -12,6 +12,8 @@ import path from 'node:path';
 import spawn from 'cross-spawn';
 import { GitError, committedPath, trackedNodeModulesSync, untrackWayOut, type TrackedEntry } from '../../check/git.js';
 import type { Compat } from '../../core/compat.js';
+import { invisibleCodePoint } from '../../core/invisible.js';
+import { SAFE_ARG } from '../shell.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
 import { packageRoot } from '../../core/package-root.js';
 import { isRepoPath } from '../../core/safe-fs.js';
@@ -72,7 +74,7 @@ export const PM_COMMANDS: Readonly<Record<PackageManager, PmCommands>> = Object.
 // No argument can carry shell syntax, even where cross-spawn routes a Windows `.cmd` shim through cmd.exe. A packageDir
 // argument (`--prefix <packageDir>`, `-C`, `--cwd`) passes it too: every lifecycle command gates packageDir through
 // detect.ts's safePackageDir before it plans, whose characters SAFE_ARG takes, so the two agree.
-const SAFE_ARG = /^[A-Za-z0-9@._/:=,+-]+$/;
+// SAFE_ARG (shell.ts) is its one definition; the plan's preview shows an argument it takes as it is (review L05).
 const PLATFORMS: readonly string[] = ['web', 'ios', 'android'];
 const PROVIDERS: readonly string[] = ['claude', 'codex', 'cursor'];
 const IOS_KIT = '.izzy-ds/ios/';
@@ -142,7 +144,11 @@ const relativeArg = (p: string | undefined): p is string => p !== undefined && i
 // Why `argv` isn't on the allowlist, or null when it is.
 function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager | null, packageDir: string): string | null {
   if (argv.length === 0) return 'an empty command';
-  const unsafe = argv.find((a) => !SAFE_ARG.test(a));
+  // Review H20: the container of `xcodebuild -resolvePackageDependencies` is judged below as a typed repo-relative path
+  // (spaces and non-ASCII letters are ordinary in an Xcode project's name), and so is a workspace's scheme (review L04);
+  // every other argument stays in SAFE_ARG.
+  const typed = argv[0] !== 'xcodebuild' ? [] : argv.length === 4 ? [3] : argv.length === 6 ? [3, 5] : [];
+  const unsafe = argv.find((a, i) => !typed.includes(i) && !SAFE_ARG.test(a));
   if (unsafe !== undefined) return `the argument ${JSON.stringify(unsafe)} holds a character outside [A-Za-z0-9@._/:=,+-]`;
   const [bin, ...rest] = argv;
 
@@ -191,13 +197,28 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
   }
 
   if (bin === 'xcodebuild') {
-    const [action, flag, target] = rest;
-    if (rest.length === 3 && action === '-resolvePackageDependencies' && (flag === '-project' || flag === '-workspace')) {
-      const ext = flag === '-project' ? '.xcodeproj' : '.xcworkspace';
-      if (relativeArg(target) && target.endsWith(ext)) return null;
-      return `${flag} takes a repo-relative path ending in ${ext}, not ${JSON.stringify(target)}`;
+    // Review L04: xcodebuild takes a workspace only with a scheme (Xcode 27.0 exits 64 without one), so the workspace form
+    // is exactly `-workspace <path> -scheme <scheme>`, and the project form takes none.
+    const [action, flag, target, schemeFlag, scheme] = rest;
+    const project = rest.length === 3 && flag === '-project';
+    const workspace = rest.length === 5 && flag === '-workspace' && schemeFlag === '-scheme';
+    if (action !== '-resolvePackageDependencies' || (!project && !workspace)) {
+      return 'xcodebuild runs only -resolvePackageDependencies -project <…>.xcodeproj or -workspace <…>.xcworkspace -scheme <scheme>';
     }
-    return 'xcodebuild runs only -resolvePackageDependencies -project <…>.xcodeproj or -workspace <…>.xcworkspace';
+    // Review L05: the typed operands hold no character a reader of the plan can't see or tell from a space (asked first,
+    // so the refusal names the code point)
+    const hidden = (what: string, value: string | undefined) => {
+      const code = value === undefined ? undefined : invisibleCodePoint(value);
+      return code === undefined ? null : `${what} ${JSON.stringify(value)} holds ${code}, a character a reader can't see or tell from a space`;
+    };
+    const unseen = hidden(flag, target) ?? (workspace ? hidden('-scheme', scheme) : null);
+    if (unseen !== null) return unseen;
+    const ext = project ? '.xcodeproj' : '.xcworkspace';
+    if (!relativeArg(target) || !target.endsWith(ext)) return `${flag} takes a repo-relative path ending in ${ext}, not ${JSON.stringify(target)}`;
+    if (workspace && (scheme === undefined || scheme === '' || scheme.startsWith('-'))) {
+      return `-scheme takes a scheme's name (not empty, not starting with "-"), not ${JSON.stringify(scheme ?? '')}`;
+    }
+    return null;
   }
 
   if (bin === 'npx') {
