@@ -192,10 +192,10 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
       const root = copyFixture();
       edit(root, SETTINGS, (s) => `${s}val broken = "never closed\n`);
       expect(await refusal(root)).toMatch(/android\/settings\.gradle\.kts[^]*line \d+/);
-      const groovy = copyFixture();
-      write(groovy, 'android/settings.gradle', "pluginManagement { }\ndef half = 4 / 2\ninclude ':app'\n");
-      write(groovy, SETTINGS, '');
-      expect(await refusal(groovy)).toMatch(/settings\.gradle/);
+      // a Groovy-only project (review M21): the slash's own message, not the two-settings-files refusal
+      const groovy = copyFixture(GROOVY_FIXTURE);
+      edit(groovy, 'android/settings.gradle', (t) => t.replace("include ':app'", "def half = 4 / 2\ninclude ':app'"));
+      expect(await refusal(groovy)).toMatch(/android\/settings\.gradle, line \d+: a "\/" outside a comment or string[^]*slashy string/);
     });
   });
 

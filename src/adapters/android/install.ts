@@ -1,5 +1,7 @@
-// The Android install steps (Plan 6 Task 11): what `izzy-ds init` and `adopt` plan for a Jetpack Compose project. Pure: it
-// reads the project and the kit, and never writes; Plan 3 applies the steps. In order:
+// The Android install steps (Plan 6 Task 11) for a Jetpack Compose project. Callers, once registered: setup
+// (src/lifecycle/setup.ts, for `izzy-ds init` and `adopt`) and `update` (src/lifecycle/update.ts, with mode 'adopt'); the
+// adopt levels (src/lifecycle/adopt/levels.ts) call only the iOS adapter's, and `sync` plans none. Pure: it reads the
+// project and the kit, and never writes; Plan 3 applies the steps. In order:
 //   1. the kit's files at .izzy-ds/android (owner kit), and the kit's version catalog rendered from compat.json.
 //   2. an edit of the settings file: `includeBuild("<rel>/.izzy-ds/android")` as the first line of pluginManagement.
 //   3. an edit of the module's build file: the plugin, the `izzyDs { }` block, the instrumented tests' Compose BOM.
@@ -387,7 +389,12 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const m = globDir;
   const existing = config.platforms.android;
   const union = (prior: string[] | undefined, added: string[]) => [...new Set([...(prior ?? []), ...added])];
-  const next = [...versions.next, ...variantNext, ...plan.next, ...galleryNext];
+  // a JDK path in the shared config: the CI runner (the workflow sets up Temurin 21) has none there
+  const javaNext =
+    typeof raw.javaHome === 'string'
+      ? [`platforms.android.options.javaHome is ${JSON.stringify(raw.javaHome)} in .izzy-ds/config.json, which every machine shares: the CI runner has no JDK at that path (the workflow sets up Temurin 21), so the checks fail there. Remove javaHome from the config and set IZZY_DS_JAVA_HOME (or JAVA_HOME) to that JDK on your own machine instead.`]
+      : [];
+  const next = [...versions.next, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
   steps.push({
     kind: 'set-platform-config',
     platform: 'android',
