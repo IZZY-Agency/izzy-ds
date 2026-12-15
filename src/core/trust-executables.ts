@@ -13,8 +13,11 @@ export interface TrustedExecutable {
  * snapshot records each by its digest and by the real path it resolves to, so an edited helper or a link moved to an
  * identical file elsewhere is a difference. A launch whose inputs a resolver can't list completely must not be offered
  * at all (no resolver returns part of a launch). Which files a real launcher reads is Plans 5 and 6's to state.
+ * `pkgRoot` is the izzy-ds package the trust store resolved and hashes (the project's installed copy, or the one it was
+ * given): a resolver uses it for every file of the izzy-ds package it names, never the running CLI's own package, so
+ * one snapshot never mixes two installations (review codex-1 R06).
  */
-export type TrustExecutableResolver = (root: string, config: Config) => Promise<TrustedExecutable[]>;
+export type TrustExecutableResolver = (root: string, config: Config, pkgRoot: string) => Promise<TrustedExecutable[]>;
 
 // The fifth registry: Plans 5 and 6 append; Plan 3's trust store and hook read it.
 export const trustExecutables: TrustExecutableResolver[] = [iosTrustExecutables];

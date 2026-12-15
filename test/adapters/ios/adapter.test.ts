@@ -11,7 +11,7 @@ import { iosOptionsSchema, iosOutputOptionsSchema, type IosOptions } from '../..
 import { scanIos } from '../../../src/adapters/ios/scan.js';
 import { SWIFTLINT_BIN, SWIFTLINT_SHA256 } from '../../../src/adapters/ios/toolchain.js';
 import { iosTokenOutput } from '../../../src/adapters/ios/tokens/output.js';
-import { iosTrustExecutables, makeIosTrust } from '../../../src/adapters/ios/trust.js';
+import { iosTrustExecutables } from '../../../src/adapters/ios/trust.js';
 import { prepareAdapters } from '../../../src/check/prepare.js';
 import { ToolRefusals } from '../../../src/check/tool-refusals.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -140,11 +140,12 @@ describe('iosAdapter', () => {
   });
 });
 
-describe('makeIosTrust', () => {
+// review codex-1 R06: the package root is the one the trust store resolved (its third argument), never the running CLI's
+describe('iosTrustExecutables', () => {
   it('names the pinned SwiftLint, the checker and the rules it reads, each with its digest', async () => {
     const pkg = pkgRoot({});
     const root = tempDir('ios-trust-root-');
-    expect(await makeIosTrust(pkg.root)(root, iosConfig())).toEqual([
+    expect(await iosTrustExecutables(root, iosConfig(), pkg.root)).toEqual([
       { path: path.join(root, ...SWIFTLINT_BIN.split('/')), expected: `sha256:${SWIFTLINT_SHA256}` },
       { path: path.join(pkg.root, 'native-dist/ios/izzy-ds-swift-check'), expected: pkg.checker },
       { path: path.join(pkg.root, 'native-dist/ios/rules.json'), expected: pkg.rules },
@@ -154,12 +155,12 @@ describe('makeIosTrust', () => {
   it('names only SwiftLint when the manifest lacks the checker or its rules, or there is none (a dev checkout)', async () => {
     const root = tempDir('ios-trust-root-');
     const swiftlint = [{ path: path.join(root, ...SWIFTLINT_BIN.split('/')), expected: `sha256:${SWIFTLINT_SHA256}` }];
-    expect(await makeIosTrust(pkgRoot({ 'native-dist/ios/izzy-ds-swift-check': '' }).root)(root, iosConfig())).toEqual(swiftlint);
-    expect(await makeIosTrust(pkgRoot({ 'native-dist/ios/rules.json': '' }).root)(root, iosConfig())).toEqual(swiftlint);
-    expect(await makeIosTrust(pkgRoot(null).root)(root, iosConfig())).toEqual(swiftlint);
+    expect(await iosTrustExecutables(root, iosConfig(), pkgRoot({ 'native-dist/ios/izzy-ds-swift-check': '' }).root)).toEqual(swiftlint);
+    expect(await iosTrustExecutables(root, iosConfig(), pkgRoot({ 'native-dist/ios/rules.json': '' }).root)).toEqual(swiftlint);
+    expect(await iosTrustExecutables(root, iosConfig(), pkgRoot(null).root)).toEqual(swiftlint);
   });
 
   it('names nothing for a project without platforms.ios', async () => {
-    expect(await makeIosTrust(pkgRoot({}).root)(tempDir('ios-trust-root-'), testConfig())).toEqual([]);
+    expect(await iosTrustExecutables(tempDir('ios-trust-root-'), testConfig(), pkgRoot({}).root)).toEqual([]);
   });
 });
