@@ -11,7 +11,7 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.resolve.BindingContext
 
 /**
- * Writes, when detekt 1.23.8 finishes, the files every kit rule was given (see [AnalysedFiles]) to the path in
+ * Writes, when detekt 1.23.8 finishes, the files every kit rule finished (see [AnalysedFiles]) to the path in
  * `IzzyDs.analysedFilesReport`. Loaded from the rules JAR by detekt's `processors` (a FileProcessListener service).
  */
 class AnalysedFilesListener : FileProcessListener {

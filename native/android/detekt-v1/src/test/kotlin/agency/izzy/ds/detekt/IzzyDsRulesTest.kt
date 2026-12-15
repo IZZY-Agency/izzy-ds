@@ -1,5 +1,6 @@
 package agency.izzy.ds.detekt
 
+import agency.izzy.ds.rules.Violation
 import io.gitlab.arturbosch.detekt.api.Config
 import io.gitlab.arturbosch.detekt.api.Detektion
 import io.gitlab.arturbosch.detekt.api.FileProcessListener
@@ -7,17 +8,40 @@ import io.gitlab.arturbosch.detekt.api.RuleSetProvider
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.lint
 import io.github.detekt.test.utils.compileContentForTest
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.ServiceLoader
 import java.util.zip.ZipFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class IzzyDsRulesTest {
     private val ids = listOf("DsTokenUse", "DsRawValue", "DsHardcodedText", "DsUnparsableSource")
+
+    @TempDir
+    lateinit var dir: Path
+
+    private fun listing(): List<String> = Files.list(dir).use { s -> s.map { it.fileName.toString() }.toList() }
+
+    /** A listener writing to `dir/<name>`, started on [files]. */
+    private fun started(files: List<KtFile>, name: String = "x.json"): Pair<AnalysedFilesListener, Path> {
+        val out = dir.resolve(name)
+        val listener = AnalysedFilesListener()
+        listener.init(TestConfig("analysedFilesReport" to out.toString())) // TestConfig.subConfig returns itself
+        listener.onStart(files, BindingContext.EMPTY)
+        return listener to out
+    }
+
+    private fun finish(listener: AnalysedFilesListener, files: List<KtFile>, out: Path): String {
+        files.forEach { listener.onProcessComplete(it, emptyMap(), BindingContext.EMPTY) }
+        listener.onFinish(files, EmptyDetektion, BindingContext.EMPTY)
+        return Files.readString(out)
+    }
 
     @Test
     fun `the provider is found as a service and holds the four rules in order`() {
@@ -43,6 +67,14 @@ class IzzyDsRulesTest {
     }
 
     @Test
+    fun `DsTokenUse refuses a symbol list that is not a list of strings, naming the key`() {
+        for ((key, value) in listOf("registrySymbols" to "DsSpace.inlineMd", "aliasSymbols" to "MaterialTheme.colorScheme.primary", "registrySymbols" to listOf(1))) {
+            val e = assertFailsWith<IllegalStateException>("$key = $value") { DsTokenUse(TestConfig(key to value)).lint("val a = 1 // test input") }
+            assertTrue(e.message!!.contains("IzzyDs.DsTokenUse.$key"), e.message)
+        }
+    }
+
+    @Test
     fun `DsHardcodedText and DsUnparsableSource report through the wrapper`() {
         assertEquals(listOf("DsHardcodedText"), DsHardcodedText(Config.empty).lint("fun A() { Text(\"Hello\") } // test input").map { it.id })
         assertEquals(listOf("DsUnparsableSource"), DsUnparsableSource(Config.empty).lint("fun a( { // test input").map { it.id })
@@ -55,46 +87,63 @@ class IzzyDsRulesTest {
     }
 
     @Test
-    fun `the listener writes only the files every kit rule ran on, to the path in its config`() {
-        val dir = Files.createTempDirectory("izzy-ds-analysed")
-        val out = dir.resolve("v1-0000.files.json")
-        val listener = AnalysedFilesListener()
-        listener.init(TestConfig("analysedFilesReport" to out.toString())) // TestConfig.subConfig returns itself
+    fun `the listener writes only the files every kit rule finished, and the rules that loaded, to the path in its config`() {
         val all = compileContentForTest("val a = 1 // test input", "All.kt")
         val some = compileContentForTest("val b = 2 // test input", "Some.kt")
-        listener.onStart(listOf(all, some), BindingContext.EMPTY)
+        val (listener, out) = started(listOf(all, some), "v1-0000.files.json")
         IzzyDsRuleSetProvider().instance(Config.empty).rules.forEach { it.lint(all) }
         DsRawValue(Config.empty).lint(some)
-        listOf(all, some).forEach { listener.onProcessComplete(it, emptyMap(), BindingContext.EMPTY) }
-        listener.onFinish(listOf(all, some), EmptyDetektion, BindingContext.EMPTY)
-        val text = Files.readString(out)
+        val text = finish(listener, listOf(all, some), out)
         assertTrue(text.startsWith("{\"version\":1,\"engine\":\"detekt-v1\",\"rules\":[\"DsTokenUse\",\"DsRawValue\",\"DsHardcodedText\",\"DsUnparsableSource\"],\"files\":["), text)
         assertTrue(text.contains("All.kt\""), text)
         assertTrue(!text.contains("Some.kt"), text)
-        assertEquals(listOf("v1-0000.files.json"), Files.list(dir).map { it.fileName.toString() }.toList())
+        assertEquals(listOf("v1-0000.files.json"), listing())
+    }
+
+    @Test
+    fun `with no kit rule loaded in the run, the list names no rule and no file`() {
+        val file = compileContentForTest("val a = 1 // test input", "NoRules.kt")
+        val (listener, out) = started(listOf(file))
+        assertEquals("{\"version\":1,\"engine\":\"detekt-v1\",\"rules\":[],\"files\":[]}\n", finish(listener, listOf(file), out))
     }
 
     @Test
     fun `an inactive rule does not count as run`() {
-        val listener = AnalysedFilesListener()
-        val out = Files.createTempDirectory("izzy-ds-analysed").resolve("x.json")
-        listener.init(TestConfig("analysedFilesReport" to out.toString())) // TestConfig.subConfig returns itself
         val file = compileContentForTest("val a = 1 // test input", "Off.kt")
-        listener.onStart(listOf(file), BindingContext.EMPTY)
+        val (listener, out) = started(listOf(file))
         IzzyDsRuleSetProvider().instance(Config.empty).rules.filter { it.ruleId != "DsRawValue" }.forEach { it.lint(file) }
         DsRawValue(TestConfig("active" to false)).lint(file)
-        listener.onProcessComplete(file, emptyMap(), BindingContext.EMPTY)
-        listener.onFinish(listOf(file), EmptyDetektion, BindingContext.EMPTY)
-        assertTrue(Files.readString(out).endsWith("\"files\":[]}\n"))
+        assertTrue(finish(listener, listOf(file), out).endsWith("\"files\":[]}\n"))
     }
 
     @Test
-    fun `a file detekt did not finish is not listed, even when every rule was given it`() {
-        val listener = AnalysedFilesListener()
-        val out = Files.createTempDirectory("izzy-ds-analysed").resolve("x.json")
-        listener.init(TestConfig("analysedFilesReport" to out.toString())) // TestConfig.subConfig returns itself
+    fun `a file-level suppression of any kit rule keeps the file off the list`() {
+        // test inputs: every spelling detekt 1.23.8's Suppressions.kt accepts for the kit's rule set and one rule
+        val spellings = listOf("ALL", "all", "All", "IzzyDs", "DsRawValue", "IzzyDs.DsRawValue", "IzzyDs:DsRawValue", "detekt:DsRawValue", "Detekt.IzzyDs")
+        val files = spellings.mapIndexed { i, s -> compileContentForTest("@file:Suppress(\"$s\")\npackage p\nval a = 1 // test input", "S$i.kt") }
+        val plain = compileContentForTest("package p\nval a = 1 // test input", "Plain.kt")
+        val (listener, out) = started(files + plain)
+        // the rule set's config as detekt gives it (`subConfig("IzzyDs")`): its parentPath is the rule set id the suppression check reads
+        for (f in files + plain) IzzyDsRuleSetProvider().instance(IzzyDsSetConfig).rules.forEach { it.lint(f) }
+        val text = finish(listener, files + plain, out)
+        assertTrue(text.contains("Plain.kt\""), text)
+        assertTrue(spellings.indices.none { text.contains("S$it.kt\"") }, text)
+    }
+
+    @Test
+    fun `a rule marks a file only once its visit returned`() {
+        val file = compileContentForTest("val a = 1 // test input", "Throws.kt")
+        val (listener, out) = started(listOf(file))
+        val rules = IzzyDsRuleSetProvider().instance(Config.empty).rules.filter { it.ruleId != "DsRawValue" }
+        rules.forEach { it.lint(file) }
+        kotlin.test.assertFails { ThrowingRawValue().lint(file) }
+        assertTrue(finish(listener, listOf(file), out).endsWith("\"files\":[]}\n"))
+    }
+
+    @Test
+    fun `a file detekt did not finish is not listed, even when every rule finished it`() {
         val file = compileContentForTest("val a = 1 // test input", "Unfinished.kt")
-        listener.onStart(listOf(file), BindingContext.EMPTY)
+        val (listener, out) = started(listOf(file))
         IzzyDsRuleSetProvider().instance(Config.empty).rules.forEach { it.lint(file) }
         listener.onFinish(listOf(file), EmptyDetektion, BindingContext.EMPTY)
         assertTrue(Files.readString(out).endsWith("\"files\":[]}\n"))
@@ -102,7 +151,7 @@ class IzzyDsRulesTest {
 
     @Test
     fun `a config without the list path fails the listener's init`() {
-        val e = kotlin.test.assertFailsWith<IllegalStateException> { AnalysedFilesListener().init(Config.empty) }
+        val e = assertFailsWith<IllegalStateException> { AnalysedFilesListener().init(Config.empty) }
         assertEquals(agency.izzy.ds.rules.NO_TARGET, e.message)
     }
 
@@ -117,6 +166,16 @@ class IzzyDsRulesTest {
         assertTrue("config/config.yml" in names)
         assertTrue(names.all { n -> n in setOf("agency/", "agency/izzy/") || n.startsWith("agency/izzy/ds/") || n.startsWith("META-INF/") || n == "config/" || n == "config/config.yml" }, names.toString())
     }
+}
+
+/** Test input: a rule set config whose path is `IzzyDs`, as `config.subConfig("IzzyDs")` is in a real run (Rule.ruleSetId reads it). */
+private object IzzyDsSetConfig : TestConfig() {
+    override val parentPath: String = "IzzyDs"
+}
+
+/** Test input: DsRawValue's id, whose analyzer throws on every file. */
+private class ThrowingRawValue : IzzyDsRule(Config.empty, "DsRawValue", "test input") {
+    override fun analyze(file: KtFile): List<Violation> = error("test input: the analyzer throws")
 }
 
 private object EmptyDetektion : Detektion {

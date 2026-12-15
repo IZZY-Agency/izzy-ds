@@ -9,6 +9,7 @@ import agency.izzy.ds.rules.TokenSettings
 import agency.izzy.ds.rules.TokenUseAnalyzer
 import agency.izzy.ds.rules.Violation
 import agency.izzy.ds.rules.izzyMessage
+import agency.izzy.ds.rules.stringList
 import io.github.detekt.psi.absolutePath
 import io.gitlab.arturbosch.detekt.api.CodeSmell
 import io.gitlab.arturbosch.detekt.api.Config
@@ -17,33 +18,33 @@ import io.gitlab.arturbosch.detekt.api.Entity
 import io.gitlab.arturbosch.detekt.api.Issue
 import io.gitlab.arturbosch.detekt.api.Rule
 import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.config
 import org.jetbrains.kotlin.psi.KtFile
 
 /**
  * The detekt 1.23.8 face of one rules-core analyzer: it reports each [Violation] as a code smell whose message carries
- * the izzy-ds suffix, and marks every file it is given (see [AnalysedFiles]).
+ * the izzy-ds suffix. It registers when detekt builds it (1.23.8 builds the rule set per file, after the listener's
+ * onStart) and marks a file at the end of its own visit of it (see [AnalysedFiles]). detekt calls [visit] only when
+ * `visitCondition` holds (active, not path-filtered, not kept off by a file-level suppression).
  */
 abstract class IzzyDsRule(ruleConfig: Config, id: String, description: String) : Rule(ruleConfig) {
     override val issue = Issue(id, Severity.Style, description, Debt.FIVE_MINS)
 
-    abstract fun analyze(file: KtFile): List<Violation>
-
-    // Called once per file before the visit. A file-level suppression still counts as given: the stage reports it.
-    override fun visitCondition(root: KtFile): Boolean {
-        if (active && filters?.isIgnored(root) != true) AnalysedFiles.mark(root.absolutePath().toString(), ruleId)
-        return super.visitCondition(root)
+    init {
+        AnalysedFiles.register(id)
     }
 
-    override fun visitKtFile(file: KtFile) {
-        for (v in analyze(file)) report(CodeSmell(issue, Entity.from(v.element), izzyMessage(v.message, v.symbol, v.snippet)))
+    abstract fun analyze(file: KtFile): List<Violation>
+
+    override fun visit(root: KtFile) {
+        for (v in analyze(root)) report(CodeSmell(issue, Entity.from(v.element), izzyMessage(v.message, v.symbol, v.snippet)))
+        AnalysedFiles.mark(root.absolutePath().toString(), ruleId)
     }
 }
 
 class DsTokenUse(ruleConfig: Config = Config.empty) :
     IzzyDsRule(ruleConfig, RuleIds.TOKEN_USE, "A value at a design-constrained argument must be a registry token.") {
-    private val registrySymbols: List<String> by config(emptyList())
-    private val aliasSymbols: List<String> by config(emptyList())
+    private val registrySymbols by lazy { stringList("IzzyDs.DsTokenUse.registrySymbols", valueOrNull<Any>("registrySymbols")) }
+    private val aliasSymbols by lazy { stringList("IzzyDs.DsTokenUse.aliasSymbols", valueOrNull<Any>("aliasSymbols")) }
 
     override fun analyze(file: KtFile) = TokenUseAnalyzer.analyze(file, TokenSettings(registrySymbols.toSet(), aliasSymbols.toSet()))
 }
