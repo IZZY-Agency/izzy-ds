@@ -60,7 +60,7 @@ describe.skipIf(!('java' in ready))(title, () => {
     for (const d of [root, work]) rmSync(d, { recursive: true, force: true });
   });
 
-  it('runs detekt 1.23.8 with compose-rules 0.4.24, and 2.0.0-alpha.6 for a path 1.23.8 cannot be given; without the kit\'s list no file passes', async () => {
+  it('runs detekt 1.23.8 with compose-rules 0.4.24, and 2.0.0-alpha.6 for a path 1.23.8 cannot be given; without the kit\'s list no file passes, and a finding its report holds stays on the file\'s error unit', async () => {
     const registry: Registry = { version: 1, prefix: 'ds', tokens: [], generated: { web: [], ios: [], android: [] } };
     const options = { composeRules: true };
     const config = androidConfig({ platforms: { android: { level: 'strict', source: ['android/**/*.kt'], options } } });
@@ -88,6 +88,12 @@ describe.skipIf(!('java' in ready))(title, () => {
     expect(kotlin.filter((u) => u.outcome !== 'error')).toEqual([]);
     // a report that holds findings keeps them on the error unit; the list is what proves nothing (E03 of PR #123)
     expect(at('Clean.kt').detail).toBe("detekt 1.23.8 can't show this file clean: its analysed-files list proves nothing (see android:source:detekt); its findings stand");
+    // compose-rules 0.4.24 on 1.23.8 reports ModifierMissing at ScreenPanel (line 6): once, with its file and line, on
+    // the file's error unit (G12 of PR #123); a clean file has none
+    const screen = 'android/app/src/main/kotlin/demo/Screen.kt';
+    expect(at('Screen.kt').findings.map((f) => [f.rule, f.file, f.line])).toEqual([['android/compose-rules.ModifierMissing', screen, 6]]);
+    expect(at('Screen.kt').detail).toBe(at('Clean.kt').detail);
+    expect(at('Clean.kt').findings).toEqual([]);
     const problems = units.find((u) => u.unit === 'android:source:detekt')!.detail!;
     expect(problems).toMatch(/detekt 1\.23\.8 on 6 file\(s\).*its analysed-files list \S+v1-0000\.files\.json could not be read/);
     if (process.platform !== 'win32') expect(problems).toMatch(/is not a report detekt 2\.0\.0-alpha\.6 writes: its driver lists none of the izzy-ds rules/);
