@@ -1,6 +1,7 @@
 // `izzy-ds doctor` (Plan 3 Task 22, spec §9.5): read-only, every area reported, one runCheck call. Every config, report,
 // registry, manifest, journal, hook file and home repository below is a test input; the reports are run through Plan 0's
 // own `evaluate`, so their evaluations are the ones runCheck would give those results.
+import { androidAdapter } from '../../src/adapters/android/index.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -609,6 +610,23 @@ describe('styling', () => {
     const r = await setUp();
     const items = await doctor(r, clean(r.config), {}, { adapters: [scanNotBuiltStub('web')] });
     expect(area(items, 'styling')).toEqual([{ area: 'styling', status: 'info', message: "web: unsupported styling isn't reported: this version has no web scan" }]);
+  });
+
+  it('android: the styling lines name the app only, never what izzy-ds writes (tokens-dist, the home mirror, the kit)', async () => {
+    const r = await setUp({
+      config: configJson({ platforms: { android: { level: 'observe', source: ['android/app/src/main/**/*.kt'] } }, outputs: ['android'] }),
+    });
+    // test inputs: a dark-only colour (the scan lists it as unsupported) in the app and in every folder izzy-ds writes
+    const night = '<resources>\n  <color name="night_test_input">#000000</color>\n</resources>\n';
+    const kt = 'package a\nimport androidx.compose.ui.graphics.Color\nval x = Color(0x1234)\n';
+    await writeRepoFile(r.root, 'android/app/src/main/res/values-night/colors.xml', night);
+    await writeRepoFile(r.root, 'tokens-dist/android/res/values-night/colors.xml', night);
+    await writeRepoFile(r.root, 'tokens-dist/android/kotlin/agency/izzy/ds/generated/DsColor.kt', kt);
+    await writeRepoFile(r.root, '.izzy-ds/home/tokens-dist/android/kotlin/agency/izzy/ds/generated/DsColor.kt', kt);
+    await writeRepoFile(r.root, '.izzy-ds/android/plugin/src/main/kotlin/Kit.kt', kt);
+    const lines = area(await doctor(r, clean(r.config), {}, { adapters: [androidAdapter] }), 'styling').map((i) => i.message);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^android: android\/app\/src\/main\/res\/values-night\/colors\.xml:2 /);
   });
 });
 
