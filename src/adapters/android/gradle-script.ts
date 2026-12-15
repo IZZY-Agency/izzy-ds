@@ -291,19 +291,85 @@ const CONTINUES_AFTER = new Set(['.', ',', '(', '[', '=', '+', '-', '*', '/', '%
 // A token that, at the start of a line, continues the expression before it: `.x`, `?.x`, `?: x`, `&& x`, `|| x`.
 const CONTINUES_BEFORE = new Set(['.', '?', '&', '|']);
 
+// The index of the bracket that opens each closing bracket, per token list (computed once, on the first question).
+const openers = new WeakMap<readonly Token[], Int32Array>();
+function openerOf(tokens: readonly Token[], close: number): number {
+  let map = openers.get(tokens);
+  if (map === undefined) {
+    map = new Int32Array(tokens.length).fill(-1);
+    const stack: number[] = [];
+    tokens.forEach((t, k) => {
+      if (t.kind !== 'punct') return;
+      if (t.text in OPEN) stack.push(k);
+      else if (CLOSE.has(t.text)) map![k] = stack.pop() ?? -1;
+    });
+    openers.set(tokens, map);
+  }
+  return map[close] ?? -1;
+}
+
+const isWord = (tokens: readonly Token[], k: number, words: ReadonlySet<string>): boolean => {
+  const t = tokens[k];
+  return t !== undefined && t.kind === 'ident' && words.has(t.text) && tokens[k - 1]?.text !== '.';
+};
+const HEADED = new Set(['if', 'for', 'while']);
+const DO = new Set(['do']);
+const ELSE = new Set(['else']);
+
+/**
+ * True when the token at `k` is the body of an unbraced construct: it follows `else`, or the `)` that closes the
+ * condition of `if (…)`, `for (…)` or `while (…)` (not the `while` that ends a `do { } while (…)`). A `->` (a `when`
+ * branch) and a Groovy `case …:` end with a token that already carries the line on.
+ */
+function bodyOfConstruct(tokens: readonly Token[], k: number): boolean {
+  const prev = k - 1;
+  if (isWord(tokens, prev, ELSE)) return !(tokens[k]!.text === '-' && tokens[k + 1]?.text === '>');
+  if (tokens[prev]?.text !== ')' || tokens[prev]!.kind !== 'punct') return false;
+  const open = openerOf(tokens, prev);
+  if (open < 1 || !isWord(tokens, open - 1, HEADED)) return false;
+  if (tokens[open - 1]!.text === 'while' && tokens[open - 2]?.text === '}') {
+    const brace = openerOf(tokens, open - 2);
+    if (brace >= 1 && isWord(tokens, brace - 1, DO)) return false; // do { … } while (…): the statement ends here
+  }
+  return true;
+}
+
 /**
  * True when the token at `k` begins a statement: nothing before it continues into it (a receiver `.` or `?.`, also across
- * a line break and comments, an operator, an argument position), it does not itself continue the expression before it,
+ * a line break and comments, an operator, an argument position, the head of an unbraced `if (…)`, `else`, `for (…)` or
+ * `while (…)` whose body it is), it does not itself continue the expression before it (nor is it the `else` of an `if`),
  * and it is the first token, or follows a `;` or a `{`, or a line break. The one rule every edit uses.
  */
 export function startsStatement(tokens: readonly Token[], k: number): boolean {
   if (k === 0) return true;
   const t = tokens[k]!;
   const prev = tokens[k - 1]!;
-  if (t.kind === 'punct' && CONTINUES_BEFORE.has(t.text)) return false;
+  if (t.kind === 'punct' && (CONTINUES_BEFORE.has(t.text) || CLOSE.has(t.text))) return false; // a closing bracket ends what it closes
   if (prev.kind === 'punct' && CONTINUES_AFTER.has(prev.text)) return false;
+  if (isWord(tokens, k, ELSE) && !(tokens[k + 1]?.text === '-' && tokens[k + 2]?.text === '>')) return false; // `else` of an if
+  if (bodyOfConstruct(tokens, k)) return false;
   if (prev.kind === 'punct' && (prev.text === ';' || prev.text === '{')) return true;
   return prev.endLine < t.line;
+}
+
+const CONTROL = new Set(['if', 'else', 'for', 'while', 'when', 'switch', 'do', 'try']);
+
+/**
+ * The index of the keyword (`if`, `when`, `for`, …) of the innermost control construct the token at `k` runs under, braced
+ * or not, or null when it runs whenever the statements around it do. Walks out statement by statement, block by block.
+ */
+export function conditionOf(tokens: readonly Token[], k: number): number | null {
+  let j = k;
+  while (j >= 0) {
+    let s = j;
+    while (s > 0 && tokens[s - 1]!.depth >= tokens[j]!.depth && !startsStatement(tokens, s)) s--;
+    if (isWord(tokens, s, CONTROL)) return s;
+    let o = s - 1;
+    while (o >= 0 && !(tokens[o]!.kind === 'punct' && tokens[o]!.text in OPEN && tokens[o]!.depth < tokens[s]!.depth)) o--;
+    if (o < 0) return null;
+    j = o;
+  }
+  return null;
 }
 
 /** True when nothing after the token at `k` changes the statement it ends: the file ends, or a statement or block ends next. */

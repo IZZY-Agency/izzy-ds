@@ -9,7 +9,7 @@ import { kotlinIdentifier, kotlinString } from '../../core/escape.js';
 import { AndroidInstallError } from './install-io.js';
 import { accessorOf, moduleOf, versionOf, type Catalog } from './install-catalog.js';
 import { KIT_ID, unreadable } from './install-project.js';
-import { blocksNamed, closeOf, dialectOf, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, type Block, type Dialect, type Token } from './gradle-script.js';
+import { blocksNamed, closeOf, conditionOf, dialectOf, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, type Block, type Dialect, type Token } from './gradle-script.js';
 
 interface Insert {
   at: number;
@@ -112,6 +112,10 @@ export function planSettings(file: string, text: string, tokens: Token[], kitDir
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k]!;
     if (t.kind === 'string' && k !== present && namesKitDir(t)) {
+      const cond = conditionOf(tokens, k);
+      if (cond !== null) {
+        throw new AndroidInstallError(file, `${file}, line ${t.line}: the kit's includeBuild is conditional (it runs under the \`${tokens[cond]!.text}\` of line ${tokens[cond]!.line}), so a build where the condition does not hold cannot find the kit's plugin, which the module applies. Make it unconditional: \`${statement}\` as the first line of pluginManagement, outside any if, when or loop, then run the install again.`);
+      }
       throw new AndroidInstallError(file, `${file}, line ${t.line}: a string names the kit's folder (${kitDirRel}) in a form izzy-ds does not edit around. Make sure that the one line \`${statement}\` is the first line of pluginManagement, and nothing else in the file names the folder: ${byHand}`);
     }
   }

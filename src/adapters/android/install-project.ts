@@ -340,6 +340,7 @@ function literalInclude(tokens: Token[], k: number): number[] | null {
     j++;
     if (tokens[j]?.text !== ',') break;
     j++;
+    if (paren && tokens[j]?.text === ')') break; // a trailing comma (Kotlin): include(":app",)
   }
   if (paren) {
     if (tokens[j]?.text !== ')') return null;
