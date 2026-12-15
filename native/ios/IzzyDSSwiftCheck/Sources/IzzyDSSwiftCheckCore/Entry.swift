@@ -7,6 +7,15 @@ import SwiftSyntax
 // `#if`, with no app delegate adaptor and no `#if` among its members, whose `var body` is an implicit getter holding one
 // `WindowGroup { … }` with one trailing closure holding one view expression (a call, a member access, a name, a
 // subscript or a force unwrap). Anything else is `found: false` with a reason, and the developer adds the two lines.
+//
+// Review H10-H12: the answer is in bytes and says everything the adapter needs, so the adapter searches no text and
+// counts no lines. `importOffset` is where the import line goes: the start of the line after the last top-level import,
+// a place between trivia pieces (so outside any comment) at the top level (so outside any `#if`); 0 when there is no
+// such place, with `importMessage` saying why. `modifierApplied` says whether the root view's own modifier chain already
+// calls `.izzyDSGallery(`; a comment, a string or another view does not count.
+
+/// The version of `entry`'s request and answer (2: byte offsets for the import, `modifierApplied`).
+public let entryVersion = 2
 
 /// What the adapter sends on stdin (`entry --request -`). Only these three keys are accepted.
 public struct EntryRequest: Codable, Equatable, Sendable {
@@ -27,23 +36,63 @@ public struct EntryRequest: Codable, Equatable, Sendable {
 public struct EntryResponse: Codable, Equatable, Sendable {
     public var version: Int
     public var found: Bool
-    /// 1-based line of the last top-level `import` (imports inside `#if` don't count); 0 when there is none.
-    public var importLine: Int
-    /// UTF-8 byte offset just after the WindowGroup closure's view expression; 0 when not found.
-    public var modifierOffset: Int
+    /// UTF-8 byte offset of the start of the line after the last top-level `import`; 0 when no such place is proven.
+    public var importOffset: Int
+    /// Why there is no `importOffset`; absent when there is one.
+    public var importMessage: String?
     /// A top-level `import IzzyDSGallery` is already there.
     public var galleryImported: Bool
+    /// The root view's own modifier chain already calls `.izzyDSGallery(`.
+    public var modifierApplied: Bool
+    /// UTF-8 byte offset just after the WindowGroup closure's view expression; 0 when not found.
+    public var modifierOffset: Int
     /// Why the edit can't be located; absent when found.
     public var message: String?
 
-    public init(version: Int, found: Bool, importLine: Int, modifierOffset: Int, galleryImported: Bool, message: String?) {
+    public init(version: Int, found: Bool, importOffset: Int, importMessage: String?, galleryImported: Bool, modifierApplied: Bool, modifierOffset: Int, message: String?) {
         self.version = version
         self.found = found
-        self.importLine = importLine
-        self.modifierOffset = modifierOffset
+        self.importOffset = importOffset
+        self.importMessage = importMessage
         self.galleryImported = galleryImported
+        self.modifierApplied = modifierApplied
+        self.modifierOffset = modifierOffset
         self.message = message
     }
+}
+
+/// The start of the line after `decl`: the first trivia piece after its last token must be a line break.
+private func lineAfter(_ decl: ImportDeclSyntax) -> (Int, String?) {
+    guard let next = decl.lastToken(viewMode: .sourceAccurate)?.nextToken(viewMode: .sourceAccurate) else {
+        return (0, "the last import ends the file")
+    }
+    var at = next.position.utf8Offset
+    switch next.leadingTrivia.pieces.first {
+    case .newlines(let n)? where n > 0: at += 1
+    case .carriageReturnLineFeeds(let n)? where n > 0: at += 2
+    case .carriageReturns(let n)? where n > 0: return (0, "the last import's line ends in a lone carriage return")
+    default: return (0, "more code follows the last import on its line")
+    }
+    return (at, nil)
+}
+
+/// Whether the root view's own modifier chain calls `.izzyDSGallery(` (its arguments are not looked into).
+private func carriesGallery(_ view: ExprSyntax) -> Bool {
+    var current: ExprSyntax? = view
+    while let e = current {
+        if let call = e.as(FunctionCallExprSyntax.self) {
+            guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
+            if member.declName.baseName.text == "izzyDSGallery" { return true }
+            current = member.base
+        } else if let member = e.as(MemberAccessExprSyntax.self) {
+            current = member.base
+        } else if let unwrap = e.as(ForceUnwrapExprSyntax.self) {
+            current = unwrap.expression
+        } else {
+            return false
+        }
+    }
+    return false
 }
 
 private final class MainFinder: SyntaxVisitor {
@@ -66,25 +115,26 @@ private func isInsideIf(_ node: Syntax) -> Bool {
 }
 
 public func runEntry(_ request: EntryRequest) throws -> EntryResponse {
-    guard request.version == protocolVersion else {
-        throw CheckError("malformed request: version \(request.version) isn't supported (expected \(protocolVersion))")
+    guard request.version == entryVersion else {
+        throw CheckError("malformed request: version \(request.version) isn't supported (expected \(entryVersion))")
     }
     let source = SourceFile(path: request.file, text: request.text)
     func no(_ why: String) -> EntryResponse {
-        EntryResponse(version: protocolVersion, found: false, importLine: 0, modifierOffset: 0, galleryImported: false, message: why)
+        EntryResponse(version: entryVersion, found: false, importOffset: 0, importMessage: nil, galleryImported: false, modifierApplied: false, modifierOffset: 0, message: why)
     }
     if source.tree.hasError {
         let finder = FirstErrorFinder(viewMode: .all)
         finder.walk(source.tree)
         return no("it has a syntax error at line \(source.line(at: finder.earliest ?? source.tree.endPosition))")
     }
-    var importLine = 0
+    var lastImport: ImportDeclSyntax?
     var galleryImported = false
     for item in source.tree.statements {
         guard let decl = item.item.as(ImportDeclSyntax.self) else { continue }
-        importLine = source.line(at: decl.endPositionBeforeTrailingTrivia)
+        lastImport = decl
         if decl.path.map(\.name.text) == ["IzzyDSGallery"] { galleryImported = true }
     }
+    let (importOffset, importMessage) = lastImport.map(lineAfter) ?? (0, "it has no top-level import to add the import after")
 
     let finder = MainFinder(viewMode: .sourceAccurate)
     finder.walk(source.tree)
@@ -121,8 +171,9 @@ public func runEntry(_ request: EntryRequest) throws -> EntryResponse {
             || view.is(SubscriptCallExprSyntax.self) || view.is(ForceUnwrapExprSyntax.self) else {
         return no("its WindowGroup closure is not one view expression")
     }
-    return EntryResponse(version: protocolVersion, found: true, importLine: importLine,
-                         modifierOffset: view.endPositionBeforeTrailingTrivia.utf8Offset, galleryImported: galleryImported, message: nil)
+    return EntryResponse(version: entryVersion, found: true, importOffset: importOffset, importMessage: importMessage,
+                         galleryImported: galleryImported, modifierApplied: carriesGallery(view),
+                         modifierOffset: view.endPositionBeforeTrailingTrivia.utf8Offset, message: nil)
 }
 
 /// The whole `entry` subcommand on bytes: request JSON in, response JSON out. An unknown key is refused.

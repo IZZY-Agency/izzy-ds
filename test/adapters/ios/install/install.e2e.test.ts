@@ -46,6 +46,12 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
       writeFileSync(path.join(root, 'App/FixtureApp.swift'), text);
       const step = await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], defaultIosDeps());
       expect(step?.kind === 'integrate' && step.after).toBe(WIRED(text));
+      // the real checker says the edited file is wired (review H11), and a comment naming the modifier is not (test input)
+      writeFileSync(path.join(root, 'App/FixtureApp.swift'), WIRED(text));
+      expect(await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], defaultIosDeps())).toBeNull();
+      writeFileSync(path.join(root, 'App/FixtureApp.swift'), `// .izzyDSGallery(IzzyGalleryStates.self)\n${text}`);
+      const again = await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], defaultIosDeps());
+      expect(again?.kind === 'integrate' && again.after).toBe(`// .izzyDSGallery(IzzyGalleryStates.self)\n${WIRED(text)}`);
     }
   }, 2 * MINUTES);
 

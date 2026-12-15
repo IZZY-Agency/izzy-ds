@@ -62,9 +62,14 @@ function entryChecker() {
     checker: (c: Call) => {
       const { text } = JSON.parse(c.opts.input!) as { text: string };
       const lines = text.split('\n');
-      const importLine = lines.findLastIndex((l) => l.startsWith('import ')) + 1;
+      const importLines = lines.findLastIndex((l) => l.startsWith('import ')) + 1;
+      const importOffset = Buffer.byteLength(lines.slice(0, importLines).map((l) => `${l}\n`).join(''));
       const end = text.indexOf('ContentView()') + 'ContentView()'.length;
-      return { stdout: JSON.stringify({ version: 1, found: true, importLine, modifierOffset: Buffer.byteLength(text.slice(0, end)), galleryImported: false }) };
+      // what the real checker says of these fixture entry files, before and after the edit
+      const galleryImported = lines.includes('import IzzyDSGallery');
+      const modifierApplied = text.includes('ContentView().izzyDSGallery(IzzyGalleryStates.self)');
+      const answer = { version: 2, found: true, importOffset, galleryImported, modifierApplied, modifierOffset: Buffer.byteLength(text.slice(0, end)) };
+      return { stdout: JSON.stringify(answer) };
     },
   });
 }
@@ -406,7 +411,7 @@ describe('iosInstallSteps', () => {
       const { exec, calls } = entryChecker();
       const second = await iosInstallSteps(ictx(root, { config2: await loadConfig(root) }), deps(exec, { pkgRoot: pkg }));
       expect(second.map(label)).toEqual(['run swift package', 'run xcodebuild -resolvePackageDependencies']);
-      expect(calls).toEqual([]);
+      expect(calls.map((c) => c.args)).toEqual([['entry', '--request', '-']]); // the checker, not a text search, says it is wired (H11)
     });
   }
 });

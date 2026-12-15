@@ -11,7 +11,8 @@ import { deps, OPTIONS, tools, type Call } from '../source/support.js';
 
 const A = 'import SwiftUI\n@main struct FixtureApp: App { var body: some Scene { WindowGroup { ContentView() } } }\n';
 const B = 'import SwiftUI\n// \u00c9cran d\'accueil\n@main struct FixtureApp: App { var body: some Scene { WindowGroup { ContentView() } } }\n';
-const answer = (over: object) => ({ version: 1, found: true, importLine: 1, modifierOffset: 96, galleryImported: false, ...over });
+// The checker's answer (version 2, review H10-H12): byte offsets for both edits, and what is already there.
+const answer = (over: object) => ({ version: 2, found: true, importOffset: 15, galleryImported: false, modifierApplied: false, modifierOffset: 96, ...over });
 
 function repoWith(files: Record<string, string>): string {
   const root = tempDir('izzy-ds-ios-entry-');
@@ -51,7 +52,7 @@ describe('entryEdit', () => {
       description: expect.stringContaining('IzzyDSGallery'),
     });
     expect(calls.map((c) => c.args)).toEqual([['entry', '--request', '-']]);
-    expect(JSON.parse(calls[0]!.opts.input!)).toEqual({ version: 1, file: 'App/FixtureApp.swift', text: A });
+    expect(JSON.parse(calls[0]!.opts.input!)).toEqual({ version: 2, file: 'App/FixtureApp.swift', text: A });
   });
 
   it('B: the byte offset is converted, so a non-ASCII line above does not shift the modifier', async () => {
@@ -65,7 +66,7 @@ describe('entryEdit', () => {
     const text = 'import SwiftUI\r\nimport Observation\r\n// \u{1F3E0} home\r\n@main\r\nstruct FixtureApp: App {\r\n    var body: some Scene {\r\n        WindowGroup {\r\n            RootView(title: "\u{1F600}")\r\n                .tint(.blue)\r\n        }\r\n    }\r\n}\r\n';
     const end = text.indexOf('.tint(.blue)') + '.tint(.blue)'.length;
     const root = repoWith({ 'App/FixtureApp.swift': text });
-    const { exec } = checker({ 'App/FixtureApp.swift': answer({ importLine: 2, modifierOffset: Buffer.byteLength(text.slice(0, end)) }) });
+    const { exec } = checker({ 'App/FixtureApp.swift': answer({ importOffset: Buffer.byteLength(text.slice(0, text.indexOf('// '))), modifierOffset: Buffer.byteLength(text.slice(0, end)) }) });
     const step = await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec));
     const after = step?.kind === 'integrate' ? step.after : '';
     expect(after).toBe(text.slice(0, end).replace('import Observation\r\n', `import Observation\r\n${GALLERY_IMPORT}\r\n`) + GALLERY_MODIFIER + text.slice(end));
@@ -74,17 +75,52 @@ describe('entryEdit', () => {
   it('adds only the modifier when the import is already there', async () => {
     const text = A.replace('import SwiftUI\n', 'import SwiftUI\nimport IzzyDSGallery\n');
     const root = repoWith({ 'App/FixtureApp.swift': text });
-    const { exec } = checker({ 'App/FixtureApp.swift': answer({ importLine: 2, modifierOffset: 96 + 21, galleryImported: true }) });
+    const { exec } = checker({ 'App/FixtureApp.swift': answer({ importOffset: 36, modifierOffset: 96 + 21, galleryImported: true }) });
     const step = await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec));
     expect(step?.kind === 'integrate' && step.after).toBe(text.replace('ContentView()', `ContentView()${GALLERY_MODIFIER}`));
   });
 
-  it('gives no step for a file already wired, and spawns nothing', async () => {
-    const wired = A.replace('ContentView()', `ContentView()${GALLERY_MODIFIER}`);
+  it('gives no step when the checker finds both the import and the modifier on the root view', async () => {
+    const wired = A.replace('import SwiftUI\n', `import SwiftUI\n${GALLERY_IMPORT}\n`).replace('ContentView()', `ContentView()${GALLERY_MODIFIER}`);
     const root = repoWith({ 'App/FixtureApp.swift': wired });
-    const { exec, calls } = checker({});
+    const { exec, calls } = checker({ 'App/FixtureApp.swift': answer({ importOffset: 36, galleryImported: true, modifierApplied: true, modifierOffset: 96 + 21 + GALLERY_MODIFIER.length }) });
     expect(await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec))).toBeNull();
-    expect(calls).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('H11: the modifier without the import gets only the import', async () => {
+    const half = A.replace('ContentView()', `ContentView()${GALLERY_MODIFIER}`);
+    const root = repoWith({ 'App/FixtureApp.swift': half });
+    const { exec } = checker({ 'App/FixtureApp.swift': answer({ modifierApplied: true, modifierOffset: 96 + GALLERY_MODIFIER.length }) });
+    const step = await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec));
+    expect(step?.kind === 'integrate' && step.after).toBe(half.replace('import SwiftUI\n', `import SwiftUI\n${GALLERY_IMPORT}\n`));
+  });
+
+  it('H11: ".izzyDSGallery(" in a comment is not the modifier: the checker decides, and the modifier is added', async () => {
+    const text = `// .izzyDSGallery(IzzyGalleryStates.self) goes below\n${A}`;
+    const shift = text.length - A.length;
+    const root = repoWith({ 'App/FixtureApp.swift': text });
+    const { exec, calls } = checker({ 'App/FixtureApp.swift': answer({ importOffset: 15 + shift, modifierOffset: 96 + shift }) });
+    const step = await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec));
+    expect(calls).toHaveLength(1);
+    expect(step?.kind === 'integrate' && step.after).toContain(`ContentView()${GALLERY_MODIFIER}`);
+  });
+
+  it('H10: no place the checker can prove for the import is a refusal naming why and both lines', async () => {
+    const root = repoWith({ 'App/FixtureApp.swift': A });
+    const { exec } = checker({ 'App/FixtureApp.swift': answer({ importOffset: 0, importMessage: 'more code follows the last import on its line' }) });
+    const err = await refusal(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec)));
+    expect(err.message).toMatch(/more code follows the last import.*IzzyDSGallery.*izzyDSGallery\(IzzyGalleryStates/s);
+  });
+
+  it('H10: a byte-order mark stays at byte zero, the edits at the checker\'s offsets', async () => {
+    const text = `\ufeff${A}`;
+    const root = repoWith({ 'App/FixtureApp.swift': text });
+    const { exec } = checker({ 'App/FixtureApp.swift': answer({ importOffset: 18, modifierOffset: 99 }) });
+    const step = await entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec));
+    const after = step?.kind === 'integrate' ? step.after : '';
+    expect(after.charCodeAt(0)).toBe(0xfeff);
+    expect(after.slice(1)).toBe(A.replace('import SwiftUI\n', `import SwiftUI\n${GALLERY_IMPORT}\n`).replace('ContentView()', `ContentView()${GALLERY_MODIFIER}`));
   });
 
   it('refuses two @main App files', async () => {
@@ -96,7 +132,7 @@ describe('entryEdit', () => {
 
   it('refuses a shape it does not edit, naming the file and both lines to add by hand (Review Focus 5)', async () => {
     const root = repoWith({ 'App/FixtureApp.swift': A });
-    const { exec } = checker({ 'App/FixtureApp.swift': { version: 1, found: false, importLine: 0, modifierOffset: 0, galleryImported: false, message: 'its WindowGroup closure is not one view expression' } });
+    const { exec } = checker({ 'App/FixtureApp.swift': { version: 2, found: false, importOffset: 0, galleryImported: false, modifierApplied: false, modifierOffset: 0, message: 'its WindowGroup closure is not one view expression' } });
     const err = await refusal(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec)));
     expect(err.file).toBe('App/FixtureApp.swift');
     expect(err.message).toContain('its WindowGroup closure is not one view expression');
@@ -117,9 +153,9 @@ describe('entryEdit', () => {
 
   it('refuses an answer that does not fit the file (an offset inside a character, or past its end)', async () => {
     const root = repoWith({ 'App/FixtureApp.swift': B });
-    for (const modifierOffset of [19, 1000]) {
-      const { exec } = checker({ 'App/FixtureApp.swift': answer({ modifierOffset }) });
-      expect((await refusal(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec)))).message).toMatch(/checker/);
+    for (const over of [{ modifierOffset: 19 }, { modifierOffset: 1000 }, { importOffset: 5 }, { importOffset: 1000 }, { importOffset: 17, modifierOffset: 16 }]) {
+      const { exec } = checker({ 'App/FixtureApp.swift': answer({ modifierOffset: 116, ...over }) });
+      expect((await refusal(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec)))).message, JSON.stringify(over)).toMatch(/checker/);
     }
     const { exec } = checker({ 'App/FixtureApp.swift': { ...answer({}), extra: 1 } });
     await expect(entryEdit(root, OPTIONS, ['App/FixtureApp.swift'], deps(exec))).rejects.toThrow(/checker/);
