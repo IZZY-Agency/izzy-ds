@@ -79,9 +79,9 @@ describe('M04: insertion points come from the token offsets', () => {
 
   it('a byte-order mark stays at byte zero', async () => {
     const root = copyFixture();
-    write(root, SETTINGS, `﻿${BARE}`);
+    write(root, SETTINGS, `\ufeff${BARE}`);
     const after = integrated(await plan(root), SETTINGS)!.after;
-    expect(after.startsWith(`﻿pluginManagement {\n    ${INCLUDE}\n}\nrootProject.name`)).toBe(true);
+    expect(after.startsWith(`\ufeffpluginManagement {\n    ${INCLUDE}\n}\nrootProject.name`)).toBe(true);
   });
 
   it('a leading comment on the first line stays where it is', async () => {
