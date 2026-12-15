@@ -1,7 +1,7 @@
 // The iOS install steps (Plan 5 Task 10): deriveIosConfig and iosInstallSteps on the test-input projects in
 // test/fixtures/ios/install, with a fake izzy-ds package (its kit files and manifest are test inputs) and a fake Exec
 // that answers the checker's `entry` the way the real checker does (EntryTests.swift pins the shape). Runs on Linux.
-import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
@@ -267,6 +267,46 @@ describe('deriveIosConfig', () => {
     expect((err as Error).message).toMatch(/App\{x\}.*platforms\.ios\.source/s);
   });
 
+  describe('H16: the scheme', () => {
+    const SCHEMES = 'FixtureApp.xcodeproj/xcshareddata/xcschemes';
+    const shared = (root: string) => readFileSync(path.join(root, SCHEMES, 'FixtureApp.xcscheme'), 'utf8');
+    const derive = async (root: string, options?: Record<string, unknown>) => {
+      const { exec } = tools();
+      const current = options === undefined ? undefined : { level: 'observe' as const, gaps: [], source: [], generated: [], components: [], galleries: [], translations: [], options };
+      return deriveIosConfig(root, { role: 'both' }, current, deps(exec));
+    };
+
+    it('the one shared scheme that builds the target gives its name, to options and catalog builds', async () => {
+      const root = fixtureRepo();
+      renameSync(path.join(root, SCHEMES, 'FixtureApp.xcscheme'), path.join(root, SCHEMES, 'FixtureApp QA.xcscheme')); // test input
+      const got = await derive(root);
+      expect(got.options.scheme).toBe('FixtureApp QA');
+      expect(got.options.catalogBuilds).toEqual([{ scheme: 'FixtureApp QA', destination: 'generic/platform=iOS Simulator' }]);
+    });
+
+    it('no shared scheme, or only one for another target: the target\'s name (the scheme Xcode makes itself)', async () => {
+      const root = fixtureRepo();
+      writeFileSync(path.join(root, SCHEMES, 'FixtureApp.xcscheme'), shared(root).replaceAll('A10000000000000000000001', 'A100000000000000000000F9')); // test input
+      expect((await derive(root)).options.scheme).toBe('FixtureApp');
+    });
+
+    it('several shared schemes that build the target are refused, naming scheme', async () => {
+      const root = fixtureRepo();
+      writeFileSync(path.join(root, SCHEMES, 'FixtureApp QA.xcscheme'), shared(root)); // test input
+      const err = await derive(root).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(IosInstallError);
+      expect((err as Error).message).toMatch(/FixtureApp QA.*FixtureApp.*platforms\.ios\.options\.scheme/s);
+    });
+
+    it('a supplied scheme passes the same checks: a shared scheme of that name that does not build the target is refused', async () => {
+      const root = fixtureRepo();
+      writeFileSync(path.join(root, SCHEMES, 'Other.xcscheme'), shared(root).replaceAll('A10000000000000000000001', 'A100000000000000000000F9')); // test input
+      const err = await derive(root, { ...SYNC_OPTIONS, scheme: 'Other' }).catch((e: unknown) => e);
+      expect((err as Error).message).toMatch(/Other.*does not build.*FixtureApp.*platforms\.ios\.options\.scheme/s);
+      expect((await derive(root, { ...SYNC_OPTIONS, scheme: 'FixtureApp' })).options.scheme).toBe('FixtureApp');
+    });
+  });
+
   it('refuses two application targets, naming appTarget', async () => {
     const root = fixtureRepo('first-target');
     const pbx = path.join(root, 'Fixture.xcodeproj/project.pbxproj');
@@ -293,6 +333,7 @@ describe('deriveIosConfig', () => {
       const pbx = path.join(root, 'FixtureApp.xcodeproj/project.pbxproj');
       const quoted = JSON.stringify(name).replace('\\u0007', '\\007'); // the old-style plist escape (test input)
       writeFileSync(pbx, readFileSync(pbx, 'utf8').replaceAll(/name = FixtureApp;/g, `name = ${quoted};`));
+      rmSync(path.join(root, 'FixtureApp.xcodeproj/xcshareddata'), { recursive: true }); // no shared scheme: the target's name is derived
       const { exec } = tools();
       const err = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(IosInstallError);

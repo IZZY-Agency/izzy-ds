@@ -5,6 +5,7 @@
 import type { Dirent } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { XMLParser } from 'fast-xml-parser';
 import { parse as parseYaml } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
 import { expandRepoGlobs } from '../../../core/glob.js';
@@ -13,7 +14,7 @@ import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../
 import type { InstallContext, PlanStep } from '../../../core/seams.js';
 import { upsertBlock } from '../../../lifecycle/plan/blocks.js';
 import type { IosDeps } from '../deps.js';
-import { iosOptionsSchema, type IosOptions } from '../options.js';
+import { iosOptionsSchema, operand, type IosOptions } from '../options.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
@@ -31,7 +32,6 @@ const KIT_PREFIX = 'native-dist/ios/IzzyDSTestKit/';
 const KIT_SWIFTLINT = '.izzy-ds/ios/swiftlint.yml';
 const STATES_FILE = 'IzzyGalleryStates.swift';
 const DESTINATION = 'generic/platform=iOS Simulator';
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 type DerivedKeys = Pick<IosOptions, 'project' | 'scheme' | 'appTarget' | 'bundleId' | 'catalogBuilds' | 'snapshots'>;
 type Patch = Extract<PlanStep, { kind: 'set-platform-config' }>['patch'];
@@ -145,6 +145,42 @@ async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: Pli
   throw new IosInstallError(undefined, `the target ${appTarget} of ${pbx.file} has ${what}, so izzy-ds can't tell the app's entry file; in it, ${BY_HAND}`);
 }
 
+const SCHEME_PARSER = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', parseAttributeValue: false, parseTagValue: false, isArray: (name) => name === 'BuildActionEntry' });
+
+/**
+ * The project's shared schemes (`xcshareddata/xcschemes/*.xcscheme`, review H16), each with the ids of the targets of
+ * this project its build action builds. A scheme file that does not read is an IosInstallError naming it.
+ */
+async function sharedSchemes(root: string, project: string): Promise<{ name: string; builds: Set<string> }[]> {
+  const dir = `${project}/xcshareddata/xcschemes`;
+  let names: string[];
+  try {
+    names = (await readdir(await resolveInside(root, dir), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith('.xcscheme')).map((e) => e.name).sort();
+  } catch (err) {
+    if (isMissing(err)) return [];
+    throw new IosInstallError(dir, `can't be read (${(err as Error).message}); set ${OPT}.scheme by hand`);
+  }
+  const container = `container:${path.posix.basename(project)}`;
+  const out: { name: string; builds: Set<string> }[] = [];
+  for (const file of names) {
+    const rel = `${dir}/${file}`;
+    const text = await readText(root, rel, MAX_TEXT_BYTES, `set ${OPT}.scheme by hand`);
+    let doc: { Scheme?: { BuildAction?: { BuildActionEntries?: { BuildActionEntry?: { BuildableReference?: Record<string, string> }[] } } } };
+    try {
+      doc = SCHEME_PARSER.parse(text ?? '') as typeof doc;
+    } catch (err) {
+      throw new IosInstallError(rel, `is not a scheme izzy-ds can read (${(err as Error).message}); set ${OPT}.scheme by hand`);
+    }
+    const builds = new Set<string>();
+    for (const entry of doc.Scheme?.BuildAction?.BuildActionEntries?.BuildActionEntry ?? []) {
+      const ref = entry.BuildableReference;
+      if (ref?.ReferencedContainer === container && typeof ref.BlueprintIdentifier === 'string') builds.add(ref.BlueprintIdentifier);
+    }
+    out.push({ name: file.slice(0, -'.xcscheme'.length), builds });
+  }
+  return out;
+}
+
 const refuse = (key: string, why: string) => new IosInstallError(undefined, `${why}: set ${OPT}.${key} by hand`);
 
 /**
@@ -176,9 +212,20 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   const pbx = await readProject(root, project);
   const { id: appTargetId, name: appTarget, target } = resolveAppTarget(pbx, text('appTarget'));
 
-  const scheme = text('scheme') ?? appTarget;
-  if (text('scheme') === undefined && (scheme.startsWith('-') || CONTROL.test(scheme))) {
-    throw refuse('scheme', `the target's name ${JSON.stringify(scheme)} can't be a scheme izzy-ds passes to xcodebuild (it starts with "-" or holds a control character)`);
+  // The scheme (review H16): the one shared scheme that builds the app target, else the target's name (Xcode makes that
+  // scheme itself); a supplied one passes the same checks.
+  const schemes = await sharedSchemes(root, project);
+  const building = schemes.filter((sc) => sc.builds.has(appTargetId)).map((sc) => sc.name);
+  let scheme = text('scheme');
+  if (scheme === undefined) {
+    if (building.length > 1) throw refuse('scheme', `several shared schemes of ${project} build the target ${appTarget} (${building.join(', ')})`);
+    scheme = building[0] ?? appTarget;
+  } else {
+    const named = schemes.find((sc) => sc.name === scheme);
+    if (named !== undefined && !named.builds.has(appTargetId)) throw refuse('scheme', `the shared scheme ${JSON.stringify(scheme)} of ${project} does not build the target ${appTarget}`);
+  }
+  if (!operand.safeParse(scheme).success) {
+    throw refuse('scheme', `the scheme ${JSON.stringify(scheme)} can't be passed to xcodebuild (it starts with "-" or holds a control character)`);
   }
   let bundleId = text('bundleId');
   if (bundleId === undefined) {

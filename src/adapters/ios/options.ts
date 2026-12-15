@@ -37,9 +37,9 @@ const minutes = z.number().int().positive();
 
 /**
  * A value handed to xcodebuild as an option's operand (review D12): it can't start with "-", where xcodebuild would read
- * it as an option, and holds no control character.
+ * it as an option, and holds no control character. The install steps check a derived scheme with it too (review H16).
  */
-const operand = z.string().min(1).refine((s) => !s.startsWith('-') && !/[\u0000-\u001f\u007f]/.test(s), {
+export const operand = z.string().min(1).refine((s) => !s.startsWith('-') && !/[\u0000-\u001f\u007f]/.test(s), {
   message: 'must not start with "-" or hold a control character',
 });
 
