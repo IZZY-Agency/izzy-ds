@@ -149,8 +149,12 @@ describe('deriveIosConfig', () => {
     // test input: two local package references, as Xcode 27 writes them: the app's feature package and the test kit
     const ref = (id: string, rel: string) => `\t\t${id} /* XCLocalSwiftPackageReference "${rel}" */ = {\n\t\t\tisa = XCLocalSwiftPackageReference;\n\t\t\trelativePath = ${rel};\n\t\t};\n`;
     const refs = ref('AA00000000000000000000F1', '../../Packages/Feature') + ref('AA00000000000000000000F2', '../../.izzy-ds/ios/IzzyDSTestKit');
+    // test input: their products as Xcode 16 and later (objectVersion 77) write them for a local package: no `package` key
+    // (seen in real project files on the build Mac, evidence/r17-next-xcode-files.txt; review codex-1 R17 follow-up)
+    const product = (id: string, name: string) => `\t\t${id} /* ${name} */ = {\n\t\t\tisa = XCSwiftPackageProductDependency;\n\t\t\tproductName = ${name};\n\t\t};\n`;
+    const products = product('AA00000000000000000000F3', 'Feature') + product('AA00000000000000000000F4', 'IzzyDSGallery');
     writeFileSync(pbx, readFileSync(pbx, 'utf8')
-      .replace('/* Begin PBXProject section */', `/* Begin XCLocalSwiftPackageReference section */\n${refs}/* End XCLocalSwiftPackageReference section */\n\n/* Begin PBXProject section */`)
+      .replace('/* Begin PBXProject section */', `/* Begin XCLocalSwiftPackageReference section */\n${refs}/* End XCLocalSwiftPackageReference section */\n\n/* Begin XCSwiftPackageProductDependency section */\n${products}/* End XCSwiftPackageProductDependency section */\n\n/* Begin PBXProject section */`)
       .replace('isa = PBXProject;', 'isa = PBXProject;\n\t\t\tpackageReferences = (\n\t\t\t\tAA00000000000000000000F1,\n\t\t\t\tAA00000000000000000000F2,\n\t\t\t);'));
     // test inputs: the package's sources and catalog, and a second app the project does not reference
     for (const [rel, text] of Object.entries({
@@ -166,6 +170,7 @@ describe('deriveIosConfig', () => {
     const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
     expect(got.patch.source).toEqual(['apps/ios/**/*.swift', 'Packages/Feature/**/*.swift']);
     expect(got.patch.translations).toEqual(['apps/ios/**/*.xcstrings', 'Packages/Feature/**/*.xcstrings']);
+    expect(got.next).toEqual([]); // products of referenced local packages are no folder links
     // lists the project wrote stay as they are
     const current = { level: 'observe' as const, gaps: [], source: ['apps/ios/App/**/*.swift'], generated: [], components: [], galleries: [], translations: [] };
     const kept = await deriveIosConfig(root, { role: 'both' }, current, deps(exec));

@@ -390,14 +390,14 @@ function ownKitSteps(config: Config): Map<string, PlanStep> {
 }
 
 /**
- * The repo-relative folders of the local Swift packages the project references (its PBXProject's packageReferences of isa
- * XCLocalSwiftPackageReference; relativePath is relative to the project's folder) that lie outside the project's folder
- * and inside the repository, without the kit's own (`kitDirs`: the test kit, the tokens packages). Screens kept in such
- * a package (App/App.xcodeproj beside Packages/Feature) are the same app's code (review codex-1 R17).
+ * The product names the project links from a package it names no reference to (a local package by folder reference, as
+ * Xcode before 15 linked one). Xcode 16 and later also leave the `package` key out of a product of a package that has an
+ * XCLocalSwiftPackageReference (objectVersion 77 files), and so may the kit's own products once Xcode saves the project:
+ * so a project holding any local package reference names none (localPackageDirs reads those; review codex-1 R17).
  */
-/** The product names the project links from a package it names no reference to (a local package by folder reference). */
 function folderLinkedProducts(pbx: Pbx): string[] {
   const out: string[] = [];
+  if ([...pbx.byId.values()].some((d) => str(d, 'isa') === 'XCLocalSwiftPackageReference')) return out;
   for (const d of pbx.byId.values()) {
     if (str(d, 'isa') !== 'XCSwiftPackageProductDependency' || str(d, 'package') !== undefined) continue;
     const name = str(d, 'productName');
@@ -406,6 +406,12 @@ function folderLinkedProducts(pbx: Pbx): string[] {
   return out.sort();
 }
 
+/**
+ * The repo-relative folders of the local Swift packages the project references (its PBXProject's packageReferences of isa
+ * XCLocalSwiftPackageReference; relativePath is relative to the project's folder) that lie outside the project's folder
+ * and inside the repository, without the kit's own (`kitDirs`: the test kit, the tokens packages). Screens kept in such
+ * a package (App/App.xcodeproj beside Packages/Feature) are the same app's code (review codex-1 R17).
+ */
 function localPackageDirs(pbx: Pbx, projectDir: string, kitDirs: readonly string[]): string[] {
   const within = (p: string, dir: string) => dir === '.' || p === dir || p.startsWith(`${dir}/`);
   const out: string[] = [];
