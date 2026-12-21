@@ -193,7 +193,8 @@ describe('adopt with no flags: the read-only scan', { timeout: SLOW }, () => {
   it("fails naming the platform when an adapter's scan isn't built, and writes nothing", async () => {
     const r = repo();
     const before = digestTree(r.root);
-    const android = scanNotBuiltStub('android'); // Plan 6's adapter isn't registered; iOS's scan is built (Plan 5 Task 11)
+    // test input: an adapter registered before its scan is built; every registered adapter (web, iOS, Android) has one today
+    const android = scanNotBuiltStub('android');
     for (const opts of [{}, { propose: true }]) {
       const o = io(r.root, r.env);
       expect(await adoptCommand(opts, o, { adapters: [android] })).toBe(2);
