@@ -94,7 +94,9 @@ export async function androidToolVersions(
   deps: { env?: NodeJS.ProcessEnv; run?: Runner; trusted?: (candidate: JavaCandidate) => Promise<boolean> } = {},
   // the stages the check runs (Adapter.toolVersions). Named without `source`: the source stage's own tools (the JDK detekt
   // runs on, the fetched detekt files) are not probed, so a rendered-only check reaches the rendered stage's not-run
-  // instead of asking for tools rendering never uses (review F9). Not named: every tool.
+  // instead of asking for tools rendering never uses (review F9). Not named: every tool. Once the rendered stage runs
+  // Gradle (Plan 6 Task 22, the preview tester), a rendered-only check needs the JDK again: that task puts the JDK probe
+  // back for `rendered`.
   stages?: readonly Stage[],
 ): Promise<Record<string, string | null>> {
   const source = stages === undefined || stages.includes('source');
