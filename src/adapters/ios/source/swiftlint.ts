@@ -110,7 +110,6 @@ export async function lintFiles(
 ): Promise<SwiftLintResult> {
   const unproven = new Map<string, string>();
   if (files.length === 0) return { findings: [], unplaced: [], unproven };
-  await writeConfig(ctx.root);
   const env = toolEnv(tool.developerDir, deps.env);
   const only = IZZY_SWIFTLINT_RULES.flatMap((r) => ['--only-rule', r.id]);
   const findings: Finding[] = [];
@@ -120,7 +119,9 @@ export async function lintFiles(
     const asked = new Set(chunk);
     let foreign = false;
     const args = ['lint', '--strict', '--no-cache', '--quiet', '--reporter', 'json', '--config', SWIFTLINT_CONFIG, ...only, '--', ...chunk];
-    // the executable is the pinned one at every spawn, not only at the probe, and the path hashed is the path run (W07)
+    // the executable is the pinned one at every spawn, not only at the probe, and the path hashed is the path run (W07);
+    // the config is the kit's text at every launch, whatever a launch before it left in the cache (review codex-1 R04)
+    await writeConfig(ctx.root);
     const bin = await verifySwiftLint(ctx.root, deps);
     const r = await deps.exec(bin, args, { cwd: ctx.root, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS });
     const ended = r.code === 0 || r.code === 2;

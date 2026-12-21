@@ -67,7 +67,9 @@ describe("the kit's SwiftLint config", () => {
     const left = 'parent_config: elsewhere.yml # test input: what a repository could leave in the cache\n';
     writeFileSync(path.join(root, SWIFTLINT_CONFIG), left);
     const seen: string[] = [];
-    const { exec, calls } = tools({ lint: () => { seen.push(readFileSync(path.join(root, SWIFTLINT_CONFIG), 'utf8')); return { stdout: '[]\n' }; } });
+    // review codex-1 R04: the cache is replaced after each launch, so the second chunk sees the kit text only if it is
+    // written again before that launch
+    const { exec, calls } = tools({ lint: () => { seen.push(readFileSync(path.join(root, SWIFTLINT_CONFIG), 'utf8')); writeFileSync(path.join(root, SWIFTLINT_CONFIG), left); return { stdout: '[]\n' }; } });
     await runIosSource(ctx(root, { tier: 'edit' }), deps(exec));
     expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint')).toHaveLength(2); // two chunks
     expect(seen).toEqual([swiftlintConfigYaml(), swiftlintConfigYaml()]);
