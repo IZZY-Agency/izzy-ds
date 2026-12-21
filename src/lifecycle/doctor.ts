@@ -437,10 +437,11 @@ async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string, pack
   const realRoot = await realpath(root).catch(() => root);
   const relabel = (t: string) => t.split(`${realRoot}${path.sep}`).join('').split(realRoot).join('this repo');
   // more than 10 of one kind under one folder are one line, naming the command that lists each (group.ts); what a launch
-  // starts now stays on its own line
+  // starts now stays on its own line. The command follows `run`, so the CLI prints it for the reader's folder as it does
+  // the trust command on the same line (review 2 S2)
   const each = groupTrustReasons(status.reasons, new Set(status.starts));
   const folded = new Set(each.lines.filter((l) => !status.reasons.includes(l)));
-  const listed = each.lines.map((l) => (folded.has(l) ? `${l} (${cli} trust --status --all lists each)` : l));
+  const listed = each.lines.map((l) => (folded.has(l) ? `${l} (to list each, run ${cli} trust --status --all)` : l));
   const reasons = listed.length > 0 ? listed.map(relabel) : ['this repo is not trusted on this machine'];
   // the installed kit changed: trust's own line about where the change came from, before the advice to run it
   if (status.kitChanged === true) return reasons.map((r) => item('trust', 'problem', `${r}. ${KIT_CHANGED} Then, ${advice}`));

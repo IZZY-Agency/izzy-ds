@@ -19,7 +19,7 @@ import { adapters as registeredAdapters } from '../../src/adapters/index.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../src/lifecycle/doctor.js';
-import { kitVersion } from '../../src/lifecycle/package.js';
+import { kitVersion, printedCli } from '../../src/lifecycle/package.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
 import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
@@ -515,7 +515,34 @@ describe('trust', () => {
     trustExecutables.pop(); // the config no longer names it: no resolver lists its files
     const lines = problems(await doctor(r, clean(r.config)), 'trust').map((i) => i.message);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(new RegExp(`^30 files under ${`${home}${path.sep}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} are no longer there since it was trusted \\(\\S+ trust --status --all lists each\\); to let the agent hooks run here, run \\S+ trust in a terminal$`));
+    expect(lines[0]).toMatch(new RegExp(`^30 files under ${`${home}${path.sep}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} are no longer there since it was trusted \\(to list each, run \\S+ trust --status --all\\); to let the agent hooks run here, run \\S+ trust in a terminal$`));
+  });
+
+  // review 2 S2: the command that lists each is printed as the retrust command beside it is, for the reader's folder
+  it('doctor --root from another folder prints the --all command in the same form as the trust command on its line', async () => {
+    const r = await setUp();
+    await withKitHook(r);
+    installKit(r.root, KIT);
+    // test input: a folder of 12 files the config once named (a javaHome), then removed
+    const home = fs.realpathSync.native(tempDir('izzy-ds-doctor-jdk-'));
+    const files = Array.from({ length: 12 }, (_, i) => `p${i}.so`).map((rel) => {
+      const abs = path.join(home, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, 'test input\n');
+      return abs;
+    });
+    trustExecutables.push(async () => files.map((p) => ({ path: p })));
+    await trusted(r);
+    trustExecutables.pop();
+    const elsewhere = fs.realpathSync.native(tempDir('izzy-ds-doctor-elsewhere-'));
+    repos.push(elsewhere);
+    const io = { ...fakeIO(elsewhere, r.env), findRoot: async () => r.root };
+    expect(await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] })).toBe(1);
+    const cli = await printedCli(r.root, '.', undefined, elsewhere);
+    const trustLines = io.stdout.join('').split('\n').filter((l) => l.startsWith('problem trust: '));
+    expect(trustLines).toEqual([
+      `problem trust: 12 files under ${home}${path.sep} are no longer there since it was trusted (to list each, run ${cli} trust --status --all); to let the agent hooks run here, run ${cli} trust in a terminal`,
+    ]);
   });
 
   it("with no izzy-ds hook in any host, trust is not checked: no problem (review 2 Y05)", async () => {
