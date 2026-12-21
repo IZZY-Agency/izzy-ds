@@ -36,8 +36,9 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
   outputOptionsSchema: androidOutputOptionsSchema,
   tokenOutput: androidTokenOutput,
   detect: detectAndroid,
-  // a configured javaHome is probed only when the trust store holds it (the source stage's own check)
-  toolVersions: (root) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }),
+  // a configured javaHome is probed only when the trust store holds it (the source stage's own check); the stages the
+  // check runs say which tools it needs (review F9)
+  toolVersions: (root, stages) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }, stages),
   run: (ctx, stage) =>
     stage === 'source'
       ? runAndroidSource(ctx, { run: runProcess, env: process.env, rulesJar: (e) => rulesJarPath(e), trusted: trustedByStore(ctx.root, process.env) })

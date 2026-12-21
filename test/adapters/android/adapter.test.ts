@@ -111,4 +111,24 @@ describe('the android adapter', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  // Review F9: a check of the rendered stage alone needs neither the JDK detekt runs on nor the fetched detekt files, so it
+  // reaches the rendered stage's own not-run instead of asking for source tools.
+  it('a rendered-only check does not probe the source tools; with source named, or no stage named, it does', async () => {
+    try {
+      const { units } = await controlled();
+      expect(await units(['rendered'])).toEqual([]);
+      expect(await units(['source', 'rendered'])).toEqual(['android:compat:detekt', 'android:compat:detekt-2', 'android:compat:java']);
+      const refused = await androidAdapter.toolVersions(tmp).then(
+        () => [],
+        (e: unknown) => {
+          if (!(e instanceof ToolRefusals)) throw e;
+          return [...e.refusals.keys()].sort();
+        },
+      );
+      expect(refused).toEqual(['detekt', 'detekt-2', 'java']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

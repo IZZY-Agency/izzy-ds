@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { ToolRefusals } from '../../check/tool-refusals.js';
 import { loadCompat } from '../../core/compat.js';
+import type { Stage } from '../../core/types.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { cliCommand } from '../../lifecycle/package.js';
@@ -91,7 +92,12 @@ export async function androidToolVersions(
   // `trusted`: the caller's trust check (trustExecutables, Task 8) for a launcher the repository's config named; without
   // one, that launcher is never run and java is refused as untrusted.
   deps: { env?: NodeJS.ProcessEnv; run?: Runner; trusted?: (candidate: JavaCandidate) => Promise<boolean> } = {},
+  // the stages the check runs (Adapter.toolVersions). Named without `source`: the source stage's own tools (the JDK detekt
+  // runs on, the fetched detekt files) are not probed, so a rendered-only check reaches the rendered stage's not-run
+  // instead of asking for tools rendering never uses (review F9). Not named: every tool.
+  stages?: readonly Stage[],
 ): Promise<Record<string, string | null>> {
+  const source = stages === undefined || stages.includes('source');
   const env = deps.env ?? process.env;
   const run = deps.run ?? runProcess;
   const options = await optionsAt(root);
@@ -104,8 +110,9 @@ export async function androidToolVersions(
   // what java.ts says is kept; the way out is added where it does not already name it
   const withWayOut = (problem: string) =>
     problem.includes('platforms.android.options.javaHome') ? problem : `${problem}; install JDK ${pinnedJava ?? ''} and point JAVA_HOME or platforms.android.options.javaHome at it`.replace('JDK  ', 'JDK ');
-  const candidate = locateJava(options, env);
-  if ('problem' in candidate) refusals.set('java', withWayOut(candidate.problem));
+  const candidate = source ? locateJava(options, env) : null; // a rendered-only check probes no JDK
+  if (candidate === null) java = null;
+  else if ('problem' in candidate) refusals.set('java', withWayOut(candidate.problem));
   else if (candidate.source === 'config' && !((await deps.trusted?.(candidate)) ?? false)) {
     refusals.set('java', `platforms.android.options.javaHome names ${candidate.bin}, which the repository chose, so izzy-ds does not run it until it is trusted: ask the developer to run ${cli} trust in a terminal, or remove javaHome and use JAVA_HOME or a JDK ${pinnedJava ?? ''} on PATH`.replace('  ', ' '));
   } else {
@@ -131,12 +138,14 @@ export async function androidToolVersions(
       refusals.set(key, `${key} ${why}; run ${cli} tools fetch android`);
     }
   };
-  await fetched('detekt', pin('detekt-cli', 'v1'));
-  await fetched('detekt-2', pin('detekt-cli', 'v2'));
+  if (source) {
+    await fetched('detekt', pin('detekt-cli', 'v1'));
+    await fetched('detekt-2', pin('detekt-cli', 'v2'));
+  }
   for (const key of ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api']) {
     out[key] = fromCatalog(key);
   }
-  if (options.composeRules) {
+  if (source && options.composeRules) {
     await fetched('compose-rules', [...pin('compose-rules-detekt', 'v1'), ...pin('compose-rules-common-detekt', 'v1')]);
     await fetched('compose-rules-2', [...pin('compose-rules-detekt', 'v2'), ...pin('compose-rules-common-detekt', 'v2')]);
   }
