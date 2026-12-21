@@ -462,6 +462,10 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const m = globDir;
   const existing = config.platforms.android;
   const union = (prior: string[] | undefined, added: string[]) => [...new Set([...(prior ?? []), ...added])];
+  // The module folder holds the Gradle root, so its glob prefix exists. With no list in the config, every module of this build is checked (a feature module's screens, build logic too), and
+  // a second app outside the Gradle root is not; a list the project wrote stays, with the app module's globs added.
+  const buildGlob = (rest: string) => (gradleRoot === '.' ? `**/${rest}` : `${literalGlobPrefix(gradleRoot)!}/**/${rest}`);
+  const orBuild = (prior: string[] | undefined, rest: string) => ((prior ?? []).length > 0 ? [] : [buildGlob(rest)]);
   // a JDK path in the shared config: the CI runner (the workflow sets up Temurin 21) has none there
   const javaNext =
     typeof raw.javaHome === 'string'
@@ -472,11 +476,11 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     kind: 'set-platform-config',
     platform: 'android',
     patch: {
-      source: union(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, `${m}/src/main/res/layout*/**/*.xml`]),
+      source: union(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, `${m}/src/main/res/layout*/**/*.xml`, ...orBuild(existing?.source, 'src/main/**/*.kt')]),
       generated: union(existing?.generated, [`${dist}/**`]),
       components: union(existing?.components, [`${m}/src/main/**/ui/components/*.kt`]),
       galleries: union(existing?.galleries, [`${m}/src/debug/kotlin/**/<component>Previews.kt`, `${m}/src/test/screenshots/**`]),
-      translations: union(existing?.translations, [`${m}/src/main/res/values*/strings*.xml`]),
+      translations: union(existing?.translations, [`${m}/src/main/res/values*/strings*.xml`, ...orBuild(existing?.translations, 'src/main/res/values*/strings.xml')]),
       options: { ...(existing?.options ?? {}), gradleRoot, module, variant },
     },
     ...(next.length > 0 ? { next } : {}),

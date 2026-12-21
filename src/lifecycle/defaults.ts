@@ -18,7 +18,8 @@ const CANDIDATES: Record<Platform, Record<Exclude<GlobField, 'galleries'>, reado
     translations: ['src/i18n/**/*.json', 'src/locales/**/*.json', 'locales/**/*.json', 'public/locales/**/*.json'],
   },
   ios: { source: ['**/*.swift'], components: [], translations: ['**/*.xcstrings'] },
-  android: { source: ['**/src/main/**/*.kt'], components: [], translations: ['**/src/main/res/values*/strings.xml'] },
+  // Android's source and translations come from its installer, scoped to the Gradle root it finds (R17 ruling).
+  android: { source: [], components: [], translations: [] },
 };
 // Storybook's default config folder (Plan 4 Task 15 writes `<packageDir>/<configDir>/**` for a configured one). The
 // config renders every story, so it is a shared gallery glob, a web global input of the dependency graph.
