@@ -100,10 +100,11 @@ const KINDS: Record<string, string> = {
 const REASON = /^(the real path of |the dependency lookup |the dependency )?(.+) (is new|is no longer there|appeared|is gone|changed) since it was trusted$/s;
 
 // the path an item is grouped by: a file's own path; a dependency's real folder (`<name> at <folder>`); a lookup's
-// importer folder (`<name> from <folder>`)
+// importer folder (`<name> from <folder>`). A package name holds no space (store.ts checks it), so the folder starts
+// after the first ` at ` or ` from `, and a folder named `work at home` stays whole (review 2 S9)
 function itemPath(label: string, item: string): string {
-  if (label === 'the dependency ') return item.slice(item.lastIndexOf(' at ') + 4);
-  if (label === 'the dependency lookup ') return item.slice(item.lastIndexOf(' from ') + 6);
+  if (label === 'the dependency ') return item.slice(item.indexOf(' at ') + 4);
+  if (label === 'the dependency lookup ') return item.slice(item.indexOf(' from ') + 6);
   return item;
 }
 

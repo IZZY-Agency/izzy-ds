@@ -115,6 +115,14 @@ describe('groupTrustReasons', () => {
     expect(groupTrustReasons(deps).lines).toEqual(['11 dependencies under /r/node_modules/ are gone since it was trusted']);
   });
 
+  // review 2 S9: a dependency's name holds no space, so its path starts after the first ` at ` (or ` from `)
+  it('a folder whose name holds " at " or " from " is named whole', () => {
+    const deps = Array.from({ length: 11 }, (_, i) => `the dependency pkg-${i} at /r/work at home/node_modules/pkg-${i} is gone since it was trusted`);
+    expect(groupTrustReasons(deps).lines).toEqual(['11 dependencies under /r/work at home/node_modules/ are gone since it was trusted']);
+    const lookups = Array.from({ length: 11 }, (_, i) => `the dependency lookup pkg-${i} from /r/notes from home/app-${i}/x is new since it was trusted`);
+    expect(groupTrustReasons(lookups).lines).toEqual(['11 dependency lookups under /r/notes from home/ are new since it was trusted']);
+  });
+
   it('Windows paths (review 2 S8): 10 lines stay, 11 are one line naming the folder with \\', () => {
     const ten = winJdkFiles(GROUP_LIMIT).map((p) => `${p} is no longer there since it was trusted`);
     expect(groupTrustReasons(ten)).toEqual({ lines: ten, grouped: false });
