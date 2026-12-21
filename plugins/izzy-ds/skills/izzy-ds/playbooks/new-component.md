@@ -2,7 +2,7 @@
 
 Use this when the developer asks for a component other code will build on: a button, a field, a card. It starts from a spec, builds the component on the web, runs the checks and the reviews, records the screenshots, and records that the reviews ran. A component is done when it meets the definition of done at the end of this file, the same list the AGENTS.md block gives.
 
-This version builds and reviews components on the web only. Native reviews and Jetpack Compose are not in this version: a spec lists `web` alone, in a SwiftUI app too.
+The steps below build the component on the web; in a SwiftUI app, follow **In a SwiftUI app** below. Jetpack Compose is not in this version. A spec lists the platforms the component is implemented on, each with its `implementations` entry.
 
 Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Below, `npx izzy-ds <command>` is the short form of the command as izzy-ds prints it.
 
@@ -20,7 +20,7 @@ The rendered stage renders each state of the component and compares screenshots.
 
 1. **Write the spec.** Copy `.izzy-ds/templates/specs/component.md` to `specs/components/<kebab-case-name>.md`. Fill every field with the developer; nothing in it is yours to decide:
    - `name` in PascalCase, and `status: draft` until step 6.
-   - `platforms: [web]`. Remove the `ios` and `android` entries under `tokens`, `a11y.min-target` and `implementations`.
+   - `platforms: [web]` here. Remove the entries of every other platform under `tokens`, `a11y.min-target` and `implementations`.
    - `tokens.web`: the tokens the component will use, by their token names. Only tokens that exist; a value without a token is a token change first ([token-change.md](token-change.md)).
    - `states`, `a11y`, `i18n`, `implementations.web` (the file you will write) and `fixtures`, then every section of the body. No `__PLACEHOLDER__` left.
 
@@ -37,6 +37,15 @@ The rendered stage renders each state of the component and compares screenshots.
    - `<n>` are the counts the last `audit` reported, never a number you did not see.
    - It writes `.izzy-ds/reviews/<kebab-case-name>.json`, and exits 1 and writes nothing while a P0 or P1 finding is left. The record is your claim that the reviews ran, not proof; where the project sets code owners, a code owner reviews it. A `draft` spec needs no record; a `stable` one without it fails `core/attestation-missing`.
 7. **Check, then open the pull request.** Run `npx izzy-ds check` over the whole repository: it passes. Commit the spec, the component, its gallery entries, the screenshots, `.izzy-ds/reviews/<kebab-case-name>.json` and what `build` wrote, together.
+
+## In a SwiftUI app
+
+The component is a SwiftUI view in the app. Take it through steps 1, 3, 4, 6 and 7 above, with these differences:
+
+- **Spec (step 1).** `platforms` lists `ios`, and `web` too when the component is also implemented on the web. Fill `tokens.ios`, `a11y.min-target.ios` and `implementations.ios`, the Swift file you will write.
+- **Build it in the app, with its gallery** (in place of step 2). Write the view at the path `implementations.ios` names, with only the tokens the spec lists. Give each state of the spec a gallery entry in `IzzyGalleryStates.swift`, the file setup wrote, in its `DEBUG` branch, as its comment says: `IzzyGalleryState("<Name>", "<state>") { <the view> }`, with the spec's `name`.
+- **Check (step 3).** The iOS units run on macOS with a full Xcode; on another system `check` reports them as not run. A unit that did not run names what it needs.
+- **Reviews and the record (steps 4 and 6).** The same order, with impeccable's `audit` run on the SwiftUI files, which reads its native reference. Record it with `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit.native unslop polish audit.native --p0 <n> --p1 <n>`, or, for a spec that lists web too, `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit audit.native unslop polish audit audit.native --p0 <n> --p1 <n>`.
 
 ## Changing a stable component
 
