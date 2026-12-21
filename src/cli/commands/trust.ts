@@ -10,7 +10,7 @@
 // path of --root or else of the working folder, never through the config (2 when that folder lies in two trusted repositories).
 // Exit codes: 0 trusted, revoked or trusted on --status; 1 the answer wasn't `trust`, the repository can't be trusted as it
 // is or changed meanwhile, or --status finds it untrusted; 2 no terminal, a usage error, or any other error.
-import { lstat, realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { ConfigError, loadConfig } from '../../core/config.js';
@@ -62,6 +62,22 @@ export function sizeText(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
 }
 
+/**
+ * The size of a grouped folder's files as the snapshot read them (review 2 S1): a link counts its target's bytes, and a
+ * size that can't be read is said, never counted as 0.
+ */
+export async function groupSizeText(files: readonly string[]): Promise<string> {
+  let bytes = 0;
+  let unread = 0;
+  for (const f of files) {
+    const size = await stat(f).then((st) => st.size, () => null);
+    if (size === null) unread++;
+    else bytes += size;
+  }
+  if (unread === 0) return sizeText(bytes);
+  return `${sizeText(bytes)}, and ${unread === 1 ? "1 file's size" : `${unread} files' sizes`} can't be read`;
+}
+
 // `  <path> <digest>` per entry, or, unless `all`, `  <folder>/ <n> files, <size>` for a folder of more than 10 (an absent
 // entry and what a launch starts stay on their own lines); `grouped` says whether any line was folded
 async function entryLines(entries: [string, string | null][], fileOf: (k: string) => string, keep: ReadonlySet<string>, all: boolean): Promise<{ lines: string[]; grouped: boolean }> {
@@ -75,9 +91,7 @@ async function entryLines(entries: [string, string | null][], fileOf: (k: string
       continue;
     }
     grouped = true;
-    let bytes = 0;
-    for (const [k] of p.items) bytes += await lstat(fileOf(k)).then((st) => st.size, () => 0);
-    lines.push(`  ${p.folder} ${p.items.length} files, ${sizeText(bytes)}`);
+    lines.push(`  ${p.folder} ${p.items.length} files, ${await groupSizeText(p.items.map(([k]) => fileOf(k)))}`);
   }
   return { lines, grouped };
 }

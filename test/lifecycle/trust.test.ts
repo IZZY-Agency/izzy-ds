@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { trustedByStore } from '../../src/adapters/android/source.js';
 import { coreChecks } from '../../src/check/core-checks.js';
-import { trustCommand, type TrustDeps } from '../../src/cli/commands/trust.js';
+import { groupSizeText, trustCommand, type TrustDeps } from '../../src/cli/commands/trust.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { buildProgram } from '../../src/cli/program.js';
 import type { CoreCheckContext } from '../../src/core/seams.js';
@@ -1315,6 +1315,27 @@ describe('izzy-ds trust: grouped lines and --all', () => {
     const out = io.stdout.join('');
     expect(out).toContain(`  29 files under ${j.home}${path.sep} changed since it was trusted\n`);
     expect(out).toContain(`  ${j.java} changed since it was trusted\n`);
+  });
+
+  // review 2 S1: the size is what the snapshot hashed, so a link counts its target's bytes; a size not read is said
+  it("a grouped folder's size follows a link to a file inside it, as the snapshot does", async () => {
+    const f = fixture();
+    const j = jdk();
+    const link = j.files.find((p) => p.endsWith('part-00.so'))!;
+    fs.rmSync(link);
+    fs.symlinkSync(path.join('..', 'release'), link); // test input: lib/part-00.so -> ../release (100 bytes)
+    withJdk(j);
+    const io = ioFor(f);
+    expect(await trustCommand({}, io, terminal('no'))).toBe(1);
+    expect(io.stdout.join('').split('\n')).toContain(`  ${j.home}${path.sep} 29 files, 2.8 KiB`);
+  });
+
+  it('a size that cannot be read is said, not counted as 0', async () => {
+    const j = jdk();
+    const gone = path.join(j.home, 'lib', 'removed-after-the-snapshot.so'); // test input: not there
+    expect(await groupSizeText(j.files.slice(0, 3))).toBe('300 B');
+    expect(await groupSizeText([...j.files.slice(0, 3), gone])).toBe("300 B, and 1 file's size can't be read");
+    expect(await groupSizeText([gone, `${gone}.2`])).toBe("0 B, and 2 files' sizes can't be read");
   });
 
   // review 2 S3: nothing was recorded, and a first attempt has no record a second run could compare with, so every
