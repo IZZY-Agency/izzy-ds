@@ -37,11 +37,14 @@ const minutes = z.number().int().positive();
 
 /**
  * A value handed to xcodebuild as an option's operand (review D12): it can't start with "-", where xcodebuild would read
- * it as an option, and holds no control character.
+ * it as an option, and holds no control character. The install steps check a derived scheme with it too (review H16).
  */
-const operand = z.string().min(1).refine((s) => !s.startsWith('-') && !/[\u0000-\u001f\u007f]/.test(s), {
+export const operand = z.string().min(1).refine((s) => !s.startsWith('-') && !/[\u0000-\u001f\u007f]/.test(s), {
   message: 'must not start with "-" or hold a control character',
 });
+
+/** Where the install puts the test kit unless `testKit` says otherwise. */
+export const DEFAULT_TEST_KIT = '.izzy-ds/ios/IzzyDSTestKit';
 
 export const iosOptionsSchema: z.ZodType<IosOptions> = z.strictObject({
   project: withSuffix('.xcodeproj'),
@@ -55,7 +58,7 @@ export const iosOptionsSchema: z.ZodType<IosOptions> = z.strictObject({
   }),
   developerDir: z.string().refine((p) => p.startsWith('/'), { message: 'must be an absolute path' }).optional(),
   simulator: z.strictObject({ device: z.string().min(1), runtime: z.string().min(1) }).default({ device: 'iPhone 17', runtime: 'iOS 27.0' }),
-  testKit: repoPath.default('.izzy-ds/ios/IzzyDSTestKit'),
+  testKit: repoPath.default(DEFAULT_TEST_KIT),
   snapshots: repoPath,
   timeouts: z.strictObject({ buildMinutes: minutes, testMinutes: minutes }).default({ buildMinutes: 20, testMinutes: 60 }),
 });

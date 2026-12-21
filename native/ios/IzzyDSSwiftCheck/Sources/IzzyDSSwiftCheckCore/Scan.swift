@@ -181,7 +181,7 @@ func scanFile(_ source: SourceFile) -> ScanFile {
 
 /// The earliest position of any parse error: unexpected nodes, missing tokens, and the lexer's own diagnostics, which sit
 /// on a token at an offset from its leading trivia (an unterminated block comment is reported where it opens).
-private final class FirstErrorFinder: SyntaxAnyVisitor {
+final class FirstErrorFinder: SyntaxAnyVisitor {
     var earliest: AbsolutePosition?
 
     private func note(_ position: AbsolutePosition) {

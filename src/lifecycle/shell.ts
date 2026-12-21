@@ -12,6 +12,12 @@ const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 // the rest single-quoted as before. The printed text then holds no character line() rewrites.
 const UNSAFE_IN_WORD = new RegExp(`(${UNSAFE_BLOCK_CHAR.source})`, 'u');
 const printfOf = (c: string) => `"$(printf '${[...Buffer.from(c, 'utf8')].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join('')}')"`;
+/**
+ * The characters of a run argument the run allowlist (plan/run.ts) takes without a typed check: none is shell syntax, even
+ * where cross-spawn routes a Windows `.cmd` shim through cmd.exe. The plan's preview shows such an argument as it is and
+ * any other through shellWord (review L05), so no allowlisted command's preview changes. One definition, for both.
+ */
+export const SAFE_ARG = /^[A-Za-z0-9@._/:=,+-]+$/;
 export const shellWord = (s: string): string => {
   if (/^[A-Za-z0-9@+._/-]+$/.test(s)) return s;
   if (!UNSAFE_IN_WORD.test(s)) return quoted(s);

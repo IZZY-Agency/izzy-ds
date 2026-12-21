@@ -340,6 +340,8 @@ describe('adopt --level', { timeout: SLOW }, () => {
             { kind: 'create', path: SWIFTLINT, contents: swiftlintYaml(level === 'strict' ? 'error' : 'warning'), owner: 'kit' },
             { kind: 'create', path: '.izzy-ds/ios/other.yml', contents: 'other: true\n', owner: 'kit' },
             { kind: 'run', command: ['xcodebuild', '-version'], description: 'test input: a run step that must be dropped' },
+            // review H19: a run marked afterBuild (as iOS marks its Xcode resolve) is dropped too, so its mark never reaches the plan
+            { kind: 'run', command: ['xcodebuild', '-resolvePackageDependencies', '-project', 'App.xcodeproj'], description: 'test input: a marked run that must be dropped', afterBuild: true },
           ];
         },
       });
