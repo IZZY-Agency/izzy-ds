@@ -1,7 +1,7 @@
 // The registered Android adapter (Plan 6 Task 11): what each command reaches through the registry.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { compareCompat } from '../../../src/check/run.js';
 import { androidTrustExecutables } from '../../../src/adapters/android/trust.js';
@@ -82,13 +82,33 @@ describe('the android adapter', () => {
     });
   });
 
-  it("the project's own Gradle wrapper, 9.5.0 or none, gives no android:compat:gradle (Task 11 ruling)", async () => {
+  // Controlled inputs (review F11): no JDK anywhere (JAVA_HOME and IZZY_DS_JAVA_HOME unset, PATH an empty folder), an
+  // empty tools cache, and the kit's catalog at the versions compat.json pins, so the comparison's outcome is known.
+  async function controlled(): Promise<{ units: (stages: readonly ('source' | 'rendered')[]) => Promise<string[]> }> {
+    mkdirSync(join(tmp, 'no-java-bin'));
+    vi.stubEnv('JAVA_HOME', undefined);
+    vi.stubEnv('IZZY_DS_JAVA_HOME', undefined);
+    vi.stubEnv('PATH', join(tmp, 'no-java-bin'));
+    vi.stubEnv('IZZY_DS_CACHE_DIR', join(tmp, 'empty-cache'));
+    const pins = (await loadCompat()).tools;
+    const keys = ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api'];
+    write('.izzy-ds/android/gradle/libs.versions.toml', `[versions]\n${keys.map((k) => `${k} = "${pins[k]}"`).join('\n')}\n`); // test input
     write('.izzy-ds/config.json', config({ gradleRoot: 'android' }));
     const pa = { platform: 'android', adapter: androidAdapter, ctx: { config: parseConfig(config({ gradleRoot: 'android' })) } } as never;
-    const units = async () => (await compareCompat(pa, tmp, loadCompat, ['source'])).errors.map((u) => u.unit);
-    expect(await units()).not.toContain('android:compat:gradle');
-    // test input: the wrapper file of a project on Gradle 9.5.0 (Flutter's template version)
-    write('android/gradle/wrapper/gradle-wrapper.properties', 'distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip\n');
-    expect(await units()).not.toContain('android:compat:gradle');
+    return { units: async (stages) => (await compareCompat(pa, tmp, loadCompat, stages)).errors.map((u) => u.unit) };
+  }
+
+  it("the project's own Gradle wrapper, 9.5.0 or none, gives no android:compat:gradle (Task 11 ruling)", async () => {
+    try {
+      const { units } = await controlled();
+      // the comparison reaches the tools it should: the JDK and the two detekt engines are refused, the kit's catalog matches
+      const reached = ['android:compat:detekt', 'android:compat:detekt-2', 'android:compat:java'];
+      expect(await units(['source'])).toEqual(reached);
+      // test input: the wrapper file of a project on Gradle 9.5.0 (Flutter's template version)
+      write('android/gradle/wrapper/gradle-wrapper.properties', 'distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip\n');
+      expect(await units(['source'])).toEqual(reached);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
