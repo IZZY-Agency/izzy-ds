@@ -3,15 +3,24 @@
 // true }`). An Android app that is not a Compose app (React Native, Flutter, Capacitor, a Views app) is not claimed, so
 // `init` in such a repository goes on without Android. Every Gradle file is read by tokens (the install's lexer and its
 // catalog reader), so a comment or a string is never a declaration. `--platforms android` never depends on this.
+// The scripts read are those of the projects the settings include and the root project's (the install's own membership
+// reader), so a Compose sample the build does not include is not this build's app (review F3). When the settings can't
+// be read for certain, every script of the build is read instead, never inside a nested build (a folder with a settings
+// file of its own) or a cache folder; either way detection stops at the first Compose app.
+// It is a cheap guess, with two limits (review F2): a plugin alias is resolved only through the default `libs` catalog
+// (gradle/libs.versions.toml), so an alias of a catalog with another name is no evidence; and only the module's own
+// script is read, so Compose (or the application plugin) applied through a convention plugin in build-logic or buildSrc
+// is not seen. The membership reader sees literal `include`s only, so projects a settings file adds through its own
+// functions are not read either. Such a project gives the platform explicitly: `init --platforms android`.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { blocksNamed, dialectOf, GradleScriptError, lexGradle, type Token } from './gradle-script.js';
 import { parseCatalog } from './install-catalog.js';
-import { libsUnreadable, scanTokens, type CatalogRef } from './install-project.js';
+import { applyFalseAfter, libsUnreadable, scanTokens, settingsMembership, type CatalogRef } from './install-project.js';
 
-const SKIP = new Set(['node_modules', '.git', '.izzy-ds', 'build']);
+const SKIP = new Set(['node_modules', '.git', '.izzy-ds', 'build', '.gradle', '.idea', '.kotlin']);
 const SETTINGS = new Set(['settings.gradle', 'settings.gradle.kts']);
 const MAX_DEPTH = 2;
 
@@ -44,13 +53,20 @@ export async function findGradleRoot(root: string): Promise<string | null> {
 const APPLICATION = 'com.android.application';
 const COMPOSE_PLUGIN = 'org.jetbrains.kotlin.plugin.compose';
 
-// Every Gradle script under the Gradle root, at any depth (the depth limit is findGradleRoot's); links are not followed.
-async function gradleFiles(root: string, rel: string, out: string[]): Promise<void> {
+// The walk, when the settings can't be read for certain: every Gradle script under the Gradle root, at any depth (the
+// depth limit is findGradleRoot's), never inside a folder holding a settings file of its own (another build); links are
+// not followed. It stops at the first script `found` accepts.
+async function walkScripts(root: string, rel: string, found: (file: string, text: string) => Promise<boolean>, nested = false): Promise<boolean> {
   const join = (n: string) => (rel === '.' ? n : `${rel}/${n}`);
-  for (const e of await entries(path.join(root, rel))) {
-    if (e.file && (e.name.endsWith('.gradle') || e.name.endsWith('.gradle.kts'))) out.push(join(e.name));
-    else if (e.dir && !SKIP.has(e.name)) await gradleFiles(root, join(e.name), out);
+  const list = await entries(path.join(root, rel));
+  if (nested && list.some((e) => e.file && SETTINGS.has(e.name))) return false;
+  for (const e of list) {
+    if (!e.file || !(e.name.endsWith('.gradle') || e.name.endsWith('.gradle.kts')) || SETTINGS.has(e.name)) continue;
+    const text = await textOrNull(root, join(e.name));
+    if (text !== null && (await found(join(e.name), text))) return true;
   }
+  for (const e of list) if (e.dir && !SKIP.has(e.name) && (await walkScripts(root, join(e.name), found, true))) return true;
+  return false;
 }
 
 async function textOrNull(root: string, rel: string): Promise<string | null> {
@@ -70,9 +86,9 @@ function tokensOf(rel: string, text: string): Token[] | null {
   }
 }
 
-// `kotlin("plugin.compose")`: the Kotlin DSL's short form of the Compose compiler plugin's id.
+// `kotlin("plugin.compose")`, not followed by `apply false`: the Kotlin DSL's short form of the Compose compiler plugin's id.
 function kotlinComposeShortcut(tokens: Token[]): boolean {
-  return tokens.some((t, k) => t.kind === 'ident' && t.text === 'kotlin' && tokens[k - 1]?.text !== '.' && tokens[k + 1]?.text === '(' && tokens[k + 2]?.value === 'plugin.compose' && tokens[k + 3]?.text === ')');
+  return tokens.some((t, k) => t.kind === 'ident' && t.text === 'kotlin' && tokens[k - 1]?.text !== '.' && tokens[k + 1]?.text === '(' && tokens[k + 2]?.value === 'plugin.compose' && tokens[k + 3]?.text === ')' && !applyFalseAfter(tokens, k + 2));
 }
 
 // `compose = true`, `compose true` or `compose(true)` from token k (the `compose` name).
@@ -97,26 +113,35 @@ function buildFeaturesCompose(tokens: Token[]): boolean {
 function isComposeApp(rel: string, tokens: Token[], libs: CatalogRef | null): boolean {
   const { requests, pluginIds } = scanTokens(rel, tokens, libs);
   if (!requests.some((r) => r.id === APPLICATION && !r.applyFalse)) return false;
-  return pluginIds.some((p) => p.id === COMPOSE_PLUGIN) || kotlinComposeShortcut(tokens) || buildFeaturesCompose(tokens);
+  return pluginIds.some((p) => p.id === COMPOSE_PLUGIN && !p.applyFalse) || kotlinComposeShortcut(tokens) || buildFeaturesCompose(tokens);
+}
+
+// The settings file of the Gradle root and its tokens; null when there is none, both names are there (Gradle reads one, and
+// the install refuses), or the lexer can't read it for certain.
+async function settingsOf(root: string, gradleRoot: string): Promise<{ file: string; tokens: Token[] } | null> {
+  const join = (n: string) => (gradleRoot === '.' ? n : `${gradleRoot}/${n}`);
+  const found: { file: string; tokens: Token[] | null }[] = [];
+  for (const name of SETTINGS) {
+    const text = await textOrNull(root, join(name));
+    if (text !== null) found.push({ file: join(name), tokens: tokensOf(name, text) });
+  }
+  const only = found.length === 1 ? found[0]! : null;
+  return only === null || only.tokens === null ? null : { file: only.file, tokens: only.tokens };
 }
 
 // The default `libs` catalog, when the settings leave it the one Gradle builds (the install's own rule).
-async function libsCatalog(root: string, gradleRoot: string): Promise<CatalogRef | null> {
-  const join = (n: string) => (gradleRoot === '.' ? n : `${gradleRoot}/${n}`);
-  for (const name of SETTINGS) {
-    const text = await textOrNull(root, join(name));
-    const tokens = text === null ? null : tokensOf(name, text);
-    if (tokens !== null && libsUnreadable(join(name), tokens) !== null) return null;
-  }
-  const file = join('gradle/libs.versions.toml');
+async function libsCatalog(root: string, gradleRoot: string, settings: { file: string; tokens: Token[] } | null): Promise<CatalogRef | null> {
+  if (settings !== null && libsUnreadable(settings.file, settings.tokens) !== null) return null;
+  const file = gradleRoot === '.' ? 'gradle/libs.versions.toml' : `${gradleRoot}/gradle/libs.versions.toml`;
   const text = await textOrNull(root, file);
   return text === null ? null : { file, catalog: parseCatalog(text) };
 }
 
 /**
- * A Jetpack Compose app: `.izzy-ds/config.json` configures `platforms.android`, or a Gradle script under the Gradle root
- * applies `com.android.application` and the Compose compiler plugin (by id, `kotlin("plugin.compose")` or an alias of
- * the `libs` catalog), or turns on `buildFeatures.compose`.
+ * A Jetpack Compose app: `.izzy-ds/config.json` configures `platforms.android`, or the build file of the root project or
+ * of a project the settings include applies `com.android.application` and the Compose compiler plugin (by id,
+ * `kotlin("plugin.compose")` or an alias of the `libs` catalog, never with `apply false`), or turns on
+ * `buildFeatures.compose`.
  */
 export async function detectAndroid(root: string): Promise<boolean> {
   try {
@@ -126,13 +151,23 @@ export async function detectAndroid(root: string): Promise<boolean> {
   }
   const gradleRoot = await findGradleRoot(root);
   if (gradleRoot === null) return false;
-  const libs = await libsCatalog(root, gradleRoot);
-  const files: string[] = [];
-  await gradleFiles(root, gradleRoot, files);
-  for (const f of files) {
-    const text = await textOrNull(root, f);
-    const tokens = text === null ? null : tokensOf(f, text);
-    if (tokens !== null && isComposeApp(f, tokens, libs)) return true;
+  const settings = await settingsOf(root, gradleRoot);
+  const libs = await libsCatalog(root, gradleRoot, settings);
+  const isApp = async (f: string, text: string): Promise<boolean> => {
+    const tokens = tokensOf(f, text);
+    return tokens !== null && isComposeApp(f, tokens, libs);
+  };
+  const membership = settings === null ? null : settingsMembership(settings.file, settings.tokens, gradleRoot);
+  if (membership === null || membership.modules === null || membership.unread !== null) return walkScripts(root, gradleRoot, isApp);
+  for (const dir of [gradleRoot, ...membership.modules.values()]) {
+    const join = (n: string) => (dir === '.' ? n : `${dir}/${n}`);
+    // Gradle's default build file names, the Kotlin one first (the install's buildFileIn)
+    for (const name of ['build.gradle.kts', 'build.gradle']) {
+      const text = await textOrNull(root, join(name));
+      if (text === null) continue;
+      if (await isApp(join(name), text)) return true;
+      break;
+    }
   }
   return false;
 }
