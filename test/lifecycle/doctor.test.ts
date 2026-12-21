@@ -24,6 +24,7 @@ import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
 import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
 import { computeTrustSnapshot, recordTrust } from '../../src/lifecycle/trust/store.js';
+import { trustExecutables } from '../../src/core/trust-executables.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { platformNames } from '../../src/core/names.js';
@@ -495,6 +496,26 @@ describe('trust', () => {
     const io = fakeIO(r.root, r.env);
     await doctorCommand({ json: true }, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] });
     expect(io.stdout.join('')).not.toContain(r.root); // review 1 D16: no absolute checkout path in --json
+  });
+
+  it('more than 10 trust problems of one kind under one folder are one line naming trust --status --all (the grouping ruling)', async () => {
+    const r = await setUp();
+    await withKitHook(r);
+    installKit(r.root, KIT);
+    // test input: a JDK-shaped folder of 30 files the config once named (a javaHome), then removed
+    const home = fs.realpathSync.native(tempDir('izzy-ds-doctor-jdk-'));
+    const files = ['release', 'bin/java', ...Array.from({ length: 14 }, (_, i) => `lib/p${i}.so`), ...Array.from({ length: 14 }, (_, i) => `legal/n${i}.md`)].map((rel) => {
+      const abs = path.join(home, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, 'test input\n');
+      return abs;
+    });
+    trustExecutables.push(async () => files.map((p) => ({ path: p })));
+    await trusted(r);
+    trustExecutables.pop(); // the config no longer names it: no resolver lists its files
+    const lines = problems(await doctor(r, clean(r.config)), 'trust').map((i) => i.message);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(new RegExp(`^30 files under ${home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/ are no longer there since it was trusted \\(\\S+ trust --status --all lists each\\); to let the agent hooks run here, run \\S+ trust in a terminal$`));
   });
 
   it("with no izzy-ds hook in any host, trust is not checked: no problem (review 2 Y05)", async () => {
