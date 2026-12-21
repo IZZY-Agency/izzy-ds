@@ -7,6 +7,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { androidInstallSteps } from '../../src/adapters/android/install.js';
 import { kitFiles } from '../../src/adapters/android/kit-catalog.js';
+import { androidOptionsSchema } from '../../src/adapters/android/options.js';
 import { CI_RENDERED_SOURCES, PREVIEW_TESTER_SOURCE } from '../../src/adapters/android/versions.js';
 import { ANDROID_WORKFLOW_PATH, SOURCE_ONLY_STEP_NAME } from '../../src/adapters/android/workflow.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
@@ -58,6 +59,7 @@ async function kit(sources: readonly string[]): Promise<string> {
 function androidWith(kitDir: string) {
   const stub = lifecycleStub('android', { detect: true });
   stub.installSteps = async (ctx: InstallContext) => androidInstallSteps(ctx, kitDir);
+  stub.optionsSchema = androidOptionsSchema; // setup checks the installer's options against it
   return stub;
 }
 
@@ -82,8 +84,11 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     const web = lifecycleStub('web', { detect: true });
     await apply(await planSetup(root, setup, { adapters: [web], pkgRoot: pkg, env }));
 
-    // the project becomes an Android one: its Gradle files, and the platform in the config
+    // the project becomes an Android one: its Gradle files, the platform in the config, and a token set that maps every
+    // Material 3 role (the kit's example set; the basic fixture's has no status or border colours)
     fs.cpSync(APP, path.join(root, 'android'), { recursive: true });
+    fs.rmSync(path.join(root, 'tokens'), { recursive: true });
+    fs.cpSync(path.join(packageRoot(), 'examples/izzy/tokens'), path.join(root, 'tokens'), { recursive: true });
     fs.rmSync(path.join(root, 'android/README.md'), { force: true });
     const config = JSON.parse(read(root, CONFIG_PATH)) as { platforms: Record<string, unknown>; outputs: string[] };
     config.outputs = [...config.outputs, 'android'];
@@ -101,10 +106,21 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     expect(first).not.toMatch(/emulator-runner|kvm/i);
     await apply(without);
     expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(first);
-    // 1a. R01: an update at the same version, with the same kit, plans nothing: no step, above all no delete of a kit file
+    // review F6: update never edits the project's config (review 2 V07); a config with platforms.android and no source gets
+    // the note naming the config and the init that fills it
+    expect(without.notes).toContainEqual(
+      expect.stringMatching(/^android: update leaves the project's own files alone, so it doesn't plan [^;]*\.izzy-ds\/config\.json platforms\.android \(set-platform-config\)[^;]*; to plan them, run \S+(?: \S+)* init --scaffold .*--platforms \S*android\S* and apply its plan$/),
+    );
+    // which the developer follows: the init fills the lists, and applying it writes them
     const noKitTester = await kit([]);
+    await apply(await planSetup(root, { ...setup, createdAt: `${DATE}T10:10:00.000Z`, platforms: ['web', 'android'] }, { adapters: [web, androidWith(noKitTester)], pkgRoot: pkg, env }));
+    const lists = (JSON.parse(read(root, CONFIG_PATH)) as { platforms: { android: { source: string[]; translations: string[] } } }).platforms.android;
+    expect(lists.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/**/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
+    expect(lists.translations).toEqual(['android/app/src/main/res/values*/strings*.xml', 'android/**/src/main/res/values*/strings.xml']);
+    // 1a. R01: an update at the same version, with the same kit, plans nothing: no step, above all no delete of a kit file
     const same = await planUpdate(root, { createdAt: `${DATE}T10:15:00.000Z` }, { adapters: [web, androidWith(noKitTester)], pkgRoot: pkg, env });
     expect(same.steps).toEqual([]);
+    expect(same.notes.filter((n) => n.includes('config.json'))).toEqual([]);
     // 1b. the tester alone (Task 22 before Task 24): still the source-only job, or CI would boot an emulator and fail
     const testerOnly = await planUpdate(root, { createdAt: `${DATE}T10:30:00.000Z` }, { adapters: [web, androidWith(await kit([PREVIEW_TESTER_SOURCE]))], pkgRoot: pkg, env });
     expect(testerOnly.steps.some((s) => s.kind === 'create' && s.path === ANDROID_WORKFLOW_PATH && s.contents !== first)).toBe(false);
