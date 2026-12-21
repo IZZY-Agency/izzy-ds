@@ -121,7 +121,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   - Lint runs with `-Pizzyds.lint=true` (the kit forces `lint.baseline = null`) and `-Pandroid.experimental.lint.defaultBaselineConvention=false`.
   - A `LintBaseline` issue in the Lint report is an `error`.
 - Neither tool can ignore inline suppressions, so the adapter reports every marker itself.
-- Suppression reasons: none of detekt, Lint, Kotlin or Android XML has a native reason syntax, so a reason is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML. It goes on the same line or on the line directly above.
+- Suppression reasons: none of detekt, Lint, Kotlin or Android XML has a native reason syntax, so a reason is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML. It goes on a line of its own directly above the marker (2026-12-21: not on the marker's line; see Task 6).
 
 ### Rendered units
 - Ids come only from Plan 2's `renderedUnitId('android', component, state, config, check)`, with `check` either `screenshot` or `a11y`.
@@ -896,7 +896,8 @@ export function tokenUsageInSource(src: string, index: Map<string, RegistryToken
   - `ids.kotlin` = `['IzzyDs','DsTokenUse','DsRawValue','DsHardcodedText','DsUnparsableSource','all']`, plus, when `composeRules` is on, `Compose` and every `COMPOSE_RULES_IDS` entry. `Compose:<Id>` and `compose-rules:<Id>` normalise to `<Id>`, and `Compose` alone names the whole pack;
   - `ids.lint` = `['HardcodedText','AndroidLintHardcodedText','all']`, plus every `COMPOSE_LINTS_IDS` entry when `composeLints` is on.
   > **2026-12-15 (review codex-1 of PR #123): the spellings the engines accept.** Both detekt engines (1.23.8 `internal/Suppressions.kt`, 2.0.0-alpha.6 `suppressors/Suppressions.kt`) accept, for a kit rule `R`: `R`, `ALL`, `all`, `All` (exactly those three cases), `IzzyDs`, `IzzyDs.R`, `IzzyDs:R`, each after removing every `detekt.`/`detekt:` in any case anywhere in the argument, and after removing quotes (so `"""R"""` counts). `ids.kotlin` therefore also holds `ALL` and `All`, and the scanner strips `detekt[.:]` case-insensitively anywhere before matching. They differ at element level: 1.23.8 stops before the file's own annotations and reads only the first `@Suppress` entry of an element, while 2.0.0-alpha.6 reads every entry and the file too. `kitFileSuppressions(src)` returns the kit ids that `@file:` markers name, which the stage uses for a file missing from the engine's list. Each spelling is proven at file and element level on both real engines in `detekt.real.test.ts`.
-- The reason (Global Constraints) is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML, on the same line or the line directly above.
+- The reason (Global Constraints) is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML, on a line of its own directly above the marker.
+  > **2026-12-21 (registration; review of PR #92, A16):** the same line no longer gives a reason. A trailing `// izzy-ds:` on the marker's line would give it to every marker on that line, so the code accepts only a comment line alone directly above: in Kotlin a line that starts with `// izzy-ds:`, in XML a single-line comment node above the element's start tag. A closing-line comment of a multiline annotation gives none.
 - Each marker becomes `{ rule: 'android/inline-suppression', scope: 'android', stage: 'source', file, line, message: '<marker> suppresses <ids>', snippet: <marker>, suppression: { marker, reason } }`.
 
 - [ ] **Step 1: Write the failing tests**
