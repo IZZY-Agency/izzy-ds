@@ -422,7 +422,8 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
   });
 
   // R17 ruling: with no lists in the config, every module of the build under the Gradle root is checked (a feature
-  // module's screens), a second app outside it is not; lists a project wrote stay as they are, with the app's globs added.
+  // module's screens), a second app outside it is not. Review F5: a source or translations list the project wrote stays
+  // exactly as it is, on init, adopt and update; only an empty one is filled.
   describe('source and translations reach every module of the build, and only it', () => {
     const patchOf = async (root: string, config = androidProjectConfig()) => {
       const s = (await steps(root, config)).find((x) => x.kind === 'set-platform-config')!;
@@ -458,15 +459,19 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
       expect(translations.filter((f) => f.startsWith('web-shell/'))).toEqual([]);
     });
 
-    it('lists the project wrote stay, with the app globs added and no module-wide glob', async () => {
+    it.each(['init', 'adopt'] as const)('a source and a translations list the project wrote stay exactly as they are (%s)', async (mode) => {
       const root = copyFixture();
       layout(root);
       const config = androidProjectConfig(undefined);
-      config.platforms.android!.source = ['android/app/src/main/**/*.kt'];
-      config.platforms.android!.translations = ['android/app/src/main/res/values/strings.xml'];
-      const patch = await patchOf(root, config);
-      expect(patch.source).toEqual(['android/app/src/main/**/*.kt', 'android/app/src/{main,debug}/**/*.kt', 'android/app/src/main/res/layout*/**/*.xml']);
-      expect(patch.translations).toEqual(['android/app/src/main/res/values/strings.xml', 'android/app/src/main/res/values*/strings*.xml']);
+      // test inputs: lists that name one feature only
+      config.platforms.android!.source = ['android/feature/home/src/main/**/*.kt'];
+      config.platforms.android!.translations = ['android/feature/home/src/main/res/values/strings.xml'];
+      const s = (await androidInstallSteps(context(root, { mode }, config), KIT_DIR)).find((x) => x.kind === 'set-platform-config')!;
+      if (s.kind !== 'set-platform-config') throw new Error('unreachable');
+      expect(s.patch.source).toEqual(['android/feature/home/src/main/**/*.kt']);
+      expect(s.patch.translations).toEqual(['android/feature/home/src/main/res/values/strings.xml']);
+      // the kit's own entries are still added to the lists it needs
+      expect(s.patch.generated).toEqual(['tokens-dist/android/**']);
     });
 
     it('lists it filled itself come back unchanged on the next install (an update at the same version plans nothing)', async () => {

@@ -462,15 +462,13 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const m = globDir;
   const existing = config.platforms.android;
   const union = (prior: string[] | undefined, added: string[]) => [...new Set([...(prior ?? []), ...added])];
-  // The module folder holds the Gradle root, so its glob prefix exists. With no list in the config, every module of this build is checked (a feature module's screens, build logic too), and
-  // a second app outside the Gradle root is not; a list the project wrote stays, with the app module's globs added.
+  // Review F5: a source or translations list the project wrote stays exactly as it is (on init, adopt and update), as iOS
+  // keeps them. An empty or absent one is filled: the config cannot tell an explicitly empty list from an absent one (both
+  // parse to []), and an empty list checks nothing. The fill is the app module's globs plus every module of this build
+  // under the Gradle root (a feature module's screens, build logic too), never a second app outside it; the module folder
+  // holds the Gradle root, so its glob prefix exists. The module-wide layout glob covers the app's own layouts.
   const buildGlob = (rest: string) => (gradleRoot === '.' ? `**/${rest}` : `${literalGlobPrefix(gradleRoot)!}/**/${rest}`);
-  const orBuild = (prior: string[] | undefined, rest: string) => ((prior ?? []).length > 0 ? [] : [buildGlob(rest)]);
-  // Layouts: every module's in an empty list, which covers the app's own, so the app's is not listed beside it (nor added
-  // again by a later install to a list this one filled); a list the project wrote gets the app's, as before.
-  const appLayouts = `${m}/src/main/res/layout*/**/*.xml`;
-  const buildLayouts = buildGlob('src/main/res/layout*/**/*.xml');
-  const layouts = (existing?.source ?? []).length === 0 ? [buildLayouts] : existing!.source.includes(buildLayouts) ? [] : [appLayouts];
+  const written = (prior: string[] | undefined, fill: string[]) => ((prior ?? []).length > 0 ? prior! : fill);
   // a JDK path in the shared config: the CI runner (the workflow sets up Temurin 21) has none there
   const javaNext =
     typeof raw.javaHome === 'string'
@@ -481,11 +479,11 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     kind: 'set-platform-config',
     platform: 'android',
     patch: {
-      source: union(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, ...layouts, ...orBuild(existing?.source, 'src/main/**/*.kt')]),
+      source: written(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, buildGlob('src/main/res/layout*/**/*.xml'), buildGlob('src/main/**/*.kt')]),
       generated: union(existing?.generated, [`${dist}/**`]),
       components: union(existing?.components, [`${m}/src/main/**/ui/components/*.kt`]),
       galleries: union(existing?.galleries, [`${m}/src/debug/kotlin/**/<component>Previews.kt`, `${m}/src/test/screenshots/**`]),
-      translations: union(existing?.translations, [`${m}/src/main/res/values*/strings*.xml`, ...orBuild(existing?.translations, 'src/main/res/values*/strings.xml')]),
+      translations: written(existing?.translations, [`${m}/src/main/res/values*/strings*.xml`, buildGlob('src/main/res/values*/strings.xml')]),
       options: { ...(existing?.options ?? {}), gradleRoot, module, variant },
     },
     ...(next.length > 0 ? { next } : {}),
