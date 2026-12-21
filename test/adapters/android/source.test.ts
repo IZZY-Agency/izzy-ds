@@ -1110,6 +1110,15 @@ describe('runAndroidSource: copy tells in string resources', () => {
     expect(byUnit(units, `android:source:copy:${RES}/values-ar-rXB/strings.xml`)).toBeUndefined();
   });
 
+  it('R14: at edit, a scope holding only a strings.xml checks its copy and starts no tool', async () => {
+    strings();
+    const run = fake();
+    const scope = { all: false, files: [`${RES}/values-fr/strings.xml`] };
+    const units = await runAndroidSource(ctx({ cfg: copyCfg(), tier: 'edit', scope }), deps(run.run));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([[`android:source:copy:${RES}/values-fr/strings.xml`, 'fail']]);
+    expect(run.calls).toEqual([]);
+  });
+
   it('a malformed file gives one error unit', async () => {
     write(`${RES}/values/strings.xml`, '<resources>\n    <string name="a">Hi</strin>\n</resources>\n'); // test input
     const units = await runAndroidSource(ctx({ cfg: copyCfg() }), deps(fake().run));

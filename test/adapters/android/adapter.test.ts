@@ -44,6 +44,11 @@ describe('the android adapter', () => {
     expect(trustExecutables).toContain(androidTrustExecutables);
   });
 
+  it("says its source stage reads translations, so an edited strings.xml starts it at edit (R14); web's runs stay as they are", () => {
+    expect(androidAdapter.sourceReadsTranslations).toBe(true);
+    expect(adapters.find((a) => a.platform === 'web')!.sourceReadsTranslations).toBeUndefined();
+  });
+
   it('resolves no import closures (dependencies is null)', async () => {
     expect(await androidAdapter.dependencies({} as never, ['android/app/src/main/kotlin/A.kt'])).toBeNull();
   });

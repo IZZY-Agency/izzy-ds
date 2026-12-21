@@ -36,6 +36,9 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
   outputOptionsSchema: androidOutputOptionsSchema,
   tokenOutput: androidTokenOutput,
   detect: detectAndroid,
+  // the copy units read the string resources (platforms.android.translations, copy.ts), so an edited strings.xml runs
+  // the source stage at edit (R14)
+  sourceReadsTranslations: true,
   // a configured javaHome is probed only when the trust store holds it (the source stage's own check); the stages the
   // check runs say which tools it needs (review F9)
   toolVersions: (root, stages) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }, stages),
