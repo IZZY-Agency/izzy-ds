@@ -11,7 +11,8 @@ import org.junit.Test
 /**
  * Lint audit mode (`-Pizzyds.lint=true`): the exported report is this invocation's or the build fails (P06, P10,
  * P11), the requested ids are really checked (P12), compose-lint-checks only with `izzyds.composeLints` (C2), and the
- * record beside the report says what the kit applied.
+ * record beside the report says what the kit applied. The audit checks the app's project dependencies too, and the
+ * record names their folders; a team's own Lint run keeps its scope.
  */
 class IzzyDsLintAuditTest : KitFixtureTest() {
     private fun audit(app: File, out: File, vararg more: String) =
@@ -32,10 +33,98 @@ class IzzyDsLintAuditTest : KitFixtureTest() {
         // absolute file paths (lint.absolutePaths), so the reader needs no analysis base
         assertTrue(out.readText(), out.readText().contains("file=\"${layout.canonicalPath}\"") || out.readText().contains("file=\"${layout.absolutePath}\""))
         assertEquals(
-            "{\"version\":1,\"module\":\":\",\"variant\":\"debug\",\"checks\":[\"HardcodedText\"],\"composeLints\":false}",
+            "{\"version\":2,\"module\":\":\",\"variant\":\"debug\",\"checks\":[\"HardcodedText\"],\"composeLints\":false,\"projectDir\":\".\",\"dependencyDirs\":[]}",
             record(out).readText().trim(),
         )
 
+    }
+
+    // Ruling 3: a library module the app depends on, directly or through another, is checked and named in the record by
+    // its folder (not its path); a module the app does not depend on is not. Without the audit, Lint keeps its scope.
+    @Test
+    fun theAuditChecksTheAppsLibraryModulesAndRecordsTheirFolders() {
+        val app = fixture("minimal-app", "audit-dependencies") {
+            withoutLintBlock(it).replace(
+                "dependencies {",
+                """
+                android {
+                    lint {
+                        // test input: a team's own Lint setup, whose report the audit must leave as it is
+                        checkOnly += "HardcodedText"
+                        abortOnError = false
+                        xmlOutput = file("team-lint.xml")
+                    }
+                }
+
+                dependencies {
+                    implementation(project(":feature:home"))
+                """.trimIndent(),
+            )
+        }
+        File(app, "settings.gradle.kts").appendText(
+            """
+
+            // test input: two library modules the app depends on (one through the other, at a folder of its own) and one it does not
+            include(":feature:home", ":core-ui", ":feature:unused")
+            project(":core-ui").projectDir = file("modules/core-ui")
+            """.trimIndent() + "\n",
+        )
+        fun library(dir: String, namespace: String, text: String, deps: String = "") {
+            File(app, "$dir/build.gradle.kts").apply { parentFile.mkdirs() }.writeText(
+                """
+                // test input
+                plugins {
+                    id("com.android.library")
+                }
+
+                android {
+                    namespace = "$namespace"
+                    compileSdk = 37
+                    defaultConfig {
+                        minSdk = 26
+                    }
+                }
+
+                dependencies {
+                    $deps
+                }
+                """.trimIndent() + "\n",
+            )
+            File(app, "$dir/src/main/res/layout/${namespace.substringAfterLast('.')}_legacy.xml").apply { parentFile.mkdirs() }.writeText(
+                """
+                <?xml version="1.0" encoding="utf-8"?>
+                <!-- test input: a hardcoded text -->
+                <TextView xmlns:android="http://schemas.android.com/apk/res/android"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="$text" />
+                """.trimIndent() + "\n",
+            )
+        }
+        library("feature/home", "agency.izzy.ds.fixture.home", "Welcome home", "implementation(project(\":core-ui\"))")
+        library("modules/core-ui", "agency.izzy.ds.fixture.coreui", "Core text")
+        library("feature/unused", "agency.izzy.ds.fixture.unused", "Unused text")
+
+        val out = File(app, "../dependencies/lint.xml")
+        build(app, *audit(app, out))
+        val files = Regex("file=\"([^\"]+)\"").findAll(out.readText()).map { File(it.groupValues[1]).canonicalPath }.toSet()
+        val home = File(app, "feature/home/src/main/res/layout/home_legacy.xml").canonicalPath
+        val core = File(app, "modules/core-ui/src/main/res/layout/coreui_legacy.xml").canonicalPath
+        val unused = File(app, "feature/unused/src/main/res/layout/unused_legacy.xml").canonicalPath
+        assertTrue(files.toString(), home in files && core in files)
+        assertFalse(files.toString(), unused in files)
+        assertEquals(setOf("HardcodedText"), ids(out))
+        assertEquals(
+            "{\"version\":2,\"module\":\":\",\"variant\":\"debug\",\"checks\":[\"HardcodedText\"],\"composeLints\":false," +
+                "\"projectDir\":\".\",\"dependencyDirs\":[\"feature/home\",\"modules/core-ui\"]}",
+            record(out).readText().trim(),
+        )
+
+        // the team's own run: the same module, its own scope
+        build(app, ":lintDebug")
+        val team = File(app, "team-lint.xml").readText()
+        assertTrue(team, team.contains("HardcodedText"))
+        assertFalse(team, team.contains("home_legacy.xml") || team.contains("coreui_legacy.xml"))
     }
 
     // K08: an audit's report is produced by this invocation, warm or not, from neither an up-to-date check nor the
@@ -197,7 +286,7 @@ class IzzyDsLintAuditTest : KitFixtureTest() {
         build(app, ":lintDebug", "-Pizzyds.lint=true", checks, "-Pizzyds.lintOut=${with.absolutePath}", "-Pizzyds.composeLints=true")
         assertTrue(ids(with).toString(), ids(with).contains("ComposeModifierMissing"))
         assertEquals(
-            "{\"version\":1,\"module\":\":\",\"variant\":\"debug\",\"checks\":[\"HardcodedText\",\"ComposeModifierMissing\"],\"composeLints\":true}",
+            "{\"version\":2,\"module\":\":\",\"variant\":\"debug\",\"checks\":[\"HardcodedText\",\"ComposeModifierMissing\"],\"composeLints\":true,\"projectDir\":\".\",\"dependencyDirs\":[]}",
             record(with).readText().trim(),
         )
         val without = File(app, "../compose-off/lint.xml")

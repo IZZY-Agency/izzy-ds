@@ -10,7 +10,8 @@
 // - android:source:detekt, android:source:roles, android:source:paths: one `error` each for what
 //   kept a check from running or from being read (a missing or unverified tool, an untrusted or wrong JDK, an exit code
 //   other than the tool's own, a missing or unreadable report, a baseline, a reported path that isn't a file of the repo).
-// - android:source:lint:<module>:<variant>: the Lint invocation, `error` or `pass` (see lintUnits); and
+// - android:source:lint:<module>:<variant>: the Lint invocation, `error` or `pass`, or `not-run` with an older kit (see
+//   lintUnits); and
 //   android:source:lint:<file>: `fail` with that invocation's findings in the file. No file passes on Lint's word.
 // - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
 //   Kotlin file whose detekt run didn't complete), `fail` only.
@@ -36,7 +37,7 @@ import type { Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
 import { locateJava, probeJava, type JavaCandidate } from './java.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
-import { findingMessage, findingRuleId, lintRecordProblem, parseDetektSarif, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
+import { findingMessage, findingRuleId, parseDetektSarif, readLintRecord, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
 import { COMPOSE_LINTS_IDS, findKotlinSuppressions, findXmlSuppressions, kitFileSuppressions, suppressionIds } from './suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type Engine, type ExternalTool } from './tools.js';
 import { loadMaterialRoles, MATERIAL_ROLES_FILE } from './tokens/output.js';
@@ -134,13 +135,13 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
   };
 }
 
+// The kit's own output folder is left out as a folder, not by the registry's `generated.android` list: a pull request
+// can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
+const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+
 /** The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder. */
 async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<string[]> {
-  const p = ctx.config.platforms.android;
-  // The kit's own output folder is left out as a folder, not by the registry's `generated.android` list: a pull request
-  // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
-  const exclude = [...(p?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
-  const whole = await expandRepoGlobs(ctx.root, p?.source ?? [], exclude);
+  const whole = await expandRepoGlobs(ctx.root, ctx.config.platforms.android?.source ?? [], notChecked(ctx));
   if (ctx.scope.all) return whole;
   const scoped = new Set(ctx.scope.files);
   return whole.filter((f) => scoped.has(f));
@@ -678,12 +679,15 @@ const engineVersion = (stage: { tools: readonly ExternalTool[] }, engine: Engine
 
 /**
  * Lint judges a module and variant, not a list of files (S05, S06). Units: `android:source:lint:<module>:<variant>`, the
- * invocation, `error` when Lint could not run or its report proves nothing, else `pass` with no findings; and
- * `android:source:lint:<file>`, `fail`, for every finding in a repository file of that invocation, whether or not the
- * file was in the requested list and whether or not the invocation is an `error`. No file is `pass` on its own. Lint writes its XML report where the kit's Gradle plugin
- * is told to (`-Pizzyds.lintOut`, an absolute path in this run's folder, made before Gradle starts), so only this run's
- * report is ever read. The plugin then records beside it what it applied (lintRecordProblem); without a record of exactly
- * what was asked the report proves nothing and gives nothing.
+ * invocation, `error` when Lint could not run or its report proves nothing, `not-run` when the installed kit is older
+ * (a version-1 record), else `pass` with no findings, its detail naming the modules under the globs Lint did not check;
+ * and `android:source:lint:<file>`, `fail`, for every finding of that invocation in the app module's folder or under
+ * source and translations, whether or not the file was in the requested list and whether or not the invocation is an
+ * `error`. No file is `pass` on its own. The kit's run checks the app's project dependencies too
+ * (`lint.checkDependencies`). Lint writes its XML report where the kit's Gradle plugin is told to (`-Pizzyds.lintOut`,
+ * an absolute path in this run's folder, made before Gradle starts), so only this run's report is ever read. The plugin
+ * then records beside it what it applied and the folders Lint covered (readLintRecord); without a record of exactly what
+ * was asked the report proves nothing and gives nothing.
  */
 async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   const { ctx, deps } = stage;
@@ -735,9 +739,15 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
         `wrote no record of what Lint ran at ${record}; run ${stage.cli} update`,
     );
   }
-  const asked = { module: module.startsWith(':') ? module : `:${module}`, variant, checks, composeLints };
-  const differs = lintRecordProblem(ran, asked);
-  if (differs !== null) return fail(`the record of the Lint run, ${record}, ${differs}`);
+  const modulePath = module.startsWith(':') ? module : `:${module}`;
+  const read = readLintRecord(ran, { module: modulePath, variant, checks, composeLints });
+  if ('older' in read) {
+    // no report is read: the older kit's Lint did not check the modules the app depends on
+    return [
+      unit(invocation, 'not-run', [], `the izzy-ds Android kit in .izzy-ds/android is older than the running izzy-ds (its record of the Lint run, ${record}, is version 1); run ${stage.cli} update`),
+    ];
+  }
+  if ('problem' in read) return fail(`the record of the Lint run, ${record}, ${read.problem}`);
   let text: string;
   try {
     text = await stage.readRunFile(LINT_REPORT);
@@ -764,9 +774,34 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   // Lint analyses the whole module, the kit's sources and the generated tokens with it: what izzy-ds writes itself is never
   // the project's to fix (the same folders sourceFiles leaves out), so its issues are left out (real run, Task 11)
   const ours = [`${androidDistDir(ctx.config)}/`, '.izzy-ds/'];
-  const theirs = parsed.findings.filter((f) => !ours.some((dir) => f.file.startsWith(dir)));
+  // The kit's run checks the app's project dependencies as well (lint.checkDependencies, ruling 3), so a finding stays only
+  // in the app module's own folder (as before) or under source and translations, less what sourceFiles leaves out.
+  const p = ctx.config.platforms.android;
+  const globbed = new Set(await expandRepoGlobs(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx)));
+  const folder = (dir: string) => path.posix.normalize(path.posix.join(gradleRoot, dir)).replace(/\/$/, '');
+  const within = (dir: string, f: string) => dir === '.' || f.startsWith(`${dir}/`);
+  const appDir = folder(read.record.projectDir);
+  const covered = [appDir, ...read.record.dependencyDirs.map(folder)];
+  const theirs = parsed.findings.filter((f) => !ours.some((dir) => f.file.startsWith(dir)) && (within(appDir, f.file) || globbed.has(f.file)));
   const files = [...byFile(theirs)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
-  return [incomplete.length > 0 ? errorUnit(invocation, incomplete.join('\n')) : unit(invocation, 'pass'), ...files];
+  // What Lint reads (XML, and Kotlin for the Compose lints) under the globs, in a module it did not check: named, one line
+  const moduleOf = (f: string) => {
+    const at = f.startsWith('src/') ? 0 : f.indexOf('/src/');
+    return at === 0 ? '.' : at > 0 ? f.slice(0, at) : path.posix.dirname(f);
+  };
+  const uncovered = [
+    ...new Set(
+      [...globbed]
+        .filter((f) => f.endsWith('.xml') || (composeLints && isKotlin(f)))
+        .filter((f) => !covered.some((dir) => within(dir, f)))
+        .map(moduleOf),
+    ),
+  ].sort();
+  if (uncovered.length > 0) {
+    incomplete.push(`Lint did not check these modules under platforms.android.source and translations, as ${modulePath} does not depend on them: ${uncovered.join(', ')}`);
+  }
+  const outcome = parsed.lintErrors.length > 0 || parsed.lintBaseline.length > 0 ? 'error' : 'pass';
+  return [unit(invocation, outcome, [], incomplete.length > 0 ? incomplete.join('\n') : undefined), ...files];
 }
 
 /** The source stage (see the header). */

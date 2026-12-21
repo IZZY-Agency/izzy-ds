@@ -121,17 +121,21 @@ interface FakeOptions {
   gradle?: (args: string[]) => { code?: number; xml?: string | null; stderr?: string; record?: ((applied: LintRecord) => unknown) | null };
 }
 // What the kit's Gradle plugin records beside the report, after it: what it applied. The fake records what it was asked,
-// unless a test changes it (test input).
-interface LintRecord { version: number; module: string; variant: string; checks: string[]; composeLints: boolean }
+// unless a test changes it (test input). Version 2 adds the folders Lint covered, relative to the Gradle root: the module's
+// own (here the module path as folders, `:app` → `app`) and those of the variant's project dependencies (none here).
+interface LintRecord { version: number; module: string; variant: string; checks: string[]; composeLints: boolean; projectDir: string; dependencyDirs: string[] }
 function askedOf(args: string[]): LintRecord {
   const prop = (name: string) => args.find((a) => a.startsWith(`-P${name}=`))?.slice(name.length + 3);
   const [, module, variant] = /^(.*):lint([A-Z].*)$/.exec(args.find((a) => /:lint[A-Z]/.test(a))!)!;
+  const path = module!.startsWith(':') ? module! : `:${module!}`;
   return {
-    version: 1,
-    module: module!.startsWith(':') ? module! : `:${module!}`,
+    version: 2,
+    module: path,
     variant: variant!.charAt(0).toLowerCase() + variant!.slice(1),
     checks: prop('izzyds.lintChecks')!.split(','),
     composeLints: prop('izzyds.composeLints') === 'true',
+    projectDir: path.slice(1).replaceAll(':', '/') || '.',
+    dependencyDirs: [],
   };
 }
 const engineOf = (cli: string): Engine => (cli.includes('2.0.0-alpha.6') ? 'v2' : 'v1');
@@ -792,9 +796,9 @@ describe('runAndroidSource: Lint', () => {
     write('app/src/main/AndroidManifest.xml', '<manifest/>\n');
     write('lib/src/main/res/layout/l.xml', '<LinearLayout/>\n');
     const issue = (f: string) => `<issue id="HardcodedText" message="Hardcoded string"><location file="${path.join(root, f)}" line="1"/></issue>`;
-    const { run } = fake({ gradle: () => ({ xml: lintXml(issue('app/src/main/AndroidManifest.xml') + issue('lib/src/main/res/layout/l.xml')) }) });
+    const { run } = fake({ gradle: () => ({ xml: lintXml(issue('app/src/main/AndroidManifest.xml') + issue('lib/src/main/res/layout/l.xml')), record: (r) => ({ ...r, dependencyDirs: ['lib'] }) }) });
     const scope: CheckScope = { all: false, files: ['app/src/main/res/layout/a.xml', 'app/src/paid/res/layout/p.xml'], components: [] };
-    const units = await runAndroidSource(ctx({ tier: 'pr', scope, cfg: config({}, {}, { source: ['app/src/**/*.xml'] }) }), deps(run));
+    const units = await runAndroidSource(ctx({ tier: 'pr', scope, cfg: config({}, {}, { source: ['app/src/**/*.xml', 'lib/src/**/*.xml'] }) }), deps(run));
     expect(units.filter((u) => u.unit.startsWith('android:source:lint')).map((u) => [u.unit, u.outcome]).sort()).toEqual([
       ['android:source:lint::app:debug', 'pass'],
       ['android:source:lint:app/src/main/AndroidManifest.xml', 'fail'],
@@ -862,10 +866,12 @@ describe('runAndroidSource: Lint', () => {
     withGradle();
     const bad: ((r: LintRecord) => unknown)[] = [
       () => 'not JSON',
-      (r) => ({ ...r, version: 2 }),
+      (r) => ({ ...r, version: 3 }),
       (r) => ({ ...r, extra: true }),
       (r) => ({ ...r, checks: 'HardcodedText' }),
       ({ composeLints: _, ...r }) => r,
+      ({ projectDir: _, ...r }) => r,
+      (r) => ({ ...r, dependencyDirs: 'lib' }),
     ];
     for (const record of bad) {
       const units = await lintRun(() => ({ record }));
@@ -894,7 +900,7 @@ describe('runAndroidSource: Lint', () => {
     withGradle();
     const kept = 'kept.xml';
     write(kept, hardcoded()); // a report and a record that would pass, elsewhere in the repository (test input)
-    const record = { version: 1, module: ':app', variant: 'debug', checks: ['HardcodedText'], composeLints: false };
+    const record = { version: 2, module: ':app', variant: 'debug', checks: ['HardcodedText'], composeLints: false, projectDir: 'app', dependencyDirs: [] };
     write(`${kept}.run.json`, JSON.stringify(record));
     const plants: [string, (out: string) => void][] = [
       ['report link', (out) => (writeFileSync(`${out}.run.json`, JSON.stringify(record)), symlinkSync(path.join(root, kept), out))],
@@ -910,7 +916,7 @@ describe('runAndroidSource: Lint', () => {
 
   it.skipIf(process.platform === 'win32')('T06: a run folder swapped for a link is not read, and the failed clean-up keeps that diagnostic', async () => {
     withGradle();
-    const record = { version: 1, module: ':app', variant: 'debug', checks: ['HardcodedText'], composeLints: false };
+    const record = { version: 2, module: ':app', variant: 'debug', checks: ['HardcodedText'], composeLints: false, projectDir: 'app', dependencyDirs: [] };
     write('elsewhere/lint-results.xml', hardcoded()); // test input
     write('elsewhere/lint-results.xml.run.json', JSON.stringify(record));
     let folder = '';
@@ -923,6 +929,83 @@ describe('runAndroidSource: Lint', () => {
     expect(byUnit(units, INVOCATION)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/outside the run folder/) });
     expect(byUnit(units, `android:source:lint:${A_XML}`)).toBeUndefined();
     expect(existsSync(path.join(root, 'elsewhere/lint-results.xml'))).toBe(true);
+  });
+
+  // Ruling 3 (handoff-3): the kit's run sets lint.checkDependencies, so Lint reports the app's library modules too; the record
+  // names the folders it covered. A finding stays only in the app module's folder or under source and translations.
+  const placed = (units: CheckUnitResult[]) => units.filter((u) => u.unit.startsWith('android:source:lint:') && u.outcome === 'fail').map((u) => u.unit.slice('android:source:lint:'.length)).sort();
+  const hardcodedIn = (files: string[], base = root) => lintXml(files.map((f) => `<issue id="HardcodedText" message="Hardcoded string"><location file="${path.join(base, f)}" line="1"/></issue>`).join('')); // test input
+
+  it('ruling 3: a finding stays in the app module\'s folder or under source and translations; elsewhere, generated and the kit\'s own stay out', async () => {
+    withGradle();
+    const kept = [
+      'app/src/main/res/menu/main.xml', // the app's folder, under no glob
+      'feature/home/src/main/res/layout/home_legacy.xml', // a library under source
+      'feature/home/src/main/res/values/strings.xml', // a library under translations
+    ];
+    const out = [
+      'other/src/main/res/layout/o.xml', // under no glob and not the app's
+      'feature/home/src/main/res/layout/gen_banner.xml', // generated
+      'tokens-dist/android/res/values/strings.xml', // the kit's own output
+    ];
+    for (const f of [...kept, ...out]) write(f, '<LinearLayout/>\n'); // test input
+    const cfg = config({}, {}, {
+      source: ['app/src/main/**/*.kt', 'feature/home/src/main/**/*.xml', 'other/src/main/**/*.kt', 'tokens-dist/**/*.xml'],
+      translations: ['feature/home/src/main/res/values*/strings.xml'],
+      generated: ['feature/home/src/main/res/layout/gen_*.xml'],
+    });
+    const { run } = fake({ gradle: () => ({ xml: hardcodedIn([...kept, ...out]), record: (r) => ({ ...r, dependencyDirs: ['feature/home', 'other'] }) }) });
+    const units = await runAndroidSource(ctx({ tier: 'pr', cfg }), deps(run));
+    expect(placed(units), JSON.stringify(units.map((u) => [u.unit, u.outcome, u.detail]))).toEqual([...kept].sort());
+    expect(byUnit(units, INVOCATION)).toEqual(expect.objectContaining({ outcome: 'pass' }));
+    expect(byUnit(units, INVOCATION)!.detail).toBeUndefined(); // every module under the globs was covered
+  });
+
+  it('ruling 3: the invocation names, in one line, the modules under the globs that Lint did not cover, and only when there are any', async () => {
+    withGradle();
+    const files = [
+      'feature/home/src/main/res/layout/h.xml',
+      'feature/news/src/main/res/layout/n.xml',
+      'feature/news/src/main/res/values-fr/strings.xml',
+      'core/ui/src/main/kotlin/U.kt',
+      'build-logic/convention/src/main/kotlin/AndroidLibraryConventionPlugin.kt',
+    ];
+    for (const f of files) write(f, f.endsWith('.kt') ? KT : '<LinearLayout/>\n'); // test input
+    const cfg = config({}, {}, {
+      source: ['**/src/main/**/*.kt', '**/src/main/**/*.xml'],
+      translations: ['**/src/main/res/values*/strings.xml'],
+    });
+    const run = (composeLints: boolean) =>
+      runAndroidSource(ctx({ tier: 'pr', cfg, options: { composeLints } }), deps(fake({ gradle: () => ({ record: (r) => ({ ...r, dependencyDirs: ['feature/home'] }) }) }).run));
+    // Lint reads XML; Kotlin only for the Compose lints
+    const xmlOnly = byUnit(await run(false), INVOCATION)!;
+    expect(xmlOnly).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(xmlOnly.detail).toMatch(/^[^\n]*Lint did not check[^\n]*: feature\/news$/);
+    const compose = byUnit(await run(true), INVOCATION)!;
+    expect(compose).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(compose.detail).toMatch(/^[^\n]*Lint did not check[^\n]*: build-logic\/convention, core\/ui, feature\/news$/);
+    expect(compose.detail).toContain(':app');
+  });
+
+  it('ruling 3: the module\'s folder comes from the record, under the Gradle root, not from the module\'s name', async () => {
+    project();
+    write('android/gradlew', '#!/bin/sh\nexit 1\n');
+    chmodSync(path.join(root, 'android/gradlew'), 0o755);
+    const files = ['android/apps/main/src/main/res/menu/m.xml', 'android/app/src/main/res/menu/x.xml', 'android/lib/src/main/res/layout/l.xml'];
+    for (const f of files) write(f, '<LinearLayout/>\n'); // test input
+    const cfg = config({ gradleRoot: 'android' }, {}, { source: ['android/lib/src/main/**/*.xml'], translations: [] });
+    const { run } = fake({ gradle: () => ({ xml: hardcodedIn(files), record: (r) => ({ ...r, projectDir: 'apps/main', dependencyDirs: ['lib'] }) }) });
+    const units = await runAndroidSource(ctx({ tier: 'pr', cfg, options: { gradleRoot: 'android' } }), deps(run));
+    expect(placed(units)).toEqual(['android/apps/main/src/main/res/menu/m.xml', 'android/lib/src/main/res/layout/l.xml']);
+    expect(byUnit(units, INVOCATION)).toMatchObject({ outcome: 'pass' });
+    expect(byUnit(units, INVOCATION)!.detail).toBeUndefined();
+  });
+
+  it('ruling 3: a version-1 record comes from an older kit: the invocation is not-run and says to update, and routes nothing', async () => {
+    withGradle();
+    const units = await lintRun(() => ({ xml: hardcoded(), record: ({ projectDir: _, dependencyDirs: __, ...r }) => ({ ...r, version: 1 }) }));
+    expect(byUnit(units, INVOCATION)).toMatchObject({ outcome: 'not-run', detail: expect.stringMatching(/\.izzy-ds\/android[^]*older than the running izzy-ds[^]*run .*izzy-ds\S* update/) });
+    expect(byUnit(units, `android:source:lint:${A_XML}`)).toBeUndefined();
   });
 
   it('Lint does not run without XML in scope and composeLints off', async () => {

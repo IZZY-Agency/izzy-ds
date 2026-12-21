@@ -254,30 +254,39 @@ export async function parseLintXml(xml: string, ctx: ReportContext): Promise<Par
 /**
  * The record the kit's Gradle plugin writes beside the Lint report, after it (`<lintOut>.run.json`): what the plugin
  * applied in that invocation. Without it an empty report can't be told from one for another module or variant, or from a
- * kit that ignored what it was asked (T03).
+ * kit that ignored what it was asked (T03). Version 2 adds the folders Lint covered, relative to the Gradle root: the
+ * module's own (`projectDir`) and those of the variant's project dependencies (`dependencyDirs`), which the kit's run
+ * checks too (`lint.checkDependencies`). Only a kit older than this izzy-ds writes version 1.
  */
 const lintRecordSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   module: z.string(),
   variant: z.string(),
   checks: z.array(z.string()),
   composeLints: z.boolean(),
+  projectDir: z.string(),
+  dependencyDirs: z.array(z.string()),
 });
-export type LintRun = Omit<z.infer<typeof lintRecordSchema>, 'version'>;
+export type LintRun = Pick<z.infer<typeof lintRecordSchema>, 'module' | 'variant' | 'checks' | 'composeLints'>;
+export type LintRecord = Omit<z.infer<typeof lintRecordSchema>, 'version'>;
 
-/** Why the record `text` doesn't say Lint ran what was `asked` (the checks as a set), or null. */
-export function lintRecordProblem(text: string, asked: LintRun): string | null {
+/**
+ * Reads the record `text` against what was `asked` (the checks as a set): the record when it says Lint ran exactly that,
+ * `older` for a version-1 record (an installed kit older than the running izzy-ds), or why it proves nothing.
+ */
+export function readLintRecord(text: string, asked: LintRun): { record: LintRecord } | { older: true } | { problem: string } {
   let doc: unknown;
   try {
     doc = JSON.parse(text);
   } catch (err) {
-    return `is not JSON (${(err as Error).message})`;
+    return { problem: `is not JSON (${(err as Error).message})` };
   }
+  if (typeof doc === 'object' && doc !== null && (doc as { version?: unknown }).version === 1) return { older: true };
   const parsed = lintRecordSchema.safeParse(doc);
   if (!parsed.success) {
-    return `is not the record the izzy-ds Gradle plugin writes (${parsed.error.issues.map((i) => `${i.path.join('.') || 'record'}: ${i.message}`).join('; ')})`;
+    return { problem: `is not the record the izzy-ds Gradle plugin writes (${parsed.error.issues.map((i) => `${i.path.join('.') || 'record'}: ${i.message}`).join('; ')})` };
   }
-  const ran = parsed.data;
+  const { version: _, ...ran } = parsed.data;
   const differs = (['module', 'variant', 'composeLints'] as const)
     .filter((k) => ran[k] !== asked[k])
     .map((k) => `${k} is ${JSON.stringify(ran[k])}, not ${JSON.stringify(asked[k])}`);
@@ -285,7 +294,7 @@ export function lintRecordProblem(text: string, asked: LintRun): string | null {
   const added = ran.checks.filter((c) => !asked.checks.includes(c));
   if (lacking.length > 0) differs.push(`checks lack ${lacking.join(', ')}`);
   if (added.length > 0) differs.push(`checks add ${added.join(', ')}`);
-  return differs.length === 0 ? null : `says Lint did not run what was asked: ${differs.join('; ')}`;
+  return differs.length === 0 ? { record: ran } : { problem: `says Lint did not run what was asked: ${differs.join('; ')}` };
 }
 
 const IZZY_RULES: Record<string, string> = {
