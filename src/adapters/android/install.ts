@@ -466,6 +466,11 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   // a second app outside the Gradle root is not; a list the project wrote stays, with the app module's globs added.
   const buildGlob = (rest: string) => (gradleRoot === '.' ? `**/${rest}` : `${literalGlobPrefix(gradleRoot)!}/**/${rest}`);
   const orBuild = (prior: string[] | undefined, rest: string) => ((prior ?? []).length > 0 ? [] : [buildGlob(rest)]);
+  // Layouts: every module's in an empty list, which covers the app's own, so the app's is not listed beside it (nor added
+  // again by a later install to a list this one filled); a list the project wrote gets the app's, as before.
+  const appLayouts = `${m}/src/main/res/layout*/**/*.xml`;
+  const buildLayouts = buildGlob('src/main/res/layout*/**/*.xml');
+  const layouts = (existing?.source ?? []).length === 0 ? [buildLayouts] : existing!.source.includes(buildLayouts) ? [] : [appLayouts];
   // a JDK path in the shared config: the CI runner (the workflow sets up Temurin 21) has none there
   const javaNext =
     typeof raw.javaHome === 'string'
@@ -476,7 +481,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     kind: 'set-platform-config',
     platform: 'android',
     patch: {
-      source: union(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, `${m}/src/main/res/layout*/**/*.xml`, ...orBuild(existing?.source, 'src/main/**/*.kt')]),
+      source: union(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, ...layouts, ...orBuild(existing?.source, 'src/main/**/*.kt')]),
       generated: union(existing?.generated, [`${dist}/**`]),
       components: union(existing?.components, [`${m}/src/main/**/ui/components/*.kt`]),
       galleries: union(existing?.galleries, [`${m}/src/debug/kotlin/**/<component>Previews.kt`, `${m}/src/test/screenshots/**`]),

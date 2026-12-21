@@ -410,7 +410,7 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
     if (config.kind !== 'set-platform-config') throw new Error('unreachable');
     expect(config.platform).toBe('android');
     expect(config.patch.options).toEqual({ gradleRoot: 'android', module: ':app', variant: 'debug' });
-    expect(config.patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/app/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
+    expect(config.patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/**/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
     expect(config.patch.generated).toEqual(['tokens-dist/android/**']);
     expect(config.patch.components).toEqual(['android/app/src/main/**/ui/components/*.kt']);
     expect(config.patch.galleries?.at(-1)).toBe('android/app/src/test/screenshots/**');
@@ -434,7 +434,9 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
       for (const dir of ['android/feature/home', 'web-shell/android/app']) {
         write(root, `${dir}/src/main/kotlin/Screen.kt`, 'class Screen\n');
         write(root, `${dir}/src/main/res/values/strings.xml`, '<resources/>\n');
+        write(root, `${dir}/src/main/res/layout/screen.xml`, '<LinearLayout/>\n');
       }
+      write(root, 'android/app/src/main/res/layout/main.xml', '<LinearLayout/>\n');
       write(root, 'android/build-logic/convention/src/main/kotlin/Convention.kt', 'class Convention\n');
     };
 
@@ -442,11 +444,14 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
       const root = copyFixture();
       layout(root);
       const patch = await patchOf(root);
-      expect(patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/app/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
+      // the module-wide layout glob covers the app's own, so the app's is not listed beside it
+      expect(patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/**/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
       expect(patch.translations).toEqual(['android/app/src/main/res/values*/strings*.xml', 'android/**/src/main/res/values*/strings.xml']);
       const source = await expandRepoGlobs(root, patch.source!);
       expect(source).toContain('android/feature/home/src/main/kotlin/Screen.kt');
       expect(source).toContain('android/build-logic/convention/src/main/kotlin/Convention.kt');
+      expect(source).toContain('android/feature/home/src/main/res/layout/screen.xml');
+      expect(source).toContain('android/app/src/main/res/layout/main.xml');
       expect(source.filter((f) => f.startsWith('web-shell/'))).toEqual([]);
       const translations = await expandRepoGlobs(root, patch.translations!);
       expect(translations).toContain('android/feature/home/src/main/res/values/strings.xml');
@@ -462,6 +467,18 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
       const patch = await patchOf(root, config);
       expect(patch.source).toEqual(['android/app/src/main/**/*.kt', 'android/app/src/{main,debug}/**/*.kt', 'android/app/src/main/res/layout*/**/*.xml']);
       expect(patch.translations).toEqual(['android/app/src/main/res/values/strings.xml', 'android/app/src/main/res/values*/strings*.xml']);
+    });
+
+    it('lists it filled itself come back unchanged on the next install (an update at the same version plans nothing)', async () => {
+      const root = copyFixture();
+      layout(root);
+      const first = await patchOf(root);
+      const config = androidProjectConfig(undefined);
+      config.platforms.android!.source = first.source!;
+      config.platforms.android!.translations = first.translations!;
+      const again = await patchOf(root, config);
+      expect(again.source).toEqual(first.source);
+      expect(again.translations).toEqual(first.translations);
     });
   });
 
