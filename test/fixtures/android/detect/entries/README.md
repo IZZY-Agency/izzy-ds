@@ -3,7 +3,8 @@
 Each folder holds the Gradle files, byte for byte, of a template that writes an Android app. Detection must claim only a
 Jetpack Compose app, so every template whose app is not a Compose app must read as "not Android" here, or `init` in
 such a repository would stop with the Android install's refusal. Only the Gradle files are kept (detection reads
-nothing else). Files from these sources, each at the commit named:
+nothing else), whitespace included: the trailing space on line 4 of `capacitor/android/build.gradle` is the source's own.
+Files from these sources, each at the commit named:
 
 | Folder | Source | Commit | Files | Compose app |
 |---|---|---|---|---|
