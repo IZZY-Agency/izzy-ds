@@ -55,7 +55,7 @@ describe('androidTrustResolver', () => {
     const list = await androidTrustResolver({ env })('/repo', withAndroid(), pkg);
     const cli = toolsFor(null, false);
     expect(cli.map((t) => t.id)).toEqual(['detekt-cli', 'detekt-cli']);
-    for (const t of cli) expect(list).toContainEqual({ path: `/cache/tools/${t.file}`, expected: t.sha256 });
+    for (const t of cli) expect(list).toContainEqual({ path: `/cache/tools/${t.file}`, expected: t.sha256, starts: true });
     for (const engine of ['v1', 'v2'] as const) {
       expect(list).toContainEqual({ path: path.join(pkg, `native-dist/android/izzy-ds-detekt-rules-${engine}.jar`), expected: RULES[engine] });
     }
@@ -76,6 +76,8 @@ describe('androidTrustResolver', () => {
     const optional = ANDROID_EXTERNAL_TOOLS.filter((t) => t.optional);
     expect(optional.length).toBeGreaterThan(0);
     for (const t of optional) expect(list).toContainEqual({ path: `/cache/tools/${t.file}`, expected: t.sha256 });
+    // what a launch starts: the two detekt CLI JARs only; the compose-rules and rules JARs are what detekt reads
+    expect(list.filter((e) => e.starts === true).map((e) => e.path).sort()).toEqual(toolsFor(null, false).map((t) => `/cache/tools/${t.file}`).sort());
     expect(list).toHaveLength(4 + optional.length);
   });
 
@@ -86,7 +88,9 @@ describe('androidTrustResolver', () => {
     const list = await androidTrustResolver({ env })('/repo', withAndroid({ javaHome: home }), pkgRoot);
     const jdk = list.filter((e) => e.path.startsWith(`${home}/`)).map((e) => e.path).sort();
     expect(jdk).toEqual([`${home}/bin/java`, `${home}/lib/modules`, `${home}/lib/server/libjvm.so`, `${home}/release`]);
-    expect(list.find((e) => e.path === `${home}/bin/java`)).toEqual({ path: `${home}/bin/java` });
+    // of the JDK, only the launcher is what a launch starts; the files beside it are what it reads
+    expect(list.find((e) => e.path === `${home}/bin/java`)).toEqual({ path: `${home}/bin/java`, starts: true });
+    expect(list.filter((e) => e.starts === true && e.path.startsWith(`${home}/`)).map((e) => e.path)).toEqual([`${home}/bin/java`]);
     // a JDK that the environment names (JAVA_HOME, IZZY_DS_JAVA_HOME or PATH) is not this project's choice: not listed
     const viaEnv = await androidTrustResolver({ env: { ...env, JAVA_HOME: home } })('/repo', withAndroid(), pkgRoot);
     expect(viaEnv).toHaveLength(4);

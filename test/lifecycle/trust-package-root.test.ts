@@ -7,7 +7,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { packageRoot } from '../../src/core/package-root.js';
-import { computeTrustSnapshot } from '../../src/lifecycle/trust/store.js';
+import { computeTrustSnapshot, trustSnapshotView } from '../../src/lifecycle/trust/store.js';
 import { tempDir } from '../helpers/temp.js';
 
 const CHECKER = 'native-dist/ios/izzy-ds-swift-check';
@@ -88,5 +88,14 @@ describe('the trust snapshot and the izzy-ds package it hashes', () => {
   it('is the same Android snapshot whichever installation of izzy-ds computes it', async () => {
     const { root, pkg } = androidCheckout();
     expect(await computeTrustSnapshot(root, pkg)).toEqual(await computeTrustSnapshot(root));
+  });
+
+  it('the view gives what a launch starts beside the snapshot, which stays the one computeTrustSnapshot records', async () => {
+    const { root, pkg } = checkout();
+    const view = await trustSnapshotView(root);
+    expect(view.snapshot).toEqual(await computeTrustSnapshot(root));
+    expect(Object.keys(view.snapshot)).not.toContain('starts');
+    expect(view.starts).toContain(path.join(pkg, CHECKER));
+    expect(view.starts).not.toContain(path.join(pkg, RULES));
   });
 });

@@ -38,12 +38,12 @@ const abs = (base: string, rel: string): string => path.join(base, ...rel.split(
 /** The resolver; `pkgRoot` is the izzy-ds package the trust store hashes (contract in trust-executables.ts). */
 export const iosTrustExecutables: TrustExecutableResolver = async (root: string, config: Config, pkgRoot: string): Promise<TrustedExecutable[]> => {
   if (config.platforms.ios === undefined) return [];
-  const out: TrustedExecutable[] = [{ path: abs(root, SWIFTLINT_BIN), expected: `sha256:${SWIFTLINT_SHA256}` }];
+  const out: TrustedExecutable[] = [{ path: abs(root, SWIFTLINT_BIN), expected: `sha256:${SWIFTLINT_SHA256}`, starts: true }];
   const files = await loadNativeManifest(pkgRoot).then((m) => m.files, () => ({} as Record<string, string>));
   const checker = Object.hasOwn(files, CHECKER_BIN) ? files[CHECKER_BIN] : undefined;
   const rules = Object.hasOwn(files, CHECKER_RULES) ? files[CHECKER_RULES] : undefined;
   if (checker !== undefined && rules !== undefined) {
-    out.push({ path: abs(pkgRoot, CHECKER_BIN), expected: checker }, { path: abs(pkgRoot, CHECKER_RULES), expected: rules });
+    out.push({ path: abs(pkgRoot, CHECKER_BIN), expected: checker, starts: true }, { path: abs(pkgRoot, CHECKER_RULES), expected: rules });
   }
   return out;
 };

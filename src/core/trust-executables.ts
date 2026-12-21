@@ -5,6 +5,11 @@ import type { Config } from './config.js';
 export interface TrustedExecutable {
   path: string; // absolute path of the executable
   expected?: string; // pinned 'sha256:<hex>' when known (cached tool JARs)
+  // For display only: the program a launch of the edit tier runs (a JDK's java, a detekt CLI JAR, SwiftLint, the Swift
+  // checker), not a file that program reads. `trust`, `trust --status` and `doctor` keep it on its own line when they
+  // group a folder's files (src/lifecycle/trust/group.ts). Never recorded, never digested apart, never compared: a
+  // resolver that sets it on nothing behaves as before. A path no resolver names any more can't carry it.
+  starts?: true;
 }
 
 /**

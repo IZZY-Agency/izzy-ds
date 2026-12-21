@@ -18,7 +18,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { loadNativeManifest } from '../../core/native.js';
 import type { TrustedExecutable, TrustExecutableResolver } from '../../core/trust-executables.js';
-import { locateJava } from './java.js';
+import { javaLauncherName, locateJava } from './java.js';
 import { androidOptionsFrom } from './options.js';
 import { toolCacheDir, toolsFor, type Engine } from './tools.js';
 
@@ -97,7 +97,10 @@ export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv }): TrustExe
     if (config.platforms.android === undefined) return [];
     const options = androidOptionsFrom(config);
     const out: TrustedExecutable[] = [];
-    for (const tool of toolsFor(options, false)) out.push({ path: path.join(toolCacheDir(deps.env), tool.file), expected: tool.sha256 });
+    // the detekt CLI JARs are what a launch starts; the compose-rules JARs are what detekt reads (TrustedExecutable.starts)
+    for (const tool of toolsFor(options, false)) {
+      out.push({ path: path.join(toolCacheDir(deps.env), tool.file), expected: tool.sha256, ...(tool.id === 'detekt-cli' ? { starts: true as const } : {}) });
+    }
     let manifest;
     try {
       manifest = await loadNativeManifest(pkgRoot);
@@ -111,7 +114,11 @@ export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv }): TrustExe
       out.push({ path: path.join(pkgRoot, rel), expected });
     }
     const java = locateJava(options, deps.env);
-    if (!('problem' in java) && java.source === 'config' && options.javaHome !== undefined) out.push(...(await javaHomeFiles(options.javaHome, root)));
+    if (!('problem' in java) && java.source === 'config' && options.javaHome !== undefined) {
+      // of the JDK, its launcher is what a launch starts; the rest is what it reads
+      const launcher = path.join(options.javaHome, 'bin', javaLauncherName());
+      for (const f of await javaHomeFiles(options.javaHome, root)) out.push(f.path === launcher ? { ...f, starts: true } : f);
+    }
     return out;
   };
 }

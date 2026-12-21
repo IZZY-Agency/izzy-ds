@@ -53,6 +53,7 @@ export interface TrustStatus {
   trusted: boolean;
   reasons: string[]; // one reason per changed item
   kitChanged?: true; // present when what changed includes the installed izzy-ds itself (kitChanged)
+  starts?: string[]; // for display only: the paths a launch starts now (TrustedExecutable.starts), when there are any
 }
 
 // Said when what changed includes the installed izzy-ds (kitChanged), before anything asks to re-trust: by `trust` on its own
@@ -394,9 +395,10 @@ async function executableDigests(
   config: Config,
   pkgRoot: string,
   w: Walk,
-): Promise<{ executables: Record<string, string | null>; executablePaths: Record<string, string | null> }> {
+): Promise<{ executables: Record<string, string | null>; executablePaths: Record<string, string | null>; starts: string[] }> {
   const executables: Record<string, string | null> = {};
   const executablePaths: Record<string, string | null> = {};
+  const starts: string[] = [];
   for (const resolve of trustExecutables) {
     for (const exe of await resolve(root, config, pkgRoot)) {
       if (!path.isAbsolute(exe.path)) {
@@ -415,9 +417,10 @@ async function executableDigests(
       if (d === undefined) w.unread.executables.add(exe.path);
       executables[exe.path] = d ?? null;
       if (exe.expected !== undefined && d != null && d !== exe.expected) w.problems.push(`${exe.path} doesn't match its pinned digest`);
+      if (exe.starts === true) starts.push(exe.path);
     }
   }
-  return { executables, executablePaths };
+  return { executables, executablePaths, starts };
 }
 
 // ---- the runtime dependency closure -------------------------------------------------------------------------------------
@@ -625,7 +628,7 @@ async function snapshotOf(
   realRoot: string,
   pkgRoot?: string,
   budget: TrustBudget = TRUST_BUDGET,
-): Promise<{ snapshot: TrustSnapshot | null; problems: string[]; unread?: Unread }> {
+): Promise<{ snapshot: TrustSnapshot | null; problems: string[]; unread?: Unread; starts?: string[] }> {
   const w = newWalk(budget);
   const problems = w.problems;
   const cfg = await readConfig(realRoot, w);
@@ -657,17 +660,21 @@ async function snapshotOf(
   } catch (e) {
     return { snapshot: null, problems: [...problems, `${pkgDir} isn't an izzy-ds package: ${message(e)}`] };
   }
+  const configs = await configDigests(realRoot, cfg.digest, w);
+  const native = nativeDigests(pkgReal, new Map(own), kept.get(NATIVE_MANIFEST), w);
+  const { executables, executablePaths, starts } = await executableDigests(realRoot, config, pkgReal, w);
   const snapshot: TrustSnapshot = {
     repo: realRoot,
     kitVersion: version,
     packageDigest: digestOfPairs(own),
     packagePath: pkgReal,
-    configDigests: await configDigests(realRoot, cfg.digest, w),
-    native: nativeDigests(pkgReal, new Map(own), kept.get(NATIVE_MANIFEST), w),
-    ...(await executableDigests(realRoot, config, pkgReal, w)),
+    configDigests: configs,
+    native,
+    executables,
+    executablePaths,
     ...(await dependencyClosure(pkgReal, pj!, w)),
   };
-  return { snapshot, problems, unread: w.unread };
+  return { snapshot, problems, unread: w.unread, starts };
 }
 
 /**
@@ -677,9 +684,17 @@ async function snapshotOf(
  * a native file that doesn't match the package's native manifest, an executable that doesn't match its pinned digest.
  */
 export async function computeTrustSnapshot(root: string, pkgRoot?: string, budget: TrustBudget = TRUST_BUDGET): Promise<TrustSnapshot> {
-  const { snapshot, problems } = await snapshotOf(await realpath(root), pkgRoot, budget);
+  return (await trustSnapshotView(root, pkgRoot, budget)).snapshot;
+}
+
+/**
+ * computeTrustSnapshot's snapshot, and beside it, for display only, the paths a launch starts (TrustedExecutable.starts):
+ * `trust` keeps them on their own lines when it groups a folder. They are never part of the snapshot or the record.
+ */
+export async function trustSnapshotView(root: string, pkgRoot?: string, budget: TrustBudget = TRUST_BUDGET): Promise<{ snapshot: TrustSnapshot; starts: string[] }> {
+  const { snapshot, problems, starts } = await snapshotOf(await realpath(root), pkgRoot, budget);
   if (snapshot === null || problems.length > 0) throw new TrustError(problems);
-  return snapshot;
+  return { snapshot, starts: starts ?? [] };
 }
 
 // ---- the trust file ---------------------------------------------------------------------------------------------------------
@@ -799,9 +814,14 @@ export async function verifyTrust(root: string, env: NodeJS.ProcessEnv = process
     const realRoot = await realpath(root);
     const record = await recordFor(realRoot, env, process.platform);
     if (record === null) return { trusted: false, reasons: [`${realRoot} is not trusted on this machine`] };
-    const { snapshot, problems, unread } = await snapshotOf(realRoot, undefined, budget);
+    const { snapshot, problems, unread, starts } = await snapshotOf(realRoot, undefined, budget);
     const reasons = [...problems, ...(snapshot === null ? [] : trustDifferences(record, snapshot, unread))];
-    return { trusted: reasons.length === 0, reasons, ...(snapshot !== null && kitChanged(record, snapshot) ? { kitChanged: true as const } : {}) };
+    return {
+      trusted: reasons.length === 0,
+      reasons,
+      ...(snapshot !== null && kitChanged(record, snapshot) ? { kitChanged: true as const } : {}),
+      ...(reasons.length > 0 && starts !== undefined && starts.length > 0 ? { starts } : {}),
+    };
   } catch (e) {
     return { trusted: false, reasons: [message(e)] };
   }
