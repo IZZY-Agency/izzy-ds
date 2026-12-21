@@ -25,6 +25,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
+import { loadCompat } from '../../core/compat.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
@@ -799,6 +800,18 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   ].sort();
   if (uncovered.length > 0) {
     incomplete.push(`Lint did not check these modules under platforms.android.source and translations, as ${modulePath} does not depend on them: ${uncovered.join(', ')}`);
+  }
+  // The kit puts the Compose lint checks on the app module's Lint classpath only: Lint runs them on the app's Kotlin, not on
+  // that of the modules it depends on, unless a module has them on its own lintChecks (real run, evidence real-run/97, 98)
+  const composeMissed = composeLints
+    ? [...new Set([...globbed].filter((f) => isKotlin(f) && !within(appDir, f) && covered.some((dir) => within(dir, f))).map(moduleOf))].sort()
+    : [];
+  if (composeMissed.length > 0) {
+    const pin = (await loadCompat()).tools['compose-lint-checks'];
+    incomplete.push(
+      `The Compose lint checks ran on the Kotlin of ${modulePath}; on these modules it depends on, only if the module's own build file adds ` +
+        `lintChecks("com.slack.lint.compose:compose-lint-checks:${pin}") to its dependencies: ${composeMissed.join(', ')}`,
+    );
   }
   const outcome = parsed.lintErrors.length > 0 || parsed.lintBaseline.length > 0 ? 'error' : 'pass';
   return [unit(invocation, outcome, [], incomplete.length > 0 ? incomplete.join('\n') : undefined), ...files];

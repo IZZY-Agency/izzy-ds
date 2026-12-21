@@ -987,6 +987,22 @@ describe('runAndroidSource: Lint', () => {
     expect(compose.detail).toContain(':app');
   });
 
+  it('ruling 3: the Compose lints run on the app only, so the invocation names the modules it depends on whose Kotlin they did not check', async () => {
+    withGradle();
+    // test inputs; real run (evidence real-run/97): ComposeModifierMissing fires in the app's module, not in its library's
+    for (const f of ['feature/home/src/main/kotlin/H.kt', 'feature/news/src/main/kotlin/N.kt', 'core/ui/src/main/res/layout/u.xml']) write(f, f.endsWith('.kt') ? KT : '<LinearLayout/>\n');
+    const cfg = config({}, {}, { source: ['**/src/main/**/*.kt', '**/src/main/**/*.xml'], translations: [] });
+    const run = (composeLints: boolean) =>
+      runAndroidSource(ctx({ tier: 'pr', cfg, options: { composeLints } }), deps(fake({ gradle: () => ({ record: (r) => ({ ...r, dependencyDirs: ['core/ui', 'feature/home', 'feature/news'] }) }) }).run));
+    const on = byUnit(await run(true), INVOCATION)!;
+    expect(on).toMatchObject({ outcome: 'pass', findings: [] });
+    // real run (evidence real-run/98): with that line in the module's own build file, the Compose lints run there too
+    expect(on.detail).toMatch(/^[^\n]*Compose lint checks[^\n]*:app;[^\n]*lintChecks\("com\.slack\.lint\.compose:compose-lint-checks:1\.6\.1"\)[^\n]*: feature\/home, feature\/news$/m);
+    expect(on.detail).not.toMatch(/core\/ui/); // no Kotlin there
+    expect(on.detail).not.toMatch(/Lint did not check/); // every module was checked by Lint itself
+    expect(byUnit(await run(false), INVOCATION)!.detail).toBeUndefined();
+  });
+
   it('ruling 3: the module\'s folder comes from the record, under the Gradle root, not from the module\'s name', async () => {
     project();
     write('android/gradlew', '#!/bin/sh\nexit 1\n');
