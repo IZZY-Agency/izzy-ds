@@ -1261,9 +1261,9 @@ describe('izzy-ds trust: grouped lines and --all', () => {
     const asked: string[] = [];
     expect(await trustCommand({}, io, terminal('no', asked))).toBe(1);
     const lines = io.stdout.join('').split('\n');
-    expect(lines).toContain(`  ${j.home}/ 29 files, 2.8 KiB`);
+    expect(lines).toContain(`  ${j.home}${path.sep} 29 files, 2.8 KiB`);
     expect(lines).toContain(`  ${j.java} ${sha(`${'x'.repeat(99)}\n`)}`);
-    expect(lines.some((l) => l.includes(`${j.home}/lib/`))).toBe(false);
+    expect(lines.some((l) => l.includes(`${j.home}${path.sep}lib${path.sep}`))).toBe(false);
     expect(lines.filter((l) => l !== '').at(-1)).toBe(`a folder of more than 10 files is one line; ${await printed(f)} trust --all lists every file`);
     expect(asked).toEqual(['Type trust to trust this repo: ']);
   });
@@ -1294,7 +1294,7 @@ describe('izzy-ds trust: grouped lines and --all', () => {
     expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
     expect(io.stdout.join('')).toBe(
       `izzy-ds trust: ${f.root} is not trusted:\n` +
-        `  30 files under ${j.home}/ are no longer there since it was trusted\n` +
+        `  30 files under ${j.home}${path.sep} are no longer there since it was trusted\n` +
         `a folder of more than 10 of one kind is one line; ${await printed(f)} trust --status --all lists each\n` +
         `next: ask the developer to run ${await printed(f)} trust in a terminal\n`,
     );
@@ -1313,7 +1313,7 @@ describe('izzy-ds trust: grouped lines and --all', () => {
     const io = ioFor(f);
     expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
     const out = io.stdout.join('');
-    expect(out).toContain(`  29 files under ${j.home}/ changed since it was trusted\n`);
+    expect(out).toContain(`  29 files under ${j.home}${path.sep} changed since it was trusted\n`);
     expect(out).toContain(`  ${j.java} changed since it was trusted\n`);
   });
 

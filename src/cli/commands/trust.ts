@@ -77,7 +77,7 @@ async function entryLines(entries: [string, string | null][], fileOf: (k: string
     grouped = true;
     let bytes = 0;
     for (const [k] of p.items) bytes += await lstat(fileOf(k)).then((st) => st.size, () => 0);
-    lines.push(`  ${p.folder}/ ${p.items.length} files, ${sizeText(bytes)}`);
+    lines.push(`  ${p.folder} ${p.items.length} files, ${sizeText(bytes)}`);
   }
   return { lines, grouped };
 }

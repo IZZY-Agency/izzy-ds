@@ -13,7 +13,11 @@ const jdkFiles = (n: number) => [
   ...Array.from({ length: n - 2 }, (_, i) => (i < Math.ceil((n - 2) / 2) ? `${JDK}/lib/part-${String(i).padStart(3, '0')}.so` : `${JDK}/legal/notice-${String(i).padStart(3, '0')}.md`)),
 ];
 const CACHE = ['/var/test-input/cache/tools/detekt-cli-1.23.8-all.jar', '/var/test-input/cache/tools/detekt-cli-2.0.0-alpha.6-all.jar'];
-const shape = (placed: ReturnType<typeof groupByFolder<string>>) => placed.map((p) => ('folder' in p ? `${p.folder}/ (${p.items.length})` : p.item));
+// test input: a JDK on Windows, its paths as the snapshot holds them there (written out, the same on every host)
+const WIN_JDK = 'C:\\test-input\\jdk-21';
+const winJdkFiles = (n: number) => [`${WIN_JDK}\\release`, `${WIN_JDK}\\bin\\java.exe`, ...Array.from({ length: n - 2 }, (_, i) => `${WIN_JDK}\\${i % 2 === 0 ? 'lib' : 'legal'}\\f${i}`)];
+// a group is its folder as written, with its trailing separator
+const shape = (placed: ReturnType<typeof groupByFolder<string>>) => placed.map((p) => ('folder' in p ? `${p.folder} (${p.items.length})` : p.item));
 
 describe('groupByFolder', () => {
   it(`leaves ${GROUP_LIMIT} items under one folder alone`, () => {
@@ -47,6 +51,27 @@ describe('groupByFolder', () => {
   it('several large folders under one parent are one group at that parent', () => {
     const items = [...Array.from({ length: 11 }, (_, i) => `app/src/main/res/layout/l${i}.xml`), ...Array.from({ length: 11 }, (_, i) => `app/src/main/res/values/v${i}.xml`)];
     expect(shape(groupByFolder(items, (p) => p))).toEqual(['app/src/main/res/ (22)']);
+  });
+
+  // review 2 S8: a Windows absolute path is split at both separators and its folder written with `\`, on every host
+  // (plain strings: no path.join), the 10 and 11 boundaries as on POSIX; a drive or a share is a top
+  it(`Windows absolute paths: ${GROUP_LIMIT} under one folder alone, 11 one entry written with \\`, () => {
+    expect(shape(groupByFolder(winJdkFiles(GROUP_LIMIT), (p) => p))).toEqual(winJdkFiles(GROUP_LIMIT));
+    expect(shape(groupByFolder(winJdkFiles(11), (p) => p))).toEqual([`${WIN_JDK}\\ (11)`]);
+    const mixed = Array.from({ length: 11 }, (_, i) => (i % 2 === 0 ? `${WIN_JDK}\\lib\\p${i}.dll` : `${WIN_JDK}/lib/p${i}.dll`));
+    expect(shape(groupByFolder(mixed, (p) => p))).toEqual([`${WIN_JDK}\\lib\\ (11)`]);
+  });
+
+  it('never groups at a Windows top: a drive, or a share', () => {
+    const drive = Array.from({ length: 12 }, (_, i) => `C:\\top-${i}\\file.exe`);
+    expect(shape(groupByFolder(drive, (p) => p))).toEqual(drive);
+    const share = Array.from({ length: 12 }, (_, i) => `\\\\host\\share\\top-${i}\\file.exe`);
+    expect(shape(groupByFolder(share, (p) => p))).toEqual(share);
+  });
+
+  it('a repository-relative key is split at / only: a backslash there is part of a name', () => {
+    const items = Array.from({ length: 11 }, (_, i) => `app\\res\\v${i}.xml`);
+    expect(shape(groupByFolder(items, (p) => p))).toEqual(items);
   });
 });
 
@@ -88,6 +113,15 @@ describe('groupTrustReasons', () => {
     expect(groupTrustReasons(files.map((p) => `the real path of ${p} changed since it was trusted`)).lines).toEqual([`the real paths of 11 files under ${JDK}/ changed since it was trusted`]);
     const deps = Array.from({ length: 11 }, (_, i) => `the dependency pkg-${i} at /r/node_modules/pkg-${i} is gone since it was trusted`);
     expect(groupTrustReasons(deps).lines).toEqual(['11 dependencies under /r/node_modules/ are gone since it was trusted']);
+  });
+
+  it('Windows paths (review 2 S8): 10 lines stay, 11 are one line naming the folder with \\', () => {
+    const ten = winJdkFiles(GROUP_LIMIT).map((p) => `${p} is no longer there since it was trusted`);
+    expect(groupTrustReasons(ten)).toEqual({ lines: ten, grouped: false });
+    const eleven = winJdkFiles(11).map((p) => `${p} is no longer there since it was trusted`);
+    expect(groupTrustReasons(eleven).lines).toEqual([`11 files under ${WIN_JDK}\\ are no longer there since it was trusted`]);
+    const deps = Array.from({ length: 11 }, (_, i) => `the dependency pkg-${i} at C:\\r\\node_modules\\pkg-${i} is gone since it was trusted`);
+    expect(groupTrustReasons(deps).lines).toEqual(['11 dependencies under C:\\r\\node_modules\\ are gone since it was trusted']);
   });
 
   it('a line of another shape, and a kept path, stay as they are; nothing grouped says so', () => {

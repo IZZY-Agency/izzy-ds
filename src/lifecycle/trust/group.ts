@@ -5,18 +5,33 @@
 // it are grouped. A path no resolver names any more (a javaHome removed from the config) can't be told apart, so it is
 // grouped like the rest.
 
+import path from 'node:path';
+
 export const GROUP_LIMIT = 10;
 
+/** `folder` is written as its items write it, with its trailing separator (`/opt/jdk/`, `C:\jdk\`). */
 export type Placed<T> = { item: T } | { folder: string; items: T[] };
 
 interface Node {
   dirs: string[];
+  sep: string;
+  top: boolean;
   direct: number[];
   children: Map<string, Node>;
   count: number;
 }
 
-const isTop = (n: Node) => n.dirs.join('/') === '';
+// review 2 S8: a Windows absolute path (`C:\…`, `\\host\share\…`) is split at both separators, as Windows reads it;
+// anything else (a POSIX path, a repository-relative key) at `/` only. Told by its shape, so the same on every host: no
+// POSIX host has a native absolute path of that shape.
+function split(p: string): { sep: string; dirs: string[] } {
+  if (!p.startsWith('/') && path.win32.isAbsolute(p)) return { sep: '\\', dirs: p.split(/[\\/]/).slice(0, -1) };
+  return { sep: '/', dirs: p.split('/').slice(0, -1) };
+}
+
+// the top, never a group: no folder; `/`; a drive (`C:`); a share (`\\host\share`)
+const topDirs = (dirs: readonly string[], sep: string): boolean =>
+  dirs.join('/') === '' || (sep === '\\' && (/^[A-Za-z]:$/.test(dirs[0] ?? '') ? dirs.length === 1 : dirs[0] === '' && dirs[1] === '' && dirs.length <= 4));
 
 /**
  * Items in input order, with each run of more than GROUP_LIMIT under one folder folded into one entry at its first
@@ -25,16 +40,17 @@ const isTop = (n: Node) => n.dirs.join('/') === '';
  * a repository-relative name with no folder). A kept item is never folded in.
  */
 export function groupByFolder<T>(items: readonly T[], pathOf: (t: T) => string, keep: (t: T) => boolean = () => false): Placed<T>[] {
-  const root: Node = { dirs: [], direct: [], children: new Map(), count: 0 };
+  const root: Node = { dirs: [], sep: '/', top: true, direct: [], children: new Map(), count: 0 };
   items.forEach((t, i) => {
     if (keep(t)) return;
-    const dirs = pathOf(t).split('/').slice(0, -1);
+    const { sep, dirs } = split(pathOf(t));
     let node = root;
     node.count++;
     for (const d of dirs) {
       let next = node.children.get(d);
       if (next === undefined) {
-        next = { dirs: [...node.dirs, d], direct: [], children: new Map(), count: 0 };
+        const at = [...node.dirs, d];
+        next = { dirs: at, sep, top: topDirs(at, sep), direct: [], children: new Map(), count: 0 };
         node.children.set(d, next);
       }
       next.count++;
@@ -50,7 +66,7 @@ export function groupByFolder<T>(items: readonly T[], pathOf: (t: T) => string, 
     while (node.direct.length === 0 && node.children.size === 1) node = node.children.values().next().value!;
     if (node.count <= GROUP_LIMIT) return;
     const kids = [...node.children.values()];
-    if (isTop(node)) {
+    if (node.top) {
       kids.forEach(place);
       return;
     }
@@ -59,7 +75,7 @@ export function groupByFolder<T>(items: readonly T[], pathOf: (t: T) => string, 
       place(big[0]!);
       return;
     }
-    const group = { folder: node.dirs.join('/'), members: members(node) };
+    const group = { folder: node.dirs.join(node.sep) + node.sep, members: members(node) };
     for (const i of group.members) groupOf.set(i, group);
   };
   place(root);
@@ -92,7 +108,7 @@ function itemPath(label: string, item: string): string {
 }
 
 function groupLine(label: string, kind: string, n: number, folder: string): string {
-  const where = `under ${folder}/ ${KINDS[kind]} since it was trusted`;
+  const where = `under ${folder} ${KINDS[kind]} since it was trusted`;
   if (label === 'the real path of ') return `the real paths of ${n} files ${where}`;
   if (label === 'the dependency ') return `${n} dependencies ${where}`;
   if (label === 'the dependency lookup ') return `${n} dependency lookups ${where}`;

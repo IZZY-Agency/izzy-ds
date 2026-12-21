@@ -515,7 +515,7 @@ describe('trust', () => {
     trustExecutables.pop(); // the config no longer names it: no resolver lists its files
     const lines = problems(await doctor(r, clean(r.config)), 'trust').map((i) => i.message);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(new RegExp(`^30 files under ${home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/ are no longer there since it was trusted \\(\\S+ trust --status --all lists each\\); to let the agent hooks run here, run \\S+ trust in a terminal$`));
+    expect(lines[0]).toMatch(new RegExp(`^30 files under ${`${home}${path.sep}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} are no longer there since it was trusted \\(\\S+ trust --status --all lists each\\); to let the agent hooks run here, run \\S+ trust in a terminal$`));
   });
 
   it("with no izzy-ds hook in any host, trust is not checked: no problem (review 2 Y05)", async () => {
