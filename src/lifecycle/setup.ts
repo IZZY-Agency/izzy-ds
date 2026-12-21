@@ -611,14 +611,14 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   const level = opts.mode === 'init' ? 'strict' : 'observe';
   // the chosen platforms: --platforms, else the ones an adapter detects (none: a config with no platform yet)
   const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
-  // Plan 5 Task 11 ruling: a platform only detected, whose install refuses, is never left out silently; its refusal says
-  // how to go on without it
+  // Plan 5 Task 11 ruling: a platform only detected, whose install refuses, is never left out silently; while another
+  // detected platform remains, its refusal says how to go on without it (review codex-1 R19: with none, the refusal alone)
   const detectedOnly = onDisk === null && opts.platforms === undefined;
-  const withoutHint = (p: Platform): string => {
+  const refusalText = (p: Platform, message: string): string => {
     const others = chosen.filter((o) => o !== p);
-    return others.length > 0
-      ? `${p} was set up because it was detected: to set up izzy-ds without it, run this again with --platforms ${others.join(',')}`
-      : `${p} was set up because it was detected, and no other platform was: to set up izzy-ds without it, run this again with --platforms naming the platforms to set up (${deps.adapters.map((a) => a.platform).join(', ')})`;
+    return detectedOnly && others.length > 0
+      ? withHint(message, `${p} was set up because it was detected: to set up izzy-ds without it, run this again with --platforms ${others.join(',')}`)
+      : message;
   };
   // a re-run builds no draft (PR #21 review): the config on disk wins, so neither its platforms are proposed again nor its
   // prefix derived again (a package.json with no usable name would refuse a prefix the config already holds)
@@ -672,7 +672,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     try {
       planned = await adapter.installSteps({ root, config, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
     } catch (e) {
-      if (e instanceof Error) throw new PlanError('invalid', `${p}: ${detectedOnly ? withHint(e.message, withoutHint(p)) : e.message}`);
+      if (e instanceof Error) throw new PlanError('invalid', `${p}: ${refusalText(p, e.message)}`);
       throw e;
     }
     for (const s of planned) {

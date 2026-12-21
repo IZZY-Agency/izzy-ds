@@ -1,6 +1,7 @@
 // Plan 5 Task 11 ruling: when a platform was chosen by detection (no --platforms, no config yet) and its installSteps
-// refuse, the refusal also says how to go on without it: the exact option and the other detected platforms. An explicit
-// --platforms gets the refusal alone. The case that matters: off macOS, a web developer in a repository that holds a
+// refuse while another detected platform remains, the refusal also says how to go on without it: the exact option and
+// the other detected platforms (review codex-1 R19: with none left, the refusal alone). An explicit --platforms gets the
+// refusal alone. The case that matters: off macOS, a web developer in a repository that holds a
 // SwiftUI app meets the iOS install's refusal for want of the Swift checker. The iOS adapter here is the registered one
 // with its real install steps, given os 'linux'; the web adapter is a stand-in that plans nothing. The token fixture is
 // the labelled basic fixture and the app is the labelled install fixture test/fixtures/ios/install/classic; every other
@@ -79,11 +80,19 @@ describe('a refusal of a platform chosen by detection', { timeout: SLOW }, () =>
     }
   });
 
-  it('when iOS is the only platform detected, it says so and how to name the platforms instead', async () => {
+  // review codex-1 R19: the hint only when another detected platform remains; otherwise the refusal as it was before
+  it('when iOS is the only platform detected, the refusal alone', async () => {
     const root = await repo();
-    const message = await refusal(root, opts());
-    expect(message).toContain('--platforms web');
     const alone = await planSetup(root, opts(), { adapters: [lifecycleStub('web', { detect: false }), iosOffMac], env: userEnv() }).then(() => '', (e: unknown) => (e as Error).message);
-    expect(alone.endsWith('; ios was set up because it was detected, and no other platform was: to set up izzy-ds without it, run this again with --platforms naming the platforms to set up (web, ios)')).toBe(true);
+    expect(alone).toMatch(/^ios: .*the Swift checker that locates the edit runs only on macOS/);
+    expect(alone).not.toContain('was detected');
+    expect(alone).not.toContain('--platforms');
+  });
+
+  it("a web-only project's refusal is the installer's message alone, as before", async () => {
+    const root = await repo();
+    const webRefuses: Adapter = { ...lifecycleStub('web', { detect: true }), installSteps: () => Promise.reject(new Error('test input: the web installer refuses')) };
+    const message = await planSetup(root, opts(), { adapters: [webRefuses], env: userEnv() }).then(() => '', (e: unknown) => (e as Error).message);
+    expect(message).toBe('web: test input: the web installer refuses');
   });
 });
