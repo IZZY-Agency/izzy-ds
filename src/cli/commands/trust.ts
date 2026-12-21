@@ -194,7 +194,8 @@ export async function trustCommand(opts: TrustCliOptions, io: CommandIO, deps: T
     const changed = now === null ? problems : trustDifferences(shown, now);
     if (changed.length > 0) {
       io.err(line('izzy-ds trust: the repository changed while you answered, so nothing was recorded; run it again to see the change:'));
-      for (const c of grouped(changed, starts).lines) io.err(line(`  ${c}`));
+      // every difference, none grouped (review 2 S3): nothing was recorded, so no later run can list these again
+      for (const c of changed) io.err(line(`  ${c}`));
       return 1;
     }
     const warning = await recordTrust(shown, planningTime(io), io.env);

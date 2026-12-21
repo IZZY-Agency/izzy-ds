@@ -1317,6 +1317,29 @@ describe('izzy-ds trust: grouped lines and --all', () => {
     expect(out).toContain(`  ${j.java} changed since it was trusted\n`);
   });
 
+  // review 2 S3: nothing was recorded, and a first attempt has no record a second run could compare with, so every
+  // difference found after the answer is printed, none grouped, and no --all hint
+  it('what changed while the developer answered is printed in full, never grouped', async () => {
+    const f = fixture();
+    const j = jdk();
+    withJdk(j);
+    const io = ioFor(f);
+    const answering: TrustDeps = {
+      isTTY: true,
+      prompt: async () => {
+        for (const p of j.files) fs.writeFileSync(p, 'test input: changed while answering\n');
+        return 'trust';
+      },
+    };
+    expect(await trustCommand({}, io, answering)).toBe(1);
+    const err = io.stderr.join('');
+    expect(err.startsWith('izzy-ds trust: the repository changed while you answered, so nothing was recorded; run it again to see the change:\n')).toBe(true);
+    for (const p of j.files) expect(err).toContain(`  ${p} changed since it was trusted\n`);
+    expect(err).not.toContain('files under');
+    expect(err).not.toContain('--all');
+    expect(fs.existsSync(trustFilePath(f.env))).toBe(false);
+  });
+
   it('--all with --revoke is a usage error', async () => {
     const f = fixture();
     const io = ioFor(f);
