@@ -2,7 +2,7 @@
 
 Use this when the developer asks for a component other code will build on: a button, a field, a card. It starts from a spec, builds the component on the web, runs the checks and the reviews, records the screenshots, and records that the reviews ran. A component is done when it meets the definition of done at the end of this file, the same list the AGENTS.md block gives.
 
-The steps below build the component on the web; in a SwiftUI app, follow **In a SwiftUI app** below. Jetpack Compose is not in this version. A spec lists the platforms the component is implemented on, each with its `implementations` entry.
+The steps below build the component on the web; in a SwiftUI app, follow **In a SwiftUI app** below, and in a Jetpack Compose app, **In a Jetpack Compose app**. A spec lists the platforms the component is implemented on, each with its `implementations` entry.
 
 Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Below, `npx izzy-ds <command>` is the short form of the command as izzy-ds prints it.
 
@@ -48,6 +48,15 @@ The component is a SwiftUI view in the app. Take it through steps 1 and 3 to 7 a
 - **Reference snapshots (step 5).** The rendered stage compares a snapshot of each state with its reference image in the folder `platforms.ios.options.snapshots` names (by default `IzzyDSSnapshots` beside the Xcode project), and only on Xcode 27.0 with the simulator the options name. On another Xcode those units are not run on a developer's Mac, and CI must run Xcode 27.0. Where snapshots compare, a state with no reference blocks `check`. Record the missing references on a Mac with Xcode 27.0, never in CI: `IZZY_DS_IOS_RECORD_SNAPSHOTS=missing npx izzy-ds check --platform ios`, then the same with `--tier nightly`. Each state recorded reads `snapshot recorded; run again to compare`. Show the developer the images, commit the folder, and run `npx izzy-ds check` and `npx izzy-ds check --tier nightly` again: the snapshots compare. A team without Xcode 27.0 can't record references.
 - **Reviews and the record (steps 4 and 6).** The same order, with impeccable's `audit` run on the SwiftUI files, which reads its native reference. Record it with `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit.native unslop polish audit.native --p0 <n> --p1 <n>`, or, for a spec that lists web too, `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit audit.native unslop polish audit audit.native --p0 <n> --p1 <n>`.
 
+## In a Jetpack Compose app
+
+The component is a composable in the app. Take it through steps 1, 3, 4, 6 and 7 above, with these differences:
+
+- **Spec (step 1).** `platforms` lists `android`, and `web` too when the component is also implemented on the web. `implementations.android` names the Kotlin file, in a folder that `platforms.android.components` covers.
+- **No gallery and no screenshots (steps 2 and 5).** The rendered checks of a Compose app (screenshots, accessibility) are not in this version, so there is no gallery entry to write and no screenshot to record.
+- **Check (steps 3 and 7).** Run `npx izzy-ds check --stage freshness spec source`. A plain `npx izzy-ds check` exits 1 on `android:rendered:jvm`, the rendered checks that are not in this version. The source checks need a JDK 21, the Android SDK and the tools of `npx izzy-ds tools fetch android`; a check without one names what is missing. At `pr` they also run Android Lint through the app's build, on the layouts of the app and of the modules it depends on. The optional Compose lints reach a library module only when its own build adds them, and `check` names the line that does.
+- **Reviews and the record (steps 4 and 6).** As in a SwiftUI app: impeccable's `audit` runs on the Kotlin files as `audit.native`, and the record takes the same `attest` line, `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit.native unslop polish audit.native --p0 <n> --p1 <n>`, or, for a spec that lists web too, `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit audit.native unslop polish audit audit.native --p0 <n> --p1 <n>`.
+
 ## Changing a stable component
 
 The record covers the component, its spec, its gallery, the tokens it uses (their values), the foundations specs, PRODUCT.md and DESIGN.md. Any change to one of them (a token change, a migration wave, a fix) makes it stale: `check` fails the component until the reviews run again. Run the whole sequence of step 4 on the changed component and record it with `attest` (step 6). When a screenshot differs, confirm with the developer that the change is meant, then record it again as step 5 says; never record over a difference nobody explained. A stale record or a screenshot difference is never accepted into the baseline.
@@ -67,3 +76,5 @@ A consumer's checks read the specs from `.izzy-ds/home/specs`, the mirror of the
 2. Its spec exists and lists the tokens the code uses.
 3. impeccable `harden` has run, then `audit` with no P0 or P1 findings, then the unslop review (`unslop.md` in this skill), then `polish`, then one more audit. Record it with `attest` (step 6).
 4. Screenshots exist for every appearance the project maps, in both matrices CI runs (`pr` and `nightly`), left-to-right and right-to-left, and default and largest text size.
+
+In a Jetpack Compose app, the rendered checks (screenshots, accessibility) are not in this version: a plain `npx izzy-ds check` exits 1 on `android:rendered:jvm` and no screenshot exists, so 1 and 4 read: `npx izzy-ds check --stage freshness spec source` passes, which is what the installed CI runs.

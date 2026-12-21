@@ -2,9 +2,9 @@
 
 Use this when a developer wants izzy-ds in a project that already has code and styles. izzy-ds imports what the project has instead of replacing it: the scan reads the values the styles use, the developer turns them into tokens, and today's findings go into a baseline, so `check` fails only on new ones. The raw values left are migrated later, in waves ([migration-wave.md](migration-wave.md)).
 
-It ends with `check` exiting 0 with every scope at `baseline`, a spec drafted for each existing component the developer names, and the first wave ready to plan.
+It ends with `check` exiting 0 (on a Compose app, `check --stage freshness spec source`) with every scope at `baseline`, a spec drafted for each existing component the developer names, and the first wave ready to plan.
 
-This version checks web projects and SwiftUI apps. Jetpack Compose is not in this version, and an iOS app whose entry is not a SwiftUI `App` (UIKit, React Native, Flutter) or is a Capacitor app's does not select iOS. When the scan's report lists no platform (`No supported platform was detected.`), stop there and tell the developer. The iOS scan runs only on macOS, and setting iOS up needs a full Xcode there.
+This version checks web projects, SwiftUI apps and Jetpack Compose apps. An iOS app whose entry is not a SwiftUI `App` (UIKit, React Native, Flutter) or is a Capacitor app's does not select iOS, and an Android app without Compose (React Native, Flutter, Capacitor) does not select Android. A Compose app's checks need a JDK 21, the Android SDK and the tools of `npx izzy-ds tools fetch android`, run once on each machine. The rendered checks of a Compose app are not in this version: there a plain `check` exits 1 on `android:rendered:jvm`, a unit that did not run (step 6), and `npx izzy-ds check --stage freshness spec source` is the check that passes. When the scan's report lists no platform (`No supported platform was detected.`), stop there and tell the developer. The iOS scan runs only on macOS, and setting iOS up needs a full Xcode there.
 
 Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Run each command the way the last line izzy-ds printed names it. Below, `npx izzy-ds <command>` is the short form.
 

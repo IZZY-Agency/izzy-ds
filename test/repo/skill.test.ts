@@ -319,18 +319,19 @@ describe('the skill folder', () => {
     expect(md.flatMap((f) => problemsIn(readFileSync(f, 'utf8'), path.basename(f) === 'unslop.md' ? NAMED_AS_A_TOOL : []).map((p) => `${path.relative(SKILL, f)}: ${p}`))).toEqual([]);
   });
 
-  // No Android adapter is in this version: no file the skill holds (the front matter's description aside: it names the
-  // product) names a native linter or build tool, and a sentence that names Jetpack Compose or Android says it is not in
+  // No file the skill holds (the front matter's description aside: it names the product) names a native linter or build
+  // tool, so no step runs one by hand. Jetpack Compose apps are in this version (Plan 6 Task 11) without their rendered
+  // checks: a sentence that names Compose or Android with screenshots, previews or the rendered checks says they are not in
   // this version. unslop.md comes from another plan and is not checked here.
   const OWN = [...PLAYBOOKS, 'SKILL.md', 'reference/proposal.md'];
   function platformProblems(text: string): string[] {
     const withoutFront = text.replace(/^---\n[\s\S]*?\n---\n/, '');
     // SwiftUI apps are in this version (Plan 5 Task 11): a skill text may name iOS, SwiftUI, Xcode and the native review
-    // (`audit.native`, review codex-1 R18). Jetpack Compose and Android are not, and no step runs a native tool by hand.
+    // (`audit.native`, review codex-1 R18). Compose apps are too, but not their rendered checks (until Plan 6 Task 22).
     const problems = [...withoutFront.matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
     const sentences = withoutFront.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
-    for (const s of sentences.filter((x) => /Jetpack Compose|\bAndroid\b/.test(x))) {
-      if (!/not in this version/.test(s)) problems.push(`names a native platform as if it were here: ${s}`);
+    for (const s of sentences.filter((x) => /Compose|\bAndroid\b/.test(x) && /screenshot|preview|rendered/i.test(x))) {
+      if (!/not in this version/.test(s)) problems.push(`names Compose's rendered checks as if they were here: ${s}`);
     }
     return problems;
   }
@@ -339,13 +340,28 @@ describe('the skill folder', () => {
   });
   it.each([
     ['a native build by hand', 'Build it with xcodebuild.'],
-    ['a platform over a line break', 'Write the Jetpack\nCompose view too. It is checked.'],
-    ['an Android step', 'Write the Android view too.'],
+    ['a Gradle task by hand', 'Run the Gradle check task.'],
+    ['Compose screenshots over a line break', 'Record the Jetpack\nCompose screenshots too. They are checked.'],
+    ['an Android rendered check', 'The Android rendered stage runs the previews.'],
   ])('fails a skill text that names %s', (_name, text) => {
     expect(platformProblems(text)).not.toEqual([]);
   });
-  it('passes a skill text that names iOS, SwiftUI, Xcode and the native review', () => {
+  it('passes a skill text that names iOS, SwiftUI, Xcode, Compose, Android and the native review', () => {
     expect(platformProblems('A SwiftUI app is checked on macOS with a full Xcode. The iOS units run there. `audit.native` reads its native reference.')).toEqual([]);
+    expect(platformProblems('A Jetpack Compose app is set up and its source is checked. The rendered checks of Android are not in this version.')).toEqual([]);
+  });
+
+  // The Compose state of this version (Plan 6 Task 11, the owner's ruling): the rendered checks are not in it, so a plain
+  // `check` exits 1 on android:rendered:jvm, and done is `check --stage freshness spec source`. The definition of done
+  // says it in the same sentence in the playbook and in the AGENTS.md block; Plan 6 Task 22 removes it from both.
+  const COMPOSE_DONE = /^In a Jetpack Compose app, .*`npx izzy-ds check --stage freshness spec source`.*$/m;
+  it('says what done means in a Compose app, the same sentence in the playbook and the AGENTS.md block', () => {
+    const block = readFileSync(path.resolve(SKILL, '../../templates/agents/agents-block.md'), 'utf8');
+    const inBlock = COMPOSE_DONE.exec(block)?.[0];
+    expect(inBlock).toBeDefined();
+    expect(COMPOSE_DONE.exec(read('playbooks/new-component.md'))?.[0]).toBe(inBlock);
+    expect(inBlock).toMatch(/not in this version/);
+    expect(inBlock).toContain('android:rendered:jvm');
   });
 
   // The definition of done is written twice: the new-component playbook's list and the AGENTS.md block's "Before calling a
@@ -385,7 +401,8 @@ describe('the skill folder', () => {
 
   // Every attest command the skill writes passes the four options and a review sequence src/check/attest.ts accepts
   // (validateCommands) for web, iOS, or both; the command table's row writes the three in that order (review codex-1
-  // R18), and the playbook writes the row's commands.
+  // R18), and the playbook writes the row's commands. Android takes the iOS sequences (auditsFor): a spec that lists it, alone
+  // or with web, is accepted by the same commands.
   type Platforms = Parameters<typeof validateCommands>[1];
   const PLATFORM_SETS: Platforms[] = [['web'], ['ios'], ['web', 'ios']];
   const sequenceOf = (s: { words: { w: string }[] }): string[] => {
@@ -413,6 +430,8 @@ describe('the skill folder', () => {
     const found = (t: string) => invocations(t).found.filter((s) => s.launcher && s.words[0]!.w === 'attest');
     const attests = (t: string) => found(t).map((s) => s.text);
     expect(found(row).map((s, k) => accepts(sequenceOf(s), PLATFORM_SETS[k]!))).toEqual([true, true, true]);
+    expect(found(row).slice(1).map((s, k) => accepts(sequenceOf(s), ([['android'], ['web', 'android']] as Platforms[])[k]!))).toEqual([true, true]);
+    expect(row).toMatch(/`android`/);
     expect(attests(read('playbooks/new-component.md')).length).toBeGreaterThan(0);
     for (const step of attests(read('playbooks/new-component.md'))) expect(attests(row)).toContain(step);
     expect(files.filter((x) => x.endsWith('.md')).flatMap((f) => attestProblems(readFileSync(f, 'utf8')))).toEqual([]);
