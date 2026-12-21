@@ -43,16 +43,20 @@ function fakePackage(files: Record<string, string> = { 'native-dist/android/izzy
   return pkg;
 }
 
+// test input: the package root the trust store resolved, its third argument (review codex-1 R06 on the iOS branch). This
+// resolver still reads deps.pkgRoot (Android adopts the argument on its own branch), so the lists below are as on main.
+const STORE_PKG = '/test-input/store-resolved-package';
+
 describe('androidTrustResolver', () => {
   it('lists nothing for a project with no Android platform', async () => {
     const resolver = androidTrustResolver({ env: { IZZY_DS_CACHE_DIR: '/cache' }, pkgRoot: fakePackage() });
-    expect(await resolver('/repo', androidConfig())).toEqual([]);
+    expect(await resolver('/repo', androidConfig(), STORE_PKG)).toEqual([]);
   });
 
   it("lists both detekt CLI JARs at the cache with the pinned digests, and both rules JARs with the package's manifest digests", async () => {
     const env = { IZZY_DS_CACHE_DIR: '/cache' };
     const pkg = fakePackage();
-    const list = await androidTrustResolver({ env, pkgRoot: pkg })('/repo', withAndroid());
+    const list = await androidTrustResolver({ env, pkgRoot: pkg })('/repo', withAndroid(), STORE_PKG);
     const cli = toolsFor(null, false);
     expect(cli.map((t) => t.id)).toEqual(['detekt-cli', 'detekt-cli']);
     for (const t of cli) expect(list).toContainEqual({ path: `/cache/tools/${t.file}`, expected: t.sha256 });
@@ -65,14 +69,14 @@ describe('androidTrustResolver', () => {
   it('offers no launch when the package has no native build, or its manifest lacks a rules JAR', async () => {
     const env = { IZZY_DS_CACHE_DIR: '/cache' };
     const empty = fs.realpathSync.native(tempDir('izzy-android-pkg-empty-'));
-    expect(await androidTrustResolver({ env, pkgRoot: empty })('/repo', withAndroid())).toEqual([]);
+    expect(await androidTrustResolver({ env, pkgRoot: empty })('/repo', withAndroid(), STORE_PKG)).toEqual([]);
     const half = fakePackage({ 'native-dist/android/izzy-ds-detekt-rules-v1.jar': RULES.v1 });
-    expect(await androidTrustResolver({ env, pkgRoot: half })('/repo', withAndroid())).toEqual([]);
+    expect(await androidTrustResolver({ env, pkgRoot: half })('/repo', withAndroid(), STORE_PKG)).toEqual([]);
   });
 
   it('adds the compose-rules JARs only when the project turns them on', async () => {
     const env = { IZZY_DS_CACHE_DIR: '/cache' };
-    const list = await androidTrustResolver({ env, pkgRoot: fakePackage() })('/repo', withAndroid({ composeRules: true }));
+    const list = await androidTrustResolver({ env, pkgRoot: fakePackage() })('/repo', withAndroid({ composeRules: true }), STORE_PKG);
     const optional = ANDROID_EXTERNAL_TOOLS.filter((t) => t.optional);
     expect(optional.length).toBeGreaterThan(0);
     for (const t of optional) expect(list).toContainEqual({ path: `/cache/tools/${t.file}`, expected: t.sha256 });
@@ -83,12 +87,12 @@ describe('androidTrustResolver', () => {
     const home = fakeJdk();
     const env = { IZZY_DS_CACHE_DIR: '/cache' };
     const pkgRoot = fakePackage();
-    const list = await androidTrustResolver({ env, pkgRoot })('/repo', withAndroid({ javaHome: home }));
+    const list = await androidTrustResolver({ env, pkgRoot })('/repo', withAndroid({ javaHome: home }), STORE_PKG);
     const jdk = list.filter((e) => e.path.startsWith(`${home}/`)).map((e) => e.path).sort();
     expect(jdk).toEqual([`${home}/bin/java`, `${home}/lib/modules`, `${home}/lib/server/libjvm.so`, `${home}/release`]);
     expect(list.find((e) => e.path === `${home}/bin/java`)).toEqual({ path: `${home}/bin/java` });
     // a JDK that the environment names (JAVA_HOME, IZZY_DS_JAVA_HOME or PATH) is not this project's choice: not listed
-    const viaEnv = await androidTrustResolver({ env: { ...env, JAVA_HOME: home }, pkgRoot })('/repo', withAndroid());
+    const viaEnv = await androidTrustResolver({ env: { ...env, JAVA_HOME: home }, pkgRoot })('/repo', withAndroid(), STORE_PKG);
     expect(viaEnv).toHaveLength(4);
     expect(viaEnv.filter((e) => e.path.startsWith(home))).toEqual([]);
   });
