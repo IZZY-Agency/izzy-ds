@@ -79,7 +79,7 @@ class IzzyDsLintAuditTest : KitFixtureTest() {
 
                 android {
                     namespace = "$namespace"
-                    compileSdk = 37
+                    compileSdk = $COMPILE_SDK
                     defaultConfig {
                         minSdk = 26
                     }
