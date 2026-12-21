@@ -17,7 +17,6 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { loadNativeManifest } from '../../core/native.js';
-import { packageRoot } from '../../core/package-root.js';
 import type { TrustedExecutable, TrustExecutableResolver } from '../../core/trust-executables.js';
 import { locateJava } from './java.js';
 import { androidOptionsFrom } from './options.js';
@@ -91,11 +90,12 @@ export async function javaHomeFiles(home: string, repoRoot: string): Promise<Tru
   return out;
 }
 
-export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv; pkgRoot?: string }): TrustExecutableResolver {
-  return async (root, config) => {
+// The rules JARs come from `pkgRoot`, the izzy-ds package the trust store resolved and hashes, never the running CLI's
+// own package, so one snapshot never mixes two installations (review codex-1 R06).
+export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv }): TrustExecutableResolver {
+  return async (root, config, pkgRoot) => {
     if (config.platforms.android === undefined) return [];
     const options = androidOptionsFrom(config);
-    const pkgRoot = deps.pkgRoot ?? packageRoot();
     const out: TrustedExecutable[] = [];
     for (const tool of toolsFor(options, false)) out.push({ path: path.join(toolCacheDir(deps.env), tool.file), expected: tool.sha256 });
     let manifest;
@@ -116,5 +116,5 @@ export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv; pkgRoot?: s
   };
 }
 
-/** The resolver the registration appends to `trustExecutables` (a separate pull request). */
+/** The resolver src/core/trust-executables.ts lists, over the process environment. */
 export const androidTrustExecutables: TrustExecutableResolver = androidTrustResolver({ env: process.env });
