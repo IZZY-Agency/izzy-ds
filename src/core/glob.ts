@@ -162,3 +162,16 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
   options.links?.push(...matched(linkEntries));
   return matched(files);
 }
+
+/**
+ * A repo-relative folder path as a glob prefix that matches only that folder (the iOS install's review H13, the Android
+ * install's M14): each character Node's glob matcher reads as magic is put in a one-character class (`App[1]` →
+ * `App[[]1[]]`, `client@2` → `client[@]2`). Null for a path a config glob can't hold literally: a brace (brace expansion
+ * runs before classes), a backslash, a segment that starts with `!` or ends with `,` or `|`, `..`, or a control character.
+ */
+export function literalGlobPrefix(dir: string): string | null {
+  if (dir === '.') return dir;
+  if (dir.includes('..') || /[\u0000-\u001f\u007f]/.test(dir)) return null;
+  for (const seg of dir.split('/')) if (seg === '' || /[{}\\]/.test(seg) || seg.startsWith('!') || /[,|]$/.test(seg)) return null;
+  return dir.replace(/[*?[\]()+@]/g, '[$&]');
+}

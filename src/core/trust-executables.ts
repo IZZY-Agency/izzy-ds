@@ -13,6 +13,9 @@ export interface TrustedExecutable {
  * snapshot records each by its digest and by the real path it resolves to, so an edited helper or a link moved to an
  * identical file elsewhere is a difference. A launch whose inputs a resolver can't list completely must not be offered
  * at all (no resolver returns part of a launch). Which files a real launcher reads is Plans 5 and 6's to state.
+ * A runtime the launch finds through the developer's environment (JAVA_HOME, a PATH lookup) is the machine's own, not
+ * something the repository names, and a resolver does not list it: the record exists to hold the repository to what it
+ * names.
  * `pkgRoot` is the izzy-ds package the trust store resolved and hashes (the project's installed copy, or the one it was
  * given): a resolver uses it for every file of the izzy-ds package it names, never the running CLI's own package, so
  * one snapshot never mixes two installations (review codex-1 R06).

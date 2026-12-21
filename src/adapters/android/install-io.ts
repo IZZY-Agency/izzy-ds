@@ -1,0 +1,87 @@
+// What the Android install reads from the repository (Plan 6 Task 11): files through the plan's own files first, then the
+// disk, and a refusal for every path that is, or is reached through, a link. Never writes.
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { readTextCapped } from '../../core/safe-fs.js';
+
+/** Every refusal of the install: the file it is about, and a message that says what to change. */
+export class AndroidInstallError extends Error {
+  readonly file: string;
+  constructor(file: string, message: string) {
+    super(message);
+    this.name = 'AndroidInstallError';
+    this.file = file;
+  }
+}
+
+const MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Refuses `rel` when it, or any folder on its way from the repository root, is a link: the install edits and creates
+ * files only inside the repository, and a link can lead out of it (or to another project). A part that doesn't exist
+ * yet ends the walk: nothing there is a link.
+ */
+export async function refuseLinks(root: string, rel: string): Promise<void> {
+  let at = '';
+  for (const part of rel.split('/')) {
+    at = at === '' ? part : `${at}/${part}`;
+    let isLink: boolean;
+    try {
+      isLink = (await lstat(path.join(root, at))).isSymbolicLink();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return;
+      throw err;
+    }
+    if (isLink) {
+      throw new AndroidInstallError(
+        at,
+        `${at} is a link${at === rel ? '' : `, and ${rel} is reached through it`}: izzy-ds installs into files and folders of the repository itself, never through a link. ` +
+          `Replace ${at} by the real file or folder (or point the install at the real Gradle root with platforms.android.options.gradleRoot) and run it again.`,
+      );
+    }
+  }
+}
+
+export class ProjectFiles {
+  readonly root: string;
+  private readonly planned: ReadonlyMap<string, string>;
+  constructor(root: string, planned: ReadonlyMap<string, string>) {
+    this.root = root;
+    this.planned = planned;
+  }
+
+  /** The text of a file: a planned one first, then the disk; null when there is none. A link is refused. */
+  async text(rel: string): Promise<string | null> {
+    const planned = this.planned.get(rel);
+    if (planned !== undefined) return planned;
+    await refuseLinks(this.root, rel);
+    try {
+      const { text, tooLarge } = await readTextCapped(this.root, rel, MAX_BYTES);
+      if (tooLarge) throw new AndroidInstallError(rel, `${rel} is larger than ${MAX_BYTES} bytes: izzy-ds will not edit or read it. Apply the install's change by hand.`);
+      return text;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw err;
+    }
+  }
+
+  /** The entries of a folder (files and real folders; links are left out), sorted; [] when it doesn't exist. */
+  async list(rel: string): Promise<{ name: string; dir: boolean }[]> {
+    try {
+      const entries = await readdir(path.join(this.root, rel === '.' ? '' : rel), { withFileTypes: true });
+      return entries
+        .filter((e) => !e.isSymbolicLink() && (e.isDirectory() || e.isFile()))
+        .map((e) => ({ name: e.name, dir: e.isDirectory() }))
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Files that earlier steps of the plan write, under `rel`, as repo-relative paths. */
+  plannedUnder(rel: string): string[] {
+    const prefix = rel === '.' ? '' : `${rel}/`;
+    return [...this.planned.keys()].filter((p) => p.startsWith(prefix));
+  }
+}
