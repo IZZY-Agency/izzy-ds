@@ -284,6 +284,14 @@ describe('deriveIosConfig', () => {
     expect((err as Error).message).toMatch(/App\{x\}.*platforms\.ios\.source/s);
   });
 
+  it('H13: the rule is the one literalGlobPrefix holds (src/core/glob.ts): a folder name ending with , is refused too', async () => {
+    const root = renamedSync('FixtureApp', 'App,');
+    const { exec } = tools();
+    const err = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toMatch(/App,\/.*platforms\.ios\.source/s);
+  });
+
   describe('H16: the scheme', () => {
     const SCHEMES = 'FixtureApp.xcodeproj/xcshareddata/xcschemes';
     const shared = (root: string) => readFileSync(path.join(root, SCHEMES, 'FixtureApp.xcscheme'), 'utf8');

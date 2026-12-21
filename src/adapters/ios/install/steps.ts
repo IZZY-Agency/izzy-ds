@@ -9,7 +9,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { isDeepStrictEqual } from 'node:util';
 import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
-import { expandRepoGlobs } from '../../../core/glob.js';
+import { expandRepoGlobs, literalGlobPrefix } from '../../../core/glob.js';
 import { invisibleCodePoint } from '../../../core/invisible.js';
 import { loadNativeManifest } from '../../../core/native.js';
 import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
@@ -86,18 +86,15 @@ async function readProject(root: string, project: string, byHand: string): Promi
 }
 
 /**
- * A folder path as a config glob that matches only it (review H13): each character Node's glob matcher reads as magic
- * is put in a one-character class (`App[1]` → `App[[]1[]]`). Braces can't be escaped that way (brace expansion runs
- * first; evidence H13-glob-escape-probe.txt), and a leading `!` or a backslash is ambiguous: such a name is refused.
+ * A folder path as a config glob that matches only it (review H13), by the one rule src/core/glob.ts holds
+ * (`literalGlobPrefix`). A name a glob can't hold literally is refused, naming the keys to set by hand.
  */
 function globLiteral(dir: string): string {
-  if (dir === '.') return dir;
-  for (const seg of dir.split('/')) {
-    if (/[{}\\]/.test(seg) || seg.startsWith('!')) {
-      throw new IosInstallError(undefined, `the folder ${JSON.stringify(dir)} has a name a config glob can't hold literally ({, }, \\ or a leading !): set platforms.ios.source, galleries and translations by hand, or rename the folder`);
-    }
+  const glob = literalGlobPrefix(dir);
+  if (glob === null) {
+    throw new IosInstallError(undefined, `the folder ${JSON.stringify(dir)} has a name a config glob can't hold literally ({, }, \\, a leading !, a trailing , or |, .. or a control character): set platforms.ios.source, galleries and translations by hand, or rename the folder`);
   }
-  return dir.replace(/[*?[\]()+@]/g, '[$&]');
+  return glob;
 }
 
 /** Every Swift file below a literal repo folder (review H13: a folder name is never a glob); links are not followed. */
