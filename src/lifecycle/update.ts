@@ -171,8 +171,14 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
         (s.kind === 'managed-block' && Object.hasOwn(manifest.blocks, blockKey(s.path, s.marker))) ||
         (s.kind === 'integrate' && dependencyManifests.has(s.path) && (s.path !== pkgJsonPath || onlyDevDependencies(s.before, s.after))) ||
         (s.kind === 'run' && !(s.command[0] === 'izzy-ds' && s.command[1] === 'build') && runAllowed(s.command, compat, pm, packageDir));
-      if (keep) steps.push(s);
-      else if (s.kind === 'set-platform-config') {
+      if (keep) {
+        // review H19: an update plans no build run (it drops the adapter's), so a run marked afterBuild has none to follow:
+        // the mark, the planner's to read, is dropped and the run keeps its place
+        if (s.kind === 'run' && s.afterBuild !== undefined) {
+          const { afterBuild: _mark, ...run } = s;
+          steps.push(run);
+        } else steps.push(s);
+      } else if (s.kind === 'set-platform-config') {
         if (mergePlatformPatch(configText, s.platform, s.patch) !== configText) left.push(`${CONFIG_PATH} platforms.${s.platform} (set-platform-config)`);
       } else if (s.kind === 'integrate') {
         if (s.before !== s.after) left.push(`${s.path} (integrate)`);

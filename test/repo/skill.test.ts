@@ -319,15 +319,17 @@ describe('the skill folder', () => {
     expect(md.flatMap((f) => problemsIn(readFileSync(f, 'utf8'), path.basename(f) === 'unslop.md' ? NAMED_AS_A_TOOL : []).map((p) => `${path.relative(SKILL, f)}: ${p}`))).toEqual([]);
   });
 
-  // No iOS or Android adapter is in this version: no file the skill holds (the front matter's description aside: it names
-  // the product) names a native review, linter or build tool, and a sentence that names a platform other than web says it
-  // is not in this version. unslop.md comes from another plan and is not checked here.
+  // No Android adapter is in this version: no file the skill holds (the front matter's description aside: it names the
+  // product) names a native linter or build tool, and a sentence that names Jetpack Compose or Android says it is not in
+  // this version. unslop.md comes from another plan and is not checked here.
   const OWN = [...PLAYBOOKS, 'SKILL.md', 'reference/proposal.md'];
   function platformProblems(text: string): string[] {
     const withoutFront = text.replace(/^---\n[\s\S]*?\n---\n/, '');
-    const problems = [...withoutFront.matchAll(/audit\.native|swiftlint|detekt|xcodebuild|gradle|xcode/gi)].map((m) => `names ${m[0]}`);
+    // SwiftUI apps are in this version (Plan 5 Task 11): a skill text may name iOS, SwiftUI, Xcode and the native review
+    // (`audit.native`, review codex-1 R18). Jetpack Compose and Android are not, and no step runs a native tool by hand.
+    const problems = [...withoutFront.matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
     const sentences = withoutFront.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
-    for (const s of sentences.filter((x) => /SwiftUI|Jetpack Compose|\biOS\b|\bAndroid\b|\bnative\b/.test(x))) {
+    for (const s of sentences.filter((x) => /Jetpack Compose|\bAndroid\b/.test(x))) {
       if (!/not in this version/.test(s)) problems.push(`names a native platform as if it were here: ${s}`);
     }
     return problems;
@@ -336,11 +338,14 @@ describe('the skill folder', () => {
     expect(OWN.flatMap((rel) => platformProblems(read(rel)).map((p) => `${rel}: ${p}`))).toEqual([]);
   });
   it.each([
-    ['a native audit', 'Then run `audit.native` for the platforms the spec lists.'],
-    ['a native build', 'Build it with Xcode.'],
-    ['a platform over a line break', 'Write the SwiftUI\nview too. It is checked.'],
+    ['a native build by hand', 'Build it with xcodebuild.'],
+    ['a platform over a line break', 'Write the Jetpack\nCompose view too. It is checked.'],
+    ['an Android step', 'Write the Android view too.'],
   ])('fails a skill text that names %s', (_name, text) => {
     expect(platformProblems(text)).not.toEqual([]);
+  });
+  it('passes a skill text that names iOS, SwiftUI, Xcode and the native review', () => {
+    expect(platformProblems('A SwiftUI app is checked on macOS with a full Xcode. The iOS units run there. `audit.native` reads its native reference.')).toEqual([]);
   });
 
   // The definition of done is written twice: the new-component playbook's list and the AGENTS.md block's "Before calling a
@@ -378,27 +383,38 @@ describe('the skill folder', () => {
     expect(definitionProblems(change(blockList()!))).not.toEqual([]);
   });
 
-  // Every attest command the skill writes passes the four options and the review sequence src/check/attest.ts accepts for
-  // a web spec (validateCommands), and the command table's row writes the same command as the playbook.
+  // Every attest command the skill writes passes the four options and a review sequence src/check/attest.ts accepts
+  // (validateCommands) for web, iOS, or both; the command table's row writes the three in that order (review codex-1
+  // R18), and the playbook writes the row's commands.
+  type Platforms = Parameters<typeof validateCommands>[1];
+  const PLATFORM_SETS: Platforms[] = [['web'], ['ios'], ['web', 'ios']];
+  const sequenceOf = (s: { words: { w: string }[] }): string[] => {
+    const i = s.words.findIndex((x) => x.w === '--commands');
+    const sequence: string[] = [];
+    for (let k = i + 1; i >= 0 && k < s.words.length && !s.words[k]!.w.startsWith('-'); k++) sequence.push(s.words[k]!.w);
+    return sequence;
+  };
+  const accepts = (sequence: string[], platforms: Platforms): boolean => {
+    try {
+      validateCommands(sequence, platforms);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   function attestProblems(markdown: string): string[] {
     return invocations(markdown).found.filter((s) => s.launcher && s.words[0]!.w === 'attest').flatMap((s) => {
-      const i = s.words.findIndex((x) => x.w === '--commands');
-      const sequence: string[] = [];
-      for (let k = i + 1; i >= 0 && k < s.words.length && !s.words[k]!.w.startsWith('-'); k++) sequence.push(s.words[k]!.w);
-      try {
-        validateCommands(sequence, ['web']);
-        return [];
-      } catch {
-        return [`${s.text}: the web sequence is not ${sequence.join(' ')}`];
-      }
+      const sequence = sequenceOf(s);
+      return PLATFORM_SETS.some((p) => accepts(sequence, p)) ? [] : [`${s.text}: no platforms take the sequence ${sequence.join(' ')}`];
     });
   }
-  it('writes the review sequence attest accepts for web, the same in the command table and the playbook', () => {
+  it('writes the review sequences attest accepts for web, iOS and both, the same in the command table and the playbook', () => {
     const row = body.split('\n').find((l) => l.startsWith('| `attest'))!;
-    const attests = (t: string) => invocations(t).found.filter((s) => s.launcher && s.words[0]!.w === 'attest').map((s) => s.text);
-    expect(attests(row)).toHaveLength(1);
+    const found = (t: string) => invocations(t).found.filter((s) => s.launcher && s.words[0]!.w === 'attest');
+    const attests = (t: string) => found(t).map((s) => s.text);
+    expect(found(row).map((s, k) => accepts(sequenceOf(s), PLATFORM_SETS[k]!))).toEqual([true, true, true]);
     expect(attests(read('playbooks/new-component.md')).length).toBeGreaterThan(0);
-    for (const step of attests(read('playbooks/new-component.md'))) expect(step).toBe(attests(row)[0]);
+    for (const step of attests(read('playbooks/new-component.md'))) expect(attests(row)).toContain(step);
     expect(files.filter((x) => x.endsWith('.md')).flatMap((f) => attestProblems(readFileSync(f, 'utf8')))).toEqual([]);
     // test input: the unslop review before polish swapped
     expect(attestProblems('`npx izzy-ds attest Button --impeccable 1.0.0 --commands harden audit polish unslop audit --p0 0 --p1 0`')).not.toEqual([]);

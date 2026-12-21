@@ -29,6 +29,9 @@ import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
+import { iosAdapter } from '../../src/adapters/ios/index.js';
+import { iosInstallSteps } from '../../src/adapters/ios/install/steps.js';
+import { deps as iosDeps, fakePkg, tools } from '../adapters/ios/source/support.js';
 
 const DATE = '2026-10-26'; // fakeIO's today()
 const NOW = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
@@ -628,6 +631,19 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     const plan = await raise(r, check.fn, 'web', 'baseline');
     expect(afterOf(plan).platforms.web?.level).toBe('baseline');
     expect(stepsOf(plan)).toEqual([`integrate:${CONFIG_PATH}`]);
+  });
+
+  // review codex-1 R16: the raise asks the real iOS install steps for the SwiftLint config alone, so it works on Linux in a
+  // repo with no Xcode project, and starts no program (test inputs: a fake host, package and exec)
+  it('raises an iOS scope with the real install steps on Linux, in a repo with no Xcode project, starting nothing', async () => {
+    const empty = JSON.stringify({ version: 1, entries: [] }) + '\n';
+    const r = repo({ ios: 'observe' }, 'strict', { [BASELINE_PATH]: empty });
+    const { exec, calls } = tools();
+    const ios: Adapter = { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, iosDeps(exec, { os: 'linux', env: {}, pkgRoot: fakePkg() })) };
+    const plan = await planLevelChange(r.root, { scope: 'ios', to: 'baseline', reason: REASON, date: DATE }, deps(r, gate(r, passing('core', 'ios')).fn, [ios]));
+    expect(afterOf(plan).platforms.ios?.level).toBe('baseline');
+    expect(stepsOf(plan)).toEqual([`integrate:${CONFIG_PATH}`, 'create:.izzy-ds/ios/swiftlint.yml']);
+    expect(calls).toEqual([]);
   });
 
   it('refuses observe to baseline with no baseline, naming adopt --baseline, and one that does not load, naming its repair', async () => {

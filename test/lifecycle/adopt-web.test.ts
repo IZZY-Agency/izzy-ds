@@ -160,10 +160,16 @@ describe('adopt on a web project, through the registered web adapter', { timeout
   });
 });
 
-// No iOS or Android adapter is registered in this version: such a project is detected as no platform.
-describe('adopt where only a platform with no adapter is present', { timeout: SLOW }, () => {
+// No Android adapter is registered in this version, and the iOS adapter claims only an iOS project with a SwiftUI App
+// (Plan 5 Task 11): such projects are detected as no platform. The iOS one is the labelled detection fixture's project with
+// Xcode's UIKit template entry (test/fixtures/ios/detect).
+const IOS_DETECT = path.join(import.meta.dirname, '../fixtures/ios/detect');
+describe('adopt where only a platform with no adapter, or a project no adapter claims, is present', { timeout: SLOW }, () => {
   for (const [platform, files] of [
-    ['iOS', { 'Package.swift': '// swift-tools-version: 6.0\n// test input\n', 'Sources/App/App.swift': 'import SwiftUI // test input\n' }],
+    ['an iOS UIKit app', {
+      'ios/App.xcodeproj/project.pbxproj': fs.readFileSync(path.join(IOS_DETECT, 'ios-app/ios/App.xcodeproj/project.pbxproj'), 'utf8'),
+      'ios/App/AppDelegate.swift': fs.readFileSync(path.join(IOS_DETECT, 'entries/uikit-appdelegate.swift'), 'utf8'),
+    }],
     ['Android', { 'settings.gradle.kts': '// test input\n', 'app/build.gradle.kts': '// test input\n' }],
   ] as const) {
     it(`says no supported platform was detected for ${platform}, and exits 0`, async () => {

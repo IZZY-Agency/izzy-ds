@@ -25,11 +25,15 @@ export interface Adapter<O = unknown> {
   // host OSes where its source/rendered stages can run (e.g. ['darwin'] for iOS);
   // elsewhere runCheck reports its units as not-run with requires 'ci-environment'
   hosts?: NodeJS.Platform[];
+  // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
+  // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
+  sourceReadsTranslations?: true;
   tokenOutput: PlatformTokenOutput;
   detect(root: string): Promise<boolean>; // read-only
   // a key for EVERY tool it drives; null = not installed. `stages`: the adapter stages the run selects, so a tool only
-  // one stage drives is asked for only when that stage runs; undefined = every stage (W1 Next.js run, L5)
-  toolVersions(root: string, stages?: readonly Stage[]): Promise<Record<string, string | null>>;
+  // one stage drives is asked for only when that stage runs; undefined = every stage (W1 Next.js run, L5). `tier`: the
+  // run's tier, for an adapter whose tools are found differently at one (iOS's developer dir at edit); undefined = unknown
+  toolVersions(root: string, stages?: readonly Stage[], tier?: Tier): Promise<Record<string, string | null>>;
   run(ctx: AdapterContext<O>, stage: 'source' | 'rendered'): Promise<CheckUnitResult[]>;
   tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
   // file -> import closure; null = can't resolve (spec §7.1). Before a null, `onUnresolved` is told each file whose

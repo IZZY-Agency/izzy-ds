@@ -493,6 +493,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     const ios = lifecycleStub('ios', { detect: true, installSteps: () => new Error('no Xcode project found') });
     const out = io(r.root, r.env);
     expect(await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', prefix: 'fx' }, out, { adapters: [ios] })).toBe(2);
+    // detected, and no other platform was: the refusal alone (review codex-1 R19, setup-detected-refusal.test.ts)
     expect(out.stderr.join('')).toBe('izzy-ds init: ios: no Xcode project found\n');
   });
 
@@ -1010,6 +1011,16 @@ describe('a home setup whose first build would fail', { timeout: SLOW }, () => {
     });
     const build = plan.steps.find((s) => s.kind === 'run');
     expect(build === undefined || !build.description.includes('their paths are known once the planned token source is written')).toBe(true);
+  });
+});
+
+// review codex-1 R17: iOS proposes neither source nor translations; its installer fills both, scoped to the app's project
+// and the local packages it references (test/adapters/ios/install/steps.test.ts)
+describe('proposePlatformConfig for iOS', () => {
+  it('proposes no source and no translations, whatever Swift files and catalogs the repository holds', async () => {
+    const r = repo({ 'apps/ios/App/App.swift': '// test input\n', 'apps/ios/App/Localizable.xcstrings': '{}\n', 'tools/Script.swift': '// test input\n' });
+    const ios = await proposePlatformConfig(r.root, 'ios', 'observe');
+    expect([ios.source, ios.translations]).toEqual([[], []]);
   });
 });
 
