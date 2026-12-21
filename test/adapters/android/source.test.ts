@@ -1113,7 +1113,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
   it('R14: at edit, a scope holding only a strings.xml checks its copy and starts no tool', async () => {
     strings();
     const run = fake();
-    const scope = { all: false, files: [`${RES}/values-fr/strings.xml`] };
+    const scope = { all: false as const, files: [`${RES}/values-fr/strings.xml`], components: [] };
     const units = await runAndroidSource(ctx({ cfg: copyCfg(), tier: 'edit', scope }), deps(run.run));
     expect(units.map((u) => [u.unit, u.outcome])).toEqual([[`android:source:copy:${RES}/values-fr/strings.xml`, 'fail']]);
     expect(run.calls).toEqual([]);
