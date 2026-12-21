@@ -37,6 +37,7 @@ import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
 import { locateJava, probeJava, type JavaCandidate } from './java.js';
+import { buildProjectFolders } from './detect.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import { findingMessage, findingRuleId, parseDetektSarif, readLintRecord, parseLintXml, type Parsed, type ToolFinding } from './reports.js';
 import { COMPOSE_LINTS_IDS, findKotlinSuppressions, findXmlSuppressions, kitFileSuppressions, suppressionIds } from './suppressions.js';
@@ -771,30 +772,42 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
         'defaultBaselineConvention=false, so the module\'s own lint configuration sets one; remove its lint.baseline so every issue is reported',
     );
   }
-  stage.collectPaths('Lint', parsed);
-  // Lint analyses the whole module, the kit's sources and the generated tokens with it: what izzy-ds writes itself is never
-  // the project's to fix (the same folders sourceFiles leaves out), so its issues are left out (real run, Task 11)
-  const ours = [`${androidDistDir(ctx.config)}/`, '.izzy-ds/'];
-  // The kit's run checks the app's project dependencies as well (lint.checkDependencies, ruling 3), so a finding stays only
-  // in the app module's own folder (as before) or under source and translations, less what sourceFiles leaves out.
-  const p = ctx.config.platforms.android;
-  const globbed = new Set(await expandRepoGlobs(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx)));
   const folder = (dir: string) => path.posix.normalize(path.posix.join(gradleRoot, dir)).replace(/\/$/, '');
   const within = (dir: string, f: string) => dir === '.' || f.startsWith(`${dir}/`);
   const appDir = folder(read.record.projectDir);
   const covered = [appDir, ...read.record.dependencyDirs.map(folder)];
-  const theirs = parsed.findings.filter((f) => !ours.some((dir) => f.file.startsWith(dir)) && (within(appDir, f.file) || globbed.has(f.file)));
-  const files = [...byFile(theirs)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
-  // What Lint reads (XML, and Kotlin for the Compose lints) under the globs, in a module it did not check: named, one line
+  // Review F7: a project dependency outside the repository (a sibling checkout the build includes) is covered by Lint but
+  // outside the audit, so a location inside it is dropped; any other location outside the repository stays an error.
+  const external = covered.filter((d) => d === '..' || d.startsWith('../')).map((d) => path.resolve(stage.realRoot, d));
+  const outside = (reported: string) => !external.some((dir) => path.resolve(reported).startsWith(`${dir}${path.sep}`));
+  stage.collectPaths('Lint', { ...parsed, outsideRoot: parsed.outsideRoot.filter(outside) });
+  // Lint analyses the whole module, the kit's sources and the generated tokens with it: what izzy-ds writes itself is never
+  // the project's to fix (the same folders sourceFiles leaves out), so its issues are left out (real run, Task 11)
+  const ours = [`${androidDistDir(ctx.config)}/`, '.izzy-ds/'];
+  const p = ctx.config.platforms.android;
+  const globbed = new Set(await expandRepoGlobs(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx)));
+  // The module a file is named by: the folder before `/src/`
   const moduleOf = (f: string) => {
     const at = f.startsWith('src/') ? 0 : f.indexOf('/src/');
     return at === 0 ? '.' : at > 0 ? f.slice(0, at) : path.posix.dirname(f);
   };
+  // Review F8: a file belongs to its deepest owning project, not to the first covered folder it sits in, so `:app:feature`
+  // in app/feature is not the app's. The projects' folders come from the settings when they read for certain; otherwise
+  // from the record's folders and the file's own module folder (the one before `/src/`).
+  const projects = await buildProjectFolders(ctx.root, gradleRoot);
+  const depth = (dir: string) => (dir === '.' ? 0 : dir.split('/').length);
+  const ownerOf = (f: string): string | null => (projects ?? [...covered, moduleOf(f)]).filter((dir) => within(dir, f)).sort((a, b) => depth(b) - depth(a))[0] ?? null;
+  // The kit's run checks the app's project dependencies as well (lint.checkDependencies, ruling 3), so a finding stays only
+  // in the app module's own files (as before) or under source and translations, less what sourceFiles leaves out.
+  const theirs = parsed.findings.filter((f) => !ours.some((dir) => f.file.startsWith(dir)) && (ownerOf(f.file) === appDir || globbed.has(f.file)));
+  const files = [...byFile(theirs)].map(([f, found]) => unit(`android:source:lint:${f}`, 'fail', found.map(toFinding)));
+  // What Lint reads (XML, and Kotlin for the Compose lints) under the globs, in a project it did not check: named, one line
+  const isCovered = (f: string) => covered.includes(ownerOf(f) ?? '');
   const uncovered = [
     ...new Set(
       [...globbed]
         .filter((f) => f.endsWith('.xml') || (composeLints && isKotlin(f)))
-        .filter((f) => !covered.some((dir) => within(dir, f)))
+        .filter((f) => !isCovered(f))
         .map(moduleOf),
     ),
   ].sort();
@@ -804,7 +817,7 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   // The kit puts the Compose lint checks on the app module's Lint classpath only: Lint runs them on the app's Kotlin, not on
   // that of the modules it depends on, unless a module has them on its own lintChecks (real run, evidence real-run/97, 98)
   const composeMissed = composeLints
-    ? [...new Set([...globbed].filter((f) => isKotlin(f) && !within(appDir, f) && covered.some((dir) => within(dir, f))).map(moduleOf))].sort()
+    ? [...new Set([...globbed].filter((f) => isKotlin(f) && ownerOf(f) !== appDir && isCovered(f)).map(moduleOf))].sort()
     : [];
   if (composeMissed.length > 0) {
     const pin = (await loadCompat()).tools['compose-lint-checks'];

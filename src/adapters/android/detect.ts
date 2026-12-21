@@ -129,6 +129,18 @@ async function settingsOf(root: string, gradleRoot: string): Promise<{ file: str
   return only === null || only.tokens === null ? null : { file: only.file, tokens: only.tokens };
 }
 
+/**
+ * The folders (repo-relative POSIX) of the root project and of every project the settings at `gradleRoot` include, root
+ * first, read by the install's membership reader; null when the settings can't be read for certain (no settings file,
+ * both names, a lexer failure, an include that is not literal, or a statement that moves a project).
+ */
+export async function buildProjectFolders(root: string, gradleRoot: string, settings?: { file: string; tokens: Token[] } | null): Promise<string[] | null> {
+  const read = settings === undefined ? await settingsOf(root, gradleRoot) : settings;
+  const membership = read === null ? null : settingsMembership(read.file, read.tokens, gradleRoot);
+  if (membership === null || membership.modules === null || membership.unread !== null) return null;
+  return [gradleRoot, ...membership.modules.values()];
+}
+
 // The default `libs` catalog, when the settings leave it the one Gradle builds (the install's own rule).
 async function libsCatalog(root: string, gradleRoot: string, settings: { file: string; tokens: Token[] } | null): Promise<CatalogRef | null> {
   if (settings !== null && libsUnreadable(settings.file, settings.tokens) !== null) return null;
@@ -157,9 +169,9 @@ export async function detectAndroid(root: string): Promise<boolean> {
     const tokens = tokensOf(f, text);
     return tokens !== null && isComposeApp(f, tokens, libs);
   };
-  const membership = settings === null ? null : settingsMembership(settings.file, settings.tokens, gradleRoot);
-  if (membership === null || membership.modules === null || membership.unread !== null) return walkScripts(root, gradleRoot, isApp);
-  for (const dir of [gradleRoot, ...membership.modules.values()]) {
+  const folders = await buildProjectFolders(root, gradleRoot, settings);
+  if (folders === null) return walkScripts(root, gradleRoot, isApp);
+  for (const dir of folders) {
     const join = (n: string) => (dir === '.' ? n : `${dir}/${n}`);
     // Gradle's default build file names, the Kotlin one first (the install's buildFileIn)
     for (const name of ['build.gradle.kts', 'build.gradle']) {

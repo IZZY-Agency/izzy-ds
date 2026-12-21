@@ -987,6 +987,47 @@ describe('runAndroidSource: Lint', () => {
     expect(compose.detail).toContain(':app');
   });
 
+  // Review F7: a project dependency outside the repository (a sibling checkout the build includes) is covered by Lint and
+  // outside the audit: its findings are dropped, with no android:source:paths error. Any other outside location stays one.
+  it('a Lint finding in a covered project dependency outside the repository is left out; another outside location is a paths error', async () => {
+    withGradle();
+    const sibling = realpathSync(tempDir('izzy-android-sibling-')); // test input: a sibling checkout of a library
+    const other = realpathSync(tempDir('izzy-android-other-')); // test input: a folder Lint did not cover
+    try {
+      const SIB = 'src/main/res/layout/s.xml';
+      write(SIB, '<LinearLayout/>\n', sibling);
+      write(SIB, '<LinearLayout/>\n', other);
+      const record = (r: LintRecord) => ({ ...r, dependencyDirs: [path.relative(root, sibling)] });
+      const only = await lintRun(() => ({ xml: hardcodedIn([SIB], sibling), record }));
+      expect(byUnit(only, 'android:source:paths')).toBeUndefined();
+      expect(byUnit(only, INVOCATION)).toMatchObject({ outcome: 'pass', findings: [] });
+      expect(placed(only)).toEqual([]);
+      const both = await lintRun(() => ({ xml: lintXml([sibling, other].map((b) => `<issue id="HardcodedText" message="Hardcoded string"><location file="${path.join(b, SIB)}" line="1"/></issue>`).join('')), record }));
+      const err = byUnit(both, 'android:source:paths')!;
+      expect(err.outcome).toBe('error');
+      expect(err.detail).toContain(path.join(other, SIB));
+      expect(err.detail).not.toContain(sibling);
+    } finally {
+      for (const d of [sibling, other]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  // Review F8: a file belongs to its deepest owning project, so a project nested in the app's folder that the app does not
+  // depend on (`:app:feature`) is named as not covered. Its folder comes from the settings when they read for certain, and
+  // otherwise from the folder before `/src/`.
+  it('a nested project the app does not depend on is named as not covered, with the settings read and without them', async () => {
+    withGradle();
+    write('app/feature/src/main/res/layout/screen.xml', '<LinearLayout/>\n'); // test input
+    const cfg = config({}, {}, { source: ['app/src/main/**/*.kt', '**/src/main/res/layout*/**/*.xml'] });
+    const run = async () => byUnit(await runAndroidSource(ctx({ tier: 'pr', cfg }), deps(fake({ gradle: () => ({}) }).run)), INVOCATION)!;
+    write('settings.gradle.kts', 'include(":app", ":app:feature")\n'); // test input
+    const read = await run();
+    expect(read).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(read.detail).toMatch(/^[^\n]*Lint did not check[^\n]*: app\/feature$/);
+    write('settings.gradle.kts', 'include(modules)\n'); // test input: an include izzy-ds cannot read as literal paths
+    expect((await run()).detail).toMatch(/^[^\n]*Lint did not check[^\n]*: app\/feature$/);
+  });
+
   it('ruling 3: the Compose lints run on the app only, so the invocation names the modules it depends on whose Kotlin they did not check', async () => {
     withGradle();
     // test inputs; real run (evidence real-run/97): ComposeModifierMissing fires in the app's module, not in its library's
