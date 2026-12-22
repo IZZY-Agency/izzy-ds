@@ -183,6 +183,8 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
   try {
     await assertRepoTop(root); // with or without --root (ruling 1); the planners check it too, for adopt
     if (opts.page && opts.scaffold) throw new UsageError('--page and --scaffold are separate steps; run one at a time');
+    // review codex-1 #1: the approval page takes no platform option; refused before it renders anything
+    if (opts.page && opts.option !== undefined) throw new UsageError('--option goes with --scaffold');
     if (opts.page) return await page(root, io, adapters, deps.pkgRoot, deps.cwd);
     const packageDir = opts.packageDir;
     let plan: Plan;

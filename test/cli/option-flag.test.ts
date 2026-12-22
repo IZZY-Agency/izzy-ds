@@ -58,6 +58,10 @@ describe('the --option flag', () => {
     const init = fakeIO(root);
     expect(await initCommand({ option: ['android.module=:app'] }, init, { adapters: [] })).toBe(2);
     expect(init.stderr.join('')).toBe('izzy-ds init: --option goes with --scaffold\n');
+    // review codex-1 #1: the approval page takes no option either, refused before it renders anything
+    const page = fakeIO(root);
+    expect(await initCommand({ page: true, option: ['android.module=:app'] }, page, { adapters: [] })).toBe(2);
+    expect(page.stderr.join('')).toBe('izzy-ds init: --option goes with --scaffold\n');
     const wire = fakeIO(root);
     expect(await adoptCommand({ wire: true, option: ['android.module=:app'] }, wire, { adapters: [] })).toBe(2);
     expect(wire.stderr.join('')).toBe('izzy-ds adopt: --option goes with --import or --home, not --wire\n');
