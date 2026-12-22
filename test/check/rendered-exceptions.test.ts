@@ -103,7 +103,8 @@ function web(units: CheckUnitResult[], allows: ((rule: string) => boolean) | nul
 function go(root: string, adapter: Adapter, opts: Partial<RunCheckOptions> = {}, extras: RunCheckExtras = {}): Promise<CheckReport> {
   return runCheck(
     { root, tier: 'pr', scope: { all: true }, ...opts },
-    { readOnly: true, host: 'darwin', env: {}, today: () => TODAY, ...extras, deps: { adapters: [adapter], coreChecks: [], compat: COMPAT } },
+    // read-only for the last report and the cache; `builds` because a read-only run renders only with it (issue #172)
+    { readOnly: true, builds: true, host: 'darwin', env: {}, today: () => TODAY, ...extras, deps: { adapters: [adapter], coreChecks: [], compat: COMPAT } },
   );
 }
 const PR_CONFIGS = [LIGHT, DARK];
