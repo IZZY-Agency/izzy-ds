@@ -32,9 +32,12 @@ fun elementId(e: ViewHierarchyElement, index: Int): String = e.resourceName ?: "
 
 /**
  * How many ATF checks a run over a screen evaluates: the checks of the LATEST preset, which `AccessibilityValidator()`
- * uses on both engines (13 in ATF 4.1.1). A result's `a11yChecksRun`.
+ * uses on both engines (13 in ATF 4.1.1). A result's `a11yChecksRun`. Called by reflection: the method returns a Guava set,
+ * and ATF gives Guava at run time only, so on an app's instrumented-test classpath its type can't be named.
  */
-fun atfChecksRun(): Int = AccessibilityCheckPreset.getAccessibilityHierarchyChecksForPreset(AccessibilityCheckPreset.LATEST).size
+fun atfChecksRun(): Int = AccessibilityCheckPreset::class.java
+    .getMethod("getAccessibilityHierarchyChecksForPreset", AccessibilityCheckPreset::class.java)
+    .invoke(null, AccessibilityCheckPreset.LATEST).let { (it as Collection<*>).size }
 
 /**
  * Whether [e] or an ancestor of it is not enabled in ATF's hierarchy. Compose puts "not enabled" on a control's node and

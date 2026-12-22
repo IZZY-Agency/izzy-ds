@@ -1,19 +1,19 @@
 package agency.izzy.ds.kit
 
+import android.view.View
 import androidx.test.services.storage.TestStorage
-import com.google.android.apps.common.testing.accessibility.framework.integrations.espresso.AccessibilityValidator
+import java.util.Locale
 
 /**
- * The validator every emulator run gives `enableAccessibilityChecks`: checks from the root view, never throws for a
- * result, and hands every result (`ERROR`, `WARNING`, `INFO` and the rest) to [collector] through its listener.
+ * Runs every ATF check over [rootView]'s window on the emulator and returns every result; call it on the main thread.
+ * [locale] is the configuration's: a device configuration override reaches the composition only, and leaves both the
+ * process's default locale, which ATF reads ([withDefaultLocale]), and the view's own resources as the device has them.
  */
-fun izzyValidator(collector: MutableList<AtfResult>): AccessibilityValidator =
-    AccessibilityValidator()
-        .setRunChecksFromRootView(true)
-        .setThrowExceptionFor(null)
-        .addCheckListener(
-            AccessibilityValidator.AccessibilityCheckListener { _, results -> results.mapTo(collector) { it.toAtfResult() } },
-        )
+internal fun runEmulatorAtf(rootView: View, locale: Locale): List<AtfResult> {
+    val collected = mutableListOf<AtfResult>()
+    withDefaultLocale(locale) { izzyValidator(collected).check(rootView) }
+    return collected
+}
 
 /**
  * Writes [bytes] to [relativePath] in the test storage service's output folder, which the connected run pulls into

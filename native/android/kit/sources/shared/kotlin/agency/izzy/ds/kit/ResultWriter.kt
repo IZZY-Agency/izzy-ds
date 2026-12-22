@@ -106,7 +106,7 @@ fun writeRunStart(dir: File, run: String, engine: String, planned: List<Triple<S
  * `.json`, so izzy-ds never reads it as a result), then renamed over [file].
  */
 fun writeWhole(file: File, bytes: ByteArray) {
-    val folder = file.absoluteFile.parentFile
+    val folder = checkNotNull(file.absoluteFile.parentFile) { "izzy-ds: $file has no folder" }
     Files.createDirectories(folder.toPath())
     val partial = File(folder, ".${file.name}.${UUID.randomUUID()}.partial")
     try {

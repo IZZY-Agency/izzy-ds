@@ -1,16 +1,12 @@
 package agency.izzy.ds.kit
 
 import agency.izzy.ds.generated.IzzyDsThemeBridge
-import android.content.ComponentName
 import android.content.Context
-import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.view.View
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.unit.LayoutDirection
 import com.github.takahirom.roborazzi.AndroidComposePreviewTester
 import com.github.takahirom.roborazzi.CaptureResult
 import com.github.takahirom.roborazzi.ComposePreviewTester
@@ -118,23 +114,20 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         )
         var view: View? = null
         var seenSettings: Map<String, String>? = null
-        val wantedSettings = settingsOf(unit.config)
         val aroundCapture = object : RoborazziComposeCaptureOption {
             override fun beforeCapture() {
                 val seen = checkNotNull(seenSettings) { "izzy-ds: the preview's settings were not seen" }
-                val differs = wantedSettings.filter { (setting, wanted) -> seen[setting] != wanted }
-                check(differs.isEmpty()) {
-                    val key = unit.config.key
-                    val list = differs.entries.mapIndexed { i, (setting, wanted) -> "$setting ${seen[setting]} where ${if (i == 0) "$key has" else "it has"} $wanted" }
-                    "izzy-ds: ${parameter.preview.methodName} renders with ${list.joinToString()}; a preview named after a " +
+                val problem = settingsProblem(unit.config, seen)
+                check(problem == null) {
+                    "izzy-ds: ${parameter.preview.methodName} renders with $problem; a preview named after a " +
                         "configuration needs its settings: annotate it with @DsMatrix"
                 }
             }
 
             override fun afterCapture() {
-                if (seenSettings != wantedSettings) return // refused before the capture
+                if (seenSettings != settingsOf(unit.config)) return // refused before the capture
                 val root = checkNotNull(view) { "izzy-ds: the preview's view was not seen" }.rootView
-                unit.pseudoApplied = pseudoApplied(root.context, unit.config.config.locale)
+                unit.pseudoApplied = pseudoApplied(root.context.resources, root.context.packageName, unit.config.config.locale)
                 if (run.a11y == "jvm") {
                     val atf = runJvmAtfInWindows(root, windowRoots())
                     unit.a11y = atf.results
@@ -202,7 +195,6 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
     }
 
     internal companion object {
-        private const val CANARY = "izzy_ds_pseudo_canary"
         private const val PREVIEW_ANNOTATION = "androidx.compose.ui.tooling.preview.Preview"
         private const val MAX_SEGMENT = 255 // bytes; the names SEGMENT allows are ASCII, so characters too
         private val SEGMENT = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -298,56 +290,11 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         }
 
         /**
-         * The settings a preview must render with to be [config]: all of a configuration but what the theme bridge gives.
-         * The locale is what the configuration's qualifier stands for, which is what `@DsMatrix` gives `@Preview`: an
-         * Android qualifier holds no extension, so `ar-EG-u-nu-latn`, `b+ar+EG`, renders as `ar-EG`. Locales are compared by
-         * language, script and region: Robolectric 4.17 leaves a qualifier's variant out of the locale it renders with
-         * (`b+sl+IT+nedis` renders as `sl-IT`). So two previews that differ only in a variant or an extension are not told
-         * apart here. That is safe: the generator writes one preview per configuration, named by its key, and the key holds
-         * the full tag, which stays the configuration's identity.
-         */
-        private fun settingsOf(config: MatrixConfig): Map<String, String> = settings(
-            localeOf(config.qualifier), config.config.direction, config.fontScale.toFloat(), config.night,
-        )
-
-        private fun settingsOf(seen: Configuration, direction: LayoutDirection): Map<String, String> = settings(
-            seen.locales[0], if (direction == LayoutDirection.Rtl) "rtl" else "ltr", seen.fontScale,
-            seen.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
-        )
-
-        /** The locale of a qualifier in either of its forms: `fr`, `fr-rCA` or `b+zh+Hant+TW`. */
-        private fun localeOf(qualifier: String): Locale =
-            Locale.forLanguageTag(if (qualifier.startsWith("b+")) qualifier.drop(2).replace('+', '-') else qualifier.replace("-r", "-"))
-
-        private fun settings(locale: Locale, direction: String, fontScale: Float, night: Boolean): Map<String, String> = mapOf(
-            "locale" to listOf(locale.language, locale.script, locale.country).filter { it.isNotEmpty() }.joinToString("-"),
-            "direction" to direction, "font scale" to fontScale.toString(), "night mode" to if (night) "on" else "off",
-        )
-
-        /**
          * The root view of every window on the screen, a dialog's and a popup's among them: the list Roborazzi's picture is
          * made from (`captureScreenIfMultipleWindows`), empty when it can't read it.
          */
         @OptIn(InternalRoborazziApi::class)
         private fun windowRoots(): List<View> = fetchRobolectricWindowRoots().map { it.decorView }
-
-        /** The app's gallery entries: the object the gallery activity's `izzyds.gallery` meta-data names. */
-        fun galleryOf(app: Context): List<Pair<String, String>> {
-            @Suppress("DEPRECATION") // the int-flags overload: Robolectric 4.17 lacks the ComponentInfoFlags one
-            val info = app.packageManager.getActivityInfo(ComponentName(app, IzzyDsGalleryActivity::class.java), PackageManager.GET_META_DATA)
-            val className = checkNotNull(info.metaData?.getString("izzyds.gallery")) { "izzy-ds: the gallery activity has no izzyds.gallery meta-data" }
-            val (gallery, problem) = IzzyDsGalleryActivity.galleryFrom(className, app.classLoader)
-            return checkNotNull(gallery) { "izzy-ds: $problem" }.entries.map { it.component to it.state }
-        }
-
-        /** For a pseudo-locale key, whether the app's resources resolved it (the kit's canary string); null otherwise. */
-        fun pseudoApplied(context: Context, locale: String): Boolean? {
-            if (locale != "en-XA" && locale != "ar-XB") return null
-            val id = context.resources.getIdentifier(CANARY, "string", context.packageName)
-            if (id == 0) return false
-            val seen = context.getString(id)
-            return if (locale == "en-XA") seen.startsWith("[") && seen.any { it.code > 0x7F } else seen.any { it == '\u202E' }
-        }
 
         /**
          * Roborazzi 1.77.0's `diffPercentage` is a fraction, for all its name (`pixelDifferences.toFloat() / pixelCount`);
@@ -375,12 +322,6 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             val rel = "screenshots/${unitHash(unit.component, unit.state, unit.config.key)}.png"
             writeWhole(File(dir, rel), source.readBytes())
             return ScreenshotRecord(rel, verdict)
-        }
-
-        fun describe(t: Throwable): String {
-            val causes = generateSequence(t) { it.cause }.take(4).joinToString(" <- ") { "${it::class.java.name}: ${it.message}" }
-            val at = t.stackTrace.take(3).joinToString(" ", prefix = " at ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
-            return causes + at
         }
     }
 }

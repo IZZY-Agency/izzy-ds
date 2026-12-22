@@ -36,6 +36,20 @@ fun parseMatrix(text: String): RenderMatrix {
 fun selectConfigs(matrix: RenderMatrix, tier: String, appBrands: List<String>): List<MatrixConfig> =
     matrix.configs.filter { tier in it.tiers && ("pr" in it.tiers || appBrands.isEmpty() || it.config.brand in appBrands) }
 
+/** One gallery entry in one configuration: what the emulator run shows and audits. */
+data class GalleryUnit(val component: String, val state: String, val config: MatrixConfig)
+
+/**
+ * The units an emulator run renders: every entry of [gallery] whose component is in [components] (empty means every one),
+ * in each of [configs]. An entry the gallery lists twice stops the run, as two previews of one unit do on the JVM.
+ */
+fun galleryUnits(gallery: List<Pair<String, String>>, components: Set<String>, configs: List<MatrixConfig>): List<GalleryUnit> {
+    val kept = gallery.filter { (component, _) -> components.isEmpty() || component in components }
+    val twice = kept.groupBy { it }.filterValues { it.size > 1 }.keys
+    check(twice.isEmpty()) { "izzy-ds: the gallery lists an entry twice (component, state): ${twice.joinToString()}" }
+    return kept.flatMap { (component, state) -> configs.map { GalleryUnit(component, state, it) } }
+}
+
 private fun Map<*, *>.string(k: String): String = this[k] as? String ?: throw IllegalArgumentException("the render matrix has no string $k")
 private fun Map<*, *>.int(k: String): Int = (this[k] as? Long)?.toInt() ?: throw IllegalArgumentException("the render matrix has no integer $k")
 private fun Map<*, *>.list(k: String): List<*> = this[k] as? List<*> ?: throw IllegalArgumentException("the render matrix has no list $k")

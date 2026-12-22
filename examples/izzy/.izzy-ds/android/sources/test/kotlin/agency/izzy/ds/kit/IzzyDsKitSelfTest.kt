@@ -6,6 +6,7 @@ import com.github.takahirom.roborazzi.RoborazziOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -85,6 +86,35 @@ class IzzyDsKitSelfTest {
         assertFalse(izzyOnly.any { it.config.brand == "beta" })
         assertTrue(izzyOnly.containsAll(m.configs.filter { "pr" in it.tiers }))
         assertEquals(m.configs.filter { "nightly" in it.tiers }, selectConfigs(m, "nightly", emptyList()))
+    }
+
+    /** The emulator's side of the format (`IzzyDsGalleryA11yTest`), as far as it can be told without a device. */
+    @Test
+    fun anEmulatorResultReadsBackWithTheSameFactsAndNoVerdict() {
+        val r = shot.copy(engine = "emulator", screenshot = ScreenshotRecord("screenshots/2dd75bcc82680353.png", roborazzi = null))
+        val json = parseJson(resultJson(r)) as Map<*, *>
+        assertEquals("emulator", json["engine"])
+        assertEquals(r, resultFrom(json))
+        val inactive = (json["a11y"] as List<*>).map { (it as Map<*, *>)["elementOrAncestorNotEnabled"] }
+        assertEquals("every result says whether its element or an ancestor is not enabled", listOf(false, true, false), inactive)
+    }
+
+    @Test
+    fun anEmulatorRunRendersTheGallerysEntriesOfItsComponentsInEveryConfigurationOnce() {
+        val configs = selectConfigs(parseMatrix(TWO_BRANDS), "nightly", emptyList())
+        val gallery = listOf("Button" to "default", "Button" to "focus", "ServicesList" to "default") // test input
+        val all = galleryUnits(gallery, emptySet(), configs)
+        assertEquals(gallery.flatMap { (c, s) -> configs.map { Triple(c, s, it.key) } }, all.map { Triple(it.component, it.state, it.config.key) })
+        assertEquals(setOf("Button"), galleryUnits(gallery, setOf("Button"), configs).map { it.component }.toSet())
+        val e = assertThrows(IllegalStateException::class.java) { galleryUnits(gallery + ("Button" to "focus"), emptySet(), configs) }
+        assertTrue("${e.message}", e.message.orEmpty().contains("(Button, focus)"))
+    }
+
+    @Test
+    fun aUnitThatRendersWithOtherSettingsSaysWhichAndOneWithItsOwnSaysNothing() {
+        val fr = parseMatrix(TWO_BRANDS).configs.first { it.config.locale == "fr" }
+        assertNull(settingsProblem(fr, settingsOf(fr)))
+        assertEquals("locale en where izzy.light.ltr.default.fr has fr", settingsProblem(fr, settingsOf(fr) + ("locale" to "en")))
     }
 
     @Test
