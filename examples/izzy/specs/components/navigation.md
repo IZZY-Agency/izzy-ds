@@ -56,7 +56,7 @@ iOS: the title comes from the String Catalog, and the app follows the system's l
 
 Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
 
-iOS: the system's `NavigationStack` with a large title on `color.surface.page`, tinted `color.text.link`. The title is in the system's font and label colour and collapses into the bar when the screen scrolls; the screen fills the space under it. The bar shows no logo, main links or language switch; it holds the contact link (`nav.contact`, opening the site's contact page in the app's language) as the system's own `Link` at the trailing edge, with no style of ours, only the stack's tint. The bar's own insets are the system's, and the content keeps `space.page.gutter`. The system draws the link's focus, so the gallery's `focus` state shows the bar as it is.
+iOS: the system's `NavigationStack` with a large title on `color.surface.page`, tinted `color.text.link`. The title is in the system's font and label colour and collapses into the bar when the screen scrolls; the screen fills the space under it. The bar shows no logo, main links or language switch; it holds the contact link (`nav.contact`, opening the site's contact page in the app's language) as the system's own `Link` at the trailing edge, with no style of ours, only the stack's tint. The bar's own insets are the system's, and the content keeps `space.page.gutter`. iOS draws a bar item's focus itself, under Full Keyboard Access, which a UI test could not drive (with it on, the Tab key moved no focus on Button or Card): the gallery's `focus` entry shows the bar as it is, so its 13 reference pictures are pictures of the default bar and prove nothing about the focus look (issue #179).
 
 ## Do's and don'ts
 
