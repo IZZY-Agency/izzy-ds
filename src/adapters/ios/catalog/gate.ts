@@ -235,18 +235,40 @@ function pinsOf(doc: unknown): Pin[] | undefined {
   });
 }
 
+/**
+ * The command that checks out every package the project pins into `CATALOG_SOURCE_PACKAGES`, each word shell-quoted:
+ * the gate's refusal prints it and the installed CI workflow runs it before the check (#147), so the two can't differ.
+ * xcodebuild takes a workspace only with a scheme (Xcode 27.0), here the first the gate builds.
+ */
+export function catalogResolveCommand(options: Pick<IosOptions, 'project' | 'workspace' | 'catalogBuilds'>): string {
+  return [
+    'xcodebuild', '-resolvePackageDependencies',
+    ...(options.workspace !== undefined ? ['-workspace', options.workspace, '-scheme', options.catalogBuilds[0]!.scheme] : ['-project', options.project]),
+    '-clonedSourcePackagesDirPath', CATALOG_SOURCE_PACKAGES,
+  ].map(shellWord).join(' ');
+}
+
+/**
+ * `catalogResolveCommand` run with this Xcode, as a developer pastes it into fish, zsh or bash (`env` sets the developer
+ * dir in all three): the gate's refusal and setup's next line print it.
+ */
+function catalogResolveShell(developerDir: string, options: Pick<IosOptions, 'project' | 'workspace' | 'catalogBuilds'>): string {
+  return `env DEVELOPER_DIR=${shellWord(developerDir)} ${catalogResolveCommand(options)}`;
+}
+
+/** Setup's next line for a developer's Mac (#147): the gate never fetches, so the first check needs the packages. */
+export function catalogNext(developerDir: string, options: Pick<IosOptions, 'project' | 'workspace' | 'catalogBuilds'>): string {
+  return 'If the app has a String Catalog (.xcstrings), the check builds it offline from the packages the app pins, checked out in ' +
+    `${CATALOG_SOURCE_PACKAGES}: before the first check on this Mac, and again after Package.resolved changes, run ` +
+    `\`${catalogResolveShell(developerDir, options)}\` from the repository root. The iOS CI workflow runs the same before each check.`;
+}
+
 /** Why the build can't run without fetching, or undefined when every package the project pins is checked out. */
 async function packagesMissing(root: string, options: IosOptions, developerDir: string): Promise<string | undefined> {
   const resolvedRel = options.workspace !== undefined
     ? `${options.workspace}/xcshareddata/swiftpm/Package.resolved`
     : `${options.project}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`;
-  // Pasted into fish, zsh or bash: `env` sets the gate's own Xcode in all three. xcodebuild takes a workspace only with a
-  // scheme (Xcode 27.0), here the first the gate builds.
-  const words = [
-    '-resolvePackageDependencies', ...(options.workspace !== undefined ? ['-workspace', options.workspace, '-scheme', options.catalogBuilds[0]!.scheme] : ['-project', options.project]),
-    '-clonedSourcePackagesDirPath', CATALOG_SOURCE_PACKAGES,
-  ];
-  const resolve = `\`env DEVELOPER_DIR=${shellWord(developerDir)} xcodebuild ${words.map(shellWord).join(' ')}\``;
+  const resolve = `\`${catalogResolveShell(developerDir, options)}\``;
   const read = async (rel: string, max: number): Promise<string | undefined> => {
     try {
       const { text, tooLarge } = await readTextCapped(root, rel, max);

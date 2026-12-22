@@ -5,6 +5,7 @@ import type { PackageManager } from '../../../core/seams.js';
 import { ACTION_PINS } from '../../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../lifecycle/ci/workflow.js';
 import { shellWord } from '../../../lifecycle/shell.js';
+import { catalogResolveCommand } from '../catalog/gate.js';
 import type { IosOptions } from '../options.js';
 import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IZZY_SWIFTLINT_RULES } from '../source/swiftlint-config.js';
@@ -60,9 +61,14 @@ export function galleryStatesSwift(): string {
 
 /**
  * The iOS CI workflow: `izzy-ds check --platform ios` on the pinned Xcode, on pull requests (tier pr) and on main (tier
- * nightly), after Plan 3's install steps for the project's own package manager. The job's timeout covers one check run.
+ * nightly), after Plan 3's install steps for the project's own package manager. Before the check it resolves the
+ * SwiftLint tools package and checks out the app's pinned packages where the String Catalog gate builds from: the gate
+ * never fetches, and a CI checkout has no cache (#147). The job's timeout covers one check run.
  */
-export function iosWorkflowYaml(pm: PackageManager, packageDir: string, timeouts: IosOptions['timeouts']): string {
+export function iosWorkflowYaml(
+  pm: PackageManager, packageDir: string, options: Pick<IosOptions, 'timeouts' | 'project' | 'workspace' | 'catalogBuilds'>,
+): string {
+  const { timeouts } = options;
   const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
   const cli = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
@@ -79,6 +85,7 @@ export function iosWorkflowYaml(pm: PackageManager, packageDir: string, timeouts
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           ...install,
           { run: `swift package --package-path ${TOOLS_PACKAGE_DIR} resolve` },
+          { run: catalogResolveCommand(options) },
           { run: `${cli} check --tier ${TIER} --platform ios` },
         ],
       },

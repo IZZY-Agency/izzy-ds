@@ -802,6 +802,29 @@ describe.skipIf(process.platform === 'win32')('update of an iOS app (a simulated
     const plan = await planUpdate(r.root, { createdAt: LATER }, { adapters: [webStub(), iosWithXcode()], pkgRoot: r.pkg, env: r.env });
     expect(plan.steps.map((s) => (s.kind === 'run' ? `run ${s.command.join(' ')}` : 'path' in s ? `${s.kind} ${s.path}` : s.kind))).toEqual([]);
   });
+
+  // #147: the iOS workflow is the kit's file, so an app set up by an older izzy-ds, whose workflow never resolved the
+  // String Catalog gate's packages, gets the step from update
+  it("replaces an unmodified iOS workflow without the catalog gate's resolve with the one that runs it", async () => {
+    const WORKFLOW = '.github/workflows/izzy-ds-ios.yml';
+    const older = (): Adapter => {
+      const current = iosWithXcode();
+      return {
+        ...current,
+        installSteps: async (ctx) => (await current.installSteps!(ctx)).map((s) => (s.kind === 'create' && s.path === WORKFLOW
+          ? { ...s, contents: s.contents.split('\n').filter((l) => !l.includes('CatalogSourcePackages')).join('\n') } // test input: the older workflow
+          : s)),
+      };
+    };
+    const r = await setUp({ files: iosAppFiles(), adapters: [webStub(), older()] });
+    expect(read(r.root, WORKFLOW)).not.toContain('CatalogSourcePackages');
+    const plan = await planUpdate(r.root, { createdAt: LATER }, { adapters: [webStub(), iosWithXcode()], pkgRoot: r.pkg, env: r.env });
+    expect(plan.conflicts).toEqual([]);
+    const step = fileStep(plan, WORKFLOW);
+    expect(step?.kind).toBe('create');
+    expect(step?.kind === 'create' ? step.contents : '').toContain('\n      - run: xcodebuild -resolvePackageDependencies -project apps/ios/');
+    expect(step?.kind === 'create' ? step.contents : '').toContain(' -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages\n');
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('update of an iOS app on a Mac without a full Xcode (a simulated Mac: not on Windows)', { timeout: SLOW }, () => {

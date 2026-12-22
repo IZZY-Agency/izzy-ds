@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  CATALOG_GATE_DIR, CATALOG_SOURCE_PACKAGES, buildFailure, compileRecords, runCatalogGate,
+  CATALOG_GATE_DIR, CATALOG_SOURCE_PACKAGES, buildFailure, catalogResolveCommand, compileRecords, runCatalogGate,
 } from '../../../../src/adapters/ios/catalog/gate.js';
 import type { IosDeps } from '../../../../src/adapters/ios/deps.js';
 import type { Exec, ExecResult } from '../../../../src/adapters/ios/exec.js';
@@ -670,6 +670,8 @@ describe('offline packages (I07)', () => {
     const options: IosOptions = { ...OPTIONS, workspace: 'ios/My App.xcworkspace', catalogBuilds: [{ scheme: "My App's scheme", destination: 'generic/platform=iOS Simulator' }] };
     const units = await runCatalogGate(ctx(root, ['en'], options), d);
     expect(units[0]!.detail).toContain(`\`env DEVELOPER_DIR=${shellWord(realpathSync(d.env.DEVELOPER_DIR!))} xcodebuild -resolvePackageDependencies -workspace 'ios/My App.xcworkspace' -scheme 'My App'\\''s scheme' -clonedSourcePackagesDirPath ${CATALOG_SOURCE_PACKAGES}\``);
+    // #147: the installed CI workflow runs the same words, from the same function
+    expect(units[0]!.detail).toContain(`\`env DEVELOPER_DIR=${shellWord(realpathSync(d.env.DEVELOPER_DIR!))} ${catalogResolveCommand(options)}\``);
   });
 
   it('a checkout at another revision is refused', async () => {
