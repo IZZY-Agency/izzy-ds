@@ -93,8 +93,8 @@ describe('the iOS example copy', () => {
     }
   });
 
-  it.runIf(process.env.IZZY_AGENCY_REPO)('takes every value from izzy.agency at the commit', () => {
-    const repo = process.env.IZZY_AGENCY_REPO!;
+  it.runIf(process.env.IZZY_SITE)('takes every value from izzy.agency at the commit', () => {
+    const repo = process.env.IZZY_SITE!;
     const files = new Map<string, unknown>();
     const doc = (file: string) => {
       if (!files.has(file)) files.set(file, JSON.parse(execFileSync('git', ['-C', repo, 'show', `${COMMIT}:${file}`], { encoding: 'utf8' })));
