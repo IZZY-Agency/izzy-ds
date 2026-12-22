@@ -17,16 +17,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -156,6 +159,52 @@ class IzzyDsJvmCapabilityTest {
         assertTrue("ATF reports on the text, saw $results", text.isNotEmpty())
         assertTrue("the whole full-width text is at the edge and not cut, saw $text", text.all { it.elementAgainstScrollableEdge && it.elementFullSize?.cut == false })
         assertTrue("a result with no element has neither, saw $results", results.filter { it.element == "none" }.none { it.elementAgainstScrollableEdge || it.elementFullSize != null })
+    }
+
+    /** ATF's results for one [row] of a list that can still scroll, whose top is [visible] above the screen's lower edge. */
+    private fun resultsOfARow(visible: Dp, row: @Composable () -> Unit): List<AtfResult> {
+        compose.setContent {
+            BoxWithConstraints {
+                val top = maxHeight - visible
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    Spacer(Modifier.height(top))
+                    row()
+                    Spacer(Modifier.height(400.dp)) // test input
+                }
+            }
+        }
+        compose.waitForIdle()
+        return runJvmAtf(compose.activity.window.decorView).also { r -> r.filter { it.elementFullSize != null }.forEach { println("izzy-ds capability transform: $it") } }
+    }
+
+    /** A row drawn at half its height is not cut: what is on the screen is held against its size there, not its layout's. */
+    @Test
+    fun jvmAtfOfAWholeRowDrawnSmaller() {
+        val text = resultsOfARow(300.dp) { BasicText("Whole", Modifier.fillMaxWidth().graphicsLayer(scaleY = 0.5f).height(80.dp)) }
+            .filter { it.element.startsWith("class:android.widget.TextView#") }
+        assertTrue("ATF reports on the text, saw $text", text.isNotEmpty())
+        assertTrue("it is at the edge, 40 dp high there and not cut, saw $text", text.all { it.elementAgainstScrollableEdge && it.elementFullSize?.height == 40 && !it.elementFullSize.cut })
+    }
+
+    /** 120 dp drawn at half height are 60 dp in the middle of the layout; 50 dp of layout above the edge show 20 of them. */
+    @Test
+    fun jvmAtfOfACutRowDrawnSmaller() {
+        val target = resultsOfARow(50.dp) { Box(Modifier.graphicsLayer(scaleY = 0.5f).size(60.dp, 120.dp).clickable {}) }
+            .filter { it.check == "TouchTargetSizeCheck" && it.id in 3..5 }
+        assertEquals("the cut target has its size on the screen", listOf(FullSize(60, 60, cut = true)), target.map { it.elementFullSize })
+    }
+
+    /** The bounds of a turned or a mirrored element don't tell its size: it has none. */
+    @Test
+    fun jvmAtfOfATurnedRow() = noSizeFor { BasicText("Turned", Modifier.fillMaxWidth().graphicsLayer(rotationZ = 2f).height(80.dp)) }
+
+    @Test
+    fun jvmAtfOfAMirroredRow() = noSizeFor { BasicText("Mirrored", Modifier.fillMaxWidth().graphicsLayer(scaleX = -1f).height(80.dp)) }
+
+    private fun noSizeFor(row: @Composable () -> Unit) {
+        val text = resultsOfARow(300.dp, row).filter { it.element.startsWith("class:android.widget.TextView#") }
+        assertTrue("ATF reports on the text, saw $text", text.isNotEmpty())
+        assertTrue("no size is recorded for it, saw $text", text.all { it.elementFullSize == null })
     }
 
     /**

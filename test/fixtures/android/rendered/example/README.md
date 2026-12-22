@@ -187,7 +187,8 @@ result id tells them apart, so:
   - The detail names each element: "target size not judged in this configuration: cut by a scrollable edge at `<element>`
     (its full size is 101×48 dp)", or "text contrast not judged …".
   - The size is that of the one Compose node with the bounds, the text and the clickability ATF gives; that it is the very
-    node ATF read is not proven, as neither gives an identifier that links the two on both engines.
+    node ATF read is not proven, as neither gives an identifier that links the two on both engines. It is the size on the
+    screen: a scale the element is drawn at is in it, and a turned or a mirrored element has none.
   - Without the flag, the size or the cut the unit fails, as for any other check that could not be done.
   - What this leaves unjudged: text of its background's own colour on an element that is partly off the screen, in that
     configuration; and a cut target whose neighbour, still hidden below the edge, overlaps its touch area.
