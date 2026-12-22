@@ -19,6 +19,7 @@ import org.gradle.api.GradleException
 import org.gradle.api.Project
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
@@ -129,6 +130,7 @@ internal fun configureJvmRun(project: Project, ext: IzzyDsExtension, kit: KitPro
                 project.objects.newInstance(KitPathsArguments::class.java).also {
                     it.renderMatrix.set(ext.renderMatrix)
                     it.screenshotsDir.set(ext.screenshotsDir.map { d -> d.asFile.absolutePath })
+                    it.previewPackages.set(ext.previewPackages)
                 },
             )
             // The run's results are written outside the build (izzyds.out) and the goldens are read from the module:
@@ -274,7 +276,10 @@ abstract class IzzyDsRunRecordTask : DefaultTask() {
     }
 }
 
-/** The render matrix and the screenshots folder, as test JVM system properties; the matrix is a relocatable input. */
+/**
+ * The render matrix, the screenshots folder and the preview packages (the kit's run-start test scans them for the run's
+ * plan, as Roborazzi's generated test does), as test JVM system properties; the matrix is a relocatable input.
+ */
 abstract class KitPathsArguments : CommandLineArgumentProvider {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -284,8 +289,12 @@ abstract class KitPathsArguments : CommandLineArgumentProvider {
     @get:Internal
     abstract val screenshotsDir: Property<String>
 
+    @get:Input
+    abstract val previewPackages: ListProperty<String>
+
     override fun asArguments(): Iterable<String> = listOf(
         "-Dizzyds.matrix=${renderMatrix.get().asFile.absolutePath}",
         "-Dizzyds.screenshots=${screenshotsDir.get()}",
+        "-Dizzyds.previewPackages=${previewPackages.get().joinToString(",")}",
     )
 }

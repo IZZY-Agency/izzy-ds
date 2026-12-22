@@ -96,4 +96,31 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertEquals("one resolved version in: $lines", 1, versions.size)
         assertTrue("nothing unresolved in: $lines", lines.none { "FAILED" in it })
     }
+
+    /**
+     * A run that started leaves its plan and its gallery whatever the number of previews it selects (the format's README):
+     * with none selected the plan lists no unit, so the stage tells "nothing to render" from "the test task did not run".
+     */
+    @Test
+    fun aRunThatSelectsNoPreviewStillWritesItsEmptyPlanAndItsGallery() {
+        val app = fixture("minimal-app", "gallery-none-selected")
+        File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
+        val out = File(app, "../out")
+        val test = ":testDebugUnitTest"
+        val result = build(app, test, "-Pizzyds.run=n1", "-Pizzyds.out=${out.absolutePath}", "-Pizzyds.components=no-such-component")
+        assertEquals(TaskOutcome.SUCCESS, result.task(test)?.outcome)
+        val run = File(out, "n1")
+        val names = run.list().orEmpty().sorted()
+        val planned = names.filter { it.matches(Regex("planned-[0-9a-f-]{36}\\.json")) }
+        val gallery = names.filter { it.matches(Regex("gallery-[0-9a-f-]{36}\\.json")) }
+        assertEquals("one plan: $names", 1, planned.size)
+        assertEquals("one gallery: $names", 1, gallery.size)
+        assertEquals((gallery + planned + listOf("module.json")).sorted(), names)
+        assertEquals("{\"version\":1,\"run\":\"n1\",\"engine\":\"jvm\",\"planned\":[]}", File(run, planned.single()).readText().trim())
+        assertEquals(
+            "{\"version\":1,\"run\":\"n1\",\"entries\":[{\"component\":\"fixture-card\",\"state\":\"default\"}]}",
+            File(run, gallery.single()).readText().trim(),
+        )
+    }
 }

@@ -93,8 +93,10 @@ the CLI. Unknown keys are refused.
 
 Unknown keys are refused.
 
-`planned-*.json` is `{ version: 1, run, engine, planned: [{ component, state, matrixKey }] }`. The tester writes it
-when the test task starts. If none is present, the stage reports that the test task did not run for this run id.
+`planned-*.json` is `{ version: 1, run, engine, planned: [{ component, state, matrixKey }] }`. A run that started
+writes it whatever the number of previews it selects, with `planned: []` when it selects none: in a JVM run the kit's
+`IzzyDsRunStartTest`, which is in every run's unit test task, writes it and the gallery file. If none is present, the
+stage reports that the test task did not run for this run id.
 
 `gallery-*.json` is `{ version: 1, run, entries: [{ component, state }] }`. The JVM run must write it, an empty
 `entries` when the gallery is empty; a completed JVM run without it is an error for the whole run. The gallery decides

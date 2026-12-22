@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.view.View
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
-import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.AndroidComposePreviewTester
 import com.github.takahirom.roborazzi.CaptureResult
 import com.github.takahirom.roborazzi.ComposePreviewTester
@@ -45,28 +44,14 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
 
     /**
      * The previews this run renders. Robolectric's parameterized runner asks for them twice: once outside its sandbox,
-     * where nothing of Android runs, and once inside it, where the plan and the gallery files are written.
+     * where nothing of Android runs, and once inside it. The run's plan and gallery are written by the kit's
+     * [IzzyDsRunStartTest], which is in the run whatever the number of previews selected: with none, this runner never
+     * enters the sandbox.
      */
     override fun testParameters(): List<AndroidPreviewJUnit4TestParameter> {
         val options = options()
         val lifecycle = options.testLifecycleOptions as ComposePreviewTester.Options.JUnit4TestLifecycleOptions
-        val run = RunSettings.current()
-        val configs = run.configs()
-        requirePreviewAnnotation()
-        val scanner = AndroidComposablePreviewScanner()
-            .scanPackageTrees(*options.scanOptions.packages.toTypedArray())
-            .let { if (options.scanOptions.includePrivatePreviews) it.includePrivatePreviews() else it }
-        val kept = scanner.getPreviews().filter { preview ->
-            val state = dsStateOf(preview) ?: return@filter false
-            (run.components.isEmpty() || state.component in run.components) && preview.previewInfo.name in configs
-        }
-        val units = kept.map { unitOf(it) }
-        val twice = units.groupBy { it }.filterValues { it.size > 1 }.keys
-        check(twice.isEmpty()) {
-            "izzy-ds: two previews render the same unit (component, state, configuration): ${twice.joinToString()}; give each @DsState one @DsMatrix preview"
-        }
-        val app = sandboxContext()
-        if (app != null && run.runDir != null) writeRunStart(run.runDir, run.run!!, "jvm", units, galleryOf(app))
+        val kept = selectedPreviews(RunSettings.current(), options.scanOptions.packages, options.scanOptions.includePrivatePreviews)
         return kept.map { AndroidPreviewJUnit4TestParameter(composeTestRuleFactory = { lifecycle.composeRuleFactory() }, preview = it) }
     }
 
@@ -186,10 +171,45 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         }
     }
 
-    private companion object {
+    internal companion object {
         private const val CANARY = "izzy_ds_pseudo_canary"
         private const val PREVIEW_ANNOTATION = "androidx.compose.ui.tooling.preview.Preview"
         private val SEGMENT = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
+
+        /**
+         * The `@DsState` previews of the run's selection: a configuration of the matrix's selection rendered on the JVM,
+         * and a component of `izzyds.components` when it names any. Two previews of one unit stop the run.
+         */
+        private fun selectedPreviews(run: RunSettings, packages: List<String>, includePrivate: Boolean): List<ComposablePreview<AndroidPreviewInfo>> {
+            val configs = run.configs()
+            requirePreviewAnnotation()
+            val scanner = AndroidComposablePreviewScanner()
+                .scanPackageTrees(*packages.toTypedArray())
+                .let { if (includePrivate) it.includePrivatePreviews() else it }
+            val kept = scanner.getPreviews().filter { preview ->
+                val state = dsStateOf(preview) ?: return@filter false
+                (run.components.isEmpty() || state.component in run.components) && preview.previewInfo.name in configs
+            }
+            val twice = kept.map { unitOf(it) }.groupBy { it }.filterValues { it.size > 1 }.keys
+            check(twice.isEmpty()) {
+                "izzy-ds: two previews render the same unit (component, state, configuration): ${twice.joinToString()}; give each @DsState one @DsMatrix preview"
+            }
+            return kept
+        }
+
+        /**
+         * Writes the run's plan (the units its previews render, none when it selects none) and the app's gallery list into
+         * `<izzyds.out>/<izzyds.run>/`; outside a run that keeps its results it does nothing. The packages are the
+         * plugin's `izzyds.previewPackages`, the ones Roborazzi scans; private previews count, as the plugin sets it.
+         */
+        fun writeRunStartOfThisRun(app: Context) {
+            val run = RunSettings.current()
+            val dir = run.runDir ?: return
+            val packages = System.getProperty("izzyds.previewPackages").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            check(packages.isNotEmpty()) { "izzy-ds: a JVM run passes izzyds.previewPackages; is agency.izzy.ds.android applied?" }
+            val units = selectedPreviews(run, packages, includePrivate = true).map { unitOf(it) }
+            writeRunStart(dir, checkNotNull(run.run), "jvm", units, galleryOf(app))
+        }
 
         fun unitOf(preview: ComposablePreview<AndroidPreviewInfo>): Triple<String, String, String> {
             val state = checkNotNull(dsStateOf(preview)) { "izzy-ds: ${preview.methodName} has no @DsState" }
@@ -227,13 +247,6 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             require(SEGMENT.matches(name) && name != "." && name != "..") { "izzy-ds: \"$name\" can't name a folder of the goldens; use letters, digits, '.', '_' and '-'" }
         }
 
-        /** The application under Robolectric, or null outside its sandbox, where no Android code runs. */
-        fun sandboxContext(): Context? = try {
-            ApplicationProvider.getApplicationContext()
-        } catch (_: IllegalStateException) {
-            null
-        }
-
         /** The app's gallery entries: the object the gallery activity's `izzyds.gallery` meta-data names. */
         fun galleryOf(app: Context): List<Pair<String, String>> {
             @Suppress("DEPRECATION") // the int-flags overload: Robolectric 4.17 lacks the ComponentInfoFlags one
@@ -266,7 +279,7 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
          * for an added or changed capture, the golden for an unchanged one (equal to the capture by Roborazzi's compare)
          * or a recorded one.
          */
-        fun copyCapture(dir: File, unit: UnitCapture, verdict: RoborazziVerdict): ScreenshotRecord? {
+        private fun copyCapture(dir: File, unit: UnitCapture, verdict: RoborazziVerdict): ScreenshotRecord? {
             val source = (verdict.actual ?: verdict.golden)?.let { File(it) } ?: return null
             if (!source.isFile) return null
             val rel = "screenshots/${unitHash(unit.component, unit.state, unit.config.key)}.png"
