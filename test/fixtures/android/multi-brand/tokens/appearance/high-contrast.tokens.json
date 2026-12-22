@@ -1,0 +1,9 @@
+{
+  "$description": "Test input for izzy-ds tests (Plan 6 Task 23). Not a real brand.",
+  "color": {
+    "$type": "color",
+    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "surface": { "default": { "$value": "{palette.surface.high-contrast}" } },
+    "text": { "default": { "$value": "{palette.ink.high-contrast}" } }
+  }
+}
