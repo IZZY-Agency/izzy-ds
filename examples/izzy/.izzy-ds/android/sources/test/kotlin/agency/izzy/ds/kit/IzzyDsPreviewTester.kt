@@ -1,0 +1,265 @@
+package agency.izzy.ds.kit
+
+import agency.izzy.ds.generated.IzzyDsThemeBridge
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.view.View
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.test.core.app.ApplicationProvider
+import com.github.takahirom.roborazzi.AndroidComposePreviewTester
+import com.github.takahirom.roborazzi.CaptureResult
+import com.github.takahirom.roborazzi.ComposePreviewTester
+import com.github.takahirom.roborazzi.ComposePreviewTester.TestParameter.JUnit4TestParameter.AndroidPreviewJUnit4TestParameter
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.RoborazziComposeCaptureOption
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.RoborazziTaskType
+import com.github.takahirom.roborazzi.captureRoboImage
+import sergio.sastre.composable.preview.scanner.android.AndroidComposablePreviewScanner
+import sergio.sastre.composable.preview.scanner.android.AndroidPreviewInfo
+import sergio.sastre.composable.preview.scanner.core.preview.ComposablePreview
+import java.io.File
+
+/**
+ * izzy-ds's JVM preview tester (Plan 6 Task 22), run by Roborazzi's generated preview tests in a JVM run of the rendered
+ * stage (`compareRoborazzi<Variant> -Pizzyds.run=<id>`).
+ *
+ * It renders every `@DsState` preview whose name is a configuration of the run's matrix selection (`@DsMatrix` names each
+ * one by its key) and whose screenshot engine is `jvm`, in the configuration's brand and appearance through the
+ * generated `IzzyDsThemeBridge`; the preview's own `@Preview` gives the locale, the night mode and the font scale. For
+ * each it writes one result in izzy-ds's format under `<izzyds.out>/<izzyds.run>/`: Roborazzi's verdict and a copy of the
+ * capture, ATF's results when `izzyds.a11y` is `jvm`, whether a pseudo-locale applied, or the error that stopped it. A
+ * unit that throws is written with its error and does not fail the test: izzy-ds judges the file.
+ *
+ * Roborazzi's `AndroidComposePreviewTester` is final, so this tester delegates to it and captures through its own
+ * capturer. Roborazzi 1.77.0 creates the tester with no argument, once to list the previews and once per test.
+ */
+@OptIn(ExperimentalRoborazziApi::class)
+class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParameter> {
+    private val delegate = AndroidComposePreviewTester(capturer = AndroidComposePreviewTester.Capturer { capture(it) })
+    private var current: UnitCapture? = null
+
+    override fun options(): ComposePreviewTester.Options = delegate.options()
+
+    /**
+     * The previews this run renders. Robolectric's parameterized runner asks for them twice: once outside its sandbox,
+     * where nothing of Android runs, and once inside it, where the plan and the gallery files are written.
+     */
+    override fun testParameters(): List<AndroidPreviewJUnit4TestParameter> {
+        val options = options()
+        val lifecycle = options.testLifecycleOptions as ComposePreviewTester.Options.JUnit4TestLifecycleOptions
+        val run = RunSettings.current()
+        val configs = run.configs()
+        val scanner = AndroidComposablePreviewScanner()
+            .scanPackageTrees(*options.scanOptions.packages.toTypedArray())
+            .let { if (options.scanOptions.includePrivatePreviews) it.includePrivatePreviews() else it }
+        val kept = scanner.getPreviews().filter { preview ->
+            val state = dsStateOf(preview) ?: return@filter false
+            (run.components.isEmpty() || state.component in run.components) && preview.previewInfo.name in configs
+        }
+        val units = kept.map { unitOf(it) }
+        val twice = units.groupBy { it }.filterValues { it.size > 1 }.keys
+        check(twice.isEmpty()) {
+            "izzy-ds: two previews render the same unit (component, state, configuration): ${twice.joinToString()}; give each @DsState one @DsMatrix preview"
+        }
+        val app = sandboxContext()
+        if (app != null && run.runDir != null) writeRunStart(run.runDir, run.run!!, "jvm", units, galleryOf(app))
+        return kept.map { AndroidPreviewJUnit4TestParameter(composeTestRuleFactory = { lifecycle.composeRuleFactory() }, preview = it) }
+    }
+
+    override fun test(testParameter: AndroidPreviewJUnit4TestParameter) {
+        val run = RunSettings.current()
+        val (component, state, key) = unitOf(testParameter.preview)
+        val unit = UnitCapture(component, state, run.configs().getValue(key))
+        current = unit
+        try {
+            safeSegment(component)
+            safeSegment(state)
+            delegate.test(testParameter)
+        } catch (t: Throwable) {
+            unit.error = describe(t)
+        } finally {
+            current = null
+        }
+        val dir = run.runDir ?: return // a run without izzyds.out renders but keeps nothing
+        val shot = try {
+            unit.verdict?.let { copyCapture(dir, unit, it) }
+        } catch (e: java.io.IOException) {
+            unit.error = unit.error ?: describe(e)
+            null
+        }
+        writeResult(
+            dir,
+            RenderUnitResult(
+                run = run.run!!, engine = "jvm", component = component, state = state, matrixKey = key,
+                screenshot = shot, a11y = unit.a11y, a11yCompleted = unit.a11y?.let { unit.a11yCompleted },
+                a11yChecksRun = unit.a11y?.let { unit.a11yChecksRun }, pseudoApplied = unit.pseudoApplied, error = unit.error,
+            ),
+        )
+    }
+
+    private fun capture(parameter: AndroidComposePreviewTester.CaptureParameter) {
+        val unit = checkNotNull(current) { "izzy-ds: a capture outside a test" }
+        val run = RunSettings.current()
+        val golden = File(run.screenshots, "${unit.component}/${unit.state}/${unit.config.key}.png")
+        val default = RoborazziOptions.CaptureResultReporter.DefaultCaptureResultReporter()
+        val reporter = object : RoborazziOptions.CaptureResultReporter {
+            override fun report(captureResult: CaptureResult, roborazziTaskType: RoborazziTaskType) {
+                unit.verdict = captureResult.toVerdict()
+                default.report(captureResult, roborazziTaskType) // Roborazzi's own report files stay
+            }
+        }
+        val compare = parameter.roborazziOptions.compareOptions
+        val options = parameter.roborazziOptions.copy(
+            reportOptions = RoborazziOptions.ReportOptions(captureResultReporter = reporter),
+            // Roborazzi names a golden's _actual and _compare images by the golden's file name alone when the golden lies
+            // outside its compare folder: one folder per component state keeps two states' images apart.
+            compareOptions = compare.copy(outputDirectoryPath = File(compare.outputDirectoryPath, "izzy-ds/${unit.component}/${unit.state}").path),
+        )
+        var view: View? = null
+        val afterCapture = object : RoborazziComposeCaptureOption {
+            override fun beforeCapture() = Unit
+
+            override fun afterCapture() {
+                val root = checkNotNull(view) { "izzy-ds: the preview's view was not seen" }.rootView
+                unit.pseudoApplied = pseudoApplied(root.context, unit.config.config.locale)
+                if (run.a11y == "jvm") {
+                    unit.a11y = runJvmAtf(root)
+                    unit.a11yCompleted = true
+                    unit.a11yChecksRun = atfChecksRun()
+                }
+            }
+        }
+        val composeOptions = parameter.roborazziComposeOptions.builder().addOption(afterCapture).build()
+        val config = unit.config.config
+        captureRoboImage(file = golden, roborazziOptions = options, roborazziComposeOptions = composeOptions) {
+            val seen = LocalView.current
+            SideEffect { view = seen }
+            IzzyDsThemeBridge.Provide(config.brand, config.appearance) { parameter.preview() }
+        }
+    }
+
+    /** What one unit's capture found, filled while Roborazzi captures it. */
+    private class UnitCapture(val component: String, val state: String, val config: MatrixConfig) {
+        var verdict: RoborazziVerdict? = null
+        var a11y: List<AtfResult>? = null
+        var a11yCompleted: Boolean? = null
+        var a11yChecksRun: Int? = null
+        var pseudoApplied: Boolean? = null
+        var error: String? = null
+    }
+
+    /** The run's `izzyds.*` system properties (the kit's plugin passes them to the test JVM of a run). */
+    private class RunSettings(
+        val run: String?,
+        val runDir: File?,
+        val tier: String,
+        val components: Set<String>,
+        val brands: List<String>,
+        val a11y: String,
+        val matrix: String,
+        val screenshots: File,
+    ) {
+        /** The selected configurations rendered on the JVM, by key. */
+        fun configs(): Map<String, MatrixConfig> =
+            selectConfigs(readMatrix(matrix), tier, brands).filter { it.screenshotEngine == "jvm" }.associateBy { it.key }
+
+        companion object {
+            fun current(): RunSettings {
+                fun list(key: String) = System.getProperty(key).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val run = System.getProperty("izzyds.run")?.takeIf { it.isNotEmpty() }
+                val out = System.getProperty("izzyds.out")?.takeIf { it.isNotEmpty() }
+                return RunSettings(
+                    run = run,
+                    runDir = if (run != null && out != null) File(out, run) else null,
+                    tier = System.getProperty("izzyds.tier")?.takeIf { it.isNotEmpty() } ?: "pr",
+                    components = list("izzyds.components").toSet(),
+                    brands = list("izzyds.brands"),
+                    a11y = System.getProperty("izzyds.a11y").orEmpty(),
+                    matrix = checkNotNull(System.getProperty("izzyds.matrix")) { "izzy-ds: a JVM run passes izzyds.matrix; is agency.izzy.ds.android applied?" },
+                    screenshots = File(checkNotNull(System.getProperty("izzyds.screenshots")) { "izzy-ds: a JVM run passes izzyds.screenshots" }),
+                )
+            }
+        }
+    }
+
+    private companion object {
+        private const val CANARY = "izzy_ds_pseudo_canary"
+        private val SEGMENT = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
+
+        fun unitOf(preview: ComposablePreview<AndroidPreviewInfo>): Triple<String, String, String> {
+            val state = checkNotNull(dsStateOf(preview)) { "izzy-ds: ${preview.methodName} has no @DsState" }
+            return Triple(state.component, state.state, preview.previewInfo.name)
+        }
+
+        /**
+         * The preview function's `@DsState`, read from its method as Roborazzi reads its own preview options. Not the
+         * scanner's `getAnnotation`: that inline function is built for JVM 17 and can't be inlined into an app's tests
+         * built for an older target.
+         */
+        fun dsStateOf(preview: ComposablePreview<AndroidPreviewInfo>): DsState? =
+            Class.forName(preview.declaringClass).declaredMethods
+                .filter { it.name == preview.methodName }
+                .firstNotNullOfOrNull { it.getAnnotation(DsState::class.java) }
+
+        /** A component or state name becomes a folder of the goldens: one plain path segment. */
+        fun safeSegment(name: String) {
+            require(SEGMENT.matches(name) && name != "." && name != "..") { "izzy-ds: \"$name\" can't name a folder of the goldens; use letters, digits, '.', '_' and '-'" }
+        }
+
+        /** The application under Robolectric, or null outside its sandbox, where no Android code runs. */
+        fun sandboxContext(): Context? = try {
+            ApplicationProvider.getApplicationContext()
+        } catch (_: IllegalStateException) {
+            null
+        }
+
+        /** The app's gallery entries: the object the gallery activity's `izzyds.gallery` meta-data names. */
+        fun galleryOf(app: Context): List<Pair<String, String>> {
+            @Suppress("DEPRECATION") // the int-flags overload: Robolectric 4.17 lacks the ComponentInfoFlags one
+            val info = app.packageManager.getActivityInfo(ComponentName(app, IzzyDsGalleryActivity::class.java), PackageManager.GET_META_DATA)
+            val className = checkNotNull(info.metaData?.getString("izzyds.gallery")) { "izzy-ds: the gallery activity has no izzyds.gallery meta-data" }
+            val (gallery, problem) = IzzyDsGalleryActivity.galleryFrom(className, app.classLoader)
+            return checkNotNull(gallery) { "izzy-ds: $problem" }.entries.map { it.component to it.state }
+        }
+
+        /** For a pseudo-locale key, whether the app's resources resolved it (the kit's canary string); null otherwise. */
+        fun pseudoApplied(context: Context, locale: String): Boolean? {
+            if (locale != "en-XA" && locale != "ar-XB") return null
+            val id = context.resources.getIdentifier(CANARY, "string", context.packageName)
+            if (id == 0) return false
+            val seen = context.getString(id)
+            return if (locale == "en-XA") seen.startsWith("[") && seen.any { it.code > 0x7F } else seen.any { it == '\u202E' }
+        }
+
+        @OptIn(ExperimentalRoborazziApi::class)
+        fun CaptureResult.toVerdict(): RoborazziVerdict = RoborazziVerdict(
+            type = type,
+            diffPercentage = (this as? CaptureResult.Changed)?.diffPercentage?.toDouble()?.takeIf { it.isFinite() },
+            golden = goldenFile,
+            actual = actualFile,
+            compare = compareFile,
+        )
+
+        /**
+         * This run's capture, copied into the run folder as `screenshots/<h>.png`: the `_actual` image Roborazzi wrote
+         * for an added or changed capture, the golden for an unchanged one (equal to the capture by Roborazzi's compare)
+         * or a recorded one.
+         */
+        fun copyCapture(dir: File, unit: UnitCapture, verdict: RoborazziVerdict): ScreenshotRecord? {
+            val source = (verdict.actual ?: verdict.golden)?.let { File(it) } ?: return null
+            if (!source.isFile) return null
+            val rel = "screenshots/${unitHash(unit.component, unit.state, unit.config.key)}.png"
+            writeWhole(File(dir, rel), source.readBytes())
+            return ScreenshotRecord(rel, verdict)
+        }
+
+        fun describe(t: Throwable): String {
+            val causes = generateSequence(t) { it.cause }.take(4).joinToString(" <- ") { "${it::class.java.name}: ${it.message}" }
+            val at = t.stackTrace.take(3).joinToString(" ", prefix = " at ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+            return causes + at
+        }
+    }
+}

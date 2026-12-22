@@ -36,6 +36,12 @@ describe('the Android kit catalog', () => {
     // Task 20: the emulator's validator and test-storage writer, and its capability test
     expect(files).toContain('sources/androidTest/kotlin/agency/izzy/ds/kit/EmulatorAtf.kt');
     expect(files).toContain('sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsEmulatorCapabilityTest.kt');
+    // Task 22: the JVM preview tester, its self-test, and the run model, matrix reader and result writer both run modes share
+    for (const shared of ['RenderModel', 'Json', 'RenderMatrixReader', 'ResultWriter']) {
+      expect(files).toContain(`sources/shared/kotlin/agency/izzy/ds/kit/${shared}.kt`);
+    }
+    expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt');
+    expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/IzzyDsKitSelfTest.kt');
     // the catalog is rendered at install, not copied
     expect(files).not.toContain('gradle/libs.versions.toml');
     for (const f of files) expect(f).not.toMatch(/^(build|\.gradle|\.kotlin|src\/test)\//);
