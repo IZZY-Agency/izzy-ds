@@ -8,6 +8,9 @@
 //
 // The gate builds the project, so the project's own build phases run, and write what they write, as in any build of it.
 //
+// So in a run that writes nothing into the project (AdapterContext.readOnly: `doctor`, issue #172) the gate makes the checks
+// that only read, then reports one `not-run` unit with `requires: 'build'` instead of building.
+//
 // What Xcode 27.0 does (probed 2026-12-08, evidence in the ios-adapter ledger): a plain `xcodebuild build` with
 // SWIFT_EMIT_LOC_STRINGS=YES extracts every target's Swift strings, with empty catalogs too, into
 // `<target>.build/Objects-normal/<arch>/*.stringsdata`. For each catalog and target it prints `xcstringstool compile
@@ -26,6 +29,7 @@ import {
   mkdirSafe, readBytesCapped, readTextCapped, readTextHeadSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
 } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
+import { cliCommand } from '../../../lifecycle/package.js';
 import { shellWord } from '../../../lifecycle/shell.js';
 import type { IosDeps } from '../deps.js';
 import type { ExecResult } from '../exec.js';
@@ -396,7 +400,7 @@ async function readCatalog(root: string, rel: string): Promise<{ bytes: Uint8Arr
 export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   const { root, config, options } = ctx;
   const translations = config.platforms.ios?.translations ?? [];
-  await sweepRuns(root); // before discovery: a stopped run's copies are gone before any glob is expanded
+  if (!ctx.readOnly) await sweepRuns(root); // before discovery: a stopped run's copies are gone before any glob is expanded
   const catalogs = await catalogFiles(root, translations);
   if (catalogs.length === 0) return [];
   if (deps.os !== 'darwin') {
@@ -444,6 +448,14 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   }
   const ordered = () => catalogs.map((rel) => results.get(rel)!);
   if (committed.size === 0) return ordered();
+  if (ctx.readOnly) {
+    const n = committed.size;
+    const detail =
+      `the String Catalog gate builds the project with Xcode, which writes into it, and this run writes nothing there ` +
+      `(${n} catalog${n === 1 ? '' : 's'} not compared); run ${await cliCommand(root, config.packageDir)} check`;
+    const notBuilt: CheckUnitResult = { unit: CATALOG_BUILD_UNIT, scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], detail, requires: 'build' };
+    return [notBuilt, ...results.values()];
+  }
 
   const run = `${CATALOG_GATE_DIR}/run-${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`;
   await mkdirs(root, CATALOG_GATE_DIR);

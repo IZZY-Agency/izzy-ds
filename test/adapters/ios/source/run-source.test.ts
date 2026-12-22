@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { tempDir } from '../../../helpers/temp.js';
 import type { ExecResult } from '../../../../src/adapters/ios/exec.js';
 import { runIosSource, SWIFTLINT_PATHS_UNIT } from '../../../../src/adapters/ios/source/run-source.js';
 import { IZZY_SWIFTLINT_RULES } from '../../../../src/adapters/ios/source/swiftlint-config.js';
@@ -286,5 +287,48 @@ describe('runIosSource', () => {
       expect(units[0]!.detail).toContain('macOS');
       expect(calls).toEqual([]);
     }
+  });
+});
+
+// Issue #172: `doctor` runs the stage with a context that says `readOnly`.
+describe('runIosSource: a read-only run', () => {
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it('a temp folder inside the project: SwiftLint is an error that says what to set, and nothing is created there (review 1, 1)', async () => {
+    const root = await repo({ ...SWIFT, 'tmp/keep.txt': 'x' }); // test input
+    const entries = () => readdirSync(root, { recursive: true }).map(String).sort();
+    const before = entries();
+    const { exec, calls } = tools();
+    const d = deps(exec);
+    vi.stubEnv('TMPDIR', path.join(root, 'tmp'));
+    const units = await runIosSource({ ...ctx(root), readOnly: true }, d);
+    expect(units).toContainEqual(expect.objectContaining({ unit: 'ios:source:swiftlint', outcome: 'error', detail: expect.stringMatching(/temp folder is inside the project.*set TMPDIR/) }));
+    expect(calls.filter((c) => c.args[0] === 'lint')).toEqual([]);
+    expect(entries()).toEqual(before);
+  });
+
+  it('writes nothing into the project: SwiftLint reads its config from a temp folder that is gone afterwards', async () => {
+    const temp = realpathSync(tempDir('izzy-ds-ios-temp-'));
+    const root = await repo(SWIFT);
+    const entries = () => readdirSync(root, { recursive: true }).map(String).sort();
+    const before = entries();
+    const seen: { config: string; text: string; entries: string[] }[] = [];
+    const { exec } = tools({
+      lint: (c) => {
+        const config = c.args[c.args.indexOf('--config') + 1]!;
+        seen.push({ config, text: readFileSync(path.resolve(root, config), 'utf8'), entries: entries() });
+        return { code: 2, stdout: JSON.stringify([violation(root, 'ios/App/A.swift', 6, 'izzy_ds_raw_padding')]) };
+      },
+    });
+    const d = deps(exec);
+    vi.stubEnv('TMPDIR', temp);
+    const units = await runIosSource({ ...ctx(root), readOnly: true }, d);
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['ios:source:ios/App/A.swift', 'fail'], ['ios:source:ios/App/B.swift', 'pass']]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.config.startsWith(`${temp}${path.sep}`), seen[0]!.config).toBe(true);
+    expect(seen[0]!.text).toContain('izzy_ds_raw_padding:');
+    expect(seen[0]!.entries).toEqual(before);
+    expect(entries()).toEqual(before);
+    expect(readdirSync(temp)).toEqual([]);
   });
 });

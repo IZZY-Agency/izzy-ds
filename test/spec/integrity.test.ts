@@ -84,6 +84,7 @@ interface Setup {
   extraFiles?: Record<string, string>;
   index?: string | null;
   selection?: { platforms: Platform[]; host: NodeJS.Platform };
+  readOnly?: true;
 }
 async function run(setup: Setup = {}): Promise<{ units: CheckUnitResult[]; root: string; web: StubAdapter }> {
   const specs = setup.specs ?? [BUTTON, ICON];
@@ -111,6 +112,7 @@ async function run(setup: Setup = {}): Promise<{ units: CheckUnitResult[]; root:
     tier: 'pr',
     scope: { all: true },
     selection: setup.selection ?? { platforms: ['web'], host: process.platform },
+    ...(setup.readOnly ? { readOnly: true } : {}),
   };
   return { units: await check.run(ctx), root, web };
 }
@@ -281,6 +283,24 @@ describe('spec integrity check', () => {
     expect(byUnit(units, 'core:spec:Button').findings.map((f) => `${f.symbol} ${f.snippet}`)).toEqual([
       'tokens.web color.bb', 'tokens.web space.zz', 'tokens.ios color.aa',
     ]);
+  });
+
+  it('issue #172: tokenUsage and dependencies are told when the run writes nothing', async () => {
+    for (const readOnly of [true, undefined] as const) {
+      const seen: [string, unknown][] = [];
+      const web = stubAdapter('web');
+      const { tokenUsage, dependencies } = web;
+      web.tokenUsage = (ctx, ...rest) => {
+        seen.push(['tokenUsage', ctx.readOnly]);
+        return tokenUsage.call(web, ctx, ...rest);
+      };
+      web.dependencies = (ctx, ...rest) => {
+        seen.push(['dependencies', ctx.readOnly]);
+        return dependencies.call(web, ctx, ...rest);
+      };
+      await run({ adapters: [web], ...(readOnly ? { readOnly } : {}) });
+      expect(new Map(seen)).toEqual(new Map([['dependencies', readOnly], ['tokenUsage', readOnly]]));
+    }
   });
 
   it('shares the graph memo: a second getGraph for the same prepared set is the same promise and calls no adapter', async () => {

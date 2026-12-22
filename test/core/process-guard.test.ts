@@ -3,7 +3,7 @@
 // process-guard-child.mjs. POSIX only: they stop the child with a signal and watch process groups, which Windows has
 // neither of; the Windows tree kill is process-guard-win32.test.ts (the Windows CI leg runs test/core).
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../helpers/temp.js';
@@ -19,6 +19,28 @@ const alive = (pid: number): boolean => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe.skipIf(process.platform === 'win32')('process-guard', () => {
+  // issue #172, review 1, 6: a scratch folder lives no longer than the run, however a catchable signal ends it
+  it.each([['SIGTERM', []], ['SIGINT', ['child']]] as const)('%s removes a scratch folder (%j), then ends the process', async (signal, extra) => {
+    const dir = tempDir('izzy-ds-guard-');
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, 'process-guard-child.mjs'), dir, 'scratch', ...extra], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    const exited = new Promise<NodeJS.Signals | null>((r) => child.once('exit', (_code, by) => r(by)));
+    try {
+      const { folder, quick } = await new Promise<{ folder: string; quick?: number }>((resolve, reject) => {
+        child.stdout.setEncoding('utf8').on('data', (d: string) => resolve(JSON.parse(d) as { folder: string; quick?: number }));
+        child.once('exit', () => reject(new Error(`the child exited before it was ready: ${stderr}`)));
+      });
+      expect(readdirSync(folder)).toEqual(['config.yml']);
+      child.kill(signal);
+      expect(await Promise.race([exited, sleep(15_000).then(() => 'still running')]), stderr).toBe(signal);
+      expect(readdirSync(dir)).toEqual([]);
+      if (quick !== undefined) expect(alive(quick)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }, 30_000);
+
   it('on a stop signal: SIGTERM first to a child with a grace period, SIGKILL after it, SIGKILL at once with none, then the signal re-raised', async () => {
     const dir = tempDir('izzy-ds-guard-');
     const child = spawn(process.execPath, [path.join(import.meta.dirname, 'process-guard-child.mjs'), dir], { stdio: ['ignore', 'pipe', 'pipe'] });

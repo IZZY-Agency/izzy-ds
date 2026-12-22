@@ -54,6 +54,7 @@ export function prepareAdapters(input: {
   platforms?: readonly Platform[];
   host?: NodeJS.Platform;
   run?: object; // the check run's own object, handed to every adapter context (AdapterContext.run)
+  readOnly?: boolean; // the run writes nothing into the project (AdapterContext.readOnly)
 }): { ready: PreparedAdapter[]; errors: CheckUnitResult[] } {
   const host = input.host ?? process.platform;
   const ready: PreparedAdapter[] = [];
@@ -95,6 +96,7 @@ export function prepareAdapters(input: {
         tier: input.tier,
         scope: input.scope,
         ...(input.run !== undefined ? { run: input.run } : {}),
+        ...(input.readOnly === true ? { readOnly: true } : {}),
       },
     });
   }

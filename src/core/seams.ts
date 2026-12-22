@@ -170,6 +170,8 @@ export interface CoreCheckContext {
   // the check run this context belongs to (checkRun's own object): what one run verifies once is keyed on it, and a
   // context without it shares nothing (review codex-1 F01)
   run?: object;
+  // the run writes nothing into the project (AdapterContext.readOnly): a check that prepares adapters hands it on
+  readOnly?: true;
 }
 export interface CoreCheck {
   name: string;

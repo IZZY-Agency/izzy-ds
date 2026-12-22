@@ -1,6 +1,9 @@
 // `izzy-ds adopt --baseline --reason "<who>: <why>"` (Plan 3 Task 23, spec §7.1, §9.2 step 3): the plan that records
 // the findings of today's tree as the baseline and moves every scope at observe to baseline. One project `create` of
-// .izzy-ds/baseline.json and one `integrate` on the config; the check runs read-only and nothing else is written.
+// .izzy-ds/baseline.json and one `integrate` on the config. The check runs with izzy-ds writing nothing (no cache, no last
+// report) and the project's builds allowed (issue #172): a baseline without the findings of a check that needs one (Android
+// Lint, the iOS String Catalog gate, the rendered stage) would fail on them in the next check. Such a build writes its
+// output, and izzy-ds its run folders under .izzy-ds/cache/.
 //
 // Only the findings of the scopes the plan moves are recorded: the reason given is for adopting those scopes, so a
 // scope already past observe keeps failing on what it fails on, and a note says how many that is. A finding's scope must
@@ -19,7 +22,7 @@ import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { SCOPES, assertReason, baselineState, brokenBaseline, changedText, loadedAfter, readLevelConfig, where } from './levels.js';
 
 export interface BaselinePlanDeps {
-  runCheck?: typeof runCheck; // always run read-only
+  runCheck?: typeof runCheck; // always run with readOnly and builds
   pkgRoot?: string;
   env?: NodeJS.ProcessEnv; // for the check, and to locate the per-user folder; default process.env
   createdAt?: string; // the planning run's time (the CLI's planningTime); default now
@@ -39,9 +42,9 @@ function observed(config: Config, cli: string): Scope[] {
 
 const again = (cli: string) => `run ${cli} adopt --baseline --reason "<who>: <why>" again`;
 
-// the whole check, read-only, and the baseline that holds what it found in `scopes`
+// the whole check, with the project's builds allowed, and the baseline that holds what it found in `scopes`
 async function snapshot(root: string, scopes: readonly Scope[], reason: string, date: string, run: typeof runCheck, env: NodeJS.ProcessEnv, cli: string): Promise<{ text: string; report: CheckReport }> {
-  const report = await run({ root, tier: 'pr', scope: { all: true } }, { readOnly: true, env });
+  const report = await run({ root, tier: 'pr', scope: { all: true } }, { readOnly: true, builds: true, env });
   const errors = report.results.filter((r) => r.outcome === 'error').map((r) => r.unit);
   if (errors.length > 0) {
     throw new PlanError('invalid', `the baseline can't be recorded while checks error: ${errors.join(', ')}. Fix what each one reports (run ${cli} check to see why), then ${again(cli)}`);
@@ -69,7 +72,7 @@ async function snapshot(root: string, scopes: readonly Scope[], reason: string, 
   }
 }
 
-/** The text of the baseline `adopt --baseline` would record now (see the header). Writes nothing. */
+/** The text of the baseline `adopt --baseline` would record now (see the header). Plans and records nothing. */
 export async function baselineSnapshot(root: string, reason: string, date: string, run: typeof runCheck = runCheck, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   assertReason(reason);
   const { config } = await readLevelConfig(root, undefined);
