@@ -9,7 +9,9 @@ import agency.izzy.ds.example.ui.components.DsTopBar
 import agency.izzy.ds.example.ui.services.page
 import agency.izzy.ds.example.ui.services.serviceCatalog
 import agency.izzy.ds.example.ui.theme.ExampleFonts
+import agency.izzy.ds.kit.readMatrix
 import agency.izzy.ds.kit.runJvmAtf
+import agency.izzy.ds.kit.selectConfigs
 import agency.izzy.ds.tokens.DsColor
 import agency.izzy.ds.tokens.DsSize
 import agency.izzy.ds.tokens.DsTheme
@@ -105,6 +107,20 @@ class ComponentContractTest {
         val fromGallery = ExampleGallery.entries.map { it.component to it.state }
         assertEquals("one gallery entry per (component, state)", fromGallery.toSet().size, fromGallery.size)
         assertEquals(fromSpecs, fromGallery.toSet())
+    }
+
+    /**
+     * The example's render matrix, as `izzy-ds build` generates it from its tokens and a JVM run reads it: 14
+     * configurations, 9 of them in a pull request's run, all rendered on the JVM (there are no emulator keys). A changed
+     * matrix is a seen change.
+     */
+    @Test
+    fun theMatrixHas14ConfigurationsNineForAPullRequestAllOnTheJvm() {
+        val matrix = readMatrix(requireNotNull(System.getProperty("izzyds.matrix")) { "a JVM run passes izzyds.matrix" })
+        assertEquals(EXPECTED_CONFIGS, matrix.configs.size)
+        assertEquals(9, selectConfigs(matrix, "pr", emptyList()).size)
+        assertEquals(14, selectConfigs(matrix, "nightly", emptyList()).size)
+        assertEquals(setOf("jvm"), matrix.configs.map { it.screenshotEngine }.toSet())
     }
 
     @Test
@@ -306,6 +322,8 @@ class ComponentContractTest {
     }
 
     private companion object {
+        const val EXPECTED_CONFIGS = 14
+
         /** examples/izzy/specs, from the app module's folder (the unit tests' working directory). */
         val SPECS = File("../../specs")
 
