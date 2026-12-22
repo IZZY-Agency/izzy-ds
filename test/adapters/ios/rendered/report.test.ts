@@ -97,9 +97,9 @@ describe('reportToResults', () => {
   it('a comparison says the launches it took when that is more than one, and from three on what to do about it', () => {
     const at = (launches: number) => byId(reportToResults([u], report(ran(u, { launches })), null, CTX)).get(snap)!;
     expect(at(1)).toEqual({ unit: snap, scope: 'ios', stage: 'rendered', outcome: 'pass', findings: [] });
-    expect([at(2).outcome, at(2).detail]).toEqual(['pass', 'matched on launch 2']);
+    expect([at(2).outcome, at(2).detail, at(2).advice]).toEqual(['pass', 'matched on launch 2', undefined]);
     for (const n of [3, 5]) {
-      expect([at(n).outcome, at(n).detail]).toEqual(['pass', `matched on launch ${n}; the reference may show the less common rendering; record it again`]);
+      expect([at(n).outcome, at(n).detail, at(n).advice]).toEqual(['pass', `matched on launch ${n}`, `matched on launch ${n}: the reference may show the less common rendering; record it again`]);
     }
   });
 
@@ -107,6 +107,7 @@ describe('reportToResults', () => {
     const issues = [{ rule: 'ios/snapshot-mismatch', message: 'test input: no full match in 5 launches', element: 'snapshot' }];
     const r = byId(reportToResults([u], report(ran(u, { launches: 5, issues })), null, CTX));
     expect([r.get(snap)!.outcome, r.get(snap)!.detail, r.get(snap)!.findings.length]).toEqual(['fail', 'compared on 5 launches', 1]);
+    expect(r.get(snap)!.advice).toBeUndefined(); // the finding's message says it
     expect(r.get(u.id)!.detail).toBeUndefined();
   });
 

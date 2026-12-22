@@ -49,11 +49,12 @@ function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
 
 // The runner launches a state again when its picture misses the reference by a hair, and records only what two launches
 // agree on (SnapshotLaunches.swift): a unit that took more launches than the usual one or two says so.
-const RECORD_AGAIN = 'the reference may show the less common rendering; record it again';
-function comparedDetail(launches: number, matched: boolean): string | undefined {
-  if (launches <= 1) return undefined;
-  if (!matched) return `compared on ${launches} launches`; // the finding's message says the rest
-  return `matched on launch ${launches}${launches >= 3 ? `; ${RECORD_AGAIN}` : ''}`;
+function compared(id: string, launches: number, snaps: Finding[]): CheckUnitResult {
+  if (snaps.length > 0) return result(id, 'fail', snaps, launches > 1 ? `compared on ${launches} launches` : undefined); // the finding's message says the rest
+  if (launches <= 1) return result(id, 'pass', snaps);
+  const detail = `matched on launch ${launches}`;
+  const pass = result(id, 'pass', snaps, detail);
+  return launches < 3 ? pass : { ...pass, advice: `${detail}: the reference may show the less common rendering; record it again` };
 }
 const recordedDetail = (launches: number) => (launches <= 2
   ? 'snapshot recorded; run again to compare'
@@ -76,7 +77,7 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
       : { ...renderedError(id, `the plan asked not to compare snapshots, but the runner says ${r.snapshot}`), requires: 'ci-environment' };
   } else if (r.snapshot === 'compared' && ctx.record !== 'all') {
     // `all` records every reference without comparing (Task 7), so a comparison under it is a contradiction
-    snap = result(id, snaps.length > 0 ? 'fail' : 'pass', snaps, comparedDetail(r.launches, snaps.length === 0));
+    snap = compared(id, r.launches, snaps);
   } else if (r.snapshot === 'recorded' && snaps.length === 0 && ctx.record !== 'never') {
     snap = result(id, 'not-run', [], recordedDetail(r.launches));
   } else if (r.snapshot !== 'skipped' && (r.snapshot === 'compared' || ctx.record === 'never')) {
