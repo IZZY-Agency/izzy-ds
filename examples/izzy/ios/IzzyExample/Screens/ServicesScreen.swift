@@ -1,0 +1,34 @@
+import DSTokens
+import SwiftUI
+
+/// The services screen of izzy.agency: the heading and the intro, the call to book a scoping call, which opens the
+/// site's contact page in the app's language (ContactPage), and the 12 services.
+struct ServicesScreen: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        DSNavigation(title: LocalizedStringResource("capabilities.sectionLabel")) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Space.stackMd) {
+                    Text(LocalizedStringResource("services.heading1"))
+                        .font(Font.ds.title)
+                        .foregroundStyle(Color.ds.textDefault)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(LocalizedStringResource("services.heroDesc"))
+                        .font(Font.ds.body)
+                        .foregroundStyle(Color.ds.textBody)
+                    DSButton(label: LocalizedStringResource("hero.ctaPrimary")) {
+                        openURL(ContactPage.url)
+                    }
+                    LazyVStack(spacing: DS.Space.stackXs) {
+                        ForEach(ServicesCatalog.services) { service in
+                            DSCard(num: service.num, title: service.title, subtitle: service.subtitle)
+                        }
+                    }
+                }
+                .padding(.horizontal, DS.Space.pageGutter)
+                .padding(.vertical, DS.Space.stackMd)
+            }
+        }
+    }
+}

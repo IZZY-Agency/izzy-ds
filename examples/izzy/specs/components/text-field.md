@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: TextField
 status: stable
-platforms: [web]
+platforms: [web, ios]
 built-from: []
 tokens:
   web: [border.width.default, color.border.control, color.focus.ring, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.control, size.control.height, space.inset.field, space.stack.xs, typography.body, typography.label]
+  ios: [border.width.default, color.border.control, color.focus.ring, color.status.error, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, radius.control, size.target.ios, space.inset.field, space.stack.xs, typography.body, typography.label]
 states: [default, focus]
 a11y:
   role: textbox
-  min-target: { web: 24px }
+  min-target: { web: 24px, ios: 44pt }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/TextField.astro
+  ios: ios/IzzyExample/Components/DSTextField.swift
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 

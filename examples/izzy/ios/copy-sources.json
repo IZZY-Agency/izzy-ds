@@ -1,0 +1,381 @@
+{
+  "commit": "b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7",
+  "strings": {
+    "capabilities.sectionLabel": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/capabilities.sectionLabel"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/capabilities.sectionLabel"
+      }
+    },
+    "contactPage.formSending": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/contactPage.formSending"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/contactPage.formSending"
+      }
+    },
+    "error.404.desc": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/error.404.desc"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/error.404.desc"
+      }
+    },
+    "error.404.goHome": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/error.404.goHome"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/error.404.goHome"
+      }
+    },
+    "error.404.label": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/error.404.label"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/error.404.label"
+      }
+    },
+    "footer.newsletter.emailLabel": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.emailLabel"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.emailLabel"
+      }
+    },
+    "footer.newsletter.error": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.error"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.error"
+      }
+    },
+    "footer.newsletter.note": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.note"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.note"
+      }
+    },
+    "footer.newsletter.placeholder": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.placeholder"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.placeholder"
+      }
+    },
+    "hero.ctaPrimary": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/hero.ctaPrimary"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/hero.ctaPrimary"
+      }
+    },
+    "nav.contact": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.contact"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.contact"
+      }
+    },
+    "service.001.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/0/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/0/subtitle"
+      }
+    },
+    "service.001.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/0/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/0/title"
+      }
+    },
+    "service.002.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/1/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/1/subtitle"
+      }
+    },
+    "service.002.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/1/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/1/title"
+      }
+    },
+    "service.003.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/2/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/2/subtitle"
+      }
+    },
+    "service.003.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/2/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/2/title"
+      }
+    },
+    "service.004.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/3/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/3/subtitle"
+      }
+    },
+    "service.004.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/3/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/3/title"
+      }
+    },
+    "service.005.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/4/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/4/subtitle"
+      }
+    },
+    "service.005.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/4/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/4/title"
+      }
+    },
+    "service.006.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/5/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/5/subtitle"
+      }
+    },
+    "service.006.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/5/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/5/title"
+      }
+    },
+    "service.007.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/6/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/6/subtitle"
+      }
+    },
+    "service.007.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/6/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/6/title"
+      }
+    },
+    "service.008.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/7/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/7/subtitle"
+      }
+    },
+    "service.008.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/7/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/7/title"
+      }
+    },
+    "service.009.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/8/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/8/subtitle"
+      }
+    },
+    "service.009.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/8/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/8/title"
+      }
+    },
+    "service.012.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/11/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/11/subtitle"
+      }
+    },
+    "service.012.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/11/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/11/title"
+      }
+    },
+    "service.014.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/13/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/13/subtitle"
+      }
+    },
+    "service.014.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/13/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/13/title"
+      }
+    },
+    "service.016.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/15/subtitle"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/15/subtitle"
+      }
+    },
+    "service.016.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/15/title"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/15/title"
+      }
+    },
+    "services.heading1": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/services.heading1"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/services.heading1"
+      }
+    },
+    "services.heroDesc": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/services.heroDesc"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/services.heroDesc"
+      }
+    }
+  },
+  "links": {
+    "cta": {
+      "en": "https://izzy.agency/en/contact/",
+      "fr": "https://izzy.agency/fr/contactez-nous/"
+    }
+  }
+}

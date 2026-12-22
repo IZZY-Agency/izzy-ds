@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Button
 status: stable
-platforms: [web]
+platforms: [web, ios]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, motion.easing.standard, radius.control, size.control.height, size.target.web, space.inline.md, space.inline.sm, space.inline.xs, typography.label]
+  ios: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, radius.control, size.target.ios, space.inline.md, space.inline.xs, typography.label]
 states: [default, hover, hover-secondary, focus, focus-secondary, pressed, disabled, loading]
 a11y:
   role: button
-  min-target: { web: 24px }
+  min-target: { web: 24px, ios: 44pt }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Button.astro
+  ios: ios/IzzyExample/Components/DSButton.swift
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 

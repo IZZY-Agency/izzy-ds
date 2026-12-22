@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Card
 status: stable
-platforms: [web]
+platforms: [web, ios]
 built-from: []
 tokens:
   web: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.link, color.text.muted, letter-spacing.label, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.surface, size.target.web, space.stack.xl, space.stack.xs, typography.label, typography.title]
+  ios: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.default, color.text.link, letter-spacing.nav, motion.duration.color, radius.surface, space.stack.xl, space.stack.xs, typography.body, typography.label, typography.title]
 states: [default, hover]
 a11y:
   role: article
-  min-target: { web: 24px }
+  min-target: { web: 24px, ios: 44pt }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Card.astro
+  ios: ios/IzzyExample/Components/DSCard.swift
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 

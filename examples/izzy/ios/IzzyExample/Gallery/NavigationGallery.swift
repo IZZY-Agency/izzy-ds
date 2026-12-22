@@ -1,0 +1,28 @@
+import DSTokens
+import IzzyDSGallery
+import SwiftUI
+
+#if DEBUG
+/// The Navigation states of specs/components/navigation.md: the large title over the screen's heading.
+enum NavigationGallery {
+    static let states: [IzzyGalleryState] = [
+        IzzyGalleryState("Navigation", "default") { CapabilitiesBar() },
+        IzzyGalleryState("Navigation", "focus") {
+            CapabilitiesBar()
+                .environment(\.dsInteractionState, .focus)
+        },
+    ]
+}
+
+private struct CapabilitiesBar: View {
+    var body: some View {
+        DSNavigation(title: LocalizedStringResource("capabilities.sectionLabel")) {
+            Text(LocalizedStringResource("services.heading1"))
+                .font(Font.ds.title)
+                .foregroundStyle(Color.ds.textDefault)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, DS.Space.pageGutter)
+        }
+    }
+}
+#endif

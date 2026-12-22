@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Navigation
 status: stable
-platforms: [web]
+platforms: [web, ios]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, space.stack.xs, typography.label]
+  ios: [color.action.primary, color.focus.ring, color.surface.page, color.text.link, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, size.target.ios, space.inline.sm, typography.label]
 states: [default, focus]
 a11y:
   role: navigation
-  min-target: { web: 24px }
+  min-target: { web: 24px, ios: 44pt }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Navigation.astro
+  ios: ios/IzzyExample/Components/DSNavigation.swift
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
