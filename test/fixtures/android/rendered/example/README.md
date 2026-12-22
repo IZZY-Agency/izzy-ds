@@ -34,8 +34,11 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
     planned nor answered is an error.
   - A gallery entry that throws while it composes kills the app's process on the emulator, and the connected run ends
     there: Gradle fails and every emulator unit is an error, not that entry's alone. The JVM run, which comes first, gives
-    that entry's units the exception as their `error`. An exception outside the composition (in ATF, or settings that
-    differ from the configuration's) is one unit's `error` on both engines.
+    that entry's units the exception as their `error`.
+  - Two failures that are one unit's alone, on both engines. A unit that could not be rendered (settings that differ from
+    the configuration's, an exception outside the composition) has the reason in its `error`. A window ATF threw on is a
+    `WindowNotRead` entry (`NOT_RUN`, id 0) naming the window and the exception, with `a11yCompleted: false`: the other
+    windows' results stay, and `error` stays `null`. Neither unit can pass.
   - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
     (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
     wrong pass.
