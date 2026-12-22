@@ -28,7 +28,8 @@ struct DSButton: View {
 }
 
 /// The two looks of the site's buttons; the Card's "VIEW DETAILS" link is the site's `.btn-secondary` too, so it is
-/// drawn by the same style.
+/// drawn by the same style. The style leaves the label's case alone: a caller upper-cases its own text, as `DSButton`
+/// does, or passes catalog text already in capitals, as the Card's "VIEW DETAILS".
 struct DSButtonStyle: ButtonStyle {
     let variant: DSButton.Variant
 
