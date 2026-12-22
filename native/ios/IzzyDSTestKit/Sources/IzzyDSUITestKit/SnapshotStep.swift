@@ -41,9 +41,9 @@ public struct SnapshotOutcome: Equatable, Sendable {
 }
 
 /// The unit's report once its audit ran: `error` when the snapshot step hit an I/O failure, keeping every issue.
-func unitReport(id: String, audits: [String], issues: [Issue], snapshot outcome: SnapshotOutcome?) -> UnitReport {
+func unitReport(id: String, audits: [String], issues: [Issue], notes: [String] = [], snapshot outcome: SnapshotOutcome?) -> UnitReport {
     UnitReport(id: id, status: outcome?.error == nil ? "ran" : "error", detail: outcome?.error, audits: audits,
-               issues: issues + [outcome?.issue].compactMap { $0 }, snapshot: outcome?.snapshot ?? "skipped", launches: outcome?.launches ?? 1)
+               issues: issues + [outcome?.issue].compactMap { $0 }, snapshot: outcome?.snapshot ?? "skipped", launches: outcome?.launches ?? 1, notes: notes)
 }
 
 /// Compares `image` with the reference at `reference`, or records it, as `record` says. The comparison is

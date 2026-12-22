@@ -47,7 +47,8 @@ private func fixture(_ name: String) throws -> Data {
                     IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input: audit message", element: "button:test input"),
                 ],
                 snapshot: "compared",
-                launches: 1
+                launches: 1,
+                notes: ["test input: a note"]
             ),
             UnitReport(
                 id: "ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl",

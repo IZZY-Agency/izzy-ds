@@ -24,6 +24,9 @@
         }
       ],
       "launches" : 1,
+      "notes" : [
+        "test input: a note"
+      ],
       "snapshot" : "compared",
       "status" : "ran"
     },
@@ -37,6 +40,9 @@
 
       ],
       "launches" : 1,
+      "notes" : [
+
+      ],
       "snapshot" : "skipped",
       "status" : "error"
     }

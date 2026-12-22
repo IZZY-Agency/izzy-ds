@@ -16,6 +16,7 @@ export interface UnitReport {
   issues: Issue[];
   snapshot: 'compared' | 'recorded' | 'skipped';
   launches: number; // of this unit: 1, up to 5 when iOS draws the state a hair apart from launch to launch; 0 = never launched
+  notes: string[]; // said in the component unit's detail: each text field whose target was judged through its marked container
 }
 export interface RunReport { version: 1; units: UnitReport[] }
 
@@ -49,6 +50,7 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     issues: z.array(z.strictObject({ rule: z.string(), message: z.string(), element: z.string() })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
     launches: z.number().int().min(0),
+    notes: z.array(z.string()),
   })),
 });
 

@@ -244,6 +244,8 @@ private struct Row {
         let third = unitReport(id: "u", audits: ["contrast"], issues: [], snapshot: SnapshotOutcome(snapshot: "compared", issue: nil, launches: 3))
         #expect(third.launches == 3)
         #expect(unitReport(id: "u", audits: [], issues: [], snapshot: nil).snapshot == "skipped")
+        #expect(clean.notes.isEmpty)
+        #expect(unitReport(id: "u", audits: [], issues: [], notes: ["test input: a note"], snapshot: nil).notes == ["test input: a note"])
     }
 
     @Test func recordingCreatesTheReferenceFolder() throws {

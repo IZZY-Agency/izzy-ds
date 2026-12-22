@@ -13,7 +13,7 @@ const planned = (state: string, config = DEFAULT): PlannedUnit => ({ id: rendere
 const CTX: ReportContext = { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' } };
 // test input: report entries shaped as the Swift runner writes them (Fixtures/run-report.json)
 const ran = (u: PlannedUnit, over: Partial<UnitReport> = {}): UnitReport => ({
-  id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', launches: 1, ...over,
+  id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', launches: 1, notes: [], ...over,
 });
 const report = (...units: UnitReport[]): RunReport => ({ version: 1, units });
 const byId = (results: ReturnType<typeof reportToResults>) => new Map(results.map((r) => [r.unit, r]));
@@ -36,6 +36,20 @@ describe('reportToResults', () => {
       render: { component: 'Button', state: 'default', config: DEFAULT, element: 'staticText:low' },
     }]);
     expect(r.get(snap)!.outcome).toBe('pass');
+  });
+
+  it('the runner’s notes are the component unit’s detail, whatever its outcome, and never the snapshot unit’s', () => {
+    // test input: two notes shaped as the runner writes them
+    const notes = ['the 44 pt target of a was judged through its container b', 'test input: another'];
+    const text = notes.join('; ');
+    const at = (over: Partial<UnitReport>) => byId(reportToResults([u], report(ran(u, { notes, ...over })), null, CTX));
+    expect([at({}).get(u.id)!.outcome, at({}).get(u.id)!.detail, at({}).get(snap)!.detail]).toEqual(['pass', text, undefined]);
+    const failed = at({ issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'staticText:low' }] }).get(u.id)!;
+    expect([failed.outcome, failed.detail]).toEqual(['fail', text]);
+    const erred = at({ status: 'error', detail: 'test input: no canvas' });
+    expect([erred.get(u.id)!.outcome, erred.get(u.id)!.detail]).toEqual(['error', `test input: no canvas; ${text}`]);
+    expect(erred.get(snap)!.detail).toBe('test input: no canvas');
+    expect('detail' in at({ notes: [] }).get(u.id)!).toBe(false);
   });
 
   it('a snapshot issue fails only the #snapshot unit, with element and check "snapshot"', () => {

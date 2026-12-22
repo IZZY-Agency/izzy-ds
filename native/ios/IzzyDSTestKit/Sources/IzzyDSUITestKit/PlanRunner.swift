@@ -32,8 +32,8 @@ public enum IzzyDSPlanRunner {
     @MainActor
     static func runUnit(_ unit: RunUnit, app: XCUIApplication, plan: RunPlan, record: SnapshotRecord) -> UnitReport {
         let types = auditTypes(expectedCanvas: unit.expectedCanvas)
-        func failed(_ detail: String, _ issues: [Issue] = [], audits: [String] = [], launches: Int = 1) -> UnitReport {
-            UnitReport(id: unit.id, status: "error", detail: detail, audits: audits, issues: issues, snapshot: "skipped", launches: launches)
+        func failed(_ detail: String, _ issues: [Issue] = [], audits: [String] = [], launches: Int = 1, notes: [String] = []) -> UnitReport {
+            UnitReport(id: unit.id, status: "error", detail: detail, audits: audits, issues: issues, snapshot: "skipped", launches: launches, notes: notes)
         }
         // Checked before launch: a unit must open its own state, as its own receipt says.
         if let problem = expectedCanvasProblem(unit) ?? launchArgumentProblem(unit) {
@@ -71,8 +71,12 @@ public enum IzzyDSPlanRunner {
         issues += audit.issues
         if let failure = audit.failure { return failed(failure, issues, audits: audit.audits) }
 
+        var notes: [String] = []
         do {
-            issues += targetSizeIssues(elementInfos(try app.snapshot()), minTarget: unit.minTarget)
+            issues += targetSizeIssues(
+                elementInfos(try app.snapshot()), minTarget: unit.minTarget,
+                isHittable: { isHittable($0, app: app) }, note: { notes.append($0) }
+            )
         } catch {
             return failed("element snapshot failed: \(error.localizedDescription)", issues, audits: audit.audits)
         }
@@ -82,7 +86,7 @@ public enum IzzyDSPlanRunner {
             let first: UIImage, bars: [CGRect]
             switch screenshot(of: got, app: app) {
             case .image(let image, let frames): (first, bars) = (image, frames)
-            case .unusable(let detail): return failed(detail, issues, audits: audit.audits)
+            case .unusable(let detail): return failed(detail, issues, audits: audit.audits, notes: notes)
             }
             // The audits judged the first launch; a further one only draws the same canvas again.
             outcome = snapshotStep(first, bars: bars, unit: unit, plan: plan, record: record, unitIsClean: issues.isEmpty) {
@@ -93,7 +97,16 @@ public enum IzzyDSPlanRunner {
                 }
             }
         }
-        return unitReport(id: unit.id, audits: audit.audits, issues: issues, snapshot: outcome)
+        return unitReport(id: unit.id, audits: audit.audits, issues: issues, notes: notes, snapshot: outcome)
+    }
+
+    /// Whether `container` can be hit: a snapshot does not say, so the live element is asked. It is the one element that
+    /// carries the container's identifier at its frame; with none, or several, the answer is no.
+    @MainActor
+    private static func isHittable(_ container: MarkedContainer, app: XCUIApplication) -> Bool {
+        let live = app.descendants(matching: .any).matching(identifier: container.identifier).allElementsBoundByIndex
+            .filter { (try? $0.snapshot())?.frame == container.frame }
+        return live.count == 1 && live[0].isHittable
     }
 
     /// Launches the app at the unit's state and waits for its canvas.

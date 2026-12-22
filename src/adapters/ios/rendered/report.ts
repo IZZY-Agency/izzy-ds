@@ -67,13 +67,16 @@ const recordedDetail = (launches: number) => (launches <= 2
 const isSnap = (i: Issue) => i.rule.startsWith('ios/snapshot-');
 const notOurRule = (i: Issue) => `the runner reported an issue with rule ${JSON.stringify(i.rule)}, which is not an ios/ rule`;
 
+/** What the runner notes about a unit (a text field judged through its container), after the detail it already has. */
+const withNotes = (r: UnitReport, detail?: string) => (r.notes.length === 0 ? detail : [detail, ...r.notes].filter((t) => t !== undefined).join('; '));
+
 /** A unit the runner ended with an error: both units say so, each with the findings of what ran before (an audit call that threw does not undo the other's). */
 function erredUnits(u: PlannedUnit, r: UnitReport, detail: string): CheckUnitResult[] {
   const bad = r.issues.find((i) => !RULE.test(i.rule));
   const text = bad === undefined ? detail : `${detail}; ${notOurRule(bad)}`;
   const known = r.issues.filter((i) => RULE.test(i.rule));
   return [
-    result(u.id, 'error', known.filter((i) => !isSnap(i)).map((i) => finding(u, i, false)), text),
+    result(u.id, 'error', known.filter((i) => !isSnap(i)).map((i) => finding(u, i, false)), withNotes(r, text)),
     result(snapshotUnitId(u), 'error', known.filter(isSnap).map((i) => finding(u, i, true)), text),
   ];
 }
@@ -85,7 +88,7 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
   if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
   const component = r.issues.filter((i) => !isSnap(i)).map((i) => finding(u, i, false));
   const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true));
-  const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component);
+  const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component, withNotes(r));
   const id = snapshotUnitId(u);
   let snap: CheckUnitResult;
   if (!ctx.compare) {

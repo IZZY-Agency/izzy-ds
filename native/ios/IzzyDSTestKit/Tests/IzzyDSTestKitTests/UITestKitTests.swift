@@ -5,8 +5,8 @@ import XCTest
 @testable import IzzyDSUITestKit
 
 // test input: every frame, identifier and label below is made up for the test.
-private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false, inMarkedControl: Bool = false, inSystemBar: Bool = false) -> ElementInfo {
-    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl, inMarkedControl: inMarkedControl, inSystemBar: inSystemBar)
+private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false, markedContainer: MarkedContainer? = nil, inSystemBar: Bool = false) -> ElementInfo {
+    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl, markedContainer: markedContainer, inSystemBar: inSystemBar)
 }
 
 @Suite struct TargetSize {
@@ -84,22 +84,61 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
 }
 
 // A SwiftUI TextField's frame is its line of text, whatever frame it is given: a text-entry element inside a marked
-// `ds.control.` container is judged through that container, which is checked like any marked element.
+// `ds.control.` container is judged through that container, which is checked like any marked element. Only that field's
+// own target counts: the container is enabled, can be hit and holds no other text-entry element.
 @Suite struct MarkedTextEntry {
+    private func box(_ height: CGFloat = 44, enabled: Bool = true, entries: Int = 1) -> MarkedContainer {
+        MarkedContainer(identifier: "ds.control.test-input-field", frame: CGRect(x: 0, y: 0, width: 334, height: height), isEnabled: enabled, textEntries: entries)
+    }
+
+    @Test func aFieldJudgedThroughItsContainerIsSaid() {
+        var notes: [String] = [], asked: [MarkedContainer] = []
+        let issues = targetSizeIssues([info(.textField, 334, 22, label: "test input", markedContainer: box())], minTarget: 44,
+                                      isHittable: { asked.append($0); return true }, note: { notes.append($0) })
+        #expect(issues.isEmpty)
+        #expect(asked == [box()])
+        #expect(notes == ["the 44 pt target of textField:test input (334×22 pt) was judged through its container ds.control.test-input-field (334×44 pt)"])
+    }
+
+    @Test func aFieldInAContainerThatIsNotItsTargetIsJudgedItself() {
+        func judged(_ field: ElementInfo, hittable: Bool) -> [String] {
+            var notes: [String] = []
+            let issues = targetSizeIssues([field], minTarget: 44, isHittable: { _ in hittable }, note: { notes.append($0) })
+            return issues.map(\.element) + notes
+        }
+        let field = { info(.textField, 334, 22, id: "test-input", markedContainer: $0) }
+        #expect(judged(field(box()), hittable: false) == ["test-input"])
+        #expect(judged(field(box(enabled: false)), hittable: true) == ["test-input"])
+        #expect(judged(field(box(entries: 2)), hittable: true) == ["test-input"])
+        #expect(judged(info(.textField, 334, 22, id: "ds.control.test-input", markedContainer: box()), hittable: true) == ["ds.control.test-input"])
+    }
+
+    @Test func aFieldLargeEnoughItselfNeedsNoContainer() {
+        var asked = 0, notes: [String] = []
+        let issues = targetSizeIssues([info(.textField, 334, 44, markedContainer: box())], minTarget: 44,
+                                      isHittable: { _ in asked += 1; return true }, note: { notes.append($0) })
+        #expect(issues.isEmpty && notes.isEmpty && asked == 0)
+    }
+
+    // Fails closed: a caller that cannot say whether the container can be hit gets the field's own check.
+    @Test func withoutAnAnswerAboutTheContainerTheFieldIsJudgedItself() {
+        #expect(targetSizeIssues([info(.textField, 334, 22, id: "test-input", markedContainer: box())], minTarget: 44).map(\.element) == ["test-input"])
+    }
+
     @Test(arguments: [XCUIElement.ElementType.textField, .secureTextField, .searchField])
     func aFieldInALargeEnoughMarkedContainerPasses(type: XCUIElement.ElementType) {
         let issues = targetSizeIssues([
             info(.other, 334, 44, id: "ds.control.test-input-field"),
-            info(type, 334, 22, inMarkedControl: true),
-        ], minTarget: 44)
+            info(type, 334, 22, markedContainer: box()),
+        ], minTarget: 44, isHittable: { _ in true })
         #expect(issues.isEmpty)
     }
 
     @Test func aTooSmallMarkedContainerIsReportedNotItsField() {
         let issues = targetSizeIssues([
             info(.other, 334, 30, id: "ds.control.test-input-field"),
-            info(.textField, 334, 22, inMarkedControl: true),
-        ], minTarget: 44)
+            info(.textField, 334, 22, markedContainer: box(30)),
+        ], minTarget: 44, isHittable: { _ in true })
         #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "334×30 pt is under 44×44 pt", element: "ds.control.test-input-field")])
     }
 
@@ -111,8 +150,8 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
     @Test func aButtonInAMarkedContainerIsStillChecked() {
         let issues = targetSizeIssues([
             info(.other, 334, 44, id: "ds.control.test-input-field"),
-            info(.button, 20, 20, id: "test-input-clear", inMarkedControl: true),
-        ], minTarget: 44)
+            info(.button, 20, 20, id: "test-input-clear", markedContainer: box()),
+        ], minTarget: 44, isHittable: { _ in true })
         #expect(issues.map(\.element) == ["test-input-clear"])
     }
 }
@@ -163,17 +202,18 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     let identifier: String
     let label: String
     let frame: CGRect
+    let isEnabled: Bool
     let children: [any XCUIElementSnapshot]
-    init(_ type: XCUIElement.ElementType, id: String = "", label: String = "", size: CGFloat = 20, at origin: CGPoint = .zero, _ children: [FakeSnapshot] = []) {
+    init(_ type: XCUIElement.ElementType, id: String = "", label: String = "", size: CGFloat = 20, at origin: CGPoint = .zero, enabled: Bool = true, _ children: [FakeSnapshot] = []) {
         self.elementType = type
         self.identifier = id
         self.label = label
         self.frame = CGRect(origin: origin, size: CGSize(width: size, height: size))
+        self.isEnabled = enabled
         self.children = children
     }
     var value: Any? { nil }
     var title: String { "" }
-    var isEnabled: Bool { true }
     var horizontalSizeClass: XCUIElement.SizeClass { .unspecified }
     var verticalSizeClass: XCUIElement.SizeClass { .unspecified }
     var placeholderValue: String? { nil }
@@ -205,8 +245,21 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
             FakeSnapshot(.textField, id: "test-input-c"),
         ])
         let infos = elementInfos(tree)
-        #expect(infos.map(\.inMarkedControl) == [false, false, true, true, false])
-        #expect(targetSizeIssues(infos, minTarget: 44).map(\.element) == ["test-input-c"])
+        let box = MarkedContainer(identifier: "ds.control.test-input-field", frame: CGRect(x: 0, y: 0, width: 44, height: 44), isEnabled: true, textEntries: 1)
+        #expect(infos.map(\.markedContainer) == [nil, nil, box, box, nil])
+        #expect(targetSizeIssues(infos, minTarget: 44, isHittable: { $0 == box }).map(\.element) == ["test-input-c"])
+    }
+
+    @Test @MainActor func theInnermostMarkedContainerCounts() {
+        let tree = FakeSnapshot(.other, id: "ds.control.test-input-form", size: 400, [
+            FakeSnapshot(.other, id: "ds.control.test-input-box", size: 30, enabled: false, [
+                FakeSnapshot(.other, [FakeSnapshot(.textField), FakeSnapshot(.secureTextField), FakeSnapshot(.searchField), FakeSnapshot(.button)]),
+            ]),
+            FakeSnapshot(.textField),
+        ])
+        let form = MarkedContainer(identifier: "ds.control.test-input-form", frame: CGRect(x: 0, y: 0, width: 400, height: 400), isEnabled: true, textEntries: 4)
+        let box = MarkedContainer(identifier: "ds.control.test-input-box", frame: CGRect(x: 0, y: 0, width: 30, height: 30), isEnabled: false, textEntries: 3)
+        #expect(elementInfos(tree).map(\.markedContainer) == [nil, form, box, box, box, box, box, form])
     }
 
     @Test @MainActor func everySystemControlTypeExemptsItsDescendants() {

@@ -1,5 +1,21 @@
 import XCTest
 
+/// A container the app marks as a control's target: an element whose identifier starts with `ds.control.`.
+public struct MarkedContainer: Sendable, Equatable {
+    public let identifier: String
+    public let frame: CGRect
+    public let isEnabled: Bool
+    /// How many text-entry elements (`textEntryTypes`) lie anywhere inside it.
+    public let textEntries: Int
+
+    public init(identifier: String, frame: CGRect, isEnabled: Bool, textEntries: Int) {
+        self.identifier = identifier
+        self.frame = frame
+        self.isEnabled = isEnabled
+        self.textEntries = textEntries
+    }
+}
+
 /// One element of `app.snapshot()`'s tree. A snapshot carries no accessibility traits
 /// (`XCUIElementAttributes.h`), so button-trait elements are known by the `.button` type XCUITest reports.
 public struct ElementInfo: Sendable, Equatable {
@@ -9,21 +25,21 @@ public struct ElementInfo: Sendable, Equatable {
     public let frame: CGRect
     /// True when an ancestor is a stock system control whose hit area the system manages.
     public let inSystemControl: Bool
-    /// True when an ancestor's identifier starts with `ds.control.`: a container the app marks as the control's target.
-    public let inMarkedControl: Bool
+    /// The innermost ancestor whose identifier starts with `ds.control.`, if there is one.
+    public let markedContainer: MarkedContainer?
     /// True when an ancestor is a navigation bar, toolbar or tab bar (`systemBarTypes`): the system's own bar.
     public let inSystemBar: Bool
 
     public init(
         elementType: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, inSystemControl: Bool,
-        inMarkedControl: Bool = false, inSystemBar: Bool = false
+        markedContainer: MarkedContainer? = nil, inSystemBar: Bool = false
     ) {
         self.elementType = elementType
         self.identifier = identifier
         self.label = label
         self.frame = frame
         self.inSystemControl = inSystemControl
-        self.inMarkedControl = inMarkedControl
+        self.markedContainer = markedContainer
         self.inSystemBar = inSystemBar
     }
 }
@@ -43,25 +59,33 @@ let systemBarTypes: Set<XCUIElement.ElementType> = [.navigationBar, .toolbar, .t
 @MainActor
 public func elementInfos(_ root: any XCUIElementSnapshot) -> [ElementInfo] {
     var out: [ElementInfo] = []
-    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool, inMarkedControl: Bool, inSystemBar: Bool) {
+    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool, markedContainer: MarkedContainer?, inSystemBar: Bool) {
         out.append(ElementInfo(
             elementType: node.elementType,
             identifier: node.identifier,
             label: node.label,
             frame: node.frame,
             inSystemControl: inSystemControl,
-            inMarkedControl: inMarkedControl,
+            markedContainer: markedContainer,
             inSystemBar: inSystemBar
         ))
         let belowSystem = inSystemControl || systemControlTypes.contains(node.elementType)
-        let belowMarked = inMarkedControl || node.identifier.hasPrefix(markedControlPrefix)
+        let belowMarked = node.identifier.hasPrefix(markedControlPrefix)
+            ? MarkedContainer(identifier: node.identifier, frame: node.frame, isEnabled: node.isEnabled, textEntries: textEntries(below: node))
+            : markedContainer
         let belowBar = inSystemBar || systemBarTypes.contains(node.elementType)
         for child in node.children {
-            visit(child, inSystemControl: belowSystem, inMarkedControl: belowMarked, inSystemBar: belowBar)
+            visit(child, inSystemControl: belowSystem, markedContainer: belowMarked, inSystemBar: belowBar)
         }
     }
-    visit(root, inSystemControl: false, inMarkedControl: false, inSystemBar: false)
+    visit(root, inSystemControl: false, markedContainer: nil, inSystemBar: false)
     return out
+}
+
+/// How many text-entry elements lie below `node`.
+@MainActor
+private func textEntries(below node: any XCUIElementSnapshot) -> Int {
+    node.children.reduce(0) { $0 + (textEntryTypes.contains($1.elementType) ? 1 : 0) + textEntries(below: $1) }
 }
 
 /// Whether the element an audit issue names lies inside a system bar. XCUITest gives an element no parent

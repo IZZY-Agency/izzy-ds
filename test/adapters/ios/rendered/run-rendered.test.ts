@@ -53,7 +53,7 @@ interface Setup {
 
 /** A unit the runner ran cleanly (test input, the shape of Fixtures/run-report.json). */
 const ranClean = (u: RunPlan['units'][number]): UnitReport => ({
-  id: u.id, status: 'ran', audits: u.expectedCanvas.includes('|size=large|') ? ALL7 : ALL7.filter((a) => a !== 'dynamic-type'), issues: [], snapshot: 'compared', launches: 1,
+  id: u.id, status: 'ran', audits: u.expectedCanvas.includes('|size=large|') ? ALL7 : ALL7.filter((a) => a !== 'dynamic-type'), issues: [], snapshot: 'compared', launches: 1, notes: [],
 });
 const writeReport = (plan: RunPlan, units: UnitReport[]) => writeFileSync(plan.reportPath, `${JSON.stringify({ version: 1, units })}\n`);
 const summaryOf = (over: (s: Record<string, unknown>) => void) => () => {
