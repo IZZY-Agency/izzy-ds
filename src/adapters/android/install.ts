@@ -18,13 +18,14 @@ import { loadCompat } from '../../core/compat.js';
 import { kotlinIdentifier, xmlAttr } from '../../core/escape.js';
 import { packageRoot } from '../../core/package-root.js';
 import { literalGlobPrefix } from '../../core/glob.js';
+import { inConfig, yours, type RefusedOption } from '../../core/option-refusal.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { InstallContext, PlanStep } from '../../core/seams.js';
 import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
 import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from './install-gradle.js';
-import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, moduleCandidates, ROBORAZZI_ID, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, versionProblems, type Request } from './install-project.js';
+import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, versionProblems, type Request } from './install-project.js';
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
 import { attrsOf, childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
@@ -241,6 +242,25 @@ async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: strin
 
 const ctxPlannedSources = (files: ProjectFiles, moduleDir: string, sourceSets: readonly string[]): string[] => sourceRoots(sourceSets).flatMap((r) => files.plannedUnder(join(moduleDir, r))).filter((p) => /\.(kt|java)$/.test(p));
 
+// Review codex-1 #2: another Gradle build's folder is a gradleRoot a retry can run with only where a project that build
+// includes applies com.android.application; a build izzy-ds can't read, or one with no app in it (a convention plugins'
+// build-logic), is not offered.
+async function holdsApp(files: ProjectFiles, dir: string): Promise<boolean> {
+  try {
+    const settings = await settingsIn(files, dir);
+    const text = settings === null ? null : await files.text(settings);
+    if (settings === null || text === null) return false;
+    const tokens = lexOrRefuse(settings, text, 'none');
+    const membership = settingsMembership(settings, tokens, dir);
+    if (membership.modules === null) return false;
+    const scanned = await scanProject(files, dir, libsUnreadable(settings, tokens) === null);
+    return moduleCandidates(scanned.files, dir, membership.modules).length > 0;
+  } catch (e) {
+    if (e instanceof AndroidInstallError) return false;
+    throw e;
+  }
+}
+
 /** The Android install steps for `ctx.config` (see the header). Reads, never writes. */
 export async function androidInstallSteps(ctx: InstallContext, kitDir = path.join(packageRoot(), 'native-dist/android/kit')): Promise<PlanStep[]> {
   const { root, config } = ctx;
@@ -254,7 +274,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const settingsFile = await settingsIn(files, gradleRoot);
   if (settingsFile === null) {
     for (const name of SETTINGS_NAMES) await refuseLinks(root, join(gradleRoot, name));
-    throw new AndroidInstallError(gradleRoot, `${gradleRoot} has no settings.gradle(.kts), so it is not a Gradle root. Set platforms.android.options.gradleRoot in .izzy-ds/config.json to the folder that holds it.`);
+    throw new AndroidInstallError(gradleRoot, (d) => `${gradleRoot} has no settings.gradle(.kts), so it is not a Gradle root. Set platforms.android.options.gradleRoot${inConfig(d)} to the folder that holds it.`, yours('gradleRoot', 'folder', ROOT_MEANS));
   }
   const settingsText = (await files.text(settingsFile))!;
   // the Gradle command the `next` lines print: the root's wrapper when it has one, else an installed Gradle
@@ -268,36 +288,53 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const scan = await scanProject(files, gradleRoot, libsWhy === null);
   const scanned = scan.files;
   const libsNote = libsWhy === null ? '' : ` (${libsWhy}, so izzy-ds does not read gradle/libs.versions.toml)`;
+  // review codex-1 #2: the module a retry names is an app module izzy-ds identified (the first, where it found several),
+  // else the developer's to choose, never ":app" or the first include whatever it is
+  const includes = membership.modules === null ? [] : [...membership.modules.keys()];
+  const chooseModule = yours('module', 'module', `the Gradle path of the app module${includes.length === 0 ? '' : `, one of the projects ${settingsFile} includes (${includes.join(', ')})`}`);
+  const appModule = (): RefusedOption => {
+    if (membership.modules === null) return chooseModule;
+    const found = moduleCandidates(scanned, gradleRoot, membership.modules);
+    return found.length === 0 ? chooseModule : { key: 'module', example: found[0]!.module };
+  };
 
   // the module: one the settings include, by option or by what its build file applies
   let module = opts.module;
   if (!Object.hasOwn(raw, 'module')) {
     if (membership.unread !== null) {
-      throw new AndroidInstallError(settingsFile, `${membership.unread}, so izzy-ds cannot tell which projects the build has. Set platforms.android.options.module in .izzy-ds/config.json to the app module (for example ":app"); its build file must be where Gradle looks by default, and the settings must say nothing else about it.`);
+      throw new AndroidInstallError(settingsFile, (d) => `${membership.unread}, so izzy-ds cannot tell which projects the build has. Set platforms.android.options.module${inConfig(d)} to the app module (for example ":app"); its build file must be where Gradle looks by default, and the settings must say nothing else about it.`, chooseModule);
     }
     const included = [buildFileIn(scanned, gradleRoot), ...[...membership.modules!.values()].map((dir) => buildFileIn(scanned, dir))].filter((f) => f !== undefined);
     const unreadIncluded = included.filter((f) => f.lexError !== null);
     if (unreadIncluded.length > 0) {
-      throw new AndroidInstallError(unreadIncluded[0]!.rel, `${unreadIncluded.map((f) => `${f.rel}, ${f.lexError}`).join('; ')}: izzy-ds cannot read ${unreadIncluded.length === 1 ? 'this build file' : 'these build files'} of a project that ${settingsFile} includes, so it cannot tell whether ${unreadIncluded.length === 1 ? 'that project is' : 'those projects are'} the app. Set platforms.android.options.module in .izzy-ds/config.json to the app module (for example ":app").`);
+      throw new AndroidInstallError(unreadIncluded[0]!.rel, (d) => `${unreadIncluded.map((f) => `${f.rel}, ${f.lexError}`).join('; ')}: izzy-ds cannot read ${unreadIncluded.length === 1 ? 'this build file' : 'these build files'} of a project that ${settingsFile} includes, so it cannot tell whether ${unreadIncluded.length === 1 ? 'that project is' : 'those projects are'} the app. Set platforms.android.options.module${inConfig(d)} to the app module (for example ":app").`, chooseModule);
     }
     // a request with apply false never makes its project an app, resolved or not
     const aliases = included.flatMap((f) => f.unresolved.filter((u) => !u.applyFalse));
     if (aliases.length > 0) {
-      throw new AndroidInstallError(aliases[0]!.file, `${aliases.map((u) => `${u.file}, line ${u.line} applies the plugin alias ${u.expr}`).join('; ')}: izzy-ds cannot resolve it${libsNote}, so it cannot tell which module is the app. Set platforms.android.options.module in .izzy-ds/config.json (for example ":app").`);
+      throw new AndroidInstallError(aliases[0]!.file, (d) => `${aliases.map((u) => `${u.file}, line ${u.line} applies the plugin alias ${u.expr}`).join('; ')}: izzy-ds cannot resolve it${libsNote}, so it cannot tell which module is the app. Set platforms.android.options.module${inConfig(d)} (for example ":app").`, chooseModule);
     }
     const found = moduleCandidates(scanned, gradleRoot, membership.modules!);
     if (found.length !== 1) {
-      const others = found.length === 0 && scan.otherBuilds.length > 0 ? ` ${scan.otherBuilds.join(', ')} ${scan.otherBuilds.length === 1 ? 'is the settings file' : 'are the settings files'} of another Gradle build, which ${settingsFile} does not include: if the app is there, set platforms.android.options.gradleRoot in .izzy-ds/config.json to its folder.` : '';
-      throw new AndroidInstallError(gradleRoot, `${found.length === 0 ? `no project that ${settingsFile} includes applies com.android.application` : `${found.length} projects that ${settingsFile} includes apply com.android.application (${found.map((m) => m.module).join(', ')})`}. izzy-ds installs into one module and does not guess: set platforms.android.options.module in .izzy-ds/config.json (for example ":app").${others}`);
+      const others = (d: boolean) => found.length === 0 && scan.otherBuilds.length > 0 ? ` ${scan.otherBuilds.join(', ')} ${scan.otherBuilds.length === 1 ? 'is the settings file' : 'are the settings files'} of another Gradle build, which ${settingsFile} does not include: if the app is there, set platforms.android.options.gradleRoot${inConfig(d)} to its folder.` : '';
+      // review codex-1 #2: with no app module here and one other build that holds one, the retry points the install there
+      const otherDirs: string[] = [];
+      for (const f of found.length === 0 ? scan.otherBuilds : []) if (await holdsApp(files, path.posix.dirname(f))) otherDirs.push(path.posix.dirname(f));
+      const option: RefusedOption =
+        found.length > 0 ? { key: 'module', example: found[0]!.module }
+        : otherDirs.length === 1 ? { key: 'gradleRoot', example: otherDirs[0]! }
+        : otherDirs.length > 1 ? yours('gradleRoot', 'folder', `${ROOT_MEANS} that holds the app: one of ${otherDirs.join(', ')}, which each hold an app module`)
+        : chooseModule;
+      throw new AndroidInstallError(gradleRoot, (d) => `${found.length === 0 ? `no project that ${settingsFile} includes applies com.android.application` : `${found.length} projects that ${settingsFile} includes apply com.android.application (${found.map((m) => m.module).join(', ')})`}. izzy-ds installs into one module and does not guess: set platforms.android.options.module${inConfig(d)} (for example ":app").${others(d)}`, option);
     }
     module = found[0]!.module;
   }
   if (module === ':') {
     throw new AndroidInstallError(gradleRoot, `the app is the root project of ${gradleRoot}: the checks address a module as <module>:<task>, which the root project has no name for. Move the app into a module (for example :app) and run the install again.`);
   }
-  if (!MODULE_PATH.test(module)) throw new AndroidInstallError(gradleRoot, `platforms.android.options.module ${JSON.stringify(module)} is not a Gradle module path such as ":app" or ":apps:main".`);
+  if (!MODULE_PATH.test(module)) throw new AndroidInstallError(gradleRoot, `platforms.android.options.module ${JSON.stringify(module)} is not a Gradle module path such as ":app" or ":apps:main".`, appModule());
   if (membership.modules !== null && !membership.modules.has(module)) {
-    throw new AndroidInstallError(settingsFile, `platforms.android.options.module is ${module}, which ${settingsFile} does not include (its include statements name ${[...membership.modules.keys()].join(', ') || 'no project'}). Set the option to the app module, or include it in the settings.`);
+    throw new AndroidInstallError(settingsFile, `platforms.android.options.module is ${module}, which ${settingsFile} does not include (its include statements name ${[...membership.modules.keys()].join(', ') || 'no project'}). Set the option to the app module, or include it in the settings.`, appModule());
   }
   if (membership.unread !== null) {
     // the settings can't be read whole: the module option is taken only where Gradle's defaults are sure to hold for it
@@ -319,7 +356,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const listed = (await files.list(moduleDir)).filter((e) => !e.dir && (e.name === 'build.gradle.kts' || e.name === 'build.gradle')).map((e) => e.name);
   if (listed.length !== 1) {
     for (const name of ['build.gradle.kts', 'build.gradle']) await refuseLinks(root, join(moduleDir, name));
-    throw new AndroidInstallError(moduleDir, `${moduleDir} holds ${listed.length === 0 ? 'no build.gradle(.kts)' : 'both build.gradle and build.gradle.kts'}, so izzy-ds cannot tell which file Gradle reads for ${module}. Set platforms.android.options.module to the app module, and keep one build file in it.`);
+    throw new AndroidInstallError(moduleDir, `${moduleDir} holds ${listed.length === 0 ? 'no build.gradle(.kts)' : 'both build.gradle and build.gradle.kts'}, so izzy-ds cannot tell which file Gradle reads for ${module}. Set platforms.android.options.module to the app module, and keep one build file in it.`, appModule());
   }
   const moduleFile = join(moduleDir, listed[0]!);
   const moduleText = (await files.text(moduleFile))!;
@@ -331,14 +368,16 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   // the variant: proved from the module's file, or named by the option
   let variant = opts.variant;
   const variantNext: string[] = [];
+  const shaping = VARIANT_SHAPERS.flatMap((name) => mentions(moduleTokens, name).map((k) => ({ name, line: moduleTokens[k]!.line })));
+  // review codex-1 #3: "debug" is printed only where the build file shapes no variant, as the install then proves it
+  const chooseVariant = yours('variant', 'variant', `the debug variant of ${module} as Gradle lists it (debug, or <flavour>Debug for an app with flavours)`);
   if (Object.hasOwn(raw, 'variant')) {
     if (variant !== 'debug' && !/^[a-z][A-Za-z0-9]*Debug$/.test(variant)) {
-      throw new AndroidInstallError(moduleFile, `platforms.android.options.variant ${JSON.stringify(variant)} is not a debug variant: the kit's gallery, and the checks, run on "debug" or a flavour's "<flavour>Debug".`);
+      throw new AndroidInstallError(moduleFile, `platforms.android.options.variant ${JSON.stringify(variant)} is not a debug variant: the kit's gallery, and the checks, run on "debug" or a flavour's "<flavour>Debug".`, shaping.length === 0 ? { key: 'variant', example: 'debug' } : chooseVariant);
     }
   } else {
-    const shaping = VARIANT_SHAPERS.flatMap((name) => mentions(moduleTokens, name).map((k) => ({ name, line: moduleTokens[k]!.line })));
     if (shaping.length > 0) {
-      throw new AndroidInstallError(moduleFile, `${moduleFile}, line ${shaping[0]!.line} uses ${shaping[0]!.name}, which may add flavors, move the tests to another build type or turn variants off, so izzy-ds cannot tell which variant the checks run on. Set platforms.android.options.variant in .izzy-ds/config.json (for example "debug" or "freeDebug").`);
+      throw new AndroidInstallError(moduleFile, (d) => `${moduleFile}, line ${shaping[0]!.line} uses ${shaping[0]!.name}, which may add flavors, move the tests to another build type or turn variants off, so izzy-ds cannot tell which variant the checks run on. Set platforms.android.options.variant${inConfig(d)} (for example "debug" or "freeDebug").`, chooseVariant);
     }
     variant = 'debug';
   }

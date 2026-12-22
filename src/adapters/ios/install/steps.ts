@@ -24,6 +24,7 @@ import { IosToolError, resolveDeveloperDir } from '../toolchain.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
 import { IosInstallError } from './error.js';
+import { yours, type RefusedOption } from '../../../core/option-refusal.js';
 import { declaresRegistry, REGISTRY } from './registry.js';
 import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, manualStepsUnread, readPbx, resolveAppTarget, str, syncedMembership, type Pbx } from './pbxproj.js';
 import type { PlistDict } from './plist.js';
@@ -39,6 +40,17 @@ const STATES_FILE = 'IzzyGalleryStates.swift';
 const DESTINATION = 'generic/platform=iOS Simulator';
 
 type DerivedKeys = Pick<IosOptions, 'project' | 'scheme' | 'appTarget' | 'bundleId' | 'catalogBuilds' | 'snapshots'>;
+
+// Review codex-1 #4: what the developer puts in place of each placeholder a retry prints, for the options a refusal names
+const PROJECT_OPTION = yours('project', 'path', "the path of the app's Xcode project inside the repository", '.xcodeproj');
+const CHOOSE: Record<string, RefusedOption> = {
+  project: PROJECT_OPTION,
+  workspace: yours('workspace', 'workspace', "the path of the app's Xcode workspace inside the repository"),
+  scheme: yours('scheme', 'scheme', "the name of a shared scheme that builds the app's target"),
+  appTarget: yours('appTarget', 'target', "the name of the app's iOS application target"),
+  bundleId: yours('bundleId', 'bundle-id', "the app's bundle identifier, reverse-DNS (letters, digits and \"-\" between dots)"),
+  snapshots: yours('snapshots', 'folder', 'the folder in the repository that holds the reference images'),
+};
 type Patch = Extract<PlanStep, { kind: 'set-platform-config' }>['patch'];
 type ListKey = 'source' | 'generated' | 'galleries' | 'translations';
 
@@ -66,7 +78,7 @@ async function readText(root: string, rel: string, maxBytes: number, advice: str
 async function findProjects(root: string): Promise<string[]> {
   const links: string[] = [];
   const files = await expandRepoGlobs(root, ['**/*.xcodeproj', '**/*.xcodeproj/project.pbxproj'], [], { skipNames: SKIP, links });
-  if (links.length > 0) throw new IosInstallError(links[0], `is a link; izzy-ds reads only a project inside the repository that is not reached through a link: set ${OPT}.project to the app's project`);
+  if (links.length > 0) throw new IosInstallError(links[0], `is a link; izzy-ds reads only a project inside the repository that is not reached through a link: set ${OPT}.project to the app's project`, PROJECT_OPTION);
   return files.filter((f) => f.endsWith('.xcodeproj/project.pbxproj')).map((f) => f.slice(0, -'/project.pbxproj'.length));
 }
 
@@ -75,7 +87,7 @@ async function readProject(root: string, project: string, byHand: string): Promi
   await refuseLinks(root, `${project}/project.pbxproj`, advice);
   const file = `${project}/project.pbxproj`;
   const text = await readText(root, file, MAX_PBXPROJ_BYTES, advice);
-  if (text === null) throw new IosInstallError(file, `is missing; ${advice}`);
+  if (text === null) throw new IosInstallError(file, `is missing; ${advice}`, PROJECT_OPTION); // review codex-1 #7
   try {
     return readPbx(text, file);
   } catch (err) {
@@ -160,6 +172,9 @@ async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: Pli
   throw new IosInstallError(undefined, `the target ${appTarget} of ${pbx.file} has ${what}, so izzy-ds can't tell the app's entry file; in it, ${BY_HAND}`);
 }
 
+// Issue #143: the shared schemes are read whether or not platforms.ios.options.scheme is set (a set scheme is checked
+// against them too), so a scheme file izzy-ds can't read is never settled by that option
+const SCHEME_FILES = `izzy-ds reads every shared scheme of the project, with ${OPT}.scheme set or not`;
 const SCHEME_PARSER = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', parseAttributeValue: false, parseTagValue: false, isArray: (name) => name === 'BuildActionEntry' });
 
 /**
@@ -173,14 +188,14 @@ async function sharedSchemes(root: string, project: string): Promise<{ name: str
     names = (await readdir(await resolveInside(root, dir), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith('.xcscheme')).map((e) => e.name).sort();
   } catch (err) {
     if (isMissing(err)) return [];
-    throw new IosInstallError(dir, `can't be read (${(err as Error).message}); set ${OPT}.scheme by hand`);
+    throw new IosInstallError(dir, `can't be read (${(err as Error).message}); make it readable, then plan again: ${SCHEME_FILES}`);
   }
   const container = `container:${path.posix.basename(project)}`;
   const out: { name: string; builds: Set<string> }[] = [];
   for (const file of names) {
     const rel = `${dir}/${file}`;
-    const text = await readText(root, rel, MAX_TEXT_BYTES, `set ${OPT}.scheme by hand`);
-    const unreadable = (why: string) => new IosInstallError(rel, `is not a scheme izzy-ds can read (${why}); set ${OPT}.scheme by hand`);
+    const text = await readText(root, rel, MAX_TEXT_BYTES, `repair it in Xcode or remove it, then plan again: ${SCHEME_FILES}`);
+    const unreadable = (why: string) => new IosInstallError(rel, `is not a scheme izzy-ds can read (${why}); repair it in Xcode or remove it, then plan again: ${SCHEME_FILES}`);
     // Review L08: the parser takes XML its validator refuses (a scheme cut short in a merge parses to one that builds
     // nothing), so the file is validated, and must hold a Scheme element, before its build entries are read
     const valid = XMLValidator.validate(text ?? '');
@@ -202,7 +217,10 @@ async function sharedSchemes(root: string, project: string): Promise<{ name: str
   return out;
 }
 
-const refuse = (key: string, why: string) => new IosInstallError(undefined, `${why}: set ${OPT}.${key} by hand`);
+// "by hand" is the config's to edit: a first setup has none yet, and planSetup prints the command with --option (issue #143)
+// `option` is a value verified for this project, or the developer's to choose (review codex-1 #4)
+const refuse = (why: string, option: RefusedOption) => new IosInstallError(undefined, (d) => `${why}: set ${OPT}.${option.key}${d ? ' by hand' : ''}`, option);
+const verified = (key: string, example: string): RefusedOption => ({ key, example });
 /**
  * Review L05: the names the plan's xcodebuild command carries (the project, the workspace, the scheme) hold no character a
  * reader can't see or tell from a space, so the developer reads the command they approve; the run allowlist refuses them
@@ -213,7 +231,7 @@ function refuseInvisible(key: 'project' | 'workspace' | 'scheme', value: string 
   if (code === undefined) return;
   const fix = key === 'scheme' ? 'rename the scheme in Xcode' : `rename the ${key} (or the folder that holds it)`;
   throw new IosInstallError(undefined, `the ${key} ${JSON.stringify(value)} holds ${code}, a character a reader can't see or tell from a space: ` +
-    `${fix}, or set ${OPT}.${key} to a name without it, then plan again`);
+    `${fix}, or set ${OPT}.${key} to a name without it, then plan again`, CHOOSE[key]);
 }
 
 /**
@@ -240,7 +258,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
       if (iosAppTargets(pbx).length > 0) found.push({ project: p, pbx });
     }
     if (found.length !== 1) {
-      throw refuse('project', found.length === 0 ? 'no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target' : `several Xcode projects have an iOS application target (${found.map((f) => f.project).join(', ')})`);
+      throw refuse(found.length === 0 ? 'no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target' : `several Xcode projects have an iOS application target (${found.map((f) => f.project).join(', ')})`, found.length === 0 ? PROJECT_OPTION : verified('project', found[0]!.project));
     }
     project = found[0]!.project;
   }
@@ -253,26 +271,28 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   const schemes = await sharedSchemes(root, project);
   const building = schemes.filter((sc) => sc.builds.has(appTargetId)).map((sc) => sc.name);
   let scheme = text('scheme');
+  // a scheme that builds the target, or one the developer makes: no shared scheme does
+  const buildingScheme = building.length > 0 ? verified('scheme', building[0]!) : yours('scheme', 'scheme', `the name of a shared scheme of ${project} that builds the target ${appTarget} (make one in Xcode's Manage Schemes, with Shared ticked, if none does)`);
   if (scheme === undefined) {
-    if (building.length > 1) throw refuse('scheme', `several shared schemes of ${project} build the target ${appTarget} (${building.join(', ')})`);
+    if (building.length > 1) throw refuse(`several shared schemes of ${project} build the target ${appTarget} (${building.join(', ')})`, buildingScheme);
     scheme = building[0] ?? appTarget;
     // review L07: the fallback is the scheme Xcode makes for the target, unless a shared scheme of that name builds another
     const taken = building.length === 0 ? schemes.find((sc) => sc.name === scheme) : undefined;
     if (taken !== undefined) {
-      throw refuse('scheme', `no shared scheme of ${project} builds the target ${appTarget}, and the shared scheme ${JSON.stringify(scheme)} does not build the target ${appTarget}, so it is not the scheme Xcode would make for it`);
+      throw refuse(`no shared scheme of ${project} builds the target ${appTarget}, and the shared scheme ${JSON.stringify(scheme)} does not build the target ${appTarget}, so it is not the scheme Xcode would make for it`, buildingScheme);
     }
   } else {
     const named = schemes.find((sc) => sc.name === scheme);
-    if (named !== undefined && !named.builds.has(appTargetId)) throw refuse('scheme', `the shared scheme ${JSON.stringify(scheme)} of ${project} does not build the target ${appTarget}`);
+    if (named !== undefined && !named.builds.has(appTargetId)) throw refuse(`the shared scheme ${JSON.stringify(scheme)} of ${project} does not build the target ${appTarget}`, buildingScheme);
   }
   refuseInvisible('scheme', scheme);
   if (!operand.safeParse(scheme).success) {
-    throw refuse('scheme', `the scheme ${JSON.stringify(scheme)} can't be passed to xcodebuild (it starts with "-" or holds a control character)`);
+    throw refuse(`the scheme ${JSON.stringify(scheme)} can't be passed to xcodebuild (it starts with "-" or holds a control character)`, buildingScheme);
   }
   let bundleId = text('bundleId');
   if (bundleId === undefined) {
     const id = str(debugSettings(pbx, target), 'PRODUCT_BUNDLE_IDENTIFIER');
-    if (id === undefined || id.includes('$(')) throw refuse('bundleId', id === undefined ? `the target ${appTarget} has no Debug PRODUCT_BUNDLE_IDENTIFIER` : `the target ${appTarget}'s Debug PRODUCT_BUNDLE_IDENTIFIER ${JSON.stringify(id)} is built from a build setting`);
+    if (id === undefined || id.includes('$(')) throw refuse(id === undefined ? `the target ${appTarget} has no Debug PRODUCT_BUNDLE_IDENTIFIER` : `the target ${appTarget}'s Debug PRODUCT_BUNDLE_IDENTIFIER ${JSON.stringify(id)} is built from a build setting`, CHOOSE.bundleId!);
     bundleId = id;
   }
   const projectDir = path.posix.dirname(project);
@@ -302,7 +322,9 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     const check = iosOptionsSchema.safeParse(merged);
     if (!check.success) {
       const issue = check.error.issues[0]!;
-      throw new IosInstallError(undefined, `${OPT}.${issue.path.join('.')}: ${issue.message}; set it by hand`);
+      // review codex-1 #7: a derived value the schema refuses is settled by giving that key, worded for a first setup too
+      const option = issue.path.length === 1 ? CHOOSE[String(issue.path[0])] : undefined;
+      throw new IosInstallError(undefined, (d) => `${OPT}.${issue.path.join('.')}: ${issue.message}; set it${d || option === undefined ? ' by hand' : ''}`, option);
     }
     patch.options = merged;
   }

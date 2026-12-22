@@ -41,6 +41,7 @@ import { assertRepoTop } from '../../lifecycle/repo-top.js';
 import { A11Y_LEVELS } from '../../lifecycle/scaffold-flags.js';
 import { ADOPT_PHASES, flagOf, phasesTaking, proposalRoute, setupLine } from '../../lifecycle/adopt/phases.js';
 import { defaultPrefix, planSetup } from '../../lifecycle/setup.js';
+import { collectOption, OPTION_FLAG, OPTION_HELP } from '../../lifecycle/option-flags.js';
 import { findWebPackageDirs } from '../../adapters/web/project.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
@@ -64,6 +65,7 @@ export interface AdoptCliOptions {
   prefix?: string;
   owners?: string;
   outputs?: string;
+  option?: string[]; // --option, any number of times (issue #143)
 }
 export interface AdoptDeps {
   adapters?: readonly Adapter[];
@@ -226,6 +228,7 @@ async function setupPlan(root: string, io: CommandIO, opts: AdoptCliOptions, ada
       ...(opts.agents !== undefined ? { agents: listOf('--agents', opts.agents, AGENTS) } : {}),
       ...(opts.platforms !== undefined ? { platforms: listOf('--platforms', opts.platforms, PLATFORMS) } : {}),
       ...(opts.packageDir !== undefined ? { packageDir: opts.packageDir } : {}),
+      ...(opts.option !== undefined ? { options: opts.option } : {}),
     },
     { adapters, ...(deps.git ? { git: deps.git } : {}), ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}), env: io.env },
   );
@@ -333,6 +336,7 @@ export function register(program: Command): void {
     .option('--prefix <prefix>', `${phasesTaking('prefix')}: the token prefix (default: from package.json's name)`)
     .option('--owners <list>', `${phasesTaking('owners')}: CODEOWNERS owners (@user, @org/team or an email), comma-separated`)
     .option('--outputs <list>', `${phasesTaking('outputs')}: extra platforms to build token outputs for`)
+    .option(OPTION_FLAG, `${phasesTaking('option')}, ${OPTION_HELP}`, collectOption)
     .exitOverride(exitCodeTwo)
     .action(async (opts: AdoptCliOptions, command: Command) => {
       const rootOption = (command.optsWithGlobals() as { root?: string }).root;
