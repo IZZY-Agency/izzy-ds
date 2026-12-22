@@ -51,7 +51,8 @@
         "appTarget": "IzzyExample",
         "bundleId": "agency.izzy.example",
         "catalogBuilds": [{ "scheme": "IzzyExample", "destination": "generic/platform=iOS Simulator" }],
-        "snapshots": "ios/IzzyDSSnapshots"
+        "snapshots": "ios/IzzyDSSnapshots",
+        "timeouts": { "buildMinutes": 10, "testMinutes": 38 }
       }
     }
   },

@@ -12,7 +12,7 @@ concurrency:
 jobs:
   ios:
     runs-on: xcode-27
-    timeout-minutes: 80
+    timeout-minutes: 48
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
@@ -26,5 +26,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
         working-directory: web
-      - run: swift package --package-path .izzy-ds/ios/tools resolve
+      - name: Resolve the pinned SwiftLint (izzy-ds tools package)
+        run: swift package --package-path .izzy-ds/ios/tools resolve
+      - name: Check out the app's pinned Swift packages for the String Catalog check
+        run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
       - run: ./web/node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios
