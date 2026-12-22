@@ -40,6 +40,21 @@ export function snapshotUnitId(u: PlannedUnit): string {
   return renderedUnitId('ios', u.component, u.state, u.config, SNAPSHOT);
 }
 
+/**
+ * The component unit's findings. An element the runner could not name (it no longer resolves) comes as "", and `check`
+ * drops every finding of a unit in which two have one id, so from the second of a rule on they get a name of their own:
+ * their order in the report and the audit's message. The first keeps none, so `check` still refuses to accept it into a baseline.
+ */
+function componentFindings(u: PlannedUnit, issues: Issue[]): Finding[] {
+  const unnamed = new Map<string, number>();
+  return issues.filter((i) => !isSnap(i)).map((i) => {
+    if (i.element !== '') return finding(u, i, false);
+    const n = (unnamed.get(i.rule) ?? 0) + 1;
+    unnamed.set(i.rule, n);
+    return finding(u, n === 1 ? i : { ...i, element: `unnamed element ${n}: ${i.message}` }, false);
+  });
+}
+
 function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
   const render: NonNullable<Finding['render']> = snapshot
     ? { component: u.component, state: u.state, config: u.config, element: SNAPSHOT, check: SNAPSHOT }
@@ -77,7 +92,7 @@ function erredUnits(u: PlannedUnit, r: UnitReport, detail: string): CheckUnitRes
   const text = bad === undefined ? detail : `${detail}; ${notOurRule(bad)}`;
   const known = r.issues.filter((i) => RULE.test(i.rule));
   return [
-    result(u.id, 'error', known.filter((i) => !isSnap(i)).map((i) => finding(u, i, false)), withNotes(r, text)),
+    result(u.id, 'error', componentFindings(u, known), withNotes(r, text)),
     result(snapshotUnitId(u), 'error', known.filter(isSnap).map((i) => finding(u, i, true)), text),
   ];
 }
@@ -87,7 +102,7 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
   if (bad !== undefined) return bothError(u, notOurRule(bad));
   const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
   if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
-  const component = r.issues.filter((i) => !isSnap(i)).map((i) => finding(u, i, false));
+  const component = componentFindings(u, r.issues);
   const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true));
   const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component, withNotes(r));
   const id = snapshotUnitId(u);
