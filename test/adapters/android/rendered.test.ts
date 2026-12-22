@@ -508,14 +508,13 @@ describe('runAndroidRendered', () => {
   // The NOT_RUN ruling (Task 22): one a11y unit judged with the given ATF results, in CI (emulator) and locally (JVM)
   const judged = async (a11y: AtfResult[], failOn: 'error' | 'warning' = 'warning') => {
     const pick = (u: Unit) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y } } : u);
-    const out: Record<'ci' | 'local', CheckUnitResult> = {} as never;
-    for (const [where, env] of [['ci', CI], ['local', LOCAL]] as const) {
+    const [ci, local] = await Promise.all([CI, LOCAL].map(async (env) => {
       const root = project();
       const units = fullUnits('pr');
       const f = fakeRunner(root, { jvm: { units: units.map(pick), gallery: galleryOf() }, emu: { units: units.map(pick) } });
-      out[where] = byId(await runAndroidRendered(ctx(root, { options: { a11yFailOn: failOn } }), { run: f.run, env, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
-    }
-    return out;
+      return byId(await runAndroidRendered(ctx(root, { options: { a11yFailOn: failOn } }), { run: f.run, env, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+    }));
+    return { ci: ci!, local: local! };
   };
 
   it("a NOT_RUN the table calls \"does not apply\" neither fails the unit nor shows in its detail (the real box's 53)", async () => {
@@ -633,18 +632,23 @@ describe('runAndroidRendered', () => {
     expect(u.ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
   });
 
-  it('suppressed results beside NOT_RUNs that say nothing are still unverified (review 1, item 2)', async () => {
-    // test input: exempt NOT_RUNs add no evidence; a result that says something does
-    const suppressed: AtfResult = { check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
-    const doesNotApply: AtfResult = { ...suppressed, type: 'NOT_RUN', id: 1, element: 'ds.label' };
-    const notAvailable: AtfResult = { ...suppressed, check: 'TextSizeCheck', type: 'NOT_RUN', id: 6, element: 'none' };
-    for (const a11y of [[suppressed, doesNotApply], [suppressed, notAvailable], [suppressed, doesNotApply, notAvailable]]) {
-      const u = await judged(a11y);
-      expect(u.ci).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
-      expect(u.local.detail).toMatch(/^local JVM ATF: every result ATF reported on the screen was suppressed \(1\)/);
-    }
-    expect((await judged([doesNotApply])).ci).toMatchObject({ outcome: 'pass' });
-    expect((await judged([])).ci).toMatchObject({ outcome: 'pass' });
+  // test input: exempt NOT_RUNs add no evidence; a result that says something does
+  const SUPPRESSED: AtfResult = { check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
+  const DOES_NOT_APPLY: AtfResult = { ...SUPPRESSED, type: 'NOT_RUN', id: 1, element: 'ds.label' };
+  const NOT_AVAILABLE: AtfResult = { ...SUPPRESSED, check: 'TextSizeCheck', type: 'NOT_RUN', id: 6, element: 'none' };
+
+  it.each([
+    { beside: 'one that does not apply', a11y: [SUPPRESSED, DOES_NOT_APPLY] },
+    { beside: 'one not available on Compose text', a11y: [SUPPRESSED, NOT_AVAILABLE] },
+    { beside: 'both', a11y: [SUPPRESSED, DOES_NOT_APPLY, NOT_AVAILABLE] },
+  ])('suppressed results beside NOT_RUNs that say nothing are still unverified (review 1, item 2): $beside', async ({ a11y }) => {
+    const u = await judged(a11y);
+    expect(u.ci).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
+    expect(u.local.detail).toMatch(/^local JVM ATF: every result ATF reported on the screen was suppressed \(1\)/);
+  });
+
+  it.each([{ what: 'a NOT_RUN that does not apply', a11y: [DOES_NOT_APPLY] }, { what: 'nothing', a11y: [] }])('ATF that gave only $what is a clean run', async ({ a11y }) => {
+    expect((await judged(a11y)).ci).toMatchObject({ outcome: 'pass' });
   });
 
   it('an ERROR with an estimate id on an inactive element fails: only a WARNING is set aside (review 1, item 8)', async () => {
@@ -669,13 +673,14 @@ describe('runAndroidRendered', () => {
     ({ check, type: 'NOT_RUN', id, element, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true, elementFullSize: CUT, message: 'test input', ...over });
   const EDGE_IDS = [['TouchTargetSizeCheck', 3], ['TouchTargetSizeCheck', 4], ['TouchTargetSizeCheck', 5], ['TextContrastCheck', 16]] as const;
 
-  it('an element a scrollable edge cuts: the four NOT_RUNs fail nothing, and the detail names each element, its full size and what was not judged', async () => {
-    for (const [check, id] of EDGE_IDS) {
-      const note = edgeNote(check === 'TextContrastCheck' ? 'text contrast' : 'target size', 'ds.row (its full size is 101×48 dp)');
-      const u = await judged([atEdge(check, id, 'ds.row')]);
-      expect(u.ci, `${check} ${id}`).toMatchObject({ outcome: 'pass', detail: note });
-      expect(u.local.detail, `${check} ${id}`).toBe(`local JVM ATF: no issues; ${note}`);
-    }
+  it.each(EDGE_IDS)('an element a scrollable edge cuts: %s %i fails nothing, and the detail names the element, its full size and what was not judged', async (check, id) => {
+    const note = edgeNote(check === 'TextContrastCheck' ? 'text contrast' : 'target size', 'ds.row (its full size is 101×48 dp)');
+    const u = await judged([atEdge(check, id, 'ds.row')]);
+    expect(u.ci).toMatchObject({ outcome: 'pass', detail: note });
+    expect(u.local.detail).toBe(`local JVM ATF: no issues; ${note}`);
+  });
+
+  it('several elements a scrollable edge cuts: one note for the target sizes and one for the contrast, each element once', async () => {
     const u = await judged([
       atEdge('TextContrastCheck', 16, 'ds.text', { elementFullSize: { width: 281, height: 44, cut: true } }),
       atEdge('TouchTargetSizeCheck', 4, 'ds.row'), atEdge('TouchTargetSizeCheck', 4, 'ds.other'), atEdge('TouchTargetSizeCheck', 5, 'ds.row'),
@@ -686,73 +691,60 @@ describe('runAndroidRendered', () => {
     expect(u.local.detail).toBe(`local JVM ATF: no issues; ${notes}`);
   });
 
-  it('a target whose full size is below 48 dp is a finding at any a11yFailOn, as an ERROR of its id would be', async () => {
-    for (const id of [3, 4, 5]) {
-      for (const size of [{ width: 101, height: 47, cut: true }, { width: 47, height: 48, cut: true }, { width: 101, height: 47, cut: false }]) {
-        const name = `${id} ${JSON.stringify(size)}`;
-        const u = await judged([atEdge('TouchTargetSizeCheck', id, 'ds.row', { elementFullSize: size })], 'error');
-        expect(u.ci.outcome, name).toBe('fail');
-        expect(u.ci.findings, name).toEqual([expect.objectContaining({
-          rule: 'android/a11y.TouchTargetSizeCheck',
-          message: expect.stringContaining(`TouchTargetSizeCheck ERROR at ds.row: this item's full size is ${size.width}×${size.height} dp, below 48×48 dp`),
-        })]);
-        expect(u.local.detail, name).toBe('local JVM ATF: 1 ERROR TouchTargetSizeCheck at ds.row');
-      }
-    }
+  const SMALL = [{ width: 101, height: 47, cut: true }, { width: 47, height: 48, cut: true }, { width: 101, height: 47, cut: false }];
+  it.each([3, 4, 5].flatMap((id) => SMALL.map((size) => ({ id, size, ...size }))))(
+    'a target whose full size is below 48 dp is a finding at any a11yFailOn, as an ERROR of its id would be: $id, $width x $height, cut $cut', async ({ id, size }) => {
+      const u = await judged([atEdge('TouchTargetSizeCheck', id, 'ds.row', { elementFullSize: size })], 'error');
+      expect(u.ci.outcome).toBe('fail');
+      expect(u.ci.findings).toEqual([expect.objectContaining({
+        rule: 'android/a11y.TouchTargetSizeCheck',
+        message: expect.stringContaining(`TouchTargetSizeCheck ERROR at ds.row: this item's full size is ${size.width}×${size.height} dp, below 48×48 dp`),
+      })]);
+      expect(u.local.detail).toBe('local JVM ATF: 1 ERROR TouchTargetSizeCheck at ds.row');
+    });
+
+  it.each([
+    ...EDGE_IDS.map(([check, id]) => ({ why: 'no flag', a: atEdge(check, id, 'ds.row', { elementAgainstScrollableEdge: false }) })),
+    ...EDGE_IDS.map(([check, id]) => ({ why: 'no known size', a: atEdge(check, id, 'ds.row', { elementFullSize: null }) })),
+    ...EDGE_IDS.map(([check, id]) => ({ why: 'not cut', a: atEdge(check, id, 'ds.row', { elementFullSize: { ...CUT, cut: false } }) })),
+    ...[9, 10, 14].map((id) => ({ why: 'another id', a: atEdge('TextContrastCheck', id, 'ds.row') })),
+    { why: 'another id', a: atEdge('TouchTargetSizeCheck', 42, 'ds.row') },
+    { why: 'another check', a: atEdge('ImageContrastCheck', 9, 'ds.row') },
+  ])('at a scrollable edge a NOT_RUN the rule does not cover still fails the unit: $why, $a.check $a.id', async ({ a }) => {
+    const u = await judged([a]);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toContain(`ATF reported NOT_RUN for ${a.check} ${a.id}: `);
+    expect(u.local.detail).toBe(`local JVM ATF: 1 NOT_RUN ${a.check} ${a.id} at ds.row`);
   });
 
-  it('without the flag, a known size or the cut each of the four still fails the unit, and so does any other NOT_RUN id with them', async () => {
-    const cases: AtfResult[] = [
-      ...EDGE_IDS.map(([check, id]) => atEdge(check, id, 'ds.row', { elementAgainstScrollableEdge: false })),
-      ...EDGE_IDS.map(([check, id]) => atEdge(check, id, 'ds.row', { elementFullSize: null })),
-      ...EDGE_IDS.map(([check, id]) => atEdge(check, id, 'ds.row', { elementFullSize: { ...CUT, cut: false } })),
-      ...[9, 10, 14].map((id) => atEdge('TextContrastCheck', id, 'ds.row')),
-      atEdge('TouchTargetSizeCheck', 42, 'ds.row'),
-      atEdge('ImageContrastCheck', 9, 'ds.row'),
-    ];
-    for (const a of cases) {
-      const name = `${a.check} ${a.id} ${a.elementAgainstScrollableEdge} ${JSON.stringify(a.elementFullSize)}`;
-      const u = await judged([a]);
-      expect(u.ci.outcome, name).toBe('error');
-      expect(u.ci.detail, name).toContain(`ATF reported NOT_RUN for ${a.check} ${a.id}: `);
-      expect(u.local.detail, name).toBe(`local JVM ATF: 1 NOT_RUN ${a.check} ${a.id} at ds.row`);
-    }
-  });
-
-  it('at a scrollable edge an ERROR or a WARNING with one of the same ids is a finding as anywhere', async () => {
-    for (const type of ['ERROR', 'WARNING'] as const) {
-      for (const [check, id] of EDGE_IDS) {
-        const u = await judged([atEdge(check, id, 'ds.row', { type })]);
-        expect(u.ci.outcome, `${type} ${check} ${id}`).toBe('fail');
-        expect(u.ci.findings.map((f) => f.rule)).toEqual([`android/a11y.${check}`]);
-        expect(u.local.detail).toBe(`local JVM ATF: 1 ${type} ${check} at ds.row`);
-      }
-    }
-  });
+  it.each((['ERROR', 'WARNING'] as const).flatMap((type) => EDGE_IDS.map(([check, id]) => ({ type, check, id }))))(
+    'at a scrollable edge an $type of $check $id is a finding as anywhere', async ({ type, check, id }) => {
+      const u = await judged([atEdge(check, id, 'ds.row', { type })]);
+      expect(u.ci.outcome).toBe('fail');
+      expect(u.ci.findings.map((f) => f.rule)).toEqual([`android/a11y.${check}`]);
+      expect(u.local.detail).toBe(`local JVM ATF: 1 ${type} ${check} at ds.row`);
+    });
 
   it('what was set aside at a scrollable edge is no evidence: suppressed results beside it stay unverified', async () => {
     const u = await judged([atEdge('TouchTargetSizeCheck', 4, 'ds.row'), atEdge('TouchTargetSizeCheck', 3, 'ds.button', { type: 'SUPPRESSED' })]);
     expect(u.ci).toMatchObject({ outcome: 'not-run', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
   });
 
-  it('locally, an incomplete or contradictory result never reads "no issues" (review 1, item 3)', async () => {
-    const at = (over: Partial<RenderUnitResult>, key = PR_KEY) => fullUnits('pr').map((u) => (u.key === key && u.state === 'default' ? { ...u, over } : u));
-    const twice = (dir: string) => writeFileSync(path.join(dir, 'results/copy.json'), readFileSync(path.join(dir, resultFile('Button', 'default', PR_KEY))));
-    const cases: [string, Scenario['jvm'] & object, RegExp][] = [
-      ['ATF did not complete', { units: at({ a11yCompleted: false }) }, /ATF did not complete/],
-      ['ATF ran no check', { units: at({ a11yChecksRun: 0 }) }, /ATF ran no check/],
-      ['the pseudo-locale was not applied', { units: at({ pseudoApplied: false }) }, /pseudo-locale ar-XB was not applied/],
-      ['a second file for the unit', { units: fullUnits('pr'), extra: twice }, /results\/copy\.json/],
-      ['a result nobody planned', { units: fullUnits('pr'), planned: fullUnits('pr').filter((u) => u.key !== PR_KEY || u.state !== 'default') }, /without planning it/],
-    ];
-    for (const [name, jvm, why] of cases) {
-      const root = project();
-      const f = fakeRunner(root, { jvm: { gallery: galleryOf(), ...jvm } });
-      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
-      expect(u, name).toMatchObject({ outcome: 'not-run', requires: 'ci-environment' });
-      expect(u.detail, name).toMatch(/^local JVM ATF: unavailable \(/);
-      expect(u.detail, name).toMatch(why);
-    }
+  const at = (over: Partial<RenderUnitResult>) => fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over } : u));
+  const twice = (dir: string) => writeFileSync(path.join(dir, 'results/copy.json'), readFileSync(path.join(dir, resultFile('Button', 'default', PR_KEY))));
+  it.each<{ name: string; jvm: () => Scenario['jvm'] & object; why: RegExp }>([
+    { name: 'ATF did not complete', jvm: () => ({ units: at({ a11yCompleted: false }) }), why: /ATF did not complete/ },
+    { name: 'ATF ran no check', jvm: () => ({ units: at({ a11yChecksRun: 0 }) }), why: /ATF ran no check/ },
+    { name: 'the pseudo-locale was not applied', jvm: () => ({ units: at({ pseudoApplied: false }) }), why: /pseudo-locale ar-XB was not applied/ },
+    { name: 'a second file for the unit', jvm: () => ({ units: fullUnits('pr'), extra: twice }), why: /results\/copy\.json/ },
+    { name: 'a result nobody planned', jvm: () => ({ units: fullUnits('pr'), planned: fullUnits('pr').filter((u) => u.key !== PR_KEY || u.state !== 'default') }), why: /without planning it/ },
+  ])('locally, an incomplete or contradictory result never reads "no issues" (review 1, item 3): $name', async ({ jvm, why }) => {
+    const root = project();
+    const f = fakeRunner(root, { jvm: { gallery: galleryOf(), ...jvm() } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+    expect(u).toMatchObject({ outcome: 'not-run', requires: 'ci-environment' });
+    expect(u.detail).toMatch(/^local JVM ATF: unavailable \(/);
+    expect(u.detail).toMatch(why);
   });
 
   it('locally, a window ATF could not read is named with the reason, beside what the other windows gave (review 2, item 4)', async () => {
