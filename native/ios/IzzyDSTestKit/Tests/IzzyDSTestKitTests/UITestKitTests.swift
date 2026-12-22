@@ -75,6 +75,12 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
     func aSizeThatRoundsToTheMinimumPasses(height: Double) {
         #expect(targetSizeIssues([info(.button, 100.67, CGFloat(height), id: "test-input")], minTarget: 44).isEmpty)
     }
+
+    /// The minimum takes the same two decimals as the measurements, so a size exactly at it passes.
+    @Test func aSizeExactlyAtAMinimumWithMoreDecimalsPasses() {
+        #expect(targetSizeIssues([info(.button, 44.004, 44.004, id: "test-input")], minTarget: 44.004).isEmpty)
+        #expect(targetSizeIssues([info(.button, 44.004, 43.99, id: "test-input")], minTarget: 44.004).map(\.message) == ["44×43.99 pt is under 44×44 pt"])
+    }
 }
 
 // A SwiftUI TextField's frame is its line of text, whatever frame it is given: a text-entry element inside a marked

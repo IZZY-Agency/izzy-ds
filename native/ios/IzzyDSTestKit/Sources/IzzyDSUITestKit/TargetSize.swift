@@ -21,11 +21,12 @@ public func targetSizeIssues(_ elements: [ElementInfo], minTarget: Double) -> [I
         guard !element.inSystemControl, !systemControlTypes.contains(element.elementType) else { return nil }
         guard actionableTypes.contains(element.elementType) || element.identifier.hasPrefix(markedControlPrefix) else { return nil }
         guard !(element.inMarkedControl && textEntryTypes.contains(element.elementType)) else { return nil }
-        // Judged at the precision the message prints, so a size that prints as the minimum passes and a failing
-        // one never prints as it: 0.01 pt is far below a pixel at any display scale.
+        // All three are judged at the precision the message prints, so a size that prints as the minimum passes and a
+        // failing one never prints as it: 0.01 pt is far below a pixel at any display scale.
+        let minimum = hundredths(minTarget)
         let width = hundredths(Double(element.frame.width))
         let height = hundredths(Double(element.frame.height))
-        guard width < minTarget || height < minTarget else { return nil }
+        guard width < minimum || height < minimum else { return nil }
         let m = points(minTarget)
         return Issue(
             rule: "ios/target-size",
