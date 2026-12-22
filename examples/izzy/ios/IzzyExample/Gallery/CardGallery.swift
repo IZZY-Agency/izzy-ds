@@ -1,3 +1,4 @@
+import DSTokens
 import IzzyDSGallery
 import SwiftUI
 
@@ -17,6 +18,7 @@ private struct FirstService: View {
     var body: some View {
         let service = ServicesCatalog.services[0]
         DSCard(num: service.num, title: service.title, subtitle: service.subtitle)
+            .padding(.horizontal, DS.Space.pageGutter)
     }
 }
 #endif

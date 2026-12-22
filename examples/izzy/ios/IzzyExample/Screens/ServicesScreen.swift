@@ -13,14 +13,16 @@ struct ServicesScreen: View {
                     Text(LocalizedStringResource("services.heading1"))
                         .font(Font.ds.title)
                         .foregroundStyle(Color.ds.textDefault)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                     Text(LocalizedStringResource("services.heroDesc"))
                         .font(Font.ds.body)
                         .foregroundStyle(Color.ds.textBody)
+                        .fixedSize(horizontal: false, vertical: true)
                     DSButton(label: LocalizedStringResource("hero.ctaPrimary")) {
                         openURL(ContactPage.url)
                     }
-                    LazyVStack(spacing: DS.Space.stackXs) {
+                    VStack(spacing: DS.Space.stackXs) {
                         ForEach(ServicesCatalog.services) { service in
                             DSCard(num: service.num, title: service.title, subtitle: service.subtitle)
                         }

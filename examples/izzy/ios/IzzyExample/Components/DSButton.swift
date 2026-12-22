@@ -65,27 +65,33 @@ private struct DSButtonBody: View {
         case .primary:
             configuration.label
                 .font(Font.ds.label)
-                .tracking(DS.LetterSpacing.label)
+                .kerning(DS.LetterSpacing.label)
                 .textCase(.uppercase)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color.ds.textOnAction)
                 .padding(.horizontal, DS.Space.inlineMd)
                 .padding(.vertical, DS.Space.inlineXs)
                 .frame(minHeight: DS.Size.targetIos)
-                .background(Color.ds.actionPrimary, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+                .background {
+                    RoundedRectangle(cornerRadius: DS.Radius.control)
+                        .fill(Color.ds.actionPrimary)
+                        .scaleEffect(pressed ? 0.97 : 1)
+                }
                 .opacity(hovered ? 0.88 : 1)
-                .scaleEffect(pressed ? 0.97 : 1)
         case .secondary:
             configuration.label
                 .font(Font.ds.label)
                 .fontWeight(.regular)
-                .tracking(DS.LetterSpacing.label)
+                // Kerning, not tracking: tracking also adds the spacing after the last letter, which SwiftUI leaves out
+                // of the label's width, and Apple's audit then finds the label clipped.
+                .kerning(DS.LetterSpacing.label)
                 .textCase(.uppercase)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(hovered ? Color.ds.textLink : Color.ds.textMuted)
                 .overlay(alignment: .bottom) {
                     Rectangle().frame(height: DS.Border.widthDefault)
                 }
+                .padding(.horizontal, DS.Space.inlineXs)
                 .frame(minWidth: DS.Size.targetIos, minHeight: DS.Size.targetIos)
         }
     }

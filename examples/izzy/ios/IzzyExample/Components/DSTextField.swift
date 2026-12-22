@@ -4,6 +4,10 @@ import SwiftUI
 /// TextField (specs/components/text-field.md): an email field after izzy.agency's newsletter form, its label above the
 /// field and its note (or its error) below. The field's accessible name is the label; the prompt is a hint. An email
 /// address reads left to right in every locale.
+///
+/// A SwiftUI `TextField` is one line high (22 pt) whatever frame it is given, so the bordered box around it is the
+/// target: at least 44 pt high, marked `ds.control.text-field` for the kit's target check, and a tap anywhere in it
+/// focuses the field.
 struct DSTextField: View {
     let label: LocalizedStringResource
     let prompt: LocalizedStringResource
@@ -38,6 +42,10 @@ struct DSTextField: View {
             .focused($isFocused)
             .padding(.horizontal, DS.Space.insetField)
             .frame(minHeight: DS.Size.targetIos)
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused = true }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("ds.control.text-field")
             .overlay {
                 RoundedRectangle(cornerRadius: DS.Radius.control)
                     .strokeBorder(focused ? Color.ds.focusRing : Color.ds.borderControl, lineWidth: DS.Border.widthDefault)
@@ -54,11 +62,14 @@ struct DSTextField: View {
                 Text(error)
                     .font(Font.ds.body)
                     .foregroundStyle(Color.ds.statusError)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if let help {
                 Text(help)
                     .font(Font.ds.body)
                     .foregroundStyle(Color.ds.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 }
+

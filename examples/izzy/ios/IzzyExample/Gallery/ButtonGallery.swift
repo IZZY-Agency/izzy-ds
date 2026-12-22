@@ -8,17 +8,19 @@ import SwiftUI
 enum ButtonGallery {
     static let states: [IzzyGalleryState] = [
         IzzyGalleryState("Button", "default") { ButtonPair() },
-        IzzyGalleryState("Button", "hover") { ButtonPair(primary: .hover) },
-        IzzyGalleryState("Button", "hover-secondary") { ButtonPair(secondary: .hover) },
-        IzzyGalleryState("Button", "focus") { ButtonPair(primary: .focus) },
-        IzzyGalleryState("Button", "focus-secondary") { ButtonPair(secondary: .focus) },
+        IzzyGalleryState("Button", "hover") { ButtonPair(primary: .hover)},
+        IzzyGalleryState("Button", "hover-secondary") { ButtonPair(secondary: .hover)},
+        IzzyGalleryState("Button", "focus") { ButtonPair(primary: .focus)},
+        IzzyGalleryState("Button", "focus-secondary") { ButtonPair(secondary: .focus)},
         IzzyGalleryState("Button", "pressed") { ButtonPair(primary: .pressed) },
         IzzyGalleryState("Button", "disabled") {
             DSButton(label: LocalizedStringResource("hero.ctaPrimary")) {}
                 .disabled(true)
+                .padding(.horizontal, DS.Space.pageGutter)
         },
         IzzyGalleryState("Button", "loading") {
             DSButton(label: LocalizedStringResource("hero.ctaPrimary"), isLoading: true) {}
+                .padding(.horizontal, DS.Space.pageGutter)
         },
     ]
 }
@@ -35,6 +37,7 @@ private struct ButtonPair: View {
             DSButton(label: LocalizedStringResource("hero.ctaPrimary"), variant: .secondary) {}
                 .environment(\.dsInteractionState, secondary)
         }
+        .padding(.horizontal, DS.Space.pageGutter)
     }
 }
 #endif

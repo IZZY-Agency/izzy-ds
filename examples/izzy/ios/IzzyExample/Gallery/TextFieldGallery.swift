@@ -1,3 +1,4 @@
+import DSTokens
 import IzzyDSGallery
 import SwiftUI
 
@@ -23,6 +24,7 @@ private struct EmailField: View {
             help: LocalizedStringResource("footer.newsletter.note"),
             text: $email
         )
+        .padding(.horizontal, DS.Space.pageGutter)
     }
 }
 #endif

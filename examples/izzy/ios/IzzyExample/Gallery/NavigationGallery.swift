@@ -20,6 +20,7 @@ private struct CapabilitiesBar: View {
             Text(LocalizedStringResource("services.heading1"))
                 .font(Font.ds.title)
                 .foregroundStyle(Color.ds.textDefault)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(.horizontal, DS.Space.pageGutter)
         }

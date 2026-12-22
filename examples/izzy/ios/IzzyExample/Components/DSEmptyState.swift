@@ -10,6 +10,14 @@ struct DSEmptyState: View {
     let action: () -> Void
 
     var body: some View {
+        // Centred while it fits; scrolls when a large text size or a long translation makes it taller than the screen.
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+        }
+    }
+
+    private var content: some View {
         ContentUnavailableView {
             Text(label)
                 .font(Font.ds.eyebrow)
@@ -21,6 +29,7 @@ struct DSEmptyState: View {
             Text(description)
                 .font(Font.ds.body)
                 .foregroundStyle(Color.ds.textBody)
+                .fixedSize(horizontal: false, vertical: true)
         } actions: {
             DSButton(label: actionLabel, action: action)
         }

@@ -25,10 +25,12 @@ struct DSCard: View {
             Text(title)
                 .font(Font.ds.title)
                 .foregroundStyle(hovered ? Color.ds.textLink : Color.ds.textDefault)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Text(subtitle)
                 .font(Font.ds.body)
                 .foregroundStyle(Color.ds.textBody)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(DS.Space.stackXl)
