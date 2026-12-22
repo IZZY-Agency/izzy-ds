@@ -1,0 +1,79 @@
+check	type	resultId	constant	element	message
+SpeakableTextPresentCheck	NOT_RUN	3	RESULT_ID_SHOULD_NOT_FOCUS	class:com.android.internal.policy.DecorView#0	This item would not be focused by a screen reader.
+SpeakableTextPresentCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.widget.LinearLayout#1	This item was not found to be important for accessibility.
+SpeakableTextPresentCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	android:id/content	This item was not found to be important for accessibility.
+SpeakableTextPresentCheck	NOT_RUN	3	RESULT_ID_SHOULD_NOT_FOCUS	class:androidx.compose.ui.platform.ComposeView#3	This item would not be focused by a screen reader.
+SpeakableTextPresentCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:androidx.compose.ui.platform.AndroidComposeView#4	This item was not found to be important for accessibility.
+SpeakableTextPresentCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.view.View#5	This item was not found to be important for accessibility.
+SpeakableTextPresentCheck	NOT_RUN	3	RESULT_ID_SHOULD_NOT_FOCUS	class:android.widget.TextView#7	This item would not be focused by a screen reader.
+SpeakableTextPresentCheck	NOT_RUN	3	RESULT_ID_SHOULD_NOT_FOCUS	class:android.widget.Button#8	This item would not be focused by a screen reader.
+EditableContentDescCheck	NOT_RUN	3	RESULT_ID_NOT_EDITABLE_TEXTVIEW	class:com.android.internal.policy.DecorView#0	This item is not an editable TextView.
+EditableContentDescCheck	NOT_RUN	1	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.widget.LinearLayout#1	This item was not found to be important for accessibility.
+EditableContentDescCheck	NOT_RUN	1	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	android:id/content	This item was not found to be important for accessibility.
+EditableContentDescCheck	NOT_RUN	3	RESULT_ID_NOT_EDITABLE_TEXTVIEW	class:androidx.compose.ui.platform.ComposeView#3	This item is not an editable TextView.
+EditableContentDescCheck	NOT_RUN	1	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:androidx.compose.ui.platform.AndroidComposeView#4	This item was not found to be important for accessibility.
+EditableContentDescCheck	NOT_RUN	1	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.view.View#5	This item was not found to be important for accessibility.
+EditableContentDescCheck	NOT_RUN	3	RESULT_ID_NOT_EDITABLE_TEXTVIEW	class:android.view.View#6	This item is not an editable TextView.
+EditableContentDescCheck	NOT_RUN	3	RESULT_ID_NOT_EDITABLE_TEXTVIEW	class:android.widget.TextView#7	This item is not an editable TextView.
+EditableContentDescCheck	NOT_RUN	3	RESULT_ID_NOT_EDITABLE_TEXTVIEW	class:android.widget.Button#8	This item is not an editable TextView.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	class:com.android.internal.policy.DecorView#0	This view is not clickable.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	class:android.widget.LinearLayout#1	This view is not clickable.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	android:id/content	This view is not clickable.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	class:androidx.compose.ui.platform.ComposeView#3	This view is not clickable.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	class:androidx.compose.ui.platform.AndroidComposeView#4	This view is not clickable.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	class:android.view.View#5	This view is not clickable.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	class:android.widget.TextView#7	This view is not clickable.
+TouchTargetSizeCheck	NOT_RUN	1	RESULT_ID_NOT_CLICKABLE	class:android.widget.Button#8	This view is not clickable.
+TextContrastCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:com.android.internal.policy.DecorView#0	This item is not a TextView.
+TextContrastCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.widget.LinearLayout#1	This item is not a TextView.
+TextContrastCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	android:id/content	This item is not a TextView.
+TextContrastCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.ComposeView#3	This item is not a TextView.
+TextContrastCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.AndroidComposeView#4	This item is not a TextView.
+TextContrastCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#5	This item is not a TextView.
+TextContrastCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#6	This item is not a TextView.
+TextContrastCheck	NOT_RUN	4	RESULT_ID_COULD_NOT_GET_TEXT_COLOR	class:android.widget.TextView#7	This item's text color could not be determined.
+TextContrastCheck	WARNING	11	RESULT_ID_TEXTVIEW_HEURISTIC_CONTRAST_NOT_SUFFICIENT	class:android.widget.TextView#7	The item's text contrast ratio is 2.87. This ratio is based on an estimated foreground color of #F0D99A and an estimated background color of #7D7F86. Consider using colors that result in a contrast ratio greater than 4.50 for small text, or 3.00 for large text. This item may be obscured by other on-screen content. Consider manually testing this item's contrast.
+TextContrastCheck	NOT_RUN	3	RESULT_ID_TEXTVIEW_EMPTY	class:android.widget.Button#8	This TextView is empty.
+ClickableSpanCheck	NOT_RUN	6	RESULT_ID_VERSION_NOT_APPLICABLE	none	This check is not applicable on devices running Android 8.0 and above.
+RedundantDescriptionCheck	NOT_RUN	3	RESULT_ID_NO_CONTENT_DESC	class:com.android.internal.policy.DecorView#0	This item has no content description.
+RedundantDescriptionCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.widget.LinearLayout#1	This item was not found to be important for accessibility.
+RedundantDescriptionCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	android:id/content	This item was not found to be important for accessibility.
+RedundantDescriptionCheck	NOT_RUN	3	RESULT_ID_NO_CONTENT_DESC	class:androidx.compose.ui.platform.ComposeView#3	This item has no content description.
+RedundantDescriptionCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:androidx.compose.ui.platform.AndroidComposeView#4	This item was not found to be important for accessibility.
+RedundantDescriptionCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.view.View#5	This item was not found to be important for accessibility.
+RedundantDescriptionCheck	NOT_RUN	3	RESULT_ID_NO_CONTENT_DESC	class:android.view.View#6	This item has no content description.
+RedundantDescriptionCheck	NOT_RUN	3	RESULT_ID_NO_CONTENT_DESC	class:android.widget.TextView#7	This item has no content description.
+RedundantDescriptionCheck	NOT_RUN	3	RESULT_ID_NO_CONTENT_DESC	class:android.widget.Button#8	This item has no content description.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:com.android.internal.policy.DecorView#0	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:android.widget.LinearLayout#1	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	android:id/content	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:androidx.compose.ui.platform.ComposeView#3	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:androidx.compose.ui.platform.AndroidComposeView#4	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:android.view.View#5	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:android.view.View#6	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:android.widget.TextView#7	This item is not an ImageView.
+ImageContrastCheck	NOT_RUN	2	RESULT_ID_NOT_IMAGEVIEW	class:android.widget.Button#8	This item is not an ImageView.
+ClassNameCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.widget.LinearLayout#1	This item was not found to be important for accessibility.
+ClassNameCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	android:id/content	This item was not found to be important for accessibility.
+ClassNameCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:androidx.compose.ui.platform.AndroidComposeView#4	This item was not found to be important for accessibility.
+ClassNameCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.view.View#5	This item was not found to be important for accessibility.
+TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.widget.LinearLayout#1	This item was not found to be important for accessibility.
+TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	android:id/content	This item was not found to be important for accessibility.
+TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:androidx.compose.ui.platform.AndroidComposeView#4	This item was not found to be important for accessibility.
+TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.view.View#5	This item was not found to be important for accessibility.
+LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:com.android.internal.policy.DecorView#0	This item is not a TextView.
+LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.widget.LinearLayout#1	This item is not a TextView.
+LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	android:id/content	This item is not a TextView.
+LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.ComposeView#3	This item is not a TextView.
+LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.AndroidComposeView#4	This item is not a TextView.
+LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#5	This item is not a TextView.
+LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#6	This item is not a TextView.
+TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:com.android.internal.policy.DecorView#0	This item is not a TextView.
+TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.widget.LinearLayout#1	This item is not a TextView.
+TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	android:id/content	This item is not a TextView.
+TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.ComposeView#3	This item is not a TextView.
+TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.AndroidComposeView#4	This item is not a TextView.
+TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#5	This item is not a TextView.
+TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#6	This item is not a TextView.
+TextSizeCheck	NOT_RUN	6	RESULT_ID_TEXT_SIZE_NOT_AVAILABLE	none	Text size unit could not be obtained.
+TextSizeCheck	NOT_RUN	3	RESULT_ID_TEXTVIEW_EMPTY	class:android.widget.Button#8	This TextView is empty.

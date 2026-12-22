@@ -539,6 +539,41 @@ describe('runAndroidRendered', () => {
     expect(u.local.detail).toBe('local JVM ATF: 1 NOT_RUN SpeakableTextPresentCheck 6 at class:androidx.compose.ui.platform.AndroidComposeView#4');
   });
 
+  const COMPOSE_TEXT_NOTES =
+    "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn; text size not judged by ATF on Compose text";
+
+  it("a real French Card (Task 22's run): what Compose text never gives ATF fails nothing, and the detail names it once", async () => {
+    const a11y = atfTsv('card-default-fr-jvm.tsv');
+    expect(a11y.filter((a) => a.check === 'TextContrastCheck' && a.id === 4)).toHaveLength(3);
+    expect(a11y.filter((a) => a.check === 'TextSizeCheck' && a.id === 6)).toHaveLength(3);
+    expect(a11y.every((a) => a.type === 'NOT_RUN')).toBe(true);
+    const u = await judged(a11y);
+    expect(u.ci).toMatchObject({ outcome: 'pass', detail: COMPOSE_TEXT_NOTES });
+    expect(u.local).toMatchObject({ outcome: 'not-run', detail: `local JVM ATF: no issues; ${COMPOSE_TEXT_NOTES}` });
+  });
+
+  it("TextContrastCheck 4 with the estimate's own could-not-be-done id on the same element fails the unit, naming that id", async () => {
+    for (const id of [9, 10, 14, 16]) {
+      const at = 'class:android.widget.TextView#7';
+      const u = await judged([
+        { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, message: 'test input' },
+        { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, message: 'test input' },
+      ]);
+      expect(u.ci.outcome, `${id}`).toBe('error');
+      expect(u.ci.detail, `${id}`).toBe(
+        `Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck ${id}: a check that should have run did not, so this unit is not verified`,
+      );
+      expect(u.local.detail, `${id}`).toBe(
+        `local JVM ATF: 1 NOT_RUN TextContrastCheck ${id} at ${at}; text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn`,
+      );
+    }
+  });
+
+  it("a real disabled Button's estimated WARNING 11 (Task 22's run) is listed locally, with the notes after it", async () => {
+    const u = await judged(atfTsv('button-disabled-en-jvm.tsv'));
+    expect(u.local.detail).toBe(`local JVM ATF: 1 WARNING TextContrastCheck at class:android.widget.TextView#7; ${COMPOSE_TEXT_NOTES}`);
+  });
+
   it('changed → android/screenshot-changed with render.check screenshot and the full RenderConfig (CI)', async () => {
     const root = project();
     const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY

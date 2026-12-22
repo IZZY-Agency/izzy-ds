@@ -107,9 +107,10 @@ result never adds a unit.
   `unchanged` with its golden present. `changed` and `added` fail with a finding; `recorded` is an error.
 - **screenshot, emulator engine** (CI): the same result checks and a whole PNG.
 - **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry outside
-  the table below, and no failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`). A list holding only
+  the table below (either group), and no failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`). A list holding only
   `SUPPRESSED` entries is `not-run` (nothing left verified). Outside CI the unit is `not-run`, and its detail lists the
-  JVM run's `ERROR`, `WARNING` and out-of-table `NOT_RUN` entries.
+  JVM run's `ERROR`, `WARNING` and out-of-table `NOT_RUN` entries, then the notes of the "not available on Compose
+  text" group below, each once (in CI those notes are the detail of a passing or failing unit).
 
 ### `NOT_RUN` entries
 
@@ -125,6 +126,18 @@ result id tells them apart, so:
   a check that could not be done and an id the table does not know, as from a newer ATF: unknown fails closed.
 - So a blind ATF stays caught. When ATF cannot read Compose's nodes, the ids it gives them look harmless and are untrue,
   but `SpeakableTextPresentCheck` 6 (`RESULT_ID_UNSUPPORTED_COMPOSE_CONTENT`) comes with them, and it is not in the table.
+- A second group of the table holds what Compose text never gives ATF: a Compose node reaches ATF without an
+  `android.widget.TextView` behind it, so ATF has no text colour and no text size for it. `TextSizeCheck` 6
+  (`RESULT_ID_TEXT_SIZE_NOT_AVAILABLE`) and `TextContrastCheck` 4 (`RESULT_ID_COULD_NOT_GET_TEXT_COLOR`) neither fail
+  the unit nor are listed in its detail, but the detail names each once: "text size not judged by ATF on Compose text",
+  and "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn".
+- On Compose, then, the rendered stage's text contrast is only ATF's estimate. After a 4, ATF crops the text's bounds
+  from the screen capture and estimates both colours from the pixels. The estimate depends on the configuration's
+  density (at density 1.0 a probe read a 10.98:1 body text as 3.57:1; at the example's ≈2.6 it passed), and it can only
+  warn (`WARNING` 11, 12 or 15, never an `ERROR`), so at `a11yFailOn: error` it fails nothing. Its own "could not be
+  done" ids, 9, 10, 14 and 16, are in no group and fail the unit. The exact check is the spec stage's token contrast
+  check over the pairs declared in `tokens/contrast.json`. Neither judges a colour a component picks outside those pairs,
+  nor a disabled state's alpha: contrast is not verified on Compose.
 - `LinkPurposeUnclearCheck` 1 (`RESULT_ID_ENGLISH_LOCALE_ONLY`) is in the table: that check knows English phrases only,
   so in a configuration whose locale is not English (`fr`, `ar-XB`) link purpose is not judged.
 - A result for a unit the engine was not asked for is an error for that unit, whatever the other engine says.

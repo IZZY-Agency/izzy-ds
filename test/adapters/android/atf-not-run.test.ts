@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCompat } from '../../../src/core/compat.js';
-import { ATF_NOT_RUN_TABLE_SOURCE, ATF_NOT_RUN_TABLE_VERSION, atfNotRunTable, notRunDoesNotApply } from '../../../src/adapters/android/atf-not-run.js';
+import {
+  ATF_NOT_RUN_TABLE_SOURCE, ATF_NOT_RUN_TABLE_VERSION, atfNotAvailableTable, atfNotRunTable, notRunDoesNotApply, notRunNotAvailable,
+} from '../../../src/adapters/android/atf-not-run.js';
 import type { AtfResult } from '../../../src/adapters/android/render-results.js';
 import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
 import { atfTsv } from './atf-fixtures.js';
@@ -34,12 +36,42 @@ describe('the NOT_RUN table (ATF 4.1.1)', () => {
   it('leaves out every "could not be done" id, so those fail a unit', () => {
     const couldNotBeDone: [string, number][] = [
       ['SpeakableTextPresentCheck', 5], ['SpeakableTextPresentCheck', 6], ['SpeakableTextPresentCheck', 7],
-      ['TextContrastCheck', 4], ['TextContrastCheck', 5], ['TextContrastCheck', 7], ['TextContrastCheck', 9],
+      ['TextContrastCheck', 5], ['TextContrastCheck', 7], ['TextContrastCheck', 9],
       ['TextContrastCheck', 10], ['TextContrastCheck', 14], ['TextContrastCheck', 16],
       ['ImageContrastCheck', 3], ['ImageContrastCheck', 4], ['ImageContrastCheck', 7], ['ImageContrastCheck', 9],
-      ['ClassNameCheck', 3], ['TextSizeCheck', 6],
+      ['ClassNameCheck', 3],
     ];
-    for (const [check, id] of couldNotBeDone) expect(notRunDoesNotApply(notRun(check, id)), `${check} ${id}`).toBe(false);
+    for (const [check, id] of couldNotBeDone) {
+      expect(notRunDoesNotApply(notRun(check, id)), `${check} ${id}`).toBe(false);
+      expect(notRunNotAvailable(notRun(check, id)), `${check} ${id}`).toBeNull();
+    }
+  });
+
+  it('holds what Compose text never gives ATF in its own group, each with the note a unit shows once', () => {
+    const table = Object.fromEntries([...atfNotAvailableTable()].map(([check, ids]) => [check, [...ids]]));
+    expect(table).toEqual({ TextSizeCheck: [6], TextContrastCheck: [4] });
+    // RESULT_ID_TEXT_SIZE_NOT_AVAILABLE: a Compose node comes from its AccessibilityNodeInfo, which carries no text size
+    expect(notRunNotAvailable(notRun('TextSizeCheck', 6))).toBe('text size not judged by ATF on Compose text');
+    // RESULT_ID_COULD_NOT_GET_TEXT_COLOR: no exact colour, and ATF goes on to its estimate from the screen capture
+    expect(notRunNotAvailable(notRun('TextContrastCheck', 4))).toBe(
+      "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn",
+    );
+    for (const [check, id] of [['TextSizeCheck', 6], ['TextContrastCheck', 4]] as const) {
+      expect(notRunDoesNotApply(notRun(check, id)), `${check} ${id}`).toBe(false);
+      expect(notRunNotAvailable({ ...notRun(check, id), type: 'ERROR' }), `${check} ${id}`).toBeNull();
+    }
+    expect(notRunNotAvailable(notRun('TextSizeCheck', 2))).toBeNull();
+    expect(notRunNotAvailable(notRun('TextContrastCheck', 6))).toBeNull();
+  });
+
+  it("keeps the estimate's own could-not-be-done ids out of every group: 9, 10, 14 and 16 fail a unit", () => {
+    for (const [id, name] of [
+      [9, 'RESULT_ID_HEURISTIC_COULD_NOT_GET_SCREENCAPTURE'], [10, 'RESULT_ID_VIEW_NOT_WITHIN_SCREENCAPTURE'],
+      [14, 'RESULT_ID_SCREENCAPTURE_DATA_HIDDEN'], [16, 'RESULT_ID_SCREENCAPTURE_UNIFORM_COLOR'],
+    ] as const) {
+      expect(notRunDoesNotApply(notRun('TextContrastCheck', id)), name).toBe(false);
+      expect(notRunNotAvailable(notRun('TextContrastCheck', id)), name).toBeNull();
+    }
   });
 
   it('knows nothing else: an unknown id, an unknown check and a result of another type are not "does not apply"', () => {

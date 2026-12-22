@@ -10,6 +10,9 @@
 // Blindness stays caught: when ATF cannot read Compose's semantics nodes (Robolectric without the fingerprint swap), it
 // gives ids from this table that are not true of the node (NOT_VISIBLE, NOT_CLICKABLE), and beside them
 // SpeakableTextPresentCheck 6 (RESULT_ID_UNSUPPORTED_COMPOSE_CONTENT), which is not here and so fails the unit.
+//
+// A second group, "not available on Compose text" (below), holds the NOT_RUNs that say ATF cannot get from a Compose text
+// node what its exact check needs. They fail nothing either, but a unit's detail names each once.
 
 import type { AtfResult } from './render-results.js';
 
@@ -93,6 +96,49 @@ const TABLE: ReadonlyMap<string, ReadonlySet<number>> = new Map(
     new Set([...(PER_ELEMENT[check] ?? []), ...(PER_SCREEN[check] ?? [])]),
   ]),
 );
+
+/**
+ * What Compose text never gives ATF: a `NOT_RUN` that neither fails a unit nor is listed in its detail, but whose note the
+ * detail names once, so a reader knows what ATF did not judge. A Compose node reaches ATF as its `AccessibilityNodeInfo`
+ * (`ViewHierarchyElementAndroid`, L500-508): it has no `android.widget.TextView` behind it, so ATF has no text colour, no
+ * background colour and no text size for it. Read from ATF at [ATF_NOT_RUN_TABLE_SOURCE]; the coordinator's ruling of
+ * 2026-12-22 (Plan 6 Task 22).
+ */
+const NOT_AVAILABLE_ON_COMPOSE_TEXT: readonly { check: string; id: number; note: string }[] = [
+  {
+    // RESULT_ID_COULD_NOT_GET_TEXT_COLOR. TextContrastCheck.runCheckOnHierarchy (L258-260) adds this lightweight NOT_RUN
+    // and then runs attemptHeavyweightEval (L845-997) on the same element: an estimate from the screen capture's pixels,
+    // silent when the contrast is enough, WARNING 11, 12 or 15 when it is not (never an ERROR). The estimate's own
+    // could-not-be-done ids, 9 (no capture), 10 (not within the capture), 14 (data hidden) and 16 (uniform colour), are in
+    // no group, so they fail the unit.
+    check: 'TextContrastCheck',
+    id: 4,
+    note: "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn",
+  },
+  {
+    // RESULT_ID_TEXT_SIZE_NOT_AVAILABLE, element `none` (TextSizeCheck L278-286)
+    check: 'TextSizeCheck',
+    id: 6,
+    note: 'text size not judged by ATF on Compose text',
+  },
+];
+
+/** The note of [a] when it is a `NOT_RUN` of what Compose text never gives ATF, else `null`. */
+export const notRunNotAvailable = (a: AtfResult): string | null =>
+  a.type === 'NOT_RUN' ? (NOT_AVAILABLE_ON_COMPOSE_TEXT.find((g) => g.check === a.check && g.id === a.id)?.note ?? null) : null;
+
+/**
+ * The notes of [results]' `NOT_RUN`s of what Compose text never gives ATF, each once, in the table's order: a unit's
+ * detail shows them.
+ */
+export const notAvailableNotes = (results: readonly AtfResult[]): string[] => {
+  const seen = new Set(results.map(notRunNotAvailable).filter((n) => n !== null));
+  return NOT_AVAILABLE_ON_COMPOSE_TEXT.map((g) => g.note).filter((n) => seen.has(n));
+};
+
+/** Every (check, id) pair of the "not available on Compose text" group, for tests and docs. */
+export const atfNotAvailableTable = (): ReadonlyMap<string, ReadonlySet<number>> =>
+  new Map(NOT_AVAILABLE_ON_COMPOSE_TEXT.map((g) => [g.check, new Set([g.id])]));
 
 /** Whether [a] is a `NOT_RUN` that only says its check does not apply here: one the judge neither fails on nor shows. */
 export const notRunDoesNotApply = (a: AtfResult): boolean => a.type === 'NOT_RUN' && (TABLE.get(a.check)?.has(a.id) ?? false);

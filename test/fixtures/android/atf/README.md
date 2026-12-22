@@ -12,4 +12,16 @@ in that check, element, message.
   ids on the node (`NOT_VISIBLE`, `NOT_CLICKABLE`) are untrue, and `SpeakableTextPresentCheck` 6
   (`RESULT_ID_UNSUPPORTED_COMPOSE_CONTENT`) on `AndroidComposeView` is the one sign of the blindness.
 
+# Real results of the example's components (Plan 6 Task 22)
+
+Every result ATF 4.1.1 gave for one unit of the Compose example (`examples/izzy`) in the kit's preview tester's nightly
+JVM run (Roborazzi 1.77.0, Robolectric, SDK 35, `GraphicsMode.NATIVE`, `runJvmAtf` with the validator's default screen
+capture), copied from the run's result file into the same columns. Nothing is edited.
+
+- `card-default-fr-jvm.tsv`: Card, `default`, `izzy.light.ltr.default.fr`. 107 results, all `NOT_RUN`: the "does not
+  apply" ids, plus `TextContrastCheck` 4 and `TextSizeCheck` 6 on its three text nodes (no `LinkPurposeUnclearCheck` 1,
+  which the JVM never gave, even in French).
+- `button-disabled-en-jvm.tsv`: Button, `disabled`, `izzy.light.ltr.default.en`. 78 results, among them the label's
+  `TextContrastCheck` 4 and then its estimate, `WARNING` 11 (2.87 from estimated colours).
+
 `src/adapters/android/atf-not-run.ts` is the table these test.
