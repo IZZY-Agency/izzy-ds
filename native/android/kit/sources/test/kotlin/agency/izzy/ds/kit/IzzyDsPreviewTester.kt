@@ -297,9 +297,17 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             require(SEGMENT.matches(name) && name != "." && name != "..") { "izzy-ds: \"$name\" can't name a folder of the goldens; use letters, digits, '.', '_' and '-'" }
         }
 
-        /** The settings a preview must render with to be [config]: all of a configuration but what the theme bridge gives. */
+        /**
+         * The settings a preview must render with to be [config]: all of a configuration but what the theme bridge gives.
+         * The locale is what the configuration's qualifier stands for, which is what `@DsMatrix` gives `@Preview`: an
+         * Android qualifier holds no extension, so `ar-EG-u-nu-latn`, `b+ar+EG`, renders as `ar-EG`. Locales are compared by
+         * language, script and region: Robolectric 4.17 leaves a qualifier's variant out of the locale it renders with
+         * (`b+sl+IT+nedis` renders as `sl-IT`). So two previews that differ only in a variant or an extension are not told
+         * apart here. That is safe: the generator writes one preview per configuration, named by its key, and the key holds
+         * the full tag, which stays the configuration's identity.
+         */
         private fun settingsOf(config: MatrixConfig): Map<String, String> = settings(
-            Locale.forLanguageTag(config.config.locale), config.config.direction, config.fontScale.toFloat(), config.night,
+            localeOf(config.qualifier), config.config.direction, config.fontScale.toFloat(), config.night,
         )
 
         private fun settingsOf(seen: Configuration, direction: LayoutDirection): Map<String, String> = settings(
@@ -307,8 +315,13 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             seen.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
         )
 
+        /** The locale of a qualifier in either of its forms: `fr`, `fr-rCA` or `b+zh+Hant+TW`. */
+        private fun localeOf(qualifier: String): Locale =
+            Locale.forLanguageTag(if (qualifier.startsWith("b+")) qualifier.drop(2).replace('+', '-') else qualifier.replace("-r", "-"))
+
         private fun settings(locale: Locale, direction: String, fontScale: Float, night: Boolean): Map<String, String> = mapOf(
-            "locale" to locale.toLanguageTag(), "direction" to direction, "font scale" to fontScale.toString(), "night mode" to if (night) "on" else "off",
+            "locale" to listOf(locale.language, locale.script, locale.country).filter { it.isNotEmpty() }.joinToString("-"),
+            "direction" to direction, "font scale" to fontScale.toString(), "night mode" to if (night) "on" else "off",
         )
 
         /**

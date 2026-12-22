@@ -262,6 +262,25 @@ class IzzyDsGalleryTest : KitFixtureTest() {
     }
 
     /**
+     * What `@DsMatrix` generates is never refused: the matrix and the annotation are the generator's own, for a locale in
+     * every form an Android qualifier has, at both text sizes, in light and dark. A tag with an extension keeps it in the
+     * configuration's name and renders without it, as the generated note says.
+     */
+    @Test
+    fun aGeneratedPreviewIsNeverRefusedWhateverItsLocalesForm() {
+        val app = fixture("minimal-app", "gallery-locales")
+        File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
+        File(fixtures, "gallery-locales/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
+        val results = compare(app, "g1", "-Pizzyds.tier=nightly")
+        val keys = Regex("\"key\": *\"([^\"]+)\"").findAll(File(app, "../tokens/izzy-ds-render-matrix.json").readText()).map { it.groupValues[1] }.toSet()
+        assertTrue("$keys", "izzy.light.rtl.default.ar-EG-u-nu-latn" in keys && "izzy.dark.rtl.largest.az-Arab" in keys)
+        assertEquals(keys, results.keys.map { it.removePrefix("fixture-card/default/") }.toSet())
+        val errors = results.mapValues { (_, text) -> Regex("\"error\":(null|\"(?:[^\"\\\\]|\\\\.)*\")").find(text)!!.groupValues[1] }.filterValues { it != "null" }
+        assertEquals("no generated preview is refused", emptyMap<String, String>(), errors)
+    }
+
+    /**
      * A comparing run's captures, its pictures of the differences and its reports are in its own folder: nothing of a
      * capture is in the module's folder, where another run would find it, and a golden is read and never written. One
      * preview has a golden of another picture and the other has none. (`results-summary.json` and the HTML report are the
