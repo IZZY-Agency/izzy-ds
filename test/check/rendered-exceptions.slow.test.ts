@@ -20,13 +20,15 @@ const FIXTURE = realpathSync(path.join(import.meta.dirname, '../fixtures/web-sta
 const PACKAGE = realpathSync(path.join(import.meta.dirname, '../..'));
 const PORT = 4391;
 const DARK_EN: RenderConfig = { brand: 'fx', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
+// the pseudo-locale page at the same state, where the fixture's untranslated title is a web/hard-coded-string too
+const DARK_XA: RenderConfig = { ...DARK_EN, locale: 'en-XA' };
 const REASON = 'IZZY (2026-12-22): test input; the fixture draws #777 on #888 on purpose';
 const EXCEPTION = [
   'rendered-exceptions: # test input',
   '  - platform: web',
   '    rule: web/axe/color-contrast',
   '    states: [disabled]',
-  "    configurations: ['fx,dark,ltr,default,en']",
+  "    configurations: ['fx,dark,ltr,default,en', 'fx,dark,ltr,default,en-XA']",
   '    elements: all',
   `    reason: '${REASON}'`,
   '    evidence: [https://github.com/IZZY-Agency/izzy-ds/issues/160]',
@@ -52,31 +54,36 @@ beforeAll(async () => {
 afterAll(() => release?.());
 
 describe('a rendered exception on a real web render', () => {
-  const at = (f: { render?: { component: string; state: string; config: RenderConfig } }) =>
-    f.render?.component === 'Button' && f.render.state === 'disabled' && JSON.stringify(f.render.config) === JSON.stringify(DARK_EN);
+  const at = (f: { render?: { component: string; state: string; config: RenderConfig } }, c: RenderConfig) =>
+    f.render?.component === 'Button' && f.render.state === 'disabled' && JSON.stringify(f.render.config) === JSON.stringify(c);
+  const selected = (f: { render?: { component: string; state: string; config: RenderConfig } }) => at(f, DARK_EN) || at(f, DARK_XA);
 
   it('the rendered stage ran', () => {
     expect(report.evaluation.errors.map((u) => `${u.unit}: ${u.detail}`)).toEqual([]);
   });
 
-  it("suppresses axe's color-contrast at Button/disabled in the fixture's default configuration, naming the exception", () => {
-    const suppressed = report.suppressions.filter((f) => f.rule === 'web/axe/color-contrast' && at(f));
-    expect(suppressed.length).toBeGreaterThan(0);
+  it("suppresses axe's color-contrast at Button/disabled in both selected configurations, naming the exception", () => {
+    const suppressed = report.suppressions.filter((f) => f.rule === 'web/axe/color-contrast' && selected(f));
+    expect(suppressed.filter((f) => at(f, DARK_EN)).length).toBeGreaterThan(0);
+    expect(suppressed.filter((f) => at(f, DARK_XA)).length).toBeGreaterThan(0);
     for (const f of suppressed) {
       expect(f.suppression).toEqual({
         marker: 'rendered-exceptions[0] in specs/components/button.md', reason: REASON,
         exception: { file: 'specs/components/button.md', index: 0, evidence: ['https://github.com/IZZY-Agency/izzy-ds/issues/160'] },
       });
     }
-    expect(report.findings.filter((f) => f.rule === 'web/axe/color-contrast' && at(f))).toEqual([]);
+    expect(report.suppressions.filter((f) => !selected(f) || f.rule !== 'web/axe/color-contrast')).toEqual([]);
+    expect(report.findings.filter((f) => f.rule === 'web/axe/color-contrast' && selected(f))).toEqual([]);
     expect(report.exceptions).toEqual([expect.objectContaining({ status: 'matched', unmatchedStates: [], matched: suppressed.map((f) => f.id).sort() })]);
   });
 
-  it('leaves every other finding failing: another rule at that unit, the same rule elsewhere', () => {
-    const u = report.results.find((r) => r.unit === renderedUnitId('web', 'Button', 'disabled', DARK_EN));
-    expect(u?.findings.every((f) => f.rule !== 'web/axe/color-contrast')).toBe(true);
-    const elsewhere = report.findings.filter((f) => f.rule === 'web/axe/color-contrast' && !at(f));
-    expect(elsewhere.length).toBeGreaterThan(0); // the pseudo-locale page draws the same colours
+  // review finding 15: the unit that lost its axe finding still fails by the rule the exception doesn't name
+  it('leaves every other finding failing: web/hard-coded-string at the same unit, color-contrast elsewhere', () => {
+    const u = report.results.find((r) => r.unit === renderedUnitId('web', 'Button', 'disabled', DARK_XA));
+    expect(u?.outcome).toBe('fail');
+    expect([...new Set(u?.findings.map((f) => f.rule))]).toEqual(['web/hard-coded-string']);
+    const elsewhere = report.findings.filter((f) => f.rule === 'web/axe/color-contrast' && !selected(f));
+    expect(elsewhere.length).toBeGreaterThan(0); // the light pages draw the same colours
   });
 
   it('prints the suppression and the exception', () => {
