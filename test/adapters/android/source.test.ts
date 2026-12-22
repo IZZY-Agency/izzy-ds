@@ -1724,11 +1724,14 @@ describe('runAndroidSource: a read-only run', () => {
   });
 
   it.each(['a folder in the project', 'a link into it'])('a temp folder that is %s: detekt is an error that says what to set, and nothing is created there (review 1, 1)', async (kind) => {
+    const linked = kind === 'a link into it';
+    if (linked && process.platform === 'win32') return; // creating symlinks needs elevated rights on Windows
     withGradle();
-    mkdirSync(path.join(root, 'tmp'));
+    const inside = path.join(root, 'tmp');
+    mkdirSync(inside);
     const link = path.join(temp, 'link');
-    symlinkSync(path.join(root, 'tmp'), link);
-    for (const k of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(k, kind === 'a link into it' ? link : path.join(root, 'tmp'));
+    if (linked) symlinkSync(inside, link);
+    for (const k of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(k, linked ? link : inside);
     const before = entries();
     const { run, calls } = fake();
     const units = await runAndroidSource(readOnly(), deps(run));
