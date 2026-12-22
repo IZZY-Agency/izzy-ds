@@ -42,6 +42,9 @@ describe('the Android kit catalog', () => {
     }
     expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt');
     expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/IzzyDsKitSelfTest.kt');
+    // Task 24: the emulator's gallery accessibility test, and what both engines share to audit a unit
+    for (const shared of ['AtfRun', 'UnitFacts']) expect(files).toContain(`sources/shared/kotlin/agency/izzy/ds/kit/${shared}.kt`);
+    expect(files).toContain('sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt');
     // the catalog is rendered at install, not copied
     expect(files).not.toContain('gradle/libs.versions.toml');
     for (const f of files) expect(f).not.toMatch(/^(build|\.gradle|\.kotlin|src\/test)\//);
