@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UnsafePathError,
   digestStable,
+  holdsFolder,
   isRepoPath,
   mkdirSafe,
   readBytesSafe,
@@ -893,6 +894,57 @@ describe('makeScratchDir', () => {
     const before = fs.readdirSync(root, { recursive: true }).map(String).sort();
     await expect(makeScratchDir('izzy-ds-x-', root)).rejects.toThrow(/the system temp folder is inside the project.*set TMPDIR/);
     expect(fs.readdirSync(root, { recursive: true }).map(String).sort()).toEqual(before);
+  });
+
+  it('accepts a temp folder that holds the project', async () => {
+    temp(tmp);
+    const s = await makeScratchDir('izzy-ds-x-', root);
+    expect(path.dirname(s.dir)).toBe(fs.realpathSync.native(tmp));
+    await s.remove();
+    expect(fs.readdirSync(tmp)).toEqual(['root']);
+  });
+
+  // Review 2, 1: glibc's realpath can keep the caller's case in a case-insensitive directory; macOS's gives the stored
+  // one. So realpath is replaced here by one that keeps the case, and the volume's own stat answers for both spellings.
+  it('refuses a temp folder in the project under another spelling that realpath keeps, and creates nothing', async (ctx) => {
+    fs.mkdirSync(path.join(root, 'tmp'));
+    const other = path.join(fs.realpathSync.native(tmp), 'ROOT', 'TMP');
+    if (!fs.existsSync(other)) return ctx.skip(); // a case-sensitive volume
+    temp(other);
+    const real = fs.promises.realpath;
+    fs.promises.realpath = (async (p: string) => (p === other ? other : real(p))) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      await expect(makeScratchDir('izzy-ds-x-', root)).rejects.toThrow(/the system temp folder is inside the project.*set TMPDIR/);
+    } finally {
+      fs.promises.realpath = real;
+      syncBuiltinESMExports();
+    }
+    expect(fs.readdirSync(root, { recursive: true })).toEqual(['tmp']);
+  });
+
+  // The stat results are test inputs: `/work` is a case-insensitive directory, so two spellings have one inode.
+  describe('holdsFolder', () => {
+    const at = (p: string) => path.resolve(p);
+    const statOf = (inodes: Record<string, [dev: bigint, ino: bigint]>) => {
+      const known = new Map(Object.entries(inodes).map(([p, [dev, ino]]) => [at(p), { dev, ino }]));
+      return async (p: string) => known.get(p) ?? Promise.reject(new Error(`no stat result for ${p}`));
+    };
+    const disk = statOf({ '/': [1n, 2n], '/work': [1n, 10n], '/work/Repo': [1n, 11n], '/work/repo': [1n, 11n], '/work/repo/tmp': [1n, 12n], '/tmp': [2n, 11n], '/work/Repo/app': [1n, 13n] });
+
+    it.each([
+      ['the project under another spelling', '/work/Repo', '/work/repo', true],
+      ['a folder below another spelling of the project', '/work/Repo', '/work/repo/tmp', true],
+      ['the same inode number on another device', '/work/Repo', '/tmp', false],
+      ['a folder that holds the project', '/work/Repo/app', '/work/repo', false],
+    ])('%s', async (_what, project, dir, held) => {
+      expect(await holdsFolder(at(project), at(dir), disk)).toBe(held);
+    });
+
+    it('takes no identity from inode 0, which a file system without inodes reports for every folder', async () => {
+      const none = statOf({ '/': [1n, 0n], '/a': [1n, 0n], '/b': [1n, 0n] });
+      expect(await holdsFolder(at('/a'), at('/b'), none)).toBe(false);
+    });
   });
 });
 

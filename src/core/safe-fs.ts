@@ -513,16 +513,34 @@ export async function removeTreeSafe(root: string, rel: string): Promise<void> {
 }
 
 /**
+ * True when the folder `dir` is `root` or lies below it, by identity (device and inode) of `dir` and each of its
+ * ancestors: one folder can have two spellings that realpath keeps apart, in a case-insensitive directory on Linux for
+ * one. Both are real paths. An inode of 0 identifies nothing: some file systems report it for every folder.
+ */
+export async function holdsFolder(
+  root: string,
+  dir: string,
+  statOf: (p: string) => Promise<{ dev: bigint; ino: bigint }> = (p) => fsp.stat(p, { bigint: true }),
+): Promise<boolean> {
+  const own = await statOf(root);
+  if (own.ino === 0n) return false;
+  for (let cur = dir; ; cur = path.dirname(cur)) {
+    const st = await statOf(cur);
+    if (st.dev === own.dev && st.ino === own.ino) return true;
+    if (path.dirname(cur) === cur) return false;
+  }
+}
+
+/**
  * A new, empty folder of this process's own in the system temp folder, for what a run that writes nothing into the
  * project at `root` has to hand a tool as files (issue #172). `dir` is its real path, a root for the functions above.
- * Refused, with nothing created, when the temp folder really is the project or lies inside it, by its path or through a
- * link. `remove` deletes it with everything in it, in a `finally`; it never throws, so a clean-up never replaces what the
+ * Refused, with nothing created, when the temp folder really is the project or lies inside it: by its path, through a
+ * link, or under another spelling (holdsFolder). `remove` deletes it with everything in it, in a `finally`; it never throws, so a clean-up never replaces what the
  * run found. A stop signal removes it too (guardCleanup).
  */
 export async function makeScratchDir(prefix: string, root: string): Promise<{ dir: string; remove: () => Promise<void> }> {
   const [parent, project] = await Promise.all([fsp.realpath(tmpdir()), fsp.realpath(root)]);
-  const rel = path.relative(project, parent);
-  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+  if (isInside(project, parent) || (await holdsFolder(project, parent))) {
     throw new UnsafePathError(parent, 'the system temp folder is inside the project, and this run writes nothing there; set TMPDIR (TEMP on Windows) to a folder outside the project');
   }
   const dir = mkdtempSync(path.join(parent, prefix)); // sync: no signal comes between the folder and its guard
