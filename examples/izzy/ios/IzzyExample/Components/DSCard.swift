@@ -92,7 +92,6 @@ private struct CardLinkBody: View {
             .fontWeight(.regular)
             // Kerning, not tracking: tracking adds space after the last letter that SwiftUI leaves out of the width.
             .kerning(DS.LetterSpacing.label)
-            .textCase(.uppercase)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .overlay(alignment: .bottom) {

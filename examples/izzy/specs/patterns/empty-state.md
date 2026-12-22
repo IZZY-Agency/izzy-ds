@@ -47,6 +47,8 @@ The texts come from `src/i18n/{locale}.json` (`error.404.label`, `error.404.desc
 
 Web: a `<section>` with a heading, a paragraph and the Buttons' native links.
 
+iOS: `DSEmptyState`, a `VStack` of the label (a header for VoiceOver; it has no `h1`/`h2` level), the description and one primary `DSButton`; it takes no secondary action. It always sits in a `ScrollView`, centred while it is shorter than the screen, so a large text size or a long translation scrolls. The description takes the column's width: in portrait an iPhone is narrower than the 60-character measure, in landscape the line runs longer than it, because SwiftUI has no character-width unit and the tokens hold no measure.
+
 ## Do's and don'ts
 
 - Do say what happened and offer the next step: the 404 offers home and contact.

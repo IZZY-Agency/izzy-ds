@@ -42,13 +42,13 @@ The border colour change takes `motion.duration.color` with `motion.easing.stand
 
 Role `textbox`. The accessible name is the label text; the placeholder is a hint, never the name. The field takes focus in document order and shows the focus ring. The control border is `color.border.control`, at least 3:1 against the page in both appearances (WCAG 1.4.11; the site's own field border `#2e3148` was 1.54:1, owner decision 2026-10-26). The input is at least 40px tall (`a11y.min-target` 24px). The email field sets `type="email"` and `autocomplete="email"`; the name field `autocomplete="name"`. The email field is `dir="ltr"`: an address reads left to right in every locale.
 
-iOS: the field is named by the label through VoiceOver; the visible label above it is hidden from VoiceOver, so the name is read once. The bordered box is at least `size.target.ios` high and a tap anywhere in it focuses the field. A note below the field (`typography.body`, `color.text.muted`) is replaced by an error (`color.status.error`) when there is one; a new error is announced to VoiceOver. The field is one line, so its prompt can be cut at the largest text sizes; the label wraps and keeps the name readable. With Reduce Motion the border and ring change instantly.
+iOS: the field is named by the label through VoiceOver; the visible label above it is hidden from VoiceOver, so the name is read once. The bordered box is at least `size.target.ios` high and a tap anywhere in it focuses the field. A note below the field (`typography.body`, `color.text.muted`) is replaced by an error (`color.status.error`) when there is one; a new error is announced to VoiceOver, since the field itself takes no accessibility modifier that would tie the error to it. No gallery state shows the error look yet (issue #155). The field is one line, so its prompt can be cut at the largest text sizes; the label wraps and keeps the name readable. With Reduce Motion the border and ring change instantly.
 
 ## Internationalisation
 
 The label and placeholder come from `src/i18n/{locale}.json` (`contactPage.formName`, `contactPage.formNamePlaceholder`, `contactPage.formEmail`, `contactPage.formEmailPlaceholder`). The label wraps rather than truncates. In right-to-left the label and the text start on the right; nothing else flips (no icon), and the padding is inline-start and inline-end.
 
-iOS: the label, prompt, note and error come from the String Catalog (`footer.newsletter.emailLabel`, `.placeholder`, `.note`, `.error`). The address keeps left-to-right order; in right-to-left the prompt starts on the right.
+iOS: the label, prompt, note and error come from the String Catalog (`footer.newsletter.emailLabel`, `.placeholder`, `.note`, `.error`). The typed address reads left to right in every locale; the empty field's prompt follows the system's writing direction, which SwiftUI gives no control over, so in right-to-left it starts on the right.
 
 ## Platform mapping
 

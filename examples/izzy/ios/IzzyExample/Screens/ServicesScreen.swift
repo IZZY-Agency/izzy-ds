@@ -22,7 +22,7 @@ struct ServicesScreen: View {
                     DSButton(label: LocalizedStringResource("hero.ctaPrimary")) {
                         openURL(ContactPage.url)
                     }
-                    VStack(spacing: DS.Space.stackXs) {
+                    VStack(spacing: DS.Space.stackMd) {
                         ForEach(ServicesCatalog.services) { service in
                             DSCard(num: service.num, title: service.title, subtitle: service.subtitle, page: service.page.url)
                         }

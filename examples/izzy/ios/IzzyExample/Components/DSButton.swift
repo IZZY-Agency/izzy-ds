@@ -50,9 +50,12 @@ private struct DSButtonBody: View {
             .opacity(isEnabled ? 1 : 0.5)
             .overlay {
                 if focused {
+                    // as the web outline: the offset is the clear gap between the button and the ring
                     Rectangle()
-                        .stroke(Color.ds.focusRing, lineWidth: DS.Focus.ringWidth)
+                        .strokeBorder(Color.ds.focusRing, lineWidth: DS.Focus.ringWidth)
                         .padding(-DS.Focus.ringOffset)
+                        .padding(-DS.Focus.ringWidth)
+                        .allowsHitTesting(false)
                 }
             }
             .contentShape(Rectangle())
