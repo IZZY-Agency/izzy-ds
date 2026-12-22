@@ -426,33 +426,18 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   const { tier, scope } = opts;
   const has = (s: Stage) => stages.includes(s);
 
-  // Rendered exceptions (rendered-exceptions.ts), before any id is taken: a covered finding gets the exception as its
-  // suppression (a rendered id never includes one), and an exception a nightly run shows stale adds its failing unit.
+  // Rendered exceptions (rendered-exceptions.ts), before any id is taken: a covered finding gets the first exception in
+  // force that covers it as its suppression (a rendered id never includes one). Which exceptions matched, and which a
+  // nightly run shows stale, is judged below from the units that survive validation (review finding 4 of #160).
   const exceptions = input.exceptions ?? [];
   const standings = input.validity?.standings ?? new Map();
   const inForce = exceptions.filter((x) => standings.get(x)?.standing === 'in-force');
   const applied = applyExceptions(input.results, inForce);
-  const fully = new Set<Platform>();
-  if (input.specced) {
-    for (const p of PLATFORM_ORDER) {
-      if (!input.unrun.includes(`${p}:rendered`) && platformWideRan(applied.results, p, new Set(input.specced[p] ?? []))) fully.add(p);
-    }
-  }
-  const judge = { tier, renderedRan: has('rendered'), results: applied.results, fully };
-  const notJudged = new Map<InForce, string>();
-  const stale: CheckUnitResult[] = [];
-  for (const x of inForce) {
-    if (applied.taken.get(x)!.length > 0) continue;
-    const why = notJudgedBecause(x, judge);
-    if (why === null) stale.push(unmatchedUnit(x));
-    else notJudged.set(x, why);
-  }
-  const allResults = [...applied.results, ...stale];
 
   // Every original finding is fingerprinted first: before suppressions move out, so a suppression gaining a reason
   // never shifts another finding's occurrence index; and before the rules below drop any, so a dropped finding has the
   // id its baseline entry carries, and a kept one keeps the id it has once the dropping adapter is fixed.
-  const ids = fingerprintAll(allResults.flatMap((r) => r.findings));
+  const ids = new Map(fingerprintAll(applied.results.flatMap((r) => r.findings)));
   const idOf = (f: Finding) => ids.get(f)!.id;
 
   // A unit whose findings are dropped becomes an error. Each dropped finding existed: its id is withheld (pruning
@@ -468,7 +453,7 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   };
 
   // A finding path that isn't repo-relative POSIX is never stored: its unit becomes an error.
-  const checked = allResults.map((r) => {
+  const checked = applied.results.map((r) => {
     const bad = r.findings.find((f) => f.file !== undefined && !isRepoPath(f.file));
     return bad ? dropped(r, `finding path is not repo-relative POSIX: ${bad.file}`) : r;
   });
@@ -480,7 +465,31 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     if (!shared) return r;
     return dropped(r, sharedIdDetail(shared, ids.get(shared)!.identity, idOf(shared), uses.get(idOf(shared))!));
   });
-  const split = splitSuppressions(distinct);
+
+  // What each exception matched: the suppressed findings that survived validation (a dropped unit's findings match
+  // nothing), each counted for every exception in force that covers it, not only the one it prints. Coverage is
+  // judged over the same validated units, where a dropped unit is an error that proves nothing.
+  const taken = new Map<InForce, Finding[]>(inForce.map((x) => [x, []]));
+  for (const r of distinct) for (const f of r.findings) for (const x of applied.coveredBy.get(f) ?? []) taken.get(x)!.push(f);
+  const fully = new Set<Platform>();
+  if (input.specced) {
+    for (const p of PLATFORM_ORDER) {
+      if (!input.unrun.includes(`${p}:rendered`) && platformWideRan(distinct, p, new Set(input.specced[p] ?? []))) fully.add(p);
+    }
+  }
+  const judge = { tier, renderedRan: has('rendered'), results: distinct, fully };
+  const notJudged = new Map<InForce, string>();
+  const stale: CheckUnitResult[] = [];
+  for (const x of inForce) {
+    if (taken.get(x)!.length > 0) continue;
+    const why = notJudgedBecause(x, judge);
+    if (why === null) stale.push(unmatchedUnit(x));
+    else notJudged.set(x, why);
+  }
+  // a stale unit's finding is the kit's own, about one spec entry: its identity is unique, so its id is the one it
+  // would have among every finding
+  for (const [f, id] of fingerprintAll(stale.flatMap((r) => r.findings))) ids.set(f, id);
+  const split = splitSuppressions([...distinct, ...stale]);
 
   const accepted = new Set(input.baseline.entries.map((e) => e.id));
   const copies = new Map<Finding, FingerprintedFinding>();
@@ -539,13 +548,13 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     const { platform, rule, states } = x.exception;
     const base = { file: x.spec.file, index: x.index, component: x.spec.name, platform, rule, states: [...states] };
     const { standing: st, detail } = standings.get(x)!;
-    const taken = applied.taken.get(x) ?? [];
-    const matched = taken.map(idOf).sort(compare);
+    const found = taken.get(x) ?? [];
+    const matched = found.map(idOf).sort(compare);
     if (st === 'expired' || st === 'refused' || st === 'unverified') return { ...base, status: st, detail, matched, unmatchedStates: [] };
     if (st === 'not-ready') return { ...base, status: 'not-judged', detail, matched, unmatchedStates: [] };
-    if (taken.length > 0) {
-      const unmatchedStates = states.filter((s) => !taken.some((f) => f.render?.state === s));
-      const n = `matched ${taken.length} finding${taken.length === 1 ? '' : 's'}`;
+    if (found.length > 0) {
+      const unmatchedStates = states.filter((s) => !found.some((f) => f.render?.state === s));
+      const n = `matched ${found.length} finding${found.length === 1 ? '' : 's'}`;
       return { ...base, status: 'matched', detail: unmatchedStates.length > 0 ? `${n}; nothing at ${unmatchedStates.join(', ')}` : n, matched, unmatchedStates };
     }
     const why = notJudged.get(x);

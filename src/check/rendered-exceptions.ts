@@ -173,29 +173,31 @@ const markerOf = (x: InForce): string => `rendered-exceptions[${x.index}] in ${x
 /**
  * Gives every rendered finding the first in-force exception that covers it as its suppression (one that already has a
  * suppression of its own keeps it). Returns new units and findings where one changed (the input is not modified), and
- * the findings each exception took, keyed by the InForce object.
+ * for each suppressed copy every in-force exception that covers it, in order: each of them matched it, whichever one it
+ * prints (review finding 7 of #160), so reordering overlapping entries never changes which one a nightly run calls stale.
  */
 export function applyExceptions(results: readonly CheckUnitResult[], inForce: readonly InForce[]): {
   results: CheckUnitResult[];
-  taken: Map<InForce, Finding[]>;
+  coveredBy: Map<Finding, InForce[]>;
 } {
-  const taken = new Map<InForce, Finding[]>(inForce.map((x) => [x, []]));
+  const coveredBy = new Map<Finding, InForce[]>();
   const out = results.map((r) => {
     if (r.stage !== 'rendered' || r.findings.length === 0) return r;
     let changed = false;
     const findings = r.findings.map((f) => {
       if (f.suppression !== undefined) return f;
-      const x = inForce.find((c) => covers(c.spec, c.exception, f));
+      const all = inForce.filter((c) => covers(c.spec, c.exception, f));
+      const x = all[0];
       if (x === undefined) return f;
       changed = true;
       const exception: ExceptionRef = { file: x.spec.file, index: x.index, evidence: [...x.exception.evidence] };
       const copy: Finding = { ...f, suppression: { marker: markerOf(x), reason: x.exception.reason, exception } };
-      taken.get(x)!.push(copy);
+      coveredBy.set(copy, all);
       return copy;
     });
     return changed ? { ...r, findings } : r;
   });
-  return { results: out, taken };
+  return { results: out, coveredBy };
 }
 
 const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';

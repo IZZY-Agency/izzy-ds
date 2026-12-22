@@ -263,6 +263,45 @@ describe('expired, refused and missing evidence (spec stage)', () => {
   });
 });
 
+// review finding 4: statuses and coverage come from the units that survive validation and the suppressions that do
+describe('a unit validation turns into an error proves nothing and matches nothing', () => {
+  const nightlyOnly: Ex = { configurations: ['*,high-contrast,*,*,*'] };
+  const twin = (rule: string): Finding[] => [axe('default', HIGH, { rule }), axe('default', HIGH, { rule })]; // one id twice
+
+  it('two findings of another rule sharing an id at a selected state: not-judged, never unmatched', async () => {
+    const r = await go(await repo(buttonWith(nightlyOnly)), web(rendered(NIGHTLY_CONFIGS, twin('web/axe/link-name'))), { tier: 'nightly' });
+    expect(r.results.find((x) => x.unit === unitId('default', HIGH))?.outcome).toBe('error');
+    expect(r.exceptions[0]).toMatchObject({ status: 'not-judged', matched: [] });
+    expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+  });
+
+  it('matched findings dropped with their unit are not matched: every matched id has a suppression', async () => {
+    const r = await go(await repo(buttonWith(nightlyOnly)), web(rendered(NIGHTLY_CONFIGS, twin(RULE))), { tier: 'nightly' });
+    expect(r.suppressions).toEqual([]);
+    expect(r.exceptions[0]).toMatchObject({ status: 'not-judged', matched: [] });
+    const suppressed = new Set(r.suppressions.map((s) => s.id));
+    for (const e of r.exceptions) for (const id of e.matched) expect(suppressed.has(id)).toBe(true);
+  });
+});
+
+// review finding 7: overlapping exceptions both match; the finding prints the first
+describe('overlapping exceptions', () => {
+  const all: Ex = {};
+  const link: Ex = { elements: ['a.card-link'] };
+  it.each([
+    ['all elements first', [all, link]],
+    ['the listed element first', [link, all]],
+  ] as const)('%s: both are matched with the finding, which prints the first', async (_order, exs) => {
+    const r = await go(await repo(buttonWith(...exs)), web(rendered(NIGHTLY_CONFIGS, [axe('default', LIGHT)])), { tier: 'nightly' });
+    expect(r.suppressions).toHaveLength(1);
+    const id = r.suppressions[0]!.id;
+    expect(r.suppressions[0]!.suppression?.exception?.index).toBe(0);
+    expect(r.exceptions.map((e) => [e.index, e.status, e.matched])).toEqual([[0, 'matched', [id]], [1, 'matched', [id]]]);
+    expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+    expect(r.evaluation.exitCode).toBe(0);
+  });
+});
+
 // review finding 3: validity is judged once per run, in any stage selection that applies or judges exceptions
 describe('expired, refused and unverified evidence in any stage selection', () => {
   const cases: [string, Ex, string, string, ((rule: string) => boolean) | null][] = [
