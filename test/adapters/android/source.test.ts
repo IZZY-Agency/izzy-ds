@@ -443,7 +443,9 @@ describe('runAndroidSource: detekt', () => {
     expect(detekt).toHaveLength(801);
     expect(byUnit(units, `android:source:detekt:${last}`)!.findings.map((f) => f.rule)).toEqual(['android/ds-raw-value']);
     for (const c of detektCalls(calls)) expect(c.timeoutMs).toBe(120_000);
-  });
+    // 801 real files are written, read and resolved: 2.3 to 5.7 s measured on a loaded machine (load about 20), against the
+    // default limit of 5 s
+  }, 30_000);
 
   it('exit 1 → error with the last 40 stderr lines; timeout → error; exit 3 → error', async () => {
     project();
