@@ -164,6 +164,15 @@ val CONSTRAINED_PARAMETERS = setOf(
     "contentPadding", "thickness",
 )
 
+/**
+ * `style` is a text style, except in a `DrawScope` draw call (`drawRect(style = Stroke(w))`), where it is a
+ * `DrawStyle`: Compose's `Stroke(…)` or `Fill`. No token can be one, so a `style` holding one is no site.
+ */
+const val STYLE_PARAMETER = "style"
+const val DRAW_STYLE_PACKAGE = "androidx.compose.ui.graphics.drawscope"
+const val DRAW_STROKE = "Stroke"
+const val DRAW_FILL = "Fill"
+
 /** A Material component-defaults owner (`ButtonDefaults`, `CardDefaults`), matched on a name segment. */
 val DEFAULTS_OWNER = Regex("[A-Z]\\w*Defaults")
 
