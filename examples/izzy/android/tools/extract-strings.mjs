@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Writes the example app's string resources and its service catalog from izzy.agency's own files, at the commit
 // content-source.json pins (Plan 6 Task 18). Only real site copy: the keys, labels and services content-source.json
-// names; no case study, testimonial or ticker (they name clients).
+// names, and the app's name from the site's logo alt text; no case study, testimonial or ticker (they name clients).
 // Run: node examples/izzy/android/tools/extract-strings.mjs --source <izzy.agency checkout at the commit> [--out <dir>]
 // It refuses unless the checkout's HEAD is the pinned commit. --out (default: this android folder) is where
 // app/src/main/... is written; the test regenerates into a temp folder with it.
@@ -58,6 +58,13 @@ function label(astro, key) {
   return m[1].trim();
 }
 
+/** The site's own name: the alt text of the one `<img>` in Nav.astro, the logo. */
+function siteName(nav) {
+  const alts = [...nav.matchAll(/<img\b[^>]*\balt="([^"]+)"/g)].map((m) => m[1].trim());
+  if (alts.length !== 1 || alts[0] === '') throw new Refusal(`Nav.astro must have exactly one <img> with an alt text (found ${alts.length})`);
+  return alts[0];
+}
+
 export function extract(sourceDir, outDir) {
   const spec = JSON.parse(readFileSync(path.join(ANDROID, 'content-source.json'), 'utf8'));
   const head = execFileSync('git', ['-C', sourceDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
@@ -79,6 +86,8 @@ export function extract(sourceDir, outDir) {
   const plans = [];
 
   const astro = file('src/components/LangSwitcher.astro');
+  if (spec.appName?.from !== 'img alt') throw new Refusal('content-source.json: appName.from must be "img alt"');
+  const appName = { name: spec.appName.name, value: siteName(file(spec.appName.file)), fixed: true };
   const enServices = JSON.parse(file('src/content/services/en.json'));
   for (const locale of LOCALES) {
     const i18n = JSON.parse(file(`src/i18n/${locale}.json`));
@@ -88,10 +97,11 @@ export function extract(sourceDir, outDir) {
       return { name, value };
     });
     if (locale === 'en') {
+      entries.unshift(appName);
       for (const [name, key] of Object.entries(spec.labels)) entries.push({ name, value: label(astro, key), fixed: true });
     }
     const dir = locale === 'en' ? 'values' : `values-${locale}`;
-    plans.push([`app/src/main/res/${dir}/strings.xml`, resources(header(`src/i18n/${locale}.json, src/components/LangSwitcher.astro`), entries)]);
+    plans.push([`app/src/main/res/${dir}/strings.xml`, resources(header(locale === 'en' ? `src/i18n/en.json, ${spec.appName.file}, src/components/LangSwitcher.astro` : `src/i18n/${locale}.json`), entries)]);
 
     // Services: joined to EN by num (FR slugs differ); names from the EN slug.
     const services = JSON.parse(file(`src/content/services/${locale}.json`));

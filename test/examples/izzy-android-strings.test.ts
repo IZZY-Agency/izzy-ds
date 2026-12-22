@@ -1,6 +1,6 @@
 // The IZZY example's Android strings and fonts (Plan 6 Task 18). The strings come from izzy.agency at one commit,
 // through examples/izzy/android/tools/extract-strings.mjs; the fonts are Plan 4's, copied by copy-fonts.mjs.
-// The check against the site runs only with IZZY_AGENCY_REPO set to an izzy.agency clone (any HEAD: the test clones it
+// The check against the site runs only with IZZY_SITE set to an izzy.agency clone (any HEAD: the test clones it
 // again at the commit into a temp folder and never changes it); without it that test is skipped and says why.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -14,7 +14,7 @@ const EXAMPLE = path.join(import.meta.dirname, '../../examples/izzy');
 const ANDROID = path.join(EXAMPLE, 'android');
 const RES = path.join(ANDROID, 'app/src/main/res');
 const COMMIT = 'b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7';
-const SITE = process.env.IZZY_AGENCY_REPO;
+const SITE = process.env.IZZY_SITE;
 
 const read = (file: string): string => readFileSync(file, 'utf8');
 const json = <T>(file: string): T => JSON.parse(read(file)) as T;
@@ -25,6 +25,7 @@ interface ContentSource {
   files: string[];
   keys: string[];
   services: { num: string; slug: string }[];
+  appName: { name: string; file: string; from: string };
 }
 const source = (): ContentSource => json<ContentSource>(path.join(ANDROID, 'content-source.json'));
 
@@ -88,12 +89,18 @@ describe('examples/izzy/android strings', () => {
     expect(fr).toStrictEqual(en);
   });
 
-  it('FR strings.xml translates every translatable EN name, and the language labels are not translated', () => {
+  it('FR strings.xml translates every translatable EN name; the app name and the language labels are not translated', () => {
     const enXml = read(path.join(RES, 'values/strings.xml'));
     const fixed = [...enXml.matchAll(/<string name="([^"]+)" translatable="false">/g)].map((m) => m[1]);
-    expect(fixed).toStrictEqual(['lang_option_en', 'lang_option_fr']);
+    expect(fixed).toStrictEqual(['app_name', 'lang_option_en', 'lang_option_fr']);
     const fr = names(read(path.join(RES, 'values-fr/strings.xml')));
     expect(fr).toStrictEqual(names(enXml).filter((n) => !fixed.includes(n)));
+  });
+
+  it("the app's label is the site's own name, from its logo's alt text in Nav.astro", () => {
+    expect(source().files).toContain('src/components/Nav.astro');
+    expect(source().appName).toStrictEqual({ name: 'app_name', file: 'src/components/Nav.astro', from: 'img alt' });
+    expect(read(path.join(ANDROID, 'app/src/main/AndroidManifest.xml'))).toMatch(/<application\b[^>]*\sandroid:label="@string\/app_name"/);
   });
 
   it('ServiceCatalog.kt lists the 12 services in site order', () => {
@@ -116,7 +123,7 @@ describe('examples/izzy/android strings', () => {
 
   it.skipIf(SITE === undefined)(
     SITE === undefined
-      ? 'regenerates byte-identical from izzy.agency at the commit (skipped: IZZY_AGENCY_REPO is not set to an izzy.agency clone)'
+      ? 'regenerates byte-identical from izzy.agency at the commit (skipped: IZZY_SITE is not set to an izzy.agency clone)'
       : 'regenerates byte-identical from izzy.agency at the commit',
     () => {
       const site = path.join(tempDir('izzy-android-site-'), 'site');

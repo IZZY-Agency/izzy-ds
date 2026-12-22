@@ -6,7 +6,8 @@
     "src/i18n/fr.json",
     "src/content/services/en.json",
     "src/content/services/fr.json",
-    "src/components/LangSwitcher.astro"
+    "src/components/LangSwitcher.astro",
+    "src/components/Nav.astro"
   ],
   "strings": {
     "capabilities_section_label": "capabilities.sectionLabel",
@@ -40,6 +41,7 @@
     "error.404.goHome",
     "hero.ctaPrimary"
   ],
+  "appName": { "name": "app_name", "file": "src/components/Nav.astro", "from": "img alt" },
   "labels": {
     "lang_option_en": "nav.switchToEnglish",
     "lang_option_fr": "nav.switchToFrench"
