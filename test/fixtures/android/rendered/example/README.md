@@ -39,6 +39,10 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
     the configuration's, an exception outside the composition) has the reason in its `error`. A window ATF threw on is a
     `WindowNotRead` entry (`NOT_RUN`, id 0) naming the window and the exception, with `a11yCompleted: false`: the other
     windows' results stay, and `error` stays `null`. Neither unit can pass.
+  - The evidence is the plan and one file per unit, each written when its own unit was done, of a run whose Gradle task
+    succeeded; the connected task's own result file is not read, since it looks clean, and Gradle succeeds, when the test
+    process dies after the last unit (nothing is lost then). A test class that fails after the last unit fails the task, and
+    with it every emulator unit.
   - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
     (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
     wrong pass.

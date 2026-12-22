@@ -49,6 +49,7 @@ interface Scenario {
   emuRecord?: { module?: string; projectDir?: string; buildDir?: string } | null;
   emuExit?: number;
   emuTimedOut?: boolean;
+  emuEnds?: { code: number | null; timedOut: boolean }; // how the connected run ends after it wrote everything
   devices?: string;
   devicesStderr?: string;
 }
@@ -121,6 +122,8 @@ function fakeRunner(root: string, s: Scenario) {
       const emuDir = path.join(root, record?.buildDir ?? 'app/build', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId);
       if (s.emu !== undefined) writeRun(root, emuDir, runId, 'emulator', s.emu.units, s.emu.planned);
       s.emuExtra?.(emuDir, runId);
+      // Gradle's words when the test class's teardown failed after the last unit (seen on an emulator, review 3, finding 3)
+      if (s.emuEnds !== undefined) return { ...s.emuEnds, stdout: '', stderr: "Execution failed for task ':app:connectedDebugAndroidTest'.\n> There were failing tests." };
       return ok('BUILD SUCCESSFUL');
     }
     throw new Error(`unexpected call ${cmd} ${args.join(' ')}`);
@@ -1179,6 +1182,23 @@ describe('runAndroidRendered', () => {
       expect(f.calls.some((c) => c.args.some((a) => a.includes(':connected')))).toBe(true);
       expect(errors(out)).toHaveLength(selected(MATRIX, 'pr').length); // one a11y unit per configuration of the screen
       for (const u of errors(out)) expect(u).toMatchObject({ requires: 'ci-environment', detail: expect.stringMatching(detail) });
+    });
+
+    // the test class's teardown fails after the last unit wrote its file: Gradle exits 1 beside a complete set (review 3, finding 3)
+    it.each([
+      ['fails', { code: 1, timedOut: false }, /the emulator accessibility run failed: .* exited with 1\.[\s\S]*There were failing tests/],
+      ['times out', { code: null, timedOut: true }, /the emulator accessibility run failed: .* timed out after/],
+    ] as const)('a complete set of unit files is never a pass when the emulator run then %s', async (_name, emuEnds, detail) => {
+      const units = fullUnits('pr');
+      const a11y = async (scenario: Scenario) => {
+        const root = project();
+        const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, ...scenario });
+        return (await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).filter((u) => u.unit.endsWith('#a11y'));
+      };
+      const [clean, failed] = await Promise.all([a11y({}), a11y({ emuEnds })]);
+      expect(new Set(clean.map((u) => u.outcome))).toEqual(new Set(['pass'])); // the same files, but for how the run ended
+      expect(failed.map((u) => u.unit)).toEqual(clean.map((u) => u.unit));
+      for (const u of failed) expect(u).toMatchObject({ outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(detail) });
     });
 
     it('whenever the stage started Gradle and the run did not complete, the result holds an error unit', async () => {
