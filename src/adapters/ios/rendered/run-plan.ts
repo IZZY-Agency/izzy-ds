@@ -49,8 +49,9 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     audits: z.array(z.string()),
     issues: z.array(z.strictObject({ rule: z.string(), message: z.string(), element: z.string() })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
-    launches: z.number().int().min(0),
-    notes: z.array(z.string()),
+    // Absent from a kit copy installed before the two were added, which nothing stops from running: it launched a unit once.
+    launches: z.number().int().min(0).default(1),
+    notes: z.array(z.string()).default([]),
   })),
 });
 

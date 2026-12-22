@@ -248,6 +248,18 @@ describe('runIosRendered', () => {
     expect(existsSync(runDir)).toBe(false); // removed after the run
   });
 
+  it('a kit copy older than the CLI, whose runner writes neither `launches` nor `notes`: its units pass, with no advice', async () => {
+    const t = await setup({ runner: (plan) => {
+      const units = plan.units.map(ranClean).map(({ launches: _l, notes: _n, ...older }) => older);
+      writeFileSync(plan.reportPath, `${JSON.stringify({ version: 1, units })}\n`);
+      return done(0);
+    } });
+    const r = await t.run();
+    const planned = r.filter((x) => t.plans[0]!.units.some((u) => x.unit.startsWith(u.id.slice(0, u.id.lastIndexOf('|run=')))));
+    expect(planned.length).toBe(t.plans[0]!.units.length * 2);
+    expect(planned.filter((x) => x.outcome !== 'pass' || x.detail !== undefined || x.advice !== undefined)).toEqual([]);
+  });
+
   it('scope.components: only those components, no screens', async () => {
     const t = await setup({ scope: { all: false, files: [], components: ['Button'] } });
     await t.run();
