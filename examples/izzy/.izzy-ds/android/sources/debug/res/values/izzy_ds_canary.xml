@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- izzy-ds: a debug-only string the kit reads to tell whether a pseudo-locale (en-XA, ar-XB) is applied. It stays
+     translatable, because the build only pseudo-localizes translatable strings; no real locale translates it. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="izzy_ds_pseudo_canary" tools:ignore="MissingTranslation">izzy-ds canary</string>
+</resources>

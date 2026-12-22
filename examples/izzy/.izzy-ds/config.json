@@ -36,9 +36,19 @@
           "routes": ["/{locale}/services/", "/{locale}/404/"]
         }
       }
+    },
+    "android": {
+      "level": "strict",
+      "gaps": [],
+      "source": ["android/app/src/main/**/*.kt", "android/app/src/debug/**/*.kt", "android/app/src/main/res/layout*/**/*.xml"],
+      "generated": ["tokens-dist/android/**"],
+      "components": ["android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/*.kt"],
+      "galleries": ["android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/<component>Previews.kt", "android/app/src/test/screenshots/**"],
+      "translations": ["android/app/src/main/res/values*/strings*.xml"],
+      "options": { "gradleRoot": "android" }
     }
   },
-  "outputs": ["web"],
+  "outputs": ["web", "android"],
   "outputOptions": {},
   "globalStyles": ["web/src/styles/**/*.css"],
   "levelChanges": []
