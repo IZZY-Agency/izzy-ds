@@ -2,8 +2,9 @@
 // the areas' order, each izzy-ds command in it in the form the reader's terminal runs (printedTexts), or the items as
 // stored with --json (as `check --json` prints its report). Exit codes as `check`'s: 0 with no problem (ok and info
 // items only), 1 with one, 2 when the check itself couldn't run (a config or baseline error), with every area still
-// printed. Without --rendered doctor writes nothing and starts no build; with it, the rendered stage and the source checks
-// that need a build run as `check` runs them.
+// printed. Without --rendered izzy-ds starts no project build and writes nothing of its own into the project (code the
+// project supplies to its own compiler can still have effects: spec §9.5); with it, the rendered stage and the source
+// checks that need a build run as `check` runs them.
 import type { Command } from 'commander';
 import { escapeControls } from '../../check/format.js';
 import { withHint } from '../../check/hints.js';
@@ -65,7 +66,7 @@ export function register(program: Command): void {
     .description('report what is stale, missing or out of date in this izzy-ds setup, and how ready each platform is for the next level (read-only)')
     .option(
       '--rendered',
-      "also run what needs a build of the project, as izzy-ds check does: the rendered stage, Android Lint and the iOS String Catalog check; those builds write their output, and their checks run folders in .izzy-ds/cache/; doctor itself writes no config, baseline or last report, and without this flag it starts no build and writes nothing into the project",
+      "also run what needs a build of the project, as izzy-ds check does: the rendered stage, Android Lint and the iOS String Catalog check; those builds write their output, and their checks run folders in .izzy-ds/cache/; doctor itself writes no config, baseline or last report; without this flag izzy-ds starts no project build and writes nothing of its own into the project; code the project supplies to its own compiler (a Tailwind plugin) can still have effects",
     )
     .option('--offline', "don't ask a consumer's home for its releases (the online check runs git as it is configured, as sync does)")
     .option('--json', 'print the items as JSON')

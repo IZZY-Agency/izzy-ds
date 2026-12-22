@@ -1047,6 +1047,18 @@ describe('checks that need the project\'s build', () => {
       expect(text).toMatch(/build output and izzy-ds's run folders in \.izzy-ds\/cache\/ may remain/);
     }
   });
+
+  // Review 2 of #172, 3: the design's guarantee (§9.5), in every text that describes a doctor without --rendered.
+  it('every text says what a plain doctor guarantees, and that code the project supplies is outside it', () => {
+    const repo = path.resolve(import.meta.dirname, '../..');
+    const skill = 'skills/izzy-ds';
+    const files = [skill, `plugins/izzy-ds/${skill}`].flatMap((dir) => [`${dir}/SKILL.md`, `${dir}/playbooks/migration-wave.md`]);
+    const texts: Array<[string, string]> = [...files, 'docs/guides/web-w1-setup.md'].map((f) => [f, fs.readFileSync(path.join(repo, f), 'utf8')]);
+    texts.push(['doctor --help', buildProgram().commands.find((c) => c.name() === 'doctor')!.options.find((o) => o.long === '--rendered')!.description]);
+    for (const [where, text] of texts) {
+      expect.soft(text, where).toContain('izzy-ds starts no project build and writes nothing of its own into the project; code the project supplies to its own compiler (a Tailwind plugin) can still have effects');
+    }
+  });
 });
 
 // Review 1 of PR #81: doctor never says `ok` about something it did not look at.
