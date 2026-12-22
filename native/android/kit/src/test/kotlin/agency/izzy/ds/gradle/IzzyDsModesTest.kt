@@ -125,7 +125,7 @@ class IzzyDsModesTest : KitFixtureTest() {
         assertEquals(TaskOutcome.SUCCESS, run("r1", "-Pizzyds.lintChecks=HardcodedText").task(test)?.outcome)
         val seen = seen(app)
         assertEquals(
-            setOf("izzyds.run", "izzyds.out", "izzyds.tier", "izzyds.components", "izzyds.brands", "izzyds.a11y", "izzyds.matrix", "izzyds.screenshots"),
+            setOf("izzyds.run", "izzyds.out", "izzyds.tier", "izzyds.components", "izzyds.brands", "izzyds.a11y", "izzyds.matrix", "izzyds.screenshots", "izzyds.previewPackages"),
             seen.keys,
         )
         assertEquals("r1", seen["izzyds.run"])
@@ -136,6 +136,7 @@ class IzzyDsModesTest : KitFixtureTest() {
         assertEquals("jvm", seen["izzyds.a11y"])
         assertEquals(File(app, "../tokens/izzy-ds-render-matrix.json").canonicalPath, File(seen["izzyds.matrix"]!!).canonicalPath)
         assertEquals(File(app, "src/test/screenshots").canonicalPath, File(seen["izzyds.screenshots"]!!).canonicalPath)
+        assertEquals("agency.izzy.ds.fixture", seen["izzyds.previewPackages"])
 
         // P09: the same run again is neither up to date nor taken from the cache
         assertEquals(TaskOutcome.SUCCESS, run("r1", "--build-cache").task(test)?.outcome)
