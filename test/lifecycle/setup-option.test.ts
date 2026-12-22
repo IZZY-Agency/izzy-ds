@@ -17,6 +17,7 @@ import type { InstallContext, PlanStep } from '../../src/core/seams.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { cliCommand } from '../../src/lifecycle/package.js';
+import { packageRoot } from '../../src/core/package-root.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { isolateGit } from '../support/git.js';
@@ -64,10 +65,16 @@ async function refusal(root: string, o: SetupOptions, adapters: readonly Adapter
   return (e as PlanError).message;
 }
 // a config on disk: the one a first setup with these options drafts (it parses as a config)
-async function rerunRepo(options: string[]): Promise<string> {
+async function rerunRepo(options: string[], over: Partial<SetupOptions> = {}): Promise<string> {
   const root = await repo();
+  if (over.prefix === 'izzy') {
+    // Android's first build maps every Material 3 role: the kit's example set (prefix izzy), as setup-next-button.test.ts;
+    // the basic fixture's has no status or border colours
+    fs.rmSync(path.join(root, 'tokens'), { recursive: true });
+    fs.cpSync(path.join(packageRoot(), 'examples/izzy/tokens'), path.join(root, 'tokens'), { recursive: true });
+  }
   const a = android();
-  expect(await refusal(root, opts({ options }), [a.adapter])).toBe(`android: ${STOP}`);
+  expect(await refusal(root, opts({ options, ...over }), [a.adapter])).toBe(`android: ${STOP}`);
   fs.writeFileSync(path.join(root, CONFIG_PATH), `${JSON.stringify(parseConfig(JSON.stringify(a.configs[0])), null, 2)}\n`);
   return root;
 }
@@ -104,6 +111,30 @@ describe('--option on a first setup', { timeout: SLOW }, () => {
     );
   });
 
+  // review codex-1 #9: the package folder and a consumer's --home are checked before an option's meaning; its form first
+  it('is checked for its meaning after the package folder and a consumer’s --home, and for its form before them', async () => {
+    const root = await repo();
+    const a = android();
+    const badDir = `packageDir ../bad must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`;
+    expect(await refusal(root, opts({ packageDir: '../bad', options: ['ios.appTarget=Demo'] }), [a.adapter])).toBe(badDir);
+    expect(await refusal(root, opts({ role: 'consumer', options: ['ios.appTarget=Demo'] }), [a.adapter])).toBe('a consumer needs --home <url>#<ref>');
+    expect(await refusal(root, opts({ packageDir: '../bad', options: ['android'] }), [a.adapter])).toBe(
+      '--option "android" is not <platform>.<key>=<value> (for example --option android.module=:app); the platform and the key are split at the first "." and the first "="',
+    );
+    expect(await refusal(root, opts({ options: ['ios.appTarget=Demo'] }), [a.adapter])).toBe('--option ios.appTarget=Demo: this run sets up android, not ios');
+    expect(a.calls.filter((c) => c.method === 'installSteps')).toEqual([]);
+  });
+
+  // review codex-1 #10: every retry prints each option once, as the adapters' retries do through withOption
+  it('given twice, an option is printed once in a retry', async () => {
+    const root = await repo();
+    fs.rmSync(path.join(root, 'PRODUCT.md'));
+    const cli = await cliCommand(root, '.');
+    expect(await refusal(root, opts({ options: ['android.module=:app', 'android.module=:app'] }), [android().adapter])).toBe(
+      `PRODUCT.md is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), answer its questions about the product, its platforms, locales and accessibility level, then run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option android.module=:app again`,
+    );
+  });
+
   it('an install refusal that names an option prints the command again with --option added (in place of one given for that key)', async () => {
     const root = await repo();
     const refuse = () => new AndroidInstallError('android', (d) => `no app module (test input). Set platforms.android.options.module${inConfig(d)} (for example ":app").`, { key: 'module', example: ':app' });
@@ -123,12 +154,23 @@ describe('--option on a first setup', { timeout: SLOW }, () => {
 });
 
 describe('--option on a re-run (a config on disk)', { timeout: SLOW }, () => {
-  it('agrees with the config: planned from the config on disk', async () => {
-    const root = await rerunRepo(['android.module=:demo']);
+  // review codex-1 #11: both re-runs, with the agreeing option and without it, run to a plan, and the plans are equal
+  it('agrees with the config: planned from the config on disk, the same plan as without the option', async () => {
+    const root = await rerunRepo(['android.module=:demo'], { prefix: 'izzy' });
     const before = fs.readFileSync(path.join(root, CONFIG_PATH), 'utf8');
-    const a = android();
-    expect(await refusal(root, opts({ options: ['android.module=:demo'] }), [a.adapter])).toBe(`android: ${STOP}`);
-    expect(a.seen).toEqual([{ module: ':demo' }]);
+    // an install that plans a config patch built from the options it reads, and a note (test input)
+    const patch = (ctx: InstallContext): PlanStep[] => [
+      { kind: 'set-platform-config', platform: 'android', patch: { options: { ...(ctx.config.platforms.android?.options as Record<string, unknown> | undefined), variant: 'debug' } }, next: ['re-sync Gradle (test input)'] },
+    ];
+    const withIt = android(patch);
+    const without = android(patch);
+    const env = userEnv();
+    const planned = await planSetup(root, opts({ prefix: 'izzy', options: ['android.module=:demo'] }), { adapters: [withIt.adapter], env });
+    const plain = await planSetup(root, opts({ prefix: 'izzy' }), { adapters: [without.adapter], env });
+    expect(withIt.seen).toEqual([{ module: ':demo' }]);
+    expect(planned.steps.find((s) => s.kind === 'set-platform-config')).toEqual({ kind: 'set-platform-config', platform: 'android', patch: { options: { module: ':demo', variant: 'debug' } } });
+    expect(planned.next).toContain('re-sync Gradle (test input)');
+    expect(planned).toEqual(plain);
     expect(fs.readFileSync(path.join(root, CONFIG_PATH), 'utf8')).toBe(before);
   });
 

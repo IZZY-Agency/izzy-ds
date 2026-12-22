@@ -599,10 +599,13 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   // the chosen platforms: the config's on a re-run, else --platforms, else the ones an adapter detects (none: a config
   // with no platform yet). Known here so that each --option is checked against them before anything is planned
   const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
-  const givenOptions = checkOptionFlags(optionFlags, chosen, deps.adapters);
-  if (onDisk !== null) assertOptionsAgree(onDisk, optionFlags, givenOptions, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
+  // the package folder and a consumer's --home before an option's meaning (review codex-1 #9; its form is checked first)
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
   const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
+  const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
+  if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
+  const givenOptions = checkOptionFlags(optionFlags, chosen, deps.adapters);
+  if (onDisk !== null) assertOptionsAgree(onDisk, optionFlags, givenOptions, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   let owners: string[] | undefined;
   if (opts.owners !== undefined) {
     try {
@@ -616,8 +619,6 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     // nothing, so it is refused rather than read as "no owners" by one step and as the file on disk by another.
     if (owners.length === 0) throw new PlanError('invalid', `--owners names no owner; give at least one (@user, @org/team or an email), or leave --owners out to keep ${OWNERS_PATH} as it is`);
   }
-  const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
-  if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
   const homeSpec = consumer ? parseHomeSpec(homeOption!) : null;
   const cli = await cliCommand(root, packageDir, pkgRoot);
   // a re-run mirrors the home the config pins, as sync does (PR #21 review): the pinned commit, and the pinned artifact;

@@ -82,7 +82,8 @@ export function setupRetry(cli: string, mode: 'init' | 'adopt', values: SetupVal
   add('agents', values.agents?.join(','));
   add('platforms', values.platforms?.join(','));
   add('packageDir', values.packageDir);
-  for (const text of values.options ?? []) parts.push(optionArg(text));
+  // each once (review codex-1 #10): planSetup keeps one of an option given twice, and so does every retry it prints
+  for (const text of new Set(values.options ?? [])) parts.push(optionArg(text));
   return `${cli} ${head} ${parts.join(' ')}`;
 }
 
