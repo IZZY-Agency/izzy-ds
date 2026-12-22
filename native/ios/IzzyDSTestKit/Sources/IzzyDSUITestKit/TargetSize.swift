@@ -54,6 +54,19 @@ private func isJudgedByContainer(_ element: ElementInfo, _ container: MarkedCont
         && container.isEnabled && container.textEntries == 1 && isHittable(container)
 }
 
+/// Which of the candidates for `container` is it, from their snapshots, a candidate that could not be read being `nil`.
+/// Only the one element at the container's frame, with its exact identifier and enabled state, is. A candidate that could
+/// not be read may be the container too, so with one there is no answer, as with none at the frame, or several.
+@MainActor
+func containerIndex(_ container: MarkedContainer, in candidates: [(any XCUIElementSnapshot)?]) -> Int? {
+    let read = candidates.compactMap { $0 }
+    guard read.count == candidates.count else { return nil }
+    let there = read.indices.filter { read[$0].frame == container.frame }
+    guard there.count == 1, let index = there.first,
+          read[index].identifier == container.identifier, read[index].isEnabled == container.isEnabled else { return nil }
+    return index
+}
+
 /// `value` rounded to the nearest 0.01, halves away from zero.
 func hundredths(_ value: Double) -> Double {
     (value * 100).rounded() / 100

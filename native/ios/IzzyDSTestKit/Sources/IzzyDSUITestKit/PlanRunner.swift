@@ -118,13 +118,13 @@ public enum IzzyDSPlanRunner {
         return unitReport(id: unit.id, audits: audit.audits, issues: issues, notes: notes, snapshot: outcome)
     }
 
-    /// Whether `container` can be hit: a snapshot does not say, so the live element is asked. It is the one element that
-    /// carries the container's identifier at its frame; with none, or several, the answer is no.
+    /// Whether `container` can be hit: a snapshot does not say, so the live element is asked, once it is known to be the
+    /// container (`containerIndex`); when it is not, the answer is no.
     @MainActor
     private static func isHittable(_ container: MarkedContainer, app: XCUIApplication) -> Bool {
         let live = app.descendants(matching: .any).matching(identifier: container.identifier).allElementsBoundByIndex
-            .filter { (try? $0.snapshot())?.frame == container.frame }
-        return live.count == 1 && live[0].isHittable
+        guard let index = containerIndex(container, in: live.map { try? $0.snapshot() }) else { return false }
+        return live[index].isHittable
     }
 
     /// Launches the app at the unit's state and waits for its canvas.

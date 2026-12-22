@@ -262,6 +262,25 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
         #expect(elementInfos(tree).map(\.markedContainer) == [nil, form, box, box, box, box, box, form])
     }
 
+    /// The live element asked whether it can be hit is the container itself, or there is no answer and the field's own
+    /// finding stays: a candidate that can't be read may be the container as well as the one that can.
+    @Test @MainActor func onlyTheOneCandidateThatIsTheContainerIsAsked() {
+        let id = "ds.control.test-input-field"
+        let tree = FakeSnapshot(.application, size: 400, [FakeSnapshot(.other, id: id, size: 50, [FakeSnapshot(.textField, id: "test-input")])])
+        func issues(_ candidates: [FakeSnapshot?]) -> [String] {
+            targetSizeIssues(elementInfos(tree), minTarget: 44, isHittable: { containerIndex($0, in: candidates) != nil }).map(\.element)
+        }
+        let same = FakeSnapshot(.other, id: id, size: 50), moved = FakeSnapshot(.other, id: id, size: 50, at: CGPoint(x: 0, y: 9))
+        #expect(issues([same]).isEmpty)
+        #expect(issues([moved, same]).isEmpty)
+        #expect(issues([nil, same]) == ["test-input"], "one can't be read")
+        #expect(issues([moved]) == ["test-input"], "another frame")
+        #expect(issues([FakeSnapshot(.other, id: "test-input-other", size: 50)]) == ["test-input"], "another identifier")
+        #expect(issues([FakeSnapshot(.other, id: id, size: 50, enabled: false)]) == ["test-input"], "another enabled state")
+        #expect(issues([same, same]) == ["test-input"], "two at the frame")
+        #expect(issues([]) == ["test-input"], "none")
+    }
+
     @Test @MainActor func everyElementSaysItsWindow() {
         let tree = FakeSnapshot(.application, size: 400, [
             FakeSnapshot(.window, size: 400, [FakeSnapshot(.other, [FakeSnapshot(.button)])]),
