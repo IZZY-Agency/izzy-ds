@@ -906,7 +906,9 @@ describe('read-only with the real runCheck', () => {
     const src = path.join(import.meta.dirname, '../../examples/izzy');
     const root = fs.realpathSync.native(tempDir('izzy-ds-doctor-example-'));
     repos.push(root);
-    fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro)$/.test(p) });
+    // without what builds leave there (git ignores it in this repository, but not in the copy): a developer's Gradle output is
+    // hundreds of megabytes, which took 25 s to copy and commit
+    fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro|build|\.gradle|\.kotlin)$/.test(p) });
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'the example (test input)');
