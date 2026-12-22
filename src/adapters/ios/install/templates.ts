@@ -7,6 +7,7 @@ import { ciInstallSteps } from '../../../lifecycle/ci/workflow.js';
 import { shellWord } from '../../../lifecycle/shell.js';
 import { catalogResolveCommand } from '../catalog/gate.js';
 import type { IosOptions } from '../options.js';
+import { IosInstallError } from './error.js';
 import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IZZY_SWIFTLINT_RULES } from '../source/swiftlint-config.js';
 import { PINNED_DEVELOPER_DIR } from '../toolchain.js';
@@ -60,6 +61,28 @@ export function galleryStatesSwift(): string {
 }
 
 /**
+ * The names the workflow's resolve writes into a `run:` line (#149 review 7), by the rule the core workflow has for
+ * packageDir (lifecycle/ci/workflow.ts): `${{` is refused because GitHub reads an expression there and has no escape for
+ * it, and `secrets.` and `id-token` because the CI hygiene rules (spec §9.6) refuse any workflow whose text holds them.
+ * Each name is a repo-relative path or a scheme, so refusing these words loses no real project.
+ */
+function checkWorkflowWords(options: Pick<IosOptions, 'project' | 'workspace' | 'catalogBuilds'>): void {
+  const named: [string, string][] = options.workspace !== undefined
+    ? [['workspace', options.workspace], ['catalogBuilds.0.scheme', options.catalogBuilds[0]!.scheme]]
+    : [['project', options.project]];
+  for (const [key, value] of named) {
+    if (value.includes('${{')) {
+      throw new IosInstallError(undefined, `platforms.ios.options.${key} can't hold \`\${{\`: GitHub reads it as an expression in the CI workflow's run line, and has no escape for it; rename it, then plan again`);
+    }
+    for (const word of ['secrets.', 'id-token']) {
+      if (value.includes(word)) {
+        throw new IosInstallError(undefined, `platforms.ios.options.${key} can't hold \`${word}\`: the CI hygiene rules (spec §9.6) refuse any workflow whose text holds it; rename it, then plan again`);
+      }
+    }
+  }
+}
+
+/**
  * The iOS CI workflow: `izzy-ds check --platform ios` on the pinned Xcode, on pull requests (tier pr) and on main (tier
  * nightly), after Plan 3's install steps for the project's own package manager. Before the check it resolves the
  * SwiftLint tools package and checks out the app's pinned packages where the String Catalog gate builds from: the gate
@@ -68,6 +91,7 @@ export function galleryStatesSwift(): string {
 export function iosWorkflowYaml(
   pm: PackageManager, packageDir: string, options: Pick<IosOptions, 'timeouts' | 'project' | 'workspace' | 'catalogBuilds'>,
 ): string {
+  checkWorkflowWords(options);
   const { timeouts } = options;
   const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
   const cli = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
@@ -84,8 +108,8 @@ export function iosWorkflowYaml(
         steps: [
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           ...install,
-          { run: `swift package --package-path ${TOOLS_PACKAGE_DIR} resolve` },
-          { run: catalogResolveCommand(options) },
+          { name: 'Resolve the pinned SwiftLint (izzy-ds tools package)', run: `swift package --package-path ${TOOLS_PACKAGE_DIR} resolve` },
+          { name: "Check out the app's pinned Swift packages for the String Catalog check", run: catalogResolveCommand(options, { pinnedOnly: true }) },
           { run: `${cli} check --tier ${TIER} --platform ios` },
         ],
       },

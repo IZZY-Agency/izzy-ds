@@ -239,12 +239,18 @@ function pinsOf(doc: unknown): Pin[] | undefined {
  * The command that checks out every package the project pins into `CATALOG_SOURCE_PACKAGES`, each word shell-quoted:
  * the gate's refusal prints it and the installed CI workflow runs it before the check (#147), so the two can't differ.
  * xcodebuild takes a workspace only with a scheme (Xcode 27.0), here the first the gate builds.
+ *
+ * `pinnedOnly` (CI, #149 review 8) adds `-onlyUsePackageVersionsFromResolvedFile`: probed on Xcode 27.0, it exits 74 when
+ * `Package.resolved` is missing ("a resolved file is required") or out of date ("an out-of-date resolved file was
+ * detected"), and leaves a valid one byte for byte, so CI builds what the commit pins. A developer's resolve has no such
+ * switch: it is how the file is made.
  */
-export function catalogResolveCommand(options: Pick<IosOptions, 'project' | 'workspace' | 'catalogBuilds'>): string {
+export function catalogResolveCommand(options: Pick<IosOptions, 'project' | 'workspace' | 'catalogBuilds'>, o: { pinnedOnly?: boolean } = {}): string {
   return [
     'xcodebuild', '-resolvePackageDependencies',
     ...(options.workspace !== undefined ? ['-workspace', options.workspace, '-scheme', options.catalogBuilds[0]!.scheme] : ['-project', options.project]),
     '-clonedSourcePackagesDirPath', CATALOG_SOURCE_PACKAGES,
+    ...(o.pinnedOnly === true ? ['-onlyUsePackageVersionsFromResolvedFile'] : []),
   ].map(shellWord).join(' ');
 }
 

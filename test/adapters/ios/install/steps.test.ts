@@ -215,7 +215,7 @@ describe('deriveIosConfig', () => {
     expect(next.at(-1)).toContain(`\`${command}\``);
     expect(command).toContain('xcodebuild -resolvePackageDependencies -project FixtureApp.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages');
     const workflow = steps.find((s) => s.kind === 'create' && s.path === '.github/workflows/izzy-ds-ios.yml');
-    expect(workflow?.kind === 'create' ? workflow.contents : '').toContain(`- run: ${catalogResolveCommand(options)}\n`);
+    expect(workflow?.kind === 'create' ? workflow.contents : '').toContain(`run: ${catalogResolveCommand(options, { pinnedOnly: true })}\n`);
   });
 
   it('H15: a target whose Debug SDKROOT is iphonesimulator is an iOS app; macosx is not', async () => {

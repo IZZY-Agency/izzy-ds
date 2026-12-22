@@ -822,8 +822,13 @@ describe.skipIf(process.platform === 'win32')('update of an iOS app (a simulated
     expect(plan.conflicts).toEqual([]);
     const step = fileStep(plan, WORKFLOW);
     expect(step?.kind).toBe('create');
-    expect(step?.kind === 'create' ? step.contents : '').toContain('\n      - run: xcodebuild -resolvePackageDependencies -project apps/ios/');
-    expect(step?.kind === 'create' ? step.contents : '').toContain(' -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages\n');
+    // #149 review 11: applied, the workflow on disk runs the resolve, and a second update has nothing to replace
+    await applied(r, plan);
+    expect(read(r.root, WORKFLOW)).toContain('\n        run: xcodebuild -resolvePackageDependencies -project apps/ios/');
+    expect(read(r.root, WORKFLOW)).toContain(' -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile\n');
+    const again = await planUpdate(r.root, { createdAt: LATER }, { adapters: [webStub(), iosWithXcode()], pkgRoot: r.pkg, env: r.env });
+    expect(fileStep(again, WORKFLOW)).toBeUndefined();
+    expect(again.conflicts).toEqual([]);
   });
 });
 
