@@ -50,7 +50,7 @@ On iOS, the card is a container: VoiceOver reads the title, a heading, then the 
 
 The title and subtitle come from `src/content/services/{locale}.json` and the link text from `src/i18n/{locale}.json`; the number and the slug stay as the site has them in every locale. Text wraps; nothing truncates. In right-to-left the card's content starts on the right; nothing flips, since it has no icon, and its padding and borders are logical.
 
-On iOS, the title, the subtitle and the link text come from the app's String Catalog, filled from the same site files; the number is formatted with a fixed locale, so its digits are the same in every language. The link opens the service's page in the language the app runs in (French for French, English otherwise).
+On iOS, the title, the subtitle and the link text come from the app's String Catalog, filled from the same site files; the number is formatted with a fixed locale, so its digits are the same in every language. The link opens the service's page in the language the app runs in (French for French, English otherwise). At the largest accessibility text sizes a word wider than its line breaks inside the word, with no hyphen (SwiftUI's `Text` has no hyphenation on iOS 17): measured in French, "Automatisation" (card 004's title) does, and by its width so do "durcissement" (cards 003 and 008) and "approximation." (card 012's subtitle). The text stays whole and readable and nothing is clipped; the card keeps its `space.stack.xl` padding at every size.
 
 ## Platform mapping
 
