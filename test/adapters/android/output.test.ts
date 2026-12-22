@@ -11,7 +11,7 @@ import { ANDROID_DIST } from '../../../src/adapters/android/options.js';
 import { MATERIAL_ROLES_FILE, RENDER_MATRIX_FILE, androidTokenOutput, loadMaterialRoles, loadRenderMatrix } from '../../../src/adapters/android/tokens/output.js';
 import { OUTPUT_DIR } from '../../../src/core/layout.js';
 import { tempDir } from '../../helpers/temp.js';
-import { androidConfig, fixtureRoles, fixtureSet, tok, typographyTokens, type FixtureOptions } from './fixtures.js';
+import { androidConfig, fixtureRoles, fixtureSet, px, tok, typographyTokens, type FixtureOptions } from './fixtures.js';
 
 const config = (android: unknown = fixtureRoles(), over: Record<string, unknown> = {}) => androidConfig({ outputOptions: { android }, ...over });
 const set = (extra: FixtureOptions['extra'] = typographyTokens) => fixtureSet({ extra });
@@ -174,4 +174,44 @@ describe('loadMaterialRoles and loadRenderMatrix', () => {
       });
     }
   });
+});
+
+// Issue #164: a team's own Lint run with compose-lint-checks reports on the generated Kotlin, which the plugin adds to
+// the app's sources. Each declaration that knowingly trips one of its checks carries the suppression, with the reason
+// on the line above; nothing else is suppressed. The kit's Gradle test IzzyDsGeneratedLintTest runs Lint over this output.
+describe('the generated Kotlin carries the suppressions it needs, each with its reason', () => {
+  const LOCAL_REASON =
+    '// izzy-ds: a Compose theme provides its values through CompositionLocals, as MaterialTheme does; this one is part of the generated DsTheme';
+  const MATRIX_REASON =
+    "// izzy-ds: DsMatrix is izzy-ds's public annotation name, which apps use; a lint's Previews-suffix naming convention is no reason to rename it";
+  const generic = () => [tok('typography.body.md', 'typography', { fontFamily: 'sans-serif', fontSize: px(16), fontWeight: 400, lineHeight: 1.5, letterSpacing: px(0) })]; // test input
+  const shapes: [string, () => Promise<GeneratedFile[]>][] = [
+    ['two brands, high contrast, custom fonts', () => androidTokenOutput.generate(set(), config())],
+    ['one brand and appearance, generic fonts', () => androidTokenOutput.generate(fixtureSet({ brands: ['izzy'], appearances: ['light'], extra: generic }), config())],
+  ];
+  for (const [shape, generate] of shapes) {
+    it(shape, async () => {
+      const suppressed: string[] = [];
+      for (const f of (await generate()).filter((g) => g.path.endsWith('.kt'))) {
+        const lines = String(f.contents).split('\n');
+        lines.forEach((line, i) => {
+          const expected = /^(internal )?val Local\w+ = staticCompositionLocalOf\b/.test(line)
+            ? ['ComposeCompositionLocalUsage', LOCAL_REASON]
+            : line === 'annotation class DsMatrix' ? ['ComposePreviewNaming', MATRIX_REASON] : undefined;
+          if (expected === undefined) return;
+          expect([lines[i - 2], lines[i - 1]], `${f.path}: ${line}`).toEqual([expected[1], `@Suppress("${expected[0]}")`]);
+          suppressed.push(`${f.path.split('/').pop()}: ${expected[0]} ${line.replace(/ =.*/, '')}`);
+        });
+        // no other suppression, and none for a whole file
+        expect(lines.filter((l) => l.includes('Suppress')).length, f.path).toBe(suppressed.filter((s) => s.startsWith(`${f.path.split('/').pop()}:`)).length);
+      }
+      expect(suppressed.sort()).toEqual([
+        'DsMaterialTheme.kt: ComposeCompositionLocalUsage internal val LocalDsTypography',
+        'DsMaterialTheme.kt: ComposeCompositionLocalUsage val LocalDsFonts',
+        'DsMatrix.kt: ComposePreviewNaming annotation class DsMatrix',
+        'DsTheme.kt: ComposeCompositionLocalUsage internal val LocalDsValues',
+        'DsTheme.kt: ComposeCompositionLocalUsage val LocalDsRenderOverride',
+      ]);
+    });
+  }
 });

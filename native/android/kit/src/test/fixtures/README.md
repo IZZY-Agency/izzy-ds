@@ -6,7 +6,13 @@ These folders are test inputs, not real projects. Each test copies the fixture i
 - `tokens/` stands in for an app's `tokens-dist/android`: `IzzyDsThemeBridge.kt` has the signature `izzy-ds build`
   generates (Plan 6 Task 3) and an empty body; `izzy-ds-render-matrix.json` only has to exist for the kit. `DsMatrix.kt`
   has the shape `izzy-ds build` generates and imports ui-tooling-preview's `@Preview`, so every fixture build compiles
-  against the library the kit adds (issue #159).
+  against the library the kit adds (issue #159). Both files are kept by hand; nothing checks them against the
+  generator. `DsMatrix.kt` carries the generator's `@Suppress("ComposePreviewNaming")` and its reason (issue #164).
+- `generated-tokens/` is not kept by hand: it is the Android token output's real Kotlin for two shapes (two brands
+  with high contrast and custom fonts; one brand and appearance with a generic family, in its own package), with one
+  theme bridge. `test/adapters/android/kit-fixture-tokens.test.ts` fails when a file differs, is missing or is extra;
+  `IZZY_DS_UPDATE_KIT_FIXTURE=1 npx vitest run test/adapters/android/kit-fixture-tokens.test.ts` writes it again.
+  IzzyDsGeneratedLintTest runs a team's own Lint with compose-lint-checks over it (issue #164).
 - `minimal-app` is an app as izzy-ds's install leaves it: the plugin applied, `izzyDs { }` set, the debug manifest's
   gallery activity and an empty `AppGallery`.
 - The fixtures apply AGP, Kotlin and the detekt Gradle plugins without a version: the kit's build puts them on

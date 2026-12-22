@@ -9,6 +9,20 @@ import { enumEntries, groupField, valuesClassOf, valuesInstance } from './names.
 export const GENERATED_HEADER = '// Do not edit directly, this file was auto-generated.';
 export const BRIDGE_PACKAGE = 'agency.izzy.ds.generated';
 
+// Issue #164: the kit adds these files to the app's sources, so a team's own Lint run with compose-lint-checks reports
+// on them. Each declaration that knowingly trips one of its checks carries the suppression, with the reason above it
+// (`// izzy-ds: <reason>`, as for a suppression in app code). Nothing else in the output trips a Lint check.
+/** Above each CompositionLocal of the generated theme (DsTheme.kt, DsMaterialTheme.kt). */
+export const COMPOSITION_LOCAL_SUPPRESSION = [
+  '// izzy-ds: a Compose theme provides its values through CompositionLocals, as MaterialTheme does; this one is part of the generated DsTheme',
+  '@Suppress("ComposeCompositionLocalUsage")',
+] as const;
+/** Above `annotation class DsMatrix` (DsMatrix.kt). */
+export const MATRIX_NAME_SUPPRESSION = [
+  "// izzy-ds: DsMatrix is izzy-ds's public annotation name, which apps use; a lint's Previews-suffix naming convention is no reason to rename it",
+  '@Suppress("ComposePreviewNaming")',
+] as const;
+
 export { enumEntries, groupField, upperCamel, valuesInstance } from './names.js';
 
 const isTypography = (g: { tokens: ModelToken[] }) => g.tokens.every((t) => t.type === 'TextStyle');
@@ -58,7 +72,7 @@ export function renderThemeKt(model: AndroidModel): string {
   lines.push('@Immutable', 'class DsValues(', ...groups.map((g) => `    val ${groupField(g.object)}: ${valuesClassOf(g.object)},`), ')', '');
 
   // 2. the composition local
-  lines.push('internal val LocalDsValues = staticCompositionLocalOf<DsValues> { error("No DsValues provided: wrap the content in DsTheme { }") }', '');
+  lines.push(...COMPOSITION_LOCAL_SUPPRESSION, 'internal val LocalDsValues = staticCompositionLocalOf<DsValues> { error("No DsValues provided: wrap the content in DsTheme { }") }', '');
 
   // 3. one instance per theme permutation
   for (const v of model.values) {
@@ -87,6 +101,7 @@ export function renderThemeKt(model: AndroidModel): string {
   lines.push(
     'class DsRenderOverride(val brand: DsBrand?, val appearance: DsAppearance?)',
     '',
+    ...COMPOSITION_LOCAL_SUPPRESSION,
     'val LocalDsRenderOverride = staticCompositionLocalOf<DsRenderOverride?> { null }',
     '',
   );

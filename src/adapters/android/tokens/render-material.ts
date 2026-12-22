@@ -8,7 +8,7 @@ import { M3_COLOR_ROLES, M3_SHAPE_ROLES, M3_TYPE_ROLES, type M3Mapping } from '.
 import type { AndroidOutputOptions } from '../options.js';
 import type { AndroidModel, ModelToken } from './model.js';
 import { builderOf, dispatcherOf, enumEntries, groupField, localOf, schemeOf, themeLocal, valuesClassOf, valuesInstance } from './names.js';
-import { GENERATED_HEADER } from './render-theme.js';
+import { COMPOSITION_LOCAL_SUPPRESSION, GENERATED_HEADER } from './render-theme.js';
 
 type Group = AndroidModel['themed'][number];
 const isTypography = (g: Group) => g.tokens.every((t) => t.type === 'TextStyle');
@@ -65,6 +65,7 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
   L.push(
     fonts.length === 0 ? 'class DsFonts' : `data class DsFonts(${fonts.map((f) => `val ${f.property}: FontFamily`).join(', ')})`,
     '',
+    ...COMPOSITION_LOCAL_SUPPRESSION,
     `val LocalDsFonts = staticCompositionLocalOf<DsFonts> { error(${kotlinString(LOCAL_FONTS_MESSAGE)}) }`,
     '',
     '// The weights each family is used at, for dsVariableFontFamily / dsStaticFontFamily.',
@@ -90,7 +91,7 @@ export function renderMaterialKt(model: AndroidModel, options: AndroidOutputOpti
   // Typography ---------------------------------------------------------------------------------------------------
   for (const g of typographyGroups) {
     L.push('@Immutable', `class ${valuesClassOf(g.object)}(`, ...g.tokens.map((t) => `    val ${t.property}: TextStyle,`), ')', '');
-    L.push(`internal val ${localOf(g.object)} = staticCompositionLocalOf<${valuesClassOf(g.object)}> { error("No ${valuesClassOf(g.object)} provided: wrap the content in DsTheme { }") }`, '');
+    L.push(...COMPOSITION_LOCAL_SUPPRESSION, `internal val ${localOf(g.object)} = staticCompositionLocalOf<${valuesClassOf(g.object)}> { error("No ${valuesClassOf(g.object)} provided: wrap the content in DsTheme { }") }`, '');
     L.push(`object ${g.object} {`);
     for (const t of g.tokens) L.push(`    val ${t.property}: TextStyle @Composable @ReadOnlyComposable get() = ${localOf(g.object)}.current.${t.property}`);
     L.push('}', '');
