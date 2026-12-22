@@ -73,6 +73,12 @@ async function runPlannedResolve(root: string, steps: readonly PlanStep[]): Prom
 }
 const tail = (r: ExecResult) => `${r.stdout}\n${r.stderr}`.split('\n').slice(-60).join('\n');
 const label = (s: PlanStep) => (s.kind === 'run' ? `run ${s.command[0]}` : s.kind === 'set-platform-config' ? s.kind : `${s.kind} ${s.path}`);
+/**
+ * The steps that still change something: the kit's files come back in every plan (review codex-1 R01), and the planner
+ * drops a create whose bytes are already on disk, as this does. A kit file that differs from the disk's stays.
+ */
+const changing = (root: string, steps: PlanStep[]) => steps.filter((s) =>
+  !(s.kind === 'create' && s.owner === 'kit' && existsSync(path.join(root, s.path)) && readFileSync(path.join(root, s.path), 'utf8') === s.contents));
 
 describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZZY_DS_IOS_E2E)', () => {
   it('entryEdit gives the same edit as the recorded answers, on A and B', async () => {
@@ -131,7 +137,7 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
     expect(log).not.toMatch(/\(trailing_whitespace\)/);
 
     const again = await iosInstallSteps(await ctx(), defaultIosDeps());
-    expect(again.map(label)).toEqual(['run swift', 'run xcodebuild']);
+    expect(changing(root, again).map(label)).toEqual(['run swift', 'run xcodebuild']);
   }, 60 * MINUTES);
 
   // Review L02, L03, with the real checker: whether a file declares the gallery registry is the checker's answer from the
@@ -157,10 +163,10 @@ describe.runIf(ready)('the iOS install steps with the real checker and Xcode (IZ
 
     // the modifier call written over several lines is not a second registry
     writeFileSync(entryFile, wired.replace('ContentView().izzyDSGallery(IzzyGalleryStates.self)', 'ContentView()\n                .izzyDSGallery(\n                    IzzyGalleryStates.self\n                )'));
-    expect((await plan()).map(label)).toEqual(['run swift', 'run xcodebuild']);
+    expect(changing(root, await plan()).map(label)).toEqual(['run swift', 'run xcodebuild']);
     // the wired root view in parentheses, with a modifier after them, is wired
     writeFileSync(entryFile, wired.replace('ContentView().izzyDSGallery(IzzyGalleryStates.self)', '(ContentView().izzyDSGallery(IzzyGalleryStates.self)).padding()'));
-    expect((await plan()).map(label)).toEqual(['run swift', 'run xcodebuild']);
+    expect(changing(root, await plan()).map(label)).toEqual(['run swift', 'run xcodebuild']);
     // a commented-out registry at its path declares none: refused, not reused
     writeFileSync(entryFile, wired);
     writeFileSync(statesFile, readFileSync(statesFile, 'utf8').split('\n').map((l) => `// ${l}`).join('\n'));
