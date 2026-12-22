@@ -148,4 +148,44 @@ describe('rendered-exceptions in a spec', () => {
       'rendered-exceptions.0.configurations.0',
     );
   });
+
+  // review finding 6: two identical entries are a format error at the repeat, whatever order their lists are in
+  it('an entry that repeats another is an error at the repeat', () => {
+    expect(failure([...ENTRY, ...ENTRY]).field).toBe('rendered-exceptions.1');
+    const reordered = ENTRY.map((l) => l.replace('states: [default, hover]', 'states: [hover, default]'));
+    expect(failure([...ENTRY, ...reordered]).message).toBe('repeats rendered-exceptions[0]: merge them, or narrow one');
+  });
+
+  it('two entries that differ in one field are both kept', () => {
+    const other = ENTRY.map((l) => l.replace('states: [default, hover]', 'states: [default]'));
+    expect(parseSpec(withExceptions([...ENTRY, ...other]), FILE).renderedExceptions).toHaveLength(2);
+  });
+
+  // review finding 9: an https link is parsed as a URL with a host
+  it.each([
+    'https://?', // no host
+    'https://', // nothing after the scheme
+    'https://example.com:99999/x', // a port out of range
+    'https://exa mple.com/x', // a space
+  ])('evidence %s is not an https link', (link) => {
+    expect(failure(ENTRY.map((l) => l.replace(/evidence: .*/, `evidence: ['${link}']`))).field).toBe('rendered-exceptions.0.evidence.0');
+  });
+
+  it('an https link with a host and a port is evidence', () => {
+    const [e] = parseSpec(withExceptions(ENTRY.map((l) => l.replace(/evidence: .*/, "evidence: ['https://example.com:8443/a?b#c']"))), FILE).renderedExceptions ?? [];
+    expect(e?.evidence).toEqual(['https://example.com:8443/a?b#c']);
+  });
+
+  // review finding 18: cases verified by hand, now kept as tests
+  it('a numeric element is an error', () => {
+    expect(failure(ENTRY.map((l) => l.replace(/elements: .*/, 'elements: [3]'))).field).toBe('rendered-exceptions.0.elements');
+  });
+
+  it.each(['2027-02-29', '2026-04-31'])('review-by %s is not a calendar date', (d) => {
+    expect(failure([...ENTRY, `    review-by: '${d}'`]).field).toBe('rendered-exceptions.0.review-by');
+  });
+
+  it('review-by on a leap day is a date', () => {
+    expect(parseSpec(withExceptions([...ENTRY, "    review-by: '2028-02-29'"]), FILE).renderedExceptions?.[0]?.reviewBy).toBe('2028-02-29');
+  });
 });

@@ -1,6 +1,8 @@
 // Reasoned exceptions for rendered findings (issue #160), judged by runCheck. Configs, registries, specs, adapter
 // results, rule ids, reasons, evidence, dates and baseline entries below are test inputs.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BaselineError, loadBaseline, parseBaseline, saveBaseline, withAccepted, type FingerprintedFinding } from '../../src/check/baseline.js';
 import { acceptFinding, CheckUsageError, updateBaseline } from '../../src/check/baseline-ops.js';
@@ -318,6 +320,28 @@ describe('expired, refused and unverified evidence in any stage selection', () =
       expect(r.evaluation.exitCode).toBe(1);
     });
   }
+});
+
+// review findings 6, 9 and 10: the spec's format and the evidence, through spec loading and runCheck
+describe('the format and the evidence through runCheck', () => {
+  it('an entry that repeats another is core/spec-format at the repeat', async () => {
+    const r = await go(await repo(buttonWith({}, {})), web(rendered(PR_CONFIGS)));
+    expect(r.findings.map((f) => [f.rule, f.file, f.symbol])).toEqual([['core/spec-format', SPEC, 'rendered-exceptions.1']]);
+  });
+
+  it.each([
+    ['a directory', (root: string) => mkdirSync(path.join(root, 'docs/evidence/dir'), { recursive: true }), 'docs/evidence/dir', 'is not a regular file'],
+    ['a symlink out of the repo', (root: string) => {
+      mkdirSync(path.join(root, 'docs/evidence'), { recursive: true });
+      symlinkSync(fileURLToPath(import.meta.url), path.join(root, 'docs/evidence/out.txt')); // test input: a link to this file
+    }, 'docs/evidence/out.txt', 'resolves outside the repo'],
+  ] as const)('evidence that is %s is unverified, and the exception does not apply', async (_what, make, ev, why) => {
+    const root = await repo(buttonWith({ evidence: [ev] }));
+    make(root);
+    const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+    expect(r.findings.map((f) => [f.rule, f.snippet ?? '']).sort()).toEqual([[RULE, ''], ['web/rendered-exception-evidence', ev]].sort());
+    expect(r.exceptions[0]).toMatchObject({ status: 'unverified', detail: `its evidence ${ev} ${why}; it doesn't apply until its evidence is there` });
+  });
 });
 
 describe('the exception and the baseline', () => {

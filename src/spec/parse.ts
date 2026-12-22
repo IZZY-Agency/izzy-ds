@@ -53,7 +53,17 @@ export function isConfigSelector(s: string): boolean {
   const free = (v: string) => v === '*' || CONFIG_FIELD.test(v);
   return free(brand) && free(appearance) && ['*', 'ltr', 'rtl'].includes(direction) && ['*', 'default', 'largest'].includes(textSize) && free(locale);
 }
-const isEvidence = (s: string): boolean => /^https:\/\/[^\s/]+\S*$/.test(s) || isRepoPath(s);
+// An https link that parses as a URL with a host (a port out of range or no host doesn't), or a repo path.
+function isHttpsLink(s: string): boolean {
+  if (!/^https:\/\/\S+$/.test(s)) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' && u.hostname !== '';
+  } catch {
+    return false;
+  }
+}
+const isEvidence = (s: string): boolean => isHttpsLink(s) || isRepoPath(s);
 
 const renderedExceptionSchema = z.strictObject({
   platform: platformEnum,
@@ -139,8 +149,15 @@ const frontmatterSchema = z
         }
       }
     }
+    // an entry the same as an earlier one, lists in any order, is a format error at the repeat (review finding 6 of #160)
+    const seen = new Map<string, number>();
     (fm['rendered-exceptions'] ?? []).forEach((e, i) => {
       const at = ['rendered-exceptions', i];
+      const set = (v: 'all' | string[]) => (v === 'all' ? v : [...v].sort());
+      const key = JSON.stringify([e.platform, e.rule, set(e.states), set(e.configurations), set(e.elements), e.reason, set(e.evidence), e['review-by'] ?? null]);
+      const first = seen.get(key);
+      if (first !== undefined) issue(at, `repeats rendered-exceptions[${first}]: merge them, or narrow one`);
+      else seen.set(key, i);
       if (!listed.has(e.platform)) issue([...at, 'platform'], `platform ${e.platform} is not in platforms`);
       if (!e.rule.startsWith(`${e.platform}/`)) issue([...at, 'rule'], `a ${e.platform} exception covers only ${e.platform}/ rules, not ${e.rule}`);
       e.states.forEach((s, j) => {
