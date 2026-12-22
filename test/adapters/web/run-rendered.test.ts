@@ -96,6 +96,37 @@ describe('unitResults', () => {
     expect(shot!.findings.map((f) => f.message)).toEqual([`no committed screenshot ${u.screenshot}.png; run ${CLI} web update-screenshots on linux (the pinned CI image) and commit it`]);
   });
 
+  // review finding 1 of #160: a fail unit holds only its findings, so suppressing or baselining every one of them can't
+  // hide a check that didn't run beside them
+  it('a check that did not run beside a finding is its own not-run unit; the fail unit holds only the findings', () => {
+    const XA: RenderConfig = { ...DARK_EN, locale: 'en-XA' };
+    const u = unitWith(['visual', 'axe', 'pseudo'], { id: renderedUnitId('web', 'Button', 'default', XA), config: XA });
+    const axe = [{ rule: 'color-contrast', impact: 'serious', target: 'button', help: 'test input' }];
+    const o: UnitOutcome = { id: u.id, axe, pseudo: { wired: false, hardCoded: [] }, visual: { status: 'match' } };
+    const out = unitResults(u, o, undefined, true, CLI);
+    expect(out.map((r) => [r.unit, r.outcome, r.detail, r.findings.map((f) => f.rule)])).toEqual([
+      [u.id, 'fail', undefined, ['web/axe/color-contrast']],
+      [renderedUnitId('web', 'Button', 'default', XA, 'pseudo-locale'), 'not-run', 'pseudo-locale not loaded on this page', []],
+      [renderedUnitId('web', 'Button', 'default', XA, 'screenshot'), 'pass', undefined, []],
+    ]);
+    // impeccable that didn't run beside an axe finding: its own unit too
+    const imp = unitResults(unitWith(['axe']), { id: u.id, axe }, { error: 'test input' }, true, CLI);
+    expect(imp.map((r) => [r.unit, r.outcome])).toEqual([
+      [renderedUnitId('web', 'Button', 'default', DARK_EN), 'fail'],
+      [renderedUnitId('web', 'Button', 'default', DARK_EN, 'impeccable'), 'not-run'],
+    ]);
+    // a route's sibling unit takes the route unit's id with the check
+    const route = unitWith(['axe', 'pseudo'], { id: `web:rendered:route:/x@fx,dark,ltr,default,en-XA`, route: '/x', config: XA });
+    expect(unitResults(route, { ...o, id: route.id }, undefined, true, CLI).map((r) => r.unit)).toEqual([route.id, `${route.id}#pseudo-locale`]);
+  });
+
+  it('a check that did not run with no finding beside it leaves the unit not-run, as before', () => {
+    const u = unitWith(['axe', 'pseudo']);
+    expect(unitResults(u, { id: u.id, axe: [], pseudo: { wired: false, hardCoded: [] } }, undefined, true, CLI)).toEqual([
+      { unit: u.id, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'pseudo-locale not loaded on this page' },
+    ]);
+  });
+
   it("an HTTP error is the error of each of the unit's units", () => {
     const u = unitWith(['visual', 'axe']);
     const o: UnitOutcome = { id: u.id, error: `${BASE}/x answered HTTP 404` };

@@ -180,19 +180,28 @@ interface Built {
   unit: string;
   findings: Finding[];
   errors: string[];
-  notRun: string[];
+  notRun: { check: string; why: string }[]; // a check of the unit that didn't run, by the name its own unit takes
   notes: string[];
   requires?: 'ci-environment';
 }
 const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [] });
-// Outcome precedence: error > fail > not-run > pass; detail lists what didn't run (and what the motion pass couldn't judge).
-function resultOf(b: Built): CheckUnitResult {
-  const outcome = b.errors.length > 0 ? 'error' : b.findings.length > 0 ? 'fail' : b.notRun.length > 0 ? 'not-run' : 'pass';
-  const detail = [...b.errors, ...b.notRun, ...b.notes].join('; ');
-  return {
-    unit: b.unit, scope: 'web', stage: 'rendered', outcome, findings: outcome === 'fail' ? b.findings : [],
-    ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
+/**
+ * Outcome precedence: error > fail > not-run > pass; detail lists what didn't run (and what the motion pass couldn't
+ * judge). A fail unit holds nothing but its findings: a check that didn't run beside a finding is its own not-run unit,
+ * `sibling(check)` (review finding 1 of #160). Otherwise suppressing or baselining every finding of the unit would
+ * leave a pass, or a judged fail, where a check never ran: a fail outcome can't say that something else kept it from
+ * passing, so the core (splitSuppressions, evaluate) relies on this.
+ */
+function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.unit}#${c}`): CheckUnitResult[] {
+  const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding[], parts: string[]): CheckUnitResult => {
+    const detail = parts.join('; ');
+    return {
+      unit: id, scope: 'web', stage: 'rendered', outcome, findings, ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
+    };
   };
+  if (b.errors.length > 0) return [unit(b.unit, 'error', [], [...b.errors, ...b.notRun.map((n) => n.why), ...b.notes])];
+  if (b.findings.length === 0) return [unit(b.unit, b.notRun.length > 0 ? 'not-run' : 'pass', [], [...b.notRun.map((n) => n.why), ...b.notes])];
+  return [unit(b.unit, 'fail', b.findings, b.notes), ...b.notRun.map((n) => unit(sibling(n.check), 'not-run', [], [n.why]))];
 }
 
 const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
@@ -237,7 +246,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
       }
       if (carried.includes('pseudo')) {
         if (o.pseudo === undefined) main.errors.push('the pseudo-locale check recorded no result');
-        else if (!o.pseudo.wired) main.notRun.push(NOT_WIRED);
+        else if (!o.pseudo.wired) main.notRun.push({ check: 'pseudo-locale', why: NOT_WIRED });
         else main.findings.push(...o.pseudo.hardCoded.map((t) => hardCodedFinding(u, t)));
       }
       if (carried.includes('motion')) {
@@ -246,11 +255,13 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         main.notes.push(...(o.motionNotes ?? []));
       }
       if (imp !== undefined) {
-        if ('error' in imp) main.notRun.push(`impeccable didn't run (${IMPECCABLE})`);
+        if ('error' in imp) main.notRun.push({ check: 'impeccable', why: `impeccable didn't run (${IMPECCABLE})` });
         else main.findings.push(...imp.findings);
       }
     }
-    out.push(resultOf(main));
+    // a gallery entry's sibling is renderedUnitId's with the check; a route's, the route unit's id + '#<check>'
+    const sibling = (c: string) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, c) : `${u.id}#${c}`);
+    out.push(...resultsOf(main, sibling));
   }
   if (u.checks.includes('visual')) {
     const shot = built(shotUnitOf(u));
@@ -258,7 +269,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
       rule, scope: 'web', stage: 'rendered', message, snippet: u.screenshot, render: renderOf(u, undefined, 'screenshot'),
     });
     if (!comparable) {
-      shot.notRun.push(NOT_LINUX);
+      shot.notRun.push({ check: 'screenshot', why: NOT_LINUX });
       shot.requires = 'ci-environment';
     } else if (o.error !== undefined) shot.errors.push(o.error);
     else if (o.visual === undefined) shot.errors.push('the screenshot check recorded no result');
@@ -267,7 +278,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     } else if (o.visual.status === 'missing') {
       shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run ${update} on linux (the pinned CI image) and commit it`));
     }
-    out.push(resultOf(shot));
+    out.push(...resultsOf(shot));
   }
   return out;
 }

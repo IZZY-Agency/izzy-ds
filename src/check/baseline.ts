@@ -180,6 +180,10 @@ export function fingerprintAll(findings: readonly Finding[]): Map<Finding, { id:
  * whose findings all moved becomes `pass`; no other outcome changes. A suppression without a reason stays a failing
  * finding. Every Finding returned is the same object as in the input (nothing is copied or changed), so lookups in
  * a `fingerprintAll` map still hit; the input units are not modified.
+ *
+ * That `pass` is true only because a `fail` unit fails by its findings alone: an adapter gives anything else that kept a
+ * unit from passing (a check that didn't run, an error) a unit of its own (the web adapter's resultsOf), since one
+ * outcome can't say both. Baselining relies on the same: a unit whose findings are all baselined blocks nothing.
  */
 export function splitSuppressions(results: CheckUnitResult[]): { results: CheckUnitResult[]; suppressed: Finding[] } {
   const suppressed: Finding[] = [];

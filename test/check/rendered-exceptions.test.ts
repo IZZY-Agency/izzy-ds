@@ -14,6 +14,8 @@ import type { CheckUnitResult, Finding, RenderConfig } from '../../src/core/type
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
+import type { RenderUnit } from '../../src/adapters/web/rendered/plan-file.js';
+import { unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
 
 const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', import.meta.url), 'utf8');
 const SPEC = 'specs/components/button.md';
@@ -167,6 +169,24 @@ describe('a matched rendered finding is suppressed, never hidden', () => {
     const own = axe('default', LIGHT, { suppression: { marker: 'storybook a11y override', reason: 'Team: story-level override' } });
     const r = await go(root, web(rendered(PR_CONFIGS, [own])));
     expect(r.suppressions[0]!.suppression).toEqual({ marker: 'storybook a11y override', reason: 'Team: story-level override' });
+  });
+});
+
+// review finding 1: the web adapter's own unit for a pseudo-locale page where axe fails and the pseudo-locale check
+// couldn't run. Suppressing the axe finding must leave the gap blocking at strict.
+describe('an exception never turns an incomplete unit green', () => {
+  it('at strict, the pseudo-locale gap beside a suppressed axe finding still blocks', async () => {
+    const XA: RenderConfig = { ...LIGHT, locale: 'en-XA' };
+    const u: RenderUnit = {
+      id: unitId('default', XA), component: 'Button', state: 'default', config: XA, url: 'http://127.0.0.1:4391/x', checks: ['axe', 'pseudo'], screenshot: 'x',
+    };
+    const axeOutcome = [{ rule: 'color-contrast', impact: 'serious', target: 'a.card-link', help: 'test input' }];
+    const units = [...rendered(PR_CONFIGS), ...unitResults(u, { id: u.id, axe: axeOutcome, pseudo: { wired: false, hardCoded: [] } }, undefined, true, 'izzy-ds')];
+    const r = await go(await repo(buttonWith({})), web(units));
+    expect(r.suppressions.map((f) => [f.rule, f.render?.config.locale])).toEqual([[RULE, 'en-XA']]);
+    expect(r.evaluation.blockingNotRun.map((x) => [x.unit, x.detail])).toEqual([[`${u.id}#pseudo-locale`, 'pseudo-locale not loaded on this page']]);
+    expect(r.results.filter((x) => x.outcome === 'pass' && (x.detail ?? '').includes('pseudo-locale'))).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(1);
   });
 });
 
