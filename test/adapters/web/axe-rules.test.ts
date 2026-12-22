@@ -29,7 +29,8 @@ function render(version: string, ids: readonly string[]): string {
 
 describe('the axe rule ids the kit ships', () => {
   it(`${FILE} lists axe.getRules() of the axe-core at the compat.json pin`, async () => {
-    const axe = require('axe-core') as { version: string; getRules(): { ruleId: string }[] };
+    // as the wrapper resolves it, not from the repository root: an install can nest another axe-core under the wrapper
+    const axe = createRequire(require.resolve('@axe-core/playwright'))('axe-core') as { version: string; getRules(): { ruleId: string }[] };
     const ids = axe.getRules().map((r) => r.ruleId).sort();
     const expected = render(axe.version, ids);
     if (process.env.UPDATE_AXE_RULES === '1') {
