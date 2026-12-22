@@ -45,7 +45,7 @@
       "components": ["android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/*.kt"],
       "galleries": ["android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/<component>Previews.kt", "android/app/src/test/screenshots/**"],
       "translations": ["android/app/src/main/res/values*/strings*.xml"],
-      "options": { "gradleRoot": "android" }
+      "options": { "gradleRoot": "android", "composeLints": true }
     }
   },
   "outputs": ["web", "android"],
