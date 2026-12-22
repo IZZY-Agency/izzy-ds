@@ -172,7 +172,10 @@ private fun configurePreviewTests(roborazzi: RoborazziExtension, ext: IzzyDsExte
     }
 }
 
-/** Emulator run mode: the androidTest libraries, sources, assets and runner argument, for the debug androidTest only. */
+/**
+ * Emulator run mode: the androidTest libraries, sources, assets and runner argument, for the debug androidTest only, and
+ * ui-test-manifest on the debug app.
+ */
 internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: KitProperties, components: Components, runs: RunProperties) {
     val deps = project.dependencies
     // No version: the app's Compose BOM on androidTest decides it (C1 below).
@@ -181,6 +184,10 @@ internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: K
     deps.add("androidTestDebugImplementation", kit.library("androidx-test-runner"))
     deps.add("androidTestDebugImplementation", kit.library("androidx-test-ext-junit"))
     deps.add("androidTestUtil", kit.library("androidx-test-services"))
+    // The kit's IzzyDsEmulatorCapabilityTest (Task 20) runs a Compose rule on ComponentActivity, which only this manifest
+    // declares, and it must be in the app's APK: declared in the test APK, the activity resolves to another process.
+    // Unversioned: the app's Compose BOM decides it. Task 24's emulator gallery test runs on the kit's own activity.
+    deps.add("debugImplementation", "androidx.compose.ui:ui-test-manifest")
 
     val record = runRecord(project, runs)
     val sources = File(kit.kitDir, "sources")
