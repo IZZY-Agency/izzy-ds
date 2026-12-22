@@ -7,9 +7,12 @@ import java.util.Locale
 /**
  * One result of Google's Accessibility Test Framework (ATF), as izzy-ds records it on the JVM and on the emulator:
  * [check] is the check's class name (`TouchTargetSizeCheck`), [type] the result type (`ERROR`, `WARNING`, `INFO`,
- * `NOT_RUN`, `SUPPRESSED`), [element] the element's [elementId], and [message] ATF's English message.
+ * `NOT_RUN`, `SUPPRESSED`), [id] the result id ATF gives the result within its check (`getResultId()`, the
+ * `RESULT_ID_…` constants), [element] the element's [elementId], and [message] ATF's English message. The id is what
+ * tells a `NOT_RUN` that only says "does not apply to this element" from one that says "could not be done"; izzy-ds's
+ * judge reads it (`src/adapters/android/atf-not-run.ts`).
  */
-data class AtfResult(val check: String, val type: String, val element: String, val message: String)
+data class AtfResult(val check: String, val type: String, val id: Int, val element: String, val message: String)
 
 /**
  * The element's resource name when it has one, else `class:<className>#<index>`. [index] is ATF's id of the element
@@ -24,6 +27,7 @@ fun AccessibilityViewCheckResult.toAtfResult(): AtfResult {
     return AtfResult(
         check = accessibilityHierarchyCheck.simpleName,
         type = type.name,
+        id = resultId,
         element = if (e == null) "none" else elementId(e, e.id),
         message = getMessage(Locale.ENGLISH).toString(),
     )

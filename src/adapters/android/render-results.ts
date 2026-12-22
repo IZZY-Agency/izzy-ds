@@ -103,6 +103,9 @@ export const resultFile = (component: string, state: string, matrixKey: string):
 export interface AtfResult {
   check: string;
   type: 'ERROR' | 'WARNING' | 'INFO' | 'NOT_RUN' | 'RESOLVED' | 'SUPPRESSED';
+  // the result id ATF gives the result within its check (getResultId(), a RESULT_ID_… constant): what tells a NOT_RUN that
+  // does not apply from one that could not be done (atf-not-run.ts)
+  id: number;
   element: string;
   message: string;
 }
@@ -147,6 +150,7 @@ export interface GalleryList {
 export const atfResultSchema = z.strictObject({
   check: z.string().regex(ATF_CHECK),
   type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
+  id: z.number().int().min(0),
   element: text,
   message: z.string(),
 }) satisfies z.ZodType<AtfResult>;

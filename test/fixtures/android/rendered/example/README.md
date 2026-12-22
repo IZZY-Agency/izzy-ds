@@ -85,6 +85,7 @@ the CLI. Unknown keys are refused.
 | `a11yChecksRun` | integer ≥ 0 or `null` | How many ATF checks ran on the screen (every applicable check evaluated, suppressed ones included). `null` exactly when `a11y` is `null`. `0` is an error (nothing was checked). |
 | `a11y[].check` | string | The ATF check class's simple name, `^[A-Za-z][A-Za-z0-9_]*$`. The rule id becomes `android/a11y.<check>`. |
 | `a11y[].type` | `ERROR`, `WARNING`, `INFO`, `NOT_RUN`, `RESOLVED` or `SUPPRESSED` | |
+| `a11y[].id` | integer ≥ 0 | The result id ATF gives the result within its check (`getResultId()`, one of the check's `RESULT_ID_…` constants). Required. It is what tells a `NOT_RUN` that does not apply from one that could not be done (below). |
 | `a11y[].element`, `message` | string | |
 | `pseudoApplied` | boolean or `null` | Required to be `true` for `en-XA` and `ar-XB` keys. |
 | `error` | string or `null` | The throwable's text when rendering failed. |
@@ -105,7 +106,25 @@ result never adds a unit.
   asks for one, a whole PNG inside the run folder, a Roborazzi verdict whose every path lies in the repository, and
   `unchanged` with its golden present. `changed` and `added` fail with a finding; `recorded` is an error.
 - **screenshot, emulator engine** (CI): the same result checks and a whole PNG.
-- **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry, and no
-  failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`). A list holding only `SUPPRESSED` entries is
-  `not-run` (nothing left verified).
+- **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry outside
+  the table below, and no failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`). A list holding only
+  `SUPPRESSED` entries is `not-run` (nothing left verified). Outside CI the unit is `not-run`, and its detail lists the
+  JVM run's `ERROR`, `WARNING` and out-of-table `NOT_RUN` entries.
+
+### `NOT_RUN` entries
+
+The kit writes every result ATF gives, `NOT_RUN` included: the file is the record, and the stage judges it. ATF reports
+one `NOT_RUN` for every pair of a check and an element the check does not apply to (a small box gives 53), and a few
+`NOT_RUN` results that mean the check could not be done (no screen capture, Compose content not evaluated). Only the
+result id tells them apart, so:
+
+- A `NOT_RUN` whose (`check`, `id`) pair is in `src/adapters/android/atf-not-run.ts` means "does not apply here". It
+  neither fails the unit nor appears in its detail. The table was read from the source of the ATF version it names, and
+  a test fails when the kit's catalog gives a run another ATF version.
+- Any other `NOT_RUN` fails the unit ("a check that should have run did not"), naming the check and the id. That covers
+  a check that could not be done and an id the table does not know, as from a newer ATF: unknown fails closed.
+- So a blind ATF stays caught. When ATF cannot read Compose's nodes, the ids it gives them look harmless and are untrue,
+  but `SpeakableTextPresentCheck` 6 (`RESULT_ID_UNSUPPORTED_COMPOSE_CONTENT`) comes with them, and it is not in the table.
+- `LinkPurposeUnclearCheck` 1 (`RESULT_ID_ENGLISH_LOCALE_ONLY`) is in the table: that check knows English phrases only,
+  so in a configuration whose locale is not English (`fr`, `ar-XB`) link purpose is not judged.
 - A result for a unit the engine was not asked for is an error for that unit, whatever the other engine says.

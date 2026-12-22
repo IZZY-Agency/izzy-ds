@@ -60,8 +60,17 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
     expect(renderUnitResultSchema.safeParse({ ...ok, version: 2 }).success).toBe(false);
     expect(renderUnitResultSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', element: 'x', message: 'm' }] }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', element: 'x', message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', id: 3, element: 'x', message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', id: 3, element: 'x', message: 'm' }] }).success).toBe(false);
+  });
+
+  it("requires ATF's result id on every a11y entry: an integer of 0 or more", () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'x', message: 'm' }; // test input
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id: 0 }] }).success).toBe(true);
+    for (const id of [undefined, -1, 1.5, '1', null]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id }] }).success, String(id)).toBe(false);
+    }
     expect(renderUnitResultSchema.safeParse({ ...ok, screenshot: { path: 'a.png' } }).success).toBe(false);
     expect(plannedRunSchema.safeParse({ version: 1, run: 'r', engine: 'jvm', planned: [], more: true }).success).toBe(false);
   });

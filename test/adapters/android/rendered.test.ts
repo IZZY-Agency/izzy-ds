@@ -11,12 +11,13 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, RUN_LIMITS, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
 import { kitVersion } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
+import { atfTsv } from './atf-fixtures.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
 // test input: two specs
@@ -288,7 +289,7 @@ describe('runAndroidRendered', () => {
   it.each<[string, Partial<Scenario>, string]>([
     ['pass', {}, 'pass'],
     ['are errors of the screen', { emu: { units: fullUnits('pr').map(a11yError) } }, 'error'],
-    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, element: 'x', message: 'm' }] } })) } }, 'fail'],
+    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'x', message: 'm' }] } })) } }, 'fail'],
     ['lose their run', { emuExit: 1 }, 'error'],
     ['have no device', { devices: 'List of devices attached\n\n' }, 'error'],
     ['have a physical device', { devices: physical }, 'not-run'],
@@ -414,7 +415,7 @@ describe('runAndroidRendered', () => {
     const root = project();
     const units = fullUnits('pr').map((u) =>
       u.state === 'disabled' && u.key === PR_KEY
-        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, element: 'ds.topbar.lang', message: 'test input' }] } }
+        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.topbar.lang', message: 'test input' }] } }
         : u,
     );
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
@@ -462,7 +463,7 @@ describe('runAndroidRendered', () => {
   });
 
   it('a WARNING fails at a11yFailOn warning and passes at error (CI); an ERROR always fails', async () => {
-    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, element: 'ds.button', message: 'test input: low contrast' };
+    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', message: 'test input: low contrast' };
     for (const [failOn, outcome] of [['warning', 'fail'], ['error', 'pass']] as const) {
       const root = project();
       const units = fullUnits('pr');
@@ -482,14 +483,60 @@ describe('runAndroidRendered', () => {
     }
   });
 
-  it('NOT_RUN for a unit that should have been checked is an error, not a pass (CI)', async () => {
-    const root = project();
-    const units = fullUnits('pr');
-    const emu = units.map((u) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'NOT_RUN' as const, element: 'ds.button', message: 'test input' }] } } : u));
-    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: emu } });
-    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
-    expect(u.outcome).toBe('error');
-    expect(u.detail).toMatch(/NOT_RUN.*TouchTargetSizeCheck/);
+  // The NOT_RUN ruling (Task 22): one a11y unit judged with the given ATF results, in CI (emulator) and locally (JVM)
+  const judged = async (a11y: AtfResult[]) => {
+    const pick = (u: Unit) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y } } : u);
+    const out: Record<'ci' | 'local', CheckUnitResult> = {} as never;
+    for (const [where, env] of [['ci', CI], ['local', LOCAL]] as const) {
+      const root = project();
+      const units = fullUnits('pr');
+      const f = fakeRunner(root, { jvm: { units: units.map(pick), gallery: galleryOf() }, emu: { units: units.map(pick) } });
+      out[where] = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+    }
+    return out;
+  };
+
+  it("a NOT_RUN the table calls \"does not apply\" neither fails the unit nor shows in its detail (the real box's 53)", async () => {
+    const notApplying = atfTsv('box-jvm.tsv').filter((a) => a.type === 'NOT_RUN');
+    expect(notApplying).toHaveLength(53);
+    const u = await judged(notApplying);
+    expect(u.ci).toMatchObject({ outcome: 'pass' });
+    expect(u.local).toMatchObject({ outcome: 'not-run', detail: 'local JVM ATF: no issues' });
+  });
+
+  it("the real box's two ERRORs fail it, with none of its 53 NOT_RUNs in the findings or the detail", async () => {
+    const u = await judged(atfTsv('box-jvm.tsv'));
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.SpeakableTextPresentCheck', 'android/a11y.TouchTargetSizeCheck']);
+    expect(u.local.detail).toBe('local JVM ATF: 1 ERROR SpeakableTextPresentCheck at class:android.view.View#5; 1 ERROR TouchTargetSizeCheck at class:android.view.View#5');
+  });
+
+  it('a NOT_RUN the table does not hold (the check could not be done) fails the unit, naming the check and the id', async () => {
+    // test input: TextContrastCheck 9, RESULT_ID_HEURISTIC_COULD_NOT_GET_SCREENCAPTURE, beside a NOT_RUN that does not apply
+    const a11y: AtfResult[] = [
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 1, element: 'class:android.view.View#5', message: 'test input' },
+    ];
+    const u = await judged(a11y);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toBe(`Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck 9: a check that should have run did not, so this unit is not verified`);
+    expect(u.local.detail).toBe('local JVM ATF: 1 NOT_RUN TextContrastCheck 9 at class:android.view.View#5');
+  });
+
+  it('a NOT_RUN id the table does not know (a newer ATF) fails closed', async () => {
+    const u = await judged([
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 42, element: 'ds.button', message: 'test input' },
+      { check: 'UnexposedTextCheck', type: 'NOT_RUN', id: 1, element: 'ds.button', message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toMatch(/: ATF reported NOT_RUN for TouchTargetSizeCheck 42, UnexposedTextCheck 1: /);
+  });
+
+  it("a blind ATF (no Compose nodes read) is caught by UNSUPPORTED_COMPOSE_CONTENT, though its other ids look harmless", async () => {
+    const u = await judged(atfTsv('box-jvm-blind.tsv'));
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toMatch(/: ATF reported NOT_RUN for SpeakableTextPresentCheck 6: /);
+    expect(u.local.detail).toBe('local JVM ATF: 1 NOT_RUN SpeakableTextPresentCheck 6 at class:androidx.compose.ui.platform.AndroidComposeView#4');
   });
 
   it('changed → android/screenshot-changed with render.check screenshot and the full RenderConfig (CI)', async () => {
@@ -1038,7 +1085,7 @@ describe('runAndroidRendered', () => {
       const cases: [Partial<RenderUnitResult>, Record<string, unknown>][] = [
         [{ a11y: [], a11yChecksRun: 0 }, { outcome: 'error', detail: expect.stringMatching(/ran no check/) }],
         [{ a11y: [], a11yCompleted: false }, { outcome: 'error', detail: expect.stringMatching(/did not complete/) }],
-        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', element: 'ds.button', message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
+        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
         [{ a11y: [], a11yCompleted: true, a11yChecksRun: 7 }, { outcome: 'pass' }],
       ];
       for (const [over, want] of cases) {

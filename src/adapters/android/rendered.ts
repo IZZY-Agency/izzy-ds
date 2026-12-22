@@ -17,6 +17,7 @@ import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/ty
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
+import { notRunDoesNotApply } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
@@ -216,7 +217,8 @@ function localAtf(r: RenderUnitResult | undefined): string {
   const counts = new Map<string, number>();
   for (const a of r.a11y) {
     if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
-    const k = `${a.type} ${a.check} at ${a.element}`;
+    if (notRunDoesNotApply(a)) continue; // the check does not apply here: neither a problem nor news
+    const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${a.element}` : `${a.type} ${a.check} at ${a.element}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   if (counts.size === 0) return 'local JVM ATF: no issues';
@@ -632,8 +634,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (r.a11y === null) return err('the emulator run wrote no ATF results (a11y is null), so nothing was checked');
       if (r.a11yCompleted !== true) return err('ATF did not complete on the screen (a11yCompleted is false), so this unit is not verified');
       if (r.a11yChecksRun === 0) return err('ATF ran no check on the screen (a11yChecksRun is 0), so nothing was verified; check that the kit runs the ATF check set on the gallery screen');
-      const notRunChecks = [...new Set(r.a11y.filter((a) => a.type === 'NOT_RUN').map((a) => a.check))];
-      if (notRunChecks.length > 0) return err(`ATF reported NOT_RUN for ${notRunChecks.join(', ')}: a check that should have run did not, so this unit is not verified`);
+      // a NOT_RUN that only says "does not apply here" is dropped (atf-not-run.ts); any other, an id the table does not
+      // know included, means a check that could have found something was not done
+      const skipped = [...new Set(r.a11y.filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a)).map((a) => `${a.check} ${a.id}`))];
+      if (skipped.length > 0) return err(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`);
       const findings = atfFindings(r, e, options.a11yFailOn);
       if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment' };
       if (r.a11y.length > 0 && r.a11y.every((a) => a.type === 'SUPPRESSED')) {
