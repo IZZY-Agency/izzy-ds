@@ -1,0 +1,245 @@
+package agency.izzy.ds.example
+
+import agency.izzy.ds.example.gallery.ExampleGallery
+import agency.izzy.ds.example.ui.components.DsButton
+import agency.izzy.ds.example.ui.components.DsButtonVariant
+import agency.izzy.ds.example.ui.components.DsCard
+import agency.izzy.ds.example.ui.components.DsTextField
+import agency.izzy.ds.example.ui.components.DsTopBar
+import agency.izzy.ds.example.ui.services.page
+import agency.izzy.ds.example.ui.services.serviceCatalog
+import agency.izzy.ds.example.ui.theme.ExampleFonts
+import agency.izzy.ds.kit.runJvmAtf
+import agency.izzy.ds.tokens.DsSize
+import agency.izzy.ds.tokens.DsTheme
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * The five components against their specs (examples/izzy/specs, Plan 6 Task 21): the gallery shows every spec state,
+ * and each component exposes what its spec's accessibility asks for, in Android's terms.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ComponentContractTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun string(id: Int, vararg args: Any): String = compose.activity.getString(id, *args)
+
+    /** The pages a test's taps opened, instead of a browser. */
+    private val opened = mutableListOf<String>()
+    private val uriHandler = object : UriHandler {
+        override fun openUri(uri: String) {
+            opened += uri
+        }
+    }
+
+    private fun show(content: @androidx.compose.runtime.Composable () -> Unit) {
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides uriHandler) { DsTheme(fonts = ExampleFonts) { content() } }
+        }
+        compose.waitForIdle()
+    }
+
+    /**
+     * The node's touch target, which is what Android and ATF judge: Material's controls keep their drawn size (a 40 dp
+     * button) and reach 48 dp through `minimumInteractiveComponentSize`, which widens the touch bounds only.
+     */
+    private fun SemanticsNodeInteraction.assertTargetIsAtLeast(min: Dp): SemanticsNodeInteraction {
+        val bounds = fetchSemanticsNode().touchBoundsInRoot
+        with(compose.density) {
+            val (w, h) = bounds.width.toDp() to bounds.height.toDp()
+            assertTrue("touch target $w x $h, expected at least $min each way", w >= min - 0.5.dp && h >= min - 0.5.dp)
+        }
+        return this
+    }
+
+    @Test
+    fun theGalleryShowsEveryStateOfEverySpec() {
+        val fromSpecs = specStates()
+        assertEquals(setOf("Button", "Card", "EmptyState", "Navigation", "TextField"), fromSpecs.map { it.first }.toSet())
+        val fromGallery = ExampleGallery.entries.map { it.component to it.state }
+        assertEquals("one gallery entry per (component, state)", fromGallery.toSet().size, fromGallery.size)
+        assertEquals(fromSpecs, fromGallery.toSet())
+    }
+
+    @Test
+    fun bothButtonVariantsAreButtonsAtLeastTheTargetSize() {
+        val book = string(R.string.cta_book_scoping_call)
+        val subscribe = string(R.string.newsletter_subscribe)
+        show {
+            androidx.compose.foundation.layout.Column {
+                DsButton(text = subscribe, onClick = {})
+                DsButton(text = book, onClick = {}, variant = DsButtonVariant.Secondary)
+            }
+        }
+        for (label in listOf(subscribe, book)) {
+            compose.onNodeWithText(label)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .assertTargetIsAtLeast(DsSize.targetAndroid)
+        }
+    }
+
+    @Test
+    fun aLoadingButtonIsDisabledAndReadsTheSitesSendingLabel() {
+        val subscribe = string(R.string.newsletter_subscribe)
+        show { DsButton(text = subscribe, onClick = {}, loading = true) }
+        compose.onNodeWithText(string(R.string.button_sending)).assertIsNotEnabled()
+        compose.onAllNodesWithText(subscribe).assertCountEquals(0)
+    }
+
+    @Test
+    fun theTopBarsLanguagesAreNamedByTheirCodeAndDescribedByTheSitesText() {
+        val chosen = mutableListOf<String>()
+        show { DsTopBar(title = string(R.string.capabilities_section_label), language = "en", onLanguageChange = { chosen += it }) }
+        compose.onNodeWithText(string(R.string.capabilities_section_label)).assert(isHeading())
+        val segments = listOf(
+            Triple(R.string.lang_option_en, R.string.nav_switch_to_english, "en"),
+            Triple(R.string.lang_option_fr, R.string.nav_switch_to_french, "fr"),
+        )
+        for ((code, description, _) in segments) {
+            val node = compose.onNodeWithText(string(code)).assertTargetIsAtLeast(DsSize.targetAndroid)
+            val label = node.fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick)?.label
+            assertEquals("${string(code)}'s click label", string(description), label)
+        }
+        compose.onNodeWithText(string(R.string.lang_option_en)).assertIsSelected()
+        compose.onNodeWithText(string(R.string.lang_option_fr)).performClick()
+        assertEquals(listOf("fr"), chosen)
+    }
+
+    @Test
+    fun theTextFieldIsNamedByItsLabelAndShowsAnError() {
+        val label = string(R.string.newsletter_email_label)
+        val error = string(R.string.newsletter_error)
+        show {
+            DsTextField(
+                state = rememberTextFieldState(),
+                label = label,
+                placeholder = string(R.string.newsletter_email_placeholder),
+                supportingText = string(R.string.newsletter_note),
+                error = error,
+            )
+        }
+        val field = compose.onNode(hasSetTextAction())
+        field.assert(SemanticsMatcher("named by its label") { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(label)
+        })
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.Error, error))
+        field.assertHeightIsAtLeast(DsSize.controlHeight)
+    }
+
+    @Test
+    fun theCardIsATitleASelectableSubtitleAndOneLinkNamedByItsServiceThatOpensItsPage() {
+        val service = serviceCatalog.first()
+        val title = string(service.title)
+        val subtitle = string(service.subtitle)
+        val link = string(R.string.card_view_details)
+        show { DsCard(num = string(service.num), title = title, subtitle = subtitle, page = service.pageEn) }
+
+        compose.onNodeWithText(title).assert(isHeading())
+        // the number is the site's catalog reference: shown, but not a TalkBack stop
+        compose.onAllNodesWithText(string(service.num)).assertCountEquals(0)
+        val linkNode = compose.onNodeWithContentDescription(string(R.string.card_link_name, link, title))
+        linkNode.assertTargetIsAtLeast(DsSize.targetAndroid)
+        assertTrue("the link has a click action", linkNode.fetchSemanticsNode().config.contains(SemanticsActions.OnClick))
+
+        linkNode.performClick()
+        assertEquals(listOf(service.pageEn), opened)
+        compose.onNodeWithText(title).performTouchInput { click() }
+        assertEquals("a tap on the title opens the page", listOf(service.pageEn, service.pageEn), opened)
+        compose.onNodeWithText(subtitle).performTouchInput { click() }
+        assertEquals("a tap on the subtitle opens nothing", 2, opened.size)
+
+        val atf = runJvmAtf(compose.activity.window.decorView).filter { it.type == "ERROR" }
+        assertEquals("ATF errors on the card", emptyList<Any>(), atf)
+    }
+
+    @Test
+    @Config(qualifiers = "fr")
+    fun inFrenchTheGalleryCardOpensTheFrenchPage() {
+        val card = ExampleGallery.entries.first { it.component == "Card" && it.state == "default" }
+        compose.setContent { CompositionLocalProvider(LocalUriHandler provides uriHandler) { card.content() } }
+        compose.waitForIdle()
+        val service = serviceCatalog.first()
+        compose.onNodeWithContentDescription(string(R.string.card_link_name, string(R.string.card_view_details), string(service.title)))
+            .performClick()
+        assertEquals(listOf(service.page("fr")), opened)
+        assertEquals(service.pageFr, service.page("fr"))
+    }
+
+    @Test
+    @Config(qualifiers = "+en-rXA")
+    fun theCardLinkNamePatternKeepsBothPlaceholdersInThePseudoLocale() {
+        val name = string(R.string.card_link_name, "LINK", "TITLE") // test input
+        println("izzy-ds en-XA card_link_name: $name")
+        assertTrue("en-XA keeps %1\$s before %2\$s: $name", name.indexOf("LINK") in 0 until name.indexOf("TITLE"))
+    }
+
+    @Test
+    fun theThemeNeedsTheAppsFontsAndNeverFallsBackToASystemFont() {
+        val e = assertThrows(IllegalStateException::class.java) {
+            compose.setContent { DsTheme { Text("x") } } // test input
+            compose.waitForIdle()
+        }
+        assertTrue("the message names DsFonts: ${e.message}", e.message.orEmpty().contains("DsFonts"))
+    }
+
+    private companion object {
+        /** examples/izzy/specs, from the app module's folder (the unit tests' working directory). */
+        val SPECS = File("../../specs")
+
+        /** Every (name, state) the specs' front matter lists: a one-line `name:` and a one-line `states: [a, b]`. */
+        fun specStates(): Set<Pair<String, String>> {
+            val files = SPECS.walkTopDown().filter { it.isFile && it.extension == "md" }.toList()
+            return files.flatMap { file ->
+                val lines = file.readLines()
+                if (lines.firstOrNull() != "---") return@flatMap emptyList()
+                val front = lines.drop(1).takeWhile { it != "---" }
+                val name = front.firstOrNull { it.startsWith("name: ") }?.removePrefix("name: ")?.trim()
+                val states = front.firstOrNull { it.startsWith("states: ") }?.removePrefix("states: ")?.trim()
+                if (name == null || states == null) return@flatMap emptyList()
+                require(states.startsWith("[") && states.endsWith("]")) { "${file.path}: states is not a one-line list: $states" }
+                states.removeSurrounding("[", "]").split(",").map { it.trim() }.filter { it.isNotEmpty() }.map { name to it }
+            }.toSet()
+        }
+    }
+}
