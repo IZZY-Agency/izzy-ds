@@ -258,4 +258,36 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             assertTrue(unit, "\"screenshot\":null,\"a11y\":null" in results.getValue(unit))
         }
     }
+
+    /**
+     * A comparing run's captures, its pictures of the differences and its reports are in its own folder: nothing of a
+     * capture is in the module's folder, where another run would find it, and a golden is read and never written. One
+     * preview has a golden of another picture and the other has none. (`results-summary.json` and the HTML report are the
+     * Roborazzi Gradle plugin's own, written once per task and with no capture in them.)
+     */
+    @Test
+    fun aComparingRunWritesItsPicturesInItsOwnFolderOnly() {
+        val app = unitsApp("gallery-contained")
+        val golden = File(app, "src/test/screenshots/fixture-square/default/izzy.light.ltr.default.en.png")
+        golden.parentFile.mkdirs()
+        javax.imageio.ImageIO.write(java.awt.image.BufferedImage(275, 275, java.awt.image.BufferedImage.TYPE_INT_ARGB), "png", golden)
+        val before = golden.readBytes()
+        val results = compare(app, "o1", "-Pizzyds.components=fixture-square,fixture-card")
+        assertTrue("$results", "\"type\":\"changed\"" in results.getValue("fixture-square/default/izzy.light.ltr.default.en"))
+        assertTrue("$results", "\"type\":\"added\"" in results.getValue("fixture-card/default/izzy.dark.ltr.largest.en"))
+
+        val run = File(app, "../out/o1").canonicalFile
+        val reported = results.values.flatMap { Regex("\"(?:actual|compare)\":\"([^\"]+)\"").findAll(it).map { m -> File(m.groupValues[1]) } }
+        assertTrue("the run names its pictures: $results", reported.size >= 3)
+        for (file in reported) {
+            assertTrue("$file is a file", file.isFile)
+            assertTrue("$file is in the run's folder", file.canonicalFile.startsWith(run))
+        }
+        val outside = app.canonicalFile.walk().filter { it.isFile }.map { it.relativeTo(app.canonicalFile).path }
+            .filter { Regex("_(actual|compare)\\.").containsMatchIn(it) || Regex("^build/(outputs|test-results)/roborazzi/").containsMatchIn(it) }
+            .filterNot { it.endsWith("/results-summary.json") }.toList()
+        assertEquals("nothing of a capture in the module's folder", emptyList<String>(), outside)
+        assertEquals("no golden is written", listOf(golden), File(app, "src/test/screenshots").walk().filter { it.isFile }.toList())
+        assertTrue("the golden is as it was", before.contentEquals(golden.readBytes()))
+    }
 }

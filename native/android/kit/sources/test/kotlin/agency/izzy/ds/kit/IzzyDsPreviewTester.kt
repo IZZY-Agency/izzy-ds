@@ -33,7 +33,8 @@ import java.util.Locale
  * It renders every `@DsState` preview whose name is a configuration of the run's matrix selection (`@DsMatrix` names each
  * one by its key) and whose screenshot engine is `jvm`, in the configuration's brand and appearance through the
  * generated `IzzyDsThemeBridge`; the preview's own `@Preview` gives the locale, the night mode and the font scale. For
- * each it writes one result in izzy-ds's format under `<izzyds.out>/<izzyds.run>/`: Roborazzi's verdict and a copy of the
+ * each it writes one result in izzy-ds's format under `<izzyds.out>/<izzyds.run>/`, and everything else of the capture in
+ * that folder too (goldens are read, never written by a comparing run): Roborazzi's verdict and a copy of the
  * capture, ATF's results when `izzyds.a11y` is `jvm`, whether a pseudo-locale applied, or the error that stopped it. A
  * preview that takes a configuration's name and renders with other settings is refused with such an error. A unit that
  * throws is written with its error and does not fail the test: izzy-ds judges the file.
@@ -100,15 +101,18 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         val reporter = object : RoborazziOptions.CaptureResultReporter {
             override fun report(captureResult: CaptureResult, roborazziTaskType: RoborazziTaskType) {
                 unit.verdict = captureResult.toVerdict()
-                default.report(captureResult, roborazziTaskType) // Roborazzi's own report files stay
+                // Roborazzi's own report file of the capture goes into the module's build folder: a run that keeps its
+                // results writes in its own folder only, and has them in its result files.
+                if (run.runDir == null) default.report(captureResult, roborazziTaskType)
             }
         }
         val compare = parameter.roborazziOptions.compareOptions
+        val pictures = run.runDir?.let { File(it, "compare") } ?: File(compare.outputDirectoryPath, "izzy-ds")
         val options = parameter.roborazziOptions.copy(
             reportOptions = RoborazziOptions.ReportOptions(captureResultReporter = reporter),
             // Roborazzi names a golden's _actual and _compare images by the golden's file name alone when the golden lies
             // outside its compare folder: one folder per component state keeps two states' images apart.
-            compareOptions = compare.copy(outputDirectoryPath = File(compare.outputDirectoryPath, "izzy-ds/${unit.component}/${unit.state}").path),
+            compareOptions = compare.copy(outputDirectoryPath = File(pictures, "${unit.component}/${unit.state}").path),
         )
         var view: View? = null
         var seenSettings: Map<String, String>? = null

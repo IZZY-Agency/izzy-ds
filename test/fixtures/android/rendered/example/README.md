@@ -13,6 +13,9 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
     `module.json` names are special; every other `.json` is read as a result, and one not at its own name is an error
     for the unit it names.
   - The PNG of this run's capture goes inside the folder too, for example `screenshots/<h>.png`.
+  - Roborazzi's pictures of a changed or added capture go at `compare/<component>/<state>/<matrixKey>_actual.png` and
+    `_compare.png`. The stage copies a changed one's to `.izzy-ds/cache/android/run/failed-snapshots/` before the run's
+    folder is removed. A comparing run reads the goldens and writes none.
 - **Emulator run** (Task 24). `TestStorage` paths are `izzy-ds/<izzyds.run>/planned-<uuid>.json`, results and PNGs
   below `izzy-ds/<izzyds.run>/`. The stage reads only
   `<buildDir>/outputs/connected_android_test_additional_output/<variant>AndroidTest/connected/<device>/izzy-ds/<run>/`,
@@ -39,7 +42,8 @@ One budget covers a run: both engines' folders and every screenshot checked. Pas
 4 GiB read or 1,000 problem texts kept, nothing more is read, the units left unread are errors, and one
 `android:rendered:budget` error names the cap (`RUN_LIMITS` in `render-results.ts` says how the numbers were chosen).
 When the cap stops the scan of an engine's result files, no unit of that engine passes: a second result may be unseen.
-The kit writes one result and one PNG per unit and nothing else in the run's folder.
+The kit writes one result and one PNG per unit, and two more PNGs for a changed or added capture; besides these the
+run's folder holds its plan, its gallery list and the run record.
 
 ## File name rule (both engines)
 

@@ -3,9 +3,10 @@
 // built with the built CLI, and rendered by its own Gradle build. The captures prove that the brand and the appearance
 // reach the pixels through the generated theme bridge; `izzy-ds check` proves that the judge reads each under its key.
 // It needs the built CLI (npm run build) and the Android tooling (a JDK 21 in JAVA_HOME, the SDK in ANDROID_HOME) and
-// takes minutes, so it runs only with IZZY_DS_ANDROID_INTEGRATION=1. No golden is recorded: both runs only compare.
+// takes minutes, so it runs only with IZZY_DS_ANDROID_INTEGRATION=1. No golden is recorded: every run only compares (the
+// last test lays two captures into the temporary copy as goldens).
 import { spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, readdirSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -190,5 +191,40 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
       .filter((u) => u.outcome !== 'not-run' || u.requires !== 'ci-environment' || !local[u.check as keyof typeof local].test(u.detail ?? ''))
       .map((u) => `${u.key}#${u.check}: ${u.outcome}: ${u.detail}`);
     expect(wrong).toEqual([]);
+  }, 20 * 60_000);
+
+  it('a changed capture: check tells the share of pixels that differ and names pictures that are there after it', () => {
+    // goldens in this temporary copy only: one unit's own capture, and for another the capture of a different appearance
+    const golden = (key: string) => path.join(root, 'android/app/src/test/screenshots/Swatch/default', `${key}.png`);
+    const [same, changed, other] = [`beta.light.${PLAIN}`, `alpha.light.${PLAIN}`, `alpha.dark.${PLAIN}`];
+    mkdirSync(path.dirname(golden(same)), { recursive: true });
+    cpSync(png(same), golden(same));
+    cpSync(png(other), golden(changed));
+    const before = readFileSync(golden(changed));
+
+    const checked = run(process.execPath, [CLI, 'check', '--platform', 'android', '--stage', 'rendered', '--tier', 'nightly', '--json'], { ...process.env, CI: '' });
+    const report = JSON.parse(checked.stdout) as CheckReport;
+    const detail = (key: string) => report.results.find((u) => {
+      const parsed = parseRenderedUnitId(u.unit);
+      return parsed !== null && parsed.check === 'screenshot' && parsed.configKey.split(',').join('.') === key;
+    })?.detail;
+    expect(detail(same)).toBe('local preview: unchanged');
+    const kept = `.izzy-ds/cache/android/run/failed-snapshots/Swatch/default/${changed}`;
+    const told = /^local preview: changed ([0-9.]+)% \(this run: (\S+); side by side: (\S+)\)$/.exec(detail(changed) ?? '');
+    expect(told, detail(changed)).not.toBeNull();
+    expect(told!.slice(2)).toEqual([`${kept}_actual.png`, `${kept}_compare.png`]);
+    // Roborazzi lets a colour distance of 0.007 pass as equal, so its share may be a little under the strict one
+    const share = differing(decodePng(png(changed)), decodePng(png(other))) * 100;
+    console.log(`changed golden: check says ${told![1]}%, the pixels say ${share.toFixed(4)}%`);
+    expect(Number(told![1])).toBeGreaterThan(share - 1);
+    expect(Number(told![1])).toBeLessThan(share + 0.001);
+
+    expect(decodePng(path.join(root, `${kept}_actual.png`))).toEqual(decodePng(png(changed)));
+    expect(existsSync(path.join(root, `${kept}_compare.png`))).toBe(true);
+    // nothing of the compare outside the run's folder but the kept pictures, and the goldens as they were
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => /_(actual|compare)\.(png|json)$/.test(f) && !f.startsWith(`${RENDERED}/${RUN}/`));
+    expect(files.sort()).toEqual([`${kept}_actual.png`, `${kept}_compare.png`]);
+    expect(readdirSync(path.dirname(golden(same))).sort()).toEqual([`${changed}.png`, `${same}.png`]);
+    expect(readFileSync(golden(changed)).equals(before)).toBe(true);
   }, 20 * 60_000);
 });
