@@ -2,7 +2,7 @@
 // and on main (tier nightly), after Plan 3's install steps for the project's package manager. Built as an object and
 // serialised with yaml, like Plan 3's core workflow, so the hygiene gate reads what is written.
 import { stringify } from 'yaml';
-import { ALL_STAGES } from '../../check/run.js';
+import { ALL_STAGES } from '../../core/types.js';
 import type { PackageManager } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
