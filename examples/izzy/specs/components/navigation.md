@@ -44,15 +44,19 @@ A hovered link turns `color.text.link` and underlined, over `motion.duration.col
 
 Role `navigation`, named "Main navigation" / "Navigation principale". The logo image is decorative (`alt=""`); its link is named by `nav.logoLabel`. Each language link is named by its visible code, EN or FR (WCAG 2.5.3, label in name; izzy.agency's `aria-label="Switch to English"` hides the code, which axe reports as `label-content-name-mismatch`), and described by the site's text, "Switch to English" / "Passer en anglais", through `aria-describedby`; the current one has `aria-current="true"`; the current page's link has `aria-current="page"`. Every link takes focus in document order and is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The logo keeps the site's colours, #dddacf and #f5c542, in both appearances: a logotype is exempt from WCAG 1.4.3 and 1.4.11.
 
+iOS: the bar is the system's and takes its accessibility from it: the title is read as a header, and `nav.mainNavLabel` is not used, since the bar holds no links.
+
 ## Internationalisation
 
 Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, not copy: each carries `translate="no"`, its own `lang` and `hreflang`. The header wraps onto more lines when the labels grow (French and the pseudo-locale), rather than clipping or scrolling. In right-to-left the logo moves to the right edge and the links follow; nothing flips, since there is no icon.
+
+iOS: the title comes from the String Catalog, and the app follows the system's language setting, so there is no language switch. In right-to-left the system moves the large title to the right edge. The system keeps the large title on one line and truncates one that is wider than the screen, so keep titles short in every locale.
 
 ## Platform mapping
 
 Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
 
-iOS: the system's `NavigationStack` with a large title on `color.surface.page`, tinted `color.text.link`. The bar holds no focusable element of ours, so the gallery's `focus` state shows the bar as it is.
+iOS: the system's `NavigationStack` with a large title on `color.surface.page`, tinted `color.text.link`. The title is in the system's font and label colour and collapses into the bar when the screen scrolls; the screen fills the space under it. The bar shows no logo, links, language switch or contact link. It holds no focusable element of ours, so the gallery's `focus` state shows the bar as it is.
 
 ## Do's and don'ts
 

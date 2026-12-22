@@ -48,13 +48,19 @@ Colour changes take `motion.duration.color` with `motion.easing.standard`; with 
 
 Role `button` for the `<button>` form; the `<a>` form is a link and is announced as one. The accessible name is the visible label. Both forms take keyboard focus in document order and show the focus ring on `:focus-visible`. The primary is 40px tall; the secondary is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The label pairs pass AA in both appearances (tokens/contrast.json). A disabled button leaves the tab order; a loading one says it is busy.
 
+On iOS the targets are 44pt (`size.target.ios`); VoiceOver reads the label as written in the catalog (the upper case is visual only), a disabled or loading button as dimmed, and a loading one by its label, `contactPage.formSending` ("SENDING…"), as iOS has no busy trait.
+
 ## Internationalisation
 
 Every label comes from `src/i18n/{locale}.json`. The button grows with its label (no fixed width, no truncation); the pseudo-locale's 40% longer text stays on the button. Nothing mirrors in right-to-left: the button has no icon, and its padding is inline-start and inline-end.
 
+On iOS every label comes from the String Catalog (`Localizable.xcstrings`); the label wraps onto more lines at a large text size or in a long translation, and the secondary's underline spans the label's whole box, as on the web.
+
 ## Platform mapping
 
 Web: a native `<button>` for actions and a native `<a>` for navigation, styled by the component's scoped CSS.
+
+iOS: `DSButton`, a SwiftUI `Button` with its own `ButtonStyle`; navigation is the caller's action, so there is no link form. The primary is at least `size.target.ios` (44pt) tall, the secondary at least 44pt in each direction. Hover is the pointer's on iPad. The pressed 0.97 scale applies to the fill only: a scaled label is drawn outside its frame, which Apple's accessibility audit reports as clipped text. The colour change and the press take `motion.duration.color` with an ease-out curve (iOS has no easing token), and none with Reduce Motion. The label reads `typography.label`, which on iOS is the system font at the footnote text style, so it follows Dynamic Type.
 
 ## Do's and don'ts
 

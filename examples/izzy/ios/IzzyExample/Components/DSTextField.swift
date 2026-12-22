@@ -5,6 +5,8 @@ import SwiftUI
 /// field and its note (or its error) below. The field's accessible name is the label; the prompt is a hint. An email
 /// address reads left to right in every locale.
 ///
+/// A new error is announced to VoiceOver, since it appears below a field that may keep the focus.
+///
 /// A SwiftUI `TextField` is one line high (22 pt) whatever frame it is given, so the bordered box around it is the
 /// target: at least 44 pt high, marked `ds.control.text-field` for the kit's target check, and a tap anywhere in it
 /// focuses the field. The field is one line whose content scrolls, so its prompt can be cut at the largest text sizes:
@@ -18,6 +20,7 @@ struct DSTextField: View {
     @FocusState private var isFocused: Bool
     @Environment(\.dsInteractionState) private var forced
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
 
     private var focused: Bool { isFocused || forced == .focus }
 
@@ -29,6 +32,7 @@ struct DSTextField: View {
                 .tracking(DS.LetterSpacing.nav)
                 .textCase(.uppercase)
                 .foregroundStyle(Color.ds.textLink)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityHidden(true)
             TextField(text: $text, prompt: Text(prompt).foregroundStyle(Color.ds.textMuted)) {
                 Text(label)
@@ -59,9 +63,11 @@ struct DSTextField: View {
             .accessibilityIdentifier("ds.control.text-field")
             .overlay {
                 if focused {
+                    // as the web outline: the offset is the clear gap between the border and the ring
                     RoundedRectangle(cornerRadius: DS.Radius.control)
-                        .stroke(Color.ds.focusRing, lineWidth: DS.Focus.ringWidth)
-                        .padding(-DS.Focus.ringOffset)
+                        .strokeBorder(Color.ds.focusRing, lineWidth: DS.Focus.ringWidth)
+                        .padding(-(DS.Focus.ringOffset + DS.Focus.ringWidth))
+                        .allowsHitTesting(false)
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.durationColor), value: focused)
@@ -76,6 +82,11 @@ struct DSTextField: View {
                     .foregroundStyle(Color.ds.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .onChange(of: error) { _, newError in
+            guard var message = newError else { return }
+            message.locale = locale
+            AccessibilityNotification.Announcement(String(localized: message)).post()
         }
     }
 }

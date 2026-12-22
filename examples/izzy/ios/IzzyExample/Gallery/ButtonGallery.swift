@@ -8,10 +8,10 @@ import SwiftUI
 enum ButtonGallery {
     static let states: [IzzyGalleryState] = [
         IzzyGalleryState("Button", "default") { ButtonPair() },
-        IzzyGalleryState("Button", "hover") { ButtonPair(primary: .hover)},
-        IzzyGalleryState("Button", "hover-secondary") { ButtonPair(secondary: .hover)},
-        IzzyGalleryState("Button", "focus") { ButtonPair(primary: .focus)},
-        IzzyGalleryState("Button", "focus-secondary") { ButtonPair(secondary: .focus)},
+        IzzyGalleryState("Button", "hover") { ButtonPair(primary: .hover) },
+        IzzyGalleryState("Button", "hover-secondary") { ButtonPair(secondary: .hover) },
+        IzzyGalleryState("Button", "focus") { ButtonPair(primary: .focus) },
+        IzzyGalleryState("Button", "focus-secondary") { ButtonPair(secondary: .focus) },
         IzzyGalleryState("Button", "pressed") { ButtonPair(primary: .pressed) },
         IzzyGalleryState("Button", "disabled") {
             DSButton(label: LocalizedStringResource("hero.ctaPrimary")) {}
@@ -25,7 +25,9 @@ enum ButtonGallery {
     ]
 }
 
-/// The two variants as the 404 screen pairs them: the primary "GO HOME", the secondary "BOOK A SCOPING CALL".
+/// The two variants, a primary and a secondary, with labels from the String Catalog: the primary "GO HOME" (the 404
+/// page's action), the secondary "BOOK A SCOPING CALL". The 404 page's own secondary, "CONTACT US", is not in the
+/// catalog yet.
 private struct ButtonPair: View {
     var primary: DSInteractionState?
     var secondary: DSInteractionState?

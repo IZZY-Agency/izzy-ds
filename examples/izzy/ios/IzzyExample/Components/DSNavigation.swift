@@ -11,6 +11,8 @@ struct DSNavigation<Content: View>: View {
     var body: some View {
         NavigationStack {
             content()
+                // a screen that doesn't fill the space would otherwise leave the system's page colour around it
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .navigationTitle(Text(title))
                 .navigationBarTitleDisplayMode(.large)
                 .toolbarBackground(Color.ds.surfacePage, for: .navigationBar)

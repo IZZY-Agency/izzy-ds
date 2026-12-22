@@ -58,6 +58,7 @@ private struct DSButtonBody: View {
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.durationColor), value: hovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.durationColor), value: pressed)
     }
 
     @ViewBuilder private var styledLabel: some View {
@@ -72,6 +73,8 @@ private struct DSButtonBody: View {
                 .padding(.horizontal, DS.Space.inlineMd)
                 .padding(.vertical, DS.Space.inlineXs)
                 .frame(minHeight: DS.Size.targetIos)
+                // The 0.97 press scales the fill only: a scaled label is drawn outside its own frame, which Apple's
+                // audit reports as clipped text.
                 .background {
                     RoundedRectangle(cornerRadius: DS.Radius.control)
                         .fill(Color.ds.actionPrimary)
@@ -87,10 +90,11 @@ private struct DSButtonBody: View {
                 .kerning(DS.LetterSpacing.label)
                 .textCase(.uppercase)
                 .multilineTextAlignment(.center)
-                .foregroundStyle(hovered ? Color.ds.textLink : Color.ds.textMuted)
+                // The underline is drawn in the label's colour: the style is set after the overlay so it reaches both.
                 .overlay(alignment: .bottom) {
                     Rectangle().frame(height: DS.Border.widthDefault)
                 }
+                .foregroundStyle(hovered ? Color.ds.textLink : Color.ds.textMuted)
                 .padding(.horizontal, DS.Space.inlineXs)
                 .frame(minWidth: DS.Size.targetIos, minHeight: DS.Size.targetIos)
         }

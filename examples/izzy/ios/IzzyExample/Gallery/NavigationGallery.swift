@@ -17,12 +17,16 @@ enum NavigationGallery {
 private struct CapabilitiesBar: View {
     var body: some View {
         DSNavigation(title: LocalizedStringResource("capabilities.sectionLabel")) {
-            Text(LocalizedStringResource("services.heading1"))
-                .font(Font.ds.title)
-                .foregroundStyle(Color.ds.textDefault)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, DS.Space.pageGutter)
+            ScrollView {
+                Text(LocalizedStringResource("services.heading1"))
+                    .font(Font.ds.title)
+                    .foregroundStyle(Color.ds.textDefault)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, DS.Space.pageGutter)
+                    .padding(.vertical, DS.Space.stackMd)
+            }
         }
     }
 }
