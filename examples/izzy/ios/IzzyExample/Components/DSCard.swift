@@ -43,9 +43,7 @@ struct DSCard: View {
                 // keeps that to the subtitle's own box; without it the empty gesture took taps from the title down.
                 .contentShape(Rectangle())
                 .onTapGesture {}
-            Button {
-                openURL(page)
-            } label: {
+            Link(destination: page) {
                 Text(viewDetails)
                     // the card is aligned to the start: a wrapped link stays there (the Button's style centres)
                     .multilineTextAlignment(.leading)
@@ -57,8 +55,6 @@ struct DSCard: View {
             // The web card names its link with both; composing a label from two views needs iOS 18, and the app's
             // floor is iOS 17.
             .accessibilityValue(Text(title))
-            .accessibilityRemoveTraits(.isButton)
-            .accessibilityAddTraits(.isLink)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(DS.Space.stackXl)
