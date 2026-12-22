@@ -79,6 +79,7 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
     /// The minimum takes the same two decimals as the measurements, so a size exactly at it passes.
     @Test func aSizeExactlyAtAMinimumWithMoreDecimalsPasses() {
         #expect(targetSizeIssues([info(.button, 44.004, 44.004, id: "test-input")], minTarget: 44.004).isEmpty)
+        #expect(targetSizeIssues([info(.button, 44.13, 44.12, id: "test-input")], minTarget: 44.125).map(\.message) == ["44.13×44.12 pt is under 44.13×44.13 pt"])
         #expect(targetSizeIssues([info(.button, 44.004, 43.99, id: "test-input")], minTarget: 44.004).map(\.message) == ["44×43.99 pt is under 44×44 pt"])
     }
 }

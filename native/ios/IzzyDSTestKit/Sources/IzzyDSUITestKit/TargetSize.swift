@@ -30,7 +30,7 @@ public func targetSizeIssues(
         let width = hundredths(Double(element.frame.width))
         let height = hundredths(Double(element.frame.height))
         guard width < minimum || height < minimum else { return nil }
-        let m = points(minTarget)
+        let m = points(minimum)
         let name = elementName(identifier: element.identifier, type: element.elementType, label: element.label)
         if let container = element.markedContainer, isJudgedByContainer(element, container, isHittable: isHittable) {
             let size = "\(points(hundredths(Double(container.frame.width))))×\(points(hundredths(Double(container.frame.height)))) pt"
