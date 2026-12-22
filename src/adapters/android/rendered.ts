@@ -550,12 +550,15 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (jvmFailure !== null) return err(jvmFailure);
       const contradicted = contradictions.get(key);
       if (contradicted !== undefined) return err(contradicted.join('; '));
+      // no preview renders this unit on the JVM: nothing planned, no result, no problem for it
+      const unrendered = e.config.screenshotEngine === 'jvm' && !(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key);
+      const noPreview = `no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix${expectedOfSpecs.has(key) ? '' : ` for ${e.config.key}`}`;
       if (check === 'screenshot' && e.config.screenshotEngine === 'jvm') {
-        if (!(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key)) {
+        if (unrendered) {
           if (plannedEntries.has(entryKey(e.component, e.state))) {
             return err(`the JVM run's plan left out ${e.config.key}, though it rendered this preview in other configurations; update the kit (izzy-ds adopt proposes it)`);
           }
-          return gap(`no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix${expectedOfSpecs.has(key) ? '' : ` for ${e.config.key}`}`);
+          return gap(noPreview);
         }
         const r = resultFrom(jvm, 'JVM');
         if (typeof r === 'string') return err(r);
@@ -619,7 +622,11 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
       // the gallery decides a11y units and emulator-engine screenshots
       if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
-      if (!inCi) return notRun(check === 'a11y' ? localAtf(jvm.results.get(key)) : 'emulator-only configuration');
+      if (!inCi) {
+        if (check !== 'a11y') return notRun('emulator-only configuration');
+        // the same words as the screenshot unit: ATF had nothing to run on
+        return notRun(unrendered && !plannedEntries.has(entryKey(e.component, e.state)) ? `local JVM ATF: not run, ${noPreview}` : localAtf(jvm.results.get(key)));
+      }
       emulatorUnits.add(unit);
       if (choice?.kind === 'none') return err(choice.detail);
       if (choice?.kind === 'not-emulator') return notRun(choice.detail);

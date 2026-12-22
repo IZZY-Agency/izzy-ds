@@ -452,6 +452,26 @@ describe('runAndroidRendered', () => {
     }
   });
 
+  it('locally, a state with no preview: its a11y unit is not run and names the missing preview, as its screenshot does', async () => {
+    for (const planned of [undefined, []]) {
+      const root = project();
+      const units = planned === undefined ? fullUnits('pr').filter((u) => u.state !== 'disabled') : [];
+      const f = fakeRunner(root, { jvm: { units, planned, gallery: galleryOf() } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+      const missing = 'no @Preview with @DsState("Button","disabled") and @DsMatrix';
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.detail).toBe(missing);
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: `local JVM ATF: not run, ${missing}` });
+    }
+  });
+
+  it('locally, a result that carries an error: its a11y unit says ATF is unavailable', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over: { error: 'boom' } } : u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable');
+  });
+
   it('a state missing from the gallery: its a11y unit is not-run without requires', async () => {
     const root = project();
     const units = fullUnits('pr');
