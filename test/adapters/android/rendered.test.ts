@@ -12,7 +12,7 @@ import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
 import { kitVersion } from '../../../src/lifecycle/package.js';
@@ -702,6 +702,57 @@ describe('runAndroidRendered', () => {
     });
     expect(u.findings[0]!.message).toMatch(/3\.5%.*app\/build\/outputs\/roborazzi\/Button\.disabled\.png.*Button\.disabled_actual\.png.*Button\.disabled_compare\.png/s);
     expect(u.findings[0]!.file).toBe('app/build/outputs/roborazzi/Button.disabled.png');
+  });
+
+  describe('the pictures of a changed or added screenshot outlive the run (review 1, item 6)', () => {
+    // test input: the run writes them inside its own folder, which check removes at its end
+    const shotsIn = (root: string, type: 'changed' | 'added'): Scenario => {
+      const files = (run: string) => ({
+        golden: goldenOf({ component: 'Button', state: 'disabled', key: PR_KEY }),
+        actual: path.join(root, RENDERED_CACHE, run, 'compare/x_actual.png'),
+        compare: path.join(root, RENDERED_CACHE, run, 'compare/x_compare.png'),
+      });
+      const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY
+        ? { ...u, over: { screenshot: { path: `shots/Button/disabled/${PR_KEY}.png`, roborazzi: robo(type, type === 'changed' ? 1.25 : null, files('r1')) } } }
+        : u));
+      const extra = (dir: string) => {
+        mkdirSync(path.join(dir, 'compare'), { recursive: true });
+        for (const f of ['x_actual.png', 'x_compare.png']) writeFileSync(path.join(dir, 'compare', f), PNG);
+      };
+      return { jvm: { units, gallery: galleryOf(), extra }, emu: { units: fullUnits('pr') } };
+    };
+    const kept = `${PUBLISHED_DIR}/failed-snapshots/Button/disabled/${PR_KEY}`;
+
+    it.each([['changed', CI], ['added', CI], ['changed', LOCAL]] as const)('%s, %j: every picture the text names exists after check ends', async (type, env) => {
+      const root = project();
+      const f = fakeRunner(root, shotsIn(root, type));
+      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+      const said = env === CI ? u.findings[0]!.message : u.detail!;
+      expect(said).toContain(`${kept}_actual.png`);
+      expect(said).toContain(`${kept}_compare.png`);
+      expect(said).not.toContain(root); // relative to the project root
+      expect(said).not.toContain(`${RENDERED_CACHE}/r1`);
+      expect(existsSync(path.join(root, RENDERED_CACHE, 'r1'))).toBe(false);
+      for (const which of ['actual', 'compare']) expect(readFileSync(path.join(root, `${kept}_${which}.png`)).equals(PNG)).toBe(true);
+    });
+
+    it("an earlier run's pictures are gone once a run compares, also one that changes nothing", async () => {
+      const root = project();
+      const stale = path.join(root, PUBLISHED_DIR, 'failed-snapshots/Button/default/old_actual.png');
+      mkdirSync(path.dirname(stale), { recursive: true });
+      writeFileSync(stale, PNG);
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+      await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
+      expect(existsSync(stale)).toBe(false);
+    });
+
+    it('locally a missing golden keeps no picture: every unit of a project without goldens has none', async () => {
+      const root = project();
+      const f = fakeRunner(root, shotsIn(root, 'added'));
+      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+      expect(u.detail).toBe('local preview: no golden');
+      expect(existsSync(path.join(root, PUBLISHED_DIR, 'failed-snapshots'))).toBe(false);
+    });
   });
 
   it('added → android/screenshot-missing-golden (CI)', async () => {

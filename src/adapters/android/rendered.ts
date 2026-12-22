@@ -12,7 +12,7 @@ import { isCI } from '../../core/env.js';
 import { homeFilesCommand } from '../../core/layout.js';
 import { NATIVE_DIR, loadNativeManifest } from '../../core/native.js';
 import { cliCommand } from '../../lifecycle/package.js';
-import { mkdirSafe, readTextSafe, removeFileSafe, removeTreeSafe, sha256, type FolderIdentity } from '../../core/safe-fs.js';
+import { mkdirSafe, readBytesCapped, readTextSafe, removeFileSafe, removeTreeSafe, sha256, writeFileSafe, type FolderIdentity } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/types.js';
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
@@ -23,6 +23,7 @@ import type { ProcessResult, Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
+  MAX_PNG,
   MODULE_RECORD,
   ReadBudget,
   RUN_ID,
@@ -48,6 +49,10 @@ import { SOURCE_ONLY_STAGES } from './workflow.js';
 
 /** Where the JVM run's folders live: `<RENDERED_CACHE>/<run id>/`, made fresh for each run and removed once read. */
 export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
+/** What a developer needs after a run, at a fixed place, as the iOS stage has it: a run's own folder is removed at its end. */
+export const PUBLISHED_DIR = '.izzy-ds/cache/android/run';
+/** Below PUBLISHED_DIR: the pictures of this run's changed (in CI also added) screenshots, `<Component>/<state>/<key>_actual.png` and `_compare.png`. */
+const FAILED = 'failed-snapshots';
 export const MATRIX_UNIT = 'android:rendered:matrix';
 export const JVM_UNIT = 'android:rendered:jvm';
 export const EMULATOR_UNIT = 'android:rendered:emulator';
@@ -375,6 +380,13 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     made = `the run folder ${runDir} can't be made: ${(err as Error).message}`;
   }
   if (typeof made === 'string') return noRun(made);
+  // no picture of an earlier run can be taken for one of this run's
+  try {
+    await removeTreeSafe(root, `${PUBLISHED_DIR}/${FAILED}`);
+  } catch (err) {
+    await removeTreeSafe(root, runDir).catch(() => undefined);
+    return noRun(`the earlier run's pictures in ${PUBLISHED_DIR}/${FAILED} can't be removed: ${(err as Error).message}`);
+  }
   const madeFolder = made;
   const replaced = `the run folder ${runDir} is no longer the folder this run made (a link, or another folder in its place), so nothing in it is read`;
 
@@ -611,29 +623,44 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
           // g.file is where the golden really is, so a link to the capture is the capture
           if (g.file.startsWith(`${runDir}/`)) return err(`Roborazzi reported unchanged, but its golden ${JSON.stringify(verdict.golden)} is inside the run folder ${runDir}, so the capture was not compared with a kept golden`);
         }
+        // One of Roborazzi's pictures, as a repo-relative path a person can open after the run. One inside the run folder,
+        // which is removed at the end, is copied to PUBLISHED_DIR first; one elsewhere in the repository stays where it is.
+        const shown = async (label: string, which: 'golden' | 'actual' | 'compare') => {
+          const p = verdict[which];
+          if (p === null) return { text: `${label}: not reported`, file: undefined };
+          const f = await reportedRepoFile(root, moduleAbs, p);
+          if (!f.ok) return { text: `${label}: ${JSON.stringify(p)} (not confirmed: ${f.detail})`, file: undefined };
+          if (!f.file.startsWith(`${runDir}/`)) return { text: `${label}: ${f.file}`, file: f.file };
+          const to = `${PUBLISHED_DIR}/${FAILED}/${e.component}/${e.state}/${e.config.key}_${which}.png`;
+          try {
+            const picture = await readBytesCapped(root, f.file, MAX_PNG);
+            if (picture.tooLarge) return { text: `${label}: not kept (larger than ${MAX_PNG} bytes)`, file: undefined };
+            await writeFileSafe(root, to, picture.bytes);
+          } catch (error) {
+            return { text: `${label}: not kept (${(error as Error).message})`, file: undefined };
+          }
+          return { text: `${label}: ${to}`, file: to };
+        };
+        const pictures = async () => [(await shown('this run', 'actual')).text, (await shown('side by side', 'compare')).text].join('; ');
         if (!inCi) {
-          const local = verdict.type === 'unchanged' ? 'unchanged' : verdict.type === 'changed' ? `changed ${verdict.diffPercentage ?? '?'}%` : 'no golden';
-          return notRun(`local preview: ${local}`);
+          if (verdict.type === 'unchanged') return notRun('local preview: unchanged');
+          if (verdict.type !== 'changed') return notRun('local preview: no golden');
+          const seen = verdict.actual === null && verdict.compare === null ? '' : ` (${await pictures()})`;
+          return notRun(`local preview: changed ${verdict.diffPercentage ?? '?'}%${seen}`);
         }
         if (verdict.type === 'unchanged') return pass();
         const render = { component: e.component, state: e.state, config: e.config.config, check: 'screenshot' };
         if (verdict.type === 'added') {
+          const added = verdict.actual === null && verdict.compare === null ? '' : `. ${await pictures()}`;
           return {
             ...base(unit), outcome: 'fail', requires: 'ci-environment',
             findings: [{
               rule: 'android/screenshot-missing-golden', scope: 'android', stage: 'rendered', render,
-              message: `${e.component}/${e.state} at ${e.config.key} has no golden screenshot to compare with; record the goldens on the pinned Linux CI image and commit them`,
+              message: `${e.component}/${e.state} at ${e.config.key} has no golden screenshot to compare with; record the goldens on the pinned Linux CI image and commit them${added}`,
             }],
           };
         }
-        const shown = async (label: string, p: string | null) => {
-          if (p === null) return { text: `${label}: not reported`, file: undefined };
-          const f = await reportedRepoFile(root, moduleAbs, p);
-          return f.ok ? { text: `${label}: ${f.file}`, file: f.file } : { text: `${label}: ${JSON.stringify(p)} (not confirmed: ${f.detail})`, file: undefined };
-        };
-        const golden = await shown('golden', verdict.golden);
-        const actual = await shown('this run', verdict.actual);
-        const compare = await shown('side by side', verdict.compare);
+        const golden = await shown('golden', 'golden');
         return {
           ...base(unit), outcome: 'fail', requires: 'ci-environment',
           findings: [{
@@ -641,7 +668,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
             ...(golden.file === undefined ? {} : { file: golden.file }),
             message:
               `${e.component}/${e.state} at ${e.config.key}: the capture differs from its golden by ${verdict.diffPercentage ?? 'an unreported'}% of its pixels ` +
-              `(Roborazzi's compare). ${golden.text}; ${actual.text}; ${compare.text}. If the change is intended, record the golden again on the pinned Linux CI image and commit it; otherwise fix the regression`,
+              `(Roborazzi's compare). ${golden.text}; ${await pictures()}. If the change is intended, record the golden again on the pinned Linux CI image and commit it; otherwise fix the regression`,
           }],
         };
       }
