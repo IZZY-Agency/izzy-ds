@@ -62,11 +62,26 @@ public func runAudit(types: XCUIAccessibilityAuditType, _ perform: (_ deliver: @
     return AuditOutcome(issues: issues, audits: auditNames(types), failure: nil)
 }
 
+/// Whether an audit issue is reported. WCAG 1.4.3 exempts an inactive control from the contrast minimum, and the web
+/// adapter's axe run skips disabled elements, so a contrast issue on an element that is not enabled is dropped. Every
+/// other audit type reports whatever the element's state.
+public func reportsAuditIssue(_ type: XCUIAccessibilityAuditType, elementEnabled: Bool) -> Bool {
+    type != .contrast || elementEnabled
+}
+
 /// Turns XCTest's audit issues into report issues.
 @MainActor
 enum AuditRecorder {
     static func issue(_ issue: XCUIAccessibilityAuditIssue) -> Issue {
         Issue(rule: auditRuleName(issue.auditType), message: issue.compactDescription, element: name(issue.element))
+    }
+
+    /// Whether the issue's element is enabled, from its snapshot. XCTest reports a disabled SwiftUI button's contrast
+    /// issue on the button itself, whose snapshot says it is not enabled (Xcode 27.0, iOS 27.0). An element it can't
+    /// read counts as enabled, so its issue is reported.
+    static func isEnabled(_ element: XCUIElement?) -> Bool {
+        guard let element, let snapshot = try? element.snapshot() else { return true }
+        return snapshot.isEnabled
     }
 
     private static func name(_ element: XCUIElement?) -> String {

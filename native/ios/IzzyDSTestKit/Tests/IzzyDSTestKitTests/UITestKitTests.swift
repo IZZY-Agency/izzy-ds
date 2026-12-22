@@ -77,6 +77,22 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
     }
 }
 
+// WCAG 1.4.3 exempts an inactive control from the contrast minimum, as axe does on the web.
+@Suite struct DisabledControls {
+    @Test func aDisabledControlsContrastIssueIsDropped() {
+        #expect(!reportsAuditIssue(.contrast, elementEnabled: false))
+    }
+
+    @Test func anEnabledControlsContrastIssueIsKept() {
+        #expect(reportsAuditIssue(.contrast, elementEnabled: true))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.textClipped, .dynamicType, .hitRegion, .sufficientElementDescription])
+    func aDisabledControlsOtherIssuesAreKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: false))
+    }
+}
+
 /// A test double for the snapshot tree `app.snapshot()` returns.
 @MainActor
 private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
