@@ -999,6 +999,22 @@ describe('checks that need the project\'s build', () => {
     expect(problems(items)).toEqual([]);
   });
 
+  // review 1 of #172, 5: detekt could not be given the temp folder's path
+  it('a check left out for the temp folder is not verified, no failure, and not called a build', async () => {
+    const r = await setUp(at('strict'));
+    const left = unit('android:source:detekt', 'android', 'source', 'not-run', { requires: 'temp-folder', detail: 'the temp folder (test input)' });
+    const rep = report([...passing, left], r.config);
+    const items = await doctor(r, rep);
+    expect(area(items, 'platforms')).toEqual([{ area: 'platforms', status: 'info', message: 'android:source:detekt: not verified (the temp folder (test input))' }]);
+    expect(problems(items)).toEqual([]);
+    const io = fakeIO(r.root, r.env);
+    await doctorCommand({ offline: true }, io, { runCheck: stubCheck(rep).fn, adapters: [] });
+    expect(io.stdout.join('')).toMatch(/; the platforms lines above name what it did not run\n$/);
+    const gaps = [{ unit: 'android:source:detekt', reason: 'Ana: later (test input)' }];
+    const c = parseConfig(JSON.stringify(configJson({ outputs: ['android'], platforms: { android: { level: 'observe', source: ['app/src/**/*.kt'], gaps } } })));
+    expect(readiness(c, report([...passing, left], c), true, null, {}).find((x) => x.scope === 'android')!.blockers).toEqual(['not-run: android:source:detekt']);
+  });
+
   it('the count is printed once, the last line points at it, and the exit code is 0', async () => {
     const r = await setUp(at('strict'));
     await trusted(r);

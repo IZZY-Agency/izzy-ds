@@ -294,6 +294,19 @@ describe('runIosSource', () => {
 describe('runIosSource: a read-only run', () => {
   afterEach(() => void vi.unstubAllEnvs());
 
+  it('a temp folder inside the project: SwiftLint is an error that says what to set, and nothing is created there (review 1, 1)', async () => {
+    const root = await repo({ ...SWIFT, 'tmp/keep.txt': 'x' }); // test input
+    const entries = () => readdirSync(root, { recursive: true }).map(String).sort();
+    const before = entries();
+    const { exec, calls } = tools();
+    const d = deps(exec);
+    vi.stubEnv('TMPDIR', path.join(root, 'tmp'));
+    const units = await runIosSource({ ...ctx(root), readOnly: true }, d);
+    expect(units).toContainEqual(expect.objectContaining({ unit: 'ios:source:swiftlint', outcome: 'error', detail: expect.stringMatching(/temp folder is inside the project.*set TMPDIR/) }));
+    expect(calls.filter((c) => c.args[0] === 'lint')).toEqual([]);
+    expect(entries()).toEqual(before);
+  });
+
   it('writes nothing into the project: SwiftLint reads its config from a temp folder that is gone afterwards', async () => {
     const temp = realpathSync(tempDir('izzy-ds-ios-temp-'));
     const root = await repo(SWIFT);

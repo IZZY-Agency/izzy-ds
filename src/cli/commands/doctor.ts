@@ -44,15 +44,15 @@ export async function doctorCommand(opts: DoctorCliOptions, io: CommandIO, deps:
   if (deps.runCheck !== undefined) doctorDeps.runCheck = deps.runCheck;
   if (deps.git !== undefined) doctorDeps.git = deps.git;
   if (deps.pkgRoot !== undefined) doctorDeps.pkgRoot = deps.pkgRoot;
-  const { items, packageDir, checkFailed, notBuilt } = await diagnose(root, { rendered: opts.rendered === true, offline: opts.offline === true }, doctorDeps);
+  const { items, packageDir, checkFailed, leftOut } = await diagnose(root, { rendered: opts.rendered === true, offline: opts.offline === true }, doctorDeps);
   if (opts.json) io.out(`${safeJson(items)}\n`);
   else {
     const text = await printedTexts(root, packageDir, deps.pkgRoot, io.root);
     for (const i of items) io.out(line(`${i.status} ${i.area}: ${text(i.message)}`));
     const n = items.filter((i) => i.status === 'problem').length;
-    const found = n > 0 ? `${n} problem${n === 1 ? '' : 's'}` : notBuilt > 0 ? 'no problems in what it looked at' : 'no problems';
+    const found = n > 0 ? `${n} problem${n === 1 ? '' : 's'}` : leftOut > 0 ? 'no problems in what it looked at' : 'no problems';
     // the count is the platforms lines' own; here only where to look (review 1 of #172, 9)
-    io.out(line(`doctor: ${found}${notBuilt > 0 ? '; the platforms lines above name what it did not run' : ''}`));
+    io.out(line(`doctor: ${found}${leftOut > 0 ? '; the platforms lines above name what it did not run' : ''}`));
   }
   if (checkFailed) return 2;
   return items.some((i) => i.status === 'problem') ? 1 : 0;

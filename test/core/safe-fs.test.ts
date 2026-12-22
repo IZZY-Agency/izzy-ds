@@ -15,6 +15,7 @@ import {
   readTextHeadSafe,
   readTextSafe,
   removeFileSafe,
+  makeScratchDir,
   removeTreeSafe,
   resolveInside,
   sha256,
@@ -861,6 +862,37 @@ describe('removeTreeSafe', () => {
     fs.writeFileSync(path.join(root, 'f.txt'), 'kept');
     await expectUnsafe(removeTreeSafe(root, 'f.txt'), 'f.txt');
     expect(read(root, 'f.txt')).toBe('kept');
+  });
+});
+
+// Issue #172, review 1, 1: the folder is for what a run must not write into the project, so it is never made in there.
+describe('makeScratchDir', () => {
+  afterEach(() => void vi.unstubAllEnvs());
+  const temp = (dir: string) => ['TMPDIR', 'TEMP', 'TMP'].forEach((k) => vi.stubEnv(k, dir));
+
+  it('makes a folder in the system temp folder and removes it with what it holds', async () => {
+    const outside = fs.realpathSync(tempDir('izzy-ds-scratch-'));
+    temp(outside);
+    const s = await makeScratchDir('izzy-ds-x-', root);
+    expect(path.dirname(s.dir)).toBe(outside);
+    fs.writeFileSync(path.join(s.dir, 'a'), 'x');
+    await s.remove();
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it.each(['the project itself', 'a folder in it', 'a link into it'])('refuses a temp folder that is %s, and creates nothing', async (kind) => {
+    const inside = path.join(root, 'tmp');
+    fs.mkdirSync(inside);
+    let dir = kind === 'the project itself' ? root : inside;
+    if (kind === 'a link into it') {
+      if (noSymlinks) return;
+      dir = path.join(tempDir('izzy-ds-scratch-'), 'link');
+      fs.symlinkSync(inside, dir);
+    }
+    temp(dir);
+    const before = fs.readdirSync(root, { recursive: true }).map(String).sort();
+    await expect(makeScratchDir('izzy-ds-x-', root)).rejects.toThrow(/the system temp folder is inside the project.*set TMPDIR/);
+    expect(fs.readdirSync(root, { recursive: true }).map(String).sort()).toEqual(before);
   });
 });
 

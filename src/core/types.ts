@@ -43,8 +43,9 @@ export interface CheckUnitResult {
   findings: Finding[]; // non-empty only when outcome === 'fail'; evaluate() judges findings on any unit, and its outcome too
   detail?: string; // why 'error' or 'not-run'
   // 'ci-environment': can only run faithfully in the pinned CI image. 'build': needs a build of the project, and this run
-  // starts none (AdapterContext.readOnly); only a `not-run` unit of a read-only run has it, so no stored report does
-  requires?: 'ci-environment' | 'build';
+  // starts none (AdapterContext.readOnly). 'temp-folder': this run keeps a tool's files in the system temp folder, whose
+  // path the tool can't be given. Only a `not-run` unit of a read-only run has one of the last two, so no stored report does
+  requires?: 'ci-environment' | 'build' | 'temp-folder';
 }
 
 export interface Gap {

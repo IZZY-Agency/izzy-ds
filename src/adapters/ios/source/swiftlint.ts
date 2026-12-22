@@ -110,7 +110,9 @@ export async function lintFiles(
 ): Promise<SwiftLintResult> {
   if (!ctx.readOnly || files.length === 0) return lintWith(ctx.root, SWIFTLINT_CONFIG, ctx, files, tool, deps, realRoot, identities);
   // a run that writes nothing into the project (issue #172): the config is in a temp folder of this run's own
-  const scratch = await makeScratchDir('izzy-ds-swiftlint-');
+  const scratch = await makeScratchDir('izzy-ds-swiftlint-', ctx.root).catch((err: unknown) => {
+    throw new IosToolError('swiftlint', `SwiftLint was not run: its config has no place outside the project: ${(err as Error).message}`);
+  });
   try {
     return await lintWith(scratch.dir, path.join(scratch.dir, SWIFTLINT_CONFIG), ctx, files, tool, deps, realRoot, identities);
   } finally {
