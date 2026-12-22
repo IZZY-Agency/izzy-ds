@@ -118,7 +118,9 @@ class IzzyDsKitSelfTest {
         assertNull("no node has these bounds (a touch area its neighbour's overlaps)", sizeAt(other))
         assertNull("no node has this text", sizeAt(node(text = "a"), text = "b"))
         assertNull("two nodes with the same bounds and text: neither is taken", sizeAt(node(), node(width = 2)))
-        assertNull(sizeAt(node(width = 2), node(clickable = false), clickable = false))
+        assertNull("a text is not the clickable that covers it", sizeAt(node(), clickable = false))
+        assertNull("nor is a clickable the text it covers", sizeAt(node(clickable = false)))
+        assertEquals("each has its own", FullSize(101, 48, cut = true), sizeAt(node(width = 2), node(clickable = false), clickable = false))
     }
 
     @Test

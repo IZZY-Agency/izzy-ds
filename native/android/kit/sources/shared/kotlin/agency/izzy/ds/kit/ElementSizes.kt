@@ -24,12 +24,13 @@ data class ScreenBounds(val left: Int, val top: Int, val right: Int, val bottom:
 class ComposeNode(val bounds: ScreenBounds, val text: String, val clickable: Boolean, val size: FullSize)
 
 /**
- * The full size of the one node of [nodes] that has ATF's [bounds] and [text], and a click action when ATF says
- * [clickable]. `null` when none has, or when several do: then nothing says which one ATF means. None has when a target's
- * touch area overlaps its neighbour's, as Compose gives accessibility only the part that is left of it.
+ * The full size of the one node of [nodes] that has ATF's [bounds] and [text], and a click action exactly when ATF says
+ * [clickable]. `null` when none has, or when several do: then nothing says which one ATF means. None has when a target's touch area overlaps its neighbour's, as Compose gives
+ * accessibility only the part that is left of it. That the one match is the very node ATF read is not proven: neither
+ * ATF nor Compose gives an identifier that links the two on both engines.
  */
 fun fullSizeOf(bounds: ScreenBounds, text: String, clickable: Boolean, nodes: List<ComposeNode>): FullSize? =
-    nodes.filter { it.bounds == bounds && it.text == text && (it.clickable || !clickable) }.singleOrNull()?.size
+    nodes.filter { it.bounds == bounds && it.text == text && it.clickable == clickable }.singleOrNull()?.size
 
 /**
  * The nodes of every composition below [rootView], read once, on the main thread, when the first size is asked for. ATF
@@ -43,7 +44,7 @@ class ComposeNodes(rootView: View) {
     /** The full size of ATF's element [e], or `null` when not exactly one node matches it ([fullSizeOf]). */
     fun fullSize(e: ViewHierarchyElement): FullSize? {
         val b = e.boundsInScreen
-        return fullSizeOf(ScreenBounds(b.left, b.top, b.right, b.bottom), e.text?.toString().orEmpty(), e.isClickable == true, nodes)
+        return fullSizeOf(ScreenBounds(b.left, b.top, b.right, b.bottom), e.text?.toString().orEmpty(), e.isClickable, nodes)
     }
 
     private fun viewsOf(v: View): Sequence<View> = sequence {
