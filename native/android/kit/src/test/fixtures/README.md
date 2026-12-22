@@ -4,7 +4,9 @@ These folders are test inputs, not real projects. Each test copies the fixture i
 `build/fixture-runs/` and runs Gradle there through TestKit, so no build output lands here.
 
 - `tokens/` stands in for an app's `tokens-dist/android`: `IzzyDsThemeBridge.kt` has the signature `izzy-ds build`
-  generates (Plan 6 Task 3) and an empty body; `izzy-ds-render-matrix.json` only has to exist for the kit.
+  generates (Plan 6 Task 3) and an empty body; `izzy-ds-render-matrix.json` only has to exist for the kit. `DsMatrix.kt`
+  has the shape `izzy-ds build` generates and imports ui-tooling-preview's `@Preview`, so every fixture build compiles
+  against the library the kit adds (issue #159).
 - `minimal-app` is an app as izzy-ds's install leaves it: the plugin applied, `izzyDs { }` set, the debug manifest's
   gallery activity and an empty `AppGallery`.
 - The fixtures apply AGP, Kotlin and the detekt Gradle plugins without a version: the kit's build puts them on
