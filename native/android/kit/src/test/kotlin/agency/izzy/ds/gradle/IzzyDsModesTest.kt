@@ -180,6 +180,12 @@ class IzzyDsModesTest : KitFixtureTest() {
         )) {
             assertTrue(m, android.contains(m))
         }
+        // Task 24: ATF at the kit catalog's version, asked for by the kit itself as in a JVM run. Compose's own test library
+        // brings one too, whose version the catalog, and so the judge's table of result ids, has no say in.
+        val atf = "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework:4.1.1"
+        assertTrue(atf, android.contains(atf))
+        val declared = build(app, "dependencies", "--configuration", "androidTestDebugImplementation", run).output
+        assertTrue(declared, declared.contains("$atf (n)"))
         assertTrue(resolved(app, "androidTestUtil", run).contains("androidx.test.services:test-services:1.6.0"))
         // Task 20: the debug app declares ComponentActivity (ui-test-manifest) in an emulator run, for a Compose rule on
         // it; it is the only addition the debug unit test sees, and the release app and an ordinary build get nothing

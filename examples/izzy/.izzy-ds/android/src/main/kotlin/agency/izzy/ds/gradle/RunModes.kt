@@ -190,6 +190,9 @@ internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: K
     deps.add("androidTestDebugImplementation", "androidx.compose.ui:ui-test-junit4-accessibility")
     deps.add("androidTestDebugImplementation", kit.library("androidx-test-runner"))
     deps.add("androidTestDebugImplementation", kit.library("androidx-test-ext-junit"))
+    // The kit's own ATF, as in a JVM run: izzy-ds's judge reads result ids by a table made from the catalog's version, and
+    // Compose's test library brings ATF at a version of its own. Gradle takes the higher of the two.
+    deps.add("androidTestDebugImplementation", kit.library("accessibility-test-framework"))
     deps.add("androidTestUtil", kit.library("androidx-test-services"))
     // The kit's IzzyDsEmulatorCapabilityTest (Task 20) runs a Compose rule on ComponentActivity, which only this manifest
     // declares, and it must be in the app's APK: declared in the test APK, the activity resolves to another process.
