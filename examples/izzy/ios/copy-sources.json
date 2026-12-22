@@ -1,6 +1,16 @@
 {
   "commit": "b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7",
   "strings": {
+    "accordion.viewDetails": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/accordion.viewDetails"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/accordion.viewDetails"
+      }
+    },
     "capabilities.sectionLabel": {
       "en": {
         "file": "src/i18n/en.json",
@@ -376,6 +386,54 @@
     "cta": {
       "en": "https://izzy.agency/en/contact/",
       "fr": "https://izzy.agency/fr/contactez-nous/"
+    },
+    "service.001": {
+      "en": "https://izzy.agency/en/services/ai-training/",
+      "fr": "https://izzy.agency/fr/services/formation-ia/"
+    },
+    "service.002": {
+      "en": "https://izzy.agency/en/services/agent-readiness-audit/",
+      "fr": "https://izzy.agency/fr/services/agent-readiness-audit/"
+    },
+    "service.003": {
+      "en": "https://izzy.agency/en/services/ai-security/",
+      "fr": "https://izzy.agency/fr/services/ai-security/"
+    },
+    "service.004": {
+      "en": "https://izzy.agency/en/services/automatisation-ia-n8n/",
+      "fr": "https://izzy.agency/fr/services/automatisation-ia-n8n/"
+    },
+    "service.005": {
+      "en": "https://izzy.agency/en/services/ai-visibility-audit/",
+      "fr": "https://izzy.agency/fr/services/ai-visibility-audit/"
+    },
+    "service.006": {
+      "en": "https://izzy.agency/en/services/ai-integration/",
+      "fr": "https://izzy.agency/fr/services/ai-integration/"
+    },
+    "service.007": {
+      "en": "https://izzy.agency/en/services/product-engineering/",
+      "fr": "https://izzy.agency/fr/services/product-engineering/"
+    },
+    "service.008": {
+      "en": "https://izzy.agency/en/services/rescue-scale/",
+      "fr": "https://izzy.agency/fr/services/rescue-scale/"
+    },
+    "service.009": {
+      "en": "https://izzy.agency/en/services/product-design/",
+      "fr": "https://izzy.agency/fr/services/product-design/"
+    },
+    "service.012": {
+      "en": "https://izzy.agency/en/services/fractional-cto/",
+      "fr": "https://izzy.agency/fr/services/fractional-cto/"
+    },
+    "service.014": {
+      "en": "https://izzy.agency/en/services/branding/",
+      "fr": "https://izzy.agency/fr/services/branding/"
+    },
+    "service.016": {
+      "en": "https://izzy.agency/en/services/long-term-support/",
+      "fr": "https://izzy.agency/fr/services/long-term-support/"
     }
   }
 }

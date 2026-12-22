@@ -16,7 +16,7 @@ const LEFT_OUT = ['010', '011', '013', '015'];
 const CTA = { en: 'https://izzy.agency/en/contact/', fr: 'https://izzy.agency/fr/contactez-nous/' };
 
 type Source = { file: string; pointer: string };
-type Sources = { commit: string; strings: Record<string, Record<string, Source>>; links: { cta: Record<string, string> } };
+type Sources = { commit: string; strings: Record<string, Record<string, Source>>; links: Record<string, Record<string, string>> };
 type Catalog = { sourceLanguage: string; strings: Record<string, { localizations?: Record<string, { stringUnit?: { state: string; value: string } }> }> };
 
 const json = <T>(p: string) => JSON.parse(readFileSync(p, 'utf8')) as T;
@@ -40,6 +40,12 @@ describe('the iOS example copy', () => {
     const s = sources();
     expect(s.commit).toBe(COMMIT);
     expect(s.links.cta).toEqual(CTA);
+    expect(Object.keys(s.links).sort()).toEqual(['cta', ...NUMS.map((n) => `service.${n}`)].sort());
+    for (const n of NUMS) {
+      const link = s.links[`service.${n}`]!;
+      expect(Object.keys(link).sort(), n).toEqual([...LOCALES]);
+      for (const l of LOCALES) expect(link[l], `${n} ${l}`).toMatch(new RegExp(`^https://izzy\\.agency/${l}/services/[a-z0-9-]+/$`));
+    }
     expect(Object.keys(s.strings).sort()).toEqual(Object.keys(catalog().strings).sort());
     for (const [key, entry] of Object.entries(s.strings)) {
       expect(Object.keys(entry).sort(), key).toEqual([...LOCALES]);
@@ -59,6 +65,19 @@ describe('the iOS example copy', () => {
     const names = json<{ names: string[] }>(path.join(import.meta.dirname, '../fixtures/izzy-client-names.json')).names;
     for (const key of keys) {
       for (const l of LOCALES) for (const name of names) expect(value(key, l), `${key} ${l}`).not.toContain(name);
+    }
+  });
+
+  it("links each service's card to its page, the label from the site's i18n files", () => {
+    expect(Object.keys(catalog().strings)).toContain('accordion.viewDetails');
+    // Each Service entry of ServicesCatalog.swift names its page in both locales, as copy-sources.json records it.
+    const swift = readFileSync(path.join(IOS, 'IzzyExample/Screens/ServicesCatalog.swift'), 'utf8');
+    const entries = swift.split('Service(').slice(1);
+    const links = sources().links;
+    for (const n of NUMS) {
+      const entry = entries.find((e) => new RegExp(`^\\s*num: ${Number(n)},`).test(e));
+      expect(entry, n).toBeDefined();
+      for (const l of LOCALES) expect(entry, `${n} ${l}`).toContain(`"${links[`service.${n}`]![l]}"`);
     }
   });
 
@@ -90,6 +109,15 @@ describe('the iOS example copy', () => {
           const item = at(doc(file), pointer.slice(0, pointer.lastIndexOf('/'))) as { num?: string };
           expect(item.num, `${key} ${l}`).toBe(service[1]);
         }
+      }
+    }
+    // A service's page, built as the web card builds it (web/src/i18n/t.ts serviceHref) from the site's own slug.
+    for (const n of NUMS) {
+      for (const l of LOCALES) {
+        const items = doc(`src/content/services/${l}.json`) as { num: string; slug: string }[];
+        const item = items.find((i) => i.num === n);
+        expect(item, `${n} ${l}`).toBeDefined();
+        expect(sources().links[`service.${n}`]![l], `${n} ${l}`).toBe(`https://izzy.agency/${l}/services/${item!.slug}/`);
       }
     }
   });

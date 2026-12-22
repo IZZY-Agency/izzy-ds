@@ -17,7 +17,7 @@ enum CardGallery {
 private struct FirstService: View {
     var body: some View {
         let service = ServicesCatalog.services[0]
-        DSCard(num: service.num, title: service.title, subtitle: service.subtitle)
+        DSCard(num: service.num, title: service.title, subtitle: service.subtitle, page: service.page.url)
             .padding(.horizontal, DS.Space.pageGutter)
     }
 }

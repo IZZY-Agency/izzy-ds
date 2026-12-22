@@ -24,7 +24,7 @@ struct ServicesScreen: View {
                     }
                     VStack(spacing: DS.Space.stackXs) {
                         ForEach(ServicesCatalog.services) { service in
-                            DSCard(num: service.num, title: service.title, subtitle: service.subtitle)
+                            DSCard(num: service.num, title: service.title, subtitle: service.subtitle, page: service.page.url)
                         }
                     }
                 }
