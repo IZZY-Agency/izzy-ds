@@ -7,6 +7,11 @@ import { ACTION_PINS } from '../../../src/lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
 import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
 import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
+import { ALL_STAGES } from '../../../src/check/run.js';
+
+// review 2, the CI ruling: the source-only step drops the rendered stage alone (it needs the emulator), written from the
+// stage list, so a stage added later is run there too
+const BUT_RENDERED = ALL_STAGES.filter((s) => s !== 'rendered').join(' ');
 
 const PMS: PackageManager[] = ['npm', 'pnpm', 'yarn-classic', 'yarn-berry'];
 type Step = Record<string, unknown>;
@@ -52,7 +57,7 @@ describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) =>
       expect(steps.slice(3, 3 + install.length)).toEqual(install);
       expect(steps.slice(3 + install.length)).toEqual([
         { run: `${bin} tools fetch android` },
-        { name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage source` },
+        { name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage ${BUT_RENDERED}` },
       ]);
       expect(SOURCE_ONLY_STEP_NAME).toBe('Source checks (rendered checks for Compose are not in this version)');
       expect(text).not.toContain(ANDROID_ACTION_PINS.emulatorRunner.uses);

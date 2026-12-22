@@ -2,6 +2,7 @@
 // and on main (tier nightly), after Plan 3's install steps for the project's package manager. Built as an object and
 // serialised with yaml, like Plan 3's core workflow, so the hygiene gate reads what is written.
 import { stringify } from 'yaml';
+import { ALL_STAGES } from '../../check/run.js';
 import type { PackageManager } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
@@ -62,8 +63,10 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
                   with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER}` },
                 },
               ]
-            // the source stage reads the same at both tiers (Lint runs at any tier but edit), so one command serves both triggers
-            : [{ name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage source` }]),
+            // every stage but the rendered one, which needs the emulator (the CI ruling of review 2: the full job runs every
+            // stage, so this one drops that stage alone, from the stage list); they read the same at both tiers (Lint runs at
+            // any tier but edit), so one command serves both triggers
+            : [{ name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage ${ALL_STAGES.filter((s) => s !== 'rendered').join(' ')}` }]),
         ],
       },
     },
