@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Writes the example app's string resources and its service catalog from izzy.agency's own files, at the commit
 // content-source.json pins (Plan 6 Task 18). Only real site copy: the keys, labels and services content-source.json
-// names, and the app's name from the site's logo alt text; no case study, testimonial or ticker (they name clients).
+// names, the app's name from the site's logo alt text, and each service's page address from the site's own service
+// pages; no case study, testimonial or ticker (they name clients). content-source.json `patterns` are the one
+// exception, and say so: composition patterns (positional placeholders and punctuation only, which the strings test
+// enforces) that let a locale order the site's own texts.
 // Run: node examples/izzy/android/tools/extract-strings.mjs --source <izzy.agency checkout at the commit> [--out <dir>]
 // It refuses unless the checkout's HEAD is the pinned commit. --out (default: this android folder) is where
 // app/src/main/... is written; the test regenerates into a temp folder with it.
@@ -58,6 +61,19 @@ function label(astro, key) {
   return m[1].trim();
 }
 
+/**
+ * The address of a service's page, from the site's own service page for the locale: the one template literal there
+ * that ends in `${service.slug}/` (the breadcrumb's `item`), with the slug put in.
+ */
+function servicePage(page, rel, slug) {
+  const prefixes = [...page.matchAll(/`(https:\/\/[^`$]+\/)\$\{service\.slug\}\/`/g)].map((m) => m[1]);
+  if (prefixes.length !== 1) throw new Refusal(`${rel} must have exactly one https:// template ending in \${service.slug}/ (found ${prefixes.length})`);
+  const url = `${prefixes[0]}${slug}/`;
+  // written into Kotlin as a plain string literal: nothing that would need escaping or start a template
+  if (!/^https:\/\/[A-Za-z0-9./_-]+\/$/.test(url)) throw new Refusal(`${rel}: ${url} is not a plain https address`);
+  return url;
+}
+
 /** The site's own name: the alt text of the one `<img>` in Nav.astro, the logo. */
 function siteName(nav) {
   const alts = [...nav.matchAll(/<img\b[^>]*\balt="([^"]+)"/g)].map((m) => m[1].trim());
@@ -89,6 +105,9 @@ export function extract(sourceDir, outDir) {
   if (spec.appName?.from !== 'img alt') throw new Refusal('content-source.json: appName.from must be "img alt"');
   const appName = { name: spec.appName.name, value: siteName(file(spec.appName.file)), fixed: true };
   const enServices = JSON.parse(file('src/content/services/en.json'));
+  if (spec.servicePages?.from !== 'template ${service.slug}') throw new Refusal('content-source.json: servicePages.from must be "template ${service.slug}"');
+  /** num → locale → the service's page on the site */
+  const pages = new Map(spec.services.map(({ num }) => [num, {}]));
   for (const locale of LOCALES) {
     const i18n = JSON.parse(file(`src/i18n/${locale}.json`));
     const entries = Object.entries(spec.strings).map(([name, key]) => {
@@ -96,22 +115,31 @@ export function extract(sourceDir, outDir) {
       if (typeof value !== 'string' || value === '') throw new Refusal(`src/i18n/${locale}.json has no ${key}`);
       return { name, value };
     });
+    for (const [name, { locales }] of Object.entries(spec.patterns)) {
+      if (typeof locales[locale] !== 'string') throw new Refusal(`content-source.json: patterns.${name} has no ${locale}`);
+      entries.push({ name, value: locales[locale] });
+    }
     if (locale === 'en') {
       entries.unshift(appName);
       for (const [name, key] of Object.entries(spec.labels)) entries.push({ name, value: label(astro, key), fixed: true });
     }
     const dir = locale === 'en' ? 'values' : `values-${locale}`;
-    plans.push([`app/src/main/res/${dir}/strings.xml`, resources(header(locale === 'en' ? `src/i18n/en.json, ${spec.appName.file}, src/components/LangSwitcher.astro` : `src/i18n/${locale}.json`), entries)]);
+    plans.push([`app/src/main/res/${dir}/strings.xml`, resources(`${header(locale === 'en' ? `src/i18n/en.json, ${spec.appName.file}, src/components/LangSwitcher.astro` : `src/i18n/${locale}.json`)} ${Object.keys(spec.patterns).join(', ')}: content-source.json patterns, not from the site.`, entries)]);
 
     // Services: joined to EN by num (FR slugs differ); names from the EN slug.
     const services = JSON.parse(file(`src/content/services/${locale}.json`));
+    const pageRel = spec.servicePages.file.replace('{locale}', locale);
+    const page = file(pageRel);
     const rows = spec.services.flatMap(({ num, slug }) => {
       const en = enServices.find((s) => s.num === num);
       if (en?.slug !== slug) throw new Refusal(`src/content/services/en.json: ${num} is not ${slug}`);
       const s = services.find((x) => x.num === num);
       if (s === undefined || !s.title || !s.subtitle) throw new Refusal(`src/content/services/${locale}.json has no title and subtitle for ${num}`);
+      if (typeof s.slug !== 'string' || s.slug === '') throw new Refusal(`src/content/services/${locale}.json has no slug for ${num}`);
+      pages.get(num)[locale] = servicePage(page, pageRel, s.slug);
       const id = slug.replaceAll('-', '_');
       return [
+        ...(locale === 'en' ? [{ name: `service_${id}_num`, value: num, fixed: true }] : []),
         { name: `service_${id}_title`, value: s.title },
         { name: `service_${id}_subtitle`, value: s.subtitle },
       ];
@@ -123,20 +151,38 @@ export function extract(sourceDir, outDir) {
   const nums = spec.services.map((s) => s.num);
   if (JSON.stringify(nums) !== JSON.stringify(order.filter((n) => nums.includes(n)))) throw new Refusal('content-source.json services are not in site order');
   const catalog = [
-    `// ${header('src/content/services/en.json')}`,
+    `// ${header(`src/content/services/{en,fr}.json, ${spec.servicePages.file}`)}`,
     `package ${PACKAGE}.ui.services`,
     '',
     'import agency.izzy.ds.example.R',
     'import androidx.annotation.StringRes',
     '',
-    '/** One service of the curated list: its title and subtitle resources. */',
-    'data class ServiceEntry(@StringRes val title: Int, @StringRes val subtitle: Int)',
+    "/** One service of the curated list: its number, title and subtitle resources, and its page on the site in EN and FR. */",
+    'data class ServiceEntry(',
+    '    @StringRes val num: Int,',
+    '    @StringRes val title: Int,',
+    '    @StringRes val subtitle: Int,',
+    '    val pageEn: String,',
+    '    val pageFr: String,',
+    ')',
+    '',
+    "/** The service's page in the app's language: French for French, English otherwise (the pseudo-locales included). */",
+    'fun ServiceEntry.page(language: String): String = if (language == "fr") pageFr else pageEn',
     '',
     "/** The curated 12 services, in the site's order. */",
     'val serviceCatalog: List<ServiceEntry> = listOf(',
-    ...spec.services.map(({ slug }) => {
+    ...spec.services.flatMap(({ num, slug }) => {
       const id = slug.replaceAll('-', '_');
-      return `    ServiceEntry(R.string.service_${id}_title, R.string.service_${id}_subtitle),`;
+      const { en, fr } = pages.get(num);
+      return [
+        '    ServiceEntry(',
+        `        num = R.string.service_${id}_num,`,
+        `        title = R.string.service_${id}_title,`,
+        `        subtitle = R.string.service_${id}_subtitle,`,
+        `        pageEn = ${JSON.stringify(en)},`,
+        `        pageFr = ${JSON.stringify(fr)},`,
+        '    ),',
+      ];
     }),
     ')',
     '',

@@ -7,7 +7,9 @@
     "src/content/services/en.json",
     "src/content/services/fr.json",
     "src/components/LangSwitcher.astro",
-    "src/components/Nav.astro"
+    "src/components/Nav.astro",
+    "src/pages/en/services/[slug].astro",
+    "src/pages/fr/services/[slug].astro"
   ],
   "strings": {
     "capabilities_section_label": "capabilities.sectionLabel",
@@ -23,7 +25,9 @@
     "not_found_title": "error.404.label",
     "not_found_message": "error.404.desc",
     "not_found_action": "error.404.goHome",
-    "cta_book_scoping_call": "hero.ctaPrimary"
+    "cta_book_scoping_call": "hero.ctaPrimary",
+    "card_view_details": "accordion.viewDetails",
+    "button_sending": "contactPage.formSending"
   },
   "keys": [
     "capabilities.sectionLabel",
@@ -39,12 +43,24 @@
     "error.404.label",
     "error.404.desc",
     "error.404.goHome",
-    "hero.ctaPrimary"
+    "hero.ctaPrimary",
+    "accordion.viewDetails",
+    "contactPage.formSending"
   ],
   "appName": { "name": "app_name", "file": "src/components/Nav.astro", "from": "img alt" },
+  "servicePages": { "file": "src/pages/{locale}/services/[slug].astro", "from": "template ${service.slug}" },
   "labels": {
     "lang_option_en": "nav.switchToEnglish",
     "lang_option_fr": "nav.switchToFrench"
+  },
+  "patterns": {
+    "card_link_name": {
+      "note": "not from the site: how TalkBack names the card link, the link text (%1$s) then the service title (%2$s); a locale may order them",
+      "locales": {
+        "en": "%1$s, %2$s",
+        "fr": "%1$s, %2$s"
+      }
+    }
   },
   "services": [
     { "num": "001", "slug": "ai-training" },

@@ -82,19 +82,47 @@ describe('examples/izzy/android strings', () => {
     ]);
   });
 
-  it('EN and FR strings_services.xml declare the same 24 names', () => {
-    const en = names(read(path.join(RES, 'values/strings_services.xml')));
+  it("EN strings_services.xml has each service's number, untranslated; FR translates the 24 titles and subtitles", () => {
+    const enXml = read(path.join(RES, 'values/strings_services.xml'));
+    const en = names(enXml);
+    const fixed = [...enXml.matchAll(/<string name="([^"]+)" translatable="false">/g)].map((m) => m[1]);
+    const ids = source().services.map((s) => s.slug.replaceAll('-', '_'));
+    expect(fixed).toStrictEqual(ids.map((id) => `service_${id}_num`));
+    expect(en).toHaveLength(36);
     const fr = names(read(path.join(RES, 'values-fr/strings_services.xml')));
-    expect(en).toHaveLength(24);
-    expect(fr).toStrictEqual(en);
+    expect(fr).toHaveLength(24);
+    expect(fr).toStrictEqual(en.filter((n) => !fixed.includes(n)));
+    for (const { num, slug } of source().services) {
+      expect(enXml).toContain(`<string name="service_${slug.replaceAll('-', '_')}_num" translatable="false">${num}</string>`);
+    }
   });
 
-  it('FR strings.xml translates every translatable EN name; the app name and the language labels are not translated', () => {
-    const enXml = read(path.join(RES, 'values/strings.xml'));
-    const fixed = [...enXml.matchAll(/<string name="([^"]+)" translatable="false">/g)].map((m) => m[1]);
-    expect(fixed).toStrictEqual(['app_name', 'lang_option_en', 'lang_option_fr']);
-    const fr = names(read(path.join(RES, 'values-fr/strings.xml')));
-    expect(fr).toStrictEqual(names(enXml).filter((n) => !fixed.includes(n)));
+  it("strings.xml has the components' own site texts: the card's link and the button's sending label", () => {
+    const strings = json<{ strings: Record<string, string> }>(path.join(ANDROID, 'content-source.json')).strings;
+    expect(strings).toMatchObject({ card_view_details: 'accordion.viewDetails', button_sending: 'contactPage.formSending' });
+    for (const dir of ['values', 'values-fr']) {
+      const xml = names(read(path.join(RES, dir, 'strings.xml')));
+      for (const name of ['card_view_details', 'button_sending']) expect(xml, `${dir} ${name}`).toContain(name);
+    }
+  });
+
+  it('the composition patterns are not from the site and hold nothing but positional placeholders, punctuation and spaces', () => {
+    const src = json<{ patterns: Record<string, { note: string; locales: Record<string, string> }> }>(path.join(ANDROID, 'content-source.json'));
+    expect(Object.keys(src.patterns)).toStrictEqual(['card_link_name']);
+    const card = src.patterns.card_link_name!;
+    expect(card.note).toMatch(/not from the site/);
+    expect(Object.keys(card.locales)).toStrictEqual(['en', 'fr']);
+    for (const dir of ['values', 'values-fr']) {
+      const xml = read(path.join(RES, dir, 'strings.xml'));
+      const m = /<string name="card_link_name">([^<]*)<\/string>/.exec(xml);
+      expect(m, dir).not.toBeNull();
+      const value = m![1]!;
+      // only %1$s and %2$s, each once, and between them nothing but punctuation and spaces: no word can enter
+      expect(value.match(/%1\$s/g), dir).toHaveLength(1);
+      expect(value.match(/%2\$s/g), dir).toHaveLength(1);
+      expect(value.replaceAll('%1$s', '').replaceAll('%2$s', ''), dir).toMatch(/^[\s\p{P}]*$/u);
+      expect(value, dir).toBe(card.locales[dir === 'values' ? 'en' : 'fr']);
+    }
   });
 
   it("the app's label is the site's own name, from its logo's alt text in Nav.astro", () => {
@@ -103,11 +131,29 @@ describe('examples/izzy/android strings', () => {
     expect(read(path.join(ANDROID, 'app/src/main/AndroidManifest.xml'))).toMatch(/<application\b[^>]*\sandroid:label="@string\/app_name"/);
   });
 
-  it('ServiceCatalog.kt lists the 12 services in site order', () => {
+  it("ServiceCatalog.kt lists the 12 services in site order, each with its page on the site in EN and FR", () => {
     const kt = read(path.join(ANDROID, 'app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServiceCatalog.kt'));
-    expect(kt).toContain('data class ServiceEntry(@StringRes val title: Int, @StringRes val subtitle: Int)');
-    const listed = [...kt.matchAll(/ServiceEntry\(R\.string\.service_(\w+)_title, R\.string\.service_\1_subtitle\)/g)].map((m) => m[1]);
-    expect(listed).toStrictEqual(source().services.map((s) => s.slug.replaceAll('-', '_')));
+    expect(kt).toContain('data class ServiceEntry(');
+    const listed = [
+      ...kt.matchAll(
+        /ServiceEntry\(\s*num = R\.string\.service_(\w+)_num,\s*title = R\.string\.service_\1_title,\s*subtitle = R\.string\.service_\1_subtitle,\s*pageEn = "([^"]+)",\s*pageFr = "([^"]+)",\s*\)/g,
+      ),
+    ].map((m) => ({ id: m[1], en: m[2], fr: m[3] }));
+    expect(listed.map((e) => e.id)).toStrictEqual(source().services.map((s) => s.slug.replaceAll('-', '_')));
+    for (const [i, { slug }] of source().services.entries()) {
+      expect(listed[i]!.en).toBe(`https://izzy.agency/en/services/${slug}/`);
+      expect(listed[i]!.fr).toMatch(/^https:\/\/izzy\.agency\/fr\/services\/[a-z0-9-]+\/$/);
+    }
+    // the FR slug is the site's own, not the EN one (site src/content/services/fr.json at the commit)
+    expect(listed[0]!.fr).toBe('https://izzy.agency/fr/services/formation-ia/');
+    // French for French, English otherwise (the pseudo-locales included), as the web example's serviceHref
+    expect(kt).toContain('fun ServiceEntry.page(language: String): String = if (language == "fr") pageFr else pageEn');
+  });
+
+  it("the service pages' address is read from the site's own service pages, listed in content-source.json files", () => {
+    const src = json<{ files: string[]; servicePages: unknown }>(path.join(ANDROID, 'content-source.json'));
+    expect(src.files).toEqual(expect.arrayContaining(['src/pages/en/services/[slug].astro', 'src/pages/fr/services/[slug].astro']));
+    expect(src.servicePages).toStrictEqual({ file: 'src/pages/{locale}/services/[slug].astro', from: 'template ${service.slug}' });
   });
 
   it("each res/font file is the byte-exact copy of Plan 4's locked font", () => {
