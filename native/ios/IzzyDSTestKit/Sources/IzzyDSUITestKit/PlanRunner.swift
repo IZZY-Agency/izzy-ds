@@ -53,20 +53,21 @@ public enum IzzyDSPlanRunner {
             issues += fontIssues(missingFonts)
         }
 
-        // Returning true handles the issue, so XCTest records none of them (XCUIApplication.h).
-        let audit = runAudit(types: types) { call, deliver in
+        let audit = auditStep(types: types) { call, collect in
+            // Returning true handles the issue, so XCTest records none of them (XCUIApplication.h).
             try app.performAccessibilityAudit(for: call) { issue in
-                // The tree is read only for the two types a bar exempts.
-                let inBar = (issue.auditType == .contrast || issue.auditType == .dynamicType)
-                    && AuditRecorder.isInSystemBar(issue.element, app: app)
-                if reportsAuditIssue(
-                    issue.auditType, elementEnabled: AuditRecorder.isEnabled(issue.element),
-                    elementType: AuditRecorder.elementType(issue.element), elementInSystemBar: inBar
-                ) {
-                    deliver(AuditRecorder.issue(issue))
-                }
+                collect(issue)
                 return true
             }
+        } tree: {
+            (try? app.snapshot()).map(elementInfos) ?? []
+        } judge: { (issue: XCUIAccessibilityAuditIssue, infos: [ElementInfo]) in
+            // An issue's element still resolves after its audit call has returned (measured on iOS 27.0).
+            reportsAuditIssue(
+                issue.auditType, elementEnabled: AuditRecorder.isEnabled(issue.element),
+                elementType: AuditRecorder.elementType(issue.element),
+                elementInSystemBar: AuditRecorder.isInSystemBar(issue.element, in: infos)
+            ) ? AuditRecorder.issue(issue) : nil
         }
         issues += audit.issues
         if let failure = audit.failure { return failed(failure, issues, audits: audit.audits) }

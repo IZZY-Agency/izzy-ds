@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import IzzyDSUITestKit
+@testable import IzzyDSUITestKit
 import XCTest
 
 // test input: run plans built here are test inputs; every value is made up for the test.
@@ -265,6 +265,48 @@ private func problem(_ plan: RunPlan) -> String? {
 
 @MainActor
 @Suite struct AuditOutcomes {
+    /// The tree an issue is judged against is read in its own audit call, after that call returned: one read per call,
+    /// never kept from the call before.
+    @Test @MainActor func eachAuditCallIsJudgedAgainstATreeReadAfterIt() {
+        var log: [String] = [], reads = 0
+        let outcome = auditStep(types: .all) { (call, collect: @escaping (String) -> Void) in
+            let name = call == .contrast ? "contrast" : "rest"
+            log.append("\(name) starts")
+            collect("\(name) 1")
+            collect("\(name) 2")
+            log.append("\(name) returned")
+        } tree: {
+            reads += 1
+            log.append("tree \(reads)")
+            return reads
+        } judge: { (raised: String, tree: Int) in
+            log.append("\(raised) in tree \(tree)")
+            return raised.hasSuffix("1") ? IzzyDSUITestKit.Issue(rule: "ios/a11y-trait", message: raised, element: "tree \(tree)") : nil
+        }
+        #expect(log == [
+            "contrast starts", "contrast returned", "tree 1", "contrast 1 in tree 1", "contrast 2 in tree 1",
+            "rest starts", "rest returned", "tree 2", "rest 1 in tree 2", "rest 2 in tree 2",
+        ])
+        #expect(outcome.issues.map { [$0.message, $0.element] } == [["contrast 1", "tree 1"], ["rest 1", "tree 2"]])
+        #expect(outcome.failure == nil)
+    }
+
+    /// A call that threw keeps what it raised before, judged the same way; a call that raised nothing reads no tree.
+    @Test @MainActor func aCallThatThrewIsJudgedTooAndACleanOneReadsNoTree() {
+        struct Stopped: Error {}
+        var reads = 0
+        let outcome = auditStep(types: .all) { (call, collect: @escaping (String) -> Void) in
+            guard call == .contrast else { return }
+            collect("test input")
+            throw Stopped()
+        } tree: { reads += 1 } judge: { (raised: String, _: Void) in
+            IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: raised, element: "test input")
+        }
+        #expect(outcome.issues.map(\.message) == ["test input"])
+        #expect(outcome.failure?.hasPrefix("accessibility audit of contrast failed after 1 issue: ") == true, "\(outcome.failure ?? "nil")")
+        #expect(reads == 1)
+    }
+
     // test input: an audit issue
     let issue = IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input: low contrast", element: "staticText:test input")
     // test input: a second audit issue

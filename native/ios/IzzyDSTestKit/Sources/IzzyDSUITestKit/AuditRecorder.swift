@@ -83,6 +83,30 @@ public func runAudit(
     return AuditOutcome(issues: collected.issues, audits: auditNames(types), failure: nil)
 }
 
+/// `runAudit` for issues that are judged against the app's tree: for each call, `perform` only collects what the audit
+/// raises, and when it has returned, or thrown, `tree` is read once and `judge` turns each into an issue or drops it.
+/// So the tree belongs to that call of that unit and is never one read earlier. A call that raised nothing reads none.
+@MainActor
+func auditStep<Raised, Tree>(
+    types: XCUIAccessibilityAuditType,
+    perform: (_ types: XCUIAccessibilityAuditType, _ collect: @escaping (Raised) -> Void) throws -> Void,
+    tree: () -> Tree,
+    judge: (Raised, Tree) -> Issue?
+) -> AuditOutcome {
+    runAudit(types: types) { call, deliver in
+        let collected = Collected<Raised>()
+        defer {
+            if !collected.raised.isEmpty {
+                let now = tree()
+                collected.raised.compactMap { judge($0, now) }.forEach(deliver)
+            }
+        }
+        try perform(call) { collected.raised.append($0) }
+    }
+}
+
+private final class Collected<Raised> { var raised: [Raised] = [] }
+
 /// Whether an audit issue is reported. WCAG 1.4.3 exempts an inactive control from the contrast minimum, and the web
 /// adapter's axe run skips disabled elements, so a contrast issue on an element that is not enabled is dropped. A
 /// text-clipped issue on a text-entry element (`textEntryTypes`) is dropped: such an element is one line whose content
@@ -117,13 +141,13 @@ enum AuditRecorder {
         return snapshot.isEnabled
     }
 
-    /// Whether the issue's element lies inside a system bar of `app`, from a snapshot of each taken now; an element or
-    /// a tree it can't read counts as outside, so its issue is reported.
-    static func isInSystemBar(_ element: XCUIElement?, app: XCUIApplication) -> Bool {
-        guard let element, let snapshot = try? element.snapshot(), let root = try? app.snapshot() else { return false }
+    /// Whether the issue's element lies inside a system bar of the tree `infos`; an element that can't be read, or an
+    /// empty tree, counts as outside, so its issue is reported.
+    static func isInSystemBar(_ element: XCUIElement?, in infos: [ElementInfo]) -> Bool {
+        guard let element, let snapshot = try? element.snapshot() else { return false }
         return IzzyDSUITestKit.isInSystemBar(
             snapshot.elementType, identifier: snapshot.identifier, label: snapshot.label, frame: snapshot.frame,
-            in: elementInfos(root)
+            in: infos
         )
     }
 

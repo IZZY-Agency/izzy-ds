@@ -51,7 +51,8 @@ let systemControlTypes: Set<XCUIElement.ElementType> = [
 
 /// The system's bars. The owner's ruling on issue #152: system bars are the system's, so izzy-ds reports none of the
 /// three (44 pt, text size, contrast) for items inside one. What is lost: a team's own colours on a bar item are not
-/// contrast-checked in the rendered stage. Every other audit type is still reported there.
+/// contrast-checked in the rendered stage. A container the app itself exposes as one of these types counts too: XCUITest
+/// shows an element's type and not who drew it. Every other audit type is still reported there.
 let systemBarTypes: Set<XCUIElement.ElementType> = [.navigationBar, .toolbar, .tabBar]
 
 /// Depth-first flatten of a snapshot tree, root first, marking the descendants of system controls, of
@@ -91,10 +92,12 @@ private func textEntries(below node: any XCUIElementSnapshot) -> Int {
 /// Whether the element an audit issue names lies inside a system bar. XCUITest gives an element no parent
 /// (`XCUIElement.h`, Xcode 27.0), so the element is matched to the app's snapshot tree by its type, identifier, label
 /// and frame. It fails closed: only when exactly one node matches, and that node is inside a bar, is the answer yes; no
-/// match, or several (one may be outside a bar), counts as outside, so the issue is reported.
+/// match, or several (one may be outside a bar), counts as outside, so the issue is reported. `infos` must be the
+/// application's own tree, root first; any other answers no.
 public func isInSystemBar(
     _ type: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, in infos: [ElementInfo]
 ) -> Bool {
+    guard infos.first?.elementType == .application else { return false }
     let matches = infos.filter {
         $0.elementType == type && $0.identifier == identifier && $0.label == label && $0.frame == frame
     }

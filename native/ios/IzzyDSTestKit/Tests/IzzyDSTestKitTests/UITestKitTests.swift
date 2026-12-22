@@ -343,6 +343,34 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
         #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: elementInfos(twin)))
     }
 
+    // Two items of one bar that cannot be told apart are no match either: the tuple must be unique.
+    @Test @MainActor func anElementMatchingTwoNodesInsideABarIsNotInABar() {
+        let item = { FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin) }
+        let twin = FakeSnapshot(.application, size: 400, [FakeSnapshot(.navigationBar, size: 44, [item(), item()])])
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: elementInfos(twin)))
+    }
+
+    // The bar must be in the application's own tree, whose root is the application.
+    @Test @MainActor func aBarOfATreeThatIsNotTheApplicationsDoesNotCount() {
+        let bar = FakeSnapshot(.navigationBar, size: 44, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)])
+        let matched = { isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: $0) }
+        #expect(!matched(elementInfos(FakeSnapshot(.window, size: 400, [bar]))))
+        #expect(!matched([]))
+        #expect(matched(elementInfos(FakeSnapshot(.application, size: 400, [bar]))))
+    }
+
+    // What is lost with it: XCUITest gives an element's type and not who drew it, so a container the app itself exposes
+    // as a toolbar or a tab bar is a bar for this rule. Pinned here so that nobody later takes it for a bug.
+    @Test(arguments: [XCUIElement.ElementType.toolbar, .tabBar])
+    @MainActor func aContainerTheAppExposesAsABarCountsAsOne(type: XCUIElement.ElementType) {
+        let tree = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.window, size: 400, [FakeSnapshot(.other, size: 300, [
+                FakeSnapshot(type, id: "test-input-own-bar", size: 60, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)]),
+            ])]),
+        ])
+        #expect(isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: elementInfos(tree)))
+    }
+
     // An element named by type and label in a bar, and the same label in the content: the content's is judged as usual.
     @MainActor private func barTree() -> FakeSnapshot {
         FakeSnapshot(.application, size: 400, [
