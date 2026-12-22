@@ -15,6 +15,7 @@ import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { readBytesCapped, readTextCapped, resolveInside, sha256 } from '../../core/safe-fs.js';
+import { readJsonSource } from '../../lifecycle/json.js';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
 
 /** A run id: what -Pizzyds.run carries and the run folder's name. */
@@ -218,6 +219,18 @@ export interface RunFolderRead {
 
 export const emptyRead = (): RunFolderRead => ({ written: false, results: new Map(), unitProblems: new Map(), problems: [], planned: null, gallery: null, cut: false });
 
+/**
+ * The value of a kit file's JSON, and whether an object in it repeats a member name. JSON.parse keeps the last copy, so a
+ * finding followed by an empty list of the same name would read as a clean result: such a file is not believed, and its
+ * value only names the unit its problem belongs to. Throws where JSON.parse does.
+ */
+function parseKitJson(body: string): { value: unknown; refused: string | null } {
+  const value = JSON.parse(body) as unknown;
+  const source = readJsonSource(body);
+  if (source.ok) return { value, refused: null };
+  return { value, refused: source.reason === 'duplicate-key' ? 'repeats a member name, which JSON readers read differently' : `is not readable JSON (${source.reason})` };
+}
+
 const addTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => m.set(k, [...(m.get(k) ?? []), v]);
 const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
 
@@ -291,6 +304,7 @@ export async function readRunFolder(
     const kind = atTop && /^planned-.*\.json$/.test(path.posix.basename(rel)) ? 'planned' : atTop && /^gallery-.*\.json$/.test(path.posix.basename(rel)) ? 'gallery' : 'result';
     const where = `${dir}/${rel}`;
     let value: unknown;
+    let refused: string | null;
     try {
       const cap = Math.min(MAX_FILE, budget.allowance());
       if (cap === 0) {
@@ -304,11 +318,12 @@ export async function readRunFolder(
         return;
       }
       if (tooLarge) return problem(kind, null, `${rel}: larger than ${MAX_FILE} bytes; not read`);
-      value = JSON.parse(body) as unknown;
+      ({ value, refused } = parseKitJson(body));
     } catch (err) {
       return problem(kind, null, `${rel}: not valid JSON or not readable (${(err as Error).message})`);
     }
     const unit = namedUnit(value);
+    if (refused !== null) return problem(kind, unit, `${rel}: ${refused}`);
     if (kind === 'result') {
       const parsed = renderUnitResultSchema.safeParse(value);
       if (!parsed.success) {
@@ -401,15 +416,17 @@ async function repoFolder(root: string, abs: string): Promise<string | null> {
 export async function readModuleRecord(root: string, dir: string, runId: string, module: string): Promise<RecordRead> {
   const rel = `${dir}/${MODULE_RECORD}`;
   let value: unknown;
+  let refused: string | null;
   try {
     if ((await lstat(path.join(root, rel))).isSymbolicLink()) return { ok: false, missing: false, detail: `${rel} is a link; the kit writes files, never links` };
     const { text: body, tooLarge } = await readTextCapped(root, rel, 64 * 1024);
     if (tooLarge) return { ok: false, missing: false, detail: `${rel} is larger than 64 KiB` };
-    value = JSON.parse(body) as unknown;
+    ({ value, refused } = parseKitJson(body));
   } catch (err) {
     if (errCode(err) === 'ENOENT') return { ok: false, missing: true, detail: `the run wrote no ${rel}` };
     return { ok: false, missing: false, detail: `${rel}: not valid JSON or not readable (${(err as Error).message})` };
   }
+  if (refused !== null) return { ok: false, missing: false, detail: `${rel}: ${refused}` };
   const parsed = moduleRecordSchema.safeParse(value);
   if (!parsed.success) return { ok: false, missing: false, detail: `${rel}: not an izzy-ds run record of version 1` };
   const r = parsed.data;

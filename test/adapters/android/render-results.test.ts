@@ -142,6 +142,35 @@ describe('readRunFolder', () => {
     expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*not valid JSON/);
   });
 
+  it('a file that repeats a member name is not believed, whatever its last value says (review 1, item 4)', async () => {
+    // test inputs, raw: JSON.parse keeps the last copy, so each of these would read as a clean file
+    const key = unitKey('Button', 'default', 'izzy.dark.ltr.default.en');
+    const clean = JSON.stringify(result({ a11y: [], a11yCompleted: true, a11yChecksRun: 3 }));
+    const finding = JSON.stringify([{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' }]);
+    for (const first of [`"a11y":${finding},`, '"error":"boom",', '"\\u006111y":null,']) {
+      const root = tempDir('izzy-rr-');
+      put(root, at(), clean);
+      expect((await readRunFolder(root, 'run', 'r1', 'jvm')).results.size).toBe(1);
+      put(root, at(), `{${first}${clean.slice(1)}`);
+      const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+      expect(read.results.size, first).toBe(0);
+      expect(read.unitProblems.get(key)?.[0], first).toMatch(/results\/[0-9a-f]{16}\.json: repeats a member name/);
+    }
+    const nested = tempDir('izzy-rr-');
+    put(nested, at(), clean.replace('"a11y":[]', `"a11y":${finding.replace('"type":"ERROR"', '"type":"ERROR","type":"INFO"')}`));
+    expect((await readRunFolder(nested, 'run', 'r1', 'jvm')).results.size).toBe(0);
+
+    const lists = tempDir('izzy-rr-');
+    put(lists, 'run/planned-a.json', '{"version":1,"run":"r1","engine":"jvm","planned":[{"component":"Button","state":"default","matrixKey":"k"}],"planned":[]}');
+    put(lists, 'run/gallery-a.json', '{"version":1,"run":"r1","entries":[{"component":"Button","state":"default"}],"entries":[]}');
+    const read = await readRunFolder(lists, 'run', 'r1', 'jvm');
+    expect([read.planned, read.gallery]).toEqual([null, null]);
+    expect(read.problems.join('\n')).toMatch(/gallery-a\.json: repeats a member name[^]*planned-a\.json: repeats a member name/);
+
+    put(lists, 'run/module.json', '{"version":1,"run":"r1","module":":other","module":":app","projectDir":"/x","buildDir":"/x"}');
+    expect(await readModuleRecord(lists, 'run', 'r1', ':app')).toMatchObject({ ok: false, missing: false, detail: expect.stringMatching(/module\.json: repeats a member name/) });
+  });
+
   it('two results for one unit, another engine, a planned file of another run, a link: each is reported', async () => {
     const root = tempDir('izzy-rr-');
     put(root, at(), result());
