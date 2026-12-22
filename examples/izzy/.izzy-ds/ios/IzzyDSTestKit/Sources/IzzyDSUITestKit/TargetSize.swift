@@ -30,7 +30,7 @@ public func targetSizeIssues(
         let width = hundredths(Double(element.frame.width))
         let height = hundredths(Double(element.frame.height))
         guard width < minimum || height < minimum else { return nil }
-        let m = points(minTarget)
+        let m = points(minimum)
         let name = elementName(identifier: element.identifier, type: element.elementType, label: element.label)
         if let container = element.markedContainer, isJudgedByContainer(element, container, isHittable: isHittable) {
             let size = "\(points(hundredths(Double(container.frame.width))))×\(points(hundredths(Double(container.frame.height)))) pt"
@@ -52,6 +52,19 @@ public func targetSizeIssues(
 private func isJudgedByContainer(_ element: ElementInfo, _ container: MarkedContainer, isHittable: (MarkedContainer) -> Bool) -> Bool {
     textEntryTypes.contains(element.elementType) && !element.identifier.hasPrefix(markedControlPrefix)
         && container.isEnabled && container.textEntries == 1 && isHittable(container)
+}
+
+/// Which of the candidates for `container` is it, from their snapshots, a candidate that could not be read being `nil`.
+/// Only the one element at the container's frame, with its exact identifier and enabled state, is. A candidate that could
+/// not be read may be the container too, so with one there is no answer, as with none at the frame, or several.
+@MainActor
+func containerIndex(_ container: MarkedContainer, in candidates: [(any XCUIElementSnapshot)?]) -> Int? {
+    let read = candidates.compactMap { $0 }
+    guard read.count == candidates.count else { return nil }
+    let there = read.indices.filter { read[$0].frame == container.frame }
+    guard there.count == 1, let index = there.first,
+          read[index].identifier == container.identifier, read[index].isEnabled == container.isEnabled else { return nil }
+    return index
 }
 
 /// `value` rounded to the nearest 0.01, halves away from zero.
