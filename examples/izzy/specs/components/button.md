@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Button
 status: stable
-platforms: [web]
+platforms: [web, ios]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, motion.easing.standard, radius.control, size.control.height, size.target.web, space.inline.md, space.inline.sm, space.inline.xs, typography.label]
+  ios: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, radius.control, size.target.ios, space.inline.md, space.inline.xs, typography.label]
 states: [default, hover, hover-secondary, focus, focus-secondary, pressed, disabled, loading]
 a11y:
   role: button
-  min-target: { web: 24px }
+  min-target: { web: 24px, ios: 44pt }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Button.astro
+  ios: ios/IzzyExample/Components/DSButton.swift
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -46,13 +48,19 @@ Colour changes take `motion.duration.color` with `motion.easing.standard`; with 
 
 Role `button` for the `<button>` form; the `<a>` form is a link and is announced as one. The accessible name is the visible label. Both forms take keyboard focus in document order and show the focus ring on `:focus-visible`. The primary is 40px tall; the secondary is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The label pairs pass AA in both appearances (tokens/contrast.json). A disabled button leaves the tab order; a loading one says it is busy.
 
+On iOS the targets are 44pt (`size.target.ios`); VoiceOver gets the label in capitals, as drawn: `textCase` reaches the accessibility label too (the accessibility audit reads `BOOK A SCOPING CALL` for the catalog's "Book a Scoping Call"); it reads a disabled or loading button as dimmed, and a loading one by its label, `contactPage.formSending` ("SENDING…"), as iOS has no busy trait. The forced `focus` states show our ring outside the button, `focus.ring.offset` clear of it, as on the web; what Full Keyboard Access draws is not tested, because the simulator moves no focus for a test's Tab key.
+
 ## Internationalisation
 
 Every label comes from `src/i18n/{locale}.json`. The button grows with its label (no fixed width, no truncation); the pseudo-locale's 40% longer text stays on the button. Nothing mirrors in right-to-left: the button has no icon, and its padding is inline-start and inline-end.
 
+On iOS every label comes from the String Catalog (`Localizable.xcstrings`); the label wraps onto more lines at a large text size or in a long translation, and the secondary's underline spans the label's whole box, as on the web.
+
 ## Platform mapping
 
 Web: a native `<button>` for actions and a native `<a>` for navigation, styled by the component's scoped CSS.
+
+iOS: `DSButton`, a SwiftUI `Button` with its own `ButtonStyle` (`DSButtonStyle`), for actions. A control that only opens a page is a SwiftUI `Link` with the same style, its text upper-cased by the caller, or already in capitals in the catalog (the Card's), so VoiceOver announces a link, as with the web's `<a>` form: the services screen's call to action and the Card's link. The navigation bar's contact link is a `Link` too, but the system draws it, with no style of ours (Navigation spec). The primary is at least `size.target.ios` (44pt) tall, the secondary at least 44pt in each direction. Hover is the pointer's on iPad. The pressed 0.97 scale applies to the fill only: a scaled label is drawn outside its frame, which Apple's accessibility audit reports as clipped text. The colour change and the press take `motion.duration.color` with an ease-out curve (iOS has no easing token), and none with Reduce Motion. The label reads `typography.label`, which on iOS is the system font at the footnote text style, so it follows Dynamic Type. The secondary's underline sits `space.inline.xs` (4pt) under the text, as the site's `.btn-secondary` (`padding: 0 0 4px`, its 1px line at the bottom), and its label is sized to its full height, so a long one wraps rather than clips. The label is upper-cased on `DSButton`'s own text, not in the style: the case would reach the whole accessibility element, and the Card's link, drawn by the same style, has the service's title as its value.
 
 ## Do's and don'ts
 

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-import IzzyDSUITestKit
+@testable import IzzyDSUITestKit
+import XCTest
 
 // test input: run plans built here are test inputs; every value is made up for the test.
 func testUnit(
@@ -264,23 +265,112 @@ private func problem(_ plan: RunPlan) -> String? {
 
 @MainActor
 @Suite struct AuditOutcomes {
+    /// The tree an issue is judged against is read in its own audit call, after that call returned: one read per call,
+    /// never kept from the call before.
+    @Test @MainActor func eachAuditCallIsJudgedAgainstATreeReadAfterIt() {
+        var log: [String] = [], reads = 0
+        let outcome = auditStep(types: .all) { (call, collect: @escaping (String) -> Void) in
+            let name = call == .contrast ? "contrast" : "rest"
+            log.append("\(name) starts")
+            collect("\(name) 1")
+            collect("\(name) 2")
+            log.append("\(name) returned")
+        } tree: {
+            reads += 1
+            log.append("tree \(reads)")
+            return reads
+        } judge: { (raised: String, tree: Int) in
+            log.append("\(raised) in tree \(tree)")
+            return raised.hasSuffix("1") ? IzzyDSUITestKit.Issue(rule: "ios/a11y-trait", message: raised, element: "tree \(tree)") : nil
+        }
+        #expect(log == [
+            "contrast starts", "contrast returned", "tree 1", "contrast 1 in tree 1", "contrast 2 in tree 1",
+            "rest starts", "rest returned", "tree 2", "rest 1 in tree 2", "rest 2 in tree 2",
+        ])
+        #expect(outcome.issues.map { [$0.message, $0.element] } == [["contrast 1", "tree 1"], ["rest 1", "tree 2"]])
+        #expect(outcome.failure == nil)
+    }
+
+    /// A call that threw keeps what it raised before, judged the same way; a call that raised nothing reads no tree.
+    @Test @MainActor func aCallThatThrewIsJudgedTooAndACleanOneReadsNoTree() {
+        struct Stopped: Error {}
+        var reads = 0
+        let outcome = auditStep(types: .all) { (call, collect: @escaping (String) -> Void) in
+            guard call == .contrast else { return }
+            collect("test input")
+            throw Stopped()
+        } tree: { reads += 1 } judge: { (raised: String, _: Void) in
+            IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: raised, element: "test input")
+        }
+        #expect(outcome.issues.map(\.message) == ["test input"])
+        #expect(outcome.failure?.hasPrefix("accessibility audit of contrast failed after 1 issue: ") == true, "\(outcome.failure ?? "nil")")
+        #expect(reads == 1)
+    }
+
     // test input: an audit issue
     let issue = IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input: low contrast", element: "staticText:test input")
+    // test input: a second audit issue
+    let other = IzzyDSUITestKit.Issue(rule: "ios/a11y-hit-region", message: "test input: small", element: "button:test input")
+    struct Broke: LocalizedError { var errorDescription: String? { "test input: audit broke" } }
 
     @Test func keepsTheIssuesOfACompletedAudit() {
-        let outcome = runAudit(types: .all) { deliver in deliver(issue) }
-        #expect(outcome == AuditOutcome(issues: [issue], audits: auditNames(.all), failure: nil))
+        let outcome = runAudit(types: .all) { _, deliver in deliver(issue) }
+        #expect(outcome == AuditOutcome(issues: [issue, issue], audits: auditNames(.all), failure: nil))
     }
 
     // T08
     @Test func keepsTheIssuesDeliveredBeforeTheAuditThrew() {
-        struct Broke: LocalizedError { var errorDescription: String? { "test input: audit broke" } }
-        let outcome = runAudit(types: .all) { deliver in
+        let outcome = runAudit(types: .contrast) { _, deliver in
             deliver(issue)
             throw Broke()
         }
         #expect(outcome.issues == [issue])
         #expect(outcome.audits == [])
-        #expect(outcome.failure == "accessibility audit failed after 1 issue: test input: audit broke")
+        #expect(outcome.failure == "accessibility audit of contrast failed after 1 issue: test input: audit broke")
+    }
+
+    // One audit call holding several types can make contrast sample a stale frame after another type re-lays the
+    // view out (Xcode 27.0, iOS 27.0), so contrast runs in a call of its own, first.
+    @Test func contrastRunsInItsOwnCallBeforeTheOtherTypes() {
+        #expect(auditCalls(.all) == [.contrast, XCUIAccessibilityAuditType.all.subtracting(.contrast)])
+        #expect(auditCalls(XCUIAccessibilityAuditType.all.subtracting(.dynamicType))
+            == [.contrast, XCUIAccessibilityAuditType.all.subtracting([.contrast, .dynamicType])])
+    }
+
+    @Test func aSingleTypeOrNoContrastIsOneCall() {
+        #expect(auditCalls(.contrast) == [.contrast])
+        #expect(auditCalls([.hitRegion, .textClipped]) == [[.hitRegion, .textClipped]])
+    }
+
+    @Test func runsEachCallInOrderAndKeepsEveryIssue() {
+        var called: [XCUIAccessibilityAuditType] = []
+        let outcome = runAudit(types: .all) { types, deliver in
+            called.append(types)
+            deliver(types == .contrast ? issue : other)
+        }
+        #expect(called == auditCalls(.all))
+        #expect(outcome == AuditOutcome(issues: [issue, other], audits: auditNames(.all), failure: nil))
+    }
+
+    @Test func aCallThatThrowsDoesNotStopTheNextAndEveryFailureIsKept() {
+        let outcome = runAudit(types: .all) { types, deliver in
+            deliver(types == .contrast ? issue : other)
+            throw Broke()
+        }
+        #expect(outcome.issues == [issue, other])
+        #expect(outcome.audits == [])
+        #expect(outcome.failure == "accessibility audit of contrast failed after 1 issue: test input: audit broke; "
+            + "accessibility audit of element-detection, hit-region, sufficient-element-description, dynamic-type, "
+            + "text-clipped, trait failed after 1 issue: test input: audit broke")
+    }
+
+    @Test func theCallThatCompletedIsNotListedWhenAnotherThrew() {
+        let outcome = runAudit(types: .all) { types, deliver in
+            if types != .contrast { throw Broke() }
+        }
+        #expect(outcome.issues == [])
+        #expect(outcome.audits == [])
+        #expect(outcome.failure == "accessibility audit of element-detection, hit-region, sufficient-element-description, "
+            + "dynamic-type, text-clipped, trait failed after 0 issues: test input: audit broke")
     }
 }

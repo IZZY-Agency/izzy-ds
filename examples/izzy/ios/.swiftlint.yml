@@ -1,0 +1,9 @@
+parent_config: ../.izzy-ds/ios/swiftlint.yml
+only_rules:
+  - izzy_ds_color_literal
+  - izzy_ds_font_size
+  - izzy_ds_raw_padding
+  - izzy_ds_raw_frame
+  - izzy_ds_raw_radius
+  - izzy_ds_raw_spacing
+  - izzy_ds_text_verbatim

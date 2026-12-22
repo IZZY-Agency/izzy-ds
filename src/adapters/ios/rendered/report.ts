@@ -40,6 +40,45 @@ export function snapshotUnitId(u: PlannedUnit): string {
   return renderedUnitId('ios', u.component, u.state, u.config, SNAPSHOT);
 }
 
+/**
+ * The component unit's findings. An element the runner could not name (it no longer resolves) comes as "". Nothing tells
+ * two such elements apart, or knows one again on the next run, so those of one rule are one finding that says how many
+ * there were and every message, sorted. It keeps the empty element, by which a baseline refuses it; and as `check` drops
+ * every finding of a unit in which two have one id, it is one and not several.
+ *
+ * Two elements can have one name (buttons without identifier or label are all `button:`): `distinctNames`.
+ */
+function componentFindings(u: PlannedUnit, issues: Issue[]): Finding[] {
+  const own = distinctNames(issues.filter((i) => !isSnap(i)));
+  const unnamed = (rule: string) => own.filter((i) => i.element === '' && i.rule === rule);
+  return own.flatMap((i) => {
+    if (i.element !== '') return [finding(u, i, false)];
+    const all = unnamed(i.rule);
+    if (all[0] !== i) return []; // said with the first
+    if (all.length === 1) return [finding(u, i, false)];
+    return [finding(u, { ...i, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, false)];
+  });
+}
+
+/**
+ * The issues, in which the second and later of one rule on elements of one name carry their number among them: the name
+ * is `button: (2)`. The report has no frame, so its order counts: a target size's is the element tree's, depth first,
+ * the same on every run of an unchanged screen; an audit's is the one XCTest raised the issues in, taken to be as steady
+ * but not measured. A name that another issue of the rule has itself is passed over.
+ */
+function distinctNames(issues: Issue[]): Issue[] {
+  const key = (rule: string, element: string) => JSON.stringify([rule, element]);
+  const reported = new Set(issues.map((i) => key(i.rule, i.element)));
+  const used = new Set<string>();
+  return issues.map((i) => {
+    let element = i.element;
+    if (element === '') return i;
+    for (let n = 2; used.has(key(i.rule, element)) || (element !== i.element && reported.has(key(i.rule, element))); n += 1) element = `${i.element} (${n})`;
+    used.add(key(i.rule, element));
+    return element === i.element ? i : { ...i, element };
+  });
+}
+
 function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
   const render: NonNullable<Finding['render']> = snapshot
     ? { component: u.component, state: u.state, config: u.config, element: SNAPSHOT, check: SNAPSHOT }
@@ -47,15 +86,49 @@ function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
   return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render };
 }
 
+// The runner launches a state again when its picture misses the reference by a hair, and records what launches 1 and 2
+// both drew, or else the rendering seen most often in five (SnapshotLaunches.swift): a unit that took more launches than
+// the usual one or two says so.
+// From this launch on a match asks for a new reference. The less common rendering came in 23% of 292 launches (iOS 27.0),
+// so a good reference gets here in about 1% of comparisons (5% from launch 3), and one that shows the less common
+// rendering in 47%: 19% match on launch 4 or 5 and carry the advice, 29% never match and fail with the same words.
+const ADVISE_FROM_LAUNCH = 4;
+function compared(id: string, launches: number, snaps: Finding[]): CheckUnitResult {
+  if (snaps.length > 0) return result(id, 'fail', snaps, launches > 1 ? `compared on ${launches} launches` : undefined); // the finding's message says the rest
+  if (launches <= 1) return result(id, 'pass', snaps);
+  const detail = `matched on launch ${launches}`;
+  const pass = result(id, 'pass', snaps, detail);
+  return launches < ADVISE_FROM_LAUNCH ? pass : { ...pass, advice: `${detail}: the reference may show the less common rendering; record it again` };
+}
+const recordedDetail = (launches: number) => (launches <= 2
+  ? 'snapshot recorded; run again to compare'
+  : `snapshot recorded: ${launches} launches drew it a hair apart, and the rendering seen most often was written; run again to compare`);
+
+const isSnap = (i: Issue) => i.rule.startsWith('ios/snapshot-');
+const notOurRule = (i: Issue) => `the runner reported an issue with rule ${JSON.stringify(i.rule)}, which is not an ios/ rule`;
+
+/** What the runner notes about a unit (a text field judged through its container), after the detail it already has. */
+const withNotes = (r: UnitReport, detail?: string) => (r.notes.length === 0 ? detail : [detail, ...r.notes].filter((t) => t !== undefined).join('; '));
+
+/** A unit the runner ended with an error: both units say so, each with the findings of what ran before (an audit call that threw does not undo the other's). */
+function erredUnits(u: PlannedUnit, r: UnitReport, detail: string): CheckUnitResult[] {
+  const bad = r.issues.find((i) => !RULE.test(i.rule));
+  const text = bad === undefined ? detail : `${detail}; ${notOurRule(bad)}`;
+  const known = r.issues.filter((i) => RULE.test(i.rule));
+  return [
+    result(u.id, 'error', componentFindings(u, known), withNotes(r, text)),
+    result(snapshotUnitId(u), 'error', known.filter(isSnap).map((i) => finding(u, i, true)), text),
+  ];
+}
+
 function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitResult[] {
   const bad = r.issues.find((i) => !RULE.test(i.rule));
-  if (bad !== undefined) return bothError(u, `the runner reported an issue with rule ${JSON.stringify(bad.rule)}, which is not an ios/ rule`);
+  if (bad !== undefined) return bothError(u, notOurRule(bad));
   const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
   if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
-  const isSnap = (i: Issue) => i.rule.startsWith('ios/snapshot-');
-  const component = r.issues.filter((i) => !isSnap(i)).map((i) => finding(u, i, false));
+  const component = componentFindings(u, r.issues);
   const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true));
-  const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component);
+  const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component, withNotes(r));
   const id = snapshotUnitId(u);
   let snap: CheckUnitResult;
   if (!ctx.compare) {
@@ -64,9 +137,9 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
       : { ...renderedError(id, `the plan asked not to compare snapshots, but the runner says ${r.snapshot}`), requires: 'ci-environment' };
   } else if (r.snapshot === 'compared' && ctx.record !== 'all') {
     // `all` records every reference without comparing (Task 7), so a comparison under it is a contradiction
-    snap = result(id, snaps.length > 0 ? 'fail' : 'pass', snaps);
+    snap = compared(id, r.launches, snaps);
   } else if (r.snapshot === 'recorded' && snaps.length === 0 && ctx.record !== 'never') {
-    snap = result(id, 'not-run', [], 'snapshot recorded; run again to compare');
+    snap = result(id, 'not-run', [], recordedDetail(r.launches));
   } else if (r.snapshot !== 'skipped' && (r.snapshot === 'compared' || ctx.record === 'never')) {
     snap = renderedError(id, `the plan's recording mode is ${ctx.record}, but the runner says ${r.snapshot}`);
   } else {
@@ -92,7 +165,9 @@ export function reportToResults(units: PlannedUnit[], report: RunReport | null, 
       out.push(...bothError(u, `the runner reported this unit twice (${entries.length} entries)`));
     } else if (entries[0]!.status === 'error') {
       const detail = entries[0]!.detail ?? 'the runner reported an error without a detail';
-      out.push(...bothError(u, detail === STOPPED ? withCrash(detail, crashDetail) : detail));
+      const { launches } = entries[0]!;
+      const stopped = launches > 0 ? `${STOPPED}, in launch ${launches}` : STOPPED; // 0: before the first
+      out.push(...erredUnits(u, entries[0]!, detail === STOPPED ? withCrash(stopped, crashDetail) : detail));
     } else {
       out.push(...ranUnits(u, entries[0]!, ctx));
     }

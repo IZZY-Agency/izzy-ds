@@ -9,7 +9,7 @@ import {
   BASELINE_PATH, fingerprintAll, loadBaseline, saveBaseline, withAccepted, type BaselineEntry,
 } from '../../src/check/baseline.js';
 import { shortId } from '../../src/check/format.js';
-import type { CheckReport } from '../../src/check/report.js';
+import { parseStoredReport, type CheckReport } from '../../src/check/report.js';
 import { checkRun, LAST_REPORT_PATH, type CheckRun, type RunCheckDeps } from '../../src/check/run.js';
 import { renderedUnitId } from '../../src/check/units.js';
 import { buildProgram } from '../../src/cli/program.js';
@@ -149,6 +149,17 @@ describe('output', () => {
     expect(r.code).toBe(report.evaluation.exitCode);
     expect(r.code).toBe(1);
     expect(r.err).toBe('');
+  });
+
+  it("--json carries a passing unit's advice, and a stored report parses with it and without it", async () => {
+    const root = await repo();
+    const advice = 'test input: record it again';
+    const r = await check(root, { json: true }, { adapters: [adapter('web', [sourceUnit('web', { advice })])] });
+    const report = JSON.parse(r.out) as CheckReport;
+    expect(report.results.filter((u) => u.advice === advice).length).toBeGreaterThan(0);
+    expect(parseStoredReport(r.out)?.results.some((u) => u.advice === advice)).toBe(true);
+    const without = { ...report, results: report.results.map(({ advice: _a, ...u }) => u) };
+    expect(parseStoredReport(JSON.stringify(without))?.results).toEqual(without.results);
   });
 
   // PR #10 C8: JSON.stringify leaves these literal, and a terminal acts on them.

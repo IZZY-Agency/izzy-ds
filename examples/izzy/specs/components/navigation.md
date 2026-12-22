@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Navigation
 status: stable
-platforms: [web]
+platforms: [web, ios]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, space.stack.xs, typography.label]
+  ios: [color.surface.page, color.text.link]
 states: [default, focus]
 a11y:
   role: navigation
-  min-target: { web: 24px }
+  min-target: { web: 24px, ios: 44pt }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Navigation.astro
+  ios: ios/IzzyExample/Components/DSNavigation.swift
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -42,13 +44,19 @@ A hovered link turns `color.text.link` and underlined, over `motion.duration.col
 
 Role `navigation`, named "Main navigation" / "Navigation principale". The logo image is decorative (`alt=""`); its link is named by `nav.logoLabel`. Each language link is named by its visible code, EN or FR (WCAG 2.5.3, label in name; izzy.agency's `aria-label="Switch to English"` hides the code, which axe reports as `label-content-name-mismatch`), and described by the site's text, "Switch to English" / "Passer en anglais", through `aria-describedby`; the current one has `aria-current="true"`; the current page's link has `aria-current="page"`. Every link takes focus in document order and is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The logo keeps the site's colours, #dddacf and #f5c542, in both appearances: a logotype is exempt from WCAG 1.4.3 and 1.4.11.
 
+iOS: the bar is the system's and takes its accessibility from it: the title is read as a header, the contact link is the system's `Link`, announced as a link and named by its text, and `nav.mainNavLabel` is not used, since the bar holds no main links. The bar is the system's, so izzy-ds reports none of the three (44 pt, text size, contrast) for items inside a navigation bar, toolbar or tab bar; what is lost: a team's own colours on a bar item are not contrast-checked in the rendered stage, and that includes the contact link's tint. Every other audit still judges the bar's items.
+
 ## Internationalisation
 
 Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, not copy: each carries `translate="no"`, its own `lang` and `hreflang`. The header wraps onto more lines when the labels grow (French and the pseudo-locale), rather than clipping or scrolling. In right-to-left the logo moves to the right edge and the links follow; nothing flips, since there is no icon.
 
+iOS: the title comes from the String Catalog, and the app follows the system's language setting, so there is no language switch. In right-to-left the system moves the large title to the right edge and the contact link to the left. The system keeps the large title on one line and truncates one that is wider than the screen, so keep titles short in every locale. The contact link's text comes from the catalog too, and the system caps the text size of a bar's items.
+
 ## Platform mapping
 
 Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
+
+iOS: the system's `NavigationStack` with a large title on `color.surface.page`, tinted `color.text.link`. The title is in the system's font and label colour and collapses into the bar when the screen scrolls; the screen fills the space under it. The bar shows no logo, main links or language switch; it holds the contact link (`nav.contact`, opening the site's contact page in the app's language) as the system's own `Link` at the trailing edge, with no style of ours, only the stack's tint. The bar's own insets are the system's, and the content keeps `space.page.gutter`. iOS draws a bar item's focus itself, under Full Keyboard Access, which a UI test could not drive (with it on, the Tab key moved no focus on Button or Card): the gallery's `focus` entry shows the bar as it is, so its 13 reference pictures are pictures of the default bar and prove nothing about the focus look (issue #179).
 
 ## Do's and don'ts
 

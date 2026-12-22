@@ -24,24 +24,33 @@ public struct SnapshotOutcome: Equatable, Sendable {
     /// A file that could not be read, written or removed, with its path and the system's reason. It makes the
     /// unit `error`: an I/O failure is not a verdict about the screen.
     public let error: String?
+    /// The launches it took, the unit's first included.
+    public let launches: Int
+    /// A mismatch in which all but a hair of the pixels match (`nearMissPrecision`) and every unequal pixel lies inside a
+    /// system bar, where iOS chooses a rendering once per launch. It is a mismatch all the same:
+    /// this only says that another launch is worth a try.
+    let nearMiss: Bool
 
-    init(snapshot: String, issue: Issue?, error: String? = nil) {
+    init(snapshot: String, issue: Issue?, error: String? = nil, launches: Int = 1, nearMiss: Bool = false) {
         self.snapshot = snapshot
         self.issue = issue
         self.error = error
+        self.launches = launches
+        self.nearMiss = nearMiss
     }
 }
 
 /// The unit's report once its audit ran: `error` when the snapshot step hit an I/O failure, keeping every issue.
-func unitReport(id: String, audits: [String], issues: [Issue], snapshot outcome: SnapshotOutcome?) -> UnitReport {
+func unitReport(id: String, audits: [String], issues: [Issue], notes: [String] = [], snapshot outcome: SnapshotOutcome?) -> UnitReport {
     UnitReport(id: id, status: outcome?.error == nil ? "ran" : "error", detail: outcome?.error, audits: audits,
-               issues: issues + [outcome?.issue].compactMap { $0 }, snapshot: outcome?.snapshot ?? "skipped")
+               issues: issues + [outcome?.issue].compactMap { $0 }, snapshot: outcome?.snapshot ?? "skipped", launches: outcome?.launches ?? 1, notes: notes)
 }
 
 /// Compares `image` with the reference at `reference`, or records it, as `record` says. The comparison is
 /// swift-snapshot-testing's image diffing (pinned 1.19.7) on both images redrawn as packed 8-bit RGBA; the kit
 /// owns the path and the modes.
 ///
+/// - `bars` are the system bars' frames in `image`, in its pixels; they only decide `nearMiss`, never the comparison.
 /// - The reference is written only when recording: `all`, or `missing` with no file there.
 /// - On every issue the actual image is written to `failedImage`, which the issue's message names;
 ///   an older file there is removed first, so it always belongs to this run.
@@ -50,6 +59,7 @@ func unitReport(id: String, audits: [String], issues: [Issue], snapshot outcome:
 /// - A file that cannot be read, written or removed is the outcome's `error`, with the path and the reason.
 public func compareSnapshot(
     _ image: UIImage,
+    bars: [CGRect] = [],
     reference: String,
     failedImage: String,
     record: SnapshotRecord,
@@ -112,8 +122,9 @@ public func compareSnapshot(
     guard let decoded = UIImage(data: data, scale: image.scale), let old = decoded.cgImage else {
         return issue("compared", "ios/snapshot-mismatch", "reference \(reference) is not a decodable image (\(data.count) bytes)")
     }
-    func mismatch(_ failure: String) -> SnapshotOutcome {
-        issue("compared", "ios/snapshot-mismatch", "snapshot does not match reference \(reference): \(failure)")
+    func mismatch(_ failure: String, nearMiss: Bool = false) -> SnapshotOutcome {
+        let missed = issue("compared", "ios/snapshot-mismatch", "snapshot does not match reference \(reference): \(failure)")
+        return SnapshotOutcome(snapshot: missed.snapshot, issue: missed.issue, error: missed.error, nearMiss: nearMiss)
     }
     guard let new = image.cgImage, old.width == new.width, old.height == new.height else {
         return mismatch("Newly-taken snapshot@\(image.size) does not match reference@\(decoded.size).")
@@ -126,7 +137,9 @@ public func compareSnapshot(
         return done("skipped")
     }
     guard let (failure, _) = diffing.diffV2(packedOld, packedNew) else { return done("compared") }
-    return mismatch(failure.trimmingCharacters(in: .whitespacesAndNewlines))
+    return mismatch(failure.trimmingCharacters(in: .whitespacesAndNewlines),
+                    nearMiss: precision > nearMissPrecision && differOnly(inside: bars, packedOld, packedNew)
+                        && isNearMiss(decoded, image, perceptualPrecision: perceptualPrecision))
 }
 
 /// Foundation's description of a file error, with the POSIX reason under it: some of Foundation's give none.
@@ -165,15 +178,20 @@ func differenceGeneratorCanRead(_ reference: UIImage, _ actual: UIImage) -> Bool
     return CFDataGetLength(oldData) >= needed && CFDataGetLength(newData) >= needed
 }
 
-/// Compares (or records) the canvas screenshot at the unit's snapshot path.
+/// Compares (or records) the canvas screenshot at the unit's snapshot path, launching the state again when it must.
 @MainActor
-func snapshotStep(_ canvas: XCUIElement, unit: RunUnit, plan: RunPlan, record: SnapshotRecord) -> SnapshotOutcome {
-    compareSnapshot(
-        canvas.screenshot().image,
+func snapshotStep(
+    _ first: UIImage, bars: [CGRect], unit: RunUnit, plan: RunPlan, record: SnapshotRecord, unitIsClean: Bool, relaunch: () -> LaunchedImage
+) -> SnapshotOutcome {
+    settledSnapshot(
+        first,
+        bars: bars,
+        unitIsClean: unitIsClean,
         reference: snapshotPath(directory: plan.snapshot.directory, unit: unit),
         failedImage: failedSnapshotPath(reportPath: plan.reportPath, unit: unit),
         record: record,
         precision: plan.snapshot.precision,
-        perceptualPrecision: plan.snapshot.perceptualPrecision
+        perceptualPrecision: plan.snapshot.perceptualPrecision,
+        relaunch: relaunch
     )
 }

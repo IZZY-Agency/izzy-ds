@@ -15,10 +15,16 @@ export interface UnitReport {
   audits: string[]; // the audit types judged in full; [] when the unit stopped before or during the audit
   issues: Issue[];
   snapshot: 'compared' | 'recorded' | 'skipped';
+  launches: number; // of this unit: 1, up to 5 when iOS draws the state a hair apart from launch to launch; 0 = never launched
+  notes: string[]; // said in the component unit's detail: each text field whose target was judged through its marked container
 }
 export interface RunReport { version: 1; units: UnitReport[] }
 
-/** Written into every plan: the comparison is exact in pixels, with the perceptual tolerance of Task 7. */
+/**
+ * Written into every plan. No pixel may count as different, and a pixel counts when its colour is more than
+ * (1 - 0.98) * 100 = 2 deltaE away (Core Image's CILabDeltaE on the encoded values; swift-snapshot-testing 1.19.7,
+ * UIImage.swift, perceptuallyCompare). A smaller change of colour matches, on every launch alike.
+ */
 export const SNAPSHOT_PRECISION = 1;
 export const SNAPSHOT_PERCEPTUAL_PRECISION = 0.98;
 
@@ -43,6 +49,9 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     audits: z.array(z.string()),
     issues: z.array(z.strictObject({ rule: z.string(), message: z.string(), element: z.string() })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
+    // Absent from a kit copy installed before the two were added, which nothing stops from running: it launched a unit once.
+    launches: z.number().int().min(0).default(1),
+    notes: z.array(z.string()).default([]),
   })),
 });
 

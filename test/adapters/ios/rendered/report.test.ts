@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { configKey } from '../../../../src/adapters/ios/rendered/matrix.js';
 import { REPORT_UNIT, reportToResults, type PlannedUnit, type ReportContext } from '../../../../src/adapters/ios/rendered/report.js';
 import type { RunReport, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
+import { fingerprintAll, withAccepted } from '../../../../src/check/baseline.js';
 import { renderedUnitId } from '../../../../src/check/units.js';
 import type { RenderConfig } from '../../../../src/core/types.js';
 
@@ -13,7 +14,7 @@ const planned = (state: string, config = DEFAULT): PlannedUnit => ({ id: rendere
 const CTX: ReportContext = { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' } };
 // test input: report entries shaped as the Swift runner writes them (Fixtures/run-report.json)
 const ran = (u: PlannedUnit, over: Partial<UnitReport> = {}): UnitReport => ({
-  id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', ...over,
+  id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', launches: 1, notes: [], ...over,
 });
 const report = (...units: UnitReport[]): RunReport => ({ version: 1, units });
 const byId = (results: ReturnType<typeof reportToResults>) => new Map(results.map((r) => [r.unit, r]));
@@ -36,6 +37,20 @@ describe('reportToResults', () => {
       render: { component: 'Button', state: 'default', config: DEFAULT, element: 'staticText:low' },
     }]);
     expect(r.get(snap)!.outcome).toBe('pass');
+  });
+
+  it('the runner’s notes are the component unit’s detail, whatever its outcome, and never the snapshot unit’s', () => {
+    // test input: two notes shaped as the runner writes them
+    const notes = ['the 44 pt target of a was judged through its container b', 'test input: another'];
+    const text = notes.join('; ');
+    const at = (over: Partial<UnitReport>) => byId(reportToResults([u], report(ran(u, { notes, ...over })), null, CTX));
+    expect([at({}).get(u.id)!.outcome, at({}).get(u.id)!.detail, at({}).get(snap)!.detail]).toEqual(['pass', text, undefined]);
+    const failed = at({ issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'staticText:low' }] }).get(u.id)!;
+    expect([failed.outcome, failed.detail]).toEqual(['fail', text]);
+    const erred = at({ status: 'error', detail: 'test input: no canvas' });
+    expect([erred.get(u.id)!.outcome, erred.get(u.id)!.detail]).toEqual(['error', `test input: no canvas; ${text}`]);
+    expect(erred.get(snap)!.detail).toBe('test input: no canvas');
+    expect('detail' in at({ notes: [] }).get(u.id)!).toBe(false);
   });
 
   it('a snapshot issue fails only the #snapshot unit, with element and check "snapshot"', () => {
@@ -71,14 +86,98 @@ describe('reportToResults', () => {
     expect(reportToResults([u], null, 'the runner exited 65', CTX).every((x) => x.outcome === 'error')).toBe(true);
   });
 
-  it('status error (a gallery config not applied) is error on both units, whatever issues it carries', () => {
+  it('status error (a gallery config not applied) is error on both units', () => {
     const detail = 'gallery config not applied: expected a, got b';
-    const r = reportToResults([u], report(ran(u, { status: 'error', detail, audits: [], issues: [{ rule: 'ios/snapshot-mismatch', message: 'm', element: 'snapshot' }] })), null, CTX);
+    const r = reportToResults([u], report(ran(u, { status: 'error', detail, audits: [] })), null, CTX);
     expect(r.map((x) => [x.outcome, x.detail, x.findings.length])).toEqual([['error', detail, 0], ['error', detail, 0]]);
   });
 
+  it('an audit that failed keeps the error and attaches what the audit calls found', () => {
+    // test input: the contrast call found one issue and threw, the second call found one more
+    const detail = 'accessibility audit of contrast failed after 1 issue: test input';
+    const issues = [
+      { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' },
+      { rule: 'ios/a11y-hit-region', message: 'Hit area is too small', element: 'button:Close' },
+    ];
+    const r = byId(reportToResults([u], report(ran(u, { status: 'error', detail, audits: [], issues, snapshot: 'skipped' })), null, CTX));
+    const component = r.get(u.id)!;
+    expect([component.outcome, component.detail]).toEqual(['error', detail]);
+    expect(component.findings.map((f) => [f.rule, f.message, f.render?.element])).toEqual([
+      ['ios/a11y-contrast', 'Contrast failed', 'button:Send'], ['ios/a11y-hit-region', 'Hit area is too small', 'button:Close'],
+    ]);
+    expect(r.get(snap)).toMatchObject({ outcome: 'error', detail, findings: [] });
+  });
+
+  it("an error's snapshot issue goes to the #snapshot unit, and an issue with a rule of nobody's is named, not attached", () => {
+    const issues = [{ rule: 'ios/snapshot-mismatch', message: 'm', element: 'snapshot' }, { rule: 'web/x', message: 'm', element: 'e' }];
+    const r = byId(reportToResults([u], report(ran(u, { status: 'error', detail: 'could not be saved', issues })), null, CTX));
+    const detail = 'could not be saved; the runner reported an issue with rule "web/x", which is not an ios/ rule';
+    expect(r.get(u.id)).toMatchObject({ outcome: 'error', detail, findings: [] });
+    expect(r.get(snap)).toMatchObject({ outcome: 'error', detail });
+    expect(r.get(snap)!.findings.map((f) => f.rule)).toEqual(['ios/snapshot-mismatch']);
+  });
+
+  // review 2 finding 3: an element that no longer resolves is reported as "", `check` drops every finding of a unit in
+  // which two have one id, and a baseline refuses a finding without an element
+  describe('findings on elements that could not be named', () => {
+    const unnamed = (message: string, rule = 'ios/a11y-contrast') => ({ rule, message, element: '' });
+    const named = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' };
+    const failed: Partial<UnitReport> = { status: 'error', detail: 'accessibility audit of contrast failed after 3 issues: test input', audits: [], snapshot: 'skipped' };
+    const component = (issues: UnitReport['issues'], over: Partial<UnitReport> = {}) => byId(reportToResults([u], report(ran(u, { issues, ...over })), null, CTX)).get(u.id)!;
+    const said = (r: ReturnType<typeof component>) => r.findings.map((f) => [f.rule, f.render?.element, f.message]);
+    const printed = (r: ReturnType<typeof component>) => [...fingerprintAll(r.findings)].map(([f, p]) => ({ ...f, ...p, baselined: false }));
+
+    it('two of one rule are one finding that carries both messages, beside a named one, and the unit keeps its error', () => {
+      const r = component([unnamed('b'), named, unnamed('a')], failed);
+      expect([r.outcome, r.detail]).toEqual(['error', failed.detail]);
+      expect(said(r)).toEqual([['ios/a11y-contrast', '', '2 elements that could not be named: a; b'], ['ios/a11y-contrast', 'button:Send', 'Contrast failed']]);
+      expect(new Set(printed(r).map((f) => f.id)).size).toBe(2);
+      expect(said(component([unnamed('a'), named, unnamed('b')], failed))).toEqual(said(r)); // whatever order the audit raised them in
+    });
+
+    it('three of one rule and two of another are two findings', () => {
+      const r = component([unnamed('a'), unnamed('c', 'ios/a11y-trait'), unnamed('a'), unnamed('b'), unnamed('c', 'ios/a11y-trait')]);
+      expect(r.outcome).toBe('fail');
+      expect(said(r)).toEqual([['ios/a11y-contrast', '', '3 elements that could not be named: a; a; b'], ['ios/a11y-trait', '', '2 elements that could not be named: c; c']]);
+      expect(new Set(printed(r).map((f) => f.id)).size).toBe(2);
+    });
+
+    it('one alone is as the runner reported it', () => {
+      expect(said(component([unnamed('a'), named]))).toEqual([['ios/a11y-contrast', '', 'a'], ['ios/a11y-contrast', 'button:Send', 'Contrast failed']]);
+    });
+
+    it('a baseline accepts none of them, however many there were', () => {
+      const accept = (f: ReturnType<typeof printed>[number]) => () => withAccepted({ version: 1, entries: [] }, [f], 'test input: a reason', '2026-12-22');
+      for (const n of [1, 2, 3]) for (const f of printed(component(Array.from({ length: n }, () => unnamed('a'))))) expect(accept(f), `${n}`).toThrow(/names no element/);
+      expect(accept(printed(component([named]))[0]!)).not.toThrow();
+    });
+  });
+
+  // the same defect by another road: a name is not unique, so two buttons without identifier or label are both "button:"
+  it('two findings of one rule on elements of one name both stay in the unit, with the same ids on every reading', () => {
+    const small = (element: string, message = '20×20 pt is under 44×44 pt') => ({ rule: 'ios/target-size', message, element });
+    const issues = [small('button:'), small('button:'), { rule: 'ios/a11y-trait', message: 'm', element: 'button:' }];
+    const read = (of: typeof issues) => byId(reportToResults([u], report(ran(u, { issues: of })), null, CTX)).get(u.id)!;
+    const idsOf = (of: typeof issues) => [...fingerprintAll(read(of).findings).values()].map((f) => f.id);
+    expect([read(issues).outcome, read(issues).findings.map((f) => f.message)]).toEqual(['fail', issues.map((i) => i.message)]);
+    expect(new Set(idsOf(issues)).size).toBe(3);
+    expect(idsOf(issues)).toEqual(idsOf(issues));
+    // the first keeps its name, so the id of a name seen once is what it was; a name taken by an element of its own is passed over
+    expect(read(issues).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (2)', 'button:']);
+    expect(read([small('button:'), small('button:'), small('button: (2)')]).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (3)', 'button: (2)']);
+  });
+
+  it('the stopped unit names the launch it was in, before how the runner ended; at launch 0 there is none to name', () => {
+    const at = (launches: number, crash: string | null) =>
+      reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [], launches })), crash, CTX).map((r) => r.detail);
+    const crash = 'the runner timed out after 60 min';
+    expect(at(3, crash)).toEqual(Array(2).fill(`the runner stopped during this unit, in launch 3 (${crash})`));
+    expect(at(3, null)).toEqual(Array(2).fill('the runner stopped during this unit, in launch 3'));
+    expect(at(0, crash)).toEqual(Array(2).fill(`the runner stopped during this unit (${crash})`));
+  });
+
   it('the stopped unit adds how the runner ended', () => {
-    const r = reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [] })), 'the runner timed out after 60 min', CTX);
+    const r = reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [], launches: 0 })), 'the runner timed out after 60 min', CTX);
     expect(r[0]!.detail).toBe('the runner stopped during this unit (the runner timed out after 60 min)');
   });
 
@@ -91,6 +190,30 @@ describe('reportToResults', () => {
       unit: snap, scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], requires: 'ci-environment',
       detail: 'snapshots compare only on Xcode 27.0 with iPhone 17 iOS 27.0; this machine has Xcode 27.1',
     });
+  });
+
+  // the relaunch rule: a state iOS draws a hair apart from launch to launch says how many launches its picture took
+  it('a comparison says the launches it took when that is more than one, and from the fourth on what to do about it', () => {
+    const at = (launches: number) => byId(reportToResults([u], report(ran(u, { launches })), null, CTX)).get(snap)!;
+    expect(at(1)).toEqual({ unit: snap, scope: 'ios', stage: 'rendered', outcome: 'pass', findings: [] });
+    for (const n of [2, 3]) expect([at(n).outcome, at(n).detail, at(n).advice]).toEqual(['pass', `matched on launch ${n}`, undefined]);
+    for (const n of [4, 5]) {
+      expect([at(n).outcome, at(n).detail, at(n).advice]).toEqual(['pass', `matched on launch ${n}`, `matched on launch ${n}: the reference may show the less common rendering; record it again`]);
+    }
+  });
+
+  it('a failed comparison keeps its finding and says the launches it took', () => {
+    const issues = [{ rule: 'ios/snapshot-mismatch', message: 'test input: no match in 5 launches', element: 'snapshot' }];
+    const r = byId(reportToResults([u], report(ran(u, { launches: 5, issues })), null, CTX));
+    expect([r.get(snap)!.outcome, r.get(snap)!.detail, r.get(snap)!.findings.length]).toEqual(['fail', 'compared on 5 launches', 1]);
+    expect(r.get(snap)!.advice).toBeUndefined(); // the finding's message says it
+    expect(r.get(u.id)!.detail).toBeUndefined();
+  });
+
+  it('a recording names the state whose launches differed', () => {
+    const at = (launches: number) => byId(reportToResults([u], report(ran(u, { snapshot: 'recorded', launches })), null, { ...CTX, record: 'all' })).get(snap)!;
+    expect(at(2).detail).toBe('snapshot recorded; run again to compare');
+    expect([at(5).outcome, at(5).detail]).toEqual(['not-run', 'snapshot recorded: 5 launches drew it a hair apart, and the rendering seen most often was written; run again to compare']);
   });
 
   it('a snapshot answer that contradicts the plan is error, never a pass', () => {

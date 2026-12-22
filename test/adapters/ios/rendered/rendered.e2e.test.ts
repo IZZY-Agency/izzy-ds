@@ -107,9 +107,9 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
   const unit = (id: string) => units.find((u) => u.unit === id);
   const LIGHT = 'izzy,light,ltr,default,en';
 
-  it('answers every planned unit: the five sample states × nine configs, two units each, plus the tokens test', () => {
+  it('answers every planned unit: the six sample states × nine configs, two units each, plus the tokens test', () => {
     const rendered = units.filter((u) => u.unit.startsWith('ios:rendered:Sample/'));
-    expect(rendered, rendered.map((u) => u.unit).join(', ')).toHaveLength(5 * 9 * 2);
+    expect(rendered, rendered.map((u) => u.unit).join(', ')).toHaveLength(6 * 9 * 2);
     expect(unit('ios:rendered:tokens-test')?.outcome, about(unit('ios:rendered:tokens-test'))).toBe('pass');
     expect(units.filter((u) => !u.unit.startsWith('ios:rendered:Sample/') && u.unit !== 'ios:rendered:tokens-test')).toEqual([]);
   });
@@ -123,6 +123,20 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
     expect(failing.outcome, both).toBe('fail');
     expect(new Set(failing.findings.map((f) => f.rule)), both).toEqual(new Set(['ios/a11y-contrast', 'ios/target-size']));
     expect(failing.findings.every((f) => f.render?.config.appearance === 'light'), both).toBe(true);
+  });
+
+  // The owner's ruling on issue #152: a team-coloured, fixed-size bar item gets no contrast, text-size or 44 pt finding
+  // (what was accepted as lost); the bar's item without a description is still reported; the same label outside the
+  // bar is judged as usual: one contrast finding, not two.
+  it('a system bar: no contrast, text-size or target-size finding inside it, every other type and the content as usual', () => {
+    const u = unit(`ios:rendered:Sample/bar@${LIGHT}`)!;
+    const rules = u.findings.map((f) => f.rule);
+    expect(u.outcome, about(u)).toBe('fail');
+    expect(rules, about(u)).not.toContain('ios/target-size');
+    expect(rules, about(u)).not.toContain('ios/a11y-dynamic-type');
+    const contrast = u.findings.filter((f) => f.rule === 'ios/a11y-contrast');
+    expect(contrast.map((f) => f.render?.element), about(u)).toEqual(['button:test input: CONTACT US']);
+    expect(rules, about(u)).toContain('ios/a11y-sufficient-element-description');
   });
 
   it('the state with two canvases is an error, never a pass', () => {

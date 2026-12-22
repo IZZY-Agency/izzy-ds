@@ -46,7 +46,9 @@ private func fixture(_ name: String) throws -> Data {
                     IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "40×40 pt is under 44×44 pt", element: "ds.control.chip"),
                     IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input: audit message", element: "button:test input"),
                 ],
-                snapshot: "compared"
+                snapshot: "compared",
+                launches: 1,
+                notes: ["test input: a note"]
             ),
             UnitReport(
                 id: "ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl",
@@ -54,7 +56,8 @@ private func fixture(_ name: String) throws -> Data {
                 detail: "gallery config not applied: expected izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok, got izzy-ds.canvas|unknown-state",
                 audits: [],
                 issues: [],
-                snapshot: "skipped"
+                snapshot: "skipped",
+                launches: 1
             ),
         ])
         let encoded = try report.jsonData()
@@ -66,10 +69,10 @@ private func fixture(_ name: String) throws -> Data {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("izzy-ds-report-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("run/report.json").path
-        let first = RunReport(version: 1, units: [UnitReport(id: "a", status: "ran", detail: nil, audits: [], issues: [], snapshot: "skipped")])
+        let first = RunReport(version: 1, units: [UnitReport(id: "a", status: "ran", detail: nil, audits: [], issues: [], snapshot: "skipped", launches: 1)])
         try first.write(to: path)
         var second = first
-        second.units.append(UnitReport(id: "b", status: "error", detail: "test input", audits: [], issues: [], snapshot: "skipped"))
+        second.units.append(UnitReport(id: "b", status: "error", detail: "test input", audits: [], issues: [], snapshot: "skipped", launches: 1))
         try second.write(to: path)
         let replacedInode = try inode(path)
         try second.write(to: path)

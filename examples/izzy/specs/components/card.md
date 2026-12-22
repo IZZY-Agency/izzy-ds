@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Card
 status: stable
-platforms: [web]
-built-from: []
+platforms: [web, ios]
+built-from: [Button]
 tokens:
   web: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.link, color.text.muted, letter-spacing.label, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.surface, size.target.web, space.stack.xl, space.stack.xs, typography.label, typography.title]
+  ios: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.default, color.text.link, letter-spacing.nav, motion.duration.color, radius.surface, space.stack.xl, space.stack.xs, typography.body, typography.label, typography.title]
 states: [default, hover]
 a11y:
   role: article
-  min-target: { web: 24px }
+  min-target: { web: 24px, ios: 44pt }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Card.astro
+  ios: ios/IzzyExample/Components/DSCard.swift
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -29,7 +31,7 @@ An `<article>` with a `border.width.default` border of `color.border.divider` on
 - the number (`num`, e.g. 001) in `color.text.link`, `typography.label` at normal weight with `letter-spacing.nav`, marked `translate="no"`;
 - the title, a heading (`h3` by default, `h2` when the page asks), in `typography.title`;
 - the subtitle in `color.text.body`;
-- the link `accordion.viewDetails` in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction. The link's click area covers the card (a `::after` over the card), so the card's hover and its click target are the same area, except the subtitle: it sits above that area and stays selectable text. The focus ring stays on the link.
+- the link `accordion.viewDetails`, the site's `.btn-secondary`, so it looks like the secondary Button: the web card's link is its own rule with that look, and the iOS card draws it with the Button's own secondary style. It is in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction. The link's click area covers the card (a `::after` over the card), so the card's hover and its click target are the same area, except the subtitle: it sits above that area and stays selectable text. The focus ring stays on the link.
 
 ## Variants and states
 
@@ -42,13 +44,19 @@ The colour change takes `motion.duration.color` with `motion.easing.standard`; w
 
 Role `article`; its title is a heading, so the list reads as a sequence of headed items. The link's accessible name is its visible text followed by the title (`aria-label`, visible text first for WCAG 2.5.3), so twelve "VIEW DETAILS" links each name their service; the card uses no `id`, so a page can show one service twice. The link opens the service's own page on izzy.agency, `https://izzy.agency/<locale>/services/<slug>/`, with the locale's slug (the English one for the pseudo-locale). The link takes focus in document order and shows the global focus ring. It is at least 24px in each direction (`a11y.min-target`). Every text pair passes AA in both appearances (tokens/contrast.json).
 
+On iOS, the card is a container: VoiceOver reads the title, a heading, then the subtitle, then the link, as separate elements, and skips the number. The link is a SwiftUI `Link`, so it is announced as a link, and is named by its visible text alone (WCAG 2.5.3); the service's title is its value, read right after the name, so each of the twelve links is heard with its service. The web names the link with both; on iOS a label composed of two views needs iOS 18, and the app's floor is iOS 17. A tap anywhere on the card follows the link, except on the subtitle: its own box is outside the tap area, and it stays selectable text (a long press offers Copy). The link is at least `size.target.ios` in each direction, takes the focus (Full Keyboard Access, a pointer) and shows `color.focus.ring` outside it.
+
 ## Internationalisation
 
 The title and subtitle come from `src/content/services/{locale}.json` and the link text from `src/i18n/{locale}.json`; the number and the slug stay as the site has them in every locale. Text wraps; nothing truncates. In right-to-left the card's content starts on the right; nothing flips, since it has no icon, and its padding and borders are logical.
 
+On iOS, the title, the subtitle and the link text come from the app's String Catalog, filled from the same site files; the number is formatted with a fixed locale, so its digits are the same in every language. The link opens the service's page in the language the app runs in (French for French, English otherwise). At the largest accessibility text sizes a word wider than its line breaks inside the word, with no hyphen (SwiftUI's `Text` has no hyphenation on iOS 17). Words of about ten letters or more can, in either language. By their measured width these do: in French, "Automatisation" (card 004's title), "durcissement" (003 and 008), "Maintenance" (016) and "approximation." (012's subtitle); in English, "Automation" (004), "Engineering" (007) and "Maintenance" (016). The text stays whole and readable and nothing is clipped; the card keeps its `space.stack.xl` padding at every size.
+
 ## Platform mapping
 
 Web: an `<article>` with a heading and a native `<a>`.
+
+iOS: a SwiftUI `VStack` of the number, the title, the subtitle and a `Link`, named by its text with the title as its value, in an accessibility container. The link is the site's `.btn-secondary`, so it is drawn by the Button's secondary style (`DSButtonStyle`, Button spec): its tokens are the Button's, and its underline sits `space.inline.xs` (4pt) under the text, as the site's `padding: 0 0 4px` with its 1px line at the bottom; the card's own tap opens the same page, and the subtitle's box takes its own (empty) tap so that it stays outside. `hover` shows only with a pointer (the title and the link turn `color.text.link`); the colour change eases out over `motion.duration.color`, and is instant with Reduce Motion.
 
 ## Do's and don'ts
 

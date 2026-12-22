@@ -1,0 +1,353 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		458F23BBE005D781399D728D /* IzzyDSRunnerHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B196DD95F6CA517197F7D21 /* IzzyDSRunnerHostApp.swift */; };
+		7123A0DC277D0BD4599D8166 /* RunPlanUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5939EF48155867BA6C10D0C4 /* RunPlanUITests.swift */; };
+		F73964082B5D3F1C8FCD8091 /* IzzyDSUITestKit in Frameworks */ = {isa = PBXBuildFile; productRef = 13A2C34B71B5D22599481C16 /* IzzyDSUITestKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		F52DA2716ABD49DB9702BCB2 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5AAB2D12D72244690B4EB237 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B054E461025103A3F2D519B4;
+			remoteInfo = IzzyDSRunnerHost;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		4B196DD95F6CA517197F7D21 /* IzzyDSRunnerHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IzzyDSRunnerHostApp.swift; sourceTree = "<group>"; };
+		5939EF48155867BA6C10D0C4 /* RunPlanUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunPlanUITests.swift; sourceTree = "<group>"; };
+		A20B61B8CBE38BD389728BB5 /* IzzyDSRunnerHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IzzyDSRunnerHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A3FA23539E351982B52E3E62 /* IzzyDSRunnerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = IzzyDSRunnerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		2CCFE685AACA79AD028DAA70 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F73964082B5D3F1C8FCD8091 /* IzzyDSUITestKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E3A38AC26E727154BFF20F0A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		535BA3BF5C5B64FE6DE4E4E7 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20B61B8CBE38BD389728BB5 /* IzzyDSRunnerHost.app */,
+				A3FA23539E351982B52E3E62 /* IzzyDSRunnerUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A3B80B27B32209F624E1AC85 = {
+			isa = PBXGroup;
+			children = (
+				EDE1BA5C6C2314DD438616FE /* Host */,
+				E007D91D7625526CEE8427D8 /* UITests */,
+				535BA3BF5C5B64FE6DE4E4E7 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		E007D91D7625526CEE8427D8 /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				5939EF48155867BA6C10D0C4 /* RunPlanUITests.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		EDE1BA5C6C2314DD438616FE /* Host */ = {
+			isa = PBXGroup;
+			children = (
+				4B196DD95F6CA517197F7D21 /* IzzyDSRunnerHostApp.swift */,
+			);
+			path = Host;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A4B8A37ADAA7BE38F6F75DEF /* IzzyDSRunnerUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B7E93218C5B203EE88F057FC /* Build configuration list for PBXNativeTarget "IzzyDSRunnerUITests" */;
+			buildPhases = (
+				280828B48A5A2AB50C1D6711 /* Sources */,
+				2CCFE685AACA79AD028DAA70 /* Frameworks */,
+				7EBB377E21253D8D4BD3DB33 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				9FC5F31D8481F8C81AA9604E /* PBXTargetDependency */,
+			);
+			name = IzzyDSRunnerUITests;
+			packageProductDependencies = (
+				13A2C34B71B5D22599481C16 /* IzzyDSUITestKit */,
+			);
+			productName = IzzyDSRunnerUITests;
+			productReference = A3FA23539E351982B52E3E62 /* IzzyDSRunnerUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		B054E461025103A3F2D519B4 /* IzzyDSRunnerHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 59473897AA5500B18D876189 /* Build configuration list for PBXNativeTarget "IzzyDSRunnerHost" */;
+			buildPhases = (
+				761F6439DC6180DDF1842A72 /* Sources */,
+				E3A38AC26E727154BFF20F0A /* Frameworks */,
+				BDA18617DB4ADBC76AF68E8F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = IzzyDSRunnerHost;
+			productName = IzzyDSRunnerHost;
+			productReference = A20B61B8CBE38BD389728BB5 /* IzzyDSRunnerHost.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5AAB2D12D72244690B4EB237 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					A4B8A37ADAA7BE38F6F75DEF = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = B054E461025103A3F2D519B4;
+					};
+					B054E461025103A3F2D519B4 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+				};
+			};
+			buildConfigurationList = C7CC77879FF14822EEED5FB1 /* Build configuration list for PBXProject "IzzyDSRunnerHost" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A3B80B27B32209F624E1AC85;
+			packageReferences = (
+				3B659DEEBBD083E038BF166B /* XCLocalSwiftPackageReference ".." */,
+			);
+			productRefGroup = 535BA3BF5C5B64FE6DE4E4E7 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B054E461025103A3F2D519B4 /* IzzyDSRunnerHost */,
+				A4B8A37ADAA7BE38F6F75DEF /* IzzyDSRunnerUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		7EBB377E21253D8D4BD3DB33 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BDA18617DB4ADBC76AF68E8F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		280828B48A5A2AB50C1D6711 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7123A0DC277D0BD4599D8166 /* RunPlanUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		761F6439DC6180DDF1842A72 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				458F23BBE005D781399D728D /* IzzyDSRunnerHostApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		9FC5F31D8481F8C81AA9604E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B054E461025103A3F2D519B4 /* IzzyDSRunnerHost */;
+			targetProxy = F52DA2716ABD49DB9702BCB2 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		2080838A443E187587E5AC09 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "agency.izzy.izzy-ds.runner-host";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		2899A20897F17BA2BE9C9481 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "agency.izzy.izzy-ds.runner-uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TESTING_FRAMEWORK_MODULE_ALIAS_FLAGS = "";
+				TEST_TARGET_NAME = IzzyDSRunnerHost;
+			};
+			name = Debug;
+		};
+		72A3A4CDCDC0B4F917EB8C82 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		97A73562D1CF9A1FE6008221 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		C0497C2C4F5D55D849A786CE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "agency.izzy.izzy-ds.runner-uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TESTING_FRAMEWORK_MODULE_ALIAS_FLAGS = "";
+				TEST_TARGET_NAME = IzzyDSRunnerHost;
+			};
+			name = Release;
+		};
+		D102AF121D8DDD4D7BE81F5B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "agency.izzy.izzy-ds.runner-host";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		59473897AA5500B18D876189 /* Build configuration list for PBXNativeTarget "IzzyDSRunnerHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D102AF121D8DDD4D7BE81F5B /* Debug */,
+				2080838A443E187587E5AC09 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B7E93218C5B203EE88F057FC /* Build configuration list for PBXNativeTarget "IzzyDSRunnerUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2899A20897F17BA2BE9C9481 /* Debug */,
+				C0497C2C4F5D55D849A786CE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C7CC77879FF14822EEED5FB1 /* Build configuration list for PBXProject "IzzyDSRunnerHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				97A73562D1CF9A1FE6008221 /* Debug */,
+				72A3A4CDCDC0B4F917EB8C82 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		3B659DEEBBD083E038BF166B /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		13A2C34B71B5D22599481C16 /* IzzyDSUITestKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3B659DEEBBD083E038BF166B /* XCLocalSwiftPackageReference ".." */;
+			productName = IzzyDSUITestKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 5AAB2D12D72244690B4EB237 /* Project object */;
+}

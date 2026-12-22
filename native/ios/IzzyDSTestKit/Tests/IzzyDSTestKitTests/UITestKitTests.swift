@@ -5,8 +5,8 @@ import XCTest
 @testable import IzzyDSUITestKit
 
 // test input: every frame, identifier and label below is made up for the test.
-private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false) -> ElementInfo {
-    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl)
+private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false, markedContainer: MarkedContainer? = nil, inSystemBar: Bool = false) -> ElementInfo {
+    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl, markedContainer: markedContainer, inSystemBar: inSystemBar)
 }
 
 @Suite struct TargetSize {
@@ -63,6 +63,137 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
         let issues = targetSizeIssues([info(.button, 43.5, 44.333_333, id: "test-input")], minTarget: 44)
         #expect(issues.map(\.message) == ["43.5×44.33 pt is under 44×44 pt"])
     }
+
+    // The verdict uses the precision the message prints, so a size that prints as 44 passes and a failing one never
+    // prints as 44 (a real run reported "100.67×44 pt is under 44×44 pt").
+    @Test func aSizeJustUnderTheMinimumFailsAtTheMessagesPrecision() {
+        let issues = targetSizeIssues([info(.button, 100.67, 43.994, id: "test-input")], minTarget: 44)
+        #expect(issues.map(\.message) == ["100.67×43.99 pt is under 44×44 pt"])
+    }
+
+    @Test(arguments: [43.995, 43.999, 44.0])
+    func aSizeThatRoundsToTheMinimumPasses(height: Double) {
+        #expect(targetSizeIssues([info(.button, 100.67, CGFloat(height), id: "test-input")], minTarget: 44).isEmpty)
+    }
+
+    /// The minimum takes the same two decimals as the measurements, so a size exactly at it passes.
+    @Test func aSizeExactlyAtAMinimumWithMoreDecimalsPasses() {
+        #expect(targetSizeIssues([info(.button, 44.004, 44.004, id: "test-input")], minTarget: 44.004).isEmpty)
+        #expect(targetSizeIssues([info(.button, 44.13, 44.12, id: "test-input")], minTarget: 44.125).map(\.message) == ["44.13×44.12 pt is under 44.13×44.13 pt"])
+        #expect(targetSizeIssues([info(.button, 44.004, 43.99, id: "test-input")], minTarget: 44.004).map(\.message) == ["44×43.99 pt is under 44×44 pt"])
+    }
+}
+
+// A SwiftUI TextField's frame is its line of text, whatever frame it is given: a text-entry element inside a marked
+// `ds.control.` container is judged through that container, which is checked like any marked element. Only that field's
+// own target counts: the container is enabled, can be hit and holds no other text-entry element.
+@Suite struct MarkedTextEntry {
+    private func box(_ height: CGFloat = 44, enabled: Bool = true, entries: Int = 1) -> MarkedContainer {
+        MarkedContainer(identifier: "ds.control.test-input-field", frame: CGRect(x: 0, y: 0, width: 334, height: height), isEnabled: enabled, textEntries: entries)
+    }
+
+    @Test func aFieldJudgedThroughItsContainerIsSaid() {
+        var notes: [String] = [], asked: [MarkedContainer] = []
+        let issues = targetSizeIssues([info(.textField, 334, 22, label: "test input", markedContainer: box())], minTarget: 44,
+                                      isHittable: { asked.append($0); return true }, note: { notes.append($0) })
+        #expect(issues.isEmpty)
+        #expect(asked == [box()])
+        #expect(notes == ["the 44 pt target of textField:test input (334×22 pt) was judged through its container ds.control.test-input-field (334×44 pt)"])
+    }
+
+    @Test func aFieldInAContainerThatIsNotItsTargetIsJudgedItself() {
+        func judged(_ field: ElementInfo, hittable: Bool) -> [String] {
+            var notes: [String] = []
+            let issues = targetSizeIssues([field], minTarget: 44, isHittable: { _ in hittable }, note: { notes.append($0) })
+            return issues.map(\.element) + notes
+        }
+        let field = { info(.textField, 334, 22, id: "test-input", markedContainer: $0) }
+        #expect(judged(field(box()), hittable: false) == ["test-input"])
+        #expect(judged(field(box(enabled: false)), hittable: true) == ["test-input"])
+        #expect(judged(field(box(entries: 2)), hittable: true) == ["test-input"])
+        #expect(judged(info(.textField, 334, 22, id: "ds.control.test-input", markedContainer: box()), hittable: true) == ["ds.control.test-input"])
+    }
+
+    @Test func aFieldLargeEnoughItselfNeedsNoContainer() {
+        var asked = 0, notes: [String] = []
+        let issues = targetSizeIssues([info(.textField, 334, 44, markedContainer: box())], minTarget: 44,
+                                      isHittable: { _ in asked += 1; return true }, note: { notes.append($0) })
+        #expect(issues.isEmpty && notes.isEmpty && asked == 0)
+    }
+
+    // Fails closed: a caller that cannot say whether the container can be hit gets the field's own check.
+    @Test func withoutAnAnswerAboutTheContainerTheFieldIsJudgedItself() {
+        #expect(targetSizeIssues([info(.textField, 334, 22, id: "test-input", markedContainer: box())], minTarget: 44).map(\.element) == ["test-input"])
+    }
+
+    @Test(arguments: [XCUIElement.ElementType.textField, .secureTextField, .searchField])
+    func aFieldInALargeEnoughMarkedContainerPasses(type: XCUIElement.ElementType) {
+        let issues = targetSizeIssues([
+            info(.other, 334, 44, id: "ds.control.test-input-field"),
+            info(type, 334, 22, markedContainer: box()),
+        ], minTarget: 44, isHittable: { _ in true })
+        #expect(issues.isEmpty)
+    }
+
+    @Test func aTooSmallMarkedContainerIsReportedNotItsField() {
+        let issues = targetSizeIssues([
+            info(.other, 334, 30, id: "ds.control.test-input-field"),
+            info(.textField, 334, 22, markedContainer: box(30)),
+        ], minTarget: 44, isHittable: { _ in true })
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "334×30 pt is under 44×44 pt", element: "ds.control.test-input-field")])
+    }
+
+    @Test func anUnmarkedFieldIsJudgedByItsOwnFrame() {
+        let issues = targetSizeIssues([info(.textField, 334, 22, label: "test input")], minTarget: 44)
+        #expect(issues.map(\.element) == ["textField:test input"])
+    }
+
+    @Test func aButtonInAMarkedContainerIsStillChecked() {
+        let issues = targetSizeIssues([
+            info(.other, 334, 44, id: "ds.control.test-input-field"),
+            info(.button, 20, 20, id: "test-input-clear", markedContainer: box()),
+        ], minTarget: 44, isHittable: { _ in true })
+        #expect(issues.map(\.element) == ["test-input-clear"])
+    }
+}
+
+// WCAG 1.4.3 exempts an inactive control from the contrast minimum, as axe does on the web.
+@Suite struct DisabledControls {
+    @Test func aDisabledControlsContrastIssueIsDropped() {
+        #expect(!reportsAuditIssue(.contrast, elementEnabled: false, elementType: .button))
+    }
+
+    @Test func anEnabledControlsContrastIssueIsKept() {
+        #expect(reportsAuditIssue(.contrast, elementEnabled: true, elementType: .button))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.textClipped, .dynamicType, .hitRegion, .sufficientElementDescription])
+    func aDisabledControlsOtherIssuesAreKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: false, elementType: .button))
+    }
+}
+
+// A one-line text-entry element is a line whose content scrolls: Apple's "Text of this SwiftUI.UIKitTextField may be
+// clipped at larger Dynamic Type sizes" (Xcode 27.0, iOS 27.0) reports what such a field is, so it is dropped there.
+@Suite struct TextEntryElements {
+    @Test(arguments: [XCUIElement.ElementType.textField, .secureTextField, .searchField])
+    func aTextEntryElementsTextClippedIssueIsDropped(type: XCUIElement.ElementType) {
+        #expect(!reportsAuditIssue(.textClipped, elementEnabled: true, elementType: type))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.contrast, .dynamicType, .hitRegion, .sufficientElementDescription, .trait])
+    func aTextEntryElementsOtherIssuesAreKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: true, elementType: .textField))
+    }
+
+    @Test(arguments: [XCUIElement.ElementType.staticText, .button, .textView, .other])
+    func anotherElementsTextClippedIssueIsKept(type: XCUIElement.ElementType) {
+        #expect(reportsAuditIssue(.textClipped, elementEnabled: true, elementType: type))
+    }
+
+    @Test func anUnreadableElementsTextClippedIssueIsKept() {
+        #expect(reportsAuditIssue(.textClipped, elementEnabled: true, elementType: nil))
+    }
 }
 
 /// A test double for the snapshot tree `app.snapshot()` returns.
@@ -72,17 +203,18 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     let identifier: String
     let label: String
     let frame: CGRect
+    let isEnabled: Bool
     let children: [any XCUIElementSnapshot]
-    init(_ type: XCUIElement.ElementType, id: String = "", label: String = "", size: CGFloat = 20, _ children: [FakeSnapshot] = []) {
+    init(_ type: XCUIElement.ElementType, id: String = "", label: String = "", size: CGFloat = 20, at origin: CGPoint = .zero, enabled: Bool = true, _ children: [FakeSnapshot] = []) {
         self.elementType = type
         self.identifier = id
         self.label = label
-        self.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        self.frame = CGRect(origin: origin, size: CGSize(width: size, height: size))
+        self.isEnabled = enabled
         self.children = children
     }
     var value: Any? { nil }
     var title: String { "" }
-    var isEnabled: Bool { true }
     var horizontalSizeClass: XCUIElement.SizeClass { .unspecified }
     var verticalSizeClass: XCUIElement.SizeClass { .unspecified }
     var placeholderValue: String? { nil }
@@ -106,6 +238,58 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
         #expect(targetSizeIssues(infos, minTarget: 44).map(\.element) == ["test-input-c"])
     }
 
+    @Test @MainActor func marksTheDescendantsOfADsControlContainer() {
+        let tree = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.other, id: "ds.control.test-input-field", size: 44, [
+                FakeSnapshot(.other, id: "test-input-a", [FakeSnapshot(.textField, id: "test-input-b")]),
+            ]),
+            FakeSnapshot(.textField, id: "test-input-c"),
+        ])
+        let infos = elementInfos(tree)
+        let box = MarkedContainer(identifier: "ds.control.test-input-field", frame: CGRect(x: 0, y: 0, width: 44, height: 44), isEnabled: true, textEntries: 1)
+        #expect(infos.map(\.markedContainer) == [nil, nil, box, box, nil])
+        #expect(targetSizeIssues(infos, minTarget: 44, isHittable: { $0 == box }).map(\.element) == ["test-input-c"])
+    }
+
+    @Test @MainActor func theInnermostMarkedContainerCounts() {
+        let tree = FakeSnapshot(.other, id: "ds.control.test-input-form", size: 400, [
+            FakeSnapshot(.other, id: "ds.control.test-input-box", size: 30, enabled: false, [
+                FakeSnapshot(.other, [FakeSnapshot(.textField), FakeSnapshot(.secureTextField), FakeSnapshot(.searchField), FakeSnapshot(.button)]),
+            ]),
+            FakeSnapshot(.textField),
+        ])
+        let form = MarkedContainer(identifier: "ds.control.test-input-form", frame: CGRect(x: 0, y: 0, width: 400, height: 400), isEnabled: true, textEntries: 4)
+        let box = MarkedContainer(identifier: "ds.control.test-input-box", frame: CGRect(x: 0, y: 0, width: 30, height: 30), isEnabled: false, textEntries: 3)
+        #expect(elementInfos(tree).map(\.markedContainer) == [nil, form, box, box, box, box, box, form])
+    }
+
+    /// The live element asked whether it can be hit is the container itself, or there is no answer and the field's own
+    /// finding stays: a candidate that can't be read may be the container as well as the one that can.
+    @Test @MainActor func onlyTheOneCandidateThatIsTheContainerIsAsked() {
+        let id = "ds.control.test-input-field"
+        let tree = FakeSnapshot(.application, size: 400, [FakeSnapshot(.other, id: id, size: 50, [FakeSnapshot(.textField, id: "test-input")])])
+        func issues(_ candidates: [FakeSnapshot?]) -> [String] {
+            targetSizeIssues(elementInfos(tree), minTarget: 44, isHittable: { containerIndex($0, in: candidates) != nil }).map(\.element)
+        }
+        let same = FakeSnapshot(.other, id: id, size: 50), moved = FakeSnapshot(.other, id: id, size: 50, at: CGPoint(x: 0, y: 9))
+        #expect(issues([same]).isEmpty)
+        #expect(issues([moved, same]).isEmpty)
+        #expect(issues([nil, same]) == ["test-input"], "one can't be read")
+        #expect(issues([moved]) == ["test-input"], "another frame")
+        #expect(issues([FakeSnapshot(.other, id: "test-input-other", size: 50)]) == ["test-input"], "another identifier")
+        #expect(issues([FakeSnapshot(.other, id: id, size: 50, enabled: false)]) == ["test-input"], "another enabled state")
+        #expect(issues([same, same]) == ["test-input"], "two at the frame")
+        #expect(issues([]) == ["test-input"], "none")
+    }
+
+    @Test @MainActor func everyElementSaysItsWindow() {
+        let tree = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.window, size: 400, [FakeSnapshot(.other, [FakeSnapshot(.button)])]),
+            FakeSnapshot(.window, size: 400, [FakeSnapshot(.window, [FakeSnapshot(.button)]), FakeSnapshot(.toolbar)]),
+        ])
+        #expect(elementInfos(tree).map(\.window) == [nil, 0, 0, 0, 1, 2, 2, 1])
+    }
+
     @Test @MainActor func everySystemControlTypeExemptsItsDescendants() {
         let types: [XCUIElement.ElementType] = [.switch, .toggle, .slider, .stepper, .segmentedControl, .picker, .pickerWheel, .datePicker]
         for type in types {
@@ -113,6 +297,118 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
             #expect(elementInfos(tree).map(\.inSystemControl) == [false, true, true], "\(type.rawValue)")
         }
     }
+}
+
+// The owner's ruling on issue #152: system bars are the system's. izzy-ds reports none of the three (44 pt, text size,
+// contrast) for items inside a navigation bar, toolbar or tab bar. What is lost: a team's own colours on a bar item are
+// not contrast-checked in the rendered stage. Every other audit type is still reported there.
+@Suite struct SystemBars {
+    @Test @MainActor func marksTheDescendantsOfEveryBarTypeButNotTheBarItself() {
+        for type in [XCUIElement.ElementType.navigationBar, .toolbar, .tabBar] {
+            let tree = FakeSnapshot(.application, size: 400, [
+                FakeSnapshot(type, size: 44, [FakeSnapshot(.other, [FakeSnapshot(.button, id: "test-input-a")])]),
+                FakeSnapshot(.button, id: "test-input-b"),
+            ])
+            #expect(elementInfos(tree).map(\.inSystemBar) == [false, false, true, true, false], "\(type.rawValue)")
+        }
+    }
+
+    @Test func aSmallItemInsideABarHasNoTargetSizeIssue() {
+        #expect(targetSizeIssues([info(.button, 30, 30, id: "test-input", inSystemBar: true)], minTarget: 44).isEmpty)
+    }
+
+    @Test func aSmallItemOutsideABarStillHasItsTargetSizeIssue() {
+        #expect(targetSizeIssues([info(.button, 30, 30, id: "test-input")], minTarget: 44).map(\.element) == ["test-input"])
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.contrast, .dynamicType])
+    func contrastAndTextSizeIssuesInsideABarAreDropped(type: XCUIAccessibilityAuditType) {
+        #expect(!reportsAuditIssue(type, elementEnabled: true, elementType: .button, elementInSystemBar: true))
+    }
+
+    // What the owner accepted as lost: a bar item in a team's own colour, failing contrast, is not judged. Pinned here
+    // so that nobody later takes it for a bug.
+    @Test func aTeamColouredBarItemIsNotContrastJudged() {
+        #expect(!reportsAuditIssue(.contrast, elementEnabled: true, elementType: .button, elementInSystemBar: true))
+        #expect(!reportsAuditIssue(.contrast, elementEnabled: true, elementType: .staticText, elementInSystemBar: true))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.sufficientElementDescription, .hitRegion, .textClipped, .trait, .elementDetection])
+    func everyOtherAuditTypeInsideABarIsKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: true, elementType: .button, elementInSystemBar: true))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.contrast, .dynamicType])
+    func contrastAndTextSizeIssuesOutsideABarAreKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: true, elementType: .button, elementInSystemBar: false))
+    }
+
+    @Test @MainActor func anElementMatchedToOneNodeInsideABarIsInIt() {
+        let infos = elementInfos(barTree())
+        #expect(isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: infos))
+    }
+
+    @Test @MainActor func anElementMatchedToOneNodeOutsideABarIsNotInIt() {
+        let infos = elementInfos(barTree())
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: contentFrame, in: infos))
+    }
+
+    // Fails closed: an element that matches no node is reported as if outside a bar.
+    @Test @MainActor func anElementMatchingNoNodeIsNotInABar() {
+        let infos = elementInfos(barTree())
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: other", frame: barItemFrame, in: infos))
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: .zero, in: infos))
+        #expect(!isInSystemBar(.staticText, identifier: "", label: "test input: contact", frame: barItemFrame, in: infos))
+    }
+
+    // Fails closed: two nodes with the same type, identifier, label and frame, one in a bar and one outside it, can't
+    // be told apart, so the element is reported as if outside a bar.
+    @Test @MainActor func anElementMatchingTwoNodesOneOutsideABarIsNotInABar() {
+        let twin = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.navigationBar, size: 44, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)]),
+            FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin),
+        ])
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: elementInfos(twin)))
+    }
+
+    // Two items of one bar that cannot be told apart are no match either: the tuple must be unique.
+    @Test @MainActor func anElementMatchingTwoNodesInsideABarIsNotInABar() {
+        let item = { FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin) }
+        let twin = FakeSnapshot(.application, size: 400, [FakeSnapshot(.navigationBar, size: 44, [item(), item()])])
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: elementInfos(twin)))
+    }
+
+    // The bar must be in the application's own tree, whose root is the application.
+    @Test @MainActor func aBarOfATreeThatIsNotTheApplicationsDoesNotCount() {
+        let bar = FakeSnapshot(.navigationBar, size: 44, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)])
+        let matched = { isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: $0) }
+        #expect(!matched(elementInfos(FakeSnapshot(.window, size: 400, [bar]))))
+        #expect(!matched([]))
+        #expect(matched(elementInfos(FakeSnapshot(.application, size: 400, [bar]))))
+    }
+
+    // What is lost with it: XCUITest gives an element's type and not who drew it, so a container the app itself exposes
+    // as a toolbar or a tab bar is a bar for this rule. Pinned here so that nobody later takes it for a bug.
+    @Test(arguments: [XCUIElement.ElementType.toolbar, .tabBar])
+    @MainActor func aContainerTheAppExposesAsABarCountsAsOne(type: XCUIElement.ElementType) {
+        let tree = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.window, size: 400, [FakeSnapshot(.other, size: 300, [
+                FakeSnapshot(type, id: "test-input-own-bar", size: 60, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)]),
+            ])]),
+        ])
+        #expect(isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: elementInfos(tree)))
+    }
+
+    // An element named by type and label in a bar, and the same label in the content: the content's is judged as usual.
+    @MainActor private func barTree() -> FakeSnapshot {
+        FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.navigationBar, size: 44, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)]),
+            FakeSnapshot(.button, label: "test input: contact", at: contentFrame.origin),
+        ])
+    }
+
+    private let barItemFrame = CGRect(x: 300, y: 4, width: 20, height: 20)
+    private let contentFrame = CGRect(x: 16, y: 200, width: 20, height: 20)
 }
 
 @Suite struct AuditRuleNames {
