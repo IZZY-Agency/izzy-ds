@@ -32,6 +32,11 @@ struct Declaration {
     let environmentKey: String?
     /// The qualified names of the types around the declaration, innermost first, for resolving its type (L4).
     let lexicalTypes: [String]
+    /// The context file that declares it, as the request named it, and the line, for a finding to name it (#148).
+    let file: String
+    let line: Int
+    /// `private` or `fileprivate`, itself or through a type or extension around it: only its own file can see it.
+    let isFilePrivate: Bool
 }
 
 /// A parameter of a function or initializer, or a memberwise property.
@@ -89,8 +94,8 @@ struct FileDeclarations {
     fileprivate let enumCases: [String: Set<String>]
     fileprivate let superclasses: [String: (name: String, lexical: [String])]
 
-    init(_ tree: SourceFileSyntax) {
-        let collector = DeclarationCollector()
+    init(_ tree: SourceFileSyntax, path: String, converter: SourceLocationConverter) {
+        let collector = DeclarationCollector(path: path, converter: converter)
         collector.walk(tree)
         declarations = collector.declarations
         names = collector.declarationNames
@@ -188,10 +193,31 @@ struct NameTable {
         membersByOwner[type]?[name] ?? []
     }
 
-    /// True when `name` is declared, and only ever with one of `types` as its annotation.
-    func isDeclared(_ name: String, onlyAs types: Set<String>) -> Bool {
-        let found = declarations(of: name)
-        return !found.isEmpty && found.allSatisfy { $0.annotation.map(types.contains) ?? false }
+    /// The declarations a name or member chain used in `file` can refer to, for a rule that judges the name by them
+    /// (`Text(label)`, #148): scope-first, as `resolve` (locals and parameters in scope, the enclosing type's members,
+    /// globals, the members of the type a chain's prefix names), leaving out every declaration that can't be the one
+    /// meant: one `private` or `fileprivate` in another file, a local out of scope, and, for a bare name no scope
+    /// answers, a member of a context struct, enum, actor or class that is neither around the use nor a superclass of
+    /// one (a protocol's or an external type's extension may be inherited, so it stays). A chain whose prefix the
+    /// checker can't type keeps every visible member of the name. Empty when the name is declared nowhere it can see.
+    func referents(of expr: ExprSyntax, in file: String) -> [Declaration] {
+        let visible = { (declaration: Declaration) in !declaration.isFilePrivate || declaration.file == file }
+        let isChain: Bool
+        let name: String
+        if let reference = referencedName(expr, rawTypes: []), let resolved = resolve(expr, rawTypes: [], visible: visible) {
+            switch resolved.scopeKey {
+            case "none": return []
+            case "runtime", "members": break
+            default: return resolved.candidates
+            }
+            (name, isChain) = (reference.name, reference.isChain)
+        } else if let member = unwrapped(expr).as(MemberAccessExprSyntax.self), member.declName.argumentNames == nil {
+            // `rows[0].title`, `make().title`: a member of a value the checker can't type.
+            (name, isChain) = (bareName(member.declName.baseName.text), true)
+        } else {
+            return []
+        }
+        return (isChain ? membersByName[name] ?? [] : declarations(of: name)).filter(visible)
     }
 
     /// True when every function named `name` in `contextFiles` returns a view (ruling F11).
@@ -380,6 +406,12 @@ struct NameTable {
     /// value, a name declared nowhere) is runtime; otherwise it can reach only type members, never a local,
     /// parameter or global. Chains rooted in a raw type (`Color.red`) or `DS` aren't names: nil.
     func resolve(_ expr: ExprSyntax, rawTypes: Set<String>) -> Resolution? {
+        resolve(expr, rawTypes: rawTypes, visible: nil)
+    }
+
+    /// `resolve`, seeing only the declarations `visible` admits (`referents`, #148): a scope whose declarations it all
+    /// leaves out doesn't answer, and the by-name fallback keeps only those that can be the one meant.
+    private func resolve(_ expr: ExprSyntax, rawTypes: Set<String>, visible: ((Declaration) -> Bool)?) -> Resolution? {
         guard let reference = referencedName(expr, rawTypes: rawTypes), var chain = nameChain(expr) else { return nil }
         if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
         let name = reference.name
@@ -389,8 +421,10 @@ struct NameTable {
         guard byName[name] != nil else { return resolution([], "none") }
         let site = UseSite(Syntax(expr))
         if chain.count == 1 {
-            let (scoped, key) = bareCandidates(name, site)
-            return scoped.isEmpty ? resolution(declarations(of: name), "all") : resolution(scoped, key)
+            let (scoped, key) = bareCandidates(name, site, visible: visible)
+            guard scoped.isEmpty else { return resolution(scoped, key) }
+            guard let visible else { return resolution(declarations(of: name), "all") }
+            return resolution(declarations(of: name).filter { visible($0) && fallbackCanReach($0, site) }, "all")
         }
         switch prefixKind(Array(chain.dropLast()), site) {
         case .runtime:
@@ -398,24 +432,43 @@ struct NameTable {
         case .type(let type):
             // A member the type doesn't declare comes from an extension of an external protocol or type in
             // `contextFiles`, else it is inherited from the SDK and runtime (J1).
-            let members = memberCandidates(of: type, named: name)
+            let members = memberCandidates(of: type, named: name).filter { visible?($0) ?? true }
             return members.isEmpty ? resolution([], "runtime") : resolution(members, "member:\(type)")
         case .unknown:
-            return resolution(membersByName[name] ?? [], "members")
+            return resolution((membersByName[name] ?? []).filter { visible?($0) ?? true }, "members")
         }
     }
 
     /// Locals and parameters visible at the use, then the enclosing type's members, then globals.
-    private func bareCandidates(_ name: String, _ site: UseSite) -> (declarations: [Declaration], key: String) {
+    private func bareCandidates(_ name: String, _ site: UseSite, visible: ((Declaration) -> Bool)? = nil) -> (declarations: [Declaration], key: String) {
+        let keep = { (found: [Declaration]) in visible.map { found.filter($0) } ?? found }
         // The nearest scope that declares the name shadows the ones around it.
         if let locals = site.ancestors.lazy.compactMap({ self.localsByScope[$0]?[name] }).first {
             return (locals, "local:" + locals.map { String($0.id) }.joined(separator: ","))
         }
         if let type = site.enclosingType {
-            let members = inheritedMembers(of: type, named: name)
+            let members = keep(inheritedMembers(of: type, named: name))
             if !members.isEmpty { return (members, "member:\(type)") }
         }
-        return (globalsByName[name] ?? [], "global")
+        return (keep(globalsByName[name] ?? []), "global")
+    }
+
+    /// For a bare name no scope answers (#148): whether a declaration can still be the one meant. A local or parameter
+    /// can't (one in scope would have answered), nor a member of a context struct, enum, actor or class other than
+    /// the types around the use and their context superclasses, which a bare name can't reach. A global, and a member
+    /// of a protocol or of an external type's extension (which the enclosing type may inherit), can.
+    private func fallbackCanReach(_ declaration: Declaration, _ site: UseSite) -> Bool {
+        guard let owner = declaration.owner else { return declaration.isGlobal || declaration.scope == nil }
+        guard types.contains(owner) else { return true }
+        for type in site.lexicalTypes {
+            var current: String? = resolveType(type, lexical: site.lexicalTypes) ?? type
+            var seen: Set<String> = []
+            while let candidate = current, seen.insert(candidate).inserted {
+                if candidate == owner { return true }
+                current = superclass(of: candidate)
+            }
+        }
+        return false
     }
 
     /// A context type's own members named `name`, else those declared in extensions of types or protocols that
@@ -630,7 +683,7 @@ private extension Declaration {
     func offset(by offset: Int) -> Declaration {
         Declaration(id: id + offset, value: value, annotation: annotation, isView: isView, isVariable: isVariable,
                     owner: owner, scope: scope, isGlobal: isGlobal, inferredType: inferredType, environmentKey: environmentKey,
-                    lexicalTypes: lexicalTypes)
+                    lexicalTypes: lexicalTypes, file: file, line: line, isFilePrivate: isFilePrivate)
     }
 }
 
@@ -650,8 +703,14 @@ private final class DeclarationCollector: SyntaxVisitor {
     var types: Set<String> = []
     var enumCases: [String: Set<String>] = [:]
     var superclasses: [String: (name: String, lexical: [String])] = [:]
+    private let path: String
+    private let converter: SourceLocationConverter
 
-    init() { super.init(viewMode: .sourceAccurate) }
+    init(path: String, converter: SourceLocationConverter) {
+        self.path = path
+        self.converter = converter
+        super.init(viewMode: .sourceAccurate)
+    }
 
     @discardableResult
     private func add(_ name: String, at node: some SyntaxProtocol, _ value: DeclaredValue, _ type: TypeSyntax?,
@@ -664,7 +723,9 @@ private final class DeclarationCollector: SyntaxVisitor {
         declarations.append(Declaration(id: id, value: value, annotation: type.map(annotationName), isView: isView,
                                         isVariable: isVariable, owner: place.owner, scope: place.scope, isGlobal: place.isGlobal,
                                         inferredType: inferredType, environmentKey: environmentKey,
-                                        lexicalTypes: lexicalTypeNames(Syntax(node))))
+                                        lexicalTypes: lexicalTypeNames(Syntax(node)), file: path,
+                                        line: converter.location(for: node.positionAfterSkippingLeadingTrivia).line,
+                                        isFilePrivate: isFilePrivate(Syntax(node))))
         declarationNames.append(name)
         byNode[node.id] = id
         return id
@@ -826,6 +887,20 @@ private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifi
         current = ancestor.parent
     }
     return (nil, nil, false)
+}
+
+/// Whether a declaration, or a declaration or extension around it, is `private` or `fileprivate` (`private(set)` limits
+/// only the setter), so that no other file can refer to it (#148).
+private func isFilePrivate(_ node: Syntax) -> Bool {
+    var current: Syntax? = node
+    while let ancestor = current {
+        if let modifiers = ancestor.asProtocol((any WithModifiersSyntax).self)?.modifiers,
+           modifiers.contains(where: { ["private", "fileprivate"].contains($0.name.text) && $0.detail == nil }) {
+            return true
+        }
+        current = ancestor.parent
+    }
+    return false
 }
 
 /// `@Environment(T.self)` gives the type `T`; `@Environment(\.k)` the key `k` (J2).
