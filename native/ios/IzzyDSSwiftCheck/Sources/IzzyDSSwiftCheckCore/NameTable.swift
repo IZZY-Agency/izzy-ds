@@ -37,6 +37,10 @@ struct Declaration {
     let line: Int
     /// `private` or `fileprivate`, itself or through a type or extension around it: only its own file can see it.
     let isFilePrivate: Bool
+    /// For a local: where it can first be read (the end of the binding, parameter or pattern that declares it), and the
+    /// `guard`'s failure block that can't read it, for a `guard` binding (#148 review 1).
+    let visibleFrom: AbsolutePosition
+    let hiddenIn: SyntaxIdentifier?
 }
 
 /// A parameter of a function or initializer, or a memberwise property.
@@ -200,24 +204,47 @@ struct NameTable {
     /// answers, a member of a context struct, enum, actor or class that is neither around the use nor a superclass of
     /// one (a protocol's or an external type's extension may be inherited, so it stays). A chain whose prefix the
     /// checker can't type keeps every visible member of the name. Empty when the name is declared nowhere it can see.
-    func referents(of expr: ExprSyntax, in file: String) -> [Declaration] {
-        let visible = { (declaration: Declaration) in !declaration.isFilePrivate || declaration.file == file }
+    ///
+    /// Review fixes: a local answers only where Swift lets it be read (after its declaration, never in the failure block
+    /// of the `guard` that binds it); a bare name that no local or member of the type around it answers keeps, beside
+    /// the globals, every member it may inherit or reach (`fallbackCanReach`); every step of a receiver's lookup sees
+    /// only what `file` can; a projected value (`$title`) is not its wrapped value, so it has no referent here.
+    /// `isCertain` is false when the declarations are only those the name may refer to (by-name), so a finding says
+    /// "may refer to".
+    func referents(of expr: ExprSyntax, in file: String) -> (declarations: [Declaration], isCertain: Bool) {
+        if projectedRoot(expr) { return ([], true) }
+        let site = UseSite(Syntax(expr))
+        let position = expr.positionAfterSkippingLeadingTrivia
+        let visible = { (declaration: Declaration) -> Bool in
+            if declaration.isFilePrivate && declaration.file != file { return false }
+            guard declaration.owner == nil, !declaration.isGlobal, declaration.scope != nil, declaration.file == file else { return true }
+            if declaration.visibleFrom > position { return false }
+            return declaration.hiddenIn.map { !site.ancestors.contains($0) } ?? true
+        }
         let isChain: Bool
         let name: String
         if let reference = referencedName(expr, rawTypes: []), let resolved = resolve(expr, rawTypes: [], visible: visible) {
             switch resolved.scopeKey {
-            case "none": return []
+            case "none": return ([], true)
             case "runtime", "members": break
-            default: return resolved.candidates
+            case "all": return (resolved.candidates, false)
+            default: return (resolved.candidates, true)
             }
             (name, isChain) = (reference.name, reference.isChain)
         } else if let member = unwrapped(expr).as(MemberAccessExprSyntax.self), member.declName.argumentNames == nil {
             // `rows[0].title`, `make().title`: a member of a value the checker can't type.
             (name, isChain) = (bareName(member.declName.baseName.text), true)
         } else {
-            return []
+            return ([], true)
         }
-        return (isChain ? membersByName[name] ?? [] : declarations(of: name)).filter(visible)
+        return ((isChain ? membersByName[name] ?? [] : declarations(of: name)).filter(visible), false)
+    }
+
+    /// Whether a name chain starts with a projected value (`$title`, `$model.title`).
+    private func projectedRoot(_ expr: ExprSyntax) -> Bool {
+        var current = unwrapped(expr)
+        while let member = current.as(MemberAccessExprSyntax.self), let base = member.base { current = unwrapped(base) }
+        return current.as(DeclReferenceExprSyntax.self)?.baseName.text.hasPrefix("$") == true
     }
 
     /// True when every function named `name` in `contextFiles` returns a view (ruling F11).
@@ -424,15 +451,15 @@ struct NameTable {
             let (scoped, key) = bareCandidates(name, site, visible: visible)
             guard scoped.isEmpty else { return resolution(scoped, key) }
             guard let visible else { return resolution(declarations(of: name), "all") }
-            return resolution(declarations(of: name).filter { visible($0) && fallbackCanReach($0, site) }, "all")
+            return resolution(reachable(name, site, visible), "all")
         }
-        switch prefixKind(Array(chain.dropLast()), site) {
+        switch prefixKind(Array(chain.dropLast()), site, visible: visible) {
         case .runtime:
             return resolution([], "runtime")
         case .type(let type):
             // A member the type doesn't declare comes from an extension of an external protocol or type in
             // `contextFiles`, else it is inherited from the SDK and runtime (J1).
-            let members = memberCandidates(of: type, named: name).filter { visible?($0) ?? true }
+            let members = memberCandidates(of: type, named: name, visible: visible)
             return members.isEmpty ? resolution([], "runtime") : resolution(members, "member:\(type)")
         case .unknown:
             return resolution((membersByName[name] ?? []).filter { visible?($0) ?? true }, "members")
@@ -440,17 +467,27 @@ struct NameTable {
     }
 
     /// Locals and parameters visible at the use, then the enclosing type's members, then globals.
+    /// With `visible` (the string rule, #148): only what it admits, at each scope and each inheritance level, and no
+    /// global tier, since a global doesn't hide a member the type may inherit (review 2): the caller goes on to
+    /// `reachable`.
     private func bareCandidates(_ name: String, _ site: UseSite, visible: ((Declaration) -> Bool)? = nil) -> (declarations: [Declaration], key: String) {
         let keep = { (found: [Declaration]) in visible.map { found.filter($0) } ?? found }
         // The nearest scope that declares the name shadows the ones around it.
-        if let locals = site.ancestors.lazy.compactMap({ self.localsByScope[$0]?[name] }).first {
+        if let locals = site.ancestors.lazy.compactMap({ self.localsByScope[$0]?[name].map(keep) }).first(where: { !$0.isEmpty }) {
             return (locals, "local:" + locals.map { String($0.id) }.joined(separator: ","))
         }
         if let type = site.enclosingType {
-            let members = keep(inheritedMembers(of: type, named: name))
+            let members = inheritedMembers(of: type, named: name, visible: visible)
             if !members.isEmpty { return (members, "member:\(type)") }
         }
-        return (keep(globalsByName[name] ?? []), "global")
+        if visible != nil { return ([], "global") }
+        return (globalsByName[name] ?? [], "global")
+    }
+
+    /// For the string rule, a bare name no local or member of the type around it answers: every visible declaration
+    /// that can be the one meant, globals and members it may inherit or reach together (#148, review 2).
+    private func reachable(_ name: String, _ site: UseSite, _ visible: (Declaration) -> Bool) -> [Declaration] {
+        declarations(of: name).filter { visible($0) && fallbackCanReach($0, site) }
     }
 
     /// For a bare name no scope answers (#148): whether a declaration can still be the one meant. A local or parameter
@@ -473,18 +510,19 @@ struct NameTable {
 
     /// A context type's own members named `name`, else those declared in extensions of types or protocols that
     /// aren't declared in `contextFiles` (`extension View { var cardGap … }`), which it may inherit.
-    private func memberCandidates(of type: String, named name: String) -> [Declaration] {
-        let own = inheritedMembers(of: type, named: name)
+    private func memberCandidates(of type: String, named name: String, visible: ((Declaration) -> Bool)? = nil) -> [Declaration] {
+        let own = inheritedMembers(of: type, named: name, visible: visible)
         if !own.isEmpty { return own }
-        return (membersByName[name] ?? []).filter { $0.owner.map { !types.contains($0) } ?? false }
+        return (membersByName[name] ?? []).filter { ($0.owner.map { !types.contains($0) } ?? false) && (visible?($0) ?? true) }
     }
 
-    /// A type's members named `name`, else those of its superclasses declared in `contextFiles` (K2).
-    private func inheritedMembers(of type: String, named name: String) -> [Declaration] {
+    /// A type's members named `name`, else those of its superclasses declared in `contextFiles` (K2). With `visible`, a
+    /// level whose members it all leaves out doesn't answer (#148 review 3).
+    private func inheritedMembers(of type: String, named name: String, visible: ((Declaration) -> Bool)? = nil) -> [Declaration] {
         var current: String? = type
         var seen: Set<String> = []
         while let type = current, seen.insert(type).inserted {
-            let found = members(of: type, named: name)
+            let found = members(of: type, named: name).filter { visible?($0) ?? true }
             if !found.isEmpty { return found }
             current = superclass(of: type)
         }
@@ -532,7 +570,7 @@ struct NameTable {
     ///   lone capitalised name (`Color`), which names an external type.
     /// - A member of an external type is runtime.
     /// - A member a context type doesn't declare, nor an external extension, is inherited from the SDK: runtime.
-    private func walk(_ chain: [String], _ site: UseSite) -> ChainKind {
+    private func walk(_ chain: [String], _ site: UseSite, visible: ((Declaration) -> Bool)? = nil) -> ChainKind {
         guard let first = chain.first else { return .unknown }
         var current: String
         if first == "self" || first == "Self" {
@@ -548,7 +586,8 @@ struct NameTable {
         } else if let type = resolveType(first, at: site) {
             current = type
         } else {
-            let declarations = bareCandidates(first, site).declarations
+            var declarations = bareCandidates(first, site, visible: visible).declarations
+            if declarations.isEmpty, let visible { declarations = reachable(first, site, visible) }
             guard !declarations.isEmpty else {
                 return chain.count == 1 && first.first?.isUppercase == true ? .type(first, isContext: false) : .runtime
             }
@@ -562,7 +601,7 @@ struct NameTable {
             // A nested type (`Constants.Motion`, `Self.Metrics`) names the next type to look in (K1, L4).
             if let nested = nestedType(component, in: current, site) { current = nested; continue }
             if enumCases[current]?.contains(component) == true { continue }
-            let members = memberCandidates(of: current, named: component)
+            let members = memberCandidates(of: current, named: component, visible: visible)
             guard !members.isEmpty else { return .runtime }
             guard let type = commonType(members) else {
                 return members.allSatisfy(\.isRuntime) ? .runtime : .unknown
@@ -584,8 +623,8 @@ struct NameTable {
 
     /// What a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`, `proxy.size`) denotes for resolving
     /// its last member: a context type, a runtime value (an external type's members are), or unknown.
-    private func prefixKind(_ prefix: [String], _ site: UseSite) -> PrefixKind {
-        switch walk(prefix, site) {
+    private func prefixKind(_ prefix: [String], _ site: UseSite, visible: ((Declaration) -> Bool)? = nil) -> PrefixKind {
+        switch walk(prefix, site, visible: visible) {
         case .type(let type, true): .type(type)
         case .type(_, false), .runtime: .runtime
         case .unknown: .unknown
@@ -683,7 +722,8 @@ private extension Declaration {
     func offset(by offset: Int) -> Declaration {
         Declaration(id: id + offset, value: value, annotation: annotation, isView: isView, isVariable: isVariable,
                     owner: owner, scope: scope, isGlobal: isGlobal, inferredType: inferredType, environmentKey: environmentKey,
-                    lexicalTypes: lexicalTypes, file: file, line: line, isFilePrivate: isFilePrivate)
+                    lexicalTypes: lexicalTypes, file: file, line: line, isFilePrivate: isFilePrivate,
+                    visibleFrom: visibleFrom, hiddenIn: hiddenIn)
     }
 }
 
@@ -725,7 +765,8 @@ private final class DeclarationCollector: SyntaxVisitor {
                                         inferredType: inferredType, environmentKey: environmentKey,
                                         lexicalTypes: lexicalTypeNames(Syntax(node)), file: path,
                                         line: converter.location(for: node.positionAfterSkippingLeadingTrivia).line,
-                                        isFilePrivate: isFilePrivate(Syntax(node))))
+                                        isFilePrivate: isFilePrivate(Syntax(node)),
+                                        visibleFrom: node.endPositionBeforeTrailingTrivia, hiddenIn: guardFailureBlock(Syntax(node))))
         declarationNames.append(name)
         byNode[node.id] = id
         return id
@@ -887,6 +928,19 @@ private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifi
         current = ancestor.parent
     }
     return (nil, nil, false)
+}
+
+/// The failure block of the `guard` whose conditions declare `node`, which can't read what they bind (#148 review 1).
+private func guardFailureBlock(_ node: Syntax) -> SyntaxIdentifier? {
+    var child = node
+    while let ancestor = child.parent {
+        if let guardStmt = ancestor.as(GuardStmtSyntax.self) {
+            return Syntax(guardStmt.conditions).id == child.id ? guardStmt.body.id : nil
+        }
+        if ancestor.is(CodeBlockSyntax.self) || ancestor.is(ClosureExprSyntax.self) || ancestor.is(MemberBlockSyntax.self) { return nil }
+        child = ancestor
+    }
+    return nil
 }
 
 /// Whether a declaration, or a declaration or extension around it, is `private` or `fileprivate` (`private(set)` limits

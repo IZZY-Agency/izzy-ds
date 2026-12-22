@@ -30,7 +30,7 @@ private final class StringRuleVisitor: SyntaxVisitor {
             } else if node.arguments.count == 1, let only = node.firstUnlabeled, let why = unlocalized(only.expression) {
                 findings.append(context.source.finding("ios/text-unlocalized", at: node) { snippet in
                     "\"\(snippet)\" shows a string that isn't localised; use String(localized:), a LocalizedStringKey or a LocalizedStringResource (spec §7.3)"
-                        + (why.map { "; \($0.name) is judged by its declaration at \($0.declaration.file):\($0.declaration.line), which isn't typed LocalizedStringKey or LocalizedStringResource" } ?? "")
+                        + (why.map { "; \($0.name) \($0.isCertain ? "is judged by its declaration" : "may refer to the declaration") at \($0.declaration.file):\($0.declaration.line), which isn't typed LocalizedStringKey or LocalizedStringResource" } ?? "")
                 })
             }
         } else if let name, accessibilityStrings.contains(name), let argument = node.firstUnlabeled?.expression {
@@ -87,8 +87,9 @@ private final class StringRuleVisitor: SyntaxVisitor {
             return branches.lazy.compactMap { $0.flatMap { self.isLocalizedForm($0) ? nil : self.decidingDeclaration($0) } }.first
         }
         guard let name = finalName(expr) else { return nil }
-        let unsafe = context.names.referents(of: expr, in: context.source.path).filter { !isLocalizedDeclaration($0) }
-        return unsafe.min { ($0.file, $0.line) < ($1.file, $1.line) }.map { Unlocalized(name: name, declaration: $0) }
+        let referents = context.names.referents(of: expr, in: context.source.path)
+        let unsafe = referents.declarations.filter { !isLocalizedDeclaration($0) }
+        return unsafe.min { ($0.file, $0.line) < ($1.file, $1.line) }.map { Unlocalized(name: name, declaration: $0, isCertain: referents.isCertain) }
     }
 
     private func isLocalizedDeclaration(_ declaration: Declaration) -> Bool {
@@ -125,7 +126,7 @@ private final class StringRuleVisitor: SyntaxVisitor {
         }
         // A name: every declaration it can refer to must be localised (#148).
         if finalName(expr) != nil {
-            let referents = context.names.referents(of: expr, in: context.source.path)
+            let referents = context.names.referents(of: expr, in: context.source.path).declarations
             return !referents.isEmpty && referents.allSatisfy(isLocalizedDeclaration)
         }
         return false
@@ -136,6 +137,8 @@ private final class StringRuleVisitor: SyntaxVisitor {
 private struct Unlocalized {
     let name: String
     let declaration: Declaration
+    /// False when the checker couldn't resolve the name and the declaration is one it may refer to.
+    let isCertain: Bool
 }
 
 /// Whether an assigned value (a sequence's operands) is a string literal, or a ternary or concatenation

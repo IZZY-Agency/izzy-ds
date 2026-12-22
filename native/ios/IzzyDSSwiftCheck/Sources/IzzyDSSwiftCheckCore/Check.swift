@@ -17,7 +17,10 @@ import SwiftSyntax
 ///   out of scope, and, in the by-name fallback, a member of a context struct, enum, actor or class that is neither
 ///   around the use nor its superclass. Where the checker can't tell a type is unrelated (a protocol's or an external
 ///   type's extension, a member read through a value it can't type), the declaration still decides, and the finding
-///   names the one that did, by file and line.
+///   names the one that did, by file and line ("may refer to" when the name was judged by name, not resolved). A local
+///   answers only after its declaration and never in its own `guard`'s failure block; a global doesn't hide a member
+///   the type may inherit; a receiver is typed only through what the file can see; `$name` has no referent. Tuple
+///   fields, array elements and function-local types of one name are not typed (issue #150).
 /// - Calls resolve owner-first (L2, M4): a method called on a value or type declared in `contextFiles` is judged
 ///   by that type's function; a bare call inside a type, like a `self.` call, by the type's own or inherited
 ///   methods, then by the enclosing types', then by globals, never by another type's methods. A method on a
