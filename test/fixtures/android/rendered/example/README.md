@@ -50,6 +50,10 @@ identity is read from the JSON only. An identity (`component`, `state`, `matrixK
 must be well-formed Unicode without NUL; a file holding another is refused. The example result is
 `results/2dd75bcc82680353.json`: `Button`, `disabled`, `izzy.dark.rtl.largest.ar-XB`.
 
+Goldens keep readable names, `<component>/<state>/<matrixKey>.png`, since people look at them. So the kit refuses a
+component or state name that cannot be a folder's (other characters than letters, digits, `.`, `_` and `-`, or more than
+255 bytes) with an `error` in its result, and a JVM run whose names differ only in case stops with a message naming them.
+
 ## Run record (`module.json`)
 
 Written by the kit's plugin, from a task that runs before the tests in both run modes, at

@@ -20,6 +20,7 @@ import sergio.sastre.composable.preview.scanner.android.AndroidComposablePreview
 import sergio.sastre.composable.preview.scanner.android.AndroidPreviewInfo
 import sergio.sastre.composable.preview.scanner.core.preview.ComposablePreview
 import java.io.File
+import java.util.Locale
 
 /**
  * izzy-ds's JVM preview tester (Plan 6 Task 22), run by Roborazzi's generated preview tests in a JVM run of the rendered
@@ -174,11 +175,13 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
     internal companion object {
         private const val CANARY = "izzy_ds_pseudo_canary"
         private const val PREVIEW_ANNOTATION = "androidx.compose.ui.tooling.preview.Preview"
+        private const val MAX_SEGMENT = 255 // bytes; the names SEGMENT allows are ASCII, so characters too
         private val SEGMENT = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
 
         /**
          * The `@DsState` previews of the run's selection: a configuration of the matrix's selection rendered on the JVM,
-         * and a component of `izzyds.components` when it names any. Two previews of one unit stop the run.
+         * and a component of `izzyds.components` when it names any. Two previews of one unit stop the run, and so do two
+         * names that differ only in case.
          */
         private fun selectedPreviews(run: RunSettings, packages: List<String>, includePrivate: Boolean): List<ComposablePreview<AndroidPreviewInfo>> {
             val configs = run.configs()
@@ -194,6 +197,7 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             check(twice.isEmpty()) {
                 "izzy-ds: two previews render the same unit (component, state, configuration): ${twice.joinToString()}; give each @DsState one @DsMatrix preview"
             }
+            requireNamesApartWithoutCase(kept.map { unitOf(it) })
             return kept
         }
 
@@ -242,8 +246,23 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             }
         }
 
-        /** A component or state name becomes a folder of the goldens: one plain path segment. */
+        /**
+         * Component and state name folders of the goldens. Two that differ only in case are one folder on macOS and
+         * Windows and two on Linux, so a golden recorded on one is missing or another state's on the other.
+         */
+        private fun requireNamesApartWithoutCase(units: List<Triple<String, String, String>>) {
+            fun clashes(names: List<String>) = names.distinct().groupBy { it.lowercase(Locale.ROOT) }.values.filter { it.size > 1 }.map { it.sorted().joinToString() }
+            val clashes = clashes(units.map { it.first }).map { "component $it" } +
+                units.groupBy { it.first }.flatMap { (_, of) -> clashes(of.map { "${it.first}/${it.second}" }) }.map { "state $it" }
+            check(clashes.isEmpty()) {
+                "izzy-ds: names that differ only in case share a folder of the goldens on macOS and Windows: ${clashes.joinToString("; ")}; rename one of each"
+            }
+        }
+
+        /** A component or state name becomes a folder of the goldens: one plain path segment, no longer than a folder's name can be. */
         fun safeSegment(name: String) {
+            val bytes = name.toByteArray().size
+            require(bytes <= MAX_SEGMENT) { "izzy-ds: \"${name.take(40)}…\" can't name a folder of the goldens: it is $bytes bytes long, and a folder's name has at most $MAX_SEGMENT" }
             require(SEGMENT.matches(name) && name != "." && name != "..") { "izzy-ds: \"$name\" can't name a folder of the goldens; use letters, digits, '.', '_' and '-'" }
         }
 

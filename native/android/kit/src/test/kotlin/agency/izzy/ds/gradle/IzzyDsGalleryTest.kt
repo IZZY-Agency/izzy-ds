@@ -207,4 +207,29 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             assertTrue("$key: ${linkCheck(key)}", linkCheck(key).any { it.startsWith("WARNING") })
         }
     }
+
+    /** Component and state name folders of the goldens, which people look at: a name longer than a folder's can be is refused by name. */
+    @Test
+    fun aNameTooLongForAFolderIsRefusedAndTheLongestOneIsNot() {
+        val app = unitsApp("gallery-long-name")
+        val results = compare(app, "n1", "-Pizzyds.components=fixture-long").mapKeys { it.key.split('/')[1].length }
+        assertEquals(setOf(255, 256), results.keys)
+        assertTrue(results.getValue(255), "\"error\":null" in results.getValue(255) && "\"type\":\"added\"" in results.getValue(255))
+        assertTrue(results.getValue(256), "is 256 bytes long, and a folder's name has at most 255" in results.getValue(256))
+    }
+
+    /**
+     * Two names that differ only in case would share a folder of the goldens on macOS and Windows and not on Linux: the
+     * run stops and names them, for a component and for a state.
+     */
+    @Test
+    fun namesThatDifferOnlyInCaseStopTheRunAndAreNamed() {
+        val app = unitsApp("gallery-name-case")
+        fail(app, ":compareRoborazziDebug", "-Pizzyds.run=k1", "-Pizzyds.out=${File(app, "../out").canonicalPath}",
+            "-Pizzyds.components=fixture-case,fixture-Case,fixture-state-case")
+        val xml = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.kit.IzzyDsRunStartTest.xml").readText()
+        assertTrue(xml, "izzy-ds: names that differ only in case share a folder of the goldens on macOS and Windows: " in xml)
+        assertTrue(xml, "component fixture-Case, fixture-case" in xml)
+        assertTrue(xml, "state fixture-state-case/Hover, fixture-state-case/hover" in xml)
+    }
 }
