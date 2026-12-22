@@ -4,9 +4,13 @@ import agency.izzy.ds.generated.IzzyDsThemeBridge
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.view.View
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.LayoutDirection
 import com.github.takahirom.roborazzi.AndroidComposePreviewTester
 import com.github.takahirom.roborazzi.CaptureResult
 import com.github.takahirom.roborazzi.ComposePreviewTester
@@ -31,7 +35,8 @@ import java.util.Locale
  * generated `IzzyDsThemeBridge`; the preview's own `@Preview` gives the locale, the night mode and the font scale. For
  * each it writes one result in izzy-ds's format under `<izzyds.out>/<izzyds.run>/`: Roborazzi's verdict and a copy of the
  * capture, ATF's results when `izzyds.a11y` is `jvm`, whether a pseudo-locale applied, or the error that stopped it. A
- * unit that throws is written with its error and does not fail the test: izzy-ds judges the file.
+ * preview that takes a configuration's name and renders with other settings is refused with such an error. A unit that
+ * throws is written with its error and does not fail the test: izzy-ds judges the file.
  *
  * Roborazzi's `AndroidComposePreviewTester` is final, so this tester delegates to it and captures through its own
  * capturer. Roborazzi 1.77.0 creates the tester with no argument, once to list the previews and once per test.
@@ -106,10 +111,22 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             compareOptions = compare.copy(outputDirectoryPath = File(compare.outputDirectoryPath, "izzy-ds/${unit.component}/${unit.state}").path),
         )
         var view: View? = null
-        val afterCapture = object : RoborazziComposeCaptureOption {
-            override fun beforeCapture() = Unit
+        var seenSettings: Map<String, String>? = null
+        val wantedSettings = settingsOf(unit.config)
+        val aroundCapture = object : RoborazziComposeCaptureOption {
+            override fun beforeCapture() {
+                val seen = checkNotNull(seenSettings) { "izzy-ds: the preview's settings were not seen" }
+                val differs = wantedSettings.filter { (setting, wanted) -> seen[setting] != wanted }
+                check(differs.isEmpty()) {
+                    val key = unit.config.key
+                    val list = differs.entries.mapIndexed { i, (setting, wanted) -> "$setting ${seen[setting]} where ${if (i == 0) "$key has" else "it has"} $wanted" }
+                    "izzy-ds: ${parameter.preview.methodName} renders with ${list.joinToString()}; a preview named after a " +
+                        "configuration needs its settings: annotate it with @DsMatrix"
+                }
+            }
 
             override fun afterCapture() {
+                if (seenSettings != wantedSettings) return // refused before the capture
                 val root = checkNotNull(view) { "izzy-ds: the preview's view was not seen" }.rootView
                 unit.pseudoApplied = pseudoApplied(root.context, unit.config.config.locale)
                 if (run.a11y == "jvm") {
@@ -119,11 +136,16 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
                 }
             }
         }
-        val composeOptions = parameter.roborazziComposeOptions.builder().addOption(afterCapture).build()
+        val composeOptions = parameter.roborazziComposeOptions.builder().addOption(aroundCapture).build()
         val config = unit.config.config
         captureRoboImage(file = golden, roborazziOptions = options, roborazziComposeOptions = composeOptions) {
             val seen = LocalView.current
-            SideEffect { view = seen }
+            // What the preview renders with, read where it renders: its @Preview's settings as Roborazzi applied them.
+            val settings = settingsOf(LocalConfiguration.current, LocalLayoutDirection.current)
+            SideEffect {
+                view = seen
+                seenSettings = settings
+            }
             IzzyDsThemeBridge.Provide(config.brand, config.appearance) { parameter.preview() }
         }
     }
@@ -265,6 +287,20 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             require(bytes <= MAX_SEGMENT) { "izzy-ds: \"${name.take(40)}…\" can't name a folder of the goldens: it is $bytes bytes long, and a folder's name has at most $MAX_SEGMENT" }
             require(SEGMENT.matches(name) && name != "." && name != "..") { "izzy-ds: \"$name\" can't name a folder of the goldens; use letters, digits, '.', '_' and '-'" }
         }
+
+        /** The settings a preview must render with to be [config]: all of a configuration but what the theme bridge gives. */
+        private fun settingsOf(config: MatrixConfig): Map<String, String> = settings(
+            Locale.forLanguageTag(config.config.locale), config.config.direction, config.fontScale.toFloat(), config.night,
+        )
+
+        private fun settingsOf(seen: Configuration, direction: LayoutDirection): Map<String, String> = settings(
+            seen.locales[0], if (direction == LayoutDirection.Rtl) "rtl" else "ltr", seen.fontScale,
+            seen.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+        )
+
+        private fun settings(locale: Locale, direction: String, fontScale: Float, night: Boolean): Map<String, String> = mapOf(
+            "locale" to locale.toLanguageTag(), "direction" to direction, "font scale" to fontScale.toString(), "night mode" to if (night) "on" else "off",
+        )
 
         /** The app's gallery entries: the object the gallery activity's `izzyds.gallery` meta-data names. */
         fun galleryOf(app: Context): List<Pair<String, String>> {

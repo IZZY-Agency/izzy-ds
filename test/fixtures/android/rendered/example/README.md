@@ -93,7 +93,7 @@ the CLI. Unknown keys are refused.
 | `a11y[].element`, `message` | string | |
 | `a11y[].elementOrAncestorNotEnabled` | boolean | Required. Whether the element, or an ancestor of it in ATF's hierarchy, is not enabled; `false` for a result with no element (`none`). The kit records it beside the result as ATF gave it. |
 | `pseudoApplied` | boolean or `null` | Required to be `true` for `en-XA` and `ar-XB` keys. |
-| `error` | string or `null` | The throwable's text when rendering failed. |
+| `error` | string or `null` | The throwable's text when rendering failed, or why the kit refused the preview: a name that can't be a folder's, or a `@Preview` that takes a configuration's name and renders with another locale, direction, font scale or night mode. |
 
 Unknown keys are refused.
 

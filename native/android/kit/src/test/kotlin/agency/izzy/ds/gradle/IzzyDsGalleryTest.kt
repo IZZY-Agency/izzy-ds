@@ -232,4 +232,30 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertTrue(xml, "component fixture-Case, fixture-case" in xml)
         assertTrue(xml, "state fixture-state-case/Hover, fixture-state-case/hover" in xml)
     }
+
+    /**
+     * A preview whose name is a configuration's is that configuration only when it renders with its settings: one that
+     * differs is an error that names the preview and the setting, with no picture and no accessibility result.
+     */
+    @Test
+    fun aPreviewThatBorrowsAConfigurationsNameIsRefusedUnlessItHasItsSettings() {
+        val app = unitsApp("gallery-borrowed")
+        val results = compare(app, "b1", "-Pizzyds.tier=nightly", "-Pizzyds.components=fixture-borrowed,fixture-card")
+            .mapKeys { it.key.removePrefix("fixture-borrowed/") }
+        fun error(unit: String) = Regex("\"error\":(null|\"(?:[^\"\\\\]|\\\\.)*\")").find(results.getValue(unit))!!.groupValues[1]
+        assertEquals("null", error("same/izzy.dark.ltr.largest.en"))
+        assertEquals("a preview with no locale renders in English", "null", error("no-locale/izzy.light.ltr.default.en"))
+        for (own in listOf("fixture-card/default/izzy.light.ltr.default.fr", "fixture-card/default/izzy.dark.ltr.largest.en")) assertEquals("null", error(own))
+        val refused = mapOf(
+            "font-scale/izzy.dark.ltr.largest.en" to "FixtureBorrowedFontScale renders with font scale 1.0 where izzy.dark.ltr.largest.en has 2.0;",
+            "night-mode/izzy.dark.ltr.largest.en" to "FixtureBorrowedNightMode renders with night mode off where izzy.dark.ltr.largest.en has on;",
+            "locale/izzy.light.ltr.default.fr" to "FixtureBorrowedLocale renders with locale en where izzy.light.ltr.default.fr has fr;",
+            "direction/izzy.light.rtl.default.ar-XB" to
+                "FixtureBorrowedDirection renders with locale en where izzy.light.rtl.default.ar-XB has ar-XB, direction ltr where it has rtl;",
+        )
+        for ((unit, message) in refused) {
+            assertTrue("$unit: ${error(unit)}", message in error(unit))
+            assertTrue(unit, "\"screenshot\":null,\"a11y\":null" in results.getValue(unit))
+        }
+    }
 }
