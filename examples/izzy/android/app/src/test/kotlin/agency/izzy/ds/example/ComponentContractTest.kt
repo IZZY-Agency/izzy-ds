@@ -17,15 +17,26 @@ import agency.izzy.ds.tokens.DsSize
 import agency.izzy.ds.tokens.DsTheme
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.LayoutDirection
+import androidx.compose.ui.test.then
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -40,15 +51,19 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -178,6 +193,53 @@ class ComponentContractTest {
         compose.onNodeWithText(string(R.string.lang_option_en)).assertIsSelected()
         compose.onNodeWithText(string(R.string.lang_option_fr)).performClick()
         assertEquals(listOf("fr"), chosen)
+    }
+
+    /**
+     * The gallery's screen title beside the language switch, on bars of 320 and 360 dp: the word is never broken over two
+     * lines, and the switch stands beside the title where both fit on one line and on a row of its own below it where they
+     * don't, with both targets whole and inside the bar.
+     */
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h891dp")
+    fun theTopBarNeverBreaksATitlesWordAndKeepsBothTargetsAtTheLargeTextSizes() {
+        val titles = listOf(string(R.string.capabilities_section_label), "Expertises") // the label in English and in French
+        var title by mutableStateOf(titles[0])
+        var width by mutableStateOf(360.dp)
+        var fontScale by mutableStateOf(1f)
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        show {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(fontScale) then DeviceConfigurationOverride.LayoutDirection(direction)) {
+                Box(Modifier.width(width).testTag("bar")) { DsTopBar(title = title, language = "en", onLanguageChange = {}) }
+            }
+        }
+        for (w in listOf(360.dp, 320.dp)) for (d in LayoutDirection.entries) for (scale in listOf(1f, 1.3f, 1.5f, 2f)) for (t in titles) {
+            width = w
+            title = t
+            fontScale = scale
+            direction = d
+            compose.waitForIdle()
+            val at = "\"$t\" at $scale, $d, $w"
+            val heading = compose.onNodeWithText(t)
+            val lines = mutableListOf<TextLayoutResult>()
+            heading.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(lines)
+            assertEquals("$at: lines of the one-word title", 1, lines.single().lineCount)
+
+            val bar = compose.onNodeWithTag("bar").fetchSemanticsNode().boundsInRoot
+            val titleBox = heading.fetchSemanticsNode().boundsInRoot
+            val drawn = lines.single().getLineRight(0) - lines.single().getLineLeft(0)
+            assertTrue("$at: the title, $drawn wide, is inside its box $titleBox", drawn <= titleBox.width + 1f)
+            val boxes = listOf(R.string.lang_option_en, R.string.lang_option_fr).map { code ->
+                compose.onNodeWithText(string(code)).assertTargetIsAtLeast(DsSize.targetAndroid).fetchSemanticsNode().boundsInRoot
+            }
+            for (box in boxes) {
+                assertTrue("$at: a segment $box is inside the bar $bar, off its edges", box.left >= bar.left + 1f && box.right <= bar.right - 1f && box.bottom <= bar.bottom)
+                assertFalse("$at: a segment $box is over the title $titleBox", box.overlaps(titleBox))
+            }
+            val below = boxes.all { it.top >= titleBox.bottom }
+            if (scale == 1f && w == 360.dp) assertFalse("$at: the switch is beside the title", below)
+            if (scale == 2f) assertTrue("$at: the switch is on its own row", below)
+        }
     }
 
     @Test

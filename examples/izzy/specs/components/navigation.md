@@ -6,7 +6,7 @@ platforms: [web, android]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, space.stack.xs, typography.label]
-  android: [border.width.default, color.border.control, color.border.divider, color.focus.ring, color.surface.page, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, radius.control, size.target.android, space.page.gutter, typography.label, typography.title]
+  android: [border.width.default, color.border.control, color.border.divider, color.focus.ring, color.surface.page, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, radius.control, size.target.android, space.page.gutter, space.stack.xs, typography.label, typography.title]
 states: [default, focus]
 a11y:
   role: navigation
@@ -54,7 +54,7 @@ Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, n
 
 Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
 
-Android: a Material `TopAppBar` with the title and an EN/FR `SingleChoiceSegmentedButtonRow`, over a `border.width.default` divider of `color.border.divider`. The current language is `color.text.link` and underlined. There is no logo, no main links and no contact link, as on iOS. The `focus` state puts the focus ring on EN. The labels are `typography.label` at its token weight (700).
+Android: a Material `TopAppBar` with the title and an EN/FR `SingleChoiceSegmentedButtonRow`, over a `border.width.default` divider of `color.border.divider`. The current language is `color.text.link` and underlined. The language switch stands beside the title when both fit on one line; when they don't, as at the largest text sizes or on a narrow phone, it moves to a row of its own below the title (`space.stack.xs` between them), so no word of the title is broken and both segments keep their target. There is no logo, no main links and no contact link, as on iOS. The `focus` state puts the focus ring on EN. The labels are `typography.label` at its token weight (700).
 
 ## Do's and don'ts
 

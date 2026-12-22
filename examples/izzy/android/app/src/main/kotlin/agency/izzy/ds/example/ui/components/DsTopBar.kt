@@ -13,7 +13,10 @@ import agency.izzy.ds.tokens.DsTypography
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +31,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -37,7 +41,8 @@ import androidx.compose.ui.text.style.TextDecoration
 
 /**
  * The app's header (specs/components/navigation.md): a Material top app bar with the screen's [title], a heading, and
- * the site's language switch, EN and FR, as one single-choice segmented row. Each language is named by its visible
+ * the site's language switch, EN and FR, as one single-choice segmented row, which moves below the title when the two
+ * don't fit on one line. Each language is named by its visible
  * code (WCAG 2.5.3) and described by the site's own text ("Switch to English"), which TalkBack reads as the action
  * ("double tap to Switch to English"). [onLanguageChange] gets "en" or "fr"; the app sets its own locale with it.
  * [focusedLanguage] forces the focused look on one segment (the gallery's `focus` state).
@@ -58,45 +63,52 @@ fun DsTopBar(
     Column(modifier) {
         TopAppBar(
             title = {
-                Text(
-                    text = title,
-                    modifier = Modifier.semantics { heading() },
-                    style = DsTypography.title,
-                )
-            },
-            actions = {
-                SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = DsSpace.pageGutter)) {
-                    languages.forEachIndexed { index, option ->
-                        val own = remember { MutableInteractionSource() }
-                        val interactions = if (index == 0 && focusedLanguage != null) focusedLanguage else own
-                        val focused by interactions.collectIsFocusedAsState()
-                        val selected = option.code == language
-                        SegmentedButton(
-                            selected = selected,
-                            onClick = { onLanguageChange(option.code) },
-                            shape = SegmentedButtonDefaults.itemShape(index, languages.size, RoundedCornerShape(DsRadius.control)),
-                            modifier = Modifier
-                                .sizeIn(minWidth = DsSize.targetAndroid, minHeight = DsSize.targetAndroid)
-                                .dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
-                                .semantics { onClick(label = option.description, action = null) },
-                            colors = SegmentedButtonDefaults.colors(
-                                activeContainerColor = DsColor.surfacePage,
-                                activeContentColor = DsColor.textLink,
-                                activeBorderColor = DsColor.borderControl,
-                                inactiveContainerColor = DsColor.surfacePage,
-                                inactiveContentColor = DsColor.textMuted,
-                                inactiveBorderColor = DsColor.borderControl,
-                            ),
-                            border = BorderStroke(DsBorder.widthDefault, DsColor.borderControl),
-                            interactionSource = interactions,
-                            icon = {},
-                        ) {
-                            Text(
-                                text = option.label,
-                                style = DsTypography.label,
-                                letterSpacing = DsLetterSpacing.nav,
-                                textDecoration = if (selected) TextDecoration.Underline else TextDecoration.None,
-                            )
+                // One flow, not the bar's title and actions: the actions take their width first, and at the large text sizes
+                // that left the title too little for one word. The switch goes to a row of its own when both don't fit.
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = DsSpace.stackXs, end = DsSpace.pageGutter, bottom = DsSpace.stackXs),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(DsSpace.stackXs),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        modifier = Modifier.semantics { heading() },
+                        style = DsTypography.title,
+                    )
+                    SingleChoiceSegmentedButtonRow {
+                        languages.forEachIndexed { index, option ->
+                            val own = remember { MutableInteractionSource() }
+                            val interactions = if (index == 0 && focusedLanguage != null) focusedLanguage else own
+                            val focused by interactions.collectIsFocusedAsState()
+                            val selected = option.code == language
+                            SegmentedButton(
+                                selected = selected,
+                                onClick = { onLanguageChange(option.code) },
+                                shape = SegmentedButtonDefaults.itemShape(index, languages.size, RoundedCornerShape(DsRadius.control)),
+                                modifier = Modifier
+                                    .sizeIn(minWidth = DsSize.targetAndroid, minHeight = DsSize.targetAndroid)
+                                    .dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
+                                    .semantics { onClick(label = option.description, action = null) },
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = DsColor.surfacePage,
+                                    activeContentColor = DsColor.textLink,
+                                    activeBorderColor = DsColor.borderControl,
+                                    inactiveContainerColor = DsColor.surfacePage,
+                                    inactiveContentColor = DsColor.textMuted,
+                                    inactiveBorderColor = DsColor.borderControl,
+                                ),
+                                border = BorderStroke(DsBorder.widthDefault, DsColor.borderControl),
+                                interactionSource = interactions,
+                                icon = {},
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = DsTypography.label,
+                                    letterSpacing = DsLetterSpacing.nav,
+                                    textDecoration = if (selected) TextDecoration.Underline else TextDecoration.None,
+                                )
+                            }
                         }
                     }
                 }
@@ -104,7 +116,6 @@ fun DsTopBar(
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = DsColor.surfacePage,
                 titleContentColor = DsColor.textDefault,
-                actionIconContentColor = DsColor.textMuted,
             ),
         )
         HorizontalDivider(thickness = DsBorder.widthDefault, color = DsColor.borderDivider)
