@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.sp
 
 data class DsFonts(val jetBrainsMono: FontFamily, val spaceGrotesk: FontFamily)
 
+// izzy-ds: a Compose theme provides its values through CompositionLocals, as MaterialTheme does; this one is part of the generated DsTheme
+@Suppress("ComposeCompositionLocalUsage")
 val LocalDsFonts = staticCompositionLocalOf<DsFonts> { error("No DsFonts: build DsFonts from your app's own font resources (dsVariableFontFamily or dsStaticFontFamily, with DsFontWeights) and pass it as DsTheme(fonts = …) or provide it through LocalDsFonts") }
 
 // The weights each family is used at, for dsVariableFontFamily / dsStaticFontFamily.
@@ -53,6 +55,8 @@ class DsTypographyValues(
     val title: TextStyle,
 )
 
+// izzy-ds: a Compose theme provides its values through CompositionLocals, as MaterialTheme does; this one is part of the generated DsTheme
+@Suppress("ComposeCompositionLocalUsage")
 internal val LocalDsTypography = staticCompositionLocalOf<DsTypographyValues> { error("No DsTypographyValues provided: wrap the content in DsTheme { }") }
 
 object DsTypography {

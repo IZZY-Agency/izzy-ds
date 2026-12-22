@@ -21,4 +21,6 @@ import androidx.compose.ui.tooling.preview.Preview
 @Preview(name = "izzy.dark.ltr.default.en-XA", group = "izzy/dark", locale = "en-rXA", fontScale = 1f, uiMode = Configuration.UI_MODE_NIGHT_YES or Configuration.UI_MODE_TYPE_NORMAL)
 @Preview(name = "izzy.dark.ltr.default.fr", group = "izzy/dark", locale = "fr", fontScale = 1f, uiMode = Configuration.UI_MODE_NIGHT_YES or Configuration.UI_MODE_TYPE_NORMAL)
 @Preview(name = "izzy.dark.ltr.largest.fr", group = "izzy/dark", locale = "fr", fontScale = 2f, uiMode = Configuration.UI_MODE_NIGHT_YES or Configuration.UI_MODE_TYPE_NORMAL)
+// izzy-ds: DsMatrix is izzy-ds's public annotation name, which apps use; a lint's Previews-suffix naming convention is no reason to rename it
+@Suppress("ComposePreviewNaming")
 annotation class DsMatrix

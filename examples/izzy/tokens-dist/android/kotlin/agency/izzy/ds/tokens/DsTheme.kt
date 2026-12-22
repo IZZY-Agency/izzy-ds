@@ -38,6 +38,8 @@ class DsValues(
     val color: DsColorValues,
 )
 
+// izzy-ds: a Compose theme provides its values through CompositionLocals, as MaterialTheme does; this one is part of the generated DsTheme
+@Suppress("ComposeCompositionLocalUsage")
 internal val LocalDsValues = staticCompositionLocalOf<DsValues> { error("No DsValues provided: wrap the content in DsTheme { }") }
 
 internal val DsValuesIzzyLight = DsValues(
@@ -115,6 +117,8 @@ enum class DsAppearance(val id: String) {
 
 class DsRenderOverride(val brand: DsBrand?, val appearance: DsAppearance?)
 
+// izzy-ds: a Compose theme provides its values through CompositionLocals, as MaterialTheme does; this one is part of the generated DsTheme
+@Suppress("ComposeCompositionLocalUsage")
 val LocalDsRenderOverride = staticCompositionLocalOf<DsRenderOverride?> { null }
 
 @Composable

@@ -22,13 +22,13 @@
     "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsBorder.kt": "sha256:94aa026be4d1f14c52ea4858193085f42ca29fa1466e186cbd42015d643a79e2",
     "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsFocus.kt": "sha256:45d43f7ec8ef246f11938ab116de0478d2d41d29fce4b9009354125861896016",
     "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsLetterSpacing.kt": "sha256:9faaf7bee5433b1aef389cd0f70639901ae9694aaa7331745e7f3aad94144625",
-    "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMaterialTheme.kt": "sha256:6cbaac4dbf49c89140988ce082df79ed92545b1f9a816c5737c833f00017ba74",
-    "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMatrix.kt": "sha256:78de44d18860839056d88ba89cb61d631654aa0cefb49f8a1cfb30f843cbe612",
+    "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMaterialTheme.kt": "sha256:4407565e2afb853ae5e63da717a8beac693027f7b3676eeb289bfd8a2f871b6c",
+    "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMatrix.kt": "sha256:a3049805606937593aaf140e98e9c481860d304f9058867b9a05c83c8ef86213",
     "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMotion.kt": "sha256:1ce8e08864a006a3ce8e26b85ca56c291fdb02d7a62845c75cb9b576964bd1a7",
     "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsRadius.kt": "sha256:d3cb18b521a4b405e4fb61526433810b14fa8056246af610142730da3ed4d7e7",
     "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsSize.kt": "sha256:83e1da2e345500bcdcb3a15bc263c2551dc5e792c322f121585b3f3b085deb95",
     "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsSpace.kt": "sha256:1ed1de1b5add5f473d92fb812df5f47b87cb21a12a36087769af85f87ffa4da0",
-    "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsTheme.kt": "sha256:9dd8db4e83b7d2cea3e3436236fc4498628ffc9e8a0a51c6b3800a421ff39566",
+    "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsTheme.kt": "sha256:f7e465f650ab132178cdf544832381c33dff4e04a7f747317ab866005aee8341",
     "tokens-dist/css/aliases.css": "sha256:5ad09673ddb7df372c887fa02ba16956bd54060ed4e1c51f56e79b0bb9427d35",
     "tokens-dist/css/themes.json": "sha256:1056d378d47126e0c42128eca3231a0b9b7ca2e1c91a8f7fdf588510efd510dc",
     "tokens-dist/css/tokens.css": "sha256:623b3633df6407ff8ab028e54cdef7d4e41c6c276ecec60a8e0fd2c8ba26ec5d",
@@ -44,9 +44,9 @@
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:1ed8b7f5aa983c210a4e7e4a17832d1ed56cc96c4ebd13c916941a69b3e5d756",
+  "inputsDigest": "sha256:d76513d6c5b614d97e0ec0c98cfe6511457e2e6bc21ad90fff49ca11ceaf660c",
   "kit": "0.0.0",
-  "sourceCommit": "94ebc7590ae3a89fa6bd97c0960348d5898b743e",
+  "sourceCommit": "93b1067b1fe0234493b66d1955cee650ce6078d1",
   "tools": {
     "style-dictionary": "5.7.1"
   },
