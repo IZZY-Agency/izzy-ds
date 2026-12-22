@@ -45,9 +45,11 @@ export function snapshotUnitId(u: PlannedUnit): string {
  * two such elements apart, or knows one again on the next run, so those of one rule are one finding that says how many
  * there were and every message, sorted. It keeps the empty element, by which a baseline refuses it; and as `check` drops
  * every finding of a unit in which two have one id, it is one and not several.
+ *
+ * Two elements can have one name (buttons without identifier or label are all `button:`): `distinctNames`.
  */
 function componentFindings(u: PlannedUnit, issues: Issue[]): Finding[] {
-  const own = issues.filter((i) => !isSnap(i));
+  const own = distinctNames(issues.filter((i) => !isSnap(i)));
   const unnamed = (rule: string) => own.filter((i) => i.element === '' && i.rule === rule);
   return own.flatMap((i) => {
     if (i.element !== '') return [finding(u, i, false)];
@@ -55,6 +57,25 @@ function componentFindings(u: PlannedUnit, issues: Issue[]): Finding[] {
     if (all[0] !== i) return []; // said with the first
     if (all.length === 1) return [finding(u, i, false)];
     return [finding(u, { ...i, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, false)];
+  });
+}
+
+/**
+ * The issues, in which the second and later of one rule on elements of one name carry their number among them: the name
+ * is `button: (2)`. The report has no frame, so its order counts: a target size's is the element tree's, depth first,
+ * the same on every run of an unchanged screen; an audit's is the one XCTest raised the issues in, taken to be as steady
+ * but not measured. A name that another issue of the rule has itself is passed over.
+ */
+function distinctNames(issues: Issue[]): Issue[] {
+  const key = (rule: string, element: string) => JSON.stringify([rule, element]);
+  const reported = new Set(issues.map((i) => key(i.rule, i.element)));
+  const used = new Set<string>();
+  return issues.map((i) => {
+    let element = i.element;
+    if (element === '') return i;
+    for (let n = 2; used.has(key(i.rule, element)) || (element !== i.element && reported.has(key(i.rule, element))); n += 1) element = `${i.element} (${n})`;
+    used.add(key(i.rule, element));
+    return element === i.element ? i : { ...i, element };
   });
 }
 

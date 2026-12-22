@@ -153,6 +153,20 @@ describe('reportToResults', () => {
     });
   });
 
+  // the same defect by another road: a name is not unique, so two buttons without identifier or label are both "button:"
+  it('two findings of one rule on elements of one name both stay in the unit, with the same ids on every reading', () => {
+    const small = (element: string, message = '20×20 pt is under 44×44 pt') => ({ rule: 'ios/target-size', message, element });
+    const issues = [small('button:'), small('button:'), { rule: 'ios/a11y-trait', message: 'm', element: 'button:' }];
+    const read = (of: typeof issues) => byId(reportToResults([u], report(ran(u, { issues: of })), null, CTX)).get(u.id)!;
+    const idsOf = (of: typeof issues) => [...fingerprintAll(read(of).findings).values()].map((f) => f.id);
+    expect([read(issues).outcome, read(issues).findings.map((f) => f.message)]).toEqual(['fail', issues.map((i) => i.message)]);
+    expect(new Set(idsOf(issues)).size).toBe(3);
+    expect(idsOf(issues)).toEqual(idsOf(issues));
+    // the first keeps its name, so the id of a name seen once is what it was; a name taken by an element of its own is passed over
+    expect(read(issues).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (2)', 'button:']);
+    expect(read([small('button:'), small('button:'), small('button: (2)')]).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (3)', 'button: (2)']);
+  });
+
   it('the stopped unit names the launch it was in, before how the runner ended; at launch 0 there is none to name', () => {
     const at = (launches: number, crash: string | null) =>
       reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [], launches })), crash, CTX).map((r) => r.detail);
