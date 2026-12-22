@@ -58,13 +58,20 @@ export interface InForce {
   exception: RenderedException;
 }
 
-/** The printed form of a configuration, as `check` prints it after '@'. */
-export const configKey = (c: RenderConfig): string => [c.brand, c.appearance, c.direction, c.textSize, c.locale].join(',');
+// The five fields of a configuration selector, in the order `check` prints them after '@'.
+const CONFIG_FIELDS = ['brand', 'appearance', 'direction', 'textSize', 'locale'] as const;
 
+/**
+ * Whether one of `e`'s selectors covers `c`. Each selector field is compared with its named RenderConfig field, literally
+ * and case-sensitively, or `*`: never through a joined string, where a comma inside an actual value (a locale `en,GB`)
+ * would shift or split the fields. A selector has five comma-free fields (the spec parser refuses any other).
+ */
 function selectsConfig(e: RenderedException, c: RenderConfig): boolean {
   if (e.configurations === 'all') return true;
-  const actual = configKey(c).split(',');
-  return e.configurations.some((sel) => sel.split(',').every((field, i) => field === '*' || field === actual[i]));
+  return e.configurations.some((sel) => {
+    const fields = sel.split(',');
+    return fields.length === CONFIG_FIELDS.length && CONFIG_FIELDS.every((k, i) => fields[i] === '*' || fields[i] === c[k]);
+  });
 }
 
 /** Whether `e` (in `spec`) covers `f`: a rendered finding of its rule, platform, component, a listed state, config and element. */

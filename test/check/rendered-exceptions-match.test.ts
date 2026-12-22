@@ -1,0 +1,48 @@
+// Matching a rendered exception's configuration selector against a finding's configuration (issue #160, review
+// finding 2): the selector's five fields are compared with the five named RenderConfig fields, never through a joined
+// string. Every spec, exception and finding here is a test input.
+import { describe, expect, it } from 'vitest';
+import type { RenderedException, Spec } from '../../src/core/seams.js';
+import type { Finding, RenderConfig } from '../../src/core/types.js';
+import { covers } from '../../src/check/rendered-exceptions.js';
+
+const spec = { name: 'Button', file: 'specs/components/Button.md' } as Spec; // test input: covers reads name only
+
+const exception = (configurations: RenderedException['configurations']): RenderedException => ({
+  platform: 'web', rule: 'web/axe/color-contrast', states: ['disabled'], configurations, elements: 'all',
+  reason: 'test input: why', evidence: ['https://example.com/test-input'],
+});
+
+const finding = (config: RenderConfig): Finding => ({
+  rule: 'web/axe/color-contrast', scope: 'web', stage: 'rendered', message: 'test input',
+  render: { component: 'Button', state: 'disabled', config, element: 'button' },
+});
+
+const base: RenderConfig = { brand: 'default', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
+
+describe('rendered exception configuration selector', () => {
+  it('a comma in the actual last field never matches a literal selector field', () => {
+    expect(covers(spec, exception(['*,*,*,*,en']), finding({ ...base, locale: 'en,GB' }))).toBe(false);
+  });
+
+  it('a comma in the actual first field never shifts the later fields', () => {
+    // joined, 'd,light,ltr,ltr,default,en' would read brand d, appearance light, direction ltr: every field shifts one place
+    const shifted = finding({ ...base, brand: 'd,light', appearance: 'ltr' });
+    expect(covers(spec, exception(['d,light,ltr,*,*']), shifted)).toBe(false);
+    expect(covers(spec, exception(['d,light,ltr,default,en']), finding({ ...base, brand: 'd' }))).toBe(true);
+  });
+
+  it('a wildcard covers a field whose value holds a comma', () => {
+    expect(covers(spec, exception(['*,light,ltr,default,en']), finding({ ...base, brand: 'a,b' }))).toBe(true);
+    expect(covers(spec, exception(['default,light,ltr,default,*']), finding({ ...base, locale: 'en,GB' }))).toBe(true);
+  });
+
+  it('literal fields compare case-sensitively', () => {
+    expect(covers(spec, exception(['default,Light,ltr,default,en']), finding(base))).toBe(false);
+    expect(covers(spec, exception(['default,light,ltr,default,en']), finding(base))).toBe(true);
+  });
+
+  it('all covers every configuration', () => {
+    expect(covers(spec, exception('all'), finding({ ...base, locale: 'en,GB' }))).toBe(true);
+  });
+});
