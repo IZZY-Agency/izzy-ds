@@ -9,13 +9,19 @@ public struct ElementInfo: Sendable, Equatable {
     public let frame: CGRect
     /// True when an ancestor is a stock system control whose hit area the system manages.
     public let inSystemControl: Bool
+    /// True when an ancestor's identifier starts with `ds.control.`: a container the app marks as the control's target.
+    public let inMarkedControl: Bool
 
-    public init(elementType: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, inSystemControl: Bool) {
+    public init(
+        elementType: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, inSystemControl: Bool,
+        inMarkedControl: Bool = false
+    ) {
         self.elementType = elementType
         self.identifier = identifier
         self.label = label
         self.frame = frame
         self.inSystemControl = inSystemControl
+        self.inMarkedControl = inMarkedControl
     }
 }
 
@@ -24,24 +30,27 @@ let systemControlTypes: Set<XCUIElement.ElementType> = [
     .switch, .toggle, .slider, .stepper, .segmentedControl, .picker, .pickerWheel, .datePicker,
 ]
 
-/// Depth-first flatten of a snapshot tree, root first, marking the descendants of system controls.
+/// Depth-first flatten of a snapshot tree, root first, marking the descendants of system controls and of
+/// `ds.control.` containers.
 @MainActor
 public func elementInfos(_ root: any XCUIElementSnapshot) -> [ElementInfo] {
     var out: [ElementInfo] = []
-    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool) {
+    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool, inMarkedControl: Bool) {
         out.append(ElementInfo(
             elementType: node.elementType,
             identifier: node.identifier,
             label: node.label,
             frame: node.frame,
-            inSystemControl: inSystemControl
+            inSystemControl: inSystemControl,
+            inMarkedControl: inMarkedControl
         ))
-        let below = inSystemControl || systemControlTypes.contains(node.elementType)
+        let belowSystem = inSystemControl || systemControlTypes.contains(node.elementType)
+        let belowMarked = inMarkedControl || node.identifier.hasPrefix(markedControlPrefix)
         for child in node.children {
-            visit(child, inSystemControl: below)
+            visit(child, inSystemControl: belowSystem, inMarkedControl: belowMarked)
         }
     }
-    visit(root, inSystemControl: false)
+    visit(root, inSystemControl: false, inMarkedControl: false)
     return out
 }
 

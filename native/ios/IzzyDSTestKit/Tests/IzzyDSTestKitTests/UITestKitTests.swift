@@ -5,8 +5,8 @@ import XCTest
 @testable import IzzyDSUITestKit
 
 // test input: every frame, identifier and label below is made up for the test.
-private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false) -> ElementInfo {
-    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl)
+private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false, inMarkedControl: Bool = false) -> ElementInfo {
+    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl, inMarkedControl: inMarkedControl)
 }
 
 @Suite struct TargetSize {
@@ -77,6 +77,40 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
     }
 }
 
+// A SwiftUI TextField's frame is its line of text, whatever frame it is given: a text-entry element inside a marked
+// `ds.control.` container is judged through that container, which is checked like any marked element.
+@Suite struct MarkedTextEntry {
+    @Test(arguments: [XCUIElement.ElementType.textField, .secureTextField, .searchField])
+    func aFieldInALargeEnoughMarkedContainerPasses(type: XCUIElement.ElementType) {
+        let issues = targetSizeIssues([
+            info(.other, 334, 44, id: "ds.control.test-input-field"),
+            info(type, 334, 22, inMarkedControl: true),
+        ], minTarget: 44)
+        #expect(issues.isEmpty)
+    }
+
+    @Test func aTooSmallMarkedContainerIsReportedNotItsField() {
+        let issues = targetSizeIssues([
+            info(.other, 334, 30, id: "ds.control.test-input-field"),
+            info(.textField, 334, 22, inMarkedControl: true),
+        ], minTarget: 44)
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "334×30 pt is under 44×44 pt", element: "ds.control.test-input-field")])
+    }
+
+    @Test func anUnmarkedFieldIsJudgedByItsOwnFrame() {
+        let issues = targetSizeIssues([info(.textField, 334, 22, label: "test input")], minTarget: 44)
+        #expect(issues.map(\.element) == ["textField:test input"])
+    }
+
+    @Test func aButtonInAMarkedContainerIsStillChecked() {
+        let issues = targetSizeIssues([
+            info(.other, 334, 44, id: "ds.control.test-input-field"),
+            info(.button, 20, 20, id: "test-input-clear", inMarkedControl: true),
+        ], minTarget: 44)
+        #expect(issues.map(\.element) == ["test-input-clear"])
+    }
+}
+
 // WCAG 1.4.3 exempts an inactive control from the contrast minimum, as axe does on the web.
 @Suite struct DisabledControls {
     @Test func aDisabledControlsContrastIssueIsDropped() {
@@ -131,6 +165,18 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
         let infos = elementInfos(tree)
         #expect(infos.map(\.identifier) == ["", "", "test-input-a", "test-input-b", "test-input-c"])
         #expect(infos.map(\.inSystemControl) == [false, false, true, true, false])
+        #expect(targetSizeIssues(infos, minTarget: 44).map(\.element) == ["test-input-c"])
+    }
+
+    @Test @MainActor func marksTheDescendantsOfADsControlContainer() {
+        let tree = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.other, id: "ds.control.test-input-field", size: 44, [
+                FakeSnapshot(.other, id: "test-input-a", [FakeSnapshot(.textField, id: "test-input-b")]),
+            ]),
+            FakeSnapshot(.textField, id: "test-input-c"),
+        ])
+        let infos = elementInfos(tree)
+        #expect(infos.map(\.inMarkedControl) == [false, false, true, true, false])
         #expect(targetSizeIssues(infos, minTarget: 44).map(\.element) == ["test-input-c"])
     }
 
