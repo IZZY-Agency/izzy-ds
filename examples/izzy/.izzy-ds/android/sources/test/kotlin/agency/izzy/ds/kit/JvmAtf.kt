@@ -24,12 +24,13 @@ private const val ROBOLECTRIC_FINGERPRINT = "robolectric"
  *
  * ATF reads the JVM's default locale to decide whether its English-only link check (`LinkPurposeUnclearCheck`) runs, and
  * Robolectric's qualifiers leave that locale as the machine has it. So while the checks run the default is the locale of
- * [rootView]'s resources, and the earlier one is put back afterwards.
+ * [rootView]'s resources, and the earlier ones (the general, the display and the format default) are put back afterwards.
  */
 fun runJvmAtf(rootView: View): List<AtfResult> {
     val collected = mutableListOf<AtfResult>()
     val prior = Build.FINGERPRINT
     val priorLocale = Locale.getDefault()
+    val priorOf = Locale.Category.values().associateWith { Locale.getDefault(it) }
     try {
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint("roborazzi")
         Locale.setDefault(rootView.resources.configuration.locales[0])
@@ -41,7 +42,8 @@ fun runJvmAtf(rootView: View): List<AtfResult> {
             )
             .check(rootView)
     } finally {
-        Locale.setDefault(priorLocale)
+        Locale.setDefault(priorLocale) // sets the display and format defaults too, so theirs come after it
+        for ((category, locale) in priorOf) Locale.setDefault(category, locale)
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint(prior)
     }
     return collected

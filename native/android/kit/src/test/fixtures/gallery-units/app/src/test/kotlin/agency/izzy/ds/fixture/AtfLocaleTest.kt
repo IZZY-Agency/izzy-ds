@@ -46,4 +46,37 @@ class AtfLocaleTest {
             Locale.setDefault(before)
         }
     }
+
+    /** A view the framework cannot read. */
+    private class Unreadable(context: Context) : View(context) {
+        override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo): Unit =
+            throw IllegalStateException("cannot be read")
+    }
+
+    /** The JVM has three default locales, and setting the general one sets the other two: each comes back as it was. */
+    @Test
+    fun theThreeDefaultLocalesComeBackAfterARunThatThrows() {
+        val before = defaults()
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            activity.setContentView(Unreadable(activity))
+            shadowOf(Looper.getMainLooper()).idle()
+            setDefaults(listOf(Locale.US, Locale.JAPAN, Locale.GERMANY))
+            val thrown = runCatching { runJvmAtf(activity.window.decorView) }.exceptionOrNull()
+            assertTrue("$thrown", generateSequence(thrown) { it.cause }.any { it.message == "cannot be read" })
+            assertEquals(listOf(Locale.US, Locale.JAPAN, Locale.GERMANY), defaults())
+        } finally {
+            setDefaults(before)
+        }
+    }
+
+    /** The general default, the display one and the format one. */
+    private fun defaults(): List<Locale> =
+        listOf(Locale.getDefault(), Locale.getDefault(Locale.Category.DISPLAY), Locale.getDefault(Locale.Category.FORMAT))
+
+    private fun setDefaults(locales: List<Locale>) {
+        Locale.setDefault(locales[0])
+        Locale.setDefault(Locale.Category.DISPLAY, locales[1])
+        Locale.setDefault(Locale.Category.FORMAT, locales[2])
+    }
 }
