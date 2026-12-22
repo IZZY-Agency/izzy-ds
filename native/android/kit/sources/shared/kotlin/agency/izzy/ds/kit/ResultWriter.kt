@@ -41,7 +41,7 @@ fun resultJson(result: RenderUnitResult): String = jsonValue(
                 },
             )
         },
-        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "message" to a.message) },
+        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "elementAgainstScrollableEdge" to a.elementAgainstScrollableEdge, "elementFullSize" to a.elementFullSize?.let { linkedMapOf("width" to it.width, "height" to it.height, "cut" to it.cut) }, "message" to a.message) },
         "a11yCompleted" to result.a11yCompleted,
         "a11yChecksRun" to result.a11yChecksRun,
         "pseudoApplied" to result.pseudoApplied,
@@ -67,7 +67,7 @@ fun resultFrom(json: Map<*, *>): RenderUnitResult {
         },
         a11y = (json["a11y"] as List<*>?)?.map { e ->
             val a = e as Map<*, *>
-            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), a["elementOrAncestorNotEnabled"] as Boolean, str(a, "message"))
+            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), a["elementOrAncestorNotEnabled"] as Boolean, a["elementAgainstScrollableEdge"] as Boolean, (a["elementFullSize"] as Map<*, *>?)?.let { FullSize((it["width"] as Long).toInt(), (it["height"] as Long).toInt(), it["cut"] as Boolean) }, str(a, "message"))
         },
         a11yCompleted = json["a11yCompleted"] as Boolean?,
         a11yChecksRun = (json["a11yChecksRun"] as Long?)?.toInt(),

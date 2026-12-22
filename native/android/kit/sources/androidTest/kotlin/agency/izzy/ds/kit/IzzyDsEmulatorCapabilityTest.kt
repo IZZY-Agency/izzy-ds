@@ -42,7 +42,7 @@ class IzzyDsEmulatorCapabilityTest {
         )
         val results = JSONArray()
         for (r in collected) {
-            results.put(JSONObject().put("check", r.check).put("type", r.type).put("id", r.id).put("element", r.element).put("elementOrAncestorNotEnabled", r.elementOrAncestorNotEnabled).put("message", r.message))
+            results.put(JSONObject().put("check", r.check).put("type", r.type).put("id", r.id).put("element", r.element).put("elementOrAncestorNotEnabled", r.elementOrAncestorNotEnabled).put("elementAgainstScrollableEdge", r.elementAgainstScrollableEdge).put("elementFullSize", r.elementFullSize?.let { JSONObject().put("width", it.width).put("height", it.height).put("cut", it.cut) } ?: JSONObject.NULL).put("message", r.message))
         }
         writeTestOutput("izzy-ds/capability.json", JSONObject().put("results", results).toString(2).toByteArray())
     }

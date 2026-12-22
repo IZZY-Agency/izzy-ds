@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { contrastOnInactive, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
+import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import { collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 
@@ -14,11 +14,12 @@ const EXAMPLE = path.join(REPO, 'examples/izzy');
 const MATRIX = JSON.parse(readFileSync(path.join(EXAMPLE, 'tokens-dist/android/izzy-ds-render-matrix.json'), 'utf8')) as {
   configs: { key: string; tiers: string[]; config: { locale: string } }[];
 };
-// Button has the inactive states, Card the one link; nightly has the French configurations the pr tier lacks
-const STATES = ['Button', 'Card'].flatMap((name) => {
+// Button has the inactive states, Card the one link; nightly has the French configurations the pr tier lacks. The services
+// screen, which has no spec, is a list the edge of the screen cuts.
+const STATES = [...['Button', 'Card'].flatMap((name) => {
   const text = readFileSync(path.join(EXAMPLE, 'specs/components', `${name.toLowerCase()}.md`), 'utf8');
   return /^states: \[(.*)\]$/m.exec(text)![1]!.split(',').map((s) => [name, s.trim()] as const);
-});
+}), ['ServicesList', 'default'] as const];
 const localeOf = (key: string) => MATRIX.configs.find((c) => c.key === key)!.config.locale;
 
 describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulator test on the Compose example', () => {
@@ -30,7 +31,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
     const r = spawnSync(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:connectedDebugAndroidTest',
-      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card`, `${p}izzyds.run=${run}`,
+      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
     ], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     expect(r.status, `${r.stdout}\n${r.stderr}`.slice(-4000)).toBe(0);
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
@@ -50,10 +51,18 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     }
   });
 
-  it('every NOT_RUN does not apply or is what Compose text never gives ATF, and nothing is found but the inactive labels\' contrast', () => {
+  it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
     const at = (x: RenderUnitResult, a: { check: string; id: number }) => `${x.component}/${x.state}@${x.matrixKey}: ${a.check} ${a.id}`;
-    expect(results.flatMap((x) => (x.a11y ?? []).filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && notRunNotAvailable(a) === null).map((a) => at(x, a)))).toEqual([]);
+    expect(results.flatMap((x) => (x.a11y ?? []).filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && notRunNotAvailable(a) === null && !notRunAtScrollableEdge(a)).map((a) => at(x, a)))).toEqual([]);
     expect(results.flatMap((x) => (x.a11y ?? []).filter((a) => (a.type === 'ERROR' || a.type === 'WARNING') && !contrastOnInactive(a)).map((a) => at(x, a)))).toEqual([]);
+  });
+
+  it('gives the full size of each element the edge of the services list cuts: a target of 48 dp or more, or a text', () => {
+    const cut = results.flatMap((x) => (x.a11y ?? []).filter(notRunAtScrollableEdge).map((a) => ({ unit: `${x.component}/${x.state}`, a })));
+    expect(new Set(cut.map((c) => c.unit))).toEqual(new Set(['ServicesList/default']));
+    // the services screen cuts a card's link in some configurations and a card's title in others
+    expect(new Set(cut.map((c) => c.a.check))).toEqual(new Set(['TouchTargetSizeCheck', 'TextContrastCheck']));
+    for (const { a } of cut) expect(a).toMatchObject({ elementAgainstScrollableEdge: true, elementFullSize: { cut: true } });
   });
 
   it('records an element inside a control that is not enabled as such, and only on the inactive states', () => {

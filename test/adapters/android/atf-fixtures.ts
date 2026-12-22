@@ -17,7 +17,8 @@ export function atfTsv(
     if (recorded && flag !== 'true' && flag !== 'false') throw new Error(`${name}: elementOrAncestorNotEnabled is ${flag}`);
     return {
       check: cell.check!, type: cell.type as AtfResult['type'], id: Number(cell.resultId), element: cell.element!,
-      elementOrAncestorNotEnabled: recorded ? flag === 'true' : false, message: cell.message!,
+      // recorded before the kit wrote this fact: no NOT_RUN in these files has an id it decides on
+      elementOrAncestorNotEnabled: recorded ? flag === 'true' : false, elementAgainstScrollableEdge: false, elementFullSize: null, message: cell.message!,
     };
   });
 }

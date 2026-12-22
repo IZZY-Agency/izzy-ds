@@ -291,7 +291,7 @@ describe('runAndroidRendered', () => {
   it.each<[string, Partial<Scenario>, string]>([
     ['pass', {}, 'pass'],
     ['are errors of the screen', { emu: { units: fullUnits('pr').map(a11yError) } }, 'error'],
-    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }] } })) } }, 'fail'],
+    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }] } })) } }, 'fail'],
     ['lose their run', { emuExit: 1 }, 'error'],
     ['have no device', { devices: 'List of devices attached\n\n' }, 'error'],
     ['have a physical device', { devices: physical }, 'not-run'],
@@ -417,7 +417,7 @@ describe('runAndroidRendered', () => {
     const root = project();
     const units = fullUnits('pr').map((u) =>
       u.state === 'disabled' && u.key === PR_KEY
-        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.topbar.lang', elementOrAncestorNotEnabled: false, message: 'test input' }] } }
+        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.topbar.lang', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' }] } }
         : u,
     );
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
@@ -485,7 +485,7 @@ describe('runAndroidRendered', () => {
   });
 
   it('a WARNING fails at a11yFailOn warning and passes at error (CI); an ERROR always fails', async () => {
-    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input: low contrast' };
+    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast' };
     for (const [failOn, outcome] of [['warning', 'fail'], ['error', 'pass']] as const) {
       const root = project();
       const units = fullUnits('pr');
@@ -506,14 +506,14 @@ describe('runAndroidRendered', () => {
   });
 
   // The NOT_RUN ruling (Task 22): one a11y unit judged with the given ATF results, in CI (emulator) and locally (JVM)
-  const judged = async (a11y: AtfResult[]) => {
+  const judged = async (a11y: AtfResult[], failOn: 'error' | 'warning' = 'warning') => {
     const pick = (u: Unit) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y } } : u);
     const out: Record<'ci' | 'local', CheckUnitResult> = {} as never;
     for (const [where, env] of [['ci', CI], ['local', LOCAL]] as const) {
       const root = project();
       const units = fullUnits('pr');
       const f = fakeRunner(root, { jvm: { units: units.map(pick), gallery: galleryOf() }, emu: { units: units.map(pick) } });
-      out[where] = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+      out[where] = byId(await runAndroidRendered(ctx(root, { options: { a11yFailOn: failOn } }), { run: f.run, env, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
     }
     return out;
   };
@@ -536,8 +536,8 @@ describe('runAndroidRendered', () => {
   it('a NOT_RUN the table does not hold (the check could not be done) fails the unit, naming the check and the id', async () => {
     // test input: TextContrastCheck 9, RESULT_ID_HEURISTIC_COULD_NOT_GET_SCREENCAPTURE, beside a NOT_RUN that does not apply
     const a11y: AtfResult[] = [
-      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, message: 'test input' },
-      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 1, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, message: 'test input' },
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 1, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
     ];
     const u = await judged(a11y);
     expect(u.ci.outcome).toBe('error');
@@ -547,8 +547,8 @@ describe('runAndroidRendered', () => {
 
   it('a NOT_RUN id the table does not know (a newer ATF) fails closed', async () => {
     const u = await judged([
-      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 42, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' },
-      { check: 'UnexposedTextCheck', type: 'NOT_RUN', id: 1, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 42, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'UnexposedTextCheck', type: 'NOT_RUN', id: 1, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
     ]);
     expect(u.ci.outcome).toBe('error');
     expect(u.ci.detail).toMatch(/: ATF reported NOT_RUN for TouchTargetSizeCheck 42, UnexposedTextCheck 1: /);
@@ -579,8 +579,8 @@ describe('runAndroidRendered', () => {
     for (const id of [9, 10, 14, 16]) {
       const at = 'class:android.widget.TextView#7';
       const u = await judged([
-        { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, message: 'test input' },
-        { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, message: 'test input' },
+        { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+        { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
       ]);
       expect(u.ci.outcome, `${id}`).toBe('error');
       expect(u.ci.detail, `${id}`).toBe(
@@ -617,7 +617,7 @@ describe('runAndroidRendered', () => {
 
   it("another check's finding on an inactive element still fails (a target size ERROR)", async () => {
     const u = await judged([
-      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'class:android.view.View#6', elementOrAncestorNotEnabled: true, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'class:android.view.View#6', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
     ]);
     expect(u.ci.outcome).toBe('fail');
     expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TouchTargetSizeCheck']);
@@ -626,8 +626,8 @@ describe('runAndroidRendered', () => {
   it('a check that could not be done beside a real finding: still an error, with the finding attached (review 1, item 1)', async () => {
     // test input: TextContrastCheck 9 (no screen capture) and an undersized target on the same screen
     const u = await judged([
-      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, message: 'test input' },
-      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' },
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
     ]);
     expect(u.ci).toMatchObject({ outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(/NOT_RUN for TextContrastCheck 9/) });
     expect(u.ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
@@ -635,7 +635,7 @@ describe('runAndroidRendered', () => {
 
   it('suppressed results beside NOT_RUNs that say nothing are still unverified (review 1, item 2)', async () => {
     // test input: exempt NOT_RUNs add no evidence; a result that says something does
-    const suppressed: AtfResult = { check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' };
+    const suppressed: AtfResult = { check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
     const doesNotApply: AtfResult = { ...suppressed, type: 'NOT_RUN', id: 1, element: 'ds.label' };
     const notAvailable: AtfResult = { ...suppressed, check: 'TextSizeCheck', type: 'NOT_RUN', id: 6, element: 'none' };
     for (const a11y of [[suppressed, doesNotApply], [suppressed, notAvailable], [suppressed, doesNotApply, notAvailable]]) {
@@ -649,7 +649,7 @@ describe('runAndroidRendered', () => {
 
   it('an ERROR with an estimate id on an inactive element fails: only a WARNING is set aside (review 1, item 8)', async () => {
     const u = await judged([
-      { check: 'TextContrastCheck', type: 'ERROR', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, message: 'test input' },
+      { check: 'TextContrastCheck', type: 'ERROR', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
     ]);
     expect(u.ci.outcome).toBe('fail');
     expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TextContrastCheck']);
@@ -658,9 +658,81 @@ describe('runAndroidRendered', () => {
 
   it('a WARNING of the contrast check with another id on an inactive element is not set aside (review 1, item 8)', async () => {
     const u = await judged([
-      { check: 'TextContrastCheck', type: 'WARNING', id: 2, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, message: 'test input' },
+      { check: 'TextContrastCheck', type: 'WARNING', id: 2, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
     ]);
     expect(u.ci.outcome).toBe('fail');
+  });
+
+  const CUT = { width: 101, height: 48, cut: true };
+  const edgeNote = (what: string, at: string) => `${what} not judged in this configuration: cut by a scrollable edge at ${at}`;
+  const atEdge = (check: string, id: number, element: string, over: Partial<AtfResult> = {}): AtfResult =>
+    ({ check, type: 'NOT_RUN', id, element, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true, elementFullSize: CUT, message: 'test input', ...over });
+  const EDGE_IDS = [['TouchTargetSizeCheck', 3], ['TouchTargetSizeCheck', 4], ['TouchTargetSizeCheck', 5], ['TextContrastCheck', 16]] as const;
+
+  it('an element a scrollable edge cuts: the four NOT_RUNs fail nothing, and the detail names each element, its full size and what was not judged', async () => {
+    for (const [check, id] of EDGE_IDS) {
+      const note = edgeNote(check === 'TextContrastCheck' ? 'text contrast' : 'target size', 'ds.row (its full size is 101×48 dp)');
+      const u = await judged([atEdge(check, id, 'ds.row')]);
+      expect(u.ci, `${check} ${id}`).toMatchObject({ outcome: 'pass', detail: note });
+      expect(u.local.detail, `${check} ${id}`).toBe(`local JVM ATF: no issues; ${note}`);
+    }
+    const u = await judged([
+      atEdge('TextContrastCheck', 16, 'ds.text', { elementFullSize: { width: 281, height: 44, cut: true } }),
+      atEdge('TouchTargetSizeCheck', 4, 'ds.row'), atEdge('TouchTargetSizeCheck', 4, 'ds.other'), atEdge('TouchTargetSizeCheck', 5, 'ds.row'),
+    ]);
+    const notes = `${edgeNote('target size', 'ds.row (its full size is 101×48 dp), ds.other (its full size is 101×48 dp)')}; ` +
+      edgeNote('text contrast', 'ds.text (its full size is 281×44 dp)');
+    expect(u.ci).toMatchObject({ outcome: 'pass', detail: notes });
+    expect(u.local.detail).toBe(`local JVM ATF: no issues; ${notes}`);
+  });
+
+  it('a target whose full size is below 48 dp is a finding at any a11yFailOn, as an ERROR of its id would be', async () => {
+    for (const id of [3, 4, 5]) {
+      for (const size of [{ width: 101, height: 47, cut: true }, { width: 47, height: 48, cut: true }, { width: 101, height: 47, cut: false }]) {
+        const name = `${id} ${JSON.stringify(size)}`;
+        const u = await judged([atEdge('TouchTargetSizeCheck', id, 'ds.row', { elementFullSize: size })], 'error');
+        expect(u.ci.outcome, name).toBe('fail');
+        expect(u.ci.findings, name).toEqual([expect.objectContaining({
+          rule: 'android/a11y.TouchTargetSizeCheck',
+          message: expect.stringContaining(`TouchTargetSizeCheck ERROR at ds.row: this item's full size is ${size.width}×${size.height} dp, below 48×48 dp`),
+        })]);
+        expect(u.local.detail, name).toBe('local JVM ATF: 1 ERROR TouchTargetSizeCheck at ds.row');
+      }
+    }
+  });
+
+  it('without the flag, a known size or the cut each of the four still fails the unit, and so does any other NOT_RUN id with them', async () => {
+    const cases: AtfResult[] = [
+      ...EDGE_IDS.map(([check, id]) => atEdge(check, id, 'ds.row', { elementAgainstScrollableEdge: false })),
+      ...EDGE_IDS.map(([check, id]) => atEdge(check, id, 'ds.row', { elementFullSize: null })),
+      ...EDGE_IDS.map(([check, id]) => atEdge(check, id, 'ds.row', { elementFullSize: { ...CUT, cut: false } })),
+      ...[9, 10, 14].map((id) => atEdge('TextContrastCheck', id, 'ds.row')),
+      atEdge('TouchTargetSizeCheck', 42, 'ds.row'),
+      atEdge('ImageContrastCheck', 9, 'ds.row'),
+    ];
+    for (const a of cases) {
+      const name = `${a.check} ${a.id} ${a.elementAgainstScrollableEdge} ${JSON.stringify(a.elementFullSize)}`;
+      const u = await judged([a]);
+      expect(u.ci.outcome, name).toBe('error');
+      expect(u.ci.detail, name).toContain(`ATF reported NOT_RUN for ${a.check} ${a.id}: `);
+      expect(u.local.detail, name).toBe(`local JVM ATF: 1 NOT_RUN ${a.check} ${a.id} at ds.row`);
+    }
+  });
+
+  it('at a scrollable edge an ERROR or a WARNING with one of the same ids is a finding as anywhere', async () => {
+    for (const type of ['ERROR', 'WARNING'] as const) {
+      for (const [check, id] of EDGE_IDS) {
+        const u = await judged([atEdge(check, id, 'ds.row', { type })]);
+        expect(u.ci.outcome, `${type} ${check} ${id}`).toBe('fail');
+        expect(u.ci.findings.map((f) => f.rule)).toEqual([`android/a11y.${check}`]);
+        expect(u.local.detail).toBe(`local JVM ATF: 1 ${type} ${check} at ds.row`);
+      }
+    }
+  });
+
+  it('what was set aside at a scrollable edge is no evidence: suppressed results beside it stay unverified', async () => {
+    const u = await judged([atEdge('TouchTargetSizeCheck', 4, 'ds.row'), atEdge('TouchTargetSizeCheck', 3, 'ds.button', { type: 'SUPPRESSED' })]);
+    expect(u.ci).toMatchObject({ outcome: 'not-run', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
   });
 
   it('locally, an incomplete or contradictory result never reads "no issues" (review 1, item 3)', async () => {
@@ -686,8 +758,8 @@ describe('runAndroidRendered', () => {
   it('locally, a window ATF could not read is named with the reason, beside what the other windows gave (review 2, item 4)', async () => {
     const root = project();
     const a11y: AtfResult[] = [
-      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 5, element: 'class:android.view.View#4', elementOrAncestorNotEnabled: false, message: 'too small' },
-      { check: 'WindowNotRead', type: 'NOT_RUN', id: 0, element: 'window 2', elementOrAncestorNotEnabled: false, message: 'java.lang.IllegalStateException: no node' },
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 5, element: 'class:android.view.View#4', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'too small' },
+      { check: 'WindowNotRead', type: 'NOT_RUN', id: 0, element: 'window 2', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'java.lang.IllegalStateException: no node' },
     ];
     const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over: { a11y, a11yCompleted: false } } : u));
     const f = fakeRunner(root, { jvm: { gallery: galleryOf(), units } });
@@ -1338,7 +1410,7 @@ describe('runAndroidRendered', () => {
       const cases: [Partial<RenderUnitResult>, Record<string, unknown>][] = [
         [{ a11y: [], a11yChecksRun: 0 }, { outcome: 'error', detail: expect.stringMatching(/ran no check/) }],
         [{ a11y: [], a11yCompleted: false }, { outcome: 'error', detail: expect.stringMatching(/did not complete/) }],
-        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
+        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
         [{ a11y: [], a11yCompleted: true, a11yChecksRun: 7 }, { outcome: 'pass' }],
       ];
       for (const [over, want] of cases) {

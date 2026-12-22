@@ -7,8 +7,16 @@ import android.content.pm.PackageManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -115,6 +123,59 @@ class IzzyDsJvmCapabilityTest {
         assertTrue("ATF reports on the text node, saw $results", onText.isNotEmpty())
         assertTrue("every result on the text says elementOrAncestorNotEnabled=$expected, saw $onText", onText.all { it.elementOrAncestorNotEnabled == expected })
         assertTrue("no result on the window's root is inside a control, saw $results", results.filter { it.element.startsWith("class:com.android.internal.policy.DecorView") }.none { it.elementOrAncestorNotEnabled })
+    }
+
+    /**
+     * ATF cannot know the full size of an element a scrollable edge cuts, and gives a target there as `NOT_RUN`. The kit
+     * records ATF's `isAgainstScrollableEdge` and Compose's own full size beside it: a 40 dp target of which 20 dp are on
+     * the screen has a 48 dp touch area whole. ATF's fact alone does not say cut: a full-width text of the same list,
+     * wholly on the screen, has it too.
+     */
+    @Test
+    fun jvmAtfAtAScrollableEdge() {
+        compose.setContent {
+            BoxWithConstraints {
+                val top = maxHeight - 20.dp
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    Box(Modifier.height(top)) { BasicText("Whole", Modifier.fillMaxWidth()) } // test input
+                    Box(Modifier.size(60.dp, 40.dp).clickable {})
+                    Spacer(Modifier.height(200.dp))
+                }
+            }
+        }
+        compose.waitForIdle()
+        val results = runJvmAtf(compose.activity.window.decorView)
+        val target = results.filter { it.check == "TouchTargetSizeCheck" && it.id in 3..5 }
+        target.forEach { println("izzy-ds capability edge: $it") }
+        assertEquals(
+            "the cut target is a NOT_RUN at the edge with its full size, saw $results",
+            listOf(Triple("NOT_RUN", true, FullSize(60, 48, cut = true))),
+            target.map { Triple(it.type, it.elementAgainstScrollableEdge, it.elementFullSize) },
+        )
+        val text = results.filter { it.element.startsWith("class:android.widget.TextView#") }
+        assertTrue("ATF reports on the text, saw $results", text.isNotEmpty())
+        assertTrue("the whole full-width text is at the edge and not cut, saw $text", text.all { it.elementAgainstScrollableEdge && it.elementFullSize?.cut == false })
+        assertTrue("a result with no element has neither, saw $results", results.filter { it.element == "none" }.none { it.elementAgainstScrollableEdge || it.elementFullSize != null })
+    }
+
+    /**
+     * Targets so close that their touch areas overlap: Compose gives accessibility only what is left of each, so no node
+     * has ATF's bounds and no size is recorded. izzy-ds then fails such a target at a scrollable edge. The last row on the
+     * screen has its size: the row that would overlap it is not there yet, so nothing says that it will.
+     */
+    @Test
+    fun jvmAtfInADenseList() {
+        compose.setContent {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                repeat(100) { Box(Modifier.fillMaxWidth().height(20.dp).clickable {}) } // test input
+            }
+        }
+        compose.waitForIdle()
+        val small = runJvmAtf(compose.activity.window.decorView).filter { it.check == "TouchTargetSizeCheck" && it.id in 3..5 }
+        small.forEach { println("izzy-ds capability dense: $it") }
+        assertTrue("ATF finds the rows too small, saw $small", small.size > 2)
+        assertTrue("no row a neighbour overlaps has a size the kit can be sure of, saw $small", small.dropLast(1).all { it.elementFullSize == null })
+        assertEquals("the last row has its own, saw $small", true, small.last().elementFullSize?.cut)
     }
 
     /**

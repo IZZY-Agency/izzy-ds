@@ -13,6 +13,9 @@
 //
 // A second group, "not available on Compose text" (below), holds the NOT_RUNs that say ATF cannot get from a Compose text
 // node what its exact check needs. They fail nothing either, but a unit's detail names each once.
+//
+// A third rule (judgedAtEdge and notRunAtScrollableEdge, below) holds only on an element a scrollable edge cuts: there ATF
+// cannot know the target's size, or finds no text on the strip to judge. The unit's detail names each such element.
 
 import type { AtfResult } from './render-results.js';
 
@@ -110,8 +113,8 @@ const NOT_AVAILABLE_ON_COMPOSE_TEXT: readonly { check: string; id: number; note:
     // RESULT_ID_COULD_NOT_GET_TEXT_COLOR. TextContrastCheck.runCheckOnHierarchy (L258-260) adds this lightweight NOT_RUN
     // and then runs attemptHeavyweightEval (L845-997) on the same element: an estimate from the screen capture's pixels,
     // silent when the contrast is enough, WARNING 11, 12 or 15 when it is not (never an ERROR). The estimate's own
-    // could-not-be-done ids, 9 (no capture), 10 (not within the capture), 14 (data hidden) and 16 (uniform colour), are in
-    // no group, so they fail the unit.
+    // could-not-be-done ids, 9 (no capture), 10 (not within the capture), 14 (data hidden) and 16 (uniform colour), are not
+    // in this group, so they fail the unit (16 except on a text a scrollable edge cuts, below).
     check: 'TextContrastCheck',
     id: 4,
     note: "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn",
@@ -159,11 +162,58 @@ export const contrastOnInactive = (a: AtfResult): boolean =>
   a.type === 'WARNING' && a.check === 'TextContrastCheck' && CONTRAST_ESTIMATE_IDS.has(a.id) && a.elementOrAncestorNotEnabled;
 
 /**
- * What a unit's detail says once about [results]: that contrast on an inactive control was set aside, then the notes of
- * what Compose text never gives ATF ([notAvailableNotes]).
+ * What the judge does with ATF's `NOT_RUN`s of an element at a scrollable edge, such as a list's last row cut by the edge
+ * of the screen. The coordinator's ruling of 2026-12-22 (Plan 6 Task 24). ATF's own fact for such an element,
+ * `isAgainstScrollableEdge` (the kit records it, `elementAgainstScrollableEdge`), is needed and not enough: it is true of
+ * every element that reaches an edge of a container on a side that can still scroll, so of each full-width row of a list
+ * that can scroll on, cut or not. The kit therefore records the element's full size too (`elementFullSize`: as Compose lays
+ * it out, a clickable's touch area, and whether the edge cuts it), only when one Compose node alone matches ATF's element.
+ * - TouchTargetSizeCheck 3, 4 and 5: ATF gives the ids of a too small target the type `NOT_RUN` only for an element at a
+ *   scrollable edge, whose full size it cannot know. The judge knows it: below [MIN_TARGET_DP] it is a finding
+ *   ([judgedAtEdge]), and a cut target that is large enough is set aside. 48 dp is ATF's minimum away from the screen's edge
+ *   (TOUCH_TARGET_MIN_HEIGHT and _WIDTH); the 32 dp it allows at that edge is not for an element that only passes it.
+ * - TextContrastCheck 16 (RESULT_ID_SCREENCAPTURE_UNIFORM_COLOR) is izzy-ds's rule, not ATF's: of a cut text only a strip is
+ *   on the screen, with nothing on it to judge. The gap it leaves: a cut text of its background's own colour is not judged
+ *   in that configuration.
+ * Without the flag, a full size or the cut, each of the four fails the unit like any other check that could not be done.
+ */
+const EDGE_TARGET_IDS: ReadonlySet<number> = new Set([3, 4, 5]);
+const EDGE_CONTRAST_ID = 16;
+const MIN_TARGET_DP = 48;
+
+const atEdge = (a: AtfResult): boolean => a.type === 'NOT_RUN' && a.elementAgainstScrollableEdge === true;
+const targetAtEdge = (a: AtfResult): boolean => atEdge(a) && a.check === 'TouchTargetSizeCheck' && EDGE_TARGET_IDS.has(a.id);
+const contrastAtEdge = (a: AtfResult): boolean => atEdge(a) && a.check === 'TextContrastCheck' && a.id === EDGE_CONTRAST_ID;
+const tooSmall = (s: AtfResult['elementFullSize']): boolean => s != null && (s.width < MIN_TARGET_DP || s.height < MIN_TARGET_DP);
+
+/** [a], or the `ERROR` it is when it is a `NOT_RUN` of a target at a scrollable edge whose full size is too small. */
+export const judgedAtEdge = (a: AtfResult): AtfResult =>
+  targetAtEdge(a) && tooSmall(a.elementFullSize)
+    ? {
+        ...a, type: 'ERROR',
+        message: `this item's full size is ${a.elementFullSize!.width}×${a.elementFullSize!.height} dp, below ${MIN_TARGET_DP}×${MIN_TARGET_DP} dp (at a scrollable edge ATF itself does not judge it: ${a.message})`,
+      }
+    : a;
+
+/** Whether [a] is a `NOT_RUN` set aside because a scrollable edge cuts its element: the judge does not fail on it. */
+export const notRunAtScrollableEdge = (a: AtfResult): boolean =>
+  a.elementFullSize?.cut === true && ((targetAtEdge(a) && !tooSmall(a.elementFullSize)) || contrastAtEdge(a));
+
+/** What was not judged at a scrollable edge: one note for each thing, naming each element once, with its full size. */
+const edgeNotes = (results: readonly AtfResult[]): string[] => {
+  const setAside = results.filter(notRunAtScrollableEdge);
+  return ([['target size', targetAtEdge], ['text contrast', contrastAtEdge]] as const).flatMap(([what, is]) => {
+    const elements = new Set(setAside.filter(is).map((a) => `${a.element} (its full size is ${a.elementFullSize!.width}×${a.elementFullSize!.height} dp)`));
+    return elements.size === 0 ? [] : [`${what} not judged in this configuration: cut by a scrollable edge at ${[...elements].join(', ')}`];
+  });
+};
+
+/**
+ * What a unit's detail says once about [results]: that contrast on an inactive control was set aside, what was not judged
+ * at a scrollable edge, then the notes of what Compose text never gives ATF ([notAvailableNotes]).
  */
 export const judgeNotes = (results: readonly AtfResult[]): string[] =>
-  [...(results.some(contrastOnInactive) ? [INACTIVE_NOTE] : []), ...notAvailableNotes(results)];
+  [...(results.some(contrastOnInactive) ? [INACTIVE_NOTE] : []), ...edgeNotes(results), ...notAvailableNotes(results)];
 
 /** Whether [a] is a `NOT_RUN` that only says its check does not apply here: one the judge neither fails on nor shows. */
 export const notRunDoesNotApply = (a: AtfResult): boolean => a.type === 'NOT_RUN' && (TABLE.get(a.check)?.has(a.id) ?? false);

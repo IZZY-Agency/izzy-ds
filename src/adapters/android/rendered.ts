@@ -17,7 +17,7 @@ import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/ty
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
-import { contrastOnInactive, judgeNotes, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
+import { contrastOnInactive, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
@@ -231,13 +231,16 @@ function atfGap(r: RenderUnitResult, engine: string): string | null {
   return null;
 }
 
+/** Whether the judge neither fails on [a] nor lists it, because a note of the unit's detail names it (judgeNotes). */
+const namedByNote = (a: AtfResult): boolean => notRunNotAvailable(a) !== null || contrastOnInactive(a) || notRunAtScrollableEdge(a);
+
 /**
  * Why results that are all suppressed verify nothing; null when one says something. A NOT_RUN that does not apply, one of
- * what Compose text never gives ATF and a contrast warning set aside on an inactive control add no evidence, so they are
- * left out first; with nothing left, the run was clean.
+ * what Compose text never gives ATF, one set aside at a scrollable edge and a contrast warning set aside on an inactive
+ * control add no evidence, so they are left out first; with nothing left, the run was clean.
  */
 function suppressedOnly(results: readonly AtfResult[]): string | null {
-  const telling = results.filter((a) => !notRunDoesNotApply(a) && notRunNotAvailable(a) === null && !contrastOnInactive(a));
+  const telling = results.filter((a) => !notRunDoesNotApply(a) && !namedByNote(a));
   if (telling.length === 0 || !telling.every((a) => a.type === 'SUPPRESSED')) return null;
   return `every result ATF reported on the screen was suppressed (${telling.length}), so nothing on it is verified; review the kit's ATF suppressions`;
 }
@@ -264,7 +267,7 @@ function localItems(results: readonly AtfResult[]): string[] {
     if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
     if (windowNotRead(a)) continue; // the reason the run is not a completed one (atfGap)
     if (notRunDoesNotApply(a)) continue; // the check does not apply here: neither a problem nor news
-    if (notRunNotAvailable(a) !== null || contrastOnInactive(a)) continue; // named once below, by its note
+    if (namedByNote(a)) continue; // named once below, by its note
     const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${a.element}` : `${a.type} ${a.check} at ${a.element}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
@@ -601,7 +604,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         if (pseudo && r.pseudoApplied !== true) {
           return `the pseudo-locale ${e.config.config.locale} was not applied (its canary string did not resolve), so the capture shows the source text; check that pseudoLocalesEnabled is on for the ${options.variant} build type`;
         }
-        return r;
+        // a target at a scrollable edge that is too small whole is a finding, though ATF could not say so (atf-not-run.ts)
+        return r.a11y === null ? r : { ...r, a11y: r.a11y.map(judgedAtEdge) };
       };
       const inGallery = () => jvm.gallery?.has(entryKey(e.component, e.state)) ?? false;
 
@@ -717,11 +721,11 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       const findings = atfFindings(r, e, options.a11yFailOn);
       const gapInAtf = atfGap(r, 'emulator');
       if (r.a11y === null || gapInAtf !== null) return { ...err(gapInAtf!), findings };
-      // a NOT_RUN that only says "does not apply here" is dropped, and one of what Compose text never gives ATF is named
-      // once by its note (atf-not-run.ts); any other, an id the table does not know included, means a check that could have
-      // found something was not done
+      // a NOT_RUN that only says "does not apply here" is dropped, and one of what Compose text never gives ATF, or set
+      // aside at a scrollable edge, is named once by its note (atf-not-run.ts); any other, an id the table does not know
+      // included, means a check that could have found something was not done
       const skipped = [...new Set(r.a11y
-        .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && notRunNotAvailable(a) === null)
+        .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && !namedByNote(a))
         .map((a) => `${a.check} ${a.id}`))];
       if (skipped.length > 0) return { ...err(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`), findings };
       const notes = judgeNotes(r.a11y);

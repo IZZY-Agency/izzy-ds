@@ -11,7 +11,7 @@ import java.util.Locale
  */
 internal fun runEmulatorAtf(rootView: View, locale: Locale): List<AtfResult> {
     val collected = mutableListOf<AtfResult>()
-    withDefaultLocale(locale) { izzyValidator(collected).check(rootView) }
+    withDefaultLocale(locale) { izzyValidator(collected, ComposeNodes(rootView)).check(rootView) }
     return collected
 }
 

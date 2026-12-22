@@ -28,9 +28,9 @@ class IzzyDsKitSelfTest {
             roborazzi = RoborazziVerdict("changed", 0.42, "/r/app/src/test/screenshots/a.png", "/r/app/build/a_actual.png", "/r/app/build/a_compare.png"),
         ),
         a11y = listOf(
-            AtfResult("TouchTargetSizeCheck", "ERROR", 3, "class:android.view.View#5", false, "This item's size is 30dp x 30dp. \"Consider\"\n\u0007"),
-            AtfResult("TextContrastCheck", "WARNING", 11, "class:android.widget.TextView#7", true, "test input"),
-            AtfResult("ClickableSpanCheck", "NOT_RUN", 6, "none", false, "test input"),
+            AtfResult("TouchTargetSizeCheck", "ERROR", 3, "class:android.view.View#5", false, true, FullSize(101, 48, cut = true), "This item's size is 30dp x 30dp. \"Consider\"\n\u0007"),
+            AtfResult("TextContrastCheck", "WARNING", 11, "class:android.widget.TextView#7", true, false, null, "test input"),
+            AtfResult("ClickableSpanCheck", "NOT_RUN", 6, "none", false, false, null, "test input"),
         ),
         a11yCompleted = true, a11yChecksRun = 13, pseudoApplied = true, error = null,
     ) // test input
@@ -97,6 +97,28 @@ class IzzyDsKitSelfTest {
         assertEquals(r, resultFrom(json))
         val inactive = (json["a11y"] as List<*>).map { (it as Map<*, *>)["elementOrAncestorNotEnabled"] }
         assertEquals("every result says whether its element or an ancestor is not enabled", listOf(false, true, false), inactive)
+        val atEdge = (json["a11y"] as List<*>).map { (it as Map<*, *>)["elementAgainstScrollableEdge"] }
+        assertEquals("every result says whether its element is against a scrollable edge", listOf(true, false, false), atEdge)
+        val sizes = (json["a11y"] as List<*>).map { (it as Map<*, *>)["elementFullSize"] }
+        assertEquals("a known full size is written whole, an unknown one as null", listOf(mapOf("width" to 101L, "height" to 48L, "cut" to true), null, null), sizes)
+    }
+
+    /** An element's full size is recorded only when one Compose node alone can be the one ATF means. */
+    @Test
+    fun aFullSizeComesFromTheOneNodeThatMatchesAndNeverFromOneOfSeveral() {
+        val at = ScreenBounds(154, 2314, 431, 2340) // test input, as are the sizes
+        fun node(bounds: ScreenBounds = at, text: String = "", clickable: Boolean = true, width: Int = 101) =
+            ComposeNode(bounds, text, clickable, FullSize(width, 48, cut = true))
+        val other = node(bounds = at.copy(top = 2300), width = 1)
+        fun sizeAt(vararg nodes: ComposeNode, text: String = "", clickable: Boolean = true) = fullSizeOf(at, text, clickable, nodes.toList())
+
+        assertEquals(FullSize(101, 48, cut = true), sizeAt(other, node()))
+        assertEquals("the text tells two nodes of the same bounds apart", FullSize(2, 48, cut = true), sizeAt(node(text = "a"), node(text = "b", width = 2), text = "b"))
+        assertEquals("the click action does too", FullSize(101, 48, cut = true), sizeAt(node(clickable = false, width = 2), node()))
+        assertNull("no node has these bounds (a touch area its neighbour's overlaps)", sizeAt(other))
+        assertNull("no node has this text", sizeAt(node(text = "a"), text = "b"))
+        assertNull("two nodes with the same bounds and text: neither is taken", sizeAt(node(), node(width = 2)))
+        assertNull(sizeAt(node(width = 2), node(clickable = false), clickable = false))
     }
 
     @Test

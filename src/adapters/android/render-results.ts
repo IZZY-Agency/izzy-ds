@@ -111,6 +111,12 @@ export interface AtfResult {
   // whether the element, or an ancestor of it in ATF's hierarchy, is not enabled: Compose marks a disabled control's node,
   // not the text inside it, so ATF's own "not enabled" rule never reaches Compose text (atf-not-run.ts, contrastOnInactive)
   elementOrAncestorNotEnabled: boolean;
+  // ATF's own isAgainstScrollableEdge of the element: it reaches an edge of a scrollable container that can still scroll that
+  // way, so the edge may cut it and ATF cannot know its full size (atf-not-run.ts, notRunAtScrollableEdge)
+  elementAgainstScrollableEdge: boolean;
+  // the element's uncut size in whole dp (a clickable's touch area, as Compose reports it) and whether less of it is on the
+  // screen; null when not exactly one Compose node matches ATF's element
+  elementFullSize: { width: number; height: number; cut: boolean } | null;
   message: string;
 }
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
@@ -157,6 +163,8 @@ export const atfResultSchema = z.strictObject({
   id: z.number().int().min(0),
   element: text,
   elementOrAncestorNotEnabled: z.boolean(),
+  elementAgainstScrollableEdge: z.boolean(),
+  elementFullSize: z.strictObject({ width: z.number().int().min(0), height: z.number().int().min(0), cut: z.boolean() }).nullable(),
   message: z.string(),
 }) satisfies z.ZodType<AtfResult>;
 

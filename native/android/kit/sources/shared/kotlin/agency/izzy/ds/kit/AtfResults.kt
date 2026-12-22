@@ -10,10 +10,14 @@ import java.util.Locale
  * [check] is the check's class name (`TouchTargetSizeCheck`), [type] the result type (`ERROR`, `WARNING`, `INFO`,
  * `NOT_RUN`, `SUPPRESSED`), [id] the result id ATF gives the result within its check (`getResultId()`, the
  * `RESULT_ID_…` constants), [element] the element's [elementId], [elementOrAncestorNotEnabled] whether that element or
- * an ancestor of it in ATF's hierarchy is not enabled ([notEnabledInHierarchy]), and [message] ATF's English message.
+ * an ancestor of it in ATF's hierarchy is not enabled ([notEnabledInHierarchy]), [elementAgainstScrollableEdge] ATF's own
+ * `isAgainstScrollableEdge` of the element (a scrollable container's edge may cut it), [elementFullSize] the element's
+ * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), and [message] ATF's English message.
  * The id is what tells a `NOT_RUN` that only says "does not apply to this element" from one that says "could not be
  * done"; izzy-ds's judge reads it (`src/adapters/android/atf-not-run.ts`), and reads [elementOrAncestorNotEnabled] to
- * leave text contrast unjudged on an inactive control. The result itself is recorded as ATF gave it.
+ * leave text contrast unjudged on an inactive control, and [elementAgainstScrollableEdge] with [elementFullSize] to judge a
+ * target, and to leave a text's contrast unjudged, where a scrollable edge cuts it. The result itself is recorded as ATF
+ * gave it.
  */
 data class AtfResult(
     val check: String,
@@ -21,6 +25,8 @@ data class AtfResult(
     val id: Int,
     val element: String,
     val elementOrAncestorNotEnabled: Boolean,
+    val elementAgainstScrollableEdge: Boolean,
+    val elementFullSize: FullSize?,
     val message: String,
 )
 
@@ -48,8 +54,11 @@ fun atfChecksRun(): Int = AccessibilityCheckPreset::class.java
 fun notEnabledInHierarchy(e: ViewHierarchyElement?): Boolean =
     generateSequence(e) { it.parentView }.any { !it.isEnabled }
 
-/** This result as an [AtfResult]; a result ATF ties to no element (a check that did not run) names `none`. */
-fun AccessibilityViewCheckResult.toAtfResult(): AtfResult {
+/**
+ * This result as an [AtfResult], with its element's full size from [nodes]; a result ATF ties to no element (a check that
+ * did not run) names `none`.
+ */
+fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?): AtfResult {
     // Typed explicitly: ATF annotates the getter with checker-qual's @Nullable, which is not on an app's classpath.
     val e: ViewHierarchyElement? = element
     return AtfResult(
@@ -58,6 +67,8 @@ fun AccessibilityViewCheckResult.toAtfResult(): AtfResult {
         id = resultId,
         element = if (e == null) "none" else elementId(e, e.id),
         elementOrAncestorNotEnabled = notEnabledInHierarchy(e),
+        elementAgainstScrollableEdge = e?.isAgainstScrollableEdge ?: false,
+        elementFullSize = if (e == null) null else nodes?.fullSize(e),
         message = getMessage(Locale.ENGLISH).toString(),
     )
 }

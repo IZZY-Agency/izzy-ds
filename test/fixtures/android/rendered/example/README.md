@@ -106,6 +106,8 @@ the CLI. Unknown keys are refused.
 | `a11y[].id` | integer ≥ 0 | The result id ATF gives the result within its check (`getResultId()`, one of the check's `RESULT_ID_…` constants). Required. It is what tells a `NOT_RUN` that does not apply from one that could not be done (below). |
 | `a11y[].element`, `message` | string | The element's resource name, or `class:<class>#<n>` with `n` its number in its window; `none` for a result with no element. In the JVM run every window the preview opens is checked (a dialog, a popup), and an element of another window than the preview's own reads `window 2: …`, as each window numbers its elements from 0. |
 | `a11y[].elementOrAncestorNotEnabled` | boolean | Required. Whether the element, or an ancestor of it in ATF's hierarchy, is not enabled; `false` for a result with no element (`none`). The kit records it beside the result as ATF gave it. |
+| `a11y[].elementAgainstScrollableEdge` | boolean | Required. ATF's own `isAgainstScrollableEdge` of the element: whether it reaches an edge of a scrollable container it sits in, on a side that can still scroll, so the edge may cut it; `false` for a result with no element (`none`). |
+| `a11y[].elementFullSize` | object or `null` | Required. `{ width, height, cut }`: the element's uncut size in whole dp, as Compose lays it out (a clickable's touch area: its size, or its minimum touch target where that is larger), and whether less of its layout than that is on the screen. The kit takes it from the Compose node with the bounds, the text and the click action of ATF's element, and only when exactly one matches: `null` when none or several do, and for a result with no element. |
 | `pseudoApplied` | boolean or `null` | Required to be `true` for `en-XA` and `ar-XB` keys. |
 | `error` | string or `null` | The throwable's text when rendering failed, or why the kit refused the preview: a name that can't be a folder's, or a `@Preview` that takes a configuration's name and renders with another locale, direction, font scale or night mode. |
 
@@ -128,8 +130,8 @@ result never adds a unit.
   `unchanged` with its golden present. `changed` and `added` fail with a finding; `recorded` is an error.
 - **screenshot, emulator engine** (CI): the same result checks and a whole PNG.
 - **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry outside
-  the table below (either group), and no failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`; text contrast on
-  an inactive control is set aside, below). A list holding only `SUPPRESSED` entries is `not-run` (nothing left
+  the table below (either group, or set aside on an element a scrollable edge cuts), and no failing entry (`ERROR`, or
+  `WARNING` at `a11yFailOn: warning`; text contrast on an inactive control is set aside, below). A list holding only `SUPPRESSED` entries is `not-run` (nothing left
   verified). Outside CI the unit is `not-run`, and its detail lists the JVM run's `ERROR`, `WARNING` and out-of-table
   `NOT_RUN` entries, then the notes below, each once (in CI the notes are the detail of a passing or failing unit).
 
@@ -156,7 +158,7 @@ result id tells them apart, so:
   from the screen capture and estimates both colours from the pixels. The estimate depends on the configuration's
   density (at density 1.0 a probe read a 10.98:1 body text as 3.57:1; at the example's 2.75 it passed), and it can only
   warn (`WARNING` 11, 12 or 15, never an `ERROR`), so at `a11yFailOn: error` it fails nothing. Its own "could not be
-  done" ids, 9, 10, 14 and 16, are in no group and fail the unit. The exact check is the spec stage's token contrast
+  done" ids, 9, 10, 14 and 16, fail the unit (16 not on a text a scrollable edge cuts, below). The exact check is the spec stage's token contrast
   check over the pairs declared in `tokens/contrast.json`. Neither judges a colour a component picks outside those pairs,
   nor a disabled state's alpha: contrast is not verified on Compose.
 - Text contrast is not judged on an inactive control: ATF's own rule for a view that is not enabled
@@ -166,6 +168,21 @@ result id tells them apart, so:
   on an element whose `elementOrAncestorNotEnabled` is `true`; the unit's detail says once "text contrast not judged on
   an inactive control (WCAG 1.4.3)". Every other result on such an element counts as usual (a target size `ERROR` still
   fails). The result file keeps the `WARNING` as ATF gave it.
+- Where a scrollable edge cuts an element, such as the last row of a list, four `NOT_RUN` results are judged by the element's
+  own facts, and no other id. They need `elementAgainstScrollableEdge` `true` and an `elementFullSize`. ATF's flag alone is
+  not enough: it is also true of every full-width element of a vertical list that can still scroll, cut or not.
+  - `TouchTargetSizeCheck` 3, 4 and 5: ATF cannot know the target's full size there, so it gives a too small one as `NOT_RUN`
+    instead of `ERROR` or `WARNING`. The judge has the full size: below 48×48 dp it is a finding, as an `ERROR` of that id
+    is; a cut target of 48×48 dp or more is set aside. As an `ERROR` or a `WARNING` these ids are findings, as usual.
+  - `TextContrastCheck` 16 (`RESULT_ID_SCREENCAPTURE_UNIFORM_COLOR`) is izzy-ds's own rule: of a cut text only a strip is on
+    the screen, with nothing on it to judge, so it is set aside when `cut` is `true`.
+  - The detail names each element: "target size not judged in this configuration: cut by a scrollable edge at `<element>`
+    (its full size is 101×48 dp)", or "text contrast not judged …".
+  - Without the flag, the size or the cut the unit fails, as for any other check that could not be done.
+  - What this leaves unjudged: text of its background's own colour on an element that is partly off the screen, in that
+    configuration; and a cut target whose neighbour, still hidden below the edge, overlaps its touch area.
+  - A target whose neighbours overlap its touch area has no `elementFullSize`, as Compose gives accessibility only the part
+    that is left. So a dense list at a scrollable edge can fail the unit. The remedy is the target's: 48 dp of its own.
 - At `a11yFailOn: error` a `WARNING` fails nothing, and in CI a passing unit's line is not printed, so a warning there is
   not shown at all (the default is `warning`).
 - `LinkPurposeUnclearCheck` 1 (`RESULT_ID_ENGLISH_LOCALE_ONLY`) is in the table: that check knows English phrases only,

@@ -60,13 +60,13 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
     expect(renderUnitResultSchema.safeParse({ ...ok, version: 2 }).success).toBe(false);
     expect(renderUnitResultSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', id: 3, element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }] }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', id: 3, element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', id: 3, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', id: 3, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }] }).success).toBe(false);
   });
 
   it("requires ATF's result id on every a11y entry: an integer of 0 or more", () => {
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
-    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }; // test input
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }; // test input
     expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id: 0 }] }).success).toBe(true);
     for (const id of [undefined, -1, 1.5, '1', null]) {
       expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id }] }).success, String(id)).toBe(false);
@@ -79,10 +79,32 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
     const entry = { check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'x', message: 'm' }; // test input
     for (const v of [true, false]) {
-      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v }] }).success, String(v)).toBe(true);
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v, elementAgainstScrollableEdge: false, elementFullSize: null }] }).success, String(v)).toBe(true);
     }
     for (const v of [undefined, null, 'true', 0]) {
-      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v }] }).success, String(v)).toBe(false);
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v, elementAgainstScrollableEdge: false, elementFullSize: null }] }).success, String(v)).toBe(false);
+    }
+  });
+
+  it('requires on every a11y entry whether its element is against a scrollable edge: a boolean', () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'x', elementOrAncestorNotEnabled: false, elementFullSize: null, message: 'm' }; // test input
+    for (const v of [true, false]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementAgainstScrollableEdge: v }] }).success, String(v)).toBe(true);
+    }
+    for (const v of [undefined, null, 'true', 0]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementAgainstScrollableEdge: v }] }).success, String(v)).toBe(false);
+    }
+  });
+
+  it("requires on every a11y entry the element's full size in whole dp and whether it is cut, or null", () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true, message: 'm' }; // test input
+    for (const v of [null, { width: 101, height: 48, cut: true }, { width: 0, height: 0, cut: false }]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementFullSize: v }] }).success, JSON.stringify(v)).toBe(true);
+    }
+    for (const v of [undefined, true, {}, { width: 101, height: 48 }, { width: 101, cut: true }, { width: -1, height: 48, cut: true }, { width: 1.5, height: 48, cut: true }, { width: 101, height: 48, cut: true, more: 1 }]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementFullSize: v }] }).success, JSON.stringify(v)).toBe(false);
     }
   });
 
@@ -146,7 +168,7 @@ describe('readRunFolder', () => {
     // test inputs, raw: JSON.parse keeps the last copy, so each of these would read as a clean file
     const key = unitKey('Button', 'default', 'izzy.dark.ltr.default.en');
     const clean = JSON.stringify(result({ a11y: [], a11yCompleted: true, a11yChecksRun: 3 }));
-    const finding = JSON.stringify([{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' }]);
+    const finding = JSON.stringify([{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' }]);
     for (const first of [`"a11y":${finding},`, '"error":"boom",', '"\\u006111y":null,']) {
       const root = tempDir('izzy-rr-');
       put(root, at(), clean);

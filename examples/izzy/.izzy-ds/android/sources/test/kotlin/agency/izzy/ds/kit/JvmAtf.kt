@@ -29,7 +29,7 @@ fun runJvmAtf(rootView: View): List<AtfResult> {
     try {
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint("roborazzi")
         withDefaultLocale(rootView.resources.configuration.locales[0]) {
-            izzyValidator(collected).check(rootView)
+            izzyValidator(collected, ComposeNodes(rootView)).check(rootView)
         }
     } finally {
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint(prior)

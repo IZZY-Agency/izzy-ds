@@ -3,7 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCompat } from '../../../src/core/compat.js';
 import {
-  ATF_NOT_RUN_TABLE_SOURCE, ATF_NOT_RUN_TABLE_VERSION, atfNotAvailableTable, atfNotRunTable, notRunDoesNotApply, notRunNotAvailable,
+  ATF_NOT_RUN_TABLE_SOURCE, ATF_NOT_RUN_TABLE_VERSION, atfNotAvailableTable, atfNotRunTable, judgedAtEdge, notRunAtScrollableEdge, notRunDoesNotApply,
+  notRunNotAvailable,
 } from '../../../src/adapters/android/atf-not-run.js';
 import type { AtfResult } from '../../../src/adapters/android/render-results.js';
 import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
@@ -11,7 +12,7 @@ import { atfTsv } from './atf-fixtures.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 
-const notRun = (check: string, id: number): AtfResult => ({ check, type: 'NOT_RUN', id, element: 'none', elementOrAncestorNotEnabled: false, message: 'test input' });
+const notRun = (check: string, id: number): AtfResult => ({ check, type: 'NOT_RUN', id, element: 'none', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' });
 
 describe('the NOT_RUN table (ATF 4.1.1)', () => {
   it('holds every "does not apply" id of the LATEST preset, read from ATF at the commit it names', () => {
@@ -72,6 +73,40 @@ describe('the NOT_RUN table (ATF 4.1.1)', () => {
       expect(notRunDoesNotApply(notRun('TextContrastCheck', id)), name).toBe(false);
       expect(notRunNotAvailable(notRun('TextContrastCheck', id)), name).toBeNull();
     }
+  });
+
+  it('sets aside four NOT_RUNs on an element a scrollable edge cuts, by the flag and its full size only, and no other id or type', () => {
+    const cut = (check: string, id: number, over: Partial<AtfResult> = {}): AtfResult =>
+      ({ ...notRun(check, id), elementAgainstScrollableEdge: true, elementFullSize: { width: 48, height: 48, cut: true }, ...over });
+    const setAside: string[] = [];
+    for (const check of [...atfNotRunTable().keys(), 'UnexposedTextCheck']) {
+      for (let id = 0; id <= 40; id++) {
+        if (notRunAtScrollableEdge(cut(check, id))) setAside.push(`${check} ${id}`);
+        for (const over of [{ elementAgainstScrollableEdge: false }, { elementFullSize: null }, { elementFullSize: { width: 48, height: 48, cut: false } }]) {
+          expect(notRunAtScrollableEdge(cut(check, id, over)), `${check} ${id} ${JSON.stringify(over)}`).toBe(false);
+        }
+      }
+    }
+    expect(setAside.sort()).toEqual(['TextContrastCheck 16', 'TouchTargetSizeCheck 3', 'TouchTargetSizeCheck 4', 'TouchTargetSizeCheck 5']);
+    for (const [check, id] of [['TouchTargetSizeCheck', 3], ['TouchTargetSizeCheck', 4], ['TouchTargetSizeCheck', 5], ['TextContrastCheck', 16]] as const) {
+      for (const type of ['ERROR', 'WARNING', 'INFO', 'RESOLVED', 'SUPPRESSED'] as const) {
+        expect(notRunAtScrollableEdge(cut(check, id, { type })), `${check} ${id} ${type}`).toBe(false);
+      }
+      const { elementAgainstScrollableEdge: _flag, elementFullSize: _size, ...older } = cut(check, id); // a result written before the facts existed
+      expect(notRunAtScrollableEdge(older as AtfResult), `${check} ${id} with no facts`).toBe(false);
+      expect(notRunDoesNotApply(cut(check, id)), `${check} ${id}`).toBe(false);
+      expect(notRunNotAvailable(cut(check, id)), `${check} ${id}`).toBeNull();
+    }
+  });
+
+  it('turns only a too small target at a scrollable edge into an ERROR, and leaves every other result as ATF gave it', () => {
+    const small = { ...notRun('TouchTargetSizeCheck', 4), elementAgainstScrollableEdge: true, elementFullSize: { width: 101, height: 40, cut: true } };
+    expect(judgedAtEdge(small)).toMatchObject({ type: 'ERROR', id: 4, element: 'none', message: expect.stringMatching(/full size is 101×40 dp, below 48×48 dp/) });
+    const kept: AtfResult[] = [
+      { ...small, elementAgainstScrollableEdge: false }, { ...small, elementFullSize: null }, { ...small, type: 'WARNING' }, { ...small, id: 1 },
+      { ...small, elementFullSize: { width: 48, height: 48, cut: true } }, { ...small, check: 'TextContrastCheck', id: 16 },
+    ];
+    for (const a of kept) expect(judgedAtEdge(a)).toBe(a);
   });
 
   it('knows nothing else: an unknown id, an unknown check and a result of another type are not "does not apply"', () => {
