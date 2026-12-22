@@ -201,22 +201,20 @@ describe('an exception never turns an incomplete unit green', () => {
     const story = (f: Finding) => web([...rendered(PR_CONFIGS), ...mergeStorybookA11y(unitResults(u, { id: u.id, pseudo: { wired: false, hardCoded: [] } }, undefined, true, 'izzy-ds'), new Map([[u.id, [f]]]))]);
     const gap = [[u.id, 'pseudo-locale not loaded on this page']];
 
-    it.each([
-      ['a reasoned story-level override', BUTTON, { suppression: { marker: 'storybook a11y override', reason: 'Team: story-level override' } }],
-      ["a spec's exception", buttonWith({}), {}],
-    ])('suppressed by %s: the gap still blocks at strict', async (_what, spec, over) => {
-      const r = await go(await repo(spec), story(axe('default', XA, over)));
-      expect(r.suppressions.map((f) => f.rule)).toEqual([RULE]);
+    it('suppressed by a reasoned story-level override: the gap still blocks at strict', async () => {
+      const over = { rule: 'web/storybook-a11y-override', suppression: { marker: "test: 'off'", reason: 'Team: story-level override' } };
+      const r = await go(await repo(BUTTON), story(axe('default', XA, over)));
+      expect(r.suppressions.map((f) => f.rule)).toEqual(['web/storybook-a11y-override']);
       expect(r.findings).toEqual([]);
       expect(r.evaluation.blockingNotRun.map((x) => [x.unit, x.detail])).toEqual(gap);
       expect(r.evaluation.exitCode).toBe(1);
     });
 
     it.each(['baseline', 'strict'] as const)('baselined at %s: the gap still blocks', async (level) => {
-      const adapter = story(axe('default', XA));
+      const adapter = story(axe('default', XA, { rule: 'web/storybook-a11y/color-contrast' }));
       const root = await repo(BUTTON, {}, level);
       const first = await go(root, adapter);
-      expect(first.evaluation.newFindings.map((f) => f.rule)).toEqual([RULE]);
+      expect(first.evaluation.newFindings.map((f) => f.rule)).toEqual(['web/storybook-a11y/color-contrast']);
       await saveBaseline(root, withAccepted(await loadBaseline(root), first.findings, 'IZZY (2026-12-22): test input', TODAY));
       const r = await go(root, adapter);
       expect(r.findings.map((f) => f.baselined)).toEqual([true]);
@@ -224,6 +222,16 @@ describe('an exception never turns an incomplete unit green', () => {
       expect(r.evaluation.blockingNotRun.map((x) => [x.unit, x.detail])).toEqual(gap);
       expect(r.evaluation.exitCode).toBe(1);
     });
+  });
+
+  // the core's half of the rule, whatever the adapter: an outcome other than fail is never overwritten
+  it.each([['not-run', 1], ['error', 2]] as const)('a %s unit whose only finding a spec excepts keeps its outcome (exit %i)', async (outcome, exit) => {
+    const id = unitId('default', LIGHT);
+    const units = rendered(PR_CONFIGS).map((u) => (u.unit === id ? { ...u, outcome, findings: [axe('default', LIGHT)], detail: 'test input: a check that did not finish' } : u));
+    const r = await go(await repo(buttonWith({})), web(units));
+    expect(r.suppressions.map((f) => f.rule)).toEqual([RULE]);
+    expect(r.results.find((u) => u.unit === id)).toMatchObject({ outcome, findings: [], detail: 'test input: a check that did not finish' });
+    expect(r.evaluation.exitCode).toBe(exit);
   });
 });
 
