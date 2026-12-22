@@ -77,7 +77,7 @@ describe('rendered-result cache', () => {
     await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 1, key: KEY, digest: D1, results: [shot] }));
     expect(await readCache(root, KEY, D1)).toBeNull();
     expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
-    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(4);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(5);
     expect(await readCache(root, KEY, D1)).toEqual([PASS]);
   });
 
@@ -98,13 +98,25 @@ describe('rendered-result cache', () => {
     await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 3, key: KEY, digest: D1, results: [old] }));
     expect(await readCache(root, KEY, D1)).toBeNull();
     expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
-    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(4);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(5);
     expect(await readCache(root, KEY, D1)).toEqual([PASS]);
   });
 
-  it('bad JSON, a wrong key, version 3 or 5 and a bad shape all miss', async () => {
+  // #160 review 2, finding 2: a format 4 entry may hold one fail unit for an axe finding and a pseudo-locale check that
+  // didn't run; suppressing the finding would pass the unit, and nothing in the digest changed. Every one is a miss.
+  it("ignores an entry in format 4, written before a check that didn't run left the fail unit beside it", async () => {
     const root = await repo();
-    const good = { version: 4, key: KEY, digest: D1, results: [PASS] };
+    const joined: CheckUnitResult = { ...FAIL, detail: 'pseudo-locale not loaded on this page' }; // test input
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 4, key: KEY, digest: D1, results: [joined] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+    expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(5);
+    expect(await readCache(root, KEY, D1)).toEqual([PASS]);
+  });
+
+  it('bad JSON, a wrong key, version 4 or 6 and a bad shape all miss', async () => {
+    const root = await repo();
+    const good = { version: 5, key: KEY, digest: D1, results: [PASS] };
     const cases: string[] = [
       '{not json',
       '',
@@ -112,7 +124,8 @@ describe('rendered-result cache', () => {
       JSON.stringify({ ...good, key: 'other' }),
       JSON.stringify({ ...good, version: 2 }), // format 2: may hold an unanswered '@platform' [] (PR #47 review W06)
       JSON.stringify({ ...good, version: 3 }), // format 3: may hold element-less Storybook findings (PR #60 review 2)
-      JSON.stringify({ ...good, version: 5 }),
+      JSON.stringify({ ...good, version: 4 }), // format 4: may hold a not-run check inside a fail unit (#160 review 2)
+      JSON.stringify({ ...good, version: 6 }),
       JSON.stringify({ ...good, results: [{ unit: 'x' }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'error' }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'not-run' }] }),
@@ -171,7 +184,7 @@ describe('rendered-result cache', () => {
   it('an empty digest is never cached or hit', async () => {
     const root = await repo();
     expect(await writeCache(root, KEY, '', [PASS])).toBe(false);
-    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 4, key: KEY, digest: '', results: [PASS] }));
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 5, key: KEY, digest: '', results: [PASS] }));
     expect(await readCache(root, KEY, '')).toBeNull();
   });
 
@@ -184,7 +197,7 @@ describe('rendered-result cache', () => {
     expect(names[0]).not.toContain(':');
     expect(CACHE_DIR).toBe('.izzy-ds/cache');
     const stored = JSON.parse(await readTextSafe(root, rel(KEY))) as unknown;
-    expect(stored).toEqual({ version: 4, key: KEY, digest: D1, results: [PASS] });
+    expect(stored).toEqual({ version: 5, key: KEY, digest: D1, results: [PASS] });
   });
 
   it('overwriting replaces the entry', async () => {

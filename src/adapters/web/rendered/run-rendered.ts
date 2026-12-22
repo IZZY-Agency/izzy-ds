@@ -173,6 +173,20 @@ async function readOutcome(root: string, id: string, results: string): Promise<U
 
 // ---- outcomes to units ----
 
+/**
+ * The results of every planned unit: its outcome, or, when the run left none (a render that timed out, crashed or was
+ * never reached), an error from `missing`. Every planned unit that carries a check gives at least one result (every
+ * matrix unit carries `visual`), so a planned configuration is never silent: it passes, fails, errors or is not-run.
+ * The core relies on this (rendered-exceptions.ts notJudgedBecause): one unit judged at a state stands for the state,
+ * because a configuration the plan had and didn't render leaves an error or not-run unit there, never nothing.
+ */
+export function plannedResults(
+  units: readonly RenderUnit[], outcomes: ReadonlyMap<string, UnitOutcome | null>, missing: (u: RenderUnit) => string,
+  imp: ReadonlyMap<string, Impeccable>, comparable: boolean, update: string,
+): CheckUnitResult[] {
+  return units.flatMap((u) => unitResults(u, outcomes.get(u.id) ?? { id: u.id, error: missing(u) }, imp.get(u.id), comparable, update));
+}
+
 /** A unit's '#screenshot' unit id: renderedUnitId's for a gallery entry, the route unit's id + '#screenshot' for a route. */
 const shotUnitOf = (u: RenderUnit) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
 
@@ -180,19 +194,28 @@ interface Built {
   unit: string;
   findings: Finding[];
   errors: string[];
-  notRun: string[];
+  notRun: { check: string; why: string }[]; // a check of the unit that didn't run, by the name its own unit takes
   notes: string[];
   requires?: 'ci-environment';
 }
 const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [] });
-// Outcome precedence: error > fail > not-run > pass; detail lists what didn't run (and what the motion pass couldn't judge).
-function resultOf(b: Built): CheckUnitResult {
-  const outcome = b.errors.length > 0 ? 'error' : b.findings.length > 0 ? 'fail' : b.notRun.length > 0 ? 'not-run' : 'pass';
-  const detail = [...b.errors, ...b.notRun, ...b.notes].join('; ');
-  return {
-    unit: b.unit, scope: 'web', stage: 'rendered', outcome, findings: outcome === 'fail' ? b.findings : [],
-    ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
+/**
+ * Outcome precedence: error > fail > not-run > pass; detail lists what didn't run (and what the motion pass couldn't
+ * judge). A fail unit holds nothing but its findings: a check that didn't run beside a finding is its own not-run unit,
+ * `sibling(check)` (review finding 1 of #160). Otherwise suppressing or baselining every finding of the unit would
+ * leave a pass, or a judged fail, where a check never ran: a fail outcome can't say that something else kept it from
+ * passing, so the core (splitSuppressions, evaluate) relies on this.
+ */
+function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.unit}#${c}`): CheckUnitResult[] {
+  const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding[], parts: string[]): CheckUnitResult => {
+    const detail = parts.join('; ');
+    return {
+      unit: id, scope: 'web', stage: 'rendered', outcome, findings, ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
+    };
   };
+  if (b.errors.length > 0) return [unit(b.unit, 'error', [], [...b.errors, ...b.notRun.map((n) => n.why), ...b.notes])];
+  if (b.findings.length === 0) return [unit(b.unit, b.notRun.length > 0 ? 'not-run' : 'pass', [], [...b.notRun.map((n) => n.why), ...b.notes])];
+  return [unit(b.unit, 'fail', b.findings, b.notes), ...b.notRun.map((n) => unit(sibling(n.check), 'not-run', [], [n.why]))];
 }
 
 const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
@@ -237,7 +260,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
       }
       if (carried.includes('pseudo')) {
         if (o.pseudo === undefined) main.errors.push('the pseudo-locale check recorded no result');
-        else if (!o.pseudo.wired) main.notRun.push(NOT_WIRED);
+        else if (!o.pseudo.wired) main.notRun.push({ check: 'pseudo-locale', why: NOT_WIRED });
         else main.findings.push(...o.pseudo.hardCoded.map((t) => hardCodedFinding(u, t)));
       }
       if (carried.includes('motion')) {
@@ -246,11 +269,13 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         main.notes.push(...(o.motionNotes ?? []));
       }
       if (imp !== undefined) {
-        if ('error' in imp) main.notRun.push(`impeccable didn't run (${IMPECCABLE})`);
+        if ('error' in imp) main.notRun.push({ check: 'impeccable', why: `impeccable didn't run (${IMPECCABLE})` });
         else main.findings.push(...imp.findings);
       }
     }
-    out.push(resultOf(main));
+    // a gallery entry's sibling is renderedUnitId's with the check; a route's, the route unit's id + '#<check>'
+    const sibling = (c: string) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, c) : `${u.id}#${c}`);
+    out.push(...resultsOf(main, sibling));
   }
   if (u.checks.includes('visual')) {
     const shot = built(shotUnitOf(u));
@@ -258,7 +283,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
       rule, scope: 'web', stage: 'rendered', message, snippet: u.screenshot, render: renderOf(u, undefined, 'screenshot'),
     });
     if (!comparable) {
-      shot.notRun.push(NOT_LINUX);
+      shot.notRun.push({ check: 'screenshot', why: NOT_LINUX });
       shot.requires = 'ci-environment';
     } else if (o.error !== undefined) shot.errors.push(o.error);
     else if (o.visual === undefined) shot.errors.push('the screenshot check recorded no result');
@@ -267,7 +292,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     } else if (o.visual.status === 'missing') {
       shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run ${update} on linux (the pinned CI image) and commit it`));
     }
-    out.push(resultOf(shot));
+    out.push(...resultsOf(shot));
   }
   return out;
 }
@@ -328,7 +353,9 @@ async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Pr
  * Adds Storybook's accessibility results to the component units they belong to. A story's unit that the Playwright pass
  * made no unit for (a story has no axe check there) is made here: `pass` when its Vitest run was clean, `fail` with
  * findings, `error` when the pass can't say. A unit's error stays; the Storybook pass's error makes the unit an error,
- * keeping its findings.
+ * keeping its findings. Findings make only a `pass` unit `fail`: a `not-run` unit stays not-run and carries them, so the
+ * check that didn't run still blocks once they are all suppressed or baselined (splitSuppressions). This pass gets the
+ * unit, not the checks behind it, so it can't give that check a unit of its own as resultsOf does.
  */
 export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, StoryA11yResult | Finding[]>): CheckUnitResult[] {
   const out = [...results];
@@ -348,7 +375,7 @@ export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyM
     }
     const r = out[i]!;
     if (findings.length === 0 || r.outcome === 'error') continue;
-    out[i] = { ...r, outcome: 'fail', findings: [...r.findings, ...findings] };
+    out[i] = { ...r, outcome: r.outcome === 'pass' ? 'fail' : r.outcome, findings: [...r.findings, ...findings] };
   }
   return out;
 }
@@ -663,15 +690,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
 
-    const rendered: CheckUnitResult[] = [];
-    for (const u of units) {
-      const outcome = outcomes.get(u.id) ?? {
-        id: u.id,
-        error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
-          `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
-      };
-      rendered.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, update));
-    }
+    const rendered = plannedResults(units, outcomes, (u) => report.byTitle.get(u.id) ?? report.runWide ?? runError ??
+      `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`, imp.byId, comparable, update);
     if (imp.unit !== null) rendered.push(imp.unit);
     rendered.push(...a11y.units, ...collisions);
     const results = mergeStorybookA11y(rendered, a11y.byUnit);

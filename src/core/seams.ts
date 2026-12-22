@@ -19,6 +19,25 @@ export interface Spec {
   implementations: Partial<Record<Platform, string>>; // repo-relative POSIX
   fixtures: string[];
   file: string; // repo-relative path of the spec itself
+  // reasoned exceptions for rendered findings (issue #160); present only when the spec writes the key
+  renderedExceptions?: RenderedException[];
+}
+
+/**
+ * One reasoned exception for rendered findings, from a spec's `rendered-exceptions` (issue #160). A finding of `rule`
+ * on `platform`, at one of `states` of the spec's component, in a configuration that one of `configurations` selects
+ * (`brand,appearance,direction,textSize,locale` as the check prints it, any field `*`; or every configuration, written
+ * `all`) and on one of `elements` (or every element, written `all`) is reported as suppressed with `reason`.
+ */
+export interface RenderedException {
+  platform: Platform;
+  rule: string;
+  states: string[];
+  configurations: 'all' | string[];
+  elements: 'all' | string[];
+  reason: string; // '<who decided>: <why>' (the baseline's REASON)
+  evidence: string[]; // each an https:// link or a repo-relative POSIX path
+  reviewBy?: string; // YYYY-MM-DD; past it the exception no longer applies
 }
 
 // Tokens (Plan 1 resolves; adapters generate platform output)

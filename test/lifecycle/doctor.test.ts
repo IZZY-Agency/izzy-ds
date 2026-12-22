@@ -128,6 +128,7 @@ function report(results: CheckUnitResult[], config: Config, over: Partial<CheckR
   const evaluation = evaluate(results, policiesOf(config), (f) => baselined.includes((f as FingerprintedFinding).id), { ci: false });
   return {
     version: 1,
+    exceptions: [],
     tier: 'pr',
     stages,
     scope: { all: true },

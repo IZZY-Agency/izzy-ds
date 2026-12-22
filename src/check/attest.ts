@@ -111,7 +111,7 @@ export interface ContextInput {
 /**
  * The reviewed context of `spec` over its platforms built here (spec §7.6): the spec, the foundations specs, PRODUCT.md,
  * DESIGN.md, each platform's implementation closure and gallery files (as the graph has them), less every built
- * platform's generated and translation files; the resolved values of the tokens it allows; and the review files of its
+ * platform's generated and translation files (never the spec itself); the resolved values of the tokens it allows; and the review files of its
  * direct built-from children. Every key is repo-relative and every order is by code unit, so the same tree gives the
  * same digest in any folder, on any machine.
  */
@@ -130,7 +130,9 @@ export async function computeContext(input: ContextInput): Promise<AttestationCo
     if (!inputs) continue;
     for (const f of [...inputs.implementation, ...inputs.galleries]) paths.add(f);
   }
-  const kept = [...paths].filter((f) => !matchesAny(f, exclude)).sort(compare);
+  // the spec itself is always kept: a generated or translations glob that covers it must not take it out, or editing
+  // its rendered exceptions would leave the record current (review finding 13 of #160)
+  const kept = [...paths].filter((f) => f === spec.file || !matchesAny(f, exclude)).sort(compare);
   const digests = await Promise.all(kept.map((f) => digester(f)));
   // own entries (Object.fromEntries), never `obj[key] =`: a path named `__proto__` would hit the inherited setter
   const files: Record<string, string> = Object.fromEntries(kept.map((f, i) => [f, digests[i]!]));

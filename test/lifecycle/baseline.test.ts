@@ -144,6 +144,7 @@ function report(config: Config, results: CheckUnitResult[], over: Partial<CheckR
   const stages = over.stages ?? (['freshness', 'spec', 'source'] as Stage[]);
   return {
     version: 1,
+    exceptions: [],
     tier: 'pr',
     stages,
     scope: { all: true },

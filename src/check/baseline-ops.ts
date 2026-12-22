@@ -2,7 +2,7 @@
 // scope ran successfully in that run; `--accept <id> --reason "<who decided>: <why>"` adds one finding of the last run.
 import { readTextSafe } from '../core/safe-fs.js';
 import {
-  loadBaseline, pruned, REASON, saveBaseline, withAccepted, type BaselineEntry, type FingerprintedFinding,
+  isExceptionRule, loadBaseline, pruned, REASON, saveBaseline, withAccepted, type BaselineEntry, type FingerprintedFinding,
 } from './baseline.js';
 import { shortId } from './format.js';
 import type { CheckReport } from './report.js';
@@ -132,6 +132,9 @@ export async function acceptFinding(root: string, idPrefix: string, reason: stri
     throw new CheckUsageError(`${idPrefix} matches ${matches.length} findings in the last report; give more of the id`);
   }
   const finding = matches[0]!;
+  if (isExceptionRule(finding.rule)) {
+    throw new CheckUsageError(`finding ${shortId(finding.id)} (${finding.rule}) is about a spec's rendered exception and can never be accepted; change the exception in ${finding.file ?? 'its spec'}`);
+  }
   const baseline = await loadBaseline(root);
   // The last report may predate an earlier --accept, so the baseline file has the last word.
   if (finding.baselined || baseline.entries.some((e) => e.id === finding.id)) {

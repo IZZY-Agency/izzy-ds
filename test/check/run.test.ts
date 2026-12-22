@@ -392,7 +392,15 @@ describe('runCheck: inputs', () => {
     });
   });
 
-  it('spec-file units belong to the spec stage: a run without it reports none', async () => {
+  it('a run of the rendered stage alone reports a dropped spec, for the platform asked for, and a strict core blocks', async () => {
+    const root = await repo({ core: { level: 'strict' } }, { 'specs/components/button.md': 'no frontmatter here\n' });
+    const r = await go(root, { stages: ['rendered'], platforms: ['web'] }, { deps: { adapters: [passing('web')] } });
+    expect(units(r).filter((u) => u.startsWith('core:spec-file:'))).toEqual(['core:spec-file:specs/components/button.md']);
+    expect(r.evaluation.newFindings.map((f) => f.rule)).toEqual(['core/spec-format']);
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('spec-file units belong to the spec and rendered stages: a run without either reports none', async () => {
     const root = await repo({}, { 'specs/components/button.md': 'no frontmatter here\n' });
     const edit = await go(root, { tier: 'edit' }, { deps: { adapters: [passing('web')] } });
     expect(units(edit).filter((u) => u.startsWith('core:spec-file:'))).toEqual([]);

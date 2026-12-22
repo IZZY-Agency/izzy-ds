@@ -63,6 +63,11 @@ export class BaselineError extends Error {
   }
 }
 
+// The kit's findings about a spec's rendered exceptions (rendered-exceptions.ts): `<platform>/rendered-exception-*`.
+// They are never accepted, and an entry for one is refused, so a stale or expired exception can't be waved through.
+const EXCEPTION_RULE = /^(?:web|ios|android)\/rendered-exception-(?:unmatched|expired|rule|evidence)$/;
+export const isExceptionRule = (rule: string): boolean => EXCEPTION_RULE.test(rule);
+
 type SourceIdentity = Extract<FindingIdentity, { kind: 'source' }>;
 
 const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
@@ -175,6 +180,12 @@ export function fingerprintAll(findings: readonly Finding[]): Map<Finding, { id:
  * whose findings all moved becomes `pass`; no other outcome changes. A suppression without a reason stays a failing
  * finding. Every Finding returned is the same object as in the input (nothing is copied or changed), so lookups in
  * a `fingerprintAll` map still hit; the input units are not modified.
+ *
+ * The rule for every adapter: a unit that had a reason not to pass, apart from its findings, never becomes `pass` when
+ * they are suppressed or baselined. A `not-run` or `error` outcome is that reason, so it is never overwritten here, and
+ * evaluate() judges it beside the findings such a unit carries. A `fail` unit says it fails by its findings alone: an
+ * adapter that adds findings to a not-run or error unit keeps the outcome (the web adapter's mergeStorybookA11y), or gives
+ * what didn't run a unit of its own (its resultsOf). It never reports `fail` for both, which the core couldn't tell.
  */
 export function splitSuppressions(results: CheckUnitResult[]): { results: CheckUnitResult[]; suppressed: Finding[] } {
   const suppressed: Finding[] = [];
@@ -233,6 +244,9 @@ const entrySchema = z.strictObject({
   reason: z.string().regex(REASON, 'must be "<who decided>: <why>" on one line'),
   added: z.iso.date('must be a YYYY-MM-DD date'),
 }).superRefine((e, ctx) => {
+  if (isExceptionRule(e.identity.rule)) {
+    ctx.addIssue({ code: 'custom', path: ['identity', 'rule'], message: `${e.identity.rule} is about a spec's rendered exception and can never be accepted` });
+  }
   // A rendered identity is found only in its platform's rendered stage; pruning trusts scope and stage.
   if (e.identity.kind !== 'rendered') return;
   if (e.stage !== 'rendered') {
@@ -318,6 +332,9 @@ export function withAccepted(b: Baseline, findings: readonly FingerprintedFindin
     throw new BaselineError('reason', `${JSON.stringify(reason)} must be "<who decided>: <why>" on one line`);
   }
   for (const f of findings) {
+    if (isExceptionRule(f.rule)) {
+      throw new BaselineError('rule', `${f.rule} is about a spec's rendered exception and can never be accepted: change the exception in the spec`);
+    }
     if (f.identity.kind === 'rendered' && (!f.render?.element || f.identity.element === '')) {
       const { component, state } = f.identity;
       throw new BaselineError(

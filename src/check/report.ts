@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult, Evaluation, Platform, Stage, Tier } from '../core/types.js';
 import type { FingerprintedFinding } from './baseline.js';
+import type { ExceptionReport } from './rendered-exceptions.js';
 import { PLATFORM_ORDER } from './prepare.js';
 import { parseRenderedUnitId } from './units.js';
 
@@ -28,7 +29,9 @@ export interface CheckReport {
   scope: CheckScope;
   results: CheckUnitResult[]; // after reasoned suppressions are moved out; every finding in them is a FingerprintedFinding
   findings: FingerprintedFinding[]; // every failing finding
-  suppressions: FingerprintedFinding[]; // reasoned inline suppressions (reported, never failing)
+  // reasoned inline suppressions, and rendered findings a spec's exception covers (`suppression.exception`, issue #160):
+  // reported, never failing
+  suppressions: FingerprintedFinding[];
   evaluation: Evaluation;
   coverage: Coverage;
   complete: string[]; // '<scope>:<stage>' pairs that ran fully; pruning uses them
@@ -41,6 +44,9 @@ export interface CheckReport {
   // (a file that isn't repo-relative POSIX) or the shared-id rule. Each one existed, so --update-baseline counts it as
   // seen: seen = ids of `findings` ∪ `withheld` (Task 12), and an entry whose finding was found is never pruned.
   withheld: string[];
+  // Every rendered exception of the selected platforms' specs, with its status in this run (rendered-exceptions.ts).
+  // Added within version 1: a reader of version 1 that doesn't know it ignores it (parseStoredReport reads loosely).
+  exceptions: ExceptionReport[];
 }
 
 /** What a judgement reads of a report: a CheckReport in hand, or a stored one parseStoredReport accepted. */
