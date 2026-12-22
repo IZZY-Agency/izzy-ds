@@ -19,6 +19,7 @@ import type { IosDeps } from '../deps.js';
 import { DEFAULT_TEST_KIT, iosOptionsSchema, operand, type IosOptions } from '../options.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
+import { catalogNext } from '../catalog/gate.js';
 import { IosToolError, resolveDeveloperDir } from '../toolchain.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
@@ -455,8 +456,14 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
     steps.push({ kind: 'create', path: rel, contents, owner: 'kit', ...(source === undefined ? {} : { source }) });
   };
 
-  // 0. the config
-  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(derived.next.length > 0 ? { next: derived.next } : {}) });
+  // 0. the config, and the next lines: last, the String Catalog gate's resolve for this Mac (#147), with its Xcode when
+  // one is found (step 10 refuses a plan without one)
+  const developerDir = deps.os === 'darwin' ? await resolveDeveloperDir(options, deps).catch((err: unknown) => {
+    if (err instanceof IosToolError) return undefined;
+    throw err;
+  }) : undefined;
+  const next = [...derived.next, ...(developerDir === undefined ? [] : [catalogNext(developerDir, options)])];
+  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(next.length > 0 ? { next } : {}) });
   // 1. the test kit
   for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint
@@ -520,7 +527,7 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
   const entry = await entryEdit(root, options, [derived.entryFile], deps);
   if (entry !== null) steps.push(entry);
   // 8. the CI workflow
-  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options.timeouts));
+  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options));
   // 9. the ignore rules: SwiftPM's build folders (.izzy-ds/cache/ is already ignored by the kit's own block)
   const ignore = (await disk('.gitignore')) ?? '';
   const block = `${TOOLS_PACKAGE_DIR}/.build/\n${options.testKit}/.build/\n`;
