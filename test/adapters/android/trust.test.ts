@@ -43,10 +43,6 @@ function fakePackage(files: Record<string, string> = { 'native-dist/android/izzy
   return pkg;
 }
 
-// test input: the package root the trust store resolved, its third argument (review codex-1 R06 on the iOS branch). This
-// resolver still reads deps.pkgRoot (Android adopts the argument on its own branch), so the lists below are as on main.
-const STORE_PKG = '/test-input/store-resolved-package';
-
 describe('androidTrustResolver', () => {
   it('lists nothing for a project with no Android platform', async () => {
     const resolver = androidTrustResolver({ env: { IZZY_DS_CACHE_DIR: '/cache' } });

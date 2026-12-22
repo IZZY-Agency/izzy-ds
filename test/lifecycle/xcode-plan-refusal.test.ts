@@ -44,7 +44,10 @@ async function repo(): Promise<string> {
 
 beforeEach(() => isolateGit());
 
-describe('setup on a Mac without a full Xcode', { timeout: SLOW }, () => {
+// This block gives the installer a Mac (`os: 'darwin'`). The iOS install runs only on macOS, so a Mac simulated on Windows
+// proves nothing the product does (its paths would carry Windows separators no Mac has): skipped on Windows, run on macOS
+// and Linux. setup-detected-refusal.test.ts, which runs on every host, covers the refusal off macOS.
+describe.skipIf(process.platform === 'win32')('setup on a Mac without a full Xcode (a simulated Mac: not on Windows)', { timeout: SLOW }, () => {
   for (const mode of ['init', 'adopt'] as const) {
     it(`${mode}: refuses with the developer-dir message and writes nothing`, async () => {
       const root = await repo();

@@ -789,7 +789,10 @@ const iosWithXcode = (): Adapter => {
   return { ...(iosAdapter as Adapter), installSteps: (ctx) => iosInstallSteps(ctx, d) };
 };
 
-describe('update of an iOS app', { timeout: SLOW }, () => {
+// The two iOS blocks below give the installer a Mac (`os: 'darwin'`). The iOS install runs only on macOS, so a Mac simulated
+// on Windows proves nothing the product does (its paths would carry Windows separators no Mac has): skipped on Windows,
+// run on macOS and Linux.
+describe.skipIf(process.platform === 'win32')('update of an iOS app (a simulated Mac: not on Windows)', { timeout: SLOW }, () => {
   // review codex-1 R01: the adapter left out a kit file whose bytes were unchanged, so step 8 took it for one the kit no
   // longer produces and deleted it
   it('at the same version plans nothing for iOS, and deletes none of its kit files', async () => {
@@ -801,7 +804,7 @@ describe('update of an iOS app', { timeout: SLOW }, () => {
   });
 });
 
-describe('update of an iOS app on a Mac without a full Xcode', { timeout: SLOW }, () => {
+describe.skipIf(process.platform === 'win32')('update of an iOS app on a Mac without a full Xcode (a simulated Mac: not on Windows)', { timeout: SLOW }, () => {
   it('refuses at plan time with the developer-dir message, writing nothing', async () => {
     const r = await setUp({ files: iosAppFiles(), adapters: [webStub(), iosWithXcode()] });
     const before = await treeDigest(r.root);
