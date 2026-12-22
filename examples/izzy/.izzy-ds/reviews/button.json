@@ -17,14 +17,14 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:c7e8b5d0c00b5c96d7956cca8e2ad3dc793e7111e8d8c00f51f105b7e312978c",
+    "digest": "sha256:c48595b4fc711b8d02ce3c6780932573232443b524fda2ff5499ceb9a17c69aa",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
-      "ios/IzzyExample/Components/DSButton.swift": "sha256:831d370366e3e2b0f245cfd0ebfad535c0229955faa7dfceaeaa3f8bb90b7dd5",
+      "ios/IzzyExample/Components/DSButton.swift": "sha256:a9982af7ba3a3cb3bb9091aeff95db7b67c757c6c3ab3b558e18f8946d7ff907",
       "ios/IzzyExample/Gallery/ButtonGallery.swift": "sha256:75e44e954e55606b0254aabeaf5ed45e74240c856a136c86e9c087e70406a6d3",
-      "specs/components/button.md": "sha256:e0cca9eef418d97d2ccec5a4a1366d33004d7240ed182e5ee6663c270b45148f",
+      "specs/components/button.md": "sha256:91ec3e97bcd8012203080d240a97735ae1643e4ff5934b5d0e08613cef549d0d",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",

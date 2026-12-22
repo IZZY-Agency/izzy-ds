@@ -17,7 +17,7 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:76ea67c1dc641242caf784a6de2fb446b6591024f90b96763b5ba0c3df75fb86",
+    "digest": "sha256:8263f0c78fb1b60d6c73b70827274cf5fbb9fbdc0f2059ca4ec155631e02c697",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
@@ -31,7 +31,7 @@
       "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
       "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
       "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
-      "specs/patterns/empty-state.md": "sha256:1a9f032b9b663b691ca866cd0d6f1632738eedab345f8a60bb79eb404c5732f4",
+      "specs/patterns/empty-state.md": "sha256:0d727a5e91335b56bf10b0a282bcb73401badd9cf39f58523077784194854662",
       "web/src/components/Button.astro": "sha256:9dffaeee9bb0e5364191b5b3a7095fba166662f4d02d44b6b987e3839c52ae81",
       "web/src/components/EmptyState.astro": "sha256:615d293762d051a8d7bf03354ded221357cb215c3a3fcbe3752a32cb8897dfe1",
       "web/src/components/button.ts": "sha256:4bf8cfc389e548d76285a61f8c4f85f89a7aff77435a85a32ca0d46431e70961",
@@ -54,7 +54,7 @@
       "typography.eyebrow": "sha256:289800c586e202270aac2a107c757b2ff7f5f0f778ca8830b871015a82abd7f2"
     },
     "children": {
-      "Button": "sha256:58c28ce63393a25db48a2e668acd0c3d02753057206fd79d38e49d45ad6f8c55"
+      "Button": "sha256:377acfdde90dcbfbc1b954d27b41659da2a1f7813f49f09c274869b9e604033b"
     }
   }
 }

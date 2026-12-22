@@ -17,14 +17,14 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:0044f78905ac18cb175601072eef793cc4c0ad30d2b1945debf099788f6bfb9e",
+    "digest": "sha256:d28e74784823524bcdc1ac05a6d5ca9a6c8d1195bc7b53ab9c64ab5482d17ef4",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
-      "ios/IzzyExample/Components/DSCard.swift": "sha256:10bacc7f56f2d7f126cc6c7f93f95603bf2af0a248fcfb6a5d20683b30b84d74",
+      "ios/IzzyExample/Components/DSCard.swift": "sha256:6b1f3ab3c36d88f0650cef1ee0a10d625c0db747de30237a2bb6de4c1d8af13b",
       "ios/IzzyExample/Gallery/CardGallery.swift": "sha256:f0eb06eb2dfae6ea78e48563e7cf9043eecb3dd391289bb144210d3f4830adc3",
-      "specs/components/card.md": "sha256:cfdcf4ff53ec0152fbd20ce7fe527e360fc707c153e10c7ca0dcd7e92c598d3b",
+      "specs/components/card.md": "sha256:24fd8bd55737392d31d329b21703aca1834aec00160b7647b9b8fc3bdf0b6193",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
@@ -61,7 +61,7 @@
       "typography.title": "sha256:cdf75004acbde09334a6bb2d862a48bf75b7eca6c59c02011b4eb0ecdd80b7d8"
     },
     "children": {
-      "Button": "sha256:58c28ce63393a25db48a2e668acd0c3d02753057206fd79d38e49d45ad6f8c55"
+      "Button": "sha256:377acfdde90dcbfbc1b954d27b41659da2a1f7813f49f09c274869b9e604033b"
     }
   }
 }
