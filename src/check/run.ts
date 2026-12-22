@@ -425,7 +425,8 @@ async function finish(input: FinishInput): Promise<CheckReport> {
 
   // Rendered exceptions (rendered-exceptions.ts), before any id is taken: a covered finding gets the exception as its
   // suppression (a rendered id never includes one), and an exception a nightly run shows stale adds its failing unit.
-  const exceptions = exceptionsOf(input.specs ?? [], selection);
+  // judged and listed in runs with a spec or rendered stage; an edit run (source only, the hook) neither renders nor lists them
+  const exceptions = has('spec') || has('rendered') ? exceptionsOf(input.specs ?? [], selection) : [];
   const rules = input.rules ?? new Map();
   const standings = new Map(exceptions.map((x) => {
     const p = x.exception.platform;

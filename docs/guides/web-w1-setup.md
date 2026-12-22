@@ -939,6 +939,28 @@ SUPPRESS web/stylelint/declaration-property-unit-allowed-list  src/components/Ca
 
 Without a reason, the finding fails as `suppressed without a reason: …` (exit 1).
 
+A rendered finding from axe's audit (`web/axe/<rule>`) can be wrong on one element, for example contrast measured against a gradient. Its exception goes in the component's spec, with a reason and evidence, never in a disable comment. With this in `specs/components/card.md`, and axe failing the card link at `Card/default` in light:
+
+```yaml
+rendered-exceptions:
+  - platform: web
+    rule: web/axe/color-contrast
+    states: [default]
+    configurations: ['*,light,*,*,*']
+    elements: ['a.card-link']
+    reason: 'IZZY (2026-12-22): axe reads the gradient behind the link; the colours measure 5.54:1'
+    evidence: [https://github.com/IZZY-Agency/izzy-ds/issues/160]
+```
+
+the check reports the finding as suppressed, names the exception, and still exits 0:
+
+```text
+SUPPRESS web/axe/color-contrast  web Card/default @izzy,light,ltr,default,en a.card-link  IZZY (2026-12-22): axe reads the gradient behind the link; the colours measure 5.54:1  (exception rendered-exceptions[0] in specs/components/card.md; evidence https://github.com/IZZY-Agency/izzy-ds/issues/160)
+EXCEPT   web/axe/color-contrast  web Card/default  matched 1 finding  [rendered-exceptions[0] in specs/components/card.md]
+```
+
+The summary line then reads `1 suppressed (1 by exception)`. A `pr` run that renders nothing the exception covers prints it `not-judged`. Only a nightly run can show that an exception matches nothing any more, and then `web/rendered-exception-unmatched` fails. Every field, status and limit is in the design, §7.5 "Rendered exceptions".
+
 ### Exit codes
 
 | Exit | Meaning |

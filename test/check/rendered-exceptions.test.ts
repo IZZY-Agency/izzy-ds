@@ -291,6 +291,12 @@ describe('reports', () => {
     expect(text).toContain('1 suppressed (1 by exception)');
   });
 
+  it('an edit run (source only) neither judges nor lists exceptions', async () => {
+    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS)), { tier: 'edit', scope: { all: false, files: ['src/a.css'], components: [] } });
+    expect(r.exceptions).toEqual([]);
+    expect(formatHuman(r)).not.toContain('EXCEPT');
+  });
+
   it('the JSON report stays version 1 and carries exceptions', async () => {
     const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS)));
     const json = JSON.parse(JSON.stringify(r)) as Record<string, unknown>;

@@ -234,6 +234,8 @@ fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark, edge-input
 ---
 ```
 
+An optional `rendered-exceptions` list records reasoned exceptions for rendered findings, where a platform's own audit is wrong on an element (§7.5).
+
 Required prose sections, in order:
 
 1. **Purpose** — what it's for and when *not* to use it.
@@ -444,6 +446,37 @@ Verified 2026-10-26.
 - The baseline only shrinks. `check --update-baseline` removes entries that were fixed, and **only for scopes that ran successfully in that run**. A partial or `--changed` run never prunes what it didn't check.
 - Adding an entry requires `--accept <finding> --reason "<who decided: why>"`. It's recorded in the file and shows up in review.
 - **Inline suppressions** (`swiftlint:disable`, `@Suppress`, `eslint-disable`, `stylelint-disable`, `impeccable-disable`) are reported as suppressions. A new one without a reason comment fails. The reason uses the tool's own syntax where it has one (stylelint/ESLint ` -- <reason>`, impeccable `: <reason>`). Otherwise it's a comment `// izzy-ds: <reason>` on the same line or the line directly above (Kotlin `@Suppress`, SwiftLint).
+- **Rendered exceptions** (issue #160). A platform's own audit can be wrong on one element. Apple's contrast audit failed a link whose colours measure 5.54:1, and Android's contrast check estimates from pixels and depends on density. For such a case the component's spec holds a reasoned exception instead of a baseline entry, so it sits next to the component it excuses and comes back into view with every review of that spec:
+
+  ```yaml
+  rendered-exceptions:
+    - platform: web
+      rule: web/axe/color-contrast            # exactly as check prints it
+      states: [default, hover]                # spec states, listed; there is no wildcard
+      configurations: ['*,light,*,*,fr']      # brand,appearance,direction,textSize,locale as check prints it; * per field, or: all
+      elements: ['a.card-link']               # element ids as check prints them, or: all
+      reason: 'IZZY (2026-12-22): axe reads the gradient behind the link; the colours measure 5.54:1'
+      evidence: [https://github.com/IZZY-Agency/izzy-ds/issues/160, docs/evidence/card-link.txt]
+      review-by: 2027-06-30                   # optional
+  ```
+
+  Every field but `review-by` is required, and nothing means "everything" unless it is written out: an exception lists its states, and only writes `all` for configurations or elements on purpose. `reason` takes the baseline's form, `<who decided>: <why>`. `evidence` holds `https://` links or repo paths, and a path must exist. On Android an element id carries an index and moves when the layout changes, so `elements: all` within a narrow state and configuration is often the steadier choice there.
+
+  Matching happens once, in `check`, over every adapter's rendered findings. A matched finding is reported as suppressed, with the exception and its evidence: on its `SUPPRESS` line, in `--json` as `suppression.exception`, and never hidden. It keeps its baseline id. When a finding is both in the baseline and matched, the exception wins: the finding is suppressed, and `check --update-baseline` removes its entry like a fixed one. Each exception gets one status per run, printed as an `EXCEPT` line and in `--json` `exceptions[]`. Both fields were added within report version 1, which readers parse loosely, so version 1 still reads.
+
+  | Status | When | Effect |
+  |---|---|---|
+  | `matched` | it suppressed at least one finding | listed states where it matched nothing are printed beside it, and don't fail |
+  | `unmatched` | a **nightly** run rendered every unit it selects (every listed state, each passing or failing, no coverage gap, no platform-wide rendered gap), and it matched nothing | `<platform>/rendered-exception-unmatched` fails |
+  | `not-judged` | it matched nothing in a run that did not render all it selects: every `pr` run, a platform-wide gap, a selected unit that errored or didn't run | printed with the reason; never fails |
+  | `expired` | its `review-by` date is past | it no longer applies, so its findings fail again; `<platform>/rendered-exception-expired` fails |
+  | `refused` | the platform lets no exception cover its rule | it never applies; `<platform>/rendered-exception-rule` fails |
+
+  Only a nightly run renders every configuration of every component, so **only the nightly tier finds an exception that has gone stale**. A team that never runs nightly is never told, and a `pr` run prints the exception `not-judged` with that reason.
+
+  Limits. An exception covers only rendered-stage findings, never the source or spec stage. A crash, a timeout, a missing render or a coverage gap is an `error` or `not-run` unit, not a finding, so no exception reaches it. Each adapter names the rules an exception may cover (`Adapter.renderedExceptionRules`); an adapter that names none allows none. On the web that is axe's audit, `web/axe/<rule>`: never a screenshot difference, a hard-coded string, motion, impeccable (it has its own reasoned marker) or Storybook's a11y run. iOS and Android get theirs in a later change. A missing repo-path evidence fails as `<platform>/rendered-exception-evidence`. None of the `<platform>/rendered-exception-*` findings can be excepted, accepted or kept in the baseline: the baseline file refuses an entry for one.
+
+  The review attestation covers the spec, so adding or changing an exception makes the component's record stale until the reviews run again, and `attest` prints each exception it records, in force or expired.
 - `error` outcomes are never baselineable.
 - When the baseline is empty and every platform is `strict`, the project is fully strict.
 
