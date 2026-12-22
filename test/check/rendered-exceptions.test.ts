@@ -1,6 +1,6 @@
 // Reasoned exceptions for rendered findings (issue #160), judged by runCheck. Configs, registries, specs, adapter
 // results, rule ids, reasons, evidence, dates and baseline entries below are test inputs.
-import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -341,6 +341,23 @@ describe('the format and the evidence through runCheck', () => {
     const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
     expect(r.findings.map((f) => [f.rule, f.snippet ?? '']).sort()).toEqual([[RULE, ''], ['web/rendered-exception-evidence', ev]].sort());
     expect(r.exceptions[0]).toMatchObject({ status: 'unverified', detail: `its evidence ${ev} ${why}; it doesn't apply until its evidence is there` });
+  });
+
+  // a parent folder the run can't enter: EACCES, unlike a missing file. Skipped as root, who enters any folder.
+  it.skipIf(process.getuid?.() === 0)('evidence that cannot be read is an error unit naming the platform and the spec; the rest of the report stands', async () => {
+    const root = await repo(buttonWith({ evidence: ['docs/locked/evidence.txt'] }), { 'docs/locked/evidence.txt': 'test input\n' });
+    chmodSync(path.join(root, 'docs/locked'), 0o000);
+    try {
+      const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+      const err = r.results.find((x) => x.outcome === 'error');
+      expect(err).toMatchObject({ unit: `web:spec:rendered-exceptions:${SPEC}#0`, scope: 'web', stage: 'spec' });
+      expect(err!.detail).toMatch(/^rendered-exceptions\[0\]\.evidence\[0\] docs\/locked\/evidence\.txt couldn't be read: .*EACCES/);
+      expect(r.evaluation.exitCode).toBe(2);
+      expect(r.findings.map((f) => f.rule)).toEqual([RULE]); // unverified, so it doesn't apply
+      expect(r.exceptions[0]!.status).toBe('unverified');
+    } finally {
+      chmodSync(path.join(root, 'docs/locked'), 0o755);
+    }
   });
 });
 

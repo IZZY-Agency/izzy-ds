@@ -12,7 +12,7 @@
 // - refused: the platform's adapter allows no exception for that rule (Adapter.renderedExceptionRules; an adapter
 //   without it allows none). It never applies, and the spec stage reports `<p>/rendered-exception-rule`;
 // - unverified: a repo path it gives as evidence is missing (or not a regular file inside the repo). It doesn't apply,
-//   and the spec stage reports `<p>/rendered-exception-evidence`;
+//   and the spec stage reports `<p>/rendered-exception-evidence`, or an error unit when the path couldn't be read;
 // - matched: it suppressed at least one finding in this run. States it lists that matched nothing are printed beside it;
 // - unmatched: it suppressed nothing, and every unit it selects was judged in this run. Only a nightly run renders
 //   every configuration of every component (rendered.ts), so only a nightly run can show that; the run reports
@@ -148,7 +148,20 @@ export async function judgeValidity(input: ValidityInput): Promise<Validity> {
       const missing: string[] = [];
       for (const [i, ev] of e.evidence.entries()) {
         if (ev.startsWith('https://')) continue;
-        const found = await implementationExists(input.root, ev);
+        let found: Awaited<ReturnType<typeof implementationExists>>;
+        try {
+          found = await implementationExists(input.root, ev);
+        } catch (err) {
+          // a read that failed for another reason than a missing file (a parent it can't enter): an error unit naming the
+          // platform and the spec entry, so the rest of the run still reports, and the exception doesn't apply
+          const why = err instanceof Error ? err.message : String(err);
+          units.push({
+            unit: `${p}:spec:rendered-exceptions:${spec.file}#${index}`, scope: p, stage: 'spec', outcome: 'error', findings: [],
+            detail: `rendered-exceptions[${index}].evidence[${i}] ${ev} couldn't be read: ${why}`,
+          });
+          missing.push(`${ev} couldn't be read`);
+          continue;
+        }
         if (found.ok) continue;
         missing.push(`${ev} ${found.why}`);
         findings.push(at('evidence', `evidence.${i}`, ev, `gives evidence ${ev}, which ${found.why}; it doesn't apply until its evidence is there`));
