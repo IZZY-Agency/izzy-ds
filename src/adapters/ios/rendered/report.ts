@@ -47,8 +47,9 @@ function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
   return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render };
 }
 
-// The runner launches a state again when its picture misses the reference by a hair, and records only what two launches
-// agree on (SnapshotLaunches.swift): a unit that took more launches than the usual one or two says so.
+// The runner launches a state again when its picture misses the reference by a hair, and records what launches 1 and 2
+// both drew, or else the rendering seen most often in five (SnapshotLaunches.swift): a unit that took more launches than
+// the usual one or two says so.
 // From this launch on a match asks for a new reference. The less common rendering came in 23% of 292 launches (iOS 27.0),
 // so a good reference gets here in about 1% of comparisons (5% from launch 3), and one that shows the less common
 // rendering in 47%: 19% match on launch 4 or 5 and carry the advice, 29% never match and fail with the same words.

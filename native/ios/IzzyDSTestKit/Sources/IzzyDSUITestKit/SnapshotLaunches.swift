@@ -25,9 +25,10 @@ enum LaunchedImage {
 /// - Compare: only a near miss (`nearMissPrecision`) whose every unequal pixel lies inside a system bar's frame, in a
 ///   unit with nothing else wrong, is launched again, up to `maxLaunches` in all. A later launch
 ///   passes only by the comparison the first one had, with the same threshold; one further away fails at once.
-/// - Record: a picture is written once two launches in a row give the same pixels. When they are a hair apart,
-///   all `maxLaunches` run and the rendering seen most often is written (of two seen as often, the first seen).
-///   Launches further apart than a hair, or five different pictures, record nothing: that is an error of the unit.
+/// - Record: launches 1 and 2 settle it when they give the same pixels. When they are a hair apart, all `maxLaunches`
+///   run, whatever a later pair gives, and the rendering seen most often is written (of two seen as often, the first
+///   seen). Launches further apart than a hair, or five different pictures, are an error of the unit: nothing is
+///   written, and an old reference stays as it was.
 ///
 /// - Parameter bars: where the system's bars are in `first` (`barFrames`); with none, no launch is repeated to compare.
 /// - Parameter unitIsClean: no other issue in the unit. A finding is never retried away.

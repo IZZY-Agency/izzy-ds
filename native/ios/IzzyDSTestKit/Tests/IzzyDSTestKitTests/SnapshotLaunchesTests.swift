@@ -33,6 +33,8 @@ private let far = drawn(red: 100)
 private struct Run {
     let outcome: SnapshotOutcome
     let relaunches: Int
+    let referenceBefore: Data?
+
     let referenceAfter: Data?
     let failedAfter: Data?
 }
@@ -54,7 +56,7 @@ private func run(
         defer { next += 1 }
         return next < launches.count ? launches[next] : .unusable("test input: no launch \(next + 1) was expected")
     }
-    return Run(outcome: outcome, relaunches: next - 1, referenceAfter: try? Data(contentsOf: path), failedAfter: try? Data(contentsOf: failed))
+    return Run(outcome: outcome, relaunches: next - 1, referenceBefore: reference?.pngData(), referenceAfter: try? Data(contentsOf: path), failedAfter: try? Data(contentsOf: failed))
 }
 
 private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [LaunchedImage] { pictures.map { .image($0, bars: bars) } }
@@ -268,6 +270,14 @@ private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [Launched
         let r = try run((0..<5).map { .image(drawn(red: 4, at: $0), bars: [bar]) }, reference: nil, record: .missing)
         #expect(r.outcome.snapshot == "skipped" && r.outcome.launches == 5 && r.referenceAfter == nil)
         #expect(r.outcome.error?.contains("no two of 5 launches drew the same picture") == true, "\(r.outcome.error ?? "nil")")
+    }
+
+    /// Recording over an old reference that does not settle leaves it as it was.
+    @Test func fiveDifferentPicturesLeaveAnOldReferenceAlone() throws {
+        let r = try run((0..<5).map { .image(drawn(red: 4, at: $0), bars: [bar]) }, reference: usual, record: .all)
+        #expect(r.outcome.snapshot == "skipped" && r.outcome.launches == 5)
+        #expect(r.outcome.error?.contains("no two of 5 launches drew the same picture") == true, "\(r.outcome.error ?? "nil")")
+        #expect(r.referenceAfter == r.referenceBefore && r.referenceAfter != nil)
     }
 
     @Test func aRelaunchWithoutACanvasRecordsNothing() throws {
