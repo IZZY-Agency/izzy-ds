@@ -141,7 +141,9 @@ export function reportToResults(units: PlannedUnit[], report: RunReport | null, 
       out.push(...bothError(u, `the runner reported this unit twice (${entries.length} entries)`));
     } else if (entries[0]!.status === 'error') {
       const detail = entries[0]!.detail ?? 'the runner reported an error without a detail';
-      out.push(...erredUnits(u, entries[0]!, detail === STOPPED ? withCrash(detail, crashDetail) : detail));
+      const { launches } = entries[0]!;
+      const stopped = launches > 0 ? `${STOPPED}, in launch ${launches}` : STOPPED; // 0: before the first
+      out.push(...erredUnits(u, entries[0]!, detail === STOPPED ? withCrash(stopped, crashDetail) : detail));
     } else {
       out.push(...ranUnits(u, entries[0]!, ctx));
     }

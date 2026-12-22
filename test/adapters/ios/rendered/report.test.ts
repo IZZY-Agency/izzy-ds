@@ -140,8 +140,17 @@ describe('reportToResults', () => {
     expect([at.outcome, at.findings.map((f) => f.render?.element)]).toEqual(['fail', ['', '', 'unnamed element 2: c', 'unnamed element 3: c']]);
   });
 
+  it('the stopped unit names the launch it was in, before how the runner ended; at launch 0 there is none to name', () => {
+    const at = (launches: number, crash: string | null) =>
+      reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [], launches })), crash, CTX).map((r) => r.detail);
+    const crash = 'the runner timed out after 60 min';
+    expect(at(3, crash)).toEqual(Array(2).fill(`the runner stopped during this unit, in launch 3 (${crash})`));
+    expect(at(3, null)).toEqual(Array(2).fill('the runner stopped during this unit, in launch 3'));
+    expect(at(0, crash)).toEqual(Array(2).fill(`the runner stopped during this unit (${crash})`));
+  });
+
   it('the stopped unit adds how the runner ended', () => {
-    const r = reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [] })), 'the runner timed out after 60 min', CTX);
+    const r = reportToResults([u], report(ran(u, { status: 'error', detail: 'the runner stopped during this unit', audits: [], launches: 0 })), 'the runner timed out after 60 min', CTX);
     expect(r[0]!.detail).toBe('the runner stopped during this unit (the runner timed out after 60 min)');
   });
 
