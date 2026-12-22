@@ -72,7 +72,8 @@ describe('the trust snapshot and the izzy-ds package it hashes', () => {
     expect(Object.keys(snap.executables).some((p) => p.startsWith(packageRoot() + path.sep))).toBe(false);
   });
 
-  it('is the same snapshot whichever installation of izzy-ds computes it', async () => {
+  // review 2 S11: what this asserts; that another installation's own native files are never named is the test above
+  it('is the same snapshot with the package root given as with the one found from the checkout', async () => {
     const { root, pkg } = checkout();
     expect(await computeTrustSnapshot(root, pkg)).toEqual(await computeTrustSnapshot(root));
   });
@@ -85,7 +86,7 @@ describe('the trust snapshot and the izzy-ds package it hashes', () => {
     expect(Object.keys(snap.executables).some((p) => p.startsWith(packageRoot() + path.sep))).toBe(false);
   });
 
-  it('is the same Android snapshot whichever installation of izzy-ds computes it', async () => {
+  it('is the same Android snapshot with the package root given as with the one found from the checkout', async () => {
     const { root, pkg } = androidCheckout();
     expect(await computeTrustSnapshot(root, pkg)).toEqual(await computeTrustSnapshot(root));
   });
