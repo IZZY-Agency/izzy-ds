@@ -10,6 +10,7 @@ import agency.izzy.ds.example.ui.services.page
 import agency.izzy.ds.example.ui.services.serviceCatalog
 import agency.izzy.ds.example.ui.theme.ExampleFonts
 import agency.izzy.ds.kit.runJvmAtf
+import agency.izzy.ds.tokens.DsColor
 import agency.izzy.ds.tokens.DsSize
 import agency.izzy.ds.tokens.DsTheme
 import androidx.activity.ComponentActivity
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isHeading
@@ -36,10 +38,14 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -191,6 +197,69 @@ class ComponentContractTest {
 
         val atf = runJvmAtf(compose.activity.window.decorView).filter { it.type == "ERROR" }
         assertEquals("ATF errors on the card", emptyList<Any>(), atf)
+    }
+
+    @Test
+    fun aCardWhoseDeviceCannotOpenThePageDoesNotCrashOnATap() {
+        val service = serviceCatalog.first()
+        val title = string(service.title)
+        val link = string(R.string.card_view_details)
+        val tried = mutableListOf<String>()
+        // What Compose UI 1.12.1's AndroidUriHandler does when no app opens the page: it wraps the
+        // ActivityNotFoundException in an IllegalArgumentException("Can't open $uri.").
+        val noBrowser = object : UriHandler {
+            override fun openUri(uri: String) {
+                tried += uri
+                throw IllegalArgumentException("Can't open $uri.", android.content.ActivityNotFoundException())
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides noBrowser) {
+                DsTheme(fonts = ExampleFonts) {
+                    DsCard(num = string(service.num), title = title, subtitle = string(service.subtitle), page = service.pageEn)
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(string(R.string.card_link_name, link, title)).performClick()
+        compose.onNodeWithText(title).performTouchInput { click() }
+        compose.waitForIdle()
+        assertEquals("both taps tried to open the page", listOf(service.pageEn, service.pageEn), tried)
+        compose.onNodeWithText(title).assert(isHeading())
+    }
+
+    @Test
+    fun theCardLinkIsUnderlinedLikeTheSecondaryButton() {
+        val service = serviceCatalog.first()
+        val book = string(R.string.cta_book_scoping_call)
+        val link = string(R.string.card_view_details)
+        var muted = androidx.compose.ui.graphics.Color.Unspecified
+        show {
+            muted = DsColor.textMuted // both labels' colour at rest (the themed token is read in composition)
+            androidx.compose.foundation.layout.Column {
+                DsButton(text = book, onClick = {}, variant = DsButtonVariant.Secondary)
+                DsCard(num = string(service.num), title = string(service.title), subtitle = string(service.subtitle), page = service.pageEn)
+            }
+        }
+        // the site's `.btn-secondary` underline (components.css): `padding: 0 0 4px` and a 1 px line in the text's colour,
+        // so the line lies 3 to 4 dp under the text's box; the font's own underline (TextDecoration) sits on the baseline
+        val linkLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText(link, useUnmergedTree = true).fetchSemanticsNode()
+            .config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(linkLayouts)
+        val decoration = linkLayouts.single().layoutInput.style.textDecoration
+        assertTrue("the card's link has no TextDecoration underline: $decoration", decoration == null || decoration == TextDecoration.None)
+        val screen = compose.onRoot().captureToImage().toPixelMap()
+        for (label in listOf(book, link)) {
+            // the label's own box: the Text's semantics sit inside the underline's padding
+            val box = compose.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val y = with(compose.density) { (box.bottom + 3.5.dp.toPx()).toInt() }
+            val xs = box.left.toInt() until box.right.toInt()
+            val inColour = xs.count { x ->
+                val c = screen[x, y]
+                abs(c.red - muted.red) < 0.06f && abs(c.green - muted.green) < 0.06f && abs(c.blue - muted.blue) < 0.06f
+            }
+            assertTrue("$label: the row 3.5 dp under its text is a line in its colour ($inColour of ${xs.count()} pixels)", inColour >= xs.count() * 0.9)
+        }
     }
 
     @Test

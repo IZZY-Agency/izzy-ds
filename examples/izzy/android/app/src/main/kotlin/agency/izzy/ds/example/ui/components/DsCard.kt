@@ -2,6 +2,7 @@ package agency.izzy.ds.example.ui.components
 
 import agency.izzy.ds.example.R
 import agency.izzy.ds.example.ui.theme.dsFocusRing
+import agency.izzy.ds.example.ui.theme.dsUnderline
 import agency.izzy.ds.tokens.DsBorder
 import agency.izzy.ds.tokens.DsColor
 import agency.izzy.ds.tokens.DsFocus
@@ -37,12 +38,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextDecoration
 
 /**
  * One service of the services list (specs/components/card.md): its number, title, subtitle and the site's "VIEW
@@ -85,7 +86,7 @@ fun DsCard(
     Card(
         modifier = modifier
             .hoverable(interactions)
-            .pointerInput(page) { detectTapGestures(onTap = { uriHandler.openUri(page) }) },
+            .pointerInput(page) { detectTapGestures(onTap = { uriHandler.openPage(page) }) },
         shape = RoundedCornerShape(DsRadius.surface),
         colors = CardDefaults.cardColors(containerColor = DsColor.surfacePage, contentColor = DsColor.textBody),
         border = BorderStroke(DsBorder.widthDefault, DsColor.borderDivider),
@@ -113,7 +114,7 @@ fun DsCard(
             Box(
                 modifier = Modifier
                     .dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
-                    .clickable(interactionSource = linkInteractions, indication = null) { uriHandler.openUri(page) }
+                    .clickable(interactionSource = linkInteractions, indication = null) { uriHandler.openPage(page) }
                     .semantics { contentDescription = linkName }
                     .sizeIn(minWidth = DsSize.targetAndroid, minHeight = DsSize.targetAndroid),
                 contentAlignment = Alignment.CenterStart,
@@ -122,10 +123,23 @@ fun DsCard(
                     text = linkText,
                     color = linkColor,
                     style = DsTypography.label,
+                    modifier = Modifier.dsUnderline(linkColor),
                     letterSpacing = DsLetterSpacing.label,
-                    textDecoration = TextDecoration.Underline,
                 )
             }
         }
+    }
+}
+
+/**
+ * Opens [page], or does nothing when the device has no app that opens a web page. Compose's `AndroidUriHandler` (UI
+ * 1.12.1) turns that case's `ActivityNotFoundException` into an `IllegalArgumentException`, as `UriHandler.openUri`
+ * documents, so that is the one failure a tap may meet; it must not crash the app.
+ */
+private fun UriHandler.openPage(page: String) {
+    try {
+        openUri(page)
+    } catch (_: IllegalArgumentException) {
+        // nothing on this device opens the page: the card stays as it is
     }
 }

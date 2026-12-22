@@ -2,7 +2,7 @@ package agency.izzy.ds.example.ui.components
 
 import agency.izzy.ds.example.R
 import agency.izzy.ds.example.ui.theme.dsFocusRing
-import agency.izzy.ds.tokens.DsBorder
+import agency.izzy.ds.example.ui.theme.dsUnderline
 import agency.izzy.ds.tokens.DsColor
 import agency.izzy.ds.tokens.DsFocus
 import agency.izzy.ds.tokens.DsLetterSpacing
@@ -20,7 +20,6 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -34,8 +33,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -116,17 +113,7 @@ fun DsButton(
                     contentPadding = PaddingValues(),
                     interactionSource = interactions,
                 ) {
-                    // `.btn-secondary`: `padding: 0 0 4px` and a 1 px bottom line in the text's colour.
-                    val line = DsBorder.widthDefault
-                    ButtonLabel(
-                        label,
-                        Modifier
-                            .drawBehind {
-                                val y = size.height - line.toPx() / 2
-                                drawLine(color, Offset(0f, y), Offset(size.width, y), strokeWidth = line.toPx())
-                            }
-                            .padding(bottom = DsSpace.inlineXs),
-                    )
+                    ButtonLabel(label, Modifier.dsUnderline(color))
                 }
             }
         }
