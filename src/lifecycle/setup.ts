@@ -39,7 +39,7 @@ import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
 import { optionArg, proposalRoute, setupRetry, withConfigured } from './adopt/phases.js';
 import { checkOptionFlags, optionPath, parseOptionFlags, withOption, type OptionFlag } from './option-flags.js';
-import { namesOption } from '../core/option-refusal.js';
+import { namesOption, type RefusedOption } from '../core/option-refusal.js';
 import { unscannablePlatforms } from './adopt/scan.js';
 import { syncSteps } from './home/sync.js';
 import { assertPlanBudget } from './home/plan-budget.js';
@@ -701,10 +701,15 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     } catch (e) {
       if (!(e instanceof Error)) throw e;
       // issue #143: a refusal that an option settles, on a setup that creates the config, has no file to point at: it is
-      // worded for that state and prints the command again with the option added
+      // worded for that state and prints the command again with the option added; a placeholder's retry says first what
+      // goes in its place (review codex-1 #4), as the value is the developer's
+      const retry = (o: RefusedOption) => setupRetry(cli, opts.mode, { ...opts, options: withOption(opts.options, p, o.key, 'example' in o ? o.example : o.placeholder) });
       const said =
         configStep !== null && namesOption(e)
-          ? withHint(e.firstSetup, `this setup creates ${CONFIG_PATH}, so give the option to the setup: run ${setupRetry(cli, opts.mode, { ...opts, options: withOption(opts.options, p, e.option.key, e.option.example) })}`)
+          ? withHint(
+              e.firstSetup,
+              `this setup creates ${CONFIG_PATH}, so give the option to the setup: ${'example' in e.option ? `run ${retry(e.option)}` : `replace ${e.option.placeholder} by ${e.option.means} in ${retry(e.option)}, then run it`}`,
+            )
           : e.message;
       throw new PlanError('invalid', `${p}: ${refusalText(p, said)}`);
     }

@@ -4,6 +4,7 @@
 // anything and writes them into the config it creates (a re-run's must agree with the config on disk).
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH } from '../core/config.js';
+import { isPlaceholder } from '../core/option-refusal.js';
 import type { Platform } from '../core/types.js';
 import { PlanError } from './plan/types.js';
 
@@ -36,6 +37,10 @@ export function parseOptionFlags(texts: readonly string[]): OptionFlag[] {
       );
     }
     const flag = { text, platform: text.slice(0, dot), key: text.slice(dot + 1, eq), value: text.slice(eq + 1) };
+    // review codex-1 #4: a placeholder pasted as printed is refused before anything is planned
+    if (isPlaceholder(flag.value)) {
+      throw new PlanError('invalid', `--option ${text}: ${flag.value} is a placeholder from a command izzy-ds printed; put your own value in its place (the refusal that printed it says what the value is)`);
+    }
     const same = out.find((f) => f.platform === flag.platform && f.key === flag.key);
     if (same === undefined) out.push(flag);
     else if (same.value !== flag.value) {

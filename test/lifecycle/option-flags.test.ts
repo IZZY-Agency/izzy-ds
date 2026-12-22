@@ -32,6 +32,16 @@ describe('parseOptionFlags: the form', () => {
     );
   });
 
+  // review codex-1 #4: a placeholder a refusal printed, pasted without the developer's own value, is refused by its form
+  it.each([
+    ['android.gradleRoot=<folder>', '<folder>'],
+    ['ios.project=<path>.xcodeproj', '<path>.xcodeproj'],
+  ])('refuses the placeholder in %j', (text, value) => {
+    expect(refusal(() => parseOptionFlags([text]))).toBe(
+      `--option ${text}: ${value} is a placeholder from a command izzy-ds printed; put your own value in its place (the refusal that printed it says what the value is)`,
+    );
+  });
+
   it('keeps one of the same option given twice with the same value, and refuses two values for one key', () => {
     expect(parseOptionFlags(['android.module=:app', 'android.module=:app'])).toEqual([{ text: 'android.module=:app', platform: 'android', key: 'module', value: ':app' }]);
     expect(refusal(() => parseOptionFlags(['android.module=:app', 'ios.appTarget=A', 'android.module=:demo']))).toBe(

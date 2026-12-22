@@ -12,7 +12,7 @@ import { AndroidInstallError } from '../../src/adapters/android/install-io.js';
 import { androidOptionsSchema } from '../../src/adapters/android/options.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import { CONFIG_PATH, parseConfig, type Config } from '../../src/core/config.js';
-import { inConfig } from '../../src/core/option-refusal.js';
+import { inConfig, yours } from '../../src/core/option-refusal.js';
 import type { InstallContext, PlanStep } from '../../src/core/seams.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
@@ -144,6 +144,16 @@ describe('--option on a first setup', { timeout: SLOW }, () => {
     );
     expect(await refusal(root, opts({ mode: 'adopt', options: ['android.module=:lib', 'android.composeRules=true'] }), [android(refuse).adapter])).toBe(
       `android: no app module (test input). Set platforms.android.options.module (for example ":app"); this setup creates ${CONFIG_PATH}, so give the option to the setup: run ${cli} adopt --import --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option android.composeRules=true --option android.module=:app`,
+    );
+  });
+
+  // review codex-1 #4: a placeholder is the developer's to fill in, so the hint says what goes in its place before the command
+  it('an install refusal whose option is the developer’s to choose says what to put in place of the placeholder', async () => {
+    const root = await repo();
+    const refuse = () => new AndroidInstallError('android', 'no app module (test input).', yours('module', 'module', 'the Gradle path of the app module'));
+    const cli = await cliCommand(root, '.');
+    expect(await refusal(root, opts(), [android(refuse).adapter])).toBe(
+      `android: no app module (test input); this setup creates ${CONFIG_PATH}, so give the option to the setup: replace <module> by the Gradle path of the app module in ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option 'android.module=<module>', then run it`,
     );
   });
 

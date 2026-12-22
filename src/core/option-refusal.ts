@@ -6,12 +6,21 @@
 // reads only these fields, never the message text.
 import { CONFIG_PATH } from './config.js';
 
-export interface RefusedOption {
-  /** the key under platforms.<platform>.options */
-  key: string;
-  /** a value to show in the retry: a real candidate where the refusal has one, else a placeholder such as <folder> */
-  example: string;
-}
+/**
+ * The option a refusal names (the key under platforms.<platform>.options) and its value in the retry: `example`, a value
+ * the installer verified for this project, so the printed command runs as it is; or `placeholder` (<folder>,
+ * <path>.xcodeproj, …) with `means`, what the developer puts in its place, for a value that is theirs to choose (review
+ * codex-1 #2-#4). This type is the one place that knows which, so the retry's wording and the net that refuses a pasted
+ * placeholder (isPlaceholder) can't drift: a placeholder is made only by `yours`, in the form isPlaceholder takes.
+ */
+export type RefusedOption = { key: string; example: string } | { key: string; placeholder: string; means: string };
+
+const PLACEHOLDER = /^<[^<>]+>(\.xcodeproj)?$/;
+/** A value that is still a placeholder a refusal printed: `<…>` whole, or `<…>.xcodeproj`. */
+export const isPlaceholder = (value: string): boolean => PLACEHOLDER.test(value);
+
+/** An option whose value is the developer's to choose: `<name>` (with `suffix`, such as .xcodeproj) and what goes there. */
+export const yours = (key: string, name: string, means: string, suffix: '' | '.xcodeproj' = ''): RefusedOption => ({ key, placeholder: `<${name}>${suffix}`, means });
 
 /** A refusal's text for a setup with a config on disk (`onDisk` true) or for a first setup (false). */
 export type Wording = (onDisk: boolean) => string;

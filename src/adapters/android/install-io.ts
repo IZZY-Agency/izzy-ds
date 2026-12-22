@@ -3,7 +3,7 @@
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { readTextCapped } from '../../core/safe-fs.js';
-import { worded, type OptionRefusal, type RefusedOption, type Wording } from '../../core/option-refusal.js';
+import { worded, yours, type OptionRefusal, type RefusedOption, type Wording } from '../../core/option-refusal.js';
 
 /**
  * Every refusal of the install: the file it is about, and a message that says what to change. One that an option of
@@ -28,9 +28,10 @@ const MAX_BYTES = 4 * 1024 * 1024;
 /**
  * Refuses `rel` when it, or any folder on its way from the repository root, is a link: the install edits and creates
  * files only inside the repository, and a link can lead out of it (or to another project). A part that doesn't exist
- * yet ends the walk: nothing there is a link.
+ * yet ends the walk: nothing there is a link. `gradleRoot` is true where `rel` is the gradleRoot option's own folder: only
+ * there does another value of that option settle the refusal (review codex-1 #8); a link anywhere else is to be replaced.
  */
-export async function refuseLinks(root: string, rel: string): Promise<void> {
+export async function refuseLinks(root: string, rel: string, gradleRoot = false): Promise<void> {
   let at = '';
   for (const part of rel.split('/')) {
     at = at === '' ? part : `${at}/${part}`;
@@ -45,8 +46,8 @@ export async function refuseLinks(root: string, rel: string): Promise<void> {
       throw new AndroidInstallError(
         at,
         `${at} is a link${at === rel ? '' : `, and ${rel} is reached through it`}: izzy-ds installs into files and folders of the repository itself, never through a link. ` +
-          `Replace ${at} by the real file or folder (or point the install at the real Gradle root with platforms.android.options.gradleRoot) and run it again.`,
-        { key: 'gradleRoot', example: '<folder>' },
+          `Replace ${at} by the real file or folder${gradleRoot ? ' (or point the install at the real Gradle root with platforms.android.options.gradleRoot)' : ''} and run it again.`,
+        gradleRoot ? yours('gradleRoot', 'folder', 'the real folder of the Gradle build, inside the repository and not reached through a link') : undefined,
       );
     }
   }
