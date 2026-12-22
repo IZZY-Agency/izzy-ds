@@ -50,6 +50,21 @@ describe('the Android refusals that name an option, in both states', () => {
     expect(e.option).toEqual({ key: 'gradleRoot', example: 'android/mobile' });
   });
 
+  // review codex-1 #2, found by the real run: another build that holds no app (a convention plugins' build-logic) is no
+  // gradleRoot to run with; the module stays the developer's to choose
+  it('no app module, and another Gradle build with no app in it: module, the developer\'s to choose', async () => {
+    const root = copyFixture();
+    edit(root, APP, (t) => t.replace('    alias(libs.plugins.android.application)\n', ''));
+    write(root, 'android/build-logic/settings.gradle.kts', 'include(":convention")\n'); // test input
+    write(root, 'android/build-logic/convention/build.gradle.kts', 'plugins {\n    `kotlin-dsl`\n}\n'); // test input
+    const e = await refused(root, { gradleRoot: 'android' });
+    const said = (where: string) =>
+      `no project that ${SETTINGS} includes applies com.android.application. izzy-ds installs into one module and does not guess: set platforms.android.options.module${where} (for example ":app"). android/build-logic/settings.gradle.kts is the settings file of another Gradle build, which ${SETTINGS} does not include: if the app is there, set platforms.android.options.gradleRoot${where} to its folder.`;
+    expect(e.message).toBe(said(IN_CONFIG));
+    expect(e.firstSetup).toBe(said(''));
+    expect(e.option).toEqual({ key: 'module', placeholder: '<module>', means: `the Gradle path of the app module, one of the projects ${SETTINGS} includes (:app)` });
+  });
+
   it('two included app modules: module, with the first of them as the example', async () => {
     const root = copyFixture();
     cpSync(path.join(root, 'android/app'), path.join(root, 'android/demo'), { recursive: true });

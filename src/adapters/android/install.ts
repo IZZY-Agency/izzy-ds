@@ -242,6 +242,25 @@ async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: strin
 
 const ctxPlannedSources = (files: ProjectFiles, moduleDir: string, sourceSets: readonly string[]): string[] => sourceRoots(sourceSets).flatMap((r) => files.plannedUnder(join(moduleDir, r))).filter((p) => /\.(kt|java)$/.test(p));
 
+// Review codex-1 #2: another Gradle build's folder is a gradleRoot a retry can run with only where a project that build
+// includes applies com.android.application; a build izzy-ds can't read, or one with no app in it (a convention plugins'
+// build-logic), is not offered.
+async function holdsApp(files: ProjectFiles, dir: string): Promise<boolean> {
+  try {
+    const settings = await settingsIn(files, dir);
+    const text = settings === null ? null : await files.text(settings);
+    if (settings === null || text === null) return false;
+    const tokens = lexOrRefuse(settings, text, 'none');
+    const membership = settingsMembership(settings, tokens, dir);
+    if (membership.modules === null) return false;
+    const scanned = await scanProject(files, dir, libsUnreadable(settings, tokens) === null);
+    return moduleCandidates(scanned.files, dir, membership.modules).length > 0;
+  } catch (e) {
+    if (e instanceof AndroidInstallError) return false;
+    throw e;
+  }
+}
+
 /** The Android install steps for `ctx.config` (see the header). Reads, never writes. */
 export async function androidInstallSteps(ctx: InstallContext, kitDir = path.join(packageRoot(), 'native-dist/android/kit')): Promise<PlanStep[]> {
   const { root, config } = ctx;
@@ -298,12 +317,13 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     const found = moduleCandidates(scanned, gradleRoot, membership.modules!);
     if (found.length !== 1) {
       const others = (d: boolean) => found.length === 0 && scan.otherBuilds.length > 0 ? ` ${scan.otherBuilds.join(', ')} ${scan.otherBuilds.length === 1 ? 'is the settings file' : 'are the settings files'} of another Gradle build, which ${settingsFile} does not include: if the app is there, set platforms.android.options.gradleRoot${inConfig(d)} to its folder.` : '';
-      // review codex-1 #2: with no app module here and one other build, the retry points the install at that build
-      const otherDirs = scan.otherBuilds.map((f) => path.posix.dirname(f));
+      // review codex-1 #2: with no app module here and one other build that holds one, the retry points the install there
+      const otherDirs: string[] = [];
+      for (const f of found.length === 0 ? scan.otherBuilds : []) if (await holdsApp(files, path.posix.dirname(f))) otherDirs.push(path.posix.dirname(f));
       const option: RefusedOption =
         found.length > 0 ? { key: 'module', example: found[0]!.module }
         : otherDirs.length === 1 ? { key: 'gradleRoot', example: otherDirs[0]! }
-        : otherDirs.length > 1 ? yours('gradleRoot', 'folder', `${ROOT_MEANS} that holds the app: one of ${otherDirs.join(', ')}`)
+        : otherDirs.length > 1 ? yours('gradleRoot', 'folder', `${ROOT_MEANS} that holds the app: one of ${otherDirs.join(', ')}, which each hold an app module`)
         : chooseModule;
       throw new AndroidInstallError(gradleRoot, (d) => `${found.length === 0 ? `no project that ${settingsFile} includes applies com.android.application` : `${found.length} projects that ${settingsFile} includes apply com.android.application (${found.map((m) => m.module).join(', ')})`}. izzy-ds installs into one module and does not guess: set platforms.android.options.module${inConfig(d)} (for example ":app").${others(d)}`, option);
     }
