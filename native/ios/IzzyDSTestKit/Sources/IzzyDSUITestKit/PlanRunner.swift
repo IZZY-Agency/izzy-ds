@@ -10,27 +10,38 @@ public enum IzzyDSPlanRunner {
         try validatePlan(plan)
         let record = recordMode(plan.snapshot.record)!  // validatePlan checked it
         let app = XCUIApplication(bundleIdentifier: plan.bundleId)
-        try writeReport(of: plan.units, to: plan.reportPath) { runUnit($0, app: app, plan: plan, record: record) }
+        try writeReport(of: plan.units, to: plan.reportPath) { runUnit($0, app: app, plan: plan, record: record, launching: $1) }
     }
 
     /// Runs the units in order, rewriting the report as they go. Before a unit enters XCTest the report names it
     /// as stopped, and its result replaces that: a failure that halts the test (a failed `launch()`) leaves a
-    /// report that says which unit it was. The units after it are absent.
+    /// report that says which unit it was, and which of its launches: `running` calls its second argument with the
+    /// launch's number before each one. The units after it are absent.
     @MainActor
-    static func writeReport(of units: [RunUnit], to path: String, running: (RunUnit) -> UnitReport) throws {
+    static func writeReport(of units: [RunUnit], to path: String, running: (RunUnit, _ launching: (Int) -> Void) -> UnitReport) throws {
         var report = RunReport(version: 1, units: [])
         try report.write(to: path)
         for unit in units {
-            report.units.append(UnitReport(id: unit.id, status: "error", detail: "the runner stopped during this unit",
-                                           audits: [], issues: [], snapshot: "skipped", launches: 0))
+            let stopped = { UnitReport(id: unit.id, status: "error", detail: "the runner stopped during this unit",
+                                       audits: [], issues: [], snapshot: "skipped", launches: $0) }
+            let index = report.units.count
+            report.units.append(stopped(0))
             try report.write(to: path)
-            report.units[report.units.count - 1] = running(unit)
+            var unwritten: (any Error)?
+            let result = running(unit) { launch in
+                report.units[index] = stopped(launch)
+                do { try report.write(to: path) } catch { unwritten = unwritten ?? error }
+            }
+            report.units[index] = result
             try report.write(to: path)
+            if let unwritten { throw unwritten }
         }
     }
 
     @MainActor
-    static func runUnit(_ unit: RunUnit, app: XCUIApplication, plan: RunPlan, record: SnapshotRecord) -> UnitReport {
+    static func runUnit(
+        _ unit: RunUnit, app: XCUIApplication, plan: RunPlan, record: SnapshotRecord, launching: (Int) -> Void
+    ) -> UnitReport {
         let types = auditTypes(expectedCanvas: unit.expectedCanvas)
         func failed(_ detail: String, _ issues: [Issue] = [], audits: [String] = [], launches: Int = 1, notes: [String] = []) -> UnitReport {
             UnitReport(id: unit.id, status: "error", detail: detail, audits: audits, issues: issues, snapshot: "skipped", launches: launches, notes: notes)
@@ -40,8 +51,14 @@ public enum IzzyDSPlanRunner {
             return failed(problem, launches: 0)
         }
         defer { app.terminate() }
+        var launches = 0
+        func launchNext() -> CanvasArrival {
+            launches += 1
+            launching(launches)
+            return launch(unit, app: app)
+        }
         let got: String
-        switch launch(unit, app: app) {
+        switch launchNext() {
         case .shown(let identifier): got = identifier
         case .unusable(let detail): return failed(detail)
         }
@@ -92,7 +109,7 @@ public enum IzzyDSPlanRunner {
             // The audits judged the first launch; a further one only draws the same canvas again.
             outcome = snapshotStep(first, bars: bars, unit: unit, plan: plan, record: record, unitIsClean: issues.isEmpty) {
                 app.terminate()
-                switch launch(unit, app: app) {
+                switch launchNext() {
                 case .shown: return screenshot(of: got, app: app)
                 case .unusable(let detail): return .unusable(detail)
                 }
