@@ -43,6 +43,7 @@ import {
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
 import { CI_RENDERED_SOURCES, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
+import { SOURCE_ONLY_STAGES } from './workflow.js';
 
 /** Where the JVM run's folders live: `<RENDERED_CACHE>/<run id>/`, made fresh for each run and removed once read. */
 export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
@@ -321,7 +322,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       ? `the installed kit has no ${names} (${where}), and izzy-ds's own file list can't be read (${unreadable}), so it can't be said whether this version ships it; reinstall izzy-ds, then run ${await cliCommand(root, config.packageDir)} update`
       : shipped.every((s) => s)
         ? `the installed kit has no ${names} (${where}): the kit in this project is older than this izzy-ds; run ${await cliCommand(root, config.packageDir)} update, then check again`
-        : `rendered checks for Compose are not in this version of izzy-ds (its kit has no ${names}); ${await cliCommand(root, config.packageDir)} check --platform android --stage source checks the rest`;
+        : `rendered checks for Compose are not in this version of izzy-ds (its kit has no ${names}); ${await cliCommand(root, config.packageDir)} check --platform android --stage ${SOURCE_ONLY_STAGES.join(' ')} checks the rest`;
     return [{ ...base(JVM_UNIT), outcome: 'not-run', findings: [], detail }];
   }
 

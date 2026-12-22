@@ -14,6 +14,8 @@ import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions }
 import { RUN_ID, RUN_LIMITS, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
+import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
+import { kitVersion } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
@@ -186,8 +188,11 @@ describe('runAndroidRendered: the kit test sources it renders with (Tasks 22 and
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ unit: JVM_UNIT, outcome: 'not-run', scope: 'android', stage: 'rendered' });
     expect(out[0]!.requires).toBeUndefined(); // blocking: never the CI-environment kind
-    expect(out[0]!.detail).toContain('rendered checks for Compose are not in this version');
-    expect(out[0]!.detail).toContain('check --platform android --stage source');
+    // the rest is every stage but rendered, the same list the workflow's source-only step runs (one source, no drift)
+    expect(SOURCE_ONLY_STAGES).toEqual(['freshness', 'spec', 'source']);
+    expect(out[0]!.detail).toBe(
+      `rendered checks for Compose are not in this version of izzy-ds (its kit has no IzzyDsPreviewTester.kt); npx izzy-ds@${kitVersion()} check --platform android --stage freshness spec source checks the rest`,
+    );
     expect(f.calls).toEqual([]); // Gradle never started
   });
 

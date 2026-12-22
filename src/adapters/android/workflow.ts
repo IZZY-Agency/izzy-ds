@@ -2,13 +2,17 @@
 // and on main (tier nightly), after Plan 3's install steps for the project's package manager. Built as an object and
 // serialised with yaml, like Plan 3's core workflow, so the hygiene gate reads what is written.
 import { stringify } from 'yaml';
-import { ALL_STAGES } from '../../core/types.js';
+import { ALL_STAGES, type Stage } from '../../core/types.js';
 import type { PackageManager } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { shellWord } from '../../lifecycle/shell.js';
 
 export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
+
+/** Every stage but the rendered one, which needs the emulator: what the source-only CI step checks, and what the rendered
+ * stage's not-run names as "the rest" when the kit has no rendered tests. One list, so the two can't drift. */
+export const SOURCE_ONLY_STAGES: readonly Stage[] = ALL_STAGES.filter((s) => s !== 'rendered');
 
 // The actions Plan 3's ACTION_PINS doesn't hold, each by the commit its release tag points at (Plan 6 Global
 // Constraints' pin table). Verified 2026-12-15 against each repository's tag (ledger evidence/pins-check.txt): the two
@@ -66,7 +70,7 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
             // every stage but the rendered one, which needs the emulator (the CI ruling of review 2: the full job runs every
             // stage, so this one drops that stage alone, from the stage list); they read the same at both tiers (Lint runs at
             // any tier but edit), so one command serves both triggers
-            : [{ name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage ${ALL_STAGES.filter((s) => s !== 'rendered').join(' ')}` }]),
+            : [{ name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage ${SOURCE_ONLY_STAGES.join(' ')}` }]),
         ],
       },
     },
