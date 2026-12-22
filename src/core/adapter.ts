@@ -17,8 +17,8 @@ export interface AdapterContext<O> {
   // context without it shares nothing (review codex-1 F01)
   run?: object;
   // the run writes nothing into the project (`doctor`, issue #172): the source stage starts no build there and keeps its
-  // own files in the system temp folder; a unit that needs a build is `not-run` with `requires: 'build'`. Absent: it may
-  // write. A run that selects the rendered stage always may: that stage is a build
+  // own files in the system temp folder; a unit that needs a build is `not-run` with `requires: 'build'`. The
+  // engine never calls the rendered stage with it (that stage is a build). Absent: the run may write
   readOnly?: true;
 }
 

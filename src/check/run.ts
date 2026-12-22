@@ -11,7 +11,8 @@
 // - core:cache [rendered]: the rendered cache is ignored this run: git tracks files under it (not-run) or couldn't
 //   say whether it does (error) (cache.ts cacheUse);
 // - <p>:platform, <p>:compat, <p>:compat:<tool> [source]; <p>:source, <p>:rendered (a throw) and
-//   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment).
+//   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment);
+//   <p>:rendered in a read-only run without builds (not-run, build).
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
@@ -68,8 +69,9 @@ export interface RunCheckDeps {
 // rendered cache digest: renders differ by OS and architecture, so a cache restored on another host misses.
 export interface RunCheckExtras {
   // izzy-ds itself writes nothing: no cache, no last report. The adapters then start no build of the project and write
-  // nothing into it either (AdapterContext.readOnly), unless `builds` is set: the project's builds may run, and write
-  // their output and izzy-ds's run folders under .izzy-ds/cache/. A read-only run that selects the rendered stage sets it.
+  // nothing into it either (AdapterContext.readOnly), and no rendered stage is called (its unit is `not-run`, with
+  // `requires: 'build'`), unless `builds` is set: the project's builds may run, and write their output and izzy-ds's run
+  // folders under .izzy-ds/cache/.
   readOnly?: boolean;
   builds?: true;
   deps?: Partial<RunCheckDeps>;
@@ -142,6 +144,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     results.push(errorUnit('core:baseline', 'core', 'freshness', messageOf(err)));
   }
   const readOnly = extras.readOnly ?? false;
+  const noBuilds = readOnly && extras.builds !== true;
   const done = (state: {
     config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage; specced?: Partial<Record<Platform, string[]>>;
   }): Promise<CheckRun> =>
@@ -177,10 +180,12 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
   // A freshness-only run (doctor) prepares nothing, so it reports nothing per platform.
   let ready: PreparedAdapter[] = [];
+  let cli = '';
   if (has('spec') || has('source') || has('rendered')) {
+    cli = await cliCommand(root, config.packageDir);
     const prepared = prepareAdapters({
-      root, cli: await cliCommand(root, config.packageDir), config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
-      readOnly: readOnly && extras.builds !== true,
+      root, cli, config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
+      readOnly: noBuilds,
     });
     ready = prepared.ready;
     results.push(...prepared.errors);
@@ -198,10 +203,15 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
   for (const pa of ready) {
     const st = ADAPTER_STAGES.filter((s) => runsStage(pa, s));
-    if (st.length === 0) continue;
     // Off-host: none of its methods is called and its tools are never compared.
-    if (!pa.onHost) for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
-    else toRun.push({ pa, stages: st });
+    if (!pa.onHost) {
+      for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
+      continue;
+    }
+    // The rendered stage is a build: a run that may start none leaves it out here, whoever the caller is (issue #172).
+    if (noBuilds && st.includes('rendered')) results.push(notBuiltUnit(pa.platform, cli));
+    const allowed = noBuilds ? st.filter((s) => s !== 'rendered') : st;
+    if (allowed.length > 0) toRun.push({ pa, stages: allowed });
   }
   let pinned: Promise<Compat> | undefined;
   const compat = () => (pinned ??= deps.compat ? Promise.resolve(deps.compat) : loadCompat());
@@ -229,7 +239,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
 
   // 5. Core checks: freshness, then spec. A unit for a platform outside opts.platforms is dropped.
-  const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host }, run };
+  const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host }, run, ...(noBuilds ? { readOnly: true } : {}) };
   const isSelected = (r: CheckUnitResult) => opts.platforms === undefined || r.scope === 'core' || opts.platforms.includes(r.scope);
   for (const stage of CORE_STAGES) {
     if (!has(stage)) continue;
@@ -356,6 +366,11 @@ export async function compareCompat(
     return { errors: [errorUnit(`${p}:compat`, p, 'source', messageOf(err))] };
   }
 }
+
+const notBuiltUnit = (p: Platform, cli: string): CheckUnitResult => ({
+  unit: `${p}:rendered`, scope: p, stage: 'rendered', outcome: 'not-run', findings: [], requires: 'build',
+  detail: `the rendered checks build the project, which writes into it, and this run writes nothing there; run ${cli} check`,
+});
 
 async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope): Promise<CheckUnitResult[]> {
   const p = pa.platform;

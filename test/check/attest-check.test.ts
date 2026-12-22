@@ -105,6 +105,26 @@ async function runCheckOf(root: string, s: Setup = {}) {
 }
 
 describe('attestation check', () => {
+  it('issue #172: the adapters it prepares are told when the run writes nothing', async () => {
+    const root = await makeRepo(FILES);
+    await recordFresh(root);
+    for (const readOnly of [true, undefined] as const) {
+      const seen: unknown[] = [];
+      const web = stubAdapter('web', { dependencies: WEB_DEPS });
+      const dependencies = web.dependencies.bind(web);
+      web.dependencies = (ctx, ...rest) => {
+        seen.push(ctx.readOnly);
+        return dependencies(ctx, ...rest);
+      };
+      const config = webConfig();
+      await createAttestationCheck({ adapters: () => [web], resolvers: () => [resolver] }).run({
+        root, config, registry: testRegistry(['color.action.primary']), specs: [BUTTON], tier: 'pr', scope: { all: true }, ...(readOnly ? { readOnly } : {}),
+      });
+      expect(seen.length).toBeGreaterThan(0);
+      expect(new Set(seen)).toEqual(new Set([readOnly]));
+    }
+  });
+
   it('a fresh attestation passes', async () => {
     const root = await makeRepo(FILES);
     await recordFresh(root);
