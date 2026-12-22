@@ -1,26 +1,30 @@
 {
   "version": 1,
   "spec": "Button",
-  "date": "2026-12-04",
+  "date": "2026-12-22",
   "impeccable": "4.8.0",
   "commands": [
     "harden",
     "audit",
+    "audit.native",
     "unslop",
     "polish",
-    "audit"
+    "audit",
+    "audit.native"
   ],
   "findings": {
     "p0": 0,
     "p1": 0
   },
   "context": {
-    "digest": "sha256:6fb69740eb653f2592b9a52af14efcd38fb5b9596b01a16e09a71a32180d1793",
+    "digest": "sha256:eb8559be8c6bd2a904d2608087a54728a9394c5bcac8fa4fdeda11614b91e4b0",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
-      "specs/components/button.md": "sha256:da6ec68c6c5b2cae765a5def4236516c9510112881ac91afc4fcca444ca56af6",
+      "ios/IzzyExample/Components/DSButton.swift": "sha256:945a75450af4d004f9207c7226e07a2cd60c92d50d40c3e4f3a74252aedf9166",
+      "ios/IzzyExample/Gallery/ButtonGallery.swift": "sha256:75e44e954e55606b0254aabeaf5ed45e74240c856a136c86e9c087e70406a6d3",
+      "specs/components/button.md": "sha256:a4a3214c62b75e0eb77dd322ff74c4736f6f199aacb81af2e9ea491723bf96a2",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
@@ -51,6 +55,7 @@
       "motion.easing.standard": "sha256:0cb7517249a00c0421018fea5c7d06d6f59a3f51185fa333fbca97be52af9edc",
       "radius.control": "sha256:c2b56679a6dd162d3ebfa68fc8b14925dff65816e433c7fc3f435efa0662ca55",
       "size.control.height": "sha256:64b71571da91637f21cd8eea8c299a827ca50d6e819d82005f4eb0b396e212a8",
+      "size.target.ios": "sha256:4658dac07b7c198e2d83c31d885611e6c8fd334bc9a62911cc2cbc949efaf72a",
       "size.target.web": "sha256:d8293a1574ca2543d0441945600283df510f0d5ec323a98b96f40a177c10d443",
       "space.inline.md": "sha256:4740b5f1bc74cf321e2f7048f345afa2f27fbfac1041d34e6edb2ba996162c5f",
       "space.inline.sm": "sha256:805dd3ca2e41d14b5e055bccec12438e52cd0aa34023c7ce6d07c9913c9b39f1",

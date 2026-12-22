@@ -1,26 +1,30 @@
 {
   "version": 1,
   "spec": "Navigation",
-  "date": "2026-12-05",
+  "date": "2026-12-22",
   "impeccable": "4.8.0",
   "commands": [
     "harden",
     "audit",
+    "audit.native",
     "unslop",
     "polish",
-    "audit"
+    "audit",
+    "audit.native"
   ],
   "findings": {
     "p0": 0,
     "p1": 0
   },
   "context": {
-    "digest": "sha256:6af9b701b2a717213934acff2fc4f0a98ba76d1a9de13909b03a76eea652bcfb",
+    "digest": "sha256:432855ccf72b84ff26dcfed94460cebc735c27ae52594a1e12fee432d9851740",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
-      "specs/components/navigation.md": "sha256:355af0bf4788f16851a00a95f46705899796028604855a14ee533c8a2f95f346",
+      "ios/IzzyExample/Components/DSNavigation.swift": "sha256:e30c87bd0f28a5ccc9f7cf7aa489df96db625cd093f6c61017055eaa91d00817",
+      "ios/IzzyExample/Gallery/NavigationGallery.swift": "sha256:1e7b9a5d2784ef9644dfae8299eab14f9715d6fb34b810e146bfa0ca31746492",
+      "specs/components/navigation.md": "sha256:d40bcdde3978448d65142f255a5863720bdd3c865389bd4f9037ed8755779816",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",

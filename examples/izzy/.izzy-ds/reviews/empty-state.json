@@ -1,25 +1,29 @@
 {
   "version": 1,
   "spec": "EmptyState",
-  "date": "2026-12-05",
+  "date": "2026-12-22",
   "impeccable": "4.8.0",
   "commands": [
     "harden",
     "audit",
+    "audit.native",
     "unslop",
     "polish",
-    "audit"
+    "audit",
+    "audit.native"
   ],
   "findings": {
     "p0": 0,
     "p1": 0
   },
   "context": {
-    "digest": "sha256:c2be840190b9849b3d952c6ad7ebca1c68b97ba5a09c9ed138b7d3b19f9e2c52",
+    "digest": "sha256:5bea0146433e705a0243c05ed86e8d77d372bf144dec4d9dc4eb30400944d57d",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
+      "ios/IzzyExample/Components/DSEmptyState.swift": "sha256:8d2afb4dcf2dd0309ce2310afb2624a81d4774e12873737cc8d94127b9c34232",
+      "ios/IzzyExample/Gallery/EmptyStateGallery.swift": "sha256:8c4d3182049ce87212d4c3ffdd4a5fb7e3905e068a0477cfbb7bd27cb6e361a5",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
@@ -27,7 +31,7 @@
       "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
       "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
       "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
-      "specs/patterns/empty-state.md": "sha256:c5df01ae981d06ef85c1673673e086d8789025a09c8ca6d190284d9dce05dd38",
+      "specs/patterns/empty-state.md": "sha256:1a9f032b9b663b691ca866cd0d6f1632738eedab345f8a60bb79eb404c5732f4",
       "web/src/components/Button.astro": "sha256:9dffaeee9bb0e5364191b5b3a7095fba166662f4d02d44b6b987e3839c52ae81",
       "web/src/components/EmptyState.astro": "sha256:615d293762d051a8d7bf03354ded221357cb215c3a3fcbe3752a32cb8897dfe1",
       "web/src/components/button.ts": "sha256:4bf8cfc389e548d76285a61f8c4f85f89a7aff77435a85a32ca0d46431e70961",
@@ -46,10 +50,11 @@
       "space.page.gutter": "sha256:7f6bd467d78b15a98d6bf9ddff8e9ebaf8aed40d60c0d56782f0728d59a3f20c",
       "space.stack.md": "sha256:d8293a1574ca2543d0441945600283df510f0d5ec323a98b96f40a177c10d443",
       "space.stack.xl": "sha256:6ebfee5d036784031cd47596ad9acffa272207eaac46bfa4e105ee937f5bfe0c",
+      "typography.body": "sha256:67d7d8e465a5c5d43c0907a9915a9f6be085c31bb3af1cae19ed29128ba8f8e0",
       "typography.eyebrow": "sha256:289800c586e202270aac2a107c757b2ff7f5f0f778ca8830b871015a82abd7f2"
     },
     "children": {
-      "Button": "sha256:4731db0843e02393297f93e88186a8c438f86cc0fcfddbc20e5cbfb66cdee1f2"
+      "Button": "sha256:0305bf3c10641adf9eeac65eeb03cc21ec02181296692f882fafc3647f44c5aa"
     }
   }
 }
