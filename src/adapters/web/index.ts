@@ -7,6 +7,7 @@ import { webDependencies } from './graph.js';
 import { webInstallSteps } from './install.js';
 import { webOptionsSchema, webOutputOptionsSchema, type WebOptions } from './options.js';
 import { findWebPackageDirs } from './project.js';
+import { AXE_RULE_IDS, AXE_VERSION } from './rendered/axe-rules.js';
 import { runRendered } from './rendered/run-rendered.js';
 import { webScan } from './scan.js';
 import { runSource } from './source/run-source.js';
@@ -31,8 +32,13 @@ export const webAdapter = defineAdapter<WebOptions>({
   outputOptionsSchema: webOutputOptionsSchema,
   // A spec's rendered-exceptions may cover only axe's audit (issue #160): a third-party judge that can be wrong on an
   // element. Never a screenshot comparison, a hard-coded string, motion, impeccable (it has its own reasoned marker) or
-  // Storybook's a11y run (its overrides carry their own reason).
-  renderedExceptionRules: (rule) => /^web\/axe\/[^/]+$/.test(rule),
+  // Storybook's a11y run (its overrides carry their own reason). The id must be a rule of the axe-core the kit pins, so a
+  // misspelt one is refused rather than left to match nothing (review finding 8 of #160).
+  renderedExceptionRules: (rule) => {
+    const id = /^web\/axe\/([^/]+)$/.exec(rule)?.[1];
+    if (id === undefined) return { allowed: false, why: "only axe's audit, web/axe/<rule>, can be excepted on web" };
+    return AXE_RULE_IDS.has(id) ? { allowed: true } : { allowed: false, why: `${id} is not a rule of axe-core ${AXE_VERSION}` };
+  },
   tokenOutput: webTokenOutput,
   detect,
   toolVersions: (root, stages) => webToolVersions(root, undefined, stages),

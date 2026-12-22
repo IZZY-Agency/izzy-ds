@@ -20,6 +20,7 @@
 // - not-judged: it suppressed nothing, and this run did not judge every unit it selects (a pr run, a platform-wide
 //   rendered gap, a selected state that errored or did not run). Printed with the reason, never failing.
 // None of the `<p>/rendered-exception-*` findings can be excepted (they carry no render), baselined or accepted.
+import type { RuleVerdict } from '../core/adapter.js';
 import type { RenderedException, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Tier } from '../core/types.js';
 import { implementationExists } from '../spec/integrity.js';
@@ -110,7 +111,12 @@ export interface ValidityInput {
   today: string; // YYYY-MM-DD
   // the rule predicate of each ready platform's adapter (undefined when it allows none); a platform not here isn't
   // ready, so its rules are not judged
-  rules: ReadonlyMap<Platform, ((rule: string) => boolean) | undefined>;
+  rules: ReadonlyMap<Platform, ((rule: string) => RuleVerdict) | undefined>;
+}
+
+/** An adapter's verdict on `rule`; one without Adapter.renderedExceptionRules allows none. */
+export function ruleVerdict(rules: ((rule: string) => RuleVerdict) | undefined, rule: string): RuleVerdict {
+  return rules === undefined ? { allowed: false, why: 'its adapter lets no exception cover any rule yet' } : rules(rule);
 }
 
 export interface Validity {
@@ -142,9 +148,10 @@ export async function judgeValidity(input: ValidityInput): Promise<Validity> {
         findings.push(at('expired', 'review-by', e.reviewBy!, `was to be reviewed by ${e.reviewBy}; it no longer applies. Look at it again: remove it, or renew its review-by with fresh evidence`));
       }
       const ready = input.rules.has(p);
-      const allows = input.rules.get(p);
-      const refused = ready && (allows === undefined || !allows(e.rule));
-      if (refused) findings.push(at('rule', 'rule', e.rule, `names a rule izzy-ds lets no exception cover on ${p}; it never applies`));
+      const verdict = ruleVerdict(input.rules.get(p), e.rule);
+      const refused = ready && !verdict.allowed;
+      const refusal = verdict.allowed ? '' : `: ${verdict.why}`;
+      if (refused) findings.push(at('rule', 'rule', e.rule, `names a rule izzy-ds lets no exception cover on ${p}${refusal}; it never applies`));
       const missing: string[] = [];
       for (const [i, ev] of e.evidence.entries()) {
         if (ev.startsWith('https://')) continue;
@@ -169,7 +176,7 @@ export async function judgeValidity(input: ValidityInput): Promise<Validity> {
       const standing: Standing = expired ? 'expired' : refused ? 'refused' : missing.length > 0 ? 'unverified' : ready ? 'in-force' : 'not-ready';
       const detail = {
         'expired': `its review-by date ${e.reviewBy} is past; it no longer applies`,
-        'refused': `izzy-ds lets no exception cover ${e.rule} on ${p}; it never applies`,
+        'refused': `izzy-ds lets no exception cover ${e.rule} on ${p}${refusal}; it never applies`,
         'unverified': `its evidence ${missing.join(', ')}; it doesn't apply until its evidence is there`,
         'not-ready': `${p} isn't ready in this run`,
         'in-force': '',

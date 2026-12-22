@@ -385,7 +385,7 @@ function sharedIdDetail(f: Finding, identity: FindingIdentity, id: string, n: nu
 }
 
 // each ready platform's Adapter.renderedExceptionRules (undefined: it allows none); a platform not ready isn't a key
-type ExceptionRules = ReadonlyMap<Platform, ((rule: string) => boolean) | undefined>;
+type ExceptionRules = ReadonlyMap<Platform, Adapter['renderedExceptionRules']>;
 
 type RenderedCoverage = Pick<Coverage, 'affected'> & { cached: Partial<Record<Platform, string[]>> };
 

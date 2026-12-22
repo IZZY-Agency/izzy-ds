@@ -97,7 +97,7 @@ function web(units: CheckUnitResult[], allows: ((rule: string) => boolean) | nul
   const a = stubAdapter('web', {
     run: (stage) => (stage === 'source' ? [{ unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'pass', findings: [] }] : units),
   });
-  if (allows !== null) a.renderedExceptionRules = allows;
+  if (allows !== null) a.renderedExceptionRules = (rule) => (allows(rule) ? { allowed: true } : { allowed: false, why: 'test input: not allowed' });
   return a;
 }
 function go(root: string, adapter: Adapter, opts: Partial<RunCheckOptions> = {}, extras: RunCheckExtras = {}): Promise<CheckReport> {
@@ -160,7 +160,7 @@ describe('a matched rendered finding is suppressed, never hidden', () => {
         ? [{ unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'fail', findings: [src] }]
         : rendered(PR_CONFIGS),
     });
-    a.renderedExceptionRules = () => true;
+    a.renderedExceptionRules = () => ({ allowed: true });
     const r = await go(root, a);
     expect(r.suppressions).toEqual([]);
     expect(r.findings).toHaveLength(1);
@@ -258,9 +258,15 @@ describe('expired, refused and missing evidence (spec stage)', () => {
   });
 
   it('a rule the adapter does not allow is web/rendered-exception-rule, and never applies', async () => {
-    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [axe('default', LIGHT)]), null));
+    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [axe('default', LIGHT)]), () => false));
     expect(r.findings.map((f) => f.rule).sort()).toEqual([RULE, 'web/rendered-exception-rule']);
-    expect(r.exceptions[0]!.status).toBe('refused');
+    expect(r.findings.find((f) => f.rule === 'web/rendered-exception-rule')!.message).toBe(
+      `Button: the web exception for ${RULE} names a rule izzy-ds lets no exception cover on web: test input: not allowed; it never applies`,
+    );
+    expect(r.exceptions[0]).toMatchObject({ status: 'refused', detail: `izzy-ds lets no exception cover ${RULE} on web: test input: not allowed; it never applies` });
+    // an adapter without the seam allows none, and says so
+    const none = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [axe('default', LIGHT)]), null));
+    expect(none.exceptions[0]).toMatchObject({ status: 'refused', detail: `izzy-ds lets no exception cover ${RULE} on web: its adapter lets no exception cover any rule yet; it never applies` });
   });
 
   it('a repo path as evidence must exist: web/rendered-exception-evidence', async () => {
