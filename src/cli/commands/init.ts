@@ -32,6 +32,7 @@ import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type Plan } from '.
 import { assertRepoTop } from '../../lifecycle/repo-top.js';
 import { A11Y_LEVELS, ROLES, SCAFFOLD_REQUIRED } from '../../lifecycle/scaffold-flags.js';
 import { planSetup } from '../../lifecycle/setup.js';
+import { collectOption, OPTION_FLAG, OPTION_HELP } from '../../lifecycle/option-flags.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
 import { isMissing } from '../../lifecycle/errno.js';
@@ -50,6 +51,7 @@ export interface InitCliOptions {
   owners?: string;
   home?: string;
   outputs?: string;
+  option?: string[]; // --option, any number of times (issue #143)
 }
 export interface InitDeps {
   adapters?: readonly Adapter[];
@@ -181,6 +183,8 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
   try {
     await assertRepoTop(root); // with or without --root (ruling 1); the planners check it too, for adopt
     if (opts.page && opts.scaffold) throw new UsageError('--page and --scaffold are separate steps; run one at a time');
+    // review codex-1 #1: the approval page takes no platform option; refused before it renders anything
+    if (opts.page && opts.option !== undefined) throw new UsageError('--option goes with --scaffold');
     if (opts.page) return await page(root, io, adapters, deps.pkgRoot, deps.cwd);
     const packageDir = opts.packageDir;
     let plan: Plan;
@@ -206,11 +210,12 @@ async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Pr
           ...(opts.agents !== undefined ? { agents: listOf('--agents', opts.agents, AGENTS) } : {}),
           ...(opts.platforms !== undefined ? { platforms: listOf('--platforms', opts.platforms, PLATFORMS) } : {}),
           ...(packageDir !== undefined ? { packageDir } : {}),
+          ...(opts.option !== undefined ? { options: opts.option } : {}),
         },
         { adapters, ...(deps.git ? { git: deps.git } : {}), ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}), env: io.env },
       );
     } else {
-      for (const flag of ['role', 'locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'home', 'outputs'] as const) {
+      for (const flag of ['role', 'locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'home', 'outputs', 'option'] as const) {
         if (opts[flag] !== undefined) throw new UsageError(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} goes with --scaffold`);
       }
       plan = await planWire(
@@ -272,6 +277,7 @@ export function register(program: Command): void {
     .option('--owners <list>', 'with --scaffold: CODEOWNERS owners (@user, @org/team or an email), comma-separated')
     .option('--home <url#ref>', "with --scaffold, for a consumer: the home's git URL and release tag")
     .option('--outputs <list>', 'with --scaffold: extra platforms to build token outputs for')
+    .option(OPTION_FLAG, `with --scaffold, ${OPTION_HELP}`, collectOption)
     .exitOverride(exitCodeTwo)
     .action(async (opts: InitCliOptions, command: Command) => {
       const rootOption = (command.optsWithGlobals() as { root?: string }).root;

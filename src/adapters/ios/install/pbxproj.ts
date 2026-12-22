@@ -89,9 +89,13 @@ export function resolveAppTarget(pbx: Pbx, name: string | undefined, id?: string
   const apps = iosAppTargets(pbx);
   const named = name === undefined ? apps : apps.filter((a) => a.name === name);
   const where = name === undefined ? '' : ` named ${JSON.stringify(name)}`;
-  if (named.length === 0) throw new IosInstallError(pbx.file, `it has no iOS application target${where}: set ${APP_TARGET_OPTION} to the app's target`);
-  if (named.length > 1) throw new IosInstallError(pbx.file, `it has several iOS application targets${where} (${named.map((a) => `${a.name} ${a.id}`).join(', ')}): set ${APP_TARGET_OPTION} to the app's target, or rename one`);
-  if (id !== undefined && named[0]!.id !== id) throw new IosInstallError(pbx.file, `the target ${id} is not the iOS application target${where}: set ${APP_TARGET_OPTION} to the app's target`);
+  // issue #143: the example is a real application target; with none in the project, no appTarget settles it (review
+  // codex-1 #8), so the refusal names no option
+  const real = named[0]?.name ?? apps[0]?.name;
+  const option = real === undefined ? undefined : { key: 'appTarget', example: real };
+  if (named.length === 0) throw new IosInstallError(pbx.file, `it has no iOS application target${where}: set ${APP_TARGET_OPTION} to the app's target`, option);
+  if (named.length > 1) throw new IosInstallError(pbx.file, `it has several iOS application targets${where} (${named.map((a) => `${a.name} ${a.id}`).join(', ')}): set ${APP_TARGET_OPTION} to the app's target, or rename one`, option);
+  if (id !== undefined && named[0]!.id !== id) throw new IosInstallError(pbx.file, `the target ${id} is not the iOS application target${where}: set ${APP_TARGET_OPTION} to the app's target`, option);
   return named[0]!;
 }
 

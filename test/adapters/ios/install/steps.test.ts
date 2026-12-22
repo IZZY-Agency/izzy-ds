@@ -380,7 +380,7 @@ describe('deriveIosConfig', () => {
       writeFileSync(path.join(root, SCHEMES, 'FixtureApp.xcscheme'), damage(shared(root))); // test input
       const err = await derive(root).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(IosInstallError);
-      expect((err as Error).message).toMatch(/^FixtureApp\.xcodeproj\/xcshareddata\/xcschemes\/FixtureApp\.xcscheme: is not a scheme izzy-ds can read \(.+\); set platforms\.ios\.options\.scheme by hand$/s);
+      expect((err as Error).message).toMatch(/^FixtureApp\.xcodeproj\/xcshareddata\/xcschemes\/FixtureApp\.xcscheme: is not a scheme izzy-ds can read \(.+\); repair it in Xcode or remove it, then plan again: izzy-ds reads every shared scheme of the project, with platforms\.ios\.options\.scheme set or not$/s);
     });
 
     it('several shared schemes that build the target are refused, naming scheme', async () => {
