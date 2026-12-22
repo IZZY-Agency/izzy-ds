@@ -48,7 +48,7 @@ Colour changes take `motion.duration.color` with `motion.easing.standard`; with 
 
 Role `button` for the `<button>` form; the `<a>` form is a link and is announced as one. The accessible name is the visible label. Both forms take keyboard focus in document order and show the focus ring on `:focus-visible`. The primary is 40px tall; the secondary is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The label pairs pass AA in both appearances (tokens/contrast.json). A disabled button leaves the tab order; a loading one says it is busy.
 
-On Android, the label shows in upper case and TalkBack reads the catalog text. The primary is drawn at `size.control.height` (40dp) and reaches 48dp through Material's touch bounds; the secondary is at least `size.target.android` in each direction. Loading reads `button_sending` ("SENDING…" / "ENVOI EN COURS…"); Android has no busy state to announce.
+On Android, the label shows in upper case and TalkBack reads the catalog text. The primary is drawn at `size.control.height` (40dp) and reaches 48dp through Material's touch bounds; the secondary is at least `size.target.android` in each direction. Loading reads `button_sending` ("SENDING…" / "ENVOI EN COURS…"); Android has no busy state to announce. ATF estimates the contrast of the disabled and loading labels from pixels and warns (`TextContrastCheck` `WARNING`): Compose marks the button not enabled and its label enabled, so ATF's own rule for a disabled view does not reach the label. izzy-ds applies that rule: text contrast is not judged on an inactive control (WCAG 1.4.3 exempts it), so those warnings fail nothing.
 
 ## Internationalisation
 

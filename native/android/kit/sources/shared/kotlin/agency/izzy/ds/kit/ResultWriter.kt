@@ -41,7 +41,7 @@ fun resultJson(result: RenderUnitResult): String = jsonValue(
                 },
             )
         },
-        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "message" to a.message) },
+        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "message" to a.message) },
         "a11yCompleted" to result.a11yCompleted,
         "a11yChecksRun" to result.a11yChecksRun,
         "pseudoApplied" to result.pseudoApplied,
@@ -67,7 +67,7 @@ fun resultFrom(json: Map<*, *>): RenderUnitResult {
         },
         a11y = (json["a11y"] as List<*>?)?.map { e ->
             val a = e as Map<*, *>
-            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), str(a, "message"))
+            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), a["elementOrAncestorNotEnabled"] as Boolean, str(a, "message"))
         },
         a11yCompleted = json["a11yCompleted"] as Boolean?,
         a11yChecksRun = (json["a11yChecksRun"] as Long?)?.toInt(),

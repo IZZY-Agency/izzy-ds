@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { notRunDoesNotApply } from '../../../src/adapters/android/atf-not-run.js';
+import { contrastOnInactive, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import {
   galleryListSchema, plannedRunSchema, renderUnitResultSchema, resultFile, type RenderUnitResult,
 } from '../../../src/adapters/android/render-results.js';
@@ -72,10 +72,18 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('the kit prev
     }
     expect(results.map((x) => JSON.stringify([x.component, x.state, x.matrixKey])).sort()).toEqual([...expected].sort());
 
-    // the NOT_RUN ruling on real output: every NOT_RUN of a component the example ships is one that does not apply
-    const unexplained = results.flatMap((x) => (x.a11y ?? []).filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a)).map((a) => `${x.state}@${x.matrixKey}: ${a.check} ${a.id}`));
-    // Open (Task 22 handoff): every Compose text node gives TextContrastCheck 4 and every screen TextSizeCheck 6, so this
-    // fails closed until the coordinator's ruling on them is built.
+    // the NOT_RUN ruling on real output: every NOT_RUN of a component the example ships does not apply, or is one of
+    // what Compose text never gives ATF (TextContrastCheck 4, TextSizeCheck 6)
+    const unexplained = results.flatMap((x) => (x.a11y ?? [])
+      .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && notRunNotAvailable(a) === null)
+      .map((a) => `${x.state}@${x.matrixKey}: ${a.check} ${a.id}`));
     expect(unexplained).toEqual([]);
+    // no ERROR or WARNING on the Button, except the label's estimated contrast on a disabled or loading one
+    const findings = results.flatMap((x) => (x.a11y ?? [])
+      .filter((a) => (a.type === 'ERROR' || a.type === 'WARNING') && !contrastOnInactive(a))
+      .map((a) => `${x.state}@${x.matrixKey}: ${a.type} ${a.check} ${a.id} at ${a.element}`));
+    expect(findings).toEqual([]);
+    const inactive = new Set(results.filter((x) => (x.a11y ?? []).some(contrastOnInactive)).map((x) => x.state));
+    expect([...inactive].sort()).toEqual(['disabled', 'loading']);
   }, 15 * 60_000);
 });

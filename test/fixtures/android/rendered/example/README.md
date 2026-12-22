@@ -87,6 +87,7 @@ the CLI. Unknown keys are refused.
 | `a11y[].type` | `ERROR`, `WARNING`, `INFO`, `NOT_RUN`, `RESOLVED` or `SUPPRESSED` | |
 | `a11y[].id` | integer ≥ 0 | The result id ATF gives the result within its check (`getResultId()`, one of the check's `RESULT_ID_…` constants). Required. It is what tells a `NOT_RUN` that does not apply from one that could not be done (below). |
 | `a11y[].element`, `message` | string | |
+| `a11y[].elementOrAncestorNotEnabled` | boolean | Required. Whether the element, or an ancestor of it in ATF's hierarchy, is not enabled; `false` for a result with no element (`none`). The kit records it beside the result as ATF gave it. |
 | `pseudoApplied` | boolean or `null` | Required to be `true` for `en-XA` and `ar-XB` keys. |
 | `error` | string or `null` | The throwable's text when rendering failed. |
 
@@ -107,10 +108,10 @@ result never adds a unit.
   `unchanged` with its golden present. `changed` and `added` fail with a finding; `recorded` is an error.
 - **screenshot, emulator engine** (CI): the same result checks and a whole PNG.
 - **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry outside
-  the table below (either group), and no failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`). A list holding only
-  `SUPPRESSED` entries is `not-run` (nothing left verified). Outside CI the unit is `not-run`, and its detail lists the
-  JVM run's `ERROR`, `WARNING` and out-of-table `NOT_RUN` entries, then the notes of the "not available on Compose
-  text" group below, each once (in CI those notes are the detail of a passing or failing unit).
+  the table below (either group), and no failing entry (`ERROR`, or `WARNING` at `a11yFailOn: warning`; text contrast on
+  an inactive control is set aside, below). A list holding only `SUPPRESSED` entries is `not-run` (nothing left
+  verified). Outside CI the unit is `not-run`, and its detail lists the JVM run's `ERROR`, `WARNING` and out-of-table
+  `NOT_RUN` entries, then the notes below, each once (in CI the notes are the detail of a passing or failing unit).
 
 ### `NOT_RUN` entries
 
@@ -133,11 +134,20 @@ result id tells them apart, so:
   and "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn".
 - On Compose, then, the rendered stage's text contrast is only ATF's estimate. After a 4, ATF crops the text's bounds
   from the screen capture and estimates both colours from the pixels. The estimate depends on the configuration's
-  density (at density 1.0 a probe read a 10.98:1 body text as 3.57:1; at the example's ≈2.6 it passed), and it can only
+  density (at density 1.0 a probe read a 10.98:1 body text as 3.57:1; at the example's 2.75 it passed), and it can only
   warn (`WARNING` 11, 12 or 15, never an `ERROR`), so at `a11yFailOn: error` it fails nothing. Its own "could not be
   done" ids, 9, 10, 14 and 16, are in no group and fail the unit. The exact check is the spec stage's token contrast
   check over the pairs declared in `tokens/contrast.json`. Neither judges a colour a component picks outside those pairs,
   nor a disabled state's alpha: contrast is not verified on Compose.
+- Text contrast is not judged on an inactive control: ATF's own rule for a view that is not enabled
+  (`TextContrastCheck` 13; WCAG 1.4.3 exempts an inactive control). Compose marks a disabled or loading control's node not
+  enabled and leaves the text inside it enabled (the label's parent, in the example's Button), so ATF never applies the
+  rule and warns on the label's estimated contrast. The judge sets aside `TextContrastCheck` 11, 12 and 15, and only those,
+  on an element whose `elementOrAncestorNotEnabled` is `true`; the unit's detail says once "text contrast not judged on
+  an inactive control (WCAG 1.4.3)". Every other result on such an element counts as usual (a target size `ERROR` still
+  fails). The result file keeps the `WARNING` as ATF gave it.
+- At `a11yFailOn: error` a `WARNING` fails nothing, and in CI a passing unit's line is not printed, so a warning there is
+  not shown at all (the default is `warning`).
 - `LinkPurposeUnclearCheck` 1 (`RESULT_ID_ENGLISH_LOCALE_ONLY`) is in the table: that check knows English phrases only,
   so in a configuration whose locale is not English (`fr`, `ar-XB`) link purpose is not judged.
 - A result for a unit the engine was not asked for is an error for that unit, whatever the other engine says.

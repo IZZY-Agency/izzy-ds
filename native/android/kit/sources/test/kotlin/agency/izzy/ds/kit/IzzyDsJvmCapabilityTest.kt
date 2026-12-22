@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -83,6 +84,28 @@ class IzzyDsJvmCapabilityTest {
             "a 30 dp clickable box gives a TouchTargetSizeCheck ERROR, saw $results",
             results.any { it.check == "TouchTargetSizeCheck" && it.type == "ERROR" },
         )
+    }
+
+    /**
+     * Compose puts "not enabled" on a control's node and leaves the text inside it enabled, so ATF's own rule for a view
+     * that is not enabled (`TextContrastCheck` 13, contrast not judged) never fires on Compose. Each result says whether
+     * its element, or an ancestor of it, is not enabled: true on the text of a disabled control, false on an enabled one's.
+     */
+    @Test
+    fun jvmAtfInactive() = textResultsSay(enabled = false, expected = true)
+
+    @Test
+    fun jvmAtfActive() = textResultsSay(enabled = true, expected = false)
+
+    private fun textResultsSay(enabled: Boolean, expected: Boolean) {
+        compose.setContent { Box(Modifier.clickable(enabled = enabled) {}) { BasicText("Send") } } // test input
+        compose.waitForIdle()
+        val results = runJvmAtf(compose.activity.window.decorView)
+        val onText = results.filter { it.element.startsWith("class:android.widget.TextView#") }
+        onText.forEach { println("izzy-ds capability inactive(enabled=$enabled): $it") }
+        assertTrue("ATF reports on the text node, saw $results", onText.isNotEmpty())
+        assertTrue("every result on the text says elementOrAncestorNotEnabled=$expected, saw $onText", onText.all { it.elementOrAncestorNotEnabled == expected })
+        assertTrue("no result on the window's root is inside a control, saw $results", results.filter { it.element.startsWith("class:com.android.internal.policy.DecorView") }.none { it.elementOrAncestorNotEnabled })
     }
 
     /**

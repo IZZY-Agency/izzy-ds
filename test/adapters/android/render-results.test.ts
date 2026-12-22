@@ -60,19 +60,30 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
     expect(renderUnitResultSchema.safeParse({ ...ok, version: 2 }).success).toBe(false);
     expect(renderUnitResultSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', id: 3, element: 'x', message: 'm' }] }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', id: 3, element: 'x', message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', id: 3, element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', id: 3, element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }] }).success).toBe(false);
   });
 
   it("requires ATF's result id on every a11y entry: an integer of 0 or more", () => {
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
-    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'x', message: 'm' }; // test input
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }; // test input
     expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id: 0 }] }).success).toBe(true);
     for (const id of [undefined, -1, 1.5, '1', null]) {
       expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id }] }).success, String(id)).toBe(false);
     }
     expect(renderUnitResultSchema.safeParse({ ...ok, screenshot: { path: 'a.png' } }).success).toBe(false);
     expect(plannedRunSchema.safeParse({ version: 1, run: 'r', engine: 'jvm', planned: [], more: true }).success).toBe(false);
+  });
+
+  it('requires on every a11y entry whether its element or an ancestor of it is not enabled: a boolean', () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'x', message: 'm' }; // test input
+    for (const v of [true, false]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v }] }).success, String(v)).toBe(true);
+    }
+    for (const v of [undefined, null, 'true', 0]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v }] }).success, String(v)).toBe(false);
+    }
   });
 
   it('run ids are letters, digits and dashes', () => {

@@ -17,7 +17,7 @@ import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/ty
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
-import { notAvailableNotes, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
+import { contrastOnInactive, judgeNotes, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
@@ -218,11 +218,11 @@ function localAtf(r: RenderUnitResult | undefined): string {
   for (const a of r.a11y) {
     if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
     if (notRunDoesNotApply(a)) continue; // the check does not apply here: neither a problem nor news
-    if (notRunNotAvailable(a) !== null) continue; // named once below, by its note
+    if (notRunNotAvailable(a) !== null || contrastOnInactive(a)) continue; // named once below, by its note
     const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${a.element}` : `${a.type} ${a.check} at ${a.element}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const notes = notAvailableNotes(r.a11y);
+  const notes = judgeNotes(r.a11y);
   if (counts.size === 0) return ['local JVM ATF: no issues', ...notes].join('; ');
   const items = [...counts].map(([k, n]) => `${n} ${k}`);
   if (items.length > 5) items.splice(5, items.length - 5, `${items.length - 5} more`);
@@ -230,7 +230,7 @@ function localAtf(r: RenderUnitResult | undefined): string {
 }
 
 function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn']): Finding[] {
-  const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && a.type === 'WARNING');
+  const failing = (a: AtfResult) => !contrastOnInactive(a) && (a.type === 'ERROR' || (failOn === 'warning' && a.type === 'WARNING'));
   return (r.a11y ?? []).filter(failing).map((a) => ({
     rule: `android/a11y.${a.check}`,
     scope: 'android',
@@ -644,7 +644,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         .map((a) => `${a.check} ${a.id}`))];
       if (skipped.length > 0) return err(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`);
       const findings = atfFindings(r, e, options.a11yFailOn);
-      const notes = notAvailableNotes(r.a11y);
+      const notes = judgeNotes(r.a11y);
       const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
       if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted };
       if (r.a11y.length > 0 && r.a11y.every((a) => a.type === 'SUPPRESSED')) {

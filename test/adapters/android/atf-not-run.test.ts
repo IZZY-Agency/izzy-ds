@@ -11,7 +11,7 @@ import { atfTsv } from './atf-fixtures.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 
-const notRun = (check: string, id: number): AtfResult => ({ check, type: 'NOT_RUN', id, element: 'none', message: 'test input' });
+const notRun = (check: string, id: number): AtfResult => ({ check, type: 'NOT_RUN', id, element: 'none', elementOrAncestorNotEnabled: false, message: 'test input' });
 
 describe('the NOT_RUN table (ATF 4.1.1)', () => {
   it('holds every "does not apply" id of the LATEST preset, read from ATF at the commit it names', () => {

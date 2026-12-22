@@ -289,7 +289,7 @@ describe('runAndroidRendered', () => {
   it.each<[string, Partial<Scenario>, string]>([
     ['pass', {}, 'pass'],
     ['are errors of the screen', { emu: { units: fullUnits('pr').map(a11yError) } }, 'error'],
-    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'x', message: 'm' }] } })) } }, 'fail'],
+    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'x', elementOrAncestorNotEnabled: false, message: 'm' }] } })) } }, 'fail'],
     ['lose their run', { emuExit: 1 }, 'error'],
     ['have no device', { devices: 'List of devices attached\n\n' }, 'error'],
     ['have a physical device', { devices: physical }, 'not-run'],
@@ -415,7 +415,7 @@ describe('runAndroidRendered', () => {
     const root = project();
     const units = fullUnits('pr').map((u) =>
       u.state === 'disabled' && u.key === PR_KEY
-        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.topbar.lang', message: 'test input' }] } }
+        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.topbar.lang', elementOrAncestorNotEnabled: false, message: 'test input' }] } }
         : u,
     );
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
@@ -463,7 +463,7 @@ describe('runAndroidRendered', () => {
   });
 
   it('a WARNING fails at a11yFailOn warning and passes at error (CI); an ERROR always fails', async () => {
-    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', message: 'test input: low contrast' };
+    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input: low contrast' };
     for (const [failOn, outcome] of [['warning', 'fail'], ['error', 'pass']] as const) {
       const root = project();
       const units = fullUnits('pr');
@@ -514,8 +514,8 @@ describe('runAndroidRendered', () => {
   it('a NOT_RUN the table does not hold (the check could not be done) fails the unit, naming the check and the id', async () => {
     // test input: TextContrastCheck 9, RESULT_ID_HEURISTIC_COULD_NOT_GET_SCREENCAPTURE, beside a NOT_RUN that does not apply
     const a11y: AtfResult[] = [
-      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', message: 'test input' },
-      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 1, element: 'class:android.view.View#5', message: 'test input' },
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 1, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, message: 'test input' },
     ];
     const u = await judged(a11y);
     expect(u.ci.outcome).toBe('error');
@@ -525,8 +525,8 @@ describe('runAndroidRendered', () => {
 
   it('a NOT_RUN id the table does not know (a newer ATF) fails closed', async () => {
     const u = await judged([
-      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 42, element: 'ds.button', message: 'test input' },
-      { check: 'UnexposedTextCheck', type: 'NOT_RUN', id: 1, element: 'ds.button', message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 42, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' },
+      { check: 'UnexposedTextCheck', type: 'NOT_RUN', id: 1, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' },
     ]);
     expect(u.ci.outcome).toBe('error');
     expect(u.ci.detail).toMatch(/: ATF reported NOT_RUN for TouchTargetSizeCheck 42, UnexposedTextCheck 1: /);
@@ -556,8 +556,8 @@ describe('runAndroidRendered', () => {
     for (const id of [9, 10, 14, 16]) {
       const at = 'class:android.widget.TextView#7';
       const u = await judged([
-        { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, message: 'test input' },
-        { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, message: 'test input' },
+        { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, message: 'test input' },
+        { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, message: 'test input' },
       ]);
       expect(u.ci.outcome, `${id}`).toBe('error');
       expect(u.ci.detail, `${id}`).toBe(
@@ -569,9 +569,35 @@ describe('runAndroidRendered', () => {
     }
   });
 
-  it("a real disabled Button's estimated WARNING 11 (Task 22's run) is listed locally, with the notes after it", async () => {
-    const u = await judged(atfTsv('button-disabled-en-jvm.tsv'));
+  const INACTIVE_NOTE = 'text contrast not judged on an inactive control (WCAG 1.4.3)';
+
+  it("real disabled and loading Buttons (Task 22's run): the label's estimated contrast WARNING on an inactive control fails nothing, and the detail says so once", async () => {
+    for (const fixture of ['button-disabled-en-jvm.tsv', 'button-loading-en-jvm.tsv'] as const) {
+      const a11y = atfTsv(fixture);
+      const warnings = a11y.filter((a) => a.type === 'WARNING');
+      expect(warnings.map((a) => [a.check, a.elementOrAncestorNotEnabled]), fixture).toEqual([['TextContrastCheck', true]]);
+      const u = await judged(a11y); // a11yFailOn: the default, warning
+      expect(u.ci, fixture).toMatchObject({ outcome: 'pass', detail: `${INACTIVE_NOTE}; ${COMPOSE_TEXT_NOTES}` });
+      expect(u.local.detail, fixture).toBe(`local JVM ATF: no issues; ${INACTIVE_NOTE}; ${COMPOSE_TEXT_NOTES}`);
+    }
+  });
+
+  it('the same WARNING on an enabled element still fails at a11yFailOn warning', async () => {
+    // test input: the real disabled result with its WARNING's element marked enabled
+    const a11y = atfTsv('button-disabled-en-jvm.tsv').map((a) => (a.type === 'WARNING' ? { ...a, elementOrAncestorNotEnabled: false } : a));
+    const u = await judged(a11y);
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TextContrastCheck']);
+    expect(u.ci.detail).toBe(COMPOSE_TEXT_NOTES);
     expect(u.local.detail).toBe(`local JVM ATF: 1 WARNING TextContrastCheck at class:android.widget.TextView#7; ${COMPOSE_TEXT_NOTES}`);
+  });
+
+  it("another check's finding on an inactive element still fails (a target size ERROR)", async () => {
+    const u = await judged([
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'class:android.view.View#6', elementOrAncestorNotEnabled: true, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TouchTargetSizeCheck']);
   });
 
   it('changed → android/screenshot-changed with render.check screenshot and the full RenderConfig (CI)', async () => {
@@ -1120,7 +1146,7 @@ describe('runAndroidRendered', () => {
       const cases: [Partial<RenderUnitResult>, Record<string, unknown>][] = [
         [{ a11y: [], a11yChecksRun: 0 }, { outcome: 'error', detail: expect.stringMatching(/ran no check/) }],
         [{ a11y: [], a11yCompleted: false }, { outcome: 'error', detail: expect.stringMatching(/did not complete/) }],
-        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
+        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
         [{ a11y: [], a11yCompleted: true, a11yChecksRun: 7 }, { outcome: 'pass' }],
       ];
       for (const [over, want] of cases) {

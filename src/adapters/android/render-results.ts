@@ -107,6 +107,9 @@ export interface AtfResult {
   // does not apply from one that could not be done (atf-not-run.ts)
   id: number;
   element: string;
+  // whether the element, or an ancestor of it in ATF's hierarchy, is not enabled: Compose marks a disabled control's node,
+  // not the text inside it, so ATF's own "not enabled" rule never reaches Compose text (atf-not-run.ts, contrastOnInactive)
+  elementOrAncestorNotEnabled: boolean;
   message: string;
 }
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
@@ -152,6 +155,7 @@ export const atfResultSchema = z.strictObject({
   type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
   id: z.number().int().min(0),
   element: text,
+  elementOrAncestorNotEnabled: z.boolean(),
   message: z.string(),
 }) satisfies z.ZodType<AtfResult>;
 

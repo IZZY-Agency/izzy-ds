@@ -140,6 +140,29 @@ export const notAvailableNotes = (results: readonly AtfResult[]): string[] => {
 export const atfNotAvailableTable = (): ReadonlyMap<string, ReadonlySet<number>> =>
   new Map(NOT_AVAILABLE_ON_COMPOSE_TEXT.map((g) => [g.check, new Set([g.id])]));
 
+/**
+ * ATF's own rule for a view that is not enabled, applied to Compose: its text contrast is not judged (TextContrastCheck 13,
+ * RESULT_ID_NOT_ENABLED; WCAG 1.4.3 exempts an inactive control). Compose marks the control's node not enabled and leaves
+ * the text inside it enabled, so ATF never applies the rule and estimates the contrast of a disabled or loading label. The
+ * judge sets aside only the estimate's findings, TextContrastCheck 11 (RESULT_ID_TEXTVIEW_HEURISTIC_CONTRAST_NOT_SUFFICIENT),
+ * 12 (…_BORDERLINE) and 15 (RESULT_ID_CUSTOMIZED_TEXTVIEW_HEURISTIC_CONTRAST_NOT_SUFFICIENT), and only on an element that
+ * is, or sits inside, a not-enabled one (the kit records it, `elementOrAncestorNotEnabled`). Every other finding on such an
+ * element still counts. The coordinator's ruling of 2026-12-22 (Plan 6 Task 22).
+ */
+const CONTRAST_ESTIMATE_IDS: ReadonlySet<number> = new Set([11, 12, 15]);
+const INACTIVE_NOTE = 'text contrast not judged on an inactive control (WCAG 1.4.3)';
+
+/** Whether [a] is a text contrast finding on an inactive control: one the judge neither fails on nor lists. */
+export const contrastOnInactive = (a: AtfResult): boolean =>
+  a.check === 'TextContrastCheck' && CONTRAST_ESTIMATE_IDS.has(a.id) && a.elementOrAncestorNotEnabled;
+
+/**
+ * What a unit's detail says once about [results]: that contrast on an inactive control was set aside, then the notes of
+ * what Compose text never gives ATF ([notAvailableNotes]).
+ */
+export const judgeNotes = (results: readonly AtfResult[]): string[] =>
+  [...(results.some(contrastOnInactive) ? [INACTIVE_NOTE] : []), ...notAvailableNotes(results)];
+
 /** Whether [a] is a `NOT_RUN` that only says its check does not apply here: one the judge neither fails on nor shows. */
 export const notRunDoesNotApply = (a: AtfResult): boolean => a.type === 'NOT_RUN' && (TABLE.get(a.check)?.has(a.id) ?? false);
 
