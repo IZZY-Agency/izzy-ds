@@ -10,6 +10,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
 import { BASELINE_PATH, loadBaseline } from '../check/baseline.js';
+import { withHint } from '../check/hints.js';
 import type { CheckReport, JudgedReport } from '../check/report.js';
 import { runCheck } from '../check/run.js';
 import type { Adapter } from '../core/adapter.js';
@@ -529,8 +530,8 @@ function readinessArea(config: Config, report: CheckReport, baselineExists: bool
     if (r.ready) return item('readiness', 'info', `${move} ready`);
     // what this run left out, and the one command that settles all of it
     const left = report.results.filter((u) => u.scope === r.scope && leftOut(u)).length + (!rendered && r.blockers.includes(RENDERED_NOT_RUN) ? 2 : 0);
-    const settle = left === 0 ? '' : `; run ${cli} doctor --rendered to run ${left === 1 ? 'it' : 'them'}`;
-    return item('readiness', 'info', `${move} not ready: ${r.blockers.join('; ')}${settle}`);
+    const settle = left === 0 ? '' : `run ${cli} doctor --rendered to run ${left === 1 ? 'it' : 'them'}`;
+    return item('readiness', 'info', withHint(`${move} not ready: ${r.blockers.join('; ')}`, settle));
   });
 }
 

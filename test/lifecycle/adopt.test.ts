@@ -835,6 +835,6 @@ describe('what --baseline and --level run (issue #172)', () => {
   it.each(['--baseline', '--level'])('%s: --help says it runs the project\'s build where a check needs one, and what that leaves', (flag) => {
     const said = buildProgram().commands.find((c) => c.name() === 'adopt')!.options.find((o) => o.long === flag)!.description;
     expect(said).toMatch(/runs the project's build where a platform's checks need one/);
-    expect(said).toMatch(/leaves that build's (ignored )?output/);
+    expect(said).toMatch(/build output and izzy-ds's run folders in \.izzy-ds\/cache\/ may remain/);
   });
 });

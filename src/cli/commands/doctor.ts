@@ -6,6 +6,7 @@
 // that need a build run as `check` runs them.
 import type { Command } from 'commander';
 import { escapeControls } from '../../check/format.js';
+import { withHint } from '../../check/hints.js';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
 import { diagnose, type DoctorDeps, type DoctorItem } from '../../lifecycle/doctor.js';
 import { GitError } from '../../check/git.js';
@@ -52,7 +53,7 @@ export async function doctorCommand(opts: DoctorCliOptions, io: CommandIO, deps:
     const n = items.filter((i) => i.status === 'problem').length;
     const found = n > 0 ? `${n} problem${n === 1 ? '' : 's'}` : leftOut > 0 ? 'no problems in what it looked at' : 'no problems';
     // the count is the platforms lines' own; here only where to look (review 1 of #172, 9)
-    io.out(line(`doctor: ${found}${leftOut > 0 ? '; the platforms lines above name what it did not run' : ''}`));
+    io.out(line(withHint(`doctor: ${found}`, leftOut > 0 ? 'the platforms lines above name what it did not run' : '')));
   }
   if (checkFailed) return 2;
   return items.some((i) => i.status === 'problem') ? 1 : 0;
