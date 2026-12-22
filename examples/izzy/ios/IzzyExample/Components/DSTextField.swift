@@ -66,7 +66,8 @@ struct DSTextField: View {
                     // as the web outline: the offset is the clear gap between the border and the ring
                     RoundedRectangle(cornerRadius: DS.Radius.control)
                         .strokeBorder(Color.ds.focusRing, lineWidth: DS.Focus.ringWidth)
-                        .padding(-(DS.Focus.ringOffset + DS.Focus.ringWidth))
+                        .padding(-DS.Focus.ringOffset)
+                        .padding(-DS.Focus.ringWidth)
                         .allowsHitTesting(false)
                 }
             }

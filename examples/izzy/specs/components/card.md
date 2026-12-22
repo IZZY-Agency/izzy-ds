@@ -44,19 +44,19 @@ The colour change takes `motion.duration.color` with `motion.easing.standard`; w
 
 Role `article`; its title is a heading, so the list reads as a sequence of headed items. The link's accessible name is its visible text followed by the title (`aria-label`, visible text first for WCAG 2.5.3), so twelve "VIEW DETAILS" links each name their service; the card uses no `id`, so a page can show one service twice. The link opens the service's own page on izzy.agency, `https://izzy.agency/<locale>/services/<slug>/`, with the locale's slug (the English one for the pseudo-locale). The link takes focus in document order and shows the global focus ring. It is at least 24px in each direction (`a11y.min-target`). Every text pair passes AA in both appearances (tokens/contrast.json).
 
-On iOS, the card is a container: VoiceOver reads the title, a heading, then the subtitle as separate elements, and skips the number. The subtitle can be selected. There is no link, so nothing in the card takes focus or needs a target size.
+On iOS, the card is a container: VoiceOver reads the title, a heading, then the subtitle, then the link, as separate elements, and skips the number. The link has the link trait (not a button's) and is named by its visible text alone (WCAG 2.5.3); the service's title is its value, read right after the name, so each of the twelve links is heard with its service. The web names the link with both; on iOS a label composed of two views needs iOS 18, and the app's floor is iOS 17. A tap anywhere on the card follows the link, except on the subtitle: its own box is outside the tap area, and it stays selectable text (a long press offers Copy). The link is at least `size.target.ios` in each direction, takes the focus (Full Keyboard Access, a pointer) and shows `color.focus.ring` outside it.
 
 ## Internationalisation
 
 The title and subtitle come from `src/content/services/{locale}.json` and the link text from `src/i18n/{locale}.json`; the number and the slug stay as the site has them in every locale. Text wraps; nothing truncates. In right-to-left the card's content starts on the right; nothing flips, since it has no icon, and its padding and borders are logical.
 
-On iOS, the title and subtitle come from the app's String Catalog, filled from the same site files; the number is formatted with a fixed locale, so its digits are the same in every language.
+On iOS, the title, the subtitle and the link text come from the app's String Catalog, filled from the same site files; the number is formatted with a fixed locale, so its digits are the same in every language. The link opens the service's page in the language the app runs in (French for French, English otherwise).
 
 ## Platform mapping
 
 Web: an `<article>` with a heading and a native `<a>`.
 
-iOS: a SwiftUI `VStack` of the number, the title and the subtitle, in an accessibility container. It has no "VIEW DETAILS" link yet, so the card opens nothing. `hover` shows only with a pointer (the title turns `color.text.link`); the colour change eases out over `motion.duration.color`, and is instant with Reduce Motion.
+iOS: a SwiftUI `VStack` of the number, the title, the subtitle and a `Button` with the link's style and trait, named by its text with the title as its value, in an accessibility container; the card's own tap opens the same page, and the subtitle's box takes its own (empty) tap so that it stays outside. `hover` shows only with a pointer (the title and the link turn `color.text.link`); the colour change eases out over `motion.duration.color`, and is instant with Reduce Motion.
 
 ## Do's and don'ts
 

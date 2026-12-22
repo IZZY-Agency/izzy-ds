@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Card (specs/components/card.md): one service, after izzy.agency's services list (its number, title, subtitle and
 /// "VIEW DETAILS" link) on the bordered card of its product grid. The number is decoration: VoiceOver reads the title,
-/// a heading, then the subtitle, then the link, named by its text and then the title. A tap anywhere on the card
+/// a heading, then the subtitle, then the link, named by its text, with the title as its value. A tap anywhere on the card
 /// follows the link, as on the site, except on the subtitle, which stays selectable text. With a pointer (iPadOS),
 /// hovering the card turns the title and the link amber, as the site's card does.
 struct DSCard: View {
@@ -17,7 +17,7 @@ struct DSCard: View {
     @State private var isHovered = false
 
     private var hovered: Bool { isHovered || forced == .hover }
-    private let viewDetails = LocalizedStringResource("accordion.viewDetails")
+    private let viewDetails: LocalizedStringResource = "accordion.viewDetails"
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.stackXs) {
@@ -39,7 +39,9 @@ struct DSCard: View {
                 .foregroundStyle(Color.ds.textBody)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                // outside the card's tap area, as on the site: a tap here selects nothing and opens nothing
+                // outside the card's tap area, as on the site: a tap here selects nothing and opens nothing. The shape
+                // keeps that to the subtitle's own box; without it the empty gesture took taps from the title down.
+                .contentShape(Rectangle())
                 .onTapGesture {}
             Button {
                 openURL(page)
@@ -47,8 +49,10 @@ struct DSCard: View {
                 Text(viewDetails)
             }
             .buttonStyle(CardLinkStyle(hovered: hovered))
-            // named by its text, then the service's title, as the web card's aria-label
-            .accessibilityLabel([String(localized: viewDetails), String(localized: title)].joined(separator: " "))
+            // named by its visible text (WCAG 2.5.3); the service's title is its value, read right after the name.
+            // The web card names its link with both; composing a label from two views needs iOS 18, and the app's
+            // floor is iOS 17.
+            .accessibilityValue(Text(title))
             .accessibilityRemoveTraits(.isButton)
             .accessibilityAddTraits(.isLink)
         }
@@ -102,7 +106,8 @@ private struct CardLinkBody: View {
                     // as the web outline: the offset is the clear gap between the link and the ring
                     Rectangle()
                         .strokeBorder(Color.ds.focusRing, lineWidth: DS.Focus.ringWidth)
-                        .padding(-(DS.Focus.ringOffset + DS.Focus.ringWidth))
+                        .padding(-DS.Focus.ringOffset)
+                        .padding(-DS.Focus.ringWidth)
                         .allowsHitTesting(false)
                 }
             }
