@@ -79,13 +79,13 @@ public enum IzzyDSPlanRunner {
 
         var outcome: SnapshotOutcome?
         if plan.snapshot.compare {
-            let first: UIImage
+            let first: UIImage, bars: [CGRect]
             switch screenshot(of: got, app: app) {
-            case .image(let image): first = image
+            case .image(let image, let frames): (first, bars) = (image, frames)
             case .unusable(let detail): return failed(detail, issues, audits: audit.audits)
             }
             // The audits judged the first launch; a further one only draws the same canvas again.
-            outcome = snapshotStep(first, unit: unit, plan: plan, record: record, unitIsClean: issues.isEmpty) {
+            outcome = snapshotStep(first, bars: bars, unit: unit, plan: plan, record: record, unitIsClean: issues.isEmpty) {
                 app.terminate()
                 switch launch(unit, app: app) {
                 case .shown: return screenshot(of: got, app: app)
@@ -101,27 +101,31 @@ public enum IzzyDSPlanRunner {
     private static func launch(_ unit: RunUnit, app: XCUIApplication) -> CanvasArrival {
         app.launchArguments = unit.launchArguments
         app.launch()
-        return awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app) })
+        return awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app).presence })
     }
 
     /// The screenshot of the canvas `identifier`, which must still be there, in front, alone.
     @MainActor
     private static func screenshot(of identifier: String, app: XCUIApplication) -> LaunchedImage {
-        let now = canvasPresence(app)
+        // One read of the tree says that the canvas is there and where the bars are in the picture taken next.
+        let (now, infos) = canvasPresence(app)
         if let problem = canvasPresenceProblem(foreground: now.foreground, matches: now.matches)
             ?? (now.matches.first == identifier ? nil : "the canvas changed to \(now.matches.first ?? "none")") {
             return .unusable("gallery canvas not usable before the screenshot: \(problem)")
         }
-        return .image(app.descendants(matching: .any).matching(identifier: identifier).firstMatch.screenshot().image)
+        let image = app.descendants(matching: .any).matching(identifier: identifier).firstMatch.screenshot().image
+        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        return .image(image, bars: barFrames(in: infos, canvas: identifier, pixels: pixels, scale: image.scale))
     }
 
     /// Whether the app is in front, and the identifiers of every element that carries a canvas identifier,
-    /// from one snapshot of the app's tree.
+    /// from one snapshot of the app's tree, which it returns too (empty when it can't be read).
     @MainActor
-    private static func canvasPresence(_ app: XCUIApplication) -> CanvasPresence {
+    private static func canvasPresence(_ app: XCUIApplication) -> (presence: CanvasPresence, infos: [ElementInfo]) {
         let foreground = app.state == .runningForeground
-        guard let root = try? app.snapshot() else { return CanvasPresence(foreground: foreground, matches: []) }
-        let matches = elementInfos(root).map(\.identifier).filter { $0.hasPrefix("izzy-ds.canvas") }
-        return CanvasPresence(foreground: foreground, matches: matches)
+        guard let root = try? app.snapshot() else { return (CanvasPresence(foreground: foreground, matches: []), []) }
+        let infos = elementInfos(root)
+        let matches = infos.map(\.identifier).filter { $0.hasPrefix("izzy-ds.canvas") }
+        return (CanvasPresence(foreground: foreground, matches: matches), infos)
     }
 }

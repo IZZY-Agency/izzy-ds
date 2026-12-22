@@ -1,21 +1,29 @@
 import Foundation
 import Testing
 import UIKit
+import XCTest
 @testable import IzzyDSUITestKit
 
 // test input: 400×400 px grey images drawn here, `red` pixels of them (one row) in red, standing for what each launch
 // of one state drew. 160000 pixels: 4 red ones leave 99.9975% equal (a near miss), 100 leave 99.9375% (a far one).
-private func drawn(red: Int = 0, at row: Int = 0, side: Int = 400) -> UIImage {
+// `faint` is the row of one pixel a step off the grey: unequal, and under the comparison's perceptual threshold.
+private func drawn(red: Int = 0, at row: Int = 0, rows: Int = 1, faint: Int? = nil, side: Int = 400) -> UIImage {
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
     return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
         UIColor(white: 0.5, alpha: 1).setFill()
         context.fill(CGRect(x: 0, y: 0, width: side, height: side))
         UIColor.red.setFill()
-        context.fill(CGRect(x: 0, y: row, width: red, height: 1))
+        context.fill(CGRect(x: 0, y: row, width: red, height: rows))
+        if let faint {
+            UIColor(white: 0.504, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: faint, width: 1, height: 1))
+        }
     }
 }
 
+/// The one bar of the state, in pixels of the picture: its first 44 rows.
+private let bar = CGRect(x: 0, y: 0, width: 400, height: 44)
 private let usual = drawn()
 private let near = drawn(red: 4)
 private let nearToo = drawn(red: 4, at: 9)
@@ -37,10 +45,10 @@ private func run(
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let path = dir.appendingPathComponent("ref.png"), failed = dir.appendingPathComponent("failed.png")
     if let reference { try #require(reference.pngData()).write(to: path) }
-    guard case .image(let first) = try #require(launches.first) else { throw CancellationError() }
+    guard case .image(let first, let bars) = try #require(launches.first) else { throw CancellationError() }
     var next = 1
     let outcome = settledSnapshot(
-        first, unitIsClean: unitIsClean, reference: path.path, failedImage: failed.path, record: record,
+        first, bars: bars, unitIsClean: unitIsClean, reference: path.path, failedImage: failed.path, record: record,
         precision: 1, perceptualPrecision: 0.98
     ) {
         defer { next += 1 }
@@ -49,7 +57,7 @@ private func run(
     return Run(outcome: outcome, relaunches: next - 1, referenceAfter: try? Data(contentsOf: path), failedAfter: try? Data(contentsOf: failed))
 }
 
-private func images(_ pictures: UIImage...) -> [LaunchedImage] { pictures.map { .image($0) } }
+private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [LaunchedImage] { pictures.map { .image($0, bars: bars) } }
 
 @Suite struct SnapshotCompareLaunches {
     @Test func aMatchTakesOneLaunch() throws {
@@ -109,9 +117,103 @@ private func images(_ pictures: UIImage...) -> [LaunchedImage] { pictures.map { 
     }
 
     @Test func aRelaunchWithoutACanvasIsAnError() throws {
-        let r = try run([.image(near), .unusable("test input: no canvas")], reference: usual)
+        let r = try run([.image(near, bars: [bar]), .unusable("test input: no canvas")], reference: usual)
         #expect(r.outcome.error == "launch 2: test input: no canvas")
         #expect(r.outcome.launches == 2)
+    }
+}
+
+// The reason for a further launch is the glass of a bar's item, so only a difference that lies wholly inside a bar gets one.
+@Suite struct NearMissesInsideABar {
+    @Test func onePixelInsideABarIsLaunchedAgain() throws {
+        let r = try run(images(drawn(red: 1, at: 43), usual), reference: usual)
+        #expect(r.outcome == SnapshotOutcome(snapshot: "compared", issue: nil, launches: 2))
+    }
+
+    @Test func onePixelOutsideEveryBarFailsAtOnce() throws {
+        let r = try run(images(drawn(red: 1, at: 200), usual), reference: usual)
+        #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
+        #expect(r.outcome.launches == 1 && r.relaunches == 0)
+    }
+
+    @Test func aDifferenceAcrossTheBarsEdgeFailsAtOnce() throws {
+        let r = try run(images(drawn(red: 1, at: 43, rows: 2), usual), reference: usual)
+        #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
+        #expect(r.outcome.launches == 1 && r.relaunches == 0)
+    }
+
+    /// Unequal is unequal: a pixel too close for the comparison to count still says that the difference is not the bar's.
+    @Test func aFaintPixelOutsideTheBarFailsAtOnce() throws {
+        #expect(try run(images(drawn(faint: 200)), reference: usual).outcome.issue == nil, "the comparison itself does not count it")
+        let r = try run(images(drawn(red: 4, faint: 200), usual), reference: usual)
+        #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
+        #expect(r.outcome.launches == 1 && r.relaunches == 0)
+    }
+
+    @Test func withNoBarReadANearMissFailsAtOnce() throws {
+        let r = try run(images(near, usual, bars: []), reference: usual)
+        #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
+        #expect(r.outcome.launches == 1 && r.relaunches == 0)
+    }
+
+    /// Each picture is judged with the bars its own launch showed.
+    @Test func aLaterLaunchIsJudgedByItsOwnBars() throws {
+        let r = try run([.image(near, bars: [bar]), .image(near, bars: []), .image(usual, bars: [bar])], reference: usual)
+        #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
+        #expect(r.outcome.launches == 2 && r.relaunches == 1)
+    }
+}
+
+@Suite struct BarFramesInThePicture {
+    private func node(_ type: XCUIElement.ElementType, _ frame: CGRect, id: String = "") -> ElementInfo {
+        ElementInfo(elementType: type, identifier: id, label: "", frame: frame, inSystemControl: false)
+    }
+    private let canvas = "izzy-ds.canvas|test-input"
+    private let size = CGSize(width: 1200, height: 2400)
+
+    /// Points of the screen become pixels of the canvas's own picture; the bar types are the ones the audit rule reads.
+    @Test func everyBarIsGivenInPixelsOfTheCanvas() {
+        let infos = [
+            node(.other, CGRect(x: 10, y: 20, width: 400, height: 800), id: canvas),
+            node(.navigationBar, CGRect(x: 10, y: 62, width: 400, height: 44)),
+            node(.button, CGRect(x: 300, y: 66, width: 100, height: 36)),
+            node(.toolbar, CGRect(x: 10, y: 700, width: 400, height: 50)),
+            node(.tabBar, CGRect(x: 10, y: 750, width: 400, height: 70)),
+        ]
+        #expect(barFrames(in: infos, canvas: canvas, pixels: size, scale: 3) == [
+            CGRect(x: 0, y: 126, width: 1200, height: 132), CGRect(x: 0, y: 2040, width: 1200, height: 150), CGRect(x: 0, y: 2190, width: 1200, height: 210),
+        ])
+    }
+
+    /// SwiftUI gives each `NavigationStack` an empty toolbar as large as the screen (iOS 27.0): everything lies inside
+    /// it, so it says nothing about where a difference is.
+    @Test func aBarThatCoversTheWholeCanvasIsNotCounted() {
+        let infos = [
+            node(.other, CGRect(x: 0, y: 0, width: 400, height: 800), id: canvas),
+            node(.navigationBar, CGRect(x: 0, y: 62, width: 400, height: 106)),
+            node(.toolbar, CGRect(x: 0, y: 0, width: 400, height: 800)),
+            node(.toolbar, CGRect(x: -10, y: -10, width: 420, height: 820)),
+        ]
+        #expect(barFrames(in: infos, canvas: canvas, pixels: size, scale: 3) == [CGRect(x: 0, y: 186, width: 1200, height: 318)])
+    }
+
+    /// So a stray pixel on a screen whose only bar is that toolbar fails on the first launch.
+    @Test func aStrayPixelUnderAFullScreenToolbarFailsAtOnce() throws {
+        let screen = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let bars = barFrames(in: [node(.other, screen, id: canvas), node(.toolbar, screen)], canvas: canvas, pixels: screen.size, scale: 1)
+        let r = try run(images(drawn(red: 1, at: 200), usual, bars: bars), reference: usual)
+        #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
+        #expect(r.outcome.launches == 1 && r.relaunches == 0)
+    }
+
+    /// Fails closed: with no one canvas, or a picture that is not the canvas's size, no position can be told.
+    @Test func withoutACanvasOfThePicturesSizeThereAreNone() {
+        let bar = node(.navigationBar, CGRect(x: 0, y: 62, width: 400, height: 44))
+        let shown = node(.other, CGRect(x: 0, y: 0, width: 400, height: 800), id: canvas)
+        #expect(barFrames(in: [bar], canvas: canvas, pixels: size, scale: 3).isEmpty)
+        #expect(barFrames(in: [shown, shown, bar], canvas: canvas, pixels: size, scale: 3).isEmpty)
+        #expect(barFrames(in: [shown, bar], canvas: canvas, pixels: CGSize(width: 1200, height: 2000), scale: 3).isEmpty)
+        #expect(barFrames(in: [shown, bar], canvas: canvas, pixels: size, scale: 3).count == 1)
     }
 }
 
@@ -145,13 +247,13 @@ private func images(_ pictures: UIImage...) -> [LaunchedImage] { pictures.map { 
     }
 
     @Test func fiveDifferentPicturesRecordNothing() throws {
-        let r = try run((0..<5).map { .image(drawn(red: 4, at: $0)) }, reference: nil, record: .missing)
+        let r = try run((0..<5).map { .image(drawn(red: 4, at: $0), bars: [bar]) }, reference: nil, record: .missing)
         #expect(r.outcome.snapshot == "skipped" && r.outcome.launches == 5 && r.referenceAfter == nil)
         #expect(r.outcome.error?.contains("no two of 5 launches drew the same picture") == true, "\(r.outcome.error ?? "nil")")
     }
 
     @Test func aRelaunchWithoutACanvasRecordsNothing() throws {
-        let r = try run([.image(usual), .unusable("test input: no canvas")], reference: nil, record: .all)
+        let r = try run([.image(usual, bars: [bar]), .unusable("test input: no canvas")], reference: nil, record: .all)
         #expect(r.outcome.snapshot == "skipped" && r.outcome.error == "launch 2: test input: no canvas" && r.referenceAfter == nil)
     }
 

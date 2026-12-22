@@ -9,7 +9,8 @@ let nearMissPrecision: Float = 0.9999
 
 /// What a further launch of a unit's state gave.
 enum LaunchedImage {
-    case image(UIImage)
+    /// The picture, and where the system's bars are in it, in its own pixels (`barFrames`).
+    case image(UIImage, bars: [CGRect])
     /// The state did not come up as on the first launch; the text says what was wrong.
     case unusable(String)
 }
@@ -21,16 +22,18 @@ enum LaunchedImage {
 /// screenshot within a launch is the same). A strict comparison would fail at random, and a tolerance or a mask would
 /// hide real changes, so the state is launched again instead:
 ///
-/// - Compare: only a near miss (`nearMissPrecision`) in a unit with nothing else wrong is launched again, up to
-///   `maxLaunches` in all. Only a full match at the plan's precision passes, and a launch further away fails at once.
+/// - Compare: only a near miss (`nearMissPrecision`) whose every unequal pixel lies inside a system bar's frame, in a
+///   unit with nothing else wrong, is launched again, up to `maxLaunches` in all. Only a full match at the plan's precision passes, and a launch further away fails at once.
 /// - Record: a picture is written once two launches in a row give the same pixels. When they are a hair apart,
 ///   all `maxLaunches` run and the rendering seen most often is written (of two seen as often, the first seen).
 ///   Launches further apart than a hair, or five different pictures, record nothing: that is an error of the unit.
 ///
+/// - Parameter bars: where the system's bars are in `first` (`barFrames`); with none, no launch is repeated to compare.
 /// - Parameter unitIsClean: no other issue in the unit. A finding is never retried away.
 /// - Parameter relaunch: launches the unit's state again and takes its picture.
 func settledSnapshot(
     _ first: UIImage,
+    bars: [CGRect],
     unitIsClean: Bool,
     reference: String,
     failedImage: String,
@@ -39,22 +42,22 @@ func settledSnapshot(
     perceptualPrecision: Float,
     relaunch: () -> LaunchedImage
 ) -> SnapshotOutcome {
-    func step(_ image: UIImage, _ record: SnapshotRecord) -> SnapshotOutcome {
-        compareSnapshot(image, reference: reference, failedImage: failedImage, record: record, precision: precision, perceptualPrecision: perceptualPrecision)
+    func step(_ image: UIImage, _ bars: [CGRect], _ record: SnapshotRecord) -> SnapshotOutcome {
+        compareSnapshot(image, bars: bars, reference: reference, failedImage: failedImage, record: record, precision: precision, perceptualPrecision: perceptualPrecision)
     }
     if record == .all || (record == .missing && !FileManager.default.fileExists(atPath: reference)) {
         switch settledRecording(first, perceptualPrecision: perceptualPrecision, relaunch: relaunch) {
-        case .settled(let image, let launches): return step(image, record).after(launches)
+        case .settled(let image, let launches): return step(image, bars, record).after(launches)
         case .unsettled(let detail, let launches): return SnapshotOutcome(snapshot: "skipped", issue: nil, error: detail, launches: launches)
         }
     }
 
-    var outcome = step(first, record)
+    var outcome = step(first, bars, record)
     var launches = 1
     while unitIsClean, outcome.nearMiss, outcome.error == nil, launches < maxLaunches {
         launches += 1
         switch relaunch() {
-        case .image(let image): outcome = step(image, record)
+        case .image(let image, let bars): outcome = step(image, bars, record)
         case .unusable(let detail): return SnapshotOutcome(snapshot: "skipped", issue: nil, error: "launch \(launches): \(detail)", launches: launches)
         }
     }
@@ -80,7 +83,7 @@ private func settledRecording(_ first: UIImage, perceptualPrecision: Float, rela
     for launch in 2...maxLaunches {
         let image: UIImage
         switch relaunch() {
-        case .image(let drawn): image = drawn
+        case .image(let drawn, _): image = drawn
         case .unusable(let detail): return .unsettled("launch \(launch): \(detail)", launches: launch)
         }
         guard let pixels = pixelData(image) else { return unreadable(launch) }
@@ -113,6 +116,38 @@ func isNearMiss(_ one: UIImage, _ other: UIImage, perceptualPrecision: Float) ->
           let packedOld = packedRGBA(old, scale: one.scale), let packedNew = packedRGBA(new, scale: other.scale),
           differenceGeneratorCanRead(packedOld, packedNew) else { return false }
     return Diffing<UIImage>.image(precision: nearMissPrecision, perceptualPrecision: perceptualPrecision, scale: one.scale).diffV2(packedOld, packedNew) == nil
+}
+
+/// The frames of the system's bars (`systemBarTypes`) in a picture of the canvas, in the picture's pixels. A bar that
+/// covers the whole canvas is left out, since everything lies inside it: SwiftUI gives each `NavigationStack` an empty
+/// toolbar as large as the screen (iOS 27.0). It fails closed: with no one element `canvas`, or a picture that is not
+/// the canvas's size, no position can be told and there are none.
+func barFrames(in infos: [ElementInfo], canvas identifier: String, pixels: CGSize, scale: CGFloat) -> [CGRect] {
+    let shown = infos.filter { $0.identifier == identifier }.map(\.frame)
+    guard shown.count == 1, let canvas = shown.first,
+          (canvas.width * scale).rounded() == pixels.width, (canvas.height * scale).rounded() == pixels.height else { return [] }
+    return infos.filter { systemBarTypes.contains($0.elementType) && !$0.frame.contains(canvas) }.map {
+        CGRect(x: ($0.frame.minX - canvas.minX) * scale, y: ($0.frame.minY - canvas.minY) * scale, width: $0.frame.width * scale, height: $0.frame.height * scale)
+    }
+}
+
+/// Whether every unequal pixel of two packed pictures of one size (`packedRGBA`) lies wholly inside one of `bars`.
+/// Unequal means any difference at all, not one the comparison counts.
+func differOnly(inside bars: [CGRect], _ one: UIImage, _ other: UIImage) -> Bool {
+    guard !bars.isEmpty, let old = one.cgImage, let new = other.cgImage, old.width == new.width, old.height == new.height,
+          let oldData = old.dataProvider?.data as Data?, let newData = new.dataProvider?.data as Data? else { return false }
+    let (width, height) = (old.width, old.height), row = width * 4
+    guard oldData.count >= row * height, newData.count >= row * height else { return false }
+    return oldData.withUnsafeBytes { a in
+        newData.withUnsafeBytes { b in
+            for y in 0..<height where memcmp(a.baseAddress! + y * row, b.baseAddress! + y * row, row) != 0 {
+                for x in 0..<width where memcmp(a.baseAddress! + y * row + x * 4, b.baseAddress! + y * row + x * 4, 4) != 0 {
+                    guard bars.contains(where: { $0.contains(CGRect(x: x, y: y, width: 1, height: 1)) }) else { return false }
+                }
+            }
+            return true
+        }
+    }
 }
 
 private extension SnapshotOutcome {
