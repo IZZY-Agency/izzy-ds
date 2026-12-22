@@ -6,7 +6,8 @@
 // Units this module adds (stage in brackets):
 // - core:config, core:baseline, core:registry [freshness]: an input that couldn't be read (ConfigError, a packageDir
 //   spelled other than on disk included, and BaselineError propagate instead; the CLI exits 2);
-// - core:specs [spec]: loadSpecs rejected; core:spec-file:<file> [spec]: one per spec file with a format problem;
+// - core:specs [spec]: loadSpecs rejected; core:spec-file:<file> [spec]: one per spec file with a format
+//   problem, in a run with a spec or a rendered stage;
 // - core:graph [spec]: the dependency graph couldn't be built; core:<check> [its stage]: a core check threw;
 // - core:cache [rendered]: the rendered cache is ignored this run: git tracks files under it (not-run) or couldn't
 //   say whether it does (error) (cache.ts cacheUse);
@@ -166,7 +167,9 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const loaded = await loadSpecs(root, layout.specs);
     specs = loaded.specs;
     if (loaded.problems.length > 0) specInputsRead = false;
-    if (has('spec')) results.push(...specFileUnits(loaded.problems));
+    // a run that renders says it too: a spec left out here takes its component, and its rendered exceptions, out of the
+    // rendered stage (review 2 of #160, finding 3)
+    if (has('spec') || has('rendered')) results.push(...specFileUnits(loaded.problems));
   } catch (err) {
     specInputsRead = false;
     results.push(errorUnit('core:specs', 'core', 'spec', messageOf(err)));

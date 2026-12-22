@@ -379,6 +379,19 @@ describe('the format and the evidence through runCheck', () => {
     expect(r.findings.map((f) => [f.rule, f.file, f.symbol])).toEqual([['core/spec-format', SPEC, 'rendered-exceptions.1']]);
   });
 
+  // review 2, finding 3: the loader leaves the spec out, so its component isn't rendered; every run that renders says so
+  describe.each([[['rendered']], [['spec', 'rendered']], [undefined]] as const)('stages %j', (stages) => {
+    it.each([
+      ['a repeated exception', buttonWith({}, {}), 'rendered-exceptions.1'],
+      ['malformed https evidence', buttonWith({ evidence: ['https://?'] }), 'rendered-exceptions.0.evidence.0'],
+      ['another format error, older than exceptions', BUTTON.replace(/^states:.*$/m, 'states: []'), 'states'],
+    ])('a spec dropped for %s is reported once', async (_what, spec, symbol) => {
+      const r = await go(await repo(spec), web(rendered(PR_CONFIGS)), stages === undefined ? {} : { stages: [...stages] });
+      expect(r.results.filter((u) => u.unit.startsWith('core:spec-file:')).map((u) => [u.unit, u.outcome])).toEqual([[`core:spec-file:${SPEC}`, 'fail']]);
+      expect(r.findings.map((f) => [f.rule, f.file, f.symbol])).toEqual([['core/spec-format', SPEC, symbol]]);
+    });
+  });
+
   it.each([
     ['a directory', (root: string) => mkdirSync(path.join(root, 'docs/evidence/dir'), { recursive: true }), 'docs/evidence/dir', 'is not a regular file'],
     ['a symlink out of the repo', (root: string) => {
