@@ -41,17 +41,20 @@ export function snapshotUnitId(u: PlannedUnit): string {
 }
 
 /**
- * The component unit's findings. An element the runner could not name (it no longer resolves) comes as "", and `check`
- * drops every finding of a unit in which two have one id, so from the second of a rule on they get a name of their own:
- * their order in the report and the audit's message. The first keeps none, so `check` still refuses to accept it into a baseline.
+ * The component unit's findings. An element the runner could not name (it no longer resolves) comes as "". Nothing tells
+ * two such elements apart, or knows one again on the next run, so those of one rule are one finding that says how many
+ * there were and every message, sorted. It keeps the empty element, by which a baseline refuses it; and as `check` drops
+ * every finding of a unit in which two have one id, it is one and not several.
  */
 function componentFindings(u: PlannedUnit, issues: Issue[]): Finding[] {
-  const unnamed = new Map<string, number>();
-  return issues.filter((i) => !isSnap(i)).map((i) => {
-    if (i.element !== '') return finding(u, i, false);
-    const n = (unnamed.get(i.rule) ?? 0) + 1;
-    unnamed.set(i.rule, n);
-    return finding(u, n === 1 ? i : { ...i, element: `unnamed element ${n}: ${i.message}` }, false);
+  const own = issues.filter((i) => !isSnap(i));
+  const unnamed = (rule: string) => own.filter((i) => i.element === '' && i.rule === rule);
+  return own.flatMap((i) => {
+    if (i.element !== '') return [finding(u, i, false)];
+    const all = unnamed(i.rule);
+    if (all[0] !== i) return []; // said with the first
+    if (all.length === 1) return [finding(u, i, false)];
+    return [finding(u, { ...i, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, false)];
   });
 }
 

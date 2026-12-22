@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { configKey } from '../../../../src/adapters/ios/rendered/matrix.js';
 import { REPORT_UNIT, reportToResults, type PlannedUnit, type ReportContext } from '../../../../src/adapters/ios/rendered/report.js';
 import type { RunReport, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
-import { fingerprintAll } from '../../../../src/check/baseline.js';
+import { fingerprintAll, withAccepted } from '../../../../src/check/baseline.js';
 import { renderedUnitId } from '../../../../src/check/units.js';
 import type { RenderConfig } from '../../../../src/core/types.js';
 
@@ -117,27 +117,40 @@ describe('reportToResults', () => {
     expect(r.get(snap)!.findings.map((f) => f.rule)).toEqual(['ios/snapshot-mismatch']);
   });
 
-  // review 2 finding 3: an element that no longer resolves is reported as "", and `check` drops every finding of a unit
-  // in which two have one id
-  it('two findings of one rule on elements that could not be named, and one of another rule, all stay in the unit', () => {
-    const detail = 'accessibility audit of contrast failed after 3 issues: test input';
-    const issues = [
-      { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: '' }, { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: '' },
-      { rule: 'ios/a11y-hit-region', message: 'Hit area is too small', element: 'button:Close' },
-    ];
-    const results = reportToResults([u], report(ran(u, { status: 'error', detail, audits: [], issues, snapshot: 'skipped' })), null, CTX);
-    const component = byId(results).get(u.id)!;
-    expect([component.outcome, component.detail]).toEqual(['error', detail]);
-    expect(component.findings.map((f) => [f.rule, f.message])).toEqual(issues.map((i) => [i.rule, i.message]));
-    const ids = [...fingerprintAll(component.findings).values()].map((f) => f.id);
-    expect(new Set(ids).size).toBe(3);
-  });
+  // review 2 finding 3: an element that no longer resolves is reported as "", `check` drops every finding of a unit in
+  // which two have one id, and a baseline refuses a finding without an element
+  describe('findings on elements that could not be named', () => {
+    const unnamed = (message: string, rule = 'ios/a11y-contrast') => ({ rule, message, element: '' });
+    const named = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' };
+    const failed: Partial<UnitReport> = { status: 'error', detail: 'accessibility audit of contrast failed after 3 issues: test input', audits: [], snapshot: 'skipped' };
+    const component = (issues: UnitReport['issues'], over: Partial<UnitReport> = {}) => byId(reportToResults([u], report(ran(u, { issues, ...over })), null, CTX)).get(u.id)!;
+    const said = (r: ReturnType<typeof component>) => r.findings.map((f) => [f.rule, f.render?.element, f.message]);
+    const printed = (r: ReturnType<typeof component>) => [...fingerprintAll(r.findings)].map(([f, p]) => ({ ...f, ...p, baselined: false }));
 
-  it('an unnamed element is told apart only from another of its rule: the first keeps no name, so it can still not be accepted', () => {
-    const unnamed = (rule: string, message: string) => ({ rule, message, element: '' });
-    const issues = [unnamed('ios/a11y-contrast', 'a'), unnamed('ios/a11y-trait', 'b'), unnamed('ios/a11y-contrast', 'c'), unnamed('ios/a11y-contrast', 'c')];
-    const at = byId(reportToResults([u], report(ran(u, { issues })), null, CTX)).get(u.id)!;
-    expect([at.outcome, at.findings.map((f) => f.render?.element)]).toEqual(['fail', ['', '', 'unnamed element 2: c', 'unnamed element 3: c']]);
+    it('two of one rule are one finding that carries both messages, beside a named one, and the unit keeps its error', () => {
+      const r = component([unnamed('b'), named, unnamed('a')], failed);
+      expect([r.outcome, r.detail]).toEqual(['error', failed.detail]);
+      expect(said(r)).toEqual([['ios/a11y-contrast', '', '2 elements that could not be named: a; b'], ['ios/a11y-contrast', 'button:Send', 'Contrast failed']]);
+      expect(new Set(printed(r).map((f) => f.id)).size).toBe(2);
+      expect(said(component([unnamed('a'), named, unnamed('b')], failed))).toEqual(said(r)); // whatever order the audit raised them in
+    });
+
+    it('three of one rule and two of another are two findings', () => {
+      const r = component([unnamed('a'), unnamed('c', 'ios/a11y-trait'), unnamed('a'), unnamed('b'), unnamed('c', 'ios/a11y-trait')]);
+      expect(r.outcome).toBe('fail');
+      expect(said(r)).toEqual([['ios/a11y-contrast', '', '3 elements that could not be named: a; a; b'], ['ios/a11y-trait', '', '2 elements that could not be named: c; c']]);
+      expect(new Set(printed(r).map((f) => f.id)).size).toBe(2);
+    });
+
+    it('one alone is as the runner reported it', () => {
+      expect(said(component([unnamed('a'), named]))).toEqual([['ios/a11y-contrast', '', 'a'], ['ios/a11y-contrast', 'button:Send', 'Contrast failed']]);
+    });
+
+    it('a baseline accepts none of them, however many there were', () => {
+      const accept = (f: ReturnType<typeof printed>[number]) => () => withAccepted({ version: 1, entries: [] }, [f], 'test input: a reason', '2026-12-22');
+      for (const n of [1, 2, 3]) for (const f of printed(component(Array.from({ length: n }, () => unnamed('a'))))) expect(accept(f), `${n}`).toThrow(/names no element/);
+      expect(accept(printed(component([named]))[0]!)).not.toThrow();
+    });
   });
 
   it('the stopped unit names the launch it was in, before how the runner ended; at launch 0 there is none to name', () => {
