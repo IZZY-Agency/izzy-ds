@@ -13,6 +13,8 @@
 // izzy-ds re-raises the signal only once it has reaped each child it killed (up to 1 s), so none is left a zombie where
 // PID 1 reaps nothing.
 // An exit of izzy-ds itself can't wait: it kills every tracked group at once.
+// What a run must not leave behind (guardCleanup: safe-fs's scratch folder) is removed at that same point, once the children that may write into
+// it are ended: on an exit, and before a stop signal is re-raised.
 // On Windows, which has no process groups or signals, ending a child's group is `taskkill /T /F` of its tree
 // (treeKillCommand): the child and what it started, at once, for every tracked child (the build, the server, the scan).
 import { spawnSync, type ChildProcess } from 'node:child_process';
@@ -25,6 +27,8 @@ const POLL_MS = 50;
 const live = new Map<ChildProcess, number>();
 // The children whose group was swept once they had exited: izzy-ds no longer owns that id, which may be reused.
 const released = new WeakSet<ChildProcess>();
+// What to do if izzy-ds ends before its owner has done it: each removes a scratch folder.
+const cleanups = new Set<() => void>();
 let guarding = false;
 let stopping = false;
 
@@ -103,10 +107,32 @@ const killLive = () => {
   for (const child of live.keys()) signalGroup(child, 'SIGKILL');
 };
 
+const cleanUp = () => {
+  for (const clean of cleanups) {
+    try {
+      clean();
+    } catch {
+      // left for the system to clear: never what the run ends with
+    }
+  }
+  cleanups.clear();
+};
+const onExit = () => {
+  killLive();
+  cleanUp();
+};
+
+function startGuarding() {
+  if (guarding) return;
+  guarding = true;
+  process.on('exit', onExit);
+  for (const signal of STOP_SIGNALS) process.on(signal, onStopSignal);
+}
+
 function stopGuarding() {
   if (!guarding) return;
   guarding = false;
-  process.off('exit', killLive);
+  process.off('exit', onExit);
   for (const signal of STOP_SIGNALS) process.off(signal, onStopSignal);
 }
 
@@ -121,6 +147,7 @@ const REAP_MS = 1000;
 
 const raise = (signal: NodeJS.Signals) => {
   reaping = false;
+  cleanUp();
   stopGuarding();
   process.kill(process.pid, signal); // with izzy-ds's listener gone: the default action, or another listener's
 };
@@ -195,13 +222,9 @@ export function track(child: ChildProcess, graceMs = 0): void {
   live.set(child, graceMs);
   if (stopping) joinWait(child, graceMs);
   else if (reaping) signalGroup(child, 'SIGKILL'); // tracked while the stop's last step waits for its reaping
-  if (!guarding) {
-    guarding = true;
-    process.on('exit', killLive);
-    for (const signal of STOP_SIGNALS) process.on(signal, onStopSignal);
-  }
+  startGuarding();
   const untrack = () => {
-    if (live.delete(child) && live.size === 0) stopGuarding();
+    if (live.delete(child) && live.size === 0 && cleanups.size === 0) stopGuarding();
   };
   child.once('exit', () => {
     signalGroup(child, 'SIGKILL');
@@ -211,4 +234,13 @@ export function track(child: ChildProcess, graceMs = 0): void {
   child.on('error', () => {
     if (child.pid === undefined) untrack(); // it never started, so no exit follows
   });
+}
+
+/** Calls `clean` (synchronous) if izzy-ds exits or is stopped before the returned function says it is no longer needed. */
+export function guardCleanup(clean: () => void): () => void {
+  cleanups.add(clean);
+  startGuarding();
+  return () => {
+    if (cleanups.delete(clean) && live.size === 0 && cleanups.size === 0) stopGuarding();
+  };
 }

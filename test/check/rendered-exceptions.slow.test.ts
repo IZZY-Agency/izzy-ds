@@ -48,7 +48,8 @@ beforeAll(async () => {
   materializeKitFiles(root);
   report = await runCheck(
     { root, tier: 'pr', scope: { all: true }, stages: ['rendered'], platforms: ['web'] },
-    { readOnly: true, env: {}, deps: { adapters: [webAdapter], coreChecks: [] } },
+    // `builds`: a read-only run renders only with it (issue #172)
+    { readOnly: true, builds: true, env: {}, deps: { adapters: [webAdapter], coreChecks: [] } },
   );
 }, PORT_WAIT_MS);
 afterAll(() => release?.());

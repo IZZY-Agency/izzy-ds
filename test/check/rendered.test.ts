@@ -452,7 +452,7 @@ describe('runRenderedStage through runCheck: errors', () => {
       const root = await repo({ 'src/components/Card.tsx': null });
       await symlink(path.join(outside, 'Card.tsx'), path.join(root, 'src/components/Card.tsx'));
       const web = webStub();
-      const r = await go(root, { tier: 'nightly' }, { readOnly: true, deps: { adapters: [web] } });
+      const r = await go(root, { tier: 'nightly' }, { readOnly: true, builds: true, deps: { adapters: [web] } });
       expect(renderedCalls(web)).toEqual([{ all: true }]);
       expect(units(r)).toEqual(expectedUnits('web', ALL_WEB));
     },
@@ -734,8 +734,8 @@ describe('runRenderedStage through runCheck: the cache', () => {
   it('readOnly → nothing written under .izzy-ds/cache/rendered/, and the next run renders everything again', async () => {
     const root = await repo();
     const web = webStub();
-    await go(root, {}, { readOnly: true, deps: { adapters: [web] } });
-    await go(root, {}, { readOnly: true, deps: { adapters: [web] } });
+    await go(root, {}, { readOnly: true, builds: true, deps: { adapters: [web] } });
+    await go(root, {}, { readOnly: true, builds: true, deps: { adapters: [web] } });
     expect(renderedCalls(web)).toEqual([{ all: true }, { all: true }]);
     expect(await cacheKeys(root)).toEqual([]);
   });

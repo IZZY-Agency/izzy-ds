@@ -27,7 +27,7 @@ const GAP = { unit: 'web:rendered:setup', reason: 'Ana: no gallery yet' }; // te
 
 let root: string;
 let env: NodeJS.ProcessEnv;
-const whole = (readOnly: boolean) => runCheck({ root, tier: 'pr', scope: { all: true } }, { readOnly, env });
+const whole = (readOnly: boolean) => runCheck({ root, tier: 'pr', scope: { all: true } }, { readOnly, builds: true, env });
 
 beforeAll(async () => {
   if (process.platform === 'win32') return; // the tests below are skipped there

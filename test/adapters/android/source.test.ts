@@ -4,10 +4,10 @@
 // for real. The real-engine run is test/adapters/android/source.real.test.ts.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import type { JavaCandidate } from '../../../src/adapters/android/java.js';
@@ -15,7 +15,7 @@ import { javaLauncherName } from '../../../src/adapters/android/java.js';
 import { gradleLaunch } from '../../../src/adapters/android/gradle.js';
 import { androidOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
 import { renderDetektYaml } from '../../../src/adapters/android/detekt-config.js';
-import { COMMAND_CHARS_WIN32, detektArgs, detektChunks, INPUT_BYTES_POSIX, makeRunDir, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
+import { COMMAND_CHARS_WIN32, detektArgs, detektChunks, detektPathProblem, fromCheckout, INPUT_BYTES_POSIX, makeRunDir, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
 import { COMPOSE_LINTS_IDS } from '../../../src/adapters/android/suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, type Engine, type ExternalTool } from '../../../src/adapters/android/tools.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -443,7 +443,9 @@ describe('runAndroidSource: detekt', () => {
     expect(detekt).toHaveLength(801);
     expect(byUnit(units, `android:source:detekt:${last}`)!.findings.map((f) => f.rule)).toEqual(['android/ds-raw-value']);
     for (const c of detektCalls(calls)) expect(c.timeoutMs).toBe(120_000);
-  });
+    // 801 real files are written, read and resolved: 2.3 to 5.7 s measured on a loaded machine (load about 20), against the
+    // default limit of 5 s
+  }, 30_000);
 
   it('exit 1 → error with the last 40 stderr lines; timeout → error; exit 3 → error', async () => {
     project();
@@ -1633,5 +1635,142 @@ describe('runAndroidSource: the analysed-files list each engine writes (S01 of P
     expect(byUnit(units, `android:source:detekt:${foreign}`)).toMatchObject({ outcome: 'error' });
     expect(byUnit(units, `android:source:detekt:${comment}`)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/inline-suppression', line: 2 }] });
     expect(byUnit(units, `android:source:detekt:${quoted}`)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/inline-suppression', line: 4 }] });
+  });
+});
+
+// Issue #172: `doctor` runs the stage with a context that says `readOnly`: nothing is written into the project, nothing in
+// it is removed, and no Gradle build starts.
+describe('runAndroidSource: a read-only run', () => {
+  const LINT = 'android:source:lint::app:debug';
+  const GRADLE_LAYOUT = 'app/src/main/res/layout/a.xml';
+  let temp: string;
+  beforeEach(() => {
+    temp = realpathSync(tempDir('izzy-android-source-temp-'));
+    vi.stubEnv('TMPDIR', temp);
+    vi.stubEnv('TEMP', temp);
+    vi.stubEnv('TMP', temp);
+    expect(realpathSync(tmpdir())).toBe(temp);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(temp, { recursive: true, force: true });
+  });
+  const readOnly = (o: Parameters<typeof ctx>[0] = {}): AdapterContext<AndroidOptions> => ({ ...ctx({ tier: 'pr', ...o }), readOnly: true });
+  const entries = () => readdirSync(root, { recursive: true }).map(String).sort();
+  const isGradle = (c: Call) => path.basename(c.cmd) === 'gradlew';
+  function withGradle(): void {
+    project();
+    write(GRADLE_LAYOUT, '<LinearLayout/>\n'); // test input
+    write('gradlew', '#!/bin/sh\nexit 1\n');
+    chmodSync(path.join(root, 'gradlew'), 0o755);
+  }
+
+  it('starts no Gradle: Lint is not-run, says why and names the command that runs it', async () => {
+    withGradle();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(readOnly(), deps(run));
+    expect(calls.filter(isGradle)).toEqual([]);
+    expect(byUnit(units, LINT)).toEqual({
+      unit: LINT, scope: 'android', stage: 'source', outcome: 'not-run', findings: [], requires: 'build',
+      detail: expect.stringMatching(/^Android Lint runs the app's Gradle build \(gradlew :app:lintDebug\), which writes into the project, and this run writes nothing there; run npx izzy-ds@\S+ check$/),
+    });
+  });
+
+  // `requires: 'build'` belongs to a read-only run alone: an ordinary check of the same project, at the same tier, runs Lint
+  it('an ordinary check is not weaker for it: Gradle runs Lint and no unit is left out for its build', async () => {
+    withGradle();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    expect(calls.filter(isGradle)).toHaveLength(1);
+    expect(byUnit(units, LINT)).toMatchObject({ outcome: 'pass' });
+    expect(units.filter((u) => u.requires === 'build')).toEqual([]);
+  });
+
+  it('what stops Lint before Gradle starts is still an error (no wrapper)', async () => {
+    withGradle();
+    rmSync(path.join(root, 'gradlew'));
+    const units = await runAndroidSource(readOnly(), deps(fake().run));
+    expect(byUnit(units, LINT)).toMatchObject({ outcome: 'error' });
+    expect(byUnit(units, LINT)).not.toHaveProperty('requires');
+  });
+
+  it('detekt still judges every file, from a run folder in the system temp folder that is gone afterwards', async () => {
+    withGradle();
+    const before = entries();
+    const during: string[][] = [];
+    const { run, calls } = fake({
+      detekt: (_engine, files) => {
+        during.push(entries());
+        return { code: 2, sarif: sarif(files.filter((f) => f.endsWith('Screen.kt')).map((file) => ({ rule: 'IzzyDs.DsRawValue', file, line: 3 }))) };
+      },
+    });
+    const units = await runAndroidSource(readOnly(), deps(run));
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Screen.kt')).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/ds-raw-value', line: 3 }] });
+    expect(byUnit(units, 'android:source:detekt:app/src/main/kotlin/demo/Clean.kt')).toMatchObject({ outcome: 'pass' });
+    expect(during).toEqual([before]); // not even while detekt runs
+    expect(entries()).toEqual(before);
+    const [call] = detektCalls(calls);
+    for (const p of [flag(call!.args, '--config'), flag(call!.args, '--report').slice('sarif:'.length), path.dirname(flag(call!.args, '--config'))]) expect(path.resolve(realpathSync(root), p).startsWith(`${temp}${path.sep}`), p).toBe(true);
+    expect(readdirSync(temp)).toEqual([]);
+  });
+
+  it('the temp folder is gone after a detekt run that failed too', async () => {
+    withGradle();
+    const before = entries();
+    const units = await runAndroidSource(readOnly(), deps(fake({ detekt: () => ({ code: 1, stderr: 'test input: crash' }) }).run));
+    expect(byUnit(units, 'android:source:detekt')).toMatchObject({ outcome: 'error' });
+    expect(entries()).toEqual(before);
+    expect(readdirSync(temp)).toEqual([]);
+  });
+
+  it.each(['a folder in the project', 'a link into it'])('a temp folder that is %s: detekt is an error that says what to set, and nothing is created there (review 1, 1)', async (kind) => {
+    const linked = kind === 'a link into it';
+    if (linked && process.platform === 'win32') return; // creating symlinks needs elevated rights on Windows
+    withGradle();
+    const inside = path.join(root, 'tmp');
+    mkdirSync(inside);
+    const link = path.join(temp, 'link');
+    if (linked) symlinkSync(inside, link);
+    for (const k of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(k, linked ? link : inside);
+    const before = entries();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(readOnly(), deps(run));
+    expect(byUnit(units, 'android:source:detekt')).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/temp folder is inside the project.*set TMPDIR/) });
+    expect(byUnit(units, LINT)).toMatchObject({ outcome: 'not-run', requires: 'build' });
+    expect(detektCalls(calls)).toEqual([]);
+    expect(entries()).toEqual(before);
+  });
+
+  // review 1, 5: both engines split --report on ":", so such a path can't be given to either
+  it.skipIf(process.platform === 'win32')('a temp folder whose path detekt would split: detekt is not-run with the reason, never an error', async () => {
+    withGradle();
+    const odd = path.join(temp, 'a:b');
+    mkdirSync(odd);
+    vi.stubEnv('TMPDIR', odd);
+    const { run, calls } = fake();
+    const units = await runAndroidSource(readOnly(), deps(run));
+    expect(byUnit(units, 'android:source:detekt')).toMatchObject({ outcome: 'not-run', requires: 'temp-folder', detail: expect.stringMatching(/a:b.*set TMPDIR.*or run npx izzy-ds@\S+ check$/) });
+    expect(units.filter((u) => u.outcome === 'error')).toEqual([]);
+    expect(detektCalls(calls)).toEqual([]);
+    expect(readdirSync(odd)).toEqual([]);
+  });
+
+  it('a path outside the checkout is given relative to it, so a Windows drive letter is in it only from another drive (review 1, 5)', () => {
+    const win = (root: string) => fromCheckout(root, 'C:\\Users\\dev\\AppData\\Local\\Temp\\izzy-ds-android-1\\v1-0000.sarif', path.win32);
+    expect(win('C:\\work\\app')).toBe('..\\..\\Users\\dev\\AppData\\Local\\Temp\\izzy-ds-android-1\\v1-0000.sarif');
+    expect(detektPathProblem('v1', { yml: 'x.yml', sarif: win('C:\\work\\app') })).toBeNull();
+    expect(detektPathProblem('v1', { yml: 'x.yml', sarif: win('D:\\work\\app') })).toMatch(/--report .*splits it on ":"/);
+    expect(fromCheckout('/work/app', '/tmp/a:b/v1.sarif', path.posix)).toBe('../../tmp/a:b/v1.sarif');
+    expect(detektPathProblem('v2', { yml: 'x.yml', sarif: '../../tmp/a:b/v1.sarif' })).toMatch(/--report/);
+    expect(detektPathProblem('v1', { yml: '../../tmp/a,b/x.yml', sarif: 'x.sarif' })).toMatch(/--config/);
+  });
+
+  it('sweeps nothing: the folder a killed run left stays', async () => {
+    project();
+    const dead = spawnSync(process.execPath, ['-e', '']).pid!; // a process that has exited (test input)
+    const stale = `.izzy-ds/cache/android/runs/${sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8)}-${dead}-0123abcd`;
+    mkdirSync(path.join(root, stale), { recursive: true });
+    await runAndroidSource(readOnly({ tier: 'edit' }), deps(fake().run));
+    expect(existsSync(path.join(root, stale))).toBe(true);
   });
 });

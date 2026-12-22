@@ -14,7 +14,7 @@ import { copyFixture } from '../../helpers/tokens-fixture.js';
 
 let root: string;
 const check = async (stages: Stage[]) =>
-  (await runCheck({ root, tier: 'pr', scope: { all: true }, stages }, { readOnly: true, env: {} })).results;
+  (await runCheck({ root, tier: 'pr', scope: { all: true }, stages }, { readOnly: true, builds: true, env: {} })).results;
 const units = (results: { unit: string; outcome: string }[], prefix: string) =>
   results.filter((r) => r.unit.startsWith(prefix)).map((r) => [r.unit, r.outcome]);
 

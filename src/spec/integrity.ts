@@ -112,7 +112,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
       // memo runCheck uses, so a later runCheck step finds it ready. Nothing here reads the graph.
       const { ready } = prepareAdapters({
         root, cli: await cliCommand(root, config.packageDir), config, registry, specs, tier: ctx.tier, scope: ctx.scope, adapters: deps.adapters(),
-        platforms: selection.platforms, host: selection.host,
+        platforms: selection.platforms, host: selection.host, readOnly: ctx.readOnly,
       });
       const graph: DependencyGraph | undefined = await getGraph({ root, config, specs, prepared: ready }).catch(() => undefined);
 
