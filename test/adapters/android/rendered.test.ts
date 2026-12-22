@@ -225,7 +225,9 @@ describe('runAndroidRendered: the kit test sources it renders with (Tasks 22 and
     const f = fakeRunner(root, {});
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, kitShips: never });
     expect(out.map((u) => [u.unit, u.outcome, u.requires])).toEqual([[JVM_UNIT, 'not-run', undefined]]);
-    expect(out[0]!.detail).toContain('IzzyDsGalleryA11yTest.kt');
+    expect(out[0]!.detail).toBe(
+      `in CI, the rendered checks of Compose need the kit's emulator test, which is not in this version of izzy-ds (its kit has no IzzyDsGalleryA11yTest.kt); on a developer's machine the kit's JVM preview tester gives the screenshots and the accessibility results; in CI npx izzy-ds@${kitVersion()} check --platform android --stage freshness spec source checks the rest`,
+    );
     expect(f.calls).toEqual([]);
     const local = project({ kitTests: 'tester' });
     const g = fakeRunner(local, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });

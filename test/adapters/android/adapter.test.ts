@@ -117,12 +117,12 @@ describe('the android adapter', () => {
     }
   });
 
-  // Review F9: a check of the rendered stage alone needs neither the JDK detekt runs on nor the fetched detekt files, so it
-  // reaches the rendered stage's own not-run instead of asking for source tools.
-  it('a rendered-only check does not probe the source tools; with source named, or no stage named, it does', async () => {
+  // Review F9: a check of the rendered stage alone needs no fetched detekt files. It needs the JDK (Plan 6 Task 22): the
+  // rendered stage runs the app's Gradle for the kit's preview tester.
+  it('a rendered-only check probes the JDK but not detekt; with source named, or no stage named, it probes both', async () => {
     try {
       const { units } = await controlled();
-      expect(await units(['rendered'])).toEqual([]);
+      expect(await units(['rendered'])).toEqual(['android:compat:java']);
       expect(await units(['source', 'rendered'])).toEqual(['android:compat:detekt', 'android:compat:detekt-2', 'android:compat:java']);
       const refused = await androidAdapter.toolVersions(tmp).then(
         () => [],

@@ -326,7 +326,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       ? `the installed kit has no ${names} (${where}), and izzy-ds's own file list can't be read (${unreadable}), so it can't be said whether this version ships it; reinstall izzy-ds, then run ${await cliCommand(root, config.packageDir)} update`
       : shipped.every((s) => s)
         ? `the installed kit has no ${names} (${where}): the kit in this project is older than this izzy-ds; run ${await cliCommand(root, config.packageDir)} update, then check again`
-        : `rendered checks for Compose are not in this version of izzy-ds (its kit has no ${names}); ${await cliCommand(root, config.packageDir)} check --platform android --stage ${SOURCE_ONLY_STAGES.join(' ')} checks the rest`;
+        : absent.includes(PREVIEW_TESTER_SOURCE)
+          ? `rendered checks for Compose are not in this version of izzy-ds (its kit has no ${names}); ${await cliCommand(root, config.packageDir)} check --platform android --stage ${SOURCE_ONLY_STAGES.join(' ')} checks the rest`
+          // in CI only (outside CI the stage needs the tester alone): the emulator test is Plan 6 Task 24's
+          : `in CI, the rendered checks of Compose need the kit's emulator test, which is not in this version of izzy-ds (its kit has no ${names}); on a developer's machine the kit's JVM preview tester gives the screenshots and the accessibility results; in CI ${await cliCommand(root, config.packageDir)} check --platform android --stage ${SOURCE_ONLY_STAGES.join(' ')} checks the rest`;
     return [{ ...base(JVM_UNIT), outcome: 'not-run', findings: [], detail }];
   }
 
