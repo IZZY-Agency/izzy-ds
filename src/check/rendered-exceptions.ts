@@ -155,6 +155,8 @@ export async function judgeValidity(input: ValidityInput): Promise<Validity> {
       const missing: string[] = [];
       for (const [i, ev] of e.evidence.entries()) {
         if (ev.startsWith('https://')) continue;
+        // the rule of a spec's implementation path: it exists, as a regular file inside the repo. The kit never reads or
+        // judges what evidence says, so a file it could stat but not open changes nothing it decides.
         let found: Awaited<ReturnType<typeof implementationExists>>;
         try {
           found = await implementationExists(input.root, ev);
