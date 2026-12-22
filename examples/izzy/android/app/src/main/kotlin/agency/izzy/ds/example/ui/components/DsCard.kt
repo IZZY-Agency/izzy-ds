@@ -1,6 +1,7 @@
 package agency.izzy.ds.example.ui.components
 
 import agency.izzy.ds.example.R
+import agency.izzy.ds.example.ui.openPage
 import agency.izzy.ds.example.ui.theme.dsFocusRing
 import agency.izzy.ds.example.ui.theme.dsUnderline
 import agency.izzy.ds.tokens.DsBorder
@@ -38,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -128,18 +128,5 @@ fun DsCard(
                 )
             }
         }
-    }
-}
-
-/**
- * Opens [page], or does nothing when the device has no app that opens a web page. Compose's `AndroidUriHandler` (UI
- * 1.12.1) turns that case's `ActivityNotFoundException` into an `IllegalArgumentException`, as `UriHandler.openUri`
- * documents, so that is the one failure a tap may meet; it must not crash the app.
- */
-private fun UriHandler.openPage(page: String) {
-    try {
-        openUri(page)
-    } catch (_: IllegalArgumentException) {
-        // nothing on this device opens the page: the card stays as it is
     }
 }

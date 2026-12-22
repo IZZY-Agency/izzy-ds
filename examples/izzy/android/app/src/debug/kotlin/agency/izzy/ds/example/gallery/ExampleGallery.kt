@@ -14,11 +14,12 @@ import androidx.compose.ui.Modifier
 
 /**
  * The example's component gallery for izzy-ds (the debug manifest's `izzyds.gallery`): one entry per state of each
- * spec, each the same content as that state's preview, so the rendered checks and Android Studio show the same thing.
+ * spec, and the services screen, each the same content as its preview, so the rendered checks and Android Studio show
+ * the same thing.
  */
 object ExampleGallery : DsGallery {
     override val entries: List<DsGalleryEntry> =
-        buttonEntries + textFieldEntries + cardEntries + navigationEntries + emptyStateEntries
+        buttonEntries + textFieldEntries + cardEntries + navigationEntries + emptyStateEntries + servicesListEntries
 }
 
 /**

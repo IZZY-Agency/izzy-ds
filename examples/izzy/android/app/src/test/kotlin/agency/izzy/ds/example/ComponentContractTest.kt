@@ -116,12 +116,13 @@ class ComponentContractTest {
     }
 
     @Test
-    fun theGalleryShowsEveryStateOfEverySpec() {
+    fun theGalleryShowsEveryStateOfEverySpecAndTheServicesScreen() {
         val fromSpecs = specStates()
         assertEquals(setOf("Button", "Card", "EmptyState", "Navigation", "TextField"), fromSpecs.map { it.first }.toSet())
         val fromGallery = ExampleGallery.entries.map { it.component to it.state }
         assertEquals("one gallery entry per (component, state)", fromGallery.toSet().size, fromGallery.size)
-        assertEquals(fromSpecs, fromGallery.toSet())
+        // the services screen puts the components together: rendered and audited as they are, with no spec of its own
+        assertEquals(fromSpecs + ("ServicesList" to "default"), fromGallery.toSet())
     }
 
     /**
