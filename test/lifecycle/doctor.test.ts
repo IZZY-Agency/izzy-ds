@@ -907,7 +907,9 @@ describe('read-only with the real runCheck', () => {
     const src = path.join(import.meta.dirname, '../../examples/izzy');
     const root = fs.realpathSync.native(tempDir('izzy-ds-doctor-example-'));
     repos.push(root);
-    fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro)$/.test(p) });
+    // without what a used example holds and a fresh checkout does not: installs, build output, and the kit's own cache, where
+    // a file from an earlier run would hide that doctor creates it
+    fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro|build|\.gradle|\.kotlin|\.izzy-ds[\\/]cache)$/.test(p) });
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'the example (test input)');
