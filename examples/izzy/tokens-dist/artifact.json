@@ -3,9 +3,9 @@
     ".impeccable/design.json": "sha256:809ca34eff08be8cbeed1f994cd699014e9aea9d1dc5b16e215b6d6ef5ed0c98",
     "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
     "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
-    "specs/components/button.md": "sha256:e0cca9eef418d97d2ccec5a4a1366d33004d7240ed182e5ee6663c270b45148f",
-    "specs/components/card.md": "sha256:cfdcf4ff53ec0152fbd20ce7fe527e360fc707c153e10c7ca0dcd7e92c598d3b",
-    "specs/components/navigation.md": "sha256:d40bcdde3978448d65142f255a5863720bdd3c865389bd4f9037ed8755779816",
+    "specs/components/button.md": "sha256:91ec3e97bcd8012203080d240a97735ae1643e4ff5934b5d0e08613cef549d0d",
+    "specs/components/card.md": "sha256:24fd8bd55737392d31d329b21703aca1834aec00160b7647b9b8fc3bdf0b6193",
+    "specs/components/navigation.md": "sha256:8e5ec6e06446941a99e539e5c7f17d2c337f11046de09d316e9fd8335293a48e",
     "specs/components/text-field.md": "sha256:266f61c8e2d5bc71eee41b0f062f347ebdf37c81d154b41abf9741aa6ce60ae7",
     "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
     "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
@@ -15,7 +15,7 @@
     "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
     "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
     "specs/index.md": "sha256:756ea1a26e010a4b4c9ebd2b7ae1f766407e9906996afc99e9fdd2d5128bc38b",
-    "specs/patterns/empty-state.md": "sha256:1a9f032b9b663b691ca866cd0d6f1632738eedab345f8a60bb79eb404c5732f4",
+    "specs/patterns/empty-state.md": "sha256:0d727a5e91335b56bf10b0a282bcb73401badd9cf39f58523077784194854662",
     "tokens-dist/css/aliases.css": "sha256:5ad09673ddb7df372c887fa02ba16956bd54060ed4e1c51f56e79b0bb9427d35",
     "tokens-dist/css/themes.json": "sha256:1056d378d47126e0c42128eca3231a0b9b7ca2e1c91a8f7fdf588510efd510dc",
     "tokens-dist/css/tokens.css": "sha256:623b3633df6407ff8ab028e54cdef7d4e41c6c276ecec60a8e0fd2c8ba26ec5d",
@@ -57,9 +57,9 @@
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:db5edf092e75119d944d49acb632fa84f02e746dafc33c42dc9f4ea340344d35",
+  "inputsDigest": "sha256:9029a79f03bb3a8e85840b379bf715aa5f733c0fa9f48bcc196f0777407ddce6",
   "kit": "0.0.0",
-  "sourceCommit": "0a3adb07ac7498d6af1c52a70af6859fe79beea8",
+  "sourceCommit": "329a1dbf9c32c0f1c6cb7114593d76a0c053e4aa",
   "tools": {
     "style-dictionary": "5.7.1"
   },
