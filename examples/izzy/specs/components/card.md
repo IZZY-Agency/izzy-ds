@@ -31,7 +31,7 @@ An `<article>` with a `border.width.default` border of `color.border.divider` on
 - the number (`num`, e.g. 001) in `color.text.link`, `typography.label` at normal weight with `letter-spacing.nav`, marked `translate="no"`;
 - the title, a heading (`h3` by default, `h2` when the page asks), in `typography.title`;
 - the subtitle in `color.text.body`;
-- the link `accordion.viewDetails`, the site's `.btn-secondary` (the look of the secondary Button): in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction. The link's click area covers the card (a `::after` over the card), so the card's hover and its click target are the same area, except the subtitle: it sits above that area and stays selectable text. The focus ring stays on the link.
+- the link `accordion.viewDetails`, the site's `.btn-secondary`, so it looks like the secondary Button: the web card's link is its own rule with that look, and the iOS card draws it with the Button's own secondary style. It is in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction. The link's click area covers the card (a `::after` over the card), so the card's hover and its click target are the same area, except the subtitle: it sits above that area and stays selectable text. The focus ring stays on the link.
 
 ## Variants and states
 
