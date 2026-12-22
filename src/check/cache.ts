@@ -118,6 +118,7 @@ const unitResult = z
     outcome: z.enum(['pass', 'fail']),
     findings: z.array(finding),
     detail: z.string().optional(),
+    advice: z.string().optional(),
     requires: z.literal('ci-environment').optional(),
   })
   .strict();

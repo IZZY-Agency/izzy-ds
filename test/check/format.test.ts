@@ -155,6 +155,24 @@ describe('formatHuman', () => {
     expect(lines(formatHuman(REPORT)).some((l) => l.startsWith('GAP'))).toBe(false);
   });
 
+  it("prints a passing unit's advice once, with its unit id, and no other passing unit", () => {
+    // test input: made-up units and advice
+    const passing = (unit: string, over: Partial<CheckUnitResult>): CheckUnitResult => ({ unit, scope: 'ios', stage: 'rendered', outcome: 'pass', findings: [], ...over });
+    const report: CheckReport = {
+      ...REPORT,
+      results: [
+        ...REPORT.results,
+        passing('ios:rendered:a#snapshot', { detail: 'matched on launch 3', advice: 'record it again with\u202E npx izzy-ds@9.9.9' }),
+        passing('ios:rendered:b#snapshot', { detail: 'matched on launch 2' }),
+        passing('ios:rendered:c#snapshot', {}),
+      ],
+    };
+    const out = lines(formatHuman(report, { text: (s) => s.replaceAll('npx izzy-ds@9.9.9', 'izzy-ds') }));
+    expect(out.filter((l) => l.includes('ios:rendered:a') || l.startsWith('ADVICE'))).toEqual(['ADVICE   ios:rendered:a#snapshot  record it again with\\u{202E} izzy-ds']);
+    expect(out.filter((l) => /ios:rendered:[bc]#/.test(l))).toEqual([]);
+    expect(out.filter((l) => !l.startsWith('ADVICE'))).toEqual(lines(formatHuman(REPORT)));
+  });
+
   // pinned2: `text` (check's printedTexts rewrite) reaches every finding message and unit detail; a gap's reason is the
   // developer's own config text and is printed as written, even when it names izzy-ds in a stored form
   it('rewrites messages and details through `text`, and prints a gap reason as written', () => {

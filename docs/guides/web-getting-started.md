@@ -282,6 +282,7 @@ How to read the result:
 - The first line names the tier (`pr`) and the stages that ran: `freshness` (the built files are current), `spec`, `source` (your code) and `rendered` (components in a browser). A check that passes prints nothing.
 - `FAIL` is a finding: a rule, the file, what is wrong, and the finding's id in brackets.
 - `NOT-RUN` is a check that couldn't run, and the line says why. At the `strict` level, which `init` sets, a `NOT-RUN` marked blocking also fails the check.
+- `ADVICE` is a check that passed and still asks something of you; the line says what. It never fails the check.
 - The last line counts everything, and ends with the exit code. See [Exit codes](web-w1-setup.md#exit-codes): 0 is a pass, 1 is a finding or a blocking `NOT-RUN`, 2 is an error.
 
 ### Write a spec

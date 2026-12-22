@@ -152,6 +152,13 @@ describe('rendered-result cache', () => {
     await expect(readdir(path.join(root, CACHE_DIR, 'rendered'))).rejects.toThrow();
   });
 
+  it("keeps a passing unit's advice", async () => {
+    const root = await repo();
+    const advised = { ...PASS, advice: 'test input: record it again' };
+    expect(await writeCache(root, KEY, D1, [advised])).toBe(true);
+    expect(await readCache(root, KEY, D1)).toEqual([advised]);
+  });
+
   it('results containing an error or a not-run are not written (returns false, no file)', async () => {
     const root = await repo();
     for (const bad of [{ ...PASS, outcome: 'error' as const, detail: 'boom' }, { ...PASS, outcome: 'not-run' as const, detail: 'x', requires: 'ci-environment' as const }]) {

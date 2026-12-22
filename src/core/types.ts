@@ -42,6 +42,7 @@ export interface CheckUnitResult {
   outcome: OutcomeKind;
   findings: Finding[]; // non-empty only when outcome === 'fail'; evaluate() judges findings on any unit, and its outcome too
   detail?: string; // why 'error' or 'not-run'
+  advice?: string; // a sentence for a person, only when a passing unit asks for something; formatHuman prints it
   requires?: 'ci-environment'; // can only run faithfully in the pinned CI image
 }
 
