@@ -3,10 +3,10 @@ spec: izzy-ds/component@1
 name: Card
 status: stable
 platforms: [web, ios]
-built-from: []
+built-from: [Button]
 tokens:
   web: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.link, color.text.muted, letter-spacing.label, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.surface, size.target.web, space.stack.xl, space.stack.xs, typography.label, typography.title]
-  ios: [border.width.default, color.border.divider, color.focus.ring, color.surface.page, color.text.body, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.label, letter-spacing.nav, motion.duration.color, radius.surface, size.target.ios, space.stack.xl, space.stack.xs, typography.body, typography.label, typography.title]
+  ios: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.default, color.text.link, letter-spacing.nav, motion.duration.color, radius.surface, space.stack.xl, space.stack.xs, typography.body, typography.label, typography.title]
 states: [default, hover]
 a11y:
   role: article
@@ -31,7 +31,7 @@ An `<article>` with a `border.width.default` border of `color.border.divider` on
 - the number (`num`, e.g. 001) in `color.text.link`, `typography.label` at normal weight with `letter-spacing.nav`, marked `translate="no"`;
 - the title, a heading (`h3` by default, `h2` when the page asks), in `typography.title`;
 - the subtitle in `color.text.body`;
-- the link `accordion.viewDetails` in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction. The link's click area covers the card (a `::after` over the card), so the card's hover and its click target are the same area, except the subtitle: it sits above that area and stays selectable text. The focus ring stays on the link.
+- the link `accordion.viewDetails`, the site's `.btn-secondary` (the look of the secondary Button): in `color.text.muted`, underlined, `typography.label` at normal weight with `letter-spacing.label`, at least `size.target.web` in each direction. The link's click area covers the card (a `::after` over the card), so the card's hover and its click target are the same area, except the subtitle: it sits above that area and stays selectable text. The focus ring stays on the link.
 
 ## Variants and states
 
@@ -56,7 +56,7 @@ On iOS, the title, the subtitle and the link text come from the app's String Cat
 
 Web: an `<article>` with a heading and a native `<a>`.
 
-iOS: a SwiftUI `VStack` of the number, the title, the subtitle and a `Button` with the link's style and trait, named by its text with the title as its value, in an accessibility container; the card's own tap opens the same page, and the subtitle's box takes its own (empty) tap so that it stays outside. `hover` shows only with a pointer (the title and the link turn `color.text.link`); the colour change eases out over `motion.duration.color`, and is instant with Reduce Motion.
+iOS: a SwiftUI `VStack` of the number, the title, the subtitle and a `Button` with the link trait, named by its text with the title as its value, in an accessibility container. The link is the site's `.btn-secondary`, so it is drawn by the Button's secondary style (`DSButtonStyle`, Button spec): its tokens are the Button's, and its underline sits `space.inline.xs` (4pt) under the text, as the site's `padding: 0 0 4px` with its 1px line at the bottom; the card's own tap opens the same page, and the subtitle's box takes its own (empty) tap so that it stays outside. `hover` shows only with a pointer (the title and the link turn `color.text.link`); the colour change eases out over `motion.duration.color`, and is instant with Reduce Motion.
 
 ## Do's and don'ts
 

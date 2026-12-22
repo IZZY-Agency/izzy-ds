@@ -18,13 +18,18 @@ struct DSButton: View {
     var body: some View {
         Button(action: action) {
             Text(isLoading ? LocalizedStringResource("contactPage.formSending") : label)
+                // here, not in the style: the case reaches the whole accessibility element, and the Card's link,
+                // drawn by the same style, has the service's title as its value
+                .textCase(.uppercase)
         }
         .buttonStyle(DSButtonStyle(variant: variant))
         .disabled(isLoading)
     }
 }
 
-private struct DSButtonStyle: ButtonStyle {
+/// The two looks of the site's buttons; the Card's "VIEW DETAILS" link is the site's `.btn-secondary` too, so it is
+/// drawn by the same style.
+struct DSButtonStyle: ButtonStyle {
     let variant: DSButton.Variant
 
     func makeBody(configuration: Configuration) -> some View {
@@ -70,7 +75,6 @@ private struct DSButtonBody: View {
             configuration.label
                 .font(Font.ds.label)
                 .kerning(DS.LetterSpacing.label)
-                .textCase(.uppercase)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color.ds.textOnAction)
                 .padding(.horizontal, DS.Space.inlineMd)
@@ -91,14 +95,17 @@ private struct DSButtonBody: View {
                 // Kerning, not tracking: tracking also adds the spacing after the last letter, which SwiftUI leaves out
                 // of the label's width, and Apple's audit then finds the label clipped.
                 .kerning(DS.LetterSpacing.label)
-                .textCase(.uppercase)
                 .multilineTextAlignment(.center)
+                // sized to its full height: a long label wraps rather than clips
+                .fixedSize(horizontal: false, vertical: true)
+                // as the site's `.btn-secondary` (`padding: 0 0 4px`, its line at the bottom): the underline sits 4 pt
+                // under the text
+                .padding(.bottom, DS.Space.inlineXs)
                 // The underline is drawn in the label's colour: the style is set after the overlay so it reaches both.
                 .overlay(alignment: .bottom) {
                     Rectangle().frame(height: DS.Border.widthDefault)
                 }
                 .foregroundStyle(hovered ? Color.ds.textLink : Color.ds.textMuted)
-                .padding(.horizontal, DS.Space.inlineXs)
                 .frame(minWidth: DS.Size.targetIos, minHeight: DS.Size.targetIos)
         }
     }

@@ -48,7 +48,9 @@ struct DSCard: View {
             } label: {
                 Text(viewDetails)
             }
-            .buttonStyle(CardLinkStyle(hovered: hovered))
+            // the site's `.btn-secondary`, as the Button's secondary; amber while the card is hovered
+            .buttonStyle(DSButtonStyle(variant: .secondary))
+            .environment(\.dsInteractionState, hovered ? .hover : nil)
             // named by its visible text (WCAG 2.5.3); the service's title is its value, read right after the name.
             // The web card names its link with both; composing a label from two views needs iOS 18, and the app's
             // floor is iOS 17.
@@ -68,47 +70,5 @@ struct DSCard: View {
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.durationColor), value: hovered)
         .accessibilityElement(children: .contain)
-    }
-}
-
-/// The card's "VIEW DETAILS" link, after the site's `.btn-secondary`: underlined, upper case, `color.text.muted`, amber
-/// while the card is hovered, at least 44 pt each way, with the focus ring outside it when it has the focus.
-private struct CardLinkStyle: ButtonStyle {
-    let hovered: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        CardLinkBody(configuration: configuration, hovered: hovered)
-    }
-}
-
-private struct CardLinkBody: View {
-    let configuration: ButtonStyleConfiguration
-    let hovered: Bool
-    @Environment(\.isFocused) private var isFocused
-
-    var body: some View {
-        configuration.label
-            .font(Font.ds.label)
-            .fontWeight(.regular)
-            // Kerning, not tracking: tracking adds space after the last letter that SwiftUI leaves out of the width.
-            .kerning(DS.LetterSpacing.label)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .overlay(alignment: .bottom) {
-                Rectangle().frame(height: DS.Border.widthDefault)
-            }
-            .foregroundStyle(hovered ? Color.ds.textLink : Color.ds.textMuted)
-            .frame(minWidth: DS.Size.targetIos, minHeight: DS.Size.targetIos, alignment: .leading)
-            .contentShape(Rectangle())
-            .overlay {
-                if isFocused {
-                    // as the web outline: the offset is the clear gap between the link and the ring
-                    Rectangle()
-                        .strokeBorder(Color.ds.focusRing, lineWidth: DS.Focus.ringWidth)
-                        .padding(-DS.Focus.ringOffset)
-                        .padding(-DS.Focus.ringWidth)
-                        .allowsHitTesting(false)
-                }
-            }
     }
 }
