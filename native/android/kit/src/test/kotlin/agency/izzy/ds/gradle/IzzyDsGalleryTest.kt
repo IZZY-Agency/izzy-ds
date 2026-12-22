@@ -190,4 +190,21 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         println("izzy-ds changed capture: ${image.width}x${image.height}, 100 pixels differ, diffPercentage $percentage")
         assertEquals(100.0 * 100 / (image.width * image.height), percentage, 1e-5)
     }
+
+    /**
+     * The framework reads the JVM's default locale to decide whether its English-only link check runs: a French preview
+     * says so (`LinkPurposeUnclearCheck` 1, "does not apply"), an English one is judged, whatever ran before it.
+     */
+    @Test
+    fun theLinkCheckRunsOnAnEnglishPreviewAndNotOnAFrenchOne() {
+        val app = unitsApp("gallery-locale")
+        val results = compare(app, "l1", "-Pizzyds.tier=nightly", "-Pizzyds.components=fixture-link")
+        fun linkCheck(key: String) = Regex("\"check\":\"LinkPurposeUnclearCheck\",\"type\":\"(\\w+)\",\"id\":(\\d+)")
+            .findAll(results.getValue("fixture-link/default/$key")).map { "${it.groupValues[1]} ${it.groupValues[2]}" }.toSet()
+        println("izzy-ds link check: ${results.keys.associateWith { linkCheck(it.substringAfterLast('/')) }}")
+        assertEquals(setOf("NOT_RUN 1"), linkCheck("izzy.light.ltr.default.fr"))
+        for (key in listOf("izzy.light.ltr.default.en", "izzy.light.ltr.largest.en")) {
+            assertTrue("$key: ${linkCheck(key)}", linkCheck(key).any { it.startsWith("WARNING") })
+        }
+    }
 }

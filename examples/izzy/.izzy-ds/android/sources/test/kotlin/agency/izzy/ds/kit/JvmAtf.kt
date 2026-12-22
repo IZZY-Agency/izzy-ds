@@ -3,6 +3,7 @@ package agency.izzy.ds.kit
 import android.os.Build
 import android.view.View
 import com.google.android.apps.common.testing.accessibility.framework.integrations.espresso.AccessibilityValidator
+import java.util.Locale
 import org.robolectric.shadows.ShadowBuild
 
 private const val ROBOLECTRIC_FINGERPRINT = "robolectric"
@@ -20,12 +21,18 @@ private const val ROBOLECTRIC_FINGERPRINT = "robolectric"
  * The swap is load-bearing. Seen in Plan 6 Task 19's probe: without it ATF still lists a 30 dp clickable Compose `Box`
  * as an element but reports its `TouchTargetSizeCheck` as `NOT_RUN` ("This view is not clickable."); with it the same
  * box gives the `ERROR` ("This item's size is 30dp x 30dp…") that [IzzyDsJvmCapabilityTest.jvmAtf] asserts.
+ *
+ * ATF reads the JVM's default locale to decide whether its English-only link check (`LinkPurposeUnclearCheck`) runs, and
+ * Robolectric's qualifiers leave that locale as the machine has it. So while the checks run the default is the locale of
+ * [rootView]'s resources, and the earlier one is put back afterwards.
  */
 fun runJvmAtf(rootView: View): List<AtfResult> {
     val collected = mutableListOf<AtfResult>()
     val prior = Build.FINGERPRINT
-    if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint("roborazzi")
+    val priorLocale = Locale.getDefault()
     try {
+        if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint("roborazzi")
+        Locale.setDefault(rootView.resources.configuration.locales[0])
         AccessibilityValidator()
             .setRunChecksFromRootView(true)
             .setThrowExceptionFor(null)
@@ -34,6 +41,7 @@ fun runJvmAtf(rootView: View): List<AtfResult> {
             )
             .check(rootView)
     } finally {
+        Locale.setDefault(priorLocale)
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint(prior)
     }
     return collected

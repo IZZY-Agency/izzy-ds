@@ -83,16 +83,7 @@ TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	android:
 TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:androidx.compose.ui.platform.AndroidComposeView#4	false	This item was not found to be important for accessibility.
 TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.view.View#5	false	This item was not found to be important for accessibility.
 TraversalOrderCheck	NOT_RUN	2	RESULT_ID_NOT_IMPORTANT_FOR_ACCESSIBILITY	class:android.view.View#7	false	This item was not found to be important for accessibility.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:com.android.internal.policy.DecorView#0	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.widget.LinearLayout#1	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	android:id/content	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.ComposeView#3	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:androidx.compose.ui.platform.AndroidComposeView#4	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#5	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#6	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#7	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#10	false	This item is not a TextView.
-LinkPurposeUnclearCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.view.View#11	false	This item is not a TextView.
+LinkPurposeUnclearCheck	NOT_RUN	1	RESULT_ID_ENGLISH_LOCALE_ONLY	none	false	This check only runs on devices with locales set to English.
 TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:com.android.internal.policy.DecorView#0	false	This item is not a TextView.
 TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	class:android.widget.LinearLayout#1	false	This item is not a TextView.
 TextSizeCheck	NOT_RUN	2	RESULT_ID_NOT_TEXT_VIEW	android:id/content	false	This item is not a TextView.

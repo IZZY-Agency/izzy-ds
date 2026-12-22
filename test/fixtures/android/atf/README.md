@@ -19,9 +19,10 @@ JVM run (Roborazzi 1.77.0, Robolectric, SDK 35, `GraphicsMode.NATIVE`, density 2
 default screen capture), copied from the run's result file into the same columns plus one more,
 `elementOrAncestorNotEnabled` (the kit records it beside each result). Nothing is edited.
 
-- `card-default-fr-jvm.tsv`: Card, `default`, `izzy.light.ltr.default.fr`. 107 results, all `NOT_RUN`: the "does not
-  apply" ids, plus `TextContrastCheck` 4 and `TextSizeCheck` 6 on its three text nodes (no `LinkPurposeUnclearCheck` 1,
-  which the JVM never gave, even in French).
+- `card-default-fr-jvm.tsv`: Card, `default`, `izzy.light.ltr.default.fr`. 98 results, all `NOT_RUN`: the "does not
+  apply" ids, among them one `LinkPurposeUnclearCheck` 1 for the whole screen (the check knows English only), plus
+  `TextContrastCheck` 4 and `TextSizeCheck` 6 on its three text nodes. From a run after the kit began to set the default
+  locale to the preview's while ATF runs; before that the JVM never gave id 1, even in French.
 - `button-disabled-en-jvm.tsv` and `button-loading-en-jvm.tsv`: Button, `disabled` and `loading`,
   `izzy.light.ltr.default.en`. 78 results each, among them the label's `TextContrastCheck` 4 and then its estimate,
   `WARNING` 11 (2.87 from estimated colours), on an element whose `elementOrAncestorNotEnabled` is `true`: the label is

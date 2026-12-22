@@ -83,8 +83,9 @@ const PER_ELEMENT: Readonly<Record<string, readonly number[]>> = {
 
 /**
  * Per screen, not per element: LinkPurposeUnclearCheck 1 (RESULT_ID_ENGLISH_LOCALE_ONLY). The check knows English phrases
- * only, and ATF gives this result (element `none`) whenever the hierarchy's locale is not English. So link purpose is
- * judged only in the configurations whose locale is English (the example's `en` keys); in the others it is not judged.
+ * only, and ATF gives this result (element `none`) whenever the default locale is not English; the kit's JVM run sets
+ * that to the preview's locale (JvmAtf.kt). So link purpose is judged only in the configurations whose language is
+ * English (the example's `en` and `en-XA` keys); in the others it is not judged.
  */
 const PER_SCREEN: Readonly<Record<string, readonly number[]>> = {
   LinkPurposeUnclearCheck: [1],

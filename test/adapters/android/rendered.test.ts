@@ -568,6 +568,7 @@ describe('runAndroidRendered', () => {
     const a11y = atfTsv('card-default-fr-jvm.tsv');
     expect(a11y.filter((a) => a.check === 'TextContrastCheck' && a.id === 4)).toHaveLength(3);
     expect(a11y.filter((a) => a.check === 'TextSizeCheck' && a.id === 6)).toHaveLength(3);
+    expect(a11y.filter((a) => a.check === 'LinkPurposeUnclearCheck').map((a) => [a.id, a.element])).toEqual([[1, 'none']]);
     expect(a11y.every((a) => a.type === 'NOT_RUN')).toBe(true);
     const u = await judged(a11y);
     expect(u.ci).toMatchObject({ outcome: 'pass', detail: COMPOSE_TEXT_NOTES });
