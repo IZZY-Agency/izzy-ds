@@ -16,10 +16,12 @@ import com.github.takahirom.roborazzi.CaptureResult
 import com.github.takahirom.roborazzi.ComposePreviewTester
 import com.github.takahirom.roborazzi.ComposePreviewTester.TestParameter.JUnit4TestParameter.AndroidPreviewJUnit4TestParameter
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.InternalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziComposeCaptureOption
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.fetchRobolectricWindowRoots
 import sergio.sastre.composable.preview.scanner.android.AndroidComposablePreviewScanner
 import sergio.sastre.composable.preview.scanner.android.AndroidPreviewInfo
 import sergio.sastre.composable.preview.scanner.core.preview.ComposablePreview
@@ -134,8 +136,12 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
                 val root = checkNotNull(view) { "izzy-ds: the preview's view was not seen" }.rootView
                 unit.pseudoApplied = pseudoApplied(root.context, unit.config.config.locale)
                 if (run.a11y == "jvm") {
-                    unit.a11y = runJvmAtf(root)
-                    unit.a11yCompleted = true
+                    val windows = windowRoots()
+                    unit.a11y = runJvmAtf(root) + windows.filter { it !== root }.flatMapIndexed { i, other ->
+                        runJvmAtf(other).map { it.copy(element = "window ${i + 2}: ${it.element}") }
+                    }
+                    // Not even the preview's own window in the list: it can't say which others the picture shows.
+                    unit.a11yCompleted = root in windows
                     unit.a11yChecksRun = atfChecksRun()
                 }
             }
@@ -305,6 +311,13 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         private fun settings(locale: Locale, direction: String, fontScale: Float, night: Boolean): Map<String, String> = mapOf(
             "locale" to locale.toLanguageTag(), "direction" to direction, "font scale" to fontScale.toString(), "night mode" to if (night) "on" else "off",
         )
+
+        /**
+         * The root view of every window on the screen, a dialog's and a popup's among them: the list Roborazzi's picture is
+         * made from (`captureScreenIfMultipleWindows`), empty when it can't read it.
+         */
+        @OptIn(InternalRoborazziApi::class)
+        private fun windowRoots(): List<View> = fetchRobolectricWindowRoots().map { it.decorView }
 
         /** The app's gallery entries: the object the gallery activity's `izzyds.gallery` meta-data names. */
         fun galleryOf(app: Context): List<Pair<String, String>> {

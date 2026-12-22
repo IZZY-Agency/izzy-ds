@@ -290,4 +290,23 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertEquals("no golden is written", listOf(golden), File(app, "src/test/screenshots").walk().filter { it.isFile }.toList())
         assertTrue("the golden is as it was", before.contentEquals(golden.readBytes()))
     }
+
+    /**
+     * Roborazzi's picture shows every window a preview opens, so the accessibility run covers them too: the dialog and
+     * the popup each hold a 30 dp target, and the content under them has no finding. An element of another window says so,
+     * as each window numbers its elements from 0.
+     */
+    @Test
+    fun aWindowThePreviewOpensIsCheckedToo() {
+        val app = unitsApp("gallery-windows")
+        val results = compare(app, "w1", "-Pizzyds.components=fixture-dialog,fixture-popup")
+        for ((component, window) in listOf("fixture-dialog" to "in the dialog", "fixture-popup" to "in the popup")) {
+            val text = results.getValue("$component/default/izzy.light.ltr.default.en")
+            val errors = Regex("\"check\":\"(\\w+)\",\"type\":\"ERROR\",\"id\":\\d+,\"element\":\"([^\"]+)\"").findAll(text).map { it.groupValues.drop(1) }.toList()
+            println("izzy-ds $component ($window): $errors")
+            assertEquals("$component: $text", listOf("TouchTargetSizeCheck"), errors.map { it[0] })
+            assertTrue("$errors", errors.single()[1].startsWith("window 2: "))
+            assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
+        }
+    }
 }
