@@ -142,6 +142,14 @@ class IzzyDsKitSelfTest {
             val e = assertThrows("\"$bad\"", IllegalStateException::class.java) { runnerNames("izzyds.components", bad) }
             assertTrue("${e.message}", e.message.orEmpty().contains("izzyds.components") && e.message.orEmpty().contains("\"$bad\""))
         }
+        // one name of another grammar refuses the whole list, valid names beside it or not
+        for ((argument, bad) in listOf(
+            "izzyds.components" to "Button:bad-name", "izzyds.components" to "button:Card", "izzyds.components" to "Button:Bad-Name",
+            "izzyds.brands" to "izzy:BAD", "izzyds.brands" to "Izzy:beta-2", "izzyds.brands" to "izzy:2beta",
+        )) {
+            val e = assertThrows("$argument \"$bad\"", IllegalStateException::class.java) { runnerNames(argument, bad) }
+            assertTrue("${e.message}", e.message.orEmpty().contains(argument) && e.message.orEmpty().contains("\"$bad\""))
+        }
     }
 
     @Test
