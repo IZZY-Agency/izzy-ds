@@ -17,14 +17,14 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:432855ccf72b84ff26dcfed94460cebc735c27ae52594a1e12fee432d9851740",
+    "digest": "sha256:145815c792a3bf093447742031af4b28f2ea4d205e1118ec797a2c4095304dcb",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
-      "ios/IzzyExample/Components/DSNavigation.swift": "sha256:e30c87bd0f28a5ccc9f7cf7aa489df96db625cd093f6c61017055eaa91d00817",
-      "ios/IzzyExample/Gallery/NavigationGallery.swift": "sha256:1e7b9a5d2784ef9644dfae8299eab14f9715d6fb34b810e146bfa0ca31746492",
-      "specs/components/navigation.md": "sha256:d40bcdde3978448d65142f255a5863720bdd3c865389bd4f9037ed8755779816",
+      "ios/IzzyExample/Components/DSNavigation.swift": "sha256:47b4b1ba62deab1bac71971a5c86ecd11bc31cf5c68ebea17c973b832048fb07",
+      "ios/IzzyExample/Gallery/NavigationGallery.swift": "sha256:9a14b91330a213018684594e6fb76a0cdbf01b96998008abe12cc8f7ec9f9d94",
+      "specs/components/navigation.md": "sha256:8e5ec6e06446941a99e539e5c7f17d2c337f11046de09d316e9fd8335293a48e",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
