@@ -56,7 +56,8 @@ must be well-formed Unicode without NUL; a file holding another is refused. The 
 
 Goldens keep readable names, `<component>/<state>/<matrixKey>.png`, since people look at them. So the kit refuses a
 component or state name that cannot be a folder's (other characters than letters, digits, `.`, `_` and `-`, or more than
-255 bytes) with an `error` in its result, and a JVM run whose names differ only in case stops with a message naming them.
+255 bytes) with an `error` in its result, and a JVM run of an app with two
+names that differ only in case, rendered by this run or not, stops with a message naming them.
 
 ## Run record (`module.json`)
 

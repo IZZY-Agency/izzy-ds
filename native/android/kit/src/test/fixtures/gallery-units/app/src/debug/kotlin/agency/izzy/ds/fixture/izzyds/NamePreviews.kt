@@ -1,4 +1,4 @@
-// test input: names that cannot be, or cannot both be, folders of the goldens.
+// test input: the longest name a folder of the goldens can have, and one that is longer.
 package agency.izzy.ds.fixture.izzyds
 
 import agency.izzy.ds.kit.DsState
@@ -19,23 +19,3 @@ private fun FixtureLongest() = BasicText("longest")
 @DsState("fixture-long", TOO_LONG)
 @Composable
 private fun FixtureTooLong() = BasicText("too long")
-
-@Preview(name = "izzy.light.ltr.default.en", locale = "en")
-@DsState("fixture-case", "default")
-@Composable
-private fun FixtureCaseLower() = BasicText("lower")
-
-@Preview(name = "izzy.light.ltr.default.en", locale = "en")
-@DsState("fixture-Case", "other")
-@Composable
-private fun FixtureCaseUpper() = BasicText("upper")
-
-@Preview(name = "izzy.light.ltr.default.en", locale = "en")
-@DsState("fixture-state-case", "hover")
-@Composable
-private fun FixtureStateLower() = BasicText("hover")
-
-@Preview(name = "izzy.light.ltr.default.en", locale = "en")
-@DsState("fixture-state-case", "Hover")
-@Composable
-private fun FixtureStateUpper() = BasicText("Hover")

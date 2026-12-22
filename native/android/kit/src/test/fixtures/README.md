@@ -32,3 +32,4 @@ classpath itself.
 
 `gallery-units/` (test inputs): more previews, laid over the gallery fixture by the tests of the kit's preview tester
 (IzzyDsGalleryTest), each file for one behaviour. They are apart from `gallery/` because its own tests count its previews.
+`gallery-name-case/` (test inputs): previews whose names differ only in case, which stop every run of an app that has them.

@@ -210,7 +210,7 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         /**
          * The `@DsState` previews of the run's selection: a configuration of the matrix's selection rendered on the JVM,
          * and a component of `izzyds.components` when it names any. Two previews of one unit stop the run, and so do two
-         * names that differ only in case.
+         * names that differ only in case, in the selection or not.
          */
         private fun selectedPreviews(run: RunSettings, packages: List<String>, includePrivate: Boolean): List<ComposablePreview<AndroidPreviewInfo>> {
             val configs = run.configs()
@@ -218,15 +218,17 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             val scanner = AndroidComposablePreviewScanner()
                 .scanPackageTrees(*packages.toTypedArray())
                 .let { if (includePrivate) it.includePrivatePreviews() else it }
-            val kept = scanner.getPreviews().filter { preview ->
-                val state = dsStateOf(preview) ?: return@filter false
-                (run.components.isEmpty() || state.component in run.components) && preview.previewInfo.name in configs
+            val found = scanner.getPreviews().filter { dsStateOf(it) != null }
+            // every one of them, whatever this run renders: a run of the others keeps its goldens in the same folders
+            requireNamesApartWithoutCase(found.map { unitOf(it) })
+            val kept = found.filter { preview ->
+                val (component, _, key) = unitOf(preview)
+                (run.components.isEmpty() || component in run.components) && key in configs
             }
             val twice = kept.map { unitOf(it) }.groupBy { it }.filterValues { it.size > 1 }.keys
             check(twice.isEmpty()) {
                 "izzy-ds: two previews render the same unit (component, state, configuration): ${twice.joinToString()}; give each @DsState one @DsMatrix preview"
             }
-            requireNamesApartWithoutCase(kept.map { unitOf(it) })
             return kept
         }
 

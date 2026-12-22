@@ -220,13 +220,15 @@ class IzzyDsGalleryTest : KitFixtureTest() {
 
     /**
      * Two names that differ only in case would share a folder of the goldens on macOS and Windows and not on Linux: the
-     * run stops and names them, for a component and for a state.
+     * run stops and names them, for a component and for a state. It does so whatever the run renders: here only one of the
+     * two components, and a tier without the second state's configuration, since a run of the rest uses the same folder.
      */
     @Test
     fun namesThatDifferOnlyInCaseStopTheRunAndAreNamed() {
         val app = unitsApp("gallery-name-case")
+        File(fixtures, "gallery-name-case/app").copyRecursively(app, overwrite = true)
         fail(app, ":compareRoborazziDebug", "-Pizzyds.run=k1", "-Pizzyds.out=${File(app, "../out").canonicalPath}",
-            "-Pizzyds.components=fixture-case,fixture-Case,fixture-state-case")
+            "-Pizzyds.tier=pr", "-Pizzyds.components=fixture-case")
         val xml = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.kit.IzzyDsRunStartTest.xml").readText()
         assertTrue(xml, "izzy-ds: names that differ only in case share a folder of the goldens on macOS and Windows: " in xml)
         assertTrue(xml, "component fixture-Case, fixture-case" in xml)
