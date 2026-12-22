@@ -33,7 +33,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
@@ -72,6 +73,7 @@ fun DsButton(
         animationSpec = tween(DsMotion.durationColor, easing = DsMotion.easingStandard),
         label = "alpha",
     )
+    // drawn, not laid out: a layer's scale would shrink the touch target ATF and TalkBack see (47 dp while pressed)
     val scale = if (pressed && active && variant == DsButtonVariant.Primary) 0.97f else 1f
     val ring = Modifier.dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
     // The spec's hover, focus and press looks are drawn here; Material's state-layer ripple would add a second look.
@@ -80,7 +82,7 @@ fun DsButton(
             DsButtonVariant.Primary -> Button(
                 onClick = onClick,
                 modifier = modifier
-                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .drawWithContent { scale(scale) { this@drawWithContent.drawContent() } }
                     .alpha(alpha)
                     .then(ring)
                     .defaultMinSize(minHeight = DsSize.controlHeight),

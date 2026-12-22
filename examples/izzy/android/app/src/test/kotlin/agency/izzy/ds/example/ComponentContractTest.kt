@@ -124,6 +124,19 @@ class ComponentContractTest {
         }
     }
 
+    /**
+     * The pressed look's 0.97 scale is drawn, not laid out: ATF judged the pressed gallery Button's touch target at 47 dp
+     * when the scale was a graphicsLayer (Task 22's JVM run, all 14 configurations).
+     */
+    @Test
+    fun thePressedButtonKeepsItsTouchTarget() {
+        val pressed = ExampleGallery.entries.first { it.component == "Button" && it.state == "pressed" }
+        compose.setContent { pressed.content() }
+        compose.waitForIdle()
+        val errors = runJvmAtf(compose.activity.window.decorView).filter { it.type == "ERROR" }
+        assertEquals("ATF errors on the pressed Button", emptyList<Any>(), errors)
+    }
+
     @Test
     fun aLoadingButtonIsDisabledAndReadsTheSitesSendingLabel() {
         val subscribe = string(R.string.newsletter_subscribe)
