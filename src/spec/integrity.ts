@@ -72,7 +72,7 @@ function unsafeReason(err: UnsafePathError): string {
   return 'is not a valid repo path';
 }
 
-async function implementationExists(root: string, rel: string): Promise<Existence> {
+export async function implementationExists(root: string, rel: string): Promise<Existence> {
   try {
     const s = await stat(await resolveInside(root, rel));
     return s.isFile() ? { ok: true } : { ok: false, why: 'is not a regular file' };
