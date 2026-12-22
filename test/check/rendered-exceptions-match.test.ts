@@ -46,3 +46,25 @@ describe('rendered exception configuration selector', () => {
     expect(covers(spec, exception('all'), finding({ ...base, locale: 'en,GB' }))).toBe(true);
   });
 });
+
+// review finding 17: every field of a finding the core checks before it suppresses
+describe('what a rendered exception covers', () => {
+  const f = finding(base);
+  it.each([
+    ['another component', { ...f, render: { ...f.render!, component: 'Card' } }],
+    ['another platform', { ...f, scope: 'ios' as const }],
+    ['another rule', { ...f, rule: 'web/axe/link-name' }],
+    ['an unlisted state', { ...f, render: { ...f.render!, state: 'hover' } }],
+    ['the spec stage', { ...f, stage: 'spec' as const }],
+    ['no render', { ...f, render: undefined }],
+  ])('not a finding of %s', (_what, other) => {
+    expect(covers(spec, exception('all'), f)).toBe(true);
+    expect(covers(spec, exception('all'), other as Finding)).toBe(false);
+  });
+
+  it('a listed element never covers a finding without one (a screenshot)', () => {
+    const e = { ...exception('all'), elements: ['button'] };
+    expect(covers(spec, e, f)).toBe(true);
+    expect(covers(spec, e, { ...f, render: { ...f.render!, element: undefined } } as Finding)).toBe(false);
+  });
+});

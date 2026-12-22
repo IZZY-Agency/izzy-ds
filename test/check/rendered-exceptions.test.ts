@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BaselineError, loadBaseline, parseBaseline, saveBaseline, withAccepted, type FingerprintedFinding } from '../../src/check/baseline.js';
 import { acceptFinding, CheckUsageError, updateBaseline } from '../../src/check/baseline-ops.js';
 import { formatHuman } from '../../src/check/format.js';
-import type { CheckReport } from '../../src/check/report.js';
+import { parseStoredReport, type CheckReport } from '../../src/check/report.js';
 import { runCheck, type RunCheckExtras } from '../../src/check/run.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { Compat } from '../../src/core/compat.js';
@@ -63,10 +63,10 @@ const cleanup: string[] = [];
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map(removeRepo));
 });
-async function repo(spec: string, files: Record<string, string> = {}): Promise<string> {
+async function repo(spec: string, files: Record<string, string> = {}, level: 'observe' | 'baseline' | 'strict' = 'strict'): Promise<string> {
   const config = {
     version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA',
-    core: { level: 'observe' }, platforms: { web: { level: 'strict', source: ['src/**/*.css'] } }, outputs: ['web'],
+    core: { level: 'observe' }, platforms: { web: { level, source: ['src/**/*.css'] } }, outputs: ['web'],
   };
   const root = await makeRepo({
     '.izzy-ds/config.json': JSON.stringify(config), 'tokens-dist/registry.json': JSON.stringify(REGISTRY), [SPEC]: spec, ...files,
@@ -437,5 +437,113 @@ describe('reports', () => {
     const json = JSON.parse(JSON.stringify(r)) as Record<string, unknown>;
     expect(json['version']).toBe(1);
     expect(json['exceptions']).toEqual([expect.objectContaining({ status: 'not-judged' })]);
+  });
+});
+
+// review finding 11: which runs list exceptions, as the docs now say
+describe('which runs judge and list exceptions', () => {
+  it('a pr-tier rendered run prints one EXCEPT line per exception, each with its status', async () => {
+    const root = await repo(buttonWith({}, { states: ['hover'], configurations: ['*,high-contrast,*,*,*'] }));
+    const text = formatHuman(await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)]))));
+    expect(text.split('\n').filter((l) => l.startsWith('EXCEPT'))).toEqual([
+      'EXCEPT   web/axe/color-contrast  web Button/default  matched 1 finding  [rendered-exceptions[0] in specs/components/button.md]',
+      'EXCEPT   web/axe/color-contrast  web Button/hover  not-judged: a pr run renders part of the matrix; only a nightly run renders every configuration, so only a nightly run can find an exception that matches nothing  [rendered-exceptions[1] in specs/components/button.md]',
+    ]);
+  });
+
+  it('a pr run of the source stage alone neither judges nor lists exceptions', async () => {
+    const r = await go(await repo(buttonWith({ reviewBy: '2026-01-01' })), web(rendered(PR_CONFIGS)), { stages: ['source'] });
+    expect(r.exceptions).toEqual([]);
+    expect(r.findings).toEqual([]); // nor reports an expired one: it renders nothing an exception could cover
+    expect(formatHuman(r)).not.toContain('EXCEPT');
+  });
+});
+
+// review finding 17: the boundaries the core keeps, each with a direct case
+describe('boundaries', () => {
+  it.each(['unmatched', 'expired', 'rule', 'evidence'])('web/rendered-exception-%s can never be accepted or baselined', async (kind) => {
+    const r = await go(await repo(buttonWith({ reviewBy: '2026-01-01' })), web(rendered(PR_CONFIGS)));
+    const base = r.findings.find((f) => f.rule === 'web/rendered-exception-expired') as FingerprintedFinding;
+    const rule = `web/rendered-exception-${kind}`;
+    const f: FingerprintedFinding = { ...base, rule, identity: { ...base.identity, rule } };
+    expect(() => withAccepted({ version: 1, entries: [] }, [f], 'Jane Doe: later', TODAY)).toThrow(BaselineError);
+    const entry = { id: f.id, scope: 'web', stage: 'spec', identity: f.identity, message: f.message, reason: 'Jane Doe: later', added: TODAY };
+    expect(() => parseBaseline(JSON.stringify({ version: 1, entries: [entry] }))).toThrow(BaselineError);
+  });
+
+  it('a nightly run where a selected unit did not run is not-judged', async () => {
+    const r = await go(await repo(buttonWith({ configurations: ['*,high-contrast,*,*,*'] })), web(rendered(NIGHTLY_CONFIGS, [], { [unitId('default', HIGH)]: 'not-run' })), { tier: 'nightly' });
+    expect(r.exceptions[0]).toMatchObject({ status: 'not-judged', detail: `${unitId('default', HIGH)} did not pass or fail` });
+  });
+
+  it('a nightly run with a platform-wide rendered gap is not-judged', async () => {
+    const gap: CheckUnitResult = { unit: 'web:rendered:browser', scope: 'web', stage: 'rendered', outcome: 'error', findings: [], detail: 'test input: no browser' };
+    const r = await go(await repo(buttonWith({ configurations: ['*,high-contrast,*,*,*'] })), web([...rendered(NIGHTLY_CONFIGS), gap]), { tier: 'nightly' });
+    expect(r.exceptions[0]).toMatchObject({ status: 'not-judged', detail: "web's rendered stage did not run in full" });
+  });
+
+  // what a component filter leaves: the run renders other components, none of this spec's
+  it('a nightly run that rendered no unit of the component is not-judged', async () => {
+    const other: CheckUnitResult = { unit: 'web:rendered:Card/default@izzy,light,ltr,default,en', scope: 'web', stage: 'rendered', outcome: 'pass', findings: [] };
+    const r = await go(await repo(buttonWith({ configurations: ['*,high-contrast,*,*,*'] })), web([other]), { tier: 'nightly' });
+    expect(r.exceptions[0]).toMatchObject({ status: 'not-judged' });
+    expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+  });
+
+  it('a finding served from the rendered cache is matched like a fresh one', async () => {
+    const root = await repo(buttonWith({}));
+    const first = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])), {}, { readOnly: false });
+    expect(first.exceptions[0]!.status).toBe('matched');
+    // the second run's adapter renders nothing: every Button unit comes from the cache the first run wrote
+    const again = await go(root, web([]), {}, { readOnly: true });
+    expect(again.coverage.platforms.web?.cached.length).toBeGreaterThan(0);
+    expect(again.suppressions.map((f) => f.id)).toEqual(first.suppressions.map((f) => f.id));
+    expect(again.exceptions[0]).toMatchObject({ status: 'matched', matched: first.exceptions[0]!.matched });
+  });
+
+  it.each([
+    ['observe', 0],
+    ['baseline', 1],
+    ['strict', 1],
+  ] as const)('an unmatched exception at %s exits %i', async (level, code) => {
+    const r = await go(await repo(buttonWith({ configurations: ['*,high-contrast,*,*,*'] }), {}, level), web(rendered(NIGHTLY_CONFIGS)), { tier: 'nightly' });
+    expect(r.exceptions[0]!.status).toBe('unmatched');
+    expect(r.evaluation.exitCode).toBe(code);
+  });
+});
+
+// review finding 18: reports, old and new
+describe('reports, old and new', () => {
+  it('a stored version-1 report from before exceptions still parses and prints', async () => {
+    const r = await go(await repo(BUTTON), web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+    const legacy = JSON.parse(JSON.stringify(r)) as Record<string, unknown>;
+    delete legacy['exceptions'];
+    const parsed = parseStoredReport(JSON.stringify(legacy));
+    expect(parsed).not.toBeNull();
+    const text = formatHuman(parsed as unknown as CheckReport);
+    expect(text).not.toContain('EXCEPT');
+    expect(text).toMatch(/ 0 suppressed · /);
+  });
+
+  it('the summary counts inline suppressions and exceptions apart', async () => {
+    const own = axe('hover', LIGHT, { suppression: { marker: 'storybook a11y override', reason: 'Team: story-level override' } });
+    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [axe('default', LIGHT), own])));
+    expect(formatHuman(r)).toContain(' 2 suppressed (1 by exception) · ');
+  });
+
+  it.each([
+    ['matched', {}, [axe('default', LIGHT)], 'matched 1 finding'],
+    ['not-judged', {}, [], 'not-judged: a pr run renders part of the matrix'],
+    ['expired', { reviewBy: '2026-01-01' }, [], 'expired: its review-by date 2026-01-01 is past; it no longer applies'],
+    ['refused', { rule: 'web/visual-diff' }, [], 'refused: izzy-ds lets no exception cover web/visual-diff on web: test input: not allowed; it never applies'],
+    ['unverified', { evidence: ['docs/evidence/missing.txt'] }, [], "unverified: its evidence docs/evidence/missing.txt doesn't exist; it doesn't apply until its evidence is there"],
+  ] as const)('the text report prints %s', async (_status, ex, findings, verdict) => {
+    const text = formatHuman(await go(await repo(buttonWith(ex as unknown as Ex)), web(rendered(PR_CONFIGS, [...findings]))));
+    expect(text.split('\n').find((l) => l.startsWith('EXCEPT'))).toContain(`  ${verdict}`);
+  });
+
+  it('the text report prints unmatched', async () => {
+    const r = await go(await repo(buttonWith({ configurations: ['*,high-contrast,*,*,*'] })), web(rendered(NIGHTLY_CONFIGS)), { tier: 'nightly' });
+    expect(formatHuman(r).split('\n').find((l) => l.startsWith('EXCEPT'))).toContain('  unmatched: matched nothing in a nightly run that rendered every unit it selects');
   });
 });
