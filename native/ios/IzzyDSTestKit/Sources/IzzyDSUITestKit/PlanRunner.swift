@@ -59,9 +59,12 @@ public enum IzzyDSPlanRunner {
         // Returning true handles the issue, so XCTest records none of them (XCUIApplication.h).
         let audit = runAudit(types: types) { call, deliver in
             try app.performAccessibilityAudit(for: call) { issue in
+                // The tree is read only for the two types a bar exempts.
+                let inBar = (issue.auditType == .contrast || issue.auditType == .dynamicType)
+                    && AuditRecorder.isInSystemBar(issue.element, app: app)
                 if reportsAuditIssue(
                     issue.auditType, elementEnabled: AuditRecorder.isEnabled(issue.element),
-                    elementType: AuditRecorder.elementType(issue.element)
+                    elementType: AuditRecorder.elementType(issue.element), elementInSystemBar: inBar
                 ) {
                     deliver(AuditRecorder.issue(issue))
                 }

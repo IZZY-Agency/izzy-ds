@@ -399,6 +399,7 @@ Verified 2026-10-26 (Xcode 27.0).
 - **High contrast:** a `high-contrast` appearance doesn't cover dark mode with Increase Contrast on. The resolver may define `dark-high-contrast`; without it, dark is used.
 - **Brands:** an iOS app target ships one brand, `platforms.ios.options.brand` (default: the resolver's default brand). A multi-brand iOS product configures one target per brand, and the nightly matrix covers each configured target's brand.
 - **44 pt check:** stock system controls whose hit area the system manages (`Toggle`, `Stepper`, segmented `Picker`, `Slider`) are exempt. Their visible frames are smaller than their hit regions, and a frame check would flag Apple's own controls. Buttons, links and registered custom controls are checked.
+- **System bars (owner's ruling, issue #152):** System bars are the system's: izzy-ds reports none of the three (44 pt, text size, contrast) for items inside a navigation bar, toolbar or tab bar. What is lost: a team's own colours on a bar item are not contrast-checked in the rendered stage. An audit issue is dropped only when its element is matched to exactly one element of the app's tree and that one is inside a bar; every other audit type there is still reported.
 
 ### 7.4 Android (Compose)
 

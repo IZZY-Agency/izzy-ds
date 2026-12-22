@@ -11,10 +11,12 @@ public struct ElementInfo: Sendable, Equatable {
     public let inSystemControl: Bool
     /// True when an ancestor's identifier starts with `ds.control.`: a container the app marks as the control's target.
     public let inMarkedControl: Bool
+    /// True when an ancestor is a navigation bar, toolbar or tab bar (`systemBarTypes`): the system's own bar.
+    public let inSystemBar: Bool
 
     public init(
         elementType: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, inSystemControl: Bool,
-        inMarkedControl: Bool = false
+        inMarkedControl: Bool = false, inSystemBar: Bool = false
     ) {
         self.elementType = elementType
         self.identifier = identifier
@@ -22,6 +24,7 @@ public struct ElementInfo: Sendable, Equatable {
         self.frame = frame
         self.inSystemControl = inSystemControl
         self.inMarkedControl = inMarkedControl
+        self.inSystemBar = inSystemBar
     }
 }
 
@@ -30,28 +33,48 @@ let systemControlTypes: Set<XCUIElement.ElementType> = [
     .switch, .toggle, .slider, .stepper, .segmentedControl, .picker, .pickerWheel, .datePicker,
 ]
 
-/// Depth-first flatten of a snapshot tree, root first, marking the descendants of system controls and of
-/// `ds.control.` containers.
+/// The system's bars. The owner's ruling on issue #152: system bars are the system's, so izzy-ds reports none of the
+/// three (44 pt, text size, contrast) for items inside one. What is lost: a team's own colours on a bar item are not
+/// contrast-checked in the rendered stage. Every other audit type is still reported there.
+let systemBarTypes: Set<XCUIElement.ElementType> = [.navigationBar, .toolbar, .tabBar]
+
+/// Depth-first flatten of a snapshot tree, root first, marking the descendants of system controls, of
+/// `ds.control.` containers and of system bars.
 @MainActor
 public func elementInfos(_ root: any XCUIElementSnapshot) -> [ElementInfo] {
     var out: [ElementInfo] = []
-    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool, inMarkedControl: Bool) {
+    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool, inMarkedControl: Bool, inSystemBar: Bool) {
         out.append(ElementInfo(
             elementType: node.elementType,
             identifier: node.identifier,
             label: node.label,
             frame: node.frame,
             inSystemControl: inSystemControl,
-            inMarkedControl: inMarkedControl
+            inMarkedControl: inMarkedControl,
+            inSystemBar: inSystemBar
         ))
         let belowSystem = inSystemControl || systemControlTypes.contains(node.elementType)
         let belowMarked = inMarkedControl || node.identifier.hasPrefix(markedControlPrefix)
+        let belowBar = inSystemBar || systemBarTypes.contains(node.elementType)
         for child in node.children {
-            visit(child, inSystemControl: belowSystem, inMarkedControl: belowMarked)
+            visit(child, inSystemControl: belowSystem, inMarkedControl: belowMarked, inSystemBar: belowBar)
         }
     }
-    visit(root, inSystemControl: false, inMarkedControl: false)
+    visit(root, inSystemControl: false, inMarkedControl: false, inSystemBar: false)
     return out
+}
+
+/// Whether the element an audit issue names lies inside a system bar. XCUITest gives an element no parent
+/// (`XCUIElement.h`, Xcode 27.0), so the element is matched to the app's snapshot tree by its type, identifier, label
+/// and frame. It fails closed: only when exactly one node matches, and that node is inside a bar, is the answer yes; no
+/// match, or several (one may be outside a bar), counts as outside, so the issue is reported.
+public func isInSystemBar(
+    _ type: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, in infos: [ElementInfo]
+) -> Bool {
+    let matches = infos.filter {
+        $0.elementType == type && $0.identifier == identifier && $0.label == label && $0.frame == frame
+    }
+    return matches.count == 1 && matches[0].inSystemBar
 }
 
 /// How an element is named in an issue: its identifier, else `<type>:<label>`.

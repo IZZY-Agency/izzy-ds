@@ -88,11 +88,15 @@ public func runAudit(
 /// text-clipped issue on a text-entry element (`textEntryTypes`) is dropped: such an element is one line whose content
 /// scrolls, and Apple's audit ("Text of this SwiftUI.UIKitTextField may be clipped at larger Dynamic Type sizes",
 /// Xcode 27.0, iOS 27.0) reports what it is, a field narrower than its prompt at the largest text size. An element
-/// whose type can't be read (`nil`) counts as not one. Every other issue is reported whatever the element's state and
-/// type.
+/// whose type can't be read (`nil`) counts as not one. A contrast or Dynamic Type issue on an element inside a system
+/// bar (`isInSystemBar`) is dropped: the bar is the system's, so its look and text size are too (the owner's ruling on
+/// issue #152), and a team's own colours on a bar item are not contrast-checked. Every other issue is reported whatever
+/// the element's state, type and place.
 public func reportsAuditIssue(
-    _ type: XCUIAccessibilityAuditType, elementEnabled: Bool, elementType: XCUIElement.ElementType?
+    _ type: XCUIAccessibilityAuditType, elementEnabled: Bool, elementType: XCUIElement.ElementType?,
+    elementInSystemBar: Bool = false
 ) -> Bool {
+    if elementInSystemBar && (type == .contrast || type == .dynamicType) { return false }
     if type == .contrast { return elementEnabled }
     if type == .textClipped, let elementType, textEntryTypes.contains(elementType) { return false }
     return true
@@ -111,6 +115,16 @@ enum AuditRecorder {
     static func isEnabled(_ element: XCUIElement?) -> Bool {
         guard let element, let snapshot = try? element.snapshot() else { return true }
         return snapshot.isEnabled
+    }
+
+    /// Whether the issue's element lies inside a system bar of `app`, from a snapshot of each taken now; an element or
+    /// a tree it can't read counts as outside, so its issue is reported.
+    static func isInSystemBar(_ element: XCUIElement?, app: XCUIApplication) -> Bool {
+        guard let element, let snapshot = try? element.snapshot(), let root = try? app.snapshot() else { return false }
+        return IzzyDSUITestKit.isInSystemBar(
+            snapshot.elementType, identifier: snapshot.identifier, label: snapshot.label, frame: snapshot.frame,
+            in: elementInfos(root)
+        )
     }
 
     /// The issue's element type, from its snapshot; `nil` when it can't be read.

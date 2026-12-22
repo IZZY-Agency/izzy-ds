@@ -12,9 +12,11 @@ let markedControlPrefix = "ds.control."
 let textEntryTypes: Set<XCUIElement.ElementType> = [.textField, .secureTextField, .searchField]
 
 /// `ios/target-size` for every actionable element under `minTarget` in width or height.
-/// Elements inside a stock system control are exempt: the system manages their hit region.
+/// Elements inside a stock system control are exempt: the system manages their hit region. So are the items inside a
+/// system bar (`systemBarTypes`): the bar is the system's.
 public func targetSizeIssues(_ elements: [ElementInfo], minTarget: Double) -> [Issue] {
     elements.compactMap { element in
+        guard !element.inSystemBar else { return nil }
         // A stock system control is exempt itself, whatever its identifier, and so are its parts.
         guard !element.inSystemControl, !systemControlTypes.contains(element.elementType) else { return nil }
         guard actionableTypes.contains(element.elementType) || element.identifier.hasPrefix(markedControlPrefix) else { return nil }

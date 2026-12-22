@@ -5,8 +5,8 @@ import XCTest
 @testable import IzzyDSUITestKit
 
 // test input: every frame, identifier and label below is made up for the test.
-private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false, inMarkedControl: Bool = false) -> ElementInfo {
-    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl, inMarkedControl: inMarkedControl)
+private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, id: String = "", label: String = "", inSystemControl: Bool = false, inMarkedControl: Bool = false, inSystemBar: Bool = false) -> ElementInfo {
+    ElementInfo(elementType: type, identifier: id, label: label, frame: CGRect(x: 0, y: 0, width: w, height: h), inSystemControl: inSystemControl, inMarkedControl: inMarkedControl, inSystemBar: inSystemBar)
 }
 
 @Suite struct TargetSize {
@@ -158,11 +158,11 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     let label: String
     let frame: CGRect
     let children: [any XCUIElementSnapshot]
-    init(_ type: XCUIElement.ElementType, id: String = "", label: String = "", size: CGFloat = 20, _ children: [FakeSnapshot] = []) {
+    init(_ type: XCUIElement.ElementType, id: String = "", label: String = "", size: CGFloat = 20, at origin: CGPoint = .zero, _ children: [FakeSnapshot] = []) {
         self.elementType = type
         self.identifier = id
         self.label = label
-        self.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        self.frame = CGRect(origin: origin, size: CGSize(width: size, height: size))
         self.children = children
     }
     var value: Any? { nil }
@@ -210,6 +210,90 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
             #expect(elementInfos(tree).map(\.inSystemControl) == [false, true, true], "\(type.rawValue)")
         }
     }
+}
+
+// The owner's ruling on issue #152: system bars are the system's. izzy-ds reports none of the three (44 pt, text size,
+// contrast) for items inside a navigation bar, toolbar or tab bar. What is lost: a team's own colours on a bar item are
+// not contrast-checked in the rendered stage. Every other audit type is still reported there.
+@Suite struct SystemBars {
+    @Test @MainActor func marksTheDescendantsOfEveryBarTypeButNotTheBarItself() {
+        for type in [XCUIElement.ElementType.navigationBar, .toolbar, .tabBar] {
+            let tree = FakeSnapshot(.application, size: 400, [
+                FakeSnapshot(type, size: 44, [FakeSnapshot(.other, [FakeSnapshot(.button, id: "test-input-a")])]),
+                FakeSnapshot(.button, id: "test-input-b"),
+            ])
+            #expect(elementInfos(tree).map(\.inSystemBar) == [false, false, true, true, false], "\(type.rawValue)")
+        }
+    }
+
+    @Test func aSmallItemInsideABarHasNoTargetSizeIssue() {
+        #expect(targetSizeIssues([info(.button, 30, 30, id: "test-input", inSystemBar: true)], minTarget: 44).isEmpty)
+    }
+
+    @Test func aSmallItemOutsideABarStillHasItsTargetSizeIssue() {
+        #expect(targetSizeIssues([info(.button, 30, 30, id: "test-input")], minTarget: 44).map(\.element) == ["test-input"])
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.contrast, .dynamicType])
+    func contrastAndTextSizeIssuesInsideABarAreDropped(type: XCUIAccessibilityAuditType) {
+        #expect(!reportsAuditIssue(type, elementEnabled: true, elementType: .button, elementInSystemBar: true))
+    }
+
+    // What the owner accepted as lost: a bar item in a team's own colour, failing contrast, is not judged. Pinned here
+    // so that nobody later takes it for a bug.
+    @Test func aTeamColouredBarItemIsNotContrastJudged() {
+        #expect(!reportsAuditIssue(.contrast, elementEnabled: true, elementType: .button, elementInSystemBar: true))
+        #expect(!reportsAuditIssue(.contrast, elementEnabled: true, elementType: .staticText, elementInSystemBar: true))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.sufficientElementDescription, .hitRegion, .textClipped, .trait, .elementDetection])
+    func everyOtherAuditTypeInsideABarIsKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: true, elementType: .button, elementInSystemBar: true))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.contrast, .dynamicType])
+    func contrastAndTextSizeIssuesOutsideABarAreKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: true, elementType: .button, elementInSystemBar: false))
+    }
+
+    @Test @MainActor func anElementMatchedToOneNodeInsideABarIsInIt() {
+        let infos = elementInfos(barTree())
+        #expect(isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: infos))
+    }
+
+    @Test @MainActor func anElementMatchedToOneNodeOutsideABarIsNotInIt() {
+        let infos = elementInfos(barTree())
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: contentFrame, in: infos))
+    }
+
+    // Fails closed: an element that matches no node is reported as if outside a bar.
+    @Test @MainActor func anElementMatchingNoNodeIsNotInABar() {
+        let infos = elementInfos(barTree())
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: other", frame: barItemFrame, in: infos))
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: .zero, in: infos))
+        #expect(!isInSystemBar(.staticText, identifier: "", label: "test input: contact", frame: barItemFrame, in: infos))
+    }
+
+    // Fails closed: two nodes with the same type, identifier, label and frame, one in a bar and one outside it, can't
+    // be told apart, so the element is reported as if outside a bar.
+    @Test @MainActor func anElementMatchingTwoNodesOneOutsideABarIsNotInABar() {
+        let twin = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.navigationBar, size: 44, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)]),
+            FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin),
+        ])
+        #expect(!isInSystemBar(.button, identifier: "", label: "test input: contact", frame: barItemFrame, in: elementInfos(twin)))
+    }
+
+    // An element named by type and label in a bar, and the same label in the content: the content's is judged as usual.
+    @MainActor private func barTree() -> FakeSnapshot {
+        FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.navigationBar, size: 44, [FakeSnapshot(.button, label: "test input: contact", at: barItemFrame.origin)]),
+            FakeSnapshot(.button, label: "test input: contact", at: contentFrame.origin),
+        ])
+    }
+
+    private let barItemFrame = CGRect(x: 300, y: 4, width: 20, height: 20)
+    private let contentFrame = CGRect(x: 16, y: 200, width: 20, height: 20)
 }
 
 @Suite struct AuditRuleNames {
