@@ -64,12 +64,25 @@ const recordedDetail = (launches: number) => (launches <= 2
   ? 'snapshot recorded; run again to compare'
   : `snapshot recorded: ${launches} launches drew it a hair apart, and the rendering seen most often was written; run again to compare`);
 
+const isSnap = (i: Issue) => i.rule.startsWith('ios/snapshot-');
+const notOurRule = (i: Issue) => `the runner reported an issue with rule ${JSON.stringify(i.rule)}, which is not an ios/ rule`;
+
+/** A unit the runner ended with an error: both units say so, each with the findings of what ran before (an audit call that threw does not undo the other's). */
+function erredUnits(u: PlannedUnit, r: UnitReport, detail: string): CheckUnitResult[] {
+  const bad = r.issues.find((i) => !RULE.test(i.rule));
+  const text = bad === undefined ? detail : `${detail}; ${notOurRule(bad)}`;
+  const known = r.issues.filter((i) => RULE.test(i.rule));
+  return [
+    result(u.id, 'error', known.filter((i) => !isSnap(i)).map((i) => finding(u, i, false)), text),
+    result(snapshotUnitId(u), 'error', known.filter(isSnap).map((i) => finding(u, i, true)), text),
+  ];
+}
+
 function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitResult[] {
   const bad = r.issues.find((i) => !RULE.test(i.rule));
-  if (bad !== undefined) return bothError(u, `the runner reported an issue with rule ${JSON.stringify(bad.rule)}, which is not an ios/ rule`);
+  if (bad !== undefined) return bothError(u, notOurRule(bad));
   const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
   if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
-  const isSnap = (i: Issue) => i.rule.startsWith('ios/snapshot-');
   const component = r.issues.filter((i) => !isSnap(i)).map((i) => finding(u, i, false));
   const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true));
   const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component);
@@ -109,7 +122,7 @@ export function reportToResults(units: PlannedUnit[], report: RunReport | null, 
       out.push(...bothError(u, `the runner reported this unit twice (${entries.length} entries)`));
     } else if (entries[0]!.status === 'error') {
       const detail = entries[0]!.detail ?? 'the runner reported an error without a detail';
-      out.push(...bothError(u, detail === STOPPED ? withCrash(detail, crashDetail) : detail));
+      out.push(...erredUnits(u, entries[0]!, detail === STOPPED ? withCrash(detail, crashDetail) : detail));
     } else {
       out.push(...ranUnits(u, entries[0]!, ctx));
     }

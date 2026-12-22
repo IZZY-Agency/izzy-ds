@@ -71,10 +71,35 @@ describe('reportToResults', () => {
     expect(reportToResults([u], null, 'the runner exited 65', CTX).every((x) => x.outcome === 'error')).toBe(true);
   });
 
-  it('status error (a gallery config not applied) is error on both units, whatever issues it carries', () => {
+  it('status error (a gallery config not applied) is error on both units', () => {
     const detail = 'gallery config not applied: expected a, got b';
-    const r = reportToResults([u], report(ran(u, { status: 'error', detail, audits: [], issues: [{ rule: 'ios/snapshot-mismatch', message: 'm', element: 'snapshot' }] })), null, CTX);
+    const r = reportToResults([u], report(ran(u, { status: 'error', detail, audits: [] })), null, CTX);
     expect(r.map((x) => [x.outcome, x.detail, x.findings.length])).toEqual([['error', detail, 0], ['error', detail, 0]]);
+  });
+
+  it('an audit that failed keeps the error and attaches what the audit calls found', () => {
+    // test input: the contrast call found one issue and threw, the second call found one more
+    const detail = 'accessibility audit of contrast failed after 1 issue: test input';
+    const issues = [
+      { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' },
+      { rule: 'ios/a11y-hit-region', message: 'Hit area is too small', element: 'button:Close' },
+    ];
+    const r = byId(reportToResults([u], report(ran(u, { status: 'error', detail, audits: [], issues, snapshot: 'skipped' })), null, CTX));
+    const component = r.get(u.id)!;
+    expect([component.outcome, component.detail]).toEqual(['error', detail]);
+    expect(component.findings.map((f) => [f.rule, f.message, f.render?.element])).toEqual([
+      ['ios/a11y-contrast', 'Contrast failed', 'button:Send'], ['ios/a11y-hit-region', 'Hit area is too small', 'button:Close'],
+    ]);
+    expect(r.get(snap)).toMatchObject({ outcome: 'error', detail, findings: [] });
+  });
+
+  it("an error's snapshot issue goes to the #snapshot unit, and an issue with a rule of nobody's is named, not attached", () => {
+    const issues = [{ rule: 'ios/snapshot-mismatch', message: 'm', element: 'snapshot' }, { rule: 'web/x', message: 'm', element: 'e' }];
+    const r = byId(reportToResults([u], report(ran(u, { status: 'error', detail: 'could not be saved', issues })), null, CTX));
+    const detail = 'could not be saved; the runner reported an issue with rule "web/x", which is not an ios/ rule';
+    expect(r.get(u.id)).toMatchObject({ outcome: 'error', detail, findings: [] });
+    expect(r.get(snap)).toMatchObject({ outcome: 'error', detail });
+    expect(r.get(snap)!.findings.map((f) => f.rule)).toEqual(['ios/snapshot-mismatch']);
   });
 
   it('the stopped unit adds how the runner ended', () => {
