@@ -1,9 +1,10 @@
 import { posix } from 'node:path';
 import { YAMLParseError, parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { REASON } from '../check/baseline.js';
 import { isValidTokenName } from '../core/names.js';
 import { isRepoPath } from '../core/safe-fs.js';
-import type { Spec } from '../core/seams.js';
+import type { RenderedException, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 
 export const SPEC_FORMATS = { component: 'izzy-ds/component@1', pattern: 'izzy-ds/pattern@1' } as const;
@@ -43,6 +44,40 @@ const unique = (items: readonly string[]): boolean => new Set(items).size === it
 const platformEnum = z.enum(PLATFORMS);
 const specName = z.string().regex(SPEC_NAME, 'must be PascalCase, like Button');
 
+// A configuration selector as the check prints a configuration (`brand,appearance,direction,textSize,locale`), any field `*`.
+const CONFIG_FIELD = /^[^,\s*]+$/;
+export function isConfigSelector(s: string): boolean {
+  const parts = s.split(',');
+  if (parts.length !== 5) return false;
+  const [brand, appearance, direction, textSize, locale] = parts as [string, string, string, string, string];
+  const free = (v: string) => v === '*' || CONFIG_FIELD.test(v);
+  return free(brand) && free(appearance) && ['*', 'ltr', 'rtl'].includes(direction) && ['*', 'default', 'largest'].includes(textSize) && free(locale);
+}
+const isEvidence = (s: string): boolean => /^https:\/\/[^\s/]+\S*$/.test(s) || isRepoPath(s);
+
+const renderedExceptionSchema = z.strictObject({
+  platform: platformEnum,
+  rule: z.string().regex(/^(web|ios|android)\/\S+$/, 'must be a rule id as the check prints it, like web/axe/color-contrast'),
+  states: z.array(z.string().min(1)).min(1, 'list the states it covers').refine(unique, 'states must be unique'),
+  configurations: z.union([
+    z.literal('all'),
+    z
+      .array(z.string().refine(isConfigSelector, 'must be brand,appearance,direction,textSize,locale as the check prints it; any field may be *'))
+      .min(1, 'list the configurations it covers, or write all')
+      .refine(unique, 'configurations must be unique'),
+  ]),
+  elements: z.union([
+    z.literal('all'),
+    z.array(z.string().min(1, 'an element must not be empty')).min(1, 'list the elements it covers, or write all').refine(unique, 'elements must be unique'),
+  ]),
+  reason: z.string().regex(REASON, 'must be "<who decided>: <why>" on one line'),
+  evidence: z
+    .array(z.string().refine(isEvidence, 'must be an https:// link or a repo-relative POSIX path'))
+    .min(1, 'needs at least one piece of evidence: an https:// link or a repo path')
+    .refine(unique, 'evidence must be unique'),
+  'review-by': z.iso.date('must be a YYYY-MM-DD date').optional(),
+});
+
 const frontmatterSchema = z
   .strictObject({
     spec: z.enum([SPEC_FORMATS.component, SPEC_FORMATS.pattern]),
@@ -80,6 +115,7 @@ const frontmatterSchema = z
       z.string().refine(isRepoPath, 'must be a repo-relative POSIX path with no empty, . or .. segment'),
     ),
     fixtures: z.array(z.enum(FIXTURE_KINDS)).refine(unique, 'fixtures must be unique').default([]),
+    'rendered-exceptions': z.array(renderedExceptionSchema).min(1, 'write at least one exception, or leave the key out').optional(),
   })
   .superRefine((fm, ctx) => {
     const listed = new Set<string>(fm.platforms);
@@ -103,6 +139,14 @@ const frontmatterSchema = z
         }
       }
     }
+    (fm['rendered-exceptions'] ?? []).forEach((e, i) => {
+      const at = ['rendered-exceptions', i];
+      if (!listed.has(e.platform)) issue([...at, 'platform'], `platform ${e.platform} is not in platforms`);
+      if (!e.rule.startsWith(`${e.platform}/`)) issue([...at, 'rule'], `a ${e.platform} exception covers only ${e.platform}/ rules, not ${e.rule}`);
+      e.states.forEach((s, j) => {
+        if (!fm.states.includes(s)) issue([...at, 'states', j], `${s} is not one of this spec's states`);
+      });
+    });
     const role = fm.a11y?.role;
     if (isPattern && role !== undefined) issue(['a11y', 'role'], 'a pattern has no role');
     if (!isPattern && role === undefined) issue(['a11y', 'role'], 'a component needs an a11y role');
@@ -306,6 +350,9 @@ export function parseSpec(text: string, file: string): Spec {
   const a11y: NonNullable<Spec['a11y']> = {};
   if (fm.a11y?.role !== undefined) a11y.role = fm.a11y.role;
   if (fm.a11y?.['min-target'] !== undefined) a11y.minTarget = fm.a11y['min-target'];
+  const exceptions = fm['rendered-exceptions']?.map(
+    ({ 'review-by': reviewBy, ...e }): RenderedException => ({ ...e, ...(reviewBy !== undefined ? { reviewBy } : {}) }),
+  );
   return {
     kind: fm.spec === SPEC_FORMATS.component ? 'component' : 'pattern',
     name: fm.name,
@@ -319,5 +366,6 @@ export function parseSpec(text: string, file: string): Spec {
     implementations: fm.implementations as Spec['implementations'],
     fixtures: fm.fixtures,
     file,
+    ...(exceptions ? { renderedExceptions: exceptions } : {}),
   };
 }

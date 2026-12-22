@@ -32,7 +32,8 @@ export interface Finding {
     element?: string;
     check?: string; // which rendered check produced it ('a11y', 'targets', 'snapshot', 'pseudo', …)
   };
-  suppression?: { marker: string; reason?: string }; // an inline suppression was observed here
+  // an inline suppression was observed here, or (rendered findings) a spec's reasoned exception covers it (issue #160)
+  suppression?: { marker: string; reason?: string; exception?: { file: string; index: number; evidence: string[] } };
 }
 
 export interface CheckUnitResult {

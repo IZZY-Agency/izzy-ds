@@ -1,0 +1,300 @@
+// Reasoned exceptions for rendered findings (issue #160), judged by runCheck. Configs, registries, specs, adapter
+// results, rule ids, reasons, evidence, dates and baseline entries below are test inputs.
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it } from 'vitest';
+import { BaselineError, loadBaseline, parseBaseline, saveBaseline, withAccepted, type FingerprintedFinding } from '../../src/check/baseline.js';
+import { acceptFinding, CheckUsageError, updateBaseline } from '../../src/check/baseline-ops.js';
+import { formatHuman } from '../../src/check/format.js';
+import type { CheckReport } from '../../src/check/report.js';
+import { runCheck, type RunCheckExtras } from '../../src/check/run.js';
+import type { Adapter } from '../../src/core/adapter.js';
+import type { Compat } from '../../src/core/compat.js';
+import type { RunCheckOptions } from '../../src/core/seams.js';
+import type { CheckUnitResult, Finding, RenderConfig } from '../../src/core/types.js';
+import { testRegistry } from '../support/fixtures.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
+import { stubAdapter } from '../support/stub-adapter.js';
+
+const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', import.meta.url), 'utf8');
+const SPEC = 'specs/components/button.md';
+const REGISTRY = testRegistry(['color.action.primary', 'space.inline.md']);
+const COMPAT: Compat = { izzyDs: '0.0.0', tools: {} };
+const TODAY = '2026-12-22';
+const LIGHT: RenderConfig = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
+const DARK: RenderConfig = { ...LIGHT, appearance: 'dark' };
+const HIGH: RenderConfig = { ...LIGHT, appearance: 'high-contrast' }; // a nightly-only appearance
+const STATES = ['default', 'hover', 'focus', 'pressed', 'disabled', 'loading'] as const;
+const RULE = 'web/axe/color-contrast';
+const REASON = 'IZZY (2026-12-22): axe reads the gradient behind the link; the colours measure 5.54:1';
+const EVIDENCE = 'https://github.com/IZZY-Agency/izzy-ds/issues/160';
+
+interface Ex {
+  states?: string[];
+  configurations?: string[] | 'all';
+  elements?: string[] | 'all';
+  rule?: string;
+  reviewBy?: string;
+  evidence?: string[];
+}
+const list = (v: string[] | 'all') => (v === 'all' ? 'all' : `[${v.map((x) => `'${x}'`).join(', ')}]`);
+function exceptionYaml(e: Ex): string {
+  return [
+    '  - platform: web',
+    `    rule: ${e.rule ?? RULE}`,
+    `    states: [${(e.states ?? ['default']).join(', ')}]`,
+    `    configurations: ${list(e.configurations ?? ['*,light,*,*,*'])}`,
+    `    elements: ${list(e.elements ?? 'all')}`,
+    `    reason: '${REASON}'`,
+    `    evidence: [${(e.evidence ?? [EVIDENCE]).join(', ')}]`,
+    ...(e.reviewBy ? [`    review-by: '${e.reviewBy}'`] : []),
+  ].join('\n');
+}
+/** The Button fixture with these exceptions; web only, so no other platform's implementation is needed. */
+function buttonWith(...exceptions: Ex[]): string {
+  const at = BUTTON.indexOf('fixtures: [');
+  return `${BUTTON.slice(0, at)}rendered-exceptions:\n${exceptions.map(exceptionYaml).join('\n')}\n${BUTTON.slice(at)}`;
+}
+
+const cleanup: string[] = [];
+afterEach(async () => {
+  await Promise.all(cleanup.splice(0).map(removeRepo));
+});
+async function repo(spec: string, files: Record<string, string> = {}): Promise<string> {
+  const config = {
+    version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA',
+    core: { level: 'observe' }, platforms: { web: { level: 'strict', source: ['src/**/*.css'] } }, outputs: ['web'],
+  };
+  const root = await makeRepo({
+    '.izzy-ds/config.json': JSON.stringify(config), 'tokens-dist/registry.json': JSON.stringify(REGISTRY), [SPEC]: spec, ...files,
+  });
+  cleanup.push(root);
+  return root;
+}
+
+const unitId = (state: string, c: RenderConfig) => `web:rendered:Button/${state}@${c.brand},${c.appearance},${c.direction},${c.textSize},${c.locale}`;
+const axe = (state: string, c: RenderConfig, over: Partial<Finding> = {}): Finding => ({
+  rule: RULE, scope: 'web', stage: 'rendered', message: 'Elements must meet minimum color contrast ratio thresholds (axe color-contrast, serious)',
+  render: { component: 'Button', state, config: c, element: 'a.card-link' }, ...over,
+});
+/** Every state rendered at `configs`, passing, except where `findings` puts a failing finding. */
+function rendered(configs: RenderConfig[], findings: Finding[] = [], outcomes: Record<string, CheckUnitResult['outcome']> = {}): CheckUnitResult[] {
+  const out: CheckUnitResult[] = [];
+  for (const state of STATES) {
+    for (const c of configs) {
+      const id = unitId(state, c);
+      const here = findings.filter((f) => f.render?.state === state && f.render.config === c);
+      const outcome = outcomes[id] ?? (here.length > 0 ? 'fail' : 'pass');
+      out.push({ unit: id, scope: 'web', stage: 'rendered', outcome, findings: outcome === 'fail' ? here : [] });
+    }
+  }
+  return out;
+}
+function web(units: CheckUnitResult[], allows: ((rule: string) => boolean) | null = (r) => r.startsWith('web/axe/')): Adapter {
+  const a = stubAdapter('web', {
+    run: (stage) => (stage === 'source' ? [{ unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'pass', findings: [] }] : units),
+  });
+  if (allows !== null) a.renderedExceptionRules = allows;
+  return a;
+}
+function go(root: string, adapter: Adapter, opts: Partial<RunCheckOptions> = {}, extras: RunCheckExtras = {}): Promise<CheckReport> {
+  return runCheck(
+    { root, tier: 'pr', scope: { all: true }, ...opts },
+    { readOnly: true, host: 'darwin', env: {}, today: () => TODAY, ...extras, deps: { adapters: [adapter], coreChecks: [], compat: COMPAT } },
+  );
+}
+const PR_CONFIGS = [LIGHT, DARK];
+const NIGHTLY_CONFIGS = [LIGHT, DARK, HIGH];
+
+describe('a matched rendered finding is suppressed, never hidden', () => {
+  it('moves to suppressions with the exception, the unit passes, and the run exits 0', async () => {
+    const root = await repo(buttonWith({}));
+    const f = axe('default', LIGHT);
+    const r = await go(root, web(rendered(PR_CONFIGS, [f])));
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(r.findings).toEqual([]);
+    expect(r.suppressions).toHaveLength(1);
+    const s = r.suppressions[0]!;
+    expect(s.rule).toBe(RULE);
+    expect(s.suppression).toEqual({ marker: `rendered-exceptions[0] in ${SPEC}`, reason: REASON, exception: { file: SPEC, index: 0, evidence: [EVIDENCE] } });
+    expect(r.results.find((u) => u.unit === unitId('default', LIGHT))?.outcome).toBe('pass');
+    expect(r.exceptions).toEqual([
+      expect.objectContaining({ file: SPEC, index: 0, component: 'Button', platform: 'web', rule: RULE, status: 'matched', matched: [s.id], unmatchedStates: [] }),
+    ]);
+  });
+
+  it('the id of a suppressed finding is the id it has without the exception', async () => {
+    const f = axe('default', LIGHT);
+    const without = await go(await repo(BUTTON), web(rendered(PR_CONFIGS, [f])));
+    const withEx = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [f])));
+    expect(withEx.suppressions[0]!.id).toBe(without.findings[0]!.id);
+  });
+
+  it.each([
+    ['another rule', axe('default', LIGHT, { rule: 'web/axe/link-name' })],
+    ['another state', axe('hover', LIGHT)],
+    ['another configuration', axe('default', DARK)],
+  ])('a finding of %s still fails', async (_what, f) => {
+    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [f])));
+    expect(r.findings.map((x) => x.rule)).toEqual([f.rule]);
+    expect(r.suppressions).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('a listed element covers only that element', async () => {
+    const root = await repo(buttonWith({ elements: ['a.card-link'] }));
+    const other = axe('default', LIGHT, { render: { component: 'Button', state: 'default', config: LIGHT, element: 'p.note' } });
+    const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT), other])));
+    expect(r.suppressions.map((x) => x.render?.element)).toEqual(['a.card-link']);
+    expect(r.findings.map((x) => x.render?.element)).toEqual(['p.note']);
+  });
+
+  it('a source-stage finding is never covered, whatever its rule', async () => {
+    const root = await repo(buttonWith({}));
+    const src: Finding = { ...axe('default', LIGHT), stage: 'source', file: 'src/a.css' };
+    const a = stubAdapter('web', {
+      run: (stage) => stage === 'source'
+        ? [{ unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'fail', findings: [src] }]
+        : rendered(PR_CONFIGS),
+    });
+    a.renderedExceptionRules = () => true;
+    const r = await go(root, a);
+    expect(r.suppressions).toEqual([]);
+    expect(r.findings).toHaveLength(1);
+  });
+
+  it('a finding with its own suppression keeps it', async () => {
+    const root = await repo(buttonWith({}));
+    const own = axe('default', LIGHT, { suppression: { marker: 'storybook a11y override', reason: 'Team: story-level override' } });
+    const r = await go(root, web(rendered(PR_CONFIGS, [own])));
+    expect(r.suppressions[0]!.suppression).toEqual({ marker: 'storybook a11y override', reason: 'Team: story-level override' });
+  });
+});
+
+describe('matched, unmatched and not-judged', () => {
+  const nightlyOnly: Ex = { configurations: ['*,high-contrast,*,*,*'] };
+
+  it('a nightly-only configuration in a pr run is not-judged, printed with why, and does not fail', async () => {
+    const r = await go(await repo(buttonWith(nightlyOnly)), web(rendered(PR_CONFIGS)));
+    expect(r.exceptions[0]).toMatchObject({ status: 'not-judged', matched: [] });
+    expect(r.exceptions[0]!.detail).toContain('nightly');
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(formatHuman(r)).toMatch(/^EXCEPT +web\/axe\/color-contrast +web Button\/default .*not-judged: .*nightly/m);
+  });
+
+  it('the same exception in a nightly run that finds it is matched', async () => {
+    const r = await go(await repo(buttonWith(nightlyOnly)), web(rendered(NIGHTLY_CONFIGS, [axe('default', HIGH)])), { tier: 'nightly' });
+    expect(r.exceptions[0]!.status).toBe('matched');
+    expect(r.evaluation.exitCode).toBe(0);
+  });
+
+  it('a nightly run that judged every selected unit and matched nothing reports web/rendered-exception-unmatched', async () => {
+    const r = await go(await repo(buttonWith(nightlyOnly)), web(rendered(NIGHTLY_CONFIGS)), { tier: 'nightly' });
+    expect(r.exceptions[0]!.status).toBe('unmatched');
+    const u = r.results.find((x) => x.unit === 'web:rendered-exception:Button/0');
+    expect(u).toMatchObject({ scope: 'web', stage: 'rendered', outcome: 'fail' });
+    expect(u!.findings[0]).toMatchObject({ rule: 'web/rendered-exception-unmatched', scope: 'web', file: SPEC, symbol: 'rendered-exceptions.0' });
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('a nightly run where a selected unit errored is not-judged', async () => {
+    const r = await go(await repo(buttonWith(nightlyOnly)), web(rendered(NIGHTLY_CONFIGS, [], { [unitId('default', HIGH)]: 'error' })), { tier: 'nightly' });
+    expect(r.exceptions[0]!.status).toBe('not-judged');
+    expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+  });
+
+  it('a listed state that matched nothing beside one that did is printed, not failing', async () => {
+    const root = await repo(buttonWith({ states: ['default', 'hover'] }));
+    const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+    expect(r.exceptions[0]).toMatchObject({ status: 'matched', unmatchedStates: ['hover'] });
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(formatHuman(r)).toMatch(/^EXCEPT .*matched 1 finding; nothing at hover/m);
+  });
+});
+
+describe('expired, refused and missing evidence (spec stage)', () => {
+  it('a past review-by is web/rendered-exception-expired, and the exception no longer applies', async () => {
+    const root = await repo(buttonWith({ reviewBy: '2026-12-21' }));
+    const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+    const spec = r.results.find((x) => x.unit === 'web:spec:rendered-exceptions');
+    expect(spec?.findings.map((f) => [f.rule, f.scope, f.stage, f.file])).toEqual([['web/rendered-exception-expired', 'web', 'spec', SPEC]]);
+    expect(r.findings.map((f) => f.rule).sort()).toEqual([RULE, 'web/rendered-exception-expired']);
+    expect(r.exceptions[0]!.status).toBe('expired');
+  });
+
+  it('review-by today still applies', async () => {
+    const r = await go(await repo(buttonWith({ reviewBy: TODAY })), web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+    expect(r.exceptions[0]!.status).toBe('matched');
+  });
+
+  it('a rule the adapter does not allow is web/rendered-exception-rule, and never applies', async () => {
+    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [axe('default', LIGHT)]), null));
+    expect(r.findings.map((f) => f.rule).sort()).toEqual([RULE, 'web/rendered-exception-rule']);
+    expect(r.exceptions[0]!.status).toBe('refused');
+  });
+
+  it('a repo path as evidence must exist: web/rendered-exception-evidence', async () => {
+    const root = await repo(buttonWith({ evidence: ['docs/evidence/missing.txt'] }));
+    const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+    expect(r.findings.map((f) => f.rule)).toEqual(['web/rendered-exception-evidence']);
+    const ok = await go(await repo(buttonWith({ evidence: ['docs/evidence/card.txt'] }), { 'docs/evidence/card.txt': 'test input\n' }), web(rendered(PR_CONFIGS)));
+    expect(ok.findings).toEqual([]);
+  });
+});
+
+describe('the exception and the baseline', () => {
+  it('a finding both baselined and excepted is suppressed, and --update-baseline then removes its entry', async () => {
+    const f = axe('default', LIGHT);
+    const before = await repo(BUTTON);
+    const first = await go(before, web(rendered(PR_CONFIGS, [f])));
+    const root = await repo(buttonWith({}));
+    await saveBaseline(root, withAccepted({ version: 1, entries: [] }, first.findings, 'Jane Doe: legacy, wave 3', '2026-12-01'));
+    const r = await go(root, web(rendered(PR_CONFIGS, [f])));
+    expect(r.findings).toEqual([]);
+    expect(r.suppressions.map((s) => s.id)).toEqual([first.findings[0]!.id]);
+    const removed = await updateBaseline(root, r);
+    expect(removed.map((e) => e.id)).toEqual([first.findings[0]!.id]);
+    expect((await loadBaseline(root)).entries).toEqual([]);
+  });
+
+  it('a rendered-exception finding can never be accepted or stored in the baseline', async () => {
+    const r = await go(await repo(buttonWith({ reviewBy: '2026-01-01' })), web(rendered(PR_CONFIGS)));
+    const expired = r.findings.find((f) => f.rule === 'web/rendered-exception-expired') as FingerprintedFinding;
+    expect(expired).toBeDefined();
+    expect(() => withAccepted({ version: 1, entries: [] }, [expired], 'Jane Doe: later', TODAY)).toThrow(BaselineError);
+    const entry = {
+      id: expired.id, scope: 'web', stage: 'spec', identity: expired.identity, message: expired.message, reason: 'Jane Doe: later', added: TODAY,
+    };
+    expect(() => parseBaseline(JSON.stringify({ version: 1, entries: [entry] }))).toThrow(BaselineError);
+  });
+
+  it('--accept refuses a rendered-exception finding of the last run', async () => {
+    const root = await repo(buttonWith({ reviewBy: '2026-01-01' }));
+    const r = await go(root, web(rendered(PR_CONFIGS)), {}, { readOnly: false });
+    const expired = r.findings.find((f) => f.rule === 'web/rendered-exception-expired')!;
+    await expect(acceptFinding(root, expired.id, 'Jane Doe: later', TODAY, async () => 'izzy-ds')).rejects.toThrow(CheckUsageError);
+    expect((await loadBaseline(root)).entries).toEqual([]);
+  });
+
+  it("a baseline entry can't mark a rendered-exception finding as baselined", async () => {
+    // the entry is refused when the file is read, so a hand-written one stops the run instead of passing it
+    const r = await go(await repo(buttonWith({ reviewBy: '2026-01-01' })), web(rendered(PR_CONFIGS)));
+    expect(r.findings.find((f) => f.rule === 'web/rendered-exception-expired')?.baselined).toBe(false);
+  });
+});
+
+describe('reports', () => {
+  it('the text report names the exception on the SUPPRESS line and counts suppressions by exception', async () => {
+    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
+    const text = formatHuman(r);
+    expect(text).toMatch(/^SUPPRESS +web\/axe\/color-contrast .*IZZY \(2026-12-22\).*exception rendered-exceptions\[0\] in specs\/components\/button\.md; evidence https:\/\/github\.com\/IZZY-Agency\/izzy-ds\/issues\/160/m);
+    expect(text).toMatch(/^EXCEPT +web\/axe\/color-contrast +web Button\/default .*matched 1 finding/m);
+    expect(text).toContain('1 suppressed (1 by exception)');
+  });
+
+  it('the JSON report stays version 1 and carries exceptions', async () => {
+    const r = await go(await repo(buttonWith({})), web(rendered(PR_CONFIGS)));
+    const json = JSON.parse(JSON.stringify(r)) as Record<string, unknown>;
+    expect(json['version']).toBe(1);
+    expect(json['exceptions']).toEqual([expect.objectContaining({ status: 'not-judged' })]);
+  });
+});

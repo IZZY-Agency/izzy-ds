@@ -51,6 +51,9 @@ import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
+import {
+  applyExceptions, exceptionSpecUnits, exceptionsOf, isExceptionRule, notJudgedBecause, standing, unmatchedUnit, type ExceptionReport, type InForce,
+} from './rendered-exceptions.js';
 import { ToolRefusals } from './tool-refusals.js';
 import {
   builtPlatforms, offHostUnit, PLATFORM_ORDER, prepareAdapters, selectedPlatforms, type PreparedAdapter, type SelectedCoreCheckContext,
@@ -72,7 +75,11 @@ export interface RunCheckExtras {
   host?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
   env?: NodeJS.ProcessEnv;
+  // today's UTC date, YYYY-MM-DD: when a spec's rendered exception is past its review-by date
+  today?: () => string;
 }
+
+const todayUTC = (): string => new Date().toISOString().slice(0, 10);
 
 export const LAST_REPORT_PATH = '.izzy-ds/cache/last-report.json';
 
@@ -138,10 +145,12 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     results.push(errorUnit('core:baseline', 'core', 'freshness', messageOf(err)));
   }
   const readOnly = extras.readOnly ?? false;
+  const today = (extras.today ?? todayUTC)();
   const done = (state: {
     config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage; specced?: Partial<Record<Platform, string[]>>;
+    specs?: Spec[]; rules?: ExceptionRules;
   }): Promise<CheckRun> =>
-    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state }).then((report) => ({ report, packageDir: state.config?.packageDir ?? null }));
+    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, today, ...state }).then((report) => ({ report, packageDir: state.config?.packageDir ?? null }));
   if (config === null) return done({ config, selection: [], unrun: [] });
 
   // this run's own object: what a core check and an adapter verify once per run is keyed on it (CoreCheckContext.run)
@@ -238,6 +247,9 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       }
     }
   }
+  // 5a. The spec stage's judgement of every rendered exception (rendered-exceptions.ts): expired, refused, missing evidence.
+  const rules: ExceptionRules = new Map(ready.map((pa) => [pa.platform, pa.adapter.renderedExceptionRules]));
+  if (has('spec')) results.push(...(await exceptionSpecUnits({ root, specs, platforms: selection, today, rules })));
   // 5b. Copy integrity where the freshness stage didn't report it: before the adapters, whatever their targets (copy-integrity.ts).
   if (!has('freshness')) results.push(...(await copyIntegrityUnits(root, config, selection, run)));
 
@@ -282,7 +294,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     else if (unresolved.includes(p) && CLOSURE_PLATFORMS.includes(p)) unrun.push(`${p}:spec`);
   }
   if (!specInputsRead) for (const s of SCOPE_ORDER) unrun.push(`${s}:spec`);
-  return done({ config, selection, unrun, ...(rendered ? { rendered, specced } : {}) });
+  return done({ config, selection, unrun, specs, rules, ...(rendered ? { rendered, specced } : {}) });
 }
 
 // The registry root is resolved inside the repo first, so a consumer's `.izzy-ds/home` symlinked elsewhere is refused
@@ -368,6 +380,9 @@ function sharedIdDetail(f: Finding, identity: FindingIdentity, id: string, n: nu
   return `${n} findings have the same id ${id} (${f.rule}${where}); the adapter must tell them apart, a rendered finding by a distinct render.element`;
 }
 
+// each ready platform's Adapter.renderedExceptionRules (undefined: it allows none); a platform not ready isn't a key
+type ExceptionRules = ReadonlyMap<Platform, ((rule: string) => boolean) | undefined>;
+
 type RenderedCoverage = Pick<Coverage, 'affected'> & { cached: Partial<Record<Platform, string[]>> };
 
 interface FinishInput {
@@ -382,17 +397,64 @@ interface FinishInput {
   specced?: Partial<Record<Platform, string[]>>; // with `rendered`: the components with a spec on each platform
   env: NodeJS.ProcessEnv;
   readOnly: boolean;
+  today: string; // YYYY-MM-DD
+  specs?: Spec[]; // the loaded specs: their rendered exceptions
+  rules?: ExceptionRules;
+}
+
+/**
+ * Whether platform `p`'s platform-wide rendered work all ran: every rendered unit there that isn't a spec'd component's
+ * own or a coverage unit (routes, aggregate checks, spec-less gallery entries) passed or failed, and there is at least
+ * one rendered unit. A component unit beside a platform-wide gap proves nothing.
+ */
+function platformWideRan(results: readonly CheckUnitResult[], p: Platform, specced: ReadonlySet<string>): boolean {
+  const at = results.filter((r) => r.scope === p && r.stage === 'rendered');
+  const platformWide = at.filter((r) => {
+    if (r.unit.startsWith(`${p}:coverage:`)) return false;
+    const u = parseRenderedUnitId(r.unit);
+    return u === null || u.platform !== p || !specced.has(u.component);
+  });
+  return at.length > 0 && platformWide.every(ran);
 }
 
 // 8–10: fingerprint, apply the baseline, evaluate, record what ran completely, and write the last report.
 async function finish(input: FinishInput): Promise<CheckReport> {
   const { opts, stages, config, selection } = input;
   const { tier, scope } = opts;
+  const has = (s: Stage) => stages.includes(s);
+
+  // Rendered exceptions (rendered-exceptions.ts), before any id is taken: a covered finding gets the exception as its
+  // suppression (a rendered id never includes one), and an exception a nightly run shows stale adds its failing unit.
+  const exceptions = exceptionsOf(input.specs ?? [], selection);
+  const rules = input.rules ?? new Map();
+  const standings = new Map(exceptions.map((x) => {
+    const p = x.exception.platform;
+    const st = standing(x.exception, input.today, rules.get(p));
+    return [x, st === 'expired' || rules.has(p) ? st : ('not-ready' as const)];
+  }));
+  const inForce = exceptions.filter((x) => standings.get(x) === 'in-force');
+  const applied = applyExceptions(input.results, inForce);
+  const fully = new Set<Platform>();
+  if (input.specced) {
+    for (const p of PLATFORM_ORDER) {
+      if (!input.unrun.includes(`${p}:rendered`) && platformWideRan(applied.results, p, new Set(input.specced[p] ?? []))) fully.add(p);
+    }
+  }
+  const judge = { tier, renderedRan: has('rendered'), results: applied.results, fully };
+  const notJudged = new Map<InForce, string>();
+  const stale: CheckUnitResult[] = [];
+  for (const x of inForce) {
+    if (applied.taken.get(x)!.length > 0) continue;
+    const why = notJudgedBecause(x, judge);
+    if (why === null) stale.push(unmatchedUnit(x));
+    else notJudged.set(x, why);
+  }
+  const allResults = [...applied.results, ...stale];
 
   // Every original finding is fingerprinted first: before suppressions move out, so a suppression gaining a reason
   // never shifts another finding's occurrence index; and before the rules below drop any, so a dropped finding has the
   // id its baseline entry carries, and a kept one keeps the id it has once the dropping adapter is fixed.
-  const ids = fingerprintAll(input.results.flatMap((r) => r.findings));
+  const ids = fingerprintAll(allResults.flatMap((r) => r.findings));
   const idOf = (f: Finding) => ids.get(f)!.id;
 
   // A unit whose findings are dropped becomes an error. Each dropped finding existed: its id is withheld (pruning
@@ -408,7 +470,7 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   };
 
   // A finding path that isn't repo-relative POSIX is never stored: its unit becomes an error.
-  const checked = input.results.map((r) => {
+  const checked = allResults.map((r) => {
     const bad = r.findings.find((f) => f.file !== undefined && !isRepoPath(f.file));
     return bad ? dropped(r, `finding path is not repo-relative POSIX: ${bad.file}`) : r;
   });
@@ -428,7 +490,8 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     let copy = copies.get(f);
     if (copy === undefined) {
       const { id, identity } = ids.get(f)!;
-      copy = { ...f, id, identity, baselined: accepted.has(id) };
+      // the kit's own findings about rendered exceptions are never baselined, whatever the file holds
+      copy = { ...f, id, identity, baselined: accepted.has(id) && !isExceptionRule(f.rule) };
       if (f.suppression !== undefined && (f.suppression.reason?.trim() ?? '') === '') copy.message = `suppressed without a reason: ${f.message}`;
       copies.set(f, copy);
     }
@@ -440,7 +503,6 @@ async function finish(input: FinishInput): Promise<CheckReport> {
 
   // Active scopes: core when a core stage ran; every selected platform outside edit when an adapter stage ran; every
   // scope with a unit. A platform outside opts.platforms never is.
-  const has = (s: Stage) => stages.includes(s);
   const active = new Set<Scope>();
   if (has('freshness') || has('spec')) active.add('core');
   if (tier !== 'edit' && (has('source') || has('rendered'))) for (const p of selection) active.add(p);
@@ -471,20 +533,32 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   if (tier !== 'edit' && has('rendered') && input.specced) {
     for (const p of PLATFORM_ORDER) {
       if (!active.has(p) || unrun.has(`${p}:rendered`)) continue;
-      const specced = new Set(input.specced[p] ?? []);
-      const at = results.filter((r) => r.scope === p && r.stage === 'rendered');
-      const platformWide = at.filter((r) => {
-        if (r.unit.startsWith(`${p}:coverage:`)) return false;
-        const u = parseRenderedUnitId(r.unit);
-        return u === null || u.platform !== p || !specced.has(u.component);
-      });
-      if (at.length > 0 && platformWide.every(ran)) renderedComplete.push(p);
+      if (platformWideRan(results, p, new Set(input.specced[p] ?? []))) renderedComplete.push(p);
     }
   }
 
+  const exceptionReports: ExceptionReport[] = exceptions.map((x) => {
+    const { platform, rule, states } = x.exception;
+    const base = { file: x.spec.file, index: x.index, component: x.spec.name, platform, rule, states: [...states] };
+    const st = standings.get(x)!;
+    const taken = applied.taken.get(x) ?? [];
+    const matched = taken.map(idOf).sort(compare);
+    if (st === 'expired') return { ...base, status: 'expired', detail: `its review-by date ${x.exception.reviewBy} is past; it no longer applies`, matched, unmatchedStates: [] };
+    if (st === 'refused') return { ...base, status: 'refused', detail: `izzy-ds lets no exception cover ${rule} on ${platform}; it never applies`, matched, unmatchedStates: [] };
+    if (st === 'not-ready') return { ...base, status: 'not-judged', detail: `${platform} isn't ready in this run`, matched, unmatchedStates: [] };
+    if (taken.length > 0) {
+      const unmatchedStates = states.filter((s) => !taken.some((f) => f.render?.state === s));
+      const n = `matched ${taken.length} finding${taken.length === 1 ? '' : 's'}`;
+      return { ...base, status: 'matched', detail: unmatchedStates.length > 0 ? `${n}; nothing at ${unmatchedStates.join(', ')}` : n, matched, unmatchedStates };
+    }
+    const why = notJudged.get(x);
+    if (why !== undefined) return { ...base, status: 'not-judged', detail: why, matched, unmatchedStates: [] };
+    return { ...base, status: 'unmatched', detail: 'matched nothing in a nightly run that rendered every unit it selects', matched, unmatchedStates: [] };
+  });
+
   const report: CheckReport = {
     version: 1, tier, stages, scope, results, findings, suppressions, evaluation, coverage: buildCoverage(results, stages, input.rendered), complete,
-    renderedComplete, withheld: [...withheld].sort(compare),
+    renderedComplete, withheld: [...withheld].sort(compare), exceptions: exceptionReports,
   };
   if (!input.readOnly) await writeFileSafe(opts.root, LAST_REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
   return report;
