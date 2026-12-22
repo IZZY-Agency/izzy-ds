@@ -1,0 +1,4 @@
+# izzy-ds:begin izzy-ds-ios
+.izzy-ds/ios/tools/.build/
+.izzy-ds/ios/IzzyDSTestKit/.build/
+# izzy-ds:end izzy-ds-ios

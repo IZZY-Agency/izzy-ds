@@ -1,0 +1,73 @@
+import XCTest
+
+/// One element of `app.snapshot()`'s tree. A snapshot carries no accessibility traits
+/// (`XCUIElementAttributes.h`), so button-trait elements are known by the `.button` type XCUITest reports.
+public struct ElementInfo: Sendable, Equatable {
+    public let elementType: XCUIElement.ElementType
+    public let identifier: String
+    public let label: String
+    public let frame: CGRect
+    /// True when an ancestor is a stock system control whose hit area the system manages.
+    public let inSystemControl: Bool
+
+    public init(elementType: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, inSystemControl: Bool) {
+        self.elementType = elementType
+        self.identifier = identifier
+        self.label = label
+        self.frame = frame
+        self.inSystemControl = inSystemControl
+    }
+}
+
+/// The controls whose visible frame is smaller than the hit region the system gives them.
+let systemControlTypes: Set<XCUIElement.ElementType> = [
+    .switch, .toggle, .slider, .stepper, .segmentedControl, .picker, .pickerWheel, .datePicker,
+]
+
+/// Depth-first flatten of a snapshot tree, root first, marking the descendants of system controls.
+@MainActor
+public func elementInfos(_ root: any XCUIElementSnapshot) -> [ElementInfo] {
+    var out: [ElementInfo] = []
+    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool) {
+        out.append(ElementInfo(
+            elementType: node.elementType,
+            identifier: node.identifier,
+            label: node.label,
+            frame: node.frame,
+            inSystemControl: inSystemControl
+        ))
+        let below = inSystemControl || systemControlTypes.contains(node.elementType)
+        for child in node.children {
+            visit(child, inSystemControl: below)
+        }
+    }
+    visit(root, inSystemControl: false)
+    return out
+}
+
+/// How an element is named in an issue: its identifier, else `<type>:<label>`.
+func elementName(identifier: String, type: XCUIElement.ElementType, label: String) -> String {
+    identifier.isEmpty ? "\(typeName(type)):\(label)" : identifier
+}
+
+/// The `XCUIElementType` case name (`XCUIElementTypes.h`, Xcode 27.0), else `type-<rawValue>`.
+func typeName(_ type: XCUIElement.ElementType) -> String {
+    typeNames[type.rawValue] ?? "type-\(type.rawValue)"
+}
+
+private let typeNames: [UInt: String] = [
+    0: "any", 1: "other", 2: "application", 3: "group", 4: "window", 5: "sheet", 6: "drawer", 7: "alert",
+    8: "dialog", 9: "button", 10: "radioButton", 11: "radioGroup", 12: "checkBox", 13: "disclosureTriangle",
+    14: "popUpButton", 15: "comboBox", 16: "menuButton", 17: "toolbarButton", 18: "popover", 19: "keyboard",
+    20: "key", 21: "navigationBar", 22: "tabBar", 23: "tabGroup", 24: "toolbar", 25: "statusBar", 26: "table",
+    27: "tableRow", 28: "tableColumn", 29: "outline", 30: "outlineRow", 31: "browser", 32: "collectionView",
+    33: "slider", 34: "pageIndicator", 35: "progressIndicator", 36: "activityIndicator", 37: "segmentedControl",
+    38: "picker", 39: "pickerWheel", 40: "switch", 41: "toggle", 42: "link", 43: "image", 44: "icon",
+    45: "searchField", 46: "scrollView", 47: "scrollBar", 48: "staticText", 49: "textField",
+    50: "secureTextField", 51: "datePicker", 52: "textView", 53: "menu", 54: "menuItem", 55: "menuBar",
+    56: "menuBarItem", 57: "map", 58: "webView", 59: "incrementArrow", 60: "decrementArrow", 61: "timeline",
+    62: "ratingIndicator", 63: "valueIndicator", 64: "splitGroup", 65: "splitter", 66: "relevanceIndicator",
+    67: "colorWell", 68: "helpTag", 69: "matte", 70: "dockItem", 71: "ruler", 72: "rulerMarker", 73: "grid",
+    74: "levelIndicator", 75: "cell", 76: "layoutArea", 77: "layoutItem", 78: "handle", 79: "stepper",
+    80: "tab", 81: "touchBar", 82: "statusItem",
+]

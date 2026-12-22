@@ -1,0 +1,61 @@
+import Foundation
+
+/// The report the runner writes after every unit, for the TypeScript side to turn into units.
+public struct RunReport: Codable, Sendable, Equatable {
+    public let version: Int
+    public var units: [UnitReport]
+
+    public init(version: Int, units: [UnitReport]) {
+        self.version = version
+        self.units = units
+    }
+
+    /// Sorted keys, pretty-printed by Foundation, unescaped slashes, then one trailing newline.
+    public func jsonData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(self) + Data("\n".utf8)
+    }
+
+    /// Replaces the whole file atomically, so a crash mid-run keeps every finished unit.
+    public func write(to path: String) throws {
+        let url = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try jsonData().write(to: url, options: .atomic)
+    }
+}
+
+public struct UnitReport: Codable, Sendable, Equatable {
+    public let id: String
+    /// `ran` or `error`.
+    public let status: String
+    public let detail: String?
+    /// The audit types that ran for this unit, by name in bit order (`auditNames`, e.g. `contrast`, `dynamic-type`);
+    /// empty when the unit stopped before the audit. A type absent from this list was not judged for this unit:
+    /// no finding of it means nothing, e.g. `dynamic-type` at a pinned text size.
+    public let audits: [String]
+    public let issues: [Issue]
+    /// `compared`, `recorded` or `skipped`. Snapshot problems are issues whose rule starts with `ios/snapshot-`.
+    public let snapshot: String
+
+    public init(id: String, status: String, detail: String?, audits: [String], issues: [Issue], snapshot: String) {
+        self.id = id
+        self.status = status
+        self.detail = detail
+        self.audits = audits
+        self.issues = issues
+        self.snapshot = snapshot
+    }
+}
+
+public struct Issue: Codable, Sendable, Equatable {
+    public let rule: String
+    public let message: String
+    public let element: String
+
+    public init(rule: String, message: String, element: String) {
+        self.rule = rule
+        self.message = message
+        self.element = element
+    }
+}
