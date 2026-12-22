@@ -27,6 +27,15 @@ them: the shared `resultJson` must produce a file that parses the way the exampl
     CI starts the adb server in its set-up (`adb start-server`), before the emulator boots. When `adb devices` has to
     start it, one unit's detail says so, once; izzy-ds never stops a server, since another tool may share it.
   - When the gallery lists nothing the check asks for, adb is not asked and the connected test is not started.
+  - The run's lists (`izzyds.components`, `izzyds.brands`) reach the device joined with `:`, not with the JVM run's `,`:
+    AGP 9.4.1 hands a runner argument over only up to its first comma. The kit's test stops on a list it can't read. An
+    empty list is left out, never passed: `am instrument` misreads an empty value and starts no test. The
+    device writes its plan from what reached it, so the stage holds the answers against what it asked for: a unit neither
+    planned nor answered is an error.
+  - A gallery entry that throws while it composes kills the app's process on the emulator, and the connected run ends
+    there: Gradle fails and every emulator unit is an error, not that entry's alone. The JVM run, which comes first, gives
+    that entry's units the exception as their `error`. An exception outside the composition (in ATF, or settings that
+    differ from the configuration's) is one unit's `error` on both engines.
   - One emulator check per checkout at a time: two Gradle builds of one checkout share the module's whole build folder
     (classes, APKs, AGP's own test output), which the kit cannot isolate; the outcome of an overlap is an error, never a
     wrong pass.

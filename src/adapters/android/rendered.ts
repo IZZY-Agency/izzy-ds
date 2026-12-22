@@ -483,15 +483,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       const jvmRecord = record;
       const p = '-Pandroid.testInstrumentationRunnerArguments.';
       // AGP 9.4.1 hands the test a runner argument only up to its first comma, so the emulator's lists are joined with
-      // ':', which no component or brand name can hold
-      const list = (names: string) => names.replaceAll(',', ':');
+      // ':', which no component or brand name can hold. An empty one is left out (the kit reads none as every one):
+      // `am instrument` misreads an empty value and starts no test, while Gradle succeeds.
+      const list = (name: string, names: string) => (names === '' ? [] : [`${p}${name}=${names.replaceAll(',', ':')}`]);
       const emuArgs = [
         ...gradle.args,
         `${options.module}:connected${variant}AndroidTest`,
         `${p}class=${GALLERY_A11Y_TEST}`,
         `${p}izzyds.tier=${tier}`,
-        `${p}izzyds.components=${list(components)}`,
-        `${p}izzyds.brands=${list(brands)}`,
+        ...list('izzyds.components', components),
+        ...list('izzyds.brands', brands),
         `${p}izzyds.run=${runId}`,
         `-Pizzyds.run=${runId}`,
         `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,

@@ -976,6 +976,17 @@ describe('runAndroidRendered', () => {
     for (const u of failed) expect(u).toMatchObject({ outcome: 'error', detail: expect.stringContaining('the emulator run neither planned it nor wrote a result for it') });
   });
 
+  it('a run of the whole gallery gives the emulator no empty argument: `am instrument` then starts no test, and Gradle succeeds', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+    await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    const emulator = f.calls.filter((c) => c.cmd.endsWith('gradlew'))[1]!.args.filter((a) => a.startsWith('-Pandroid.testInstrumentationRunnerArguments.'));
+    expect(emulator.length).toBeGreaterThan(0);
+    expect(emulator.filter((a) => a.endsWith('='))).toEqual([]);
+    expect(emulator.some((a) => a.includes('izzyds.components'))).toBe(false);
+  });
+
   it('scope.components is honoured and passed as -Pizzyds.components=Button', async () => {
     const root = project();
     const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
