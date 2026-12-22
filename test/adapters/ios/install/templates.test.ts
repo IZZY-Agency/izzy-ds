@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import {
   galleryStatesSwift, iosWorkflowYaml, IOS_WORKFLOW_PATH, projectSwiftlintYaml, toolsPackageSwift,
 } from '../../../../src/adapters/ios/install/templates.js';
+import { catalogResolveCommand } from '../../../../src/adapters/ios/catalog/gate.js';
 import { IZZY_SWIFTLINT_RULES } from '../../../../src/adapters/ios/source/swiftlint-config.js';
 import { PINNED_DEVELOPER_DIR } from '../../../../src/adapters/ios/toolchain.js';
 import { workflowHygieneProblems } from '../../../../src/lifecycle/ci/hygiene.js';
@@ -14,6 +15,15 @@ import type { PackageManager } from '../../../../src/core/seams.js';
 
 type Obj = Record<string, unknown>;
 const TIMEOUTS = { buildMinutes: 20, testMinutes: 60 };
+// test input: the options the workflow reads, a project app
+const OPTIONS = { timeouts: TIMEOUTS, project: 'ios/App.xcodeproj', catalogBuilds: [{ scheme: 'App', destination: 'generic/platform=iOS Simulator' }] };
+// #147: the String Catalog gate builds offline from this folder, which a CI checkout doesn't have
+const CATALOG_RESOLVE = 'xcodebuild -resolvePackageDependencies -project ios/App.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages';
+// #149 review 8: CI builds only what the commit pins (Xcode 27.0 fails a missing or out-of-date Package.resolved with it)
+const CI_CATALOG_RESOLVE = `${CATALOG_RESOLVE} -onlyUsePackageVersionsFromResolvedFile`;
+// #149 review 9: each resolve step says what it is for
+const TOOLS_STEP = { name: 'Resolve the pinned SwiftLint (izzy-ds tools package)', run: 'swift package --package-path .izzy-ds/ios/tools resolve' };
+const CATALOG_STEP = { name: "Check out the app's pinned Swift packages for the String Catalog check", run: CI_CATALOG_RESOLVE };
 
 describe('toolsPackageSwift', () => {
   it("equals Task 5's test input, without the fixture's own test-input comment lines", () => {
@@ -55,7 +65,7 @@ describe('iosWorkflowYaml', () => {
 
   it('passes the hygiene rules and pins the Xcode', () => {
     expect(IOS_WORKFLOW_PATH).toBe('.github/workflows/izzy-ds-ios.yml');
-    const text = iosWorkflowYaml('npm', '.', TIMEOUTS);
+    const text = iosWorkflowYaml('npm', '.', OPTIONS);
     expect(workflowHygieneProblems(text)).toEqual([]);
     const doc = parse(text) as { on: Obj; permissions: Obj; jobs: { ios: Obj } };
     expect(doc.on).toEqual({ pull_request: null, push: { branches: ['main'] } });
@@ -69,13 +79,14 @@ describe('iosWorkflowYaml', () => {
   });
 
   for (const pm of ['npm', 'pnpm', 'yarn-classic', 'yarn-berry'] as PackageManager[]) {
-    it(`${pm}: the steps after checkout begin with ciInstallSteps, then resolve SwiftLint and run the check`, () => {
-      const text = iosWorkflowYaml(pm, '.', TIMEOUTS);
+    it(`${pm}: the steps after checkout begin with ciInstallSteps, then resolve SwiftLint and the catalog gate's packages, and run the check`, () => {
+      const text = iosWorkflowYaml(pm, '.', OPTIONS);
       const install = ciInstallSteps(pm, '.');
       const after = steps(text).slice(1);
       expect(after.slice(0, install.length)).toEqual(install);
       expect(after.slice(install.length)).toEqual([
-        { run: 'swift package --package-path .izzy-ds/ios/tools resolve' },
+        TOOLS_STEP,
+        CATALOG_STEP,
         { run: "./node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios" },
       ]);
       if (pm === 'pnpm') expect(text).not.toContain('npm ci');
@@ -84,15 +95,44 @@ describe('iosWorkflowYaml', () => {
   }
 
   it("packageDir 'web': installs there, resolves from the root and runs the package's izzy-ds", () => {
-    const text = iosWorkflowYaml('npm', 'web', TIMEOUTS);
+    const text = iosWorkflowYaml('npm', 'web', OPTIONS);
     const install = ciInstallSteps('npm', 'web');
     expect(install[0]).toMatchObject({ with: { 'cache-dependency-path': 'web/package-lock.json' } });
     const after = steps(text).slice(1);
     expect(after.slice(0, install.length)).toEqual(install);
-    const [swift, check] = after.slice(install.length);
-    expect(swift).toEqual({ run: 'swift package --package-path .izzy-ds/ios/tools resolve' });
+    const [swift, catalog, check] = after.slice(install.length);
+    expect(swift).toEqual(TOOLS_STEP);
+    expect(catalog).toEqual(CATALOG_STEP);
     expect(String(check!.run)).toMatch(/^\.\/web\/node_modules\/\.bin\/izzy-ds check .*--platform ios$/);
     expect(check).not.toHaveProperty('working-directory');
     expect(workflowHygieneProblems(text)).toEqual([]);
+  });
+
+  it("#147: resolves the catalog gate's packages with the very words the gate's message prints, for a project and a workspace", () => {
+    expect(catalogResolveCommand(OPTIONS)).toBe(CATALOG_RESOLVE);
+    const workspace = { ...OPTIONS, workspace: 'ios/My App.xcworkspace', catalogBuilds: [{ scheme: "My App's scheme", destination: 'generic/platform=iOS Simulator' }] };
+    const command = catalogResolveCommand(workspace);
+    expect(command).toBe("xcodebuild -resolvePackageDependencies -workspace 'ios/My App.xcworkspace' -scheme 'My App'\\''s scheme' -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages");
+    const text = iosWorkflowYaml('npm', '.', workspace);
+    // CI adds only the switch that keeps it to the committed pins
+    expect(catalogResolveCommand(workspace, { pinnedOnly: true })).toBe(`${command} -onlyUsePackageVersionsFromResolvedFile`);
+    expect(steps(text).map((s) => s.run)).toContain(`${command} -onlyUsePackageVersionsFromResolvedFile`);
+    // before the check, after the tools resolve
+    const runs = steps(text).map((s) => String(s.run ?? ''));
+    expect(runs.findIndex((r) => r.startsWith(command))).toBe(runs.findIndex((r) => r.includes(' check ')) - 1);
+    expect(workflowHygieneProblems(text)).toEqual([]);
+  });
+
+  // #149 review 7: the core workflow's rule for packageDir, for the names the iOS workflow writes
+  const refused: [string, Record<string, unknown>, string][] = [];
+  for (const [word, reason] of [['${{', 'GitHub reads it as an expression'], ['secrets.', 'the CI hygiene rules'], ['id-token', 'the CI hygiene rules']] as const) {
+    refused.push(
+      [`project with ${word}`, { project: `ios/${word}App.xcodeproj` }, `platforms.ios.options.project can't hold \`${word}\`: ${reason}`],
+      [`workspace with ${word}`, { workspace: `ios/${word}App.xcworkspace` }, `platforms.ios.options.workspace can't hold \`${word}\`: ${reason}`],
+      [`scheme with ${word}`, { workspace: 'ios/App.xcworkspace', catalogBuilds: [{ scheme: `App ${word}`, destination: 'generic/platform=iOS Simulator' }] }, `platforms.ios.options.catalogBuilds.0.scheme can't hold \`${word}\`: ${reason}`],
+    );
+  }
+  it.each(refused)('#149 review 7: refuses a %s, naming the option and the reason', (_name, over, message) => {
+    expect(() => iosWorkflowYaml('npm', '.', { ...OPTIONS, ...over })).toThrow(message);
   });
 });

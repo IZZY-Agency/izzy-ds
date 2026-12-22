@@ -23,7 +23,7 @@
     {
       "file" : "contract/ContractScreen.swift",
       "line" : 13,
-      "message" : "\"Text(name)\" shows a string that isn't localised; use String(localized:), a LocalizedStringKey or a LocalizedStringResource (spec §7.3)",
+      "message" : "\"Text(name)\" shows a string that isn't localised; use String(localized:), a LocalizedStringKey or a LocalizedStringResource (spec §7.3); name is judged by its declaration at contract/ContractScreen.swift:5, which isn't typed LocalizedStringKey or LocalizedStringResource",
       "rule" : "ios/text-unlocalized",
       "scope" : "ios",
       "snippet" : "Text(name)",

@@ -21,7 +21,14 @@ import { tempDir } from '../../../helpers/temp.js';
 import { deps, fakeXcode, tools } from '../source/support.js';
 import type { IosDeps } from '../../../../src/adapters/ios/deps.js';
 import { resolveDeveloperDir } from '../../../../src/adapters/ios/toolchain.js';
+import { catalogNext, catalogResolveCommand } from '../../../../src/adapters/ios/catalog/gate.js';
+import { iosOptionsSchema, type IosOptions } from '../../../../src/adapters/ios/options.js';
+import { shellWord } from '../../../../src/lifecycle/shell.js';
 import { entryChecker, KIT, KIT_FILES, kitPkg } from './support.js';
+
+// the options an install plan writes, from its set-platform-config step
+const OPTIONS_OF = (steps: PlanStep[]): IosOptions =>
+  iosOptionsSchema.parse((steps.find((s) => s.kind === 'set-platform-config') as { patch: { options: unknown } }).patch.options);
 
 const FIX = 'test/fixtures/ios/install';
 const INDEX = 'tokens-dist/ios/izzy-ds-ios.json';
@@ -189,8 +196,26 @@ describe('deriveIosConfig', () => {
     expect(got.next).toEqual([
       'FixtureApp.xcodeproj links "Feature" from local Swift packages by a folder reference, which izzy-ds doesn\'t read, so their files aren\'t checked: if they hold this app\'s code, add each package folder\'s `<folder>/**/*.swift` to platforms.ios.source and `<folder>/**/*.xcstrings` to platforms.ios.translations',
     ]);
-    const steps = await iosInstallSteps(ictx(root), deps(entryChecker().exec, { pkgRoot: kitPkg() }));
-    expect(steps.find((s) => s.kind === 'set-platform-config')).toMatchObject({ next: got.next });
+    const d = deps(entryChecker().exec, { pkgRoot: kitPkg() });
+    const steps = await iosInstallSteps(ictx(root), d);
+    const next = (steps.find((s) => s.kind === 'set-platform-config') as { next?: string[] }).next;
+    expect(next).toEqual([...got.next, catalogNext(await resolveDeveloperDir(OPTIONS_OF(steps), d), OPTIONS_OF(steps))]);
+  });
+
+  // #147: the String Catalog gate builds offline, so a developer's first passing check needs the packages checked out
+  it("#147: setup's next lines name the catalog gate's resolve, with this Mac's Xcode, and the CI workflow runs it", async () => {
+    const root = fixtureRepo();
+    const d = deps(entryChecker().exec, { pkgRoot: kitPkg() });
+    const steps = await iosInstallSteps(ictx(root), d);
+    const options = OPTIONS_OF(steps);
+    const developerDir = await resolveDeveloperDir(options, d);
+    const next = (steps.find((s) => s.kind === 'set-platform-config') as { next?: string[] }).next ?? [];
+    const command = `env DEVELOPER_DIR=${shellWord(developerDir)} ${catalogResolveCommand(options)}`;
+    expect(next.filter((l) => l.includes('CatalogSourcePackages'))).toEqual([catalogNext(developerDir, options)]);
+    expect(next.at(-1)).toContain(`\`${command}\``);
+    expect(command).toContain('xcodebuild -resolvePackageDependencies -project FixtureApp.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages');
+    const workflow = steps.find((s) => s.kind === 'create' && s.path === '.github/workflows/izzy-ds-ios.yml');
+    expect(workflow?.kind === 'create' ? workflow.contents : '').toContain(`run: ${catalogResolveCommand(options, { pinnedOnly: true })}\n`);
   });
 
   it('H15: a target whose Debug SDKROOT is iphonesimulator is an iOS app; macosx is not', async () => {
