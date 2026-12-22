@@ -3,7 +3,7 @@ import IzzyDSGallery
 import SwiftUI
 
 #if DEBUG
-/// The Navigation states of specs/components/navigation.md: the large title over the screen's heading.
+/// The Navigation states of specs/components/navigation.md: the bar with the contact link, the large title and the screen's heading.
 enum NavigationGallery {
     static let states: [IzzyGalleryState] = [
         IzzyGalleryState("Navigation", "default") { CapabilitiesBar() },

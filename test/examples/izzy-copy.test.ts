@@ -95,9 +95,9 @@ describe('the IZZY example copy', () => {
     });
   }
 
-  it('EmptyState is built from Button; the four components from nothing', () => {
+  it('EmptyState and Card (its iOS link) are built from Button; the other components from nothing', () => {
     const spec = (p: string) => parseSpec(readFileSync(path.join(EXAMPLE, p), 'utf8'), p);
-    expect(spec('specs/patterns/empty-state.md').builtFrom).toEqual(['Button']);
-    for (const c of ['button', 'text-field', 'card', 'navigation']) expect(spec(`specs/components/${c}.md`).builtFrom, c).toEqual([]);
+    for (const p of ['patterns/empty-state', 'components/card']) expect(spec(`specs/${p}.md`).builtFrom, p).toEqual(['Button']);
+    for (const c of ['button', 'text-field', 'navigation']) expect(spec(`specs/components/${c}.md`).builtFrom, c).toEqual([]);
   });
 });
