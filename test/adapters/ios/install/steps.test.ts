@@ -289,7 +289,24 @@ describe('deriveIosConfig', () => {
     const { exec } = tools();
     const err = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec)).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(IosInstallError);
-    expect((err as Error).message).toMatch(/App,\/.*platforms\.ios\.source/s);
+    // the project's own folder is App, (its lists are derived source first since review 2 S6, so it is the one named)
+    expect((err as Error).message).toMatch(/"App,".*platforms\.ios\.source/s);
+  });
+
+  // review 2 S6: each default glob is derived, and its folder checked, only when its list in the config is empty
+  it('a snapshots folder the glob rule refuses, beside galleries the project wrote, plans the other lists; refused when the default is needed', async () => {
+    const root = fixtureRepo();
+    const { exec } = tools();
+    const options = { ...SYNC_OPTIONS, snapshots: 'Snapshots,' }; // test input: a name ending with ,
+    const written = { level: 'observe' as const, gaps: [], source: [], generated: [], components: [], galleries: ['FixtureApp/Gallery/**'], translations: [], options };
+    const got = await deriveIosConfig(root, { role: 'both' }, written, deps(exec));
+    expect(got.patch.galleries).toBeUndefined();
+    expect(got.patch.source).toEqual(['**/*.swift']); // the project's folder is the repository's top
+    expect(got.patch.translations).toEqual(['**/*.xcstrings']);
+    expect(got.options.snapshots).toBe('Snapshots,');
+    const err = await deriveIosConfig(root, { role: 'both' }, { ...written, galleries: [] }, deps(exec)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IosInstallError);
+    expect((err as Error).message).toMatch(/"Snapshots,".*platforms\.ios\.source, galleries and translations by hand/s);
   });
 
   describe('H16: the scheme', () => {

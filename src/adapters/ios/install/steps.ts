@@ -281,17 +281,21 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
 
   const { entryFile, registryMentions } = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
   const entryDir = path.posix.dirname(entryFile);
-  const entryGlob = globLiteral(entryDir);
   // the app's code: its project's folder, and the local packages the project references outside it (review codex-1 R17)
-  const codeGlobs = [projectDir, ...localPackageDirs(pbx, projectDir, [text('testKit') ?? DEFAULT_TEST_KIT, iosDistDir(config)])].map(globLiteral);
-  const lists: Record<ListKey, string[]> = {
-    source: codeGlobs.map((g) => under(g, '**/*.swift')),
-    generated: [`${iosDistDir(config)}/**`],
-    galleries: [under(entryGlob, STATES_FILE), under(entryGlob, 'Gallery/<component>Gallery.swift'), `${globLiteral(snapshots)}/**`],
-    translations: codeGlobs.map((g) => under(g, '**/*.xcstrings')),
+  const codeGlobs = () => [projectDir, ...localPackageDirs(pbx, projectDir, [text('testKit') ?? DEFAULT_TEST_KIT, iosDistDir(config)])].map(globLiteral);
+  // each default is derived, and its folders checked by globLiteral, only for a list the config leaves empty: a folder a
+  // glob can't hold is refused only when its default is needed (review 2 S6)
+  const lists: Record<ListKey, () => string[]> = {
+    source: () => codeGlobs().map((g) => under(g, '**/*.swift')),
+    generated: () => [`${iosDistDir(config)}/**`],
+    galleries: () => {
+      const entryGlob = globLiteral(entryDir);
+      return [under(entryGlob, STATES_FILE), under(entryGlob, 'Gallery/<component>Gallery.swift'), `${globLiteral(snapshots)}/**`];
+    },
+    translations: () => codeGlobs().map((g) => under(g, '**/*.xcstrings')),
   };
   const patch: Patch = {};
-  for (const k of ['source', 'generated', 'galleries', 'translations'] as const) if ((current?.[k] ?? []).length === 0) patch[k] = lists[k];
+  for (const k of ['source', 'generated', 'galleries', 'translations'] as const) if ((current?.[k] ?? []).length === 0) patch[k] = lists[k]();
   if (!valid) {
     const merged = { ...derived, ...given };
     const check = iosOptionsSchema.safeParse(merged);
