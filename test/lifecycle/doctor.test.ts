@@ -128,6 +128,7 @@ function report(results: CheckUnitResult[], config: Config, over: Partial<CheckR
   const evaluation = evaluate(results, policiesOf(config), (f) => baselined.includes((f as FingerprintedFinding).id), { ci: false });
   return {
     version: 1,
+    exceptions: [],
     tier: 'pr',
     stages,
     scope: { all: true },
@@ -205,7 +206,8 @@ describe('runDoctor: one read-only check', () => {
         scope: { all: true },
         stages: rendered ? ['freshness', 'spec', 'source', 'rendered'] : ['freshness', 'spec', 'source'],
       });
-      expect(s.calls[0]!.extras).toMatchObject({ readOnly: true });
+      // --rendered is the one flag that allows the project's builds, the source stage's included (issue #172)
+      expect(s.calls[0]!.extras).toEqual({ readOnly: true, ...(rendered ? { builds: true } : {}), env: r.env });
     }
   });
 
@@ -906,9 +908,9 @@ describe('read-only with the real runCheck', () => {
     const src = path.join(import.meta.dirname, '../../examples/izzy');
     const root = fs.realpathSync.native(tempDir('izzy-ds-doctor-example-'));
     repos.push(root);
-    // without what builds leave there (git ignores it in this repository, but not in the copy): a developer's Gradle output is
-    // hundreds of megabytes, which took 25 s to copy and commit
-    fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro|build|\.gradle|\.kotlin)$/.test(p) });
+    // without what a used example holds and a fresh checkout does not: installs, build output, and the kit's own cache, where
+    // a file from an earlier run would hide that doctor creates it
+    fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro|build|\.gradle|\.kotlin|\.izzy-ds[\\/]cache)$/.test(p) });
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'the example (test input)');
@@ -938,6 +940,130 @@ describe('read-only with the real runCheck', () => {
     // a copy of the example, a git commit, the real check and two whole-tree digests: about 1.5 s alone, and past the
     // default 5 s when the whole suite runs beside it (the merge gate of PR #81)
   }, 30_000);
+});
+
+// Issue #172: a read-only run starts no build, so a check that needs one is not looked at: doctor says so and counts them,
+// never calls the project healthy on them, and never says the check fails because of them.
+describe('checks that need the project\'s build', () => {
+  const LINT = 'android:source:lint::app:debug';
+  const WHY = `Android Lint runs the app's Gradle build (test input); run ${STORED_CLI} check`;
+  const at = (level: string) => ({ config: configJson({ outputs: ['android'], platforms: { android: { level, source: ['app/src/**/*.kt'] } } }) });
+  const passing = [unit('core:registry', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass')];
+  const notBuilt = (u = LINT) => unit(u, 'android', 'source', 'not-run', { requires: 'build', detail: WHY });
+  const counted = (n: string) => ({ area: 'platforms', status: 'info', message: `${n} not run; run ${STORED_CLI} doctor --rendered to run them, or ${STORED_CLI} check` });
+
+  it.each(['observe', 'baseline', 'strict'])('at %s: not verified, counted, and no problem of its own', async (level) => {
+    const r = await setUp(at(level));
+    const items = await doctor(r, report([...passing, notBuilt()], r.config));
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'info', message: `${LINT}: not verified (${WHY})` },
+      counted("1 check needs the project's build and was"),
+    ]);
+    expect(problems(items)).toEqual([]);
+  });
+
+  it('two such checks are counted once, together; none gives no line', async () => {
+    const r = await setUp(at('strict'));
+    const two = await doctor(r, report([...passing, notBuilt(), notBuilt('ios:source:catalog-build')], r.config));
+    expect(two).toContainEqual(counted("2 checks need the project's build and were"));
+    const none = await doctor(r, report([...passing, unit(LINT, 'android', 'source', 'pass')], r.config));
+    expect(none.filter((i) => /needs? the project's build/.test(i.message))).toEqual([]);
+  });
+
+  it('a unit that fails beside one is still a problem, counted without it; an ordinary not-run still blocks', async () => {
+    const r = await setUp(at('strict'));
+    const failing = unit('android:source:copy:a.xml', 'android', 'source', 'fail');
+    const items = await doctor(r, report([...passing, notBuilt(), failing, unit('android:source:x', 'android', 'source', 'not-run')], r.config));
+    expect(problems(items, 'platforms').map((i) => i.message)).toEqual([`the check fails at this project's levels: 2 units fail or block; run ${STORED_CLI} check for the findings`]);
+  });
+
+  it('readiness lists it as a blocker: a level is not called ready on work nobody looked at', async () => {
+    const r = await setUp(at('baseline'));
+    const items = await doctor(r, report([...passing, notBuilt()], r.config));
+    expect(area(items, 'readiness').find((i) => i.message.startsWith('android'))!.message).toContain(`not-run: ${LINT}`);
+  });
+
+  // review 1 of #172, 7: a gap says a unit may stay undone at a level, not that anyone knows what it would find
+  it('a gap that names the unit does not make its platform ready, and the line names the command that settles it', async () => {
+    const gaps = [{ unit: LINT, reason: 'Ana: no Lint yet (test input)' }];
+    const r = await setUp({ config: configJson({ outputs: ['android'], platforms: { android: { level: 'observe', source: ['app/src/**/*.kt'], gaps } } }) });
+    await writeRepoFile(r.root, '.izzy-ds/baseline.json', JSON.stringify({ version: 1, entries: [] }));
+    const line = async (results: CheckUnitResult[]) => area(await doctor(r, report([...passing, ...results], r.config)), 'readiness').find((i) => i.message.startsWith('android'))!.message;
+    expect(await line([notBuilt()])).toBe(`android: observe → baseline not ready: not-run: ${LINT}; run ${STORED_CLI} doctor --rendered to run it`);
+    // a not-run the gap was made for, one any run reports, is still excused
+    expect(await line([unit(LINT, 'android', 'source', 'not-run', { detail: 'an older kit (test input)' })])).toBe('android: observe → baseline ready');
+  });
+
+  // review 1 of #172, 4: the engine's unit for a rendered stage it may not start
+  it('a rendered stage left out for its build is counted with the others, and is no problem', async () => {
+    const r = await setUp(at('strict'));
+    const rendered = unit('android:rendered', 'android', 'rendered', 'not-run', { requires: 'build', detail: 'a build (test input)' });
+    const items = await doctor(r, report([...passing, notBuilt(), rendered], r.config, { stages: ['freshness', 'spec', 'source', 'rendered'] }));
+    expect(items).toContainEqual({ area: 'platforms', status: 'info', message: 'android:rendered: not verified (a build (test input))' });
+    expect(items).toContainEqual(counted("2 checks need the project's build and were"));
+    expect(problems(items)).toEqual([]);
+  });
+
+  // review 1 of #172, 5: detekt could not be given the temp folder's path
+  it('a check left out for the temp folder is not verified, no failure, and not called a build', async () => {
+    const r = await setUp(at('strict'));
+    const left = unit('android:source:detekt', 'android', 'source', 'not-run', { requires: 'temp-folder', detail: 'the temp folder (test input)' });
+    const rep = report([...passing, left], r.config);
+    const items = await doctor(r, rep);
+    expect(area(items, 'platforms')).toEqual([{ area: 'platforms', status: 'info', message: 'android:source:detekt: not verified (the temp folder (test input))' }]);
+    expect(problems(items)).toEqual([]);
+    const io = fakeIO(r.root, r.env);
+    await doctorCommand({ offline: true }, io, { runCheck: stubCheck(rep).fn, adapters: [] });
+    expect(io.stdout.join('')).toMatch(/; the platforms lines above name what it did not run\n$/);
+    const gaps = [{ unit: 'android:source:detekt', reason: 'Ana: later (test input)' }];
+    const c = parseConfig(JSON.stringify(configJson({ outputs: ['android'], platforms: { android: { level: 'observe', source: ['app/src/**/*.kt'], gaps } } })));
+    expect(readiness(c, report([...passing, left], c), true, null, {}).find((x) => x.scope === 'android')!.blockers).toEqual(['not-run: android:source:detekt']);
+  });
+
+  it('the count is printed once, the last line points at it, and the exit code is 0', async () => {
+    const r = await setUp(at('strict'));
+    await trusted(r);
+    const io = fakeIO(r.root, r.env);
+    expect(await doctorCommand({ offline: true }, io, { runCheck: stubCheck(report([...passing, notBuilt()], r.config)).fn, adapters: [] })).toBe(0);
+    const lines = io.stdout.join('').trimEnd().split('\n');
+    expect(lines.at(-1)).toBe('doctor: no problems in what it looked at; the platforms lines above name what it did not run');
+    expect(lines.filter((l) => /needs? the project's build/.test(l))).toEqual([expect.stringMatching(/^info platforms: 1 check needs the project's build and was not run; run .* doctor --rendered to run them, or .* check$/)]);
+    const json = fakeIO(r.root, r.env);
+    await doctorCommand({ offline: true, json: true }, json, { runCheck: stubCheck(report([...passing, notBuilt()], r.config)).fn, adapters: [] });
+    expect((JSON.parse(json.stdout.join('')) as DoctorItem[]).filter((i) => /needs? the project's build/.test(i.message))).toHaveLength(1);
+    const all = fakeIO(r.root, r.env);
+    await doctorCommand({ offline: true }, all, { runCheck: stubCheck(report([...passing, unit(LINT, 'android', 'source', 'pass')], r.config)).fn, adapters: [] });
+    expect(all.stdout.join('')).toMatch(/^doctor: no problems$/m);
+  });
+
+  it('--help says --rendered allows every build of the project, and what doctor writes without it', () => {
+    const cmd = buildProgram().commands.find((c) => c.name() === 'doctor')!;
+    const said = cmd.options.find((o) => o.long === '--rendered')!.description;
+    expect(said).toMatch(/Android Lint/);
+    expect(said).toMatch(/String Catalog/);
+    expect(said).toMatch(/without this flag/);
+    // review 1 of #172, 10: what is guaranteed and what may remain are said apart
+    expect(said).toMatch(/doctor itself writes no config, baseline or last report/);
+    expect(said).toMatch(/run folders in \.izzy-ds\/cache\//);
+    const adopt = buildProgram().commands.find((c) => c.name() === 'adopt')!;
+    for (const flag of ['--baseline', '--level']) {
+      const text = adopt.options.find((o) => o.long === flag)!.description;
+      expect(text).toMatch(/a refusal writes no plan, baseline or last report/);
+      expect(text).toMatch(/build output and izzy-ds's run folders in \.izzy-ds\/cache\/ may remain/);
+    }
+  });
+
+  // Review 2 of #172, 3: the design's guarantee (§9.5), in every text that describes a doctor without --rendered.
+  it('every text says what a plain doctor guarantees, and that code the project supplies is outside it', () => {
+    const repo = path.resolve(import.meta.dirname, '../..');
+    const skill = 'skills/izzy-ds';
+    const files = [skill, `plugins/izzy-ds/${skill}`].flatMap((dir) => [`${dir}/SKILL.md`, `${dir}/playbooks/migration-wave.md`]);
+    const texts: Array<[string, string]> = [...files, 'docs/guides/web-w1-setup.md'].map((f) => [f, fs.readFileSync(path.join(repo, f), 'utf8')]);
+    texts.push(['doctor --help', buildProgram().commands.find((c) => c.name() === 'doctor')!.options.find((o) => o.long === '--rendered')!.description]);
+    for (const [where, text] of texts) {
+      expect.soft(text, where).toContain('izzy-ds starts no project build and writes nothing of its own into the project; code the project supplies to its own compiler (a Tailwind plugin) can still have effects');
+    }
+  });
 });
 
 // Review 1 of PR #81: doctor never says `ok` about something it did not look at.

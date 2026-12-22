@@ -1,0 +1,281 @@
+// Reasoned exceptions for rendered findings, kept in the component's spec (issue #160, design §7.5).
+//
+// A spec's `rendered-exceptions` names a platform, a rule as the check prints it, the states, the configurations and
+// the elements it covers, a reason and its evidence. Matching happens once, here, over every adapter's rendered
+// findings, before the baseline ids are taken (a rendered id never includes a suppression, so it is unchanged): a
+// matched finding gets a suppression with the exception's reason and moves to `suppressions` like a reasoned inline
+// suppression. It is reported, never hidden, and it never fails.
+//
+// Each exception gets one status per run:
+// - expired: its review-by date is past. It no longer applies (its findings fail again), and the spec stage reports
+//   `<p>/rendered-exception-expired`;
+// - refused: the platform's adapter allows no exception for that rule (Adapter.renderedExceptionRules; an adapter
+//   without it allows none). It never applies, and the spec stage reports `<p>/rendered-exception-rule`;
+// - unverified: a repo path it gives as evidence is missing (or not a regular file inside the repo). It doesn't apply,
+//   and the spec stage reports `<p>/rendered-exception-evidence`, or an error unit when the path couldn't be read;
+// - matched: it suppressed at least one finding in this run. States it lists that matched nothing are printed beside it;
+// - unmatched: it suppressed nothing, and every unit it selects was judged in this run. Only a nightly run renders
+//   every configuration of every component (rendered.ts), so only a nightly run can show that; the run reports
+//   `<p>/rendered-exception-unmatched`;
+// - not-judged: it suppressed nothing, and this run did not judge every unit it selects (a pr run, a platform-wide
+//   rendered gap, a selected state that errored or did not run). Printed with the reason, never failing.
+// None of the `<p>/rendered-exception-*` findings can be excepted (they carry no render), baselined or accepted.
+import type { RuleVerdict } from '../core/adapter.js';
+import type { RenderedException, Spec } from '../core/seams.js';
+import type { CheckUnitResult, Finding, Platform, RenderConfig, Tier } from '../core/types.js';
+import { implementationExists } from '../spec/integrity.js';
+import { parseRenderedUnitId } from './units.js';
+
+export type ExceptionRuleKind = 'unmatched' | 'expired' | 'rule' | 'evidence';
+export const exceptionRule = (p: Platform, kind: ExceptionRuleKind): string => `${p}/rendered-exception-${kind}`;
+// The kit's own findings about exceptions: never excepted, baselined or accepted (defined in baseline.ts, which
+// refuses them, so that module needs no import from here).
+export { isExceptionRule } from './baseline.js';
+
+export type ExceptionStatus = 'matched' | 'unmatched' | 'not-judged' | 'expired' | 'refused' | 'unverified';
+
+/** One exception's verdict in a run (`report.exceptions`). */
+export interface ExceptionReport {
+  file: string; // the spec
+  index: number; // its place in `rendered-exceptions`
+  component: string;
+  platform: Platform;
+  rule: string;
+  states: string[];
+  status: ExceptionStatus;
+  detail: string; // why, in words
+  matched: string[]; // ids of the findings it suppressed, sorted
+  unmatchedStates: string[]; // listed states where it suppressed nothing (status matched only)
+}
+
+/** What a matched finding's suppression carries besides its marker and reason. */
+export interface ExceptionRef {
+  file: string;
+  index: number;
+  evidence: string[];
+}
+
+export interface InForce {
+  spec: Spec;
+  index: number;
+  exception: RenderedException;
+}
+
+// The five fields of a configuration selector, in the order `check` prints them after '@'.
+const CONFIG_FIELDS = ['brand', 'appearance', 'direction', 'textSize', 'locale'] as const;
+
+/**
+ * Whether one of `e`'s selectors covers `c`. Each selector field is compared with its named RenderConfig field, literally
+ * and case-sensitively, or `*`: never through a joined string, where a comma inside an actual value (a locale `en,GB`)
+ * would shift or split the fields. A selector has five comma-free fields (the spec parser refuses any other).
+ */
+function selectsConfig(e: RenderedException, c: RenderConfig): boolean {
+  if (e.configurations === 'all') return true;
+  return e.configurations.some((sel) => {
+    const fields = sel.split(',');
+    return fields.length === CONFIG_FIELDS.length && CONFIG_FIELDS.every((k, i) => fields[i] === '*' || fields[i] === c[k]);
+  });
+}
+
+/** Whether `e` (in `spec`) covers `f`: a rendered finding of its rule, platform, component, a listed state, config and element. */
+export function covers(spec: Spec, e: RenderedException, f: Finding): boolean {
+  if (f.stage !== 'rendered' || f.render === undefined || f.scope !== e.platform || f.rule !== e.rule) return false;
+  const { component, state, config, element } = f.render;
+  if (component !== spec.name || !e.states.includes(state) || !selectsConfig(e, config)) return false;
+  return e.elements === 'all' || (element !== undefined && e.elements.includes(element));
+}
+
+/** Every exception of `specs` on `platforms`, in spec file order, then list order. */
+export function exceptionsOf(specs: readonly Spec[], platforms: readonly Platform[]): InForce[] {
+  const out: InForce[] = [];
+  for (const spec of [...specs].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))) {
+    (spec.renderedExceptions ?? []).forEach((exception, index) => {
+      if (platforms.includes(exception.platform)) out.push({ spec, index, exception });
+    });
+  }
+  return out;
+}
+
+/**
+ * An exception's standing in a run, before any finding is matched. Only `in-force` ever suppresses. In order:
+ * - expired: its review-by date is past;
+ * - refused: its platform is ready and its adapter lets no exception cover the rule;
+ * - unverified: a repo path it gives as evidence isn't a regular file inside the repo, or couldn't be read;
+ * - not-ready: its platform isn't ready in this run, so whether its rule is allowed is unknown.
+ */
+export type Standing = 'in-force' | 'expired' | 'refused' | 'unverified' | 'not-ready';
+
+export interface ValidityInput {
+  root: string;
+  exceptions: readonly InForce[]; // exceptionsOf the run's specs and selected platforms
+  today: string; // YYYY-MM-DD
+  // the rule predicate of each ready platform's adapter (undefined when it allows none); a platform not here isn't
+  // ready, so its rules are not judged
+  rules: ReadonlyMap<Platform, ((rule: string) => RuleVerdict) | undefined>;
+}
+
+/** An adapter's verdict on `rule`; one without Adapter.renderedExceptionRules allows none. */
+export function ruleVerdict(rules: ((rule: string) => RuleVerdict) | undefined, rule: string): RuleVerdict {
+  return rules === undefined ? { allowed: false, why: 'its adapter lets no exception cover any rule yet' } : rules(rule);
+}
+
+export interface Validity {
+  standings: Map<InForce, { standing: Standing; detail: string }>;
+  // `<p>:spec:rendered-exceptions` per platform with any exception: its findings for each one expired, refused or
+  // unverified
+  units: CheckUnitResult[];
+}
+
+/**
+ * Every exception's standing, judged once per run in any stage selection that applies or judges exceptions (review
+ * finding 3 of #160): the same standings decide what suppresses, and the same units report why, so a finding is
+ * emitted once whichever of the spec and rendered stages run.
+ */
+export async function judgeValidity(input: ValidityInput): Promise<Validity> {
+  const standings = new Map<InForce, { standing: Standing; detail: string }>();
+  const units: CheckUnitResult[] = [];
+  const platforms = [...new Set(input.exceptions.map((x) => x.exception.platform))];
+  for (const p of platforms) {
+    const findings: Finding[] = [];
+    for (const x of input.exceptions.filter((y) => y.exception.platform === p)) {
+      const { exception: e, spec, index } = x;
+      const at = (kind: ExceptionRuleKind, field: string, snippet: string, message: string): Finding => ({
+        rule: exceptionRule(p, kind), scope: p, stage: 'spec', file: spec.file, symbol: `rendered-exceptions.${index}.${field}`, snippet,
+        message: `${spec.name}: the ${p} exception for ${e.rule} ${message}`,
+      });
+      const expired = e.reviewBy !== undefined && e.reviewBy < input.today;
+      if (expired) {
+        findings.push(at('expired', 'review-by', e.reviewBy!, `was to be reviewed by ${e.reviewBy}; it no longer applies. Look at it again: remove it, or renew its review-by with fresh evidence`));
+      }
+      const ready = input.rules.has(p);
+      const verdict = ruleVerdict(input.rules.get(p), e.rule);
+      const refused = ready && !verdict.allowed;
+      const refusal = verdict.allowed ? '' : `: ${verdict.why}`;
+      if (refused) findings.push(at('rule', 'rule', e.rule, `names a rule izzy-ds lets no exception cover on ${p}${refusal}; it never applies`));
+      const missing: string[] = [];
+      for (const [i, ev] of e.evidence.entries()) {
+        if (ev.startsWith('https://')) continue;
+        // the rule of a spec's implementation path: it exists, as a regular file inside the repo. The kit never reads or
+        // judges what evidence says, so a file it could stat but not open changes nothing it decides.
+        let found: Awaited<ReturnType<typeof implementationExists>>;
+        try {
+          found = await implementationExists(input.root, ev);
+        } catch (err) {
+          // a read that failed for another reason than a missing file (a parent it can't enter): an error unit naming the
+          // platform and the spec entry, so the rest of the run still reports, and the exception doesn't apply
+          const why = err instanceof Error ? err.message : String(err);
+          units.push({
+            unit: `${p}:spec:rendered-exceptions:${spec.file}#${index}`, scope: p, stage: 'spec', outcome: 'error', findings: [],
+            detail: `rendered-exceptions[${index}].evidence[${i}] ${ev} couldn't be read: ${why}`,
+          });
+          missing.push(`${ev} couldn't be read`);
+          continue;
+        }
+        if (found.ok) continue;
+        missing.push(`${ev} ${found.why}`);
+        findings.push(at('evidence', `evidence.${i}`, ev, `gives evidence ${ev}, which ${found.why}; it doesn't apply until its evidence is there`));
+      }
+      const standing: Standing = expired ? 'expired' : refused ? 'refused' : missing.length > 0 ? 'unverified' : ready ? 'in-force' : 'not-ready';
+      const detail = {
+        'expired': `its review-by date ${e.reviewBy} is past; it no longer applies`,
+        'refused': `izzy-ds lets no exception cover ${e.rule} on ${p}${refusal}; it never applies`,
+        'unverified': `its evidence ${missing.join(', ')}; it doesn't apply until its evidence is there`,
+        'not-ready': `${p} isn't ready in this run`,
+        'in-force': '',
+      }[standing];
+      standings.set(x, { standing, detail });
+    }
+    units.push({ unit: `${p}:spec:rendered-exceptions`, scope: p, stage: 'spec', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
+  }
+  return { standings, units };
+}
+
+const markerOf = (x: InForce): string => `rendered-exceptions[${x.index}] in ${x.spec.file}`;
+
+/**
+ * Gives every rendered finding the first in-force exception that covers it as its suppression (one that already has a
+ * suppression of its own keeps it). Returns new units and findings where one changed (the input is not modified), and
+ * for each suppressed copy every in-force exception that covers it, in order: each of them matched it, whichever one it
+ * prints (review finding 7 of #160), so reordering overlapping entries never changes which one a nightly run calls stale.
+ */
+export function applyExceptions(results: readonly CheckUnitResult[], inForce: readonly InForce[]): {
+  results: CheckUnitResult[];
+  coveredBy: Map<Finding, InForce[]>;
+} {
+  const coveredBy = new Map<Finding, InForce[]>();
+  const out = results.map((r) => {
+    if (r.stage !== 'rendered' || r.findings.length === 0) return r;
+    let changed = false;
+    const findings = r.findings.map((f) => {
+      if (f.suppression !== undefined) return f;
+      const all = inForce.filter((c) => covers(c.spec, c.exception, f));
+      const x = all[0];
+      if (x === undefined) return f;
+      changed = true;
+      const exception: ExceptionRef = { file: x.spec.file, index: x.index, evidence: [...x.exception.evidence] };
+      const copy: Finding = { ...f, suppression: { marker: markerOf(x), reason: x.exception.reason, exception } };
+      coveredBy.set(copy, all);
+      return copy;
+    });
+    return changed ? { ...r, findings } : r;
+  });
+  return { results: out, coveredBy };
+}
+
+const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';
+
+export interface JudgeInput {
+  tier: Tier;
+  renderedRan: boolean; // the run's stages include rendered
+  results: readonly CheckUnitResult[];
+  fully: ReadonlySet<Platform>; // platforms whose platform-wide rendered work ran (no rendered gap)
+}
+
+/**
+ * Why an exception that matched nothing can't be called stale in this run, or null when every unit it selects was
+ * judged: a nightly run, the platform's rendered stage whole, and at each listed state at least one unit, every unit
+ * at a selected configuration passed or failed, and no coverage gap.
+ */
+export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
+  const { platform } = x.exception;
+  if (!input.renderedRan) return 'the rendered stage did not run';
+  if (input.tier !== 'nightly') {
+    return `a ${input.tier} run renders part of the matrix; only a nightly run renders every configuration, so only a nightly run can find an exception that matches nothing`;
+  }
+  if (!input.fully.has(platform)) return `${platform}'s rendered stage did not run in full`;
+  for (const state of x.exception.states) {
+    if (input.results.some((r) => r.unit === `${platform}:coverage:${x.spec.name}/${state}` && !ran(r))) {
+      return `${x.spec.name}/${state} has a coverage gap on ${platform}`;
+    }
+    const at = input.results.filter((r) => {
+      const u = parseRenderedUnitId(r.unit);
+      return u !== null && u.platform === platform && u.component === x.spec.name && u.state === state;
+    });
+    if (at.length === 0) return `no ${platform} unit rendered ${x.spec.name}/${state}`;
+    const bad = at.find((r) => {
+      const u = parseRenderedUnitId(r.unit)!;
+      return !ran(r) && (u.config === null || selectsConfig(x.exception, u.config));
+    });
+    if (bad !== undefined) return `${bad.unit} did not pass or fail`;
+    // A unit without a well-formed configuration proves nothing (review finding 5 of #160). One unit judged at a well-formed
+    // configuration stands for the state: an adapter leaves an error or not-run unit for every configuration it planned
+    // and didn't render (the web adapter's plannedResults), so a selected configuration with no unit isn't in the matrix.
+    if (!at.some((r) => ran(r) && parseRenderedUnitId(r.unit)!.config !== null)) return `no ${platform} unit with a well-formed configuration rendered ${x.spec.name}/${state}`;
+  }
+  return null;
+}
+
+/** The failing unit for an exception that matched nothing in a run that judged all it selects. */
+export function unmatchedUnit(x: InForce): CheckUnitResult {
+  const { platform, rule, states } = x.exception;
+  const finding: Finding = {
+    rule: exceptionRule(platform, 'unmatched'),
+    scope: platform,
+    stage: 'rendered',
+    file: x.spec.file,
+    symbol: `rendered-exceptions.${x.index}`,
+    snippet: `${platform} ${rule} ${states.join(',')}`,
+    message: `${x.spec.name}: the ${platform} exception for ${rule} at ${states.join(', ')} matched no finding in a run that rendered all it selects; remove it, or narrow it to what still fails`,
+  };
+  return { unit: `${platform}:rendered-exception:${x.spec.name}/${x.index}`, scope: platform, stage: 'rendered', outcome: 'fail', findings: [finding] };
+}

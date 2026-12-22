@@ -16,6 +16,9 @@
 // - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
 //   Kotlin file whose detekt run didn't complete), `fail` only.
 // - android:source:copy:<file>: copy.ts.
+// In a run that writes nothing into the project (AdapterContext.readOnly: `doctor`, issue #172) no Gradle build starts, so
+// the Lint invocation is `not-run` with `requires: 'build'`; detekt needs no build and judges as ever, its run folder in
+// the system temp folder.
 // A check that could not run is an `error`, never a `pass`. Reports go to a fresh folder per run, made by the run itself
 // and removed afterwards, so a report is never one an earlier run left; Lint is told to write its report there too.
 import { randomBytes } from 'node:crypto';
@@ -28,7 +31,7 @@ import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
-import { mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
@@ -95,9 +98,20 @@ function engineLabel(engine: Engine, tools: readonly ExternalTool[]): string {
   return `detekt ${tools.find((t) => t.id === 'detekt-cli' && t.engine === engine)?.version ?? engine}`;
 }
 
+/** `abs` as a tool whose working folder is the checkout is given it. On Windows it is absolute only on another drive. */
+export const fromCheckout = (realRoot: string, abs: string, impl: typeof path = path): string => impl.relative(realRoot, abs);
+
+/** Why an engine's CLI can't be given this config or this report path, or null: `:` splits --report on both engines. */
+export function detektPathProblem(engine: Engine, p: { yml: string; sarif: string }): string | null {
+  if (p.sarif.includes(':')) return `--report can't carry ${JSON.stringify(p.sarif)}: detekt splits it on ":"`;
+  return carries(engine, p.yml) ? null : `--config can't carry ${JSON.stringify(p.yml)} on detekt ${engine}: the CLI would split it`;
+}
+
 /**
- * The arguments of one detekt-cli run, one value per entry. `files`, `yml` and `sarif` are repo-relative (the run's
- * working folder is the real repo root) and each file and the config are written `./<path>`, so no value starts with
+ * The arguments of one detekt-cli run, one value per entry. `files`, `yml` and `sarif` are relative to the real repo root,
+ * the run's working folder (a read-only run's config and report lead out of it: fromCheckout), so no name in the path to
+ * the checkout itself can be one the engine splits;
+ * each file and a relative config are written `./<path>`, so no value starts with
  * `@` (JCommander reads `@file` as an argument file) and a leading space is kept. Throws for a value the engine would
  * split (see carries) and for a report path holding `:` (both engines split `--report` on it).
  */
@@ -107,11 +121,12 @@ export function detektArgs(engine: Engine, p: { cli: string; files: string[]; ym
     for (const v of values) if (!carries(engine, v)) throw new Error(`${flag} can't carry ${JSON.stringify(v)} on detekt ${engine}: the CLI would split it`);
     return values.join(join);
   };
-  if (p.sarif.includes(':')) throw new Error(`--report can't carry ${JSON.stringify(p.sarif)}: detekt splits it on ":"`);
+  const problem = detektPathProblem(engine, p);
+  if (problem !== null) throw new Error(problem);
   const args = [
     '-jar', p.cli,
     '--input', listed('--input', p.files.map((f) => `./${f}`)),
-    '--config', listed('--config', [`./${p.yml}`]),
+    '--config', path.isAbsolute(p.yml) ? p.yml : `./${p.yml}`,
     '--build-upon-default-config',
     '--disable-default-rulesets',
     '--plugins', listed('--plugins', p.plugins),
@@ -206,9 +221,9 @@ export async function sweepRuns(root: string): Promise<void> {
 /**
  * One chunk of one engine: its report's findings (with the results of the run that could not be placed) and the files its
  * analysed-files list proves, or why that list proves nothing (the findings stay: E03 of PR #123); or why the run or its
- * report proves nothing.
+ * report proves nothing; or why a read-only run left the engine out: its temp folder has a path detekt can't be given.
  */
-type Chunk = { files: string[]; findings: ToolFinding[]; lost: string[]; analysed: Set<string> | { problem: string }; list: string } | { files: string[]; problem: string };
+type Chunk = { files: string[]; findings: ToolFinding[]; lost: string[]; analysed: Set<string> | { problem: string }; list: string } | { files: string[]; problem: string } | { files: string[]; leftOut: string };
 
 /**
  * The list the kit's file listener writes (rules-core AnalysedFiles): the files each of the four kit rules was given and
@@ -301,6 +316,8 @@ class Stage {
   readonly tools: readonly ExternalTool[];
   readonly cli: string;
   readonly realRoot: string;
+  // The folder `runDir` is in: the repository's real root, or a read-only run's folder in the system temp folder.
+  readonly runBase: string;
   readonly runDir: string;
   readonly outsideRoot: string[] = [];
   readonly unresolved: string[] = [];
@@ -310,12 +327,13 @@ class Stage {
   private javaRefused: string | undefined;
   private folder: Promise<string> | undefined;
 
-  constructor(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps, cli: string, realRoot: string) {
+  constructor(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps, cli: string, realRoot: string, scratch?: string) {
     this.ctx = ctx;
     this.deps = deps;
     this.tools = deps.tools ?? ANDROID_EXTERNAL_TOOLS;
     this.cli = cli;
     this.realRoot = realRoot;
+    this.runBase = scratch ?? realRoot;
     this.runDir = `${RUNS_DIR}/${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`;
   }
 
@@ -398,8 +416,14 @@ class Stage {
 
   /** This run's folder, made once, by this run (makeRunDir); its real path. */
   runFolder(): Promise<string> {
-    this.folder ??= makeRunDir(this.ctx.root, this.runDir);
+    this.folder ??= makeRunDir(this.runBase, this.runDir);
     return this.folder;
+  }
+
+  /** A file of the run folder as detekt is given it: relative to the checkout, its working folder. */
+  private runArg(name: string): string {
+    const rel = `${this.runDir}/${name}`;
+    return this.runBase === this.realRoot ? rel : fromCheckout(this.realRoot, path.join(this.runBase, rel));
   }
 
   /**
@@ -407,7 +431,7 @@ class Stage {
    * what the run found; a later run sweeps what is left (T06).
    */
   async removeRunFolder(): Promise<void> {
-    await this.folder?.then(() => removeTreeSafe(this.ctx.root, this.runDir)).catch(() => undefined);
+    await this.folder?.then(() => removeTreeSafe(this.runBase, this.runDir)).catch(() => undefined);
   }
 
   /**
@@ -419,13 +443,13 @@ class Stage {
   async readRunFile(name: string, maxBytes: number): Promise<{ text: string } | { tooLarge: number }>;
   async readRunFile(name: string, maxBytes?: number): Promise<string | { text: string } | { tooLarge: number }> {
     const rel = `${this.runDir}/${name}`;
-    const abs = path.join(this.realRoot, rel);
+    const abs = path.join(this.runBase, rel);
     const st = await lstat(abs);
     if (!st.isFile()) throw new Error(`${rel} is ${st.isSymbolicLink() ? 'a link' : 'not a regular file'}, so it was not read`);
     const real = await realpath(abs);
     if (real !== path.join(await this.runFolder(), name)) throw new Error(`${rel} resolves to ${real}, outside the run folder, so it was not read`);
-    if (maxBytes === undefined) return readTextSafe(this.ctx.root, rel);
-    const read = await readBytesCapped(this.ctx.root, rel, maxBytes);
+    if (maxBytes === undefined) return readTextSafe(this.runBase, rel);
+    const read = await readBytesCapped(this.runBase, rel, maxBytes);
     if (read.tooLarge) return { tooLarge: read.size ?? maxBytes + 1 };
     return { text: new TextDecoder('utf-8', { fatal: true }).decode(read.bytes) };
   }
@@ -437,9 +461,9 @@ class Stage {
   async chunkYml(engine: Engine, index: number, ymlText: (list: string) => string): Promise<{ yml: string; list: string }> {
     const n = String(index).padStart(4, '0');
     const list = `${engine}-${n}.files.json`;
-    const yml = `${this.runDir}/detekt-${engine}-${n}.yml`;
-    await writeFileSafe(this.ctx.root, yml, ymlText(path.join(await this.runFolder(), list)));
-    return { yml, list };
+    const yml = `detekt-${engine}-${n}.yml`;
+    await writeFileSafe(this.runBase, `${this.runDir}/${yml}`, ymlText(path.join(await this.runFolder(), list)));
+    return { yml: this.runArg(yml), list };
   }
 
   // Runs one engine over `files` in chunks (detektChunks). Each chunk stands alone: a chunk that could not run or whose
@@ -447,9 +471,13 @@ class Stage {
   async runEngine(engine: Engine, files: string[], java: { bin: string }, ymlText: (list: string) => string): Promise<{ chunks: Chunk[]; tooLong: string[] }> {
     const label = engineLabel(engine, this.tools);
     const seconds = this.ctx.options.timeouts.detektSeconds;
+    if (this.runBase !== this.realRoot) {
+      const why = detektPathProblem(engine, { yml: this.runArg(`detekt-${engine}-0000.yml`), sarif: this.runArg(`${engine}-0000.sarif`) });
+      if (why !== null) return { chunks: [{ files, leftOut: `${label} did not check ${files.length} file(s): this run keeps detekt's files in the system temp folder, and ${why}; set TMPDIR (TEMP on Windows) to a folder whose path detekt can take, or run ${this.cli} check` }], tooLong: [] };
+    }
     const first = await this.prepare(engine);
     if ('problem' in first) return { chunks: [{ files, problem: first.problem }], tooLong: [] };
-    const yml = `${this.runDir}/detekt-${engine}-0000.yml`; // every chunk's config name has this length
+    const yml = this.runArg(`detekt-${engine}-0000.yml`); // every chunk's config name has this length
     const fixed = (prep: { cli: string; plugins: string[] }, sarif: string) => {
       try {
         return detektArgs(engine, { cli: prep.cli, files: [], yml, plugins: prep.plugins, realRoot: this.realRoot, sarif });
@@ -457,7 +485,7 @@ class Stage {
         return [prep.cli, yml, ...prep.plugins, this.realRoot, sarif]; // detektArgs throws below, for the chunk
       }
     };
-    const { chunks, tooLong } = detektChunks(files, { cmd: java.bin, fixedArgs: fixed(first, `${this.runDir}/${engine}-0000.sarif`), platform: process.platform });
+    const { chunks, tooLong } = detektChunks(files, { cmd: java.bin, fixedArgs: fixed(first, this.runArg(`${engine}-0000.sarif`)), platform: process.platform });
     const out: Chunk[] = [];
     for (const [i, chunk] of chunks.entries()) {
       const where = `${label} on ${chunk.length} file(s) from ${chunk[0]}`;
@@ -470,7 +498,7 @@ class Stage {
         out.push({ files: chunk, problem: `${where}: its config ${this.runDir}/detekt-${engine}-${String(i).padStart(4, '0')}.yml could not be written (${errorText(err)})` });
         continue;
       }
-      out.push(await this.runChunk(engine, chunk, prep, { java, ...config, where, label, seconds, sarif: `${this.runDir}/${engine}-${String(i).padStart(4, '0')}.sarif` }));
+      out.push(await this.runChunk(engine, chunk, prep, { java, ...config, where, label, seconds, sarif: `${engine}-${String(i).padStart(4, '0')}.sarif` }));
     }
     return { chunks: out, tooLong };
   }
@@ -481,7 +509,8 @@ class Stage {
     prep: { cli: string; plugins: string[] } | { problem: string },
     o: { java: { bin: string }; yml: string; list: string; where: string; label: string; seconds: number; sarif: string },
   ): Promise<Chunk> {
-    const { where, sarif } = o;
+    const { where } = o;
+    const sarif = this.runArg(o.sarif);
     if ('problem' in prep) return { files: chunk, problem: prep.problem };
     let args: string[];
     try {
@@ -496,7 +525,7 @@ class Stage {
     if (r.code !== 0 && r.code !== 2) return { files: chunk, problem: `${where} exited with ${r.code ?? 'no code'}:\n${lastLines(r.stderr)}` };
     let text: string;
     try {
-      text = await readTextSafe(this.ctx.root, sarif);
+      text = await readTextSafe(this.runBase, `${this.runDir}/${o.sarif}`);
     } catch (err) {
       return { files: chunk, problem: `${where} exited ${r.code} but wrote no report at ${sarif} (${errorText(err)})` };
     }
@@ -610,6 +639,7 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
   const v1Label = engineLabel('v1', stage.tools);
   const v2Label = engineLabel('v2', stage.tools);
   const problems: string[] = [];
+  const leftOut: string[] = [];
   // The file's unit with its findings and suppression markers: `outcome`, or by default fail with findings, else pass.
   const finish = (file: string, found: ToolFinding[], detail: string, outcome?: 'fail' | 'error') => {
     let findings: Finding[];
@@ -629,6 +659,10 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
       units.push(errorUnit(`android:source:detekt:${f}`, `this path is too long for one ${label} command line on this platform (see detektChunks); move or rename the file`));
     }
     for (const c of run.chunks) {
+      if ('leftOut' in c) {
+        leftOut.push(c.leftOut);
+        continue;
+      }
       if ('problem' in c) {
         problems.push(c.problem);
         for (const f of c.files) units.push(errorUnit(`android:source:detekt:${f}`, `${label} did not check this file: its chunk failed (see android:source:detekt)`));
@@ -673,7 +707,8 @@ async function detektUnits(stage: Stage, kotlin: string[], suppressions: Map<str
       units.push(unit(`android:source:detekt:${f}`, 'not-run', [], `neither detekt ${engineVersion(stage, 'v1')} (Kotlin 2.0.21) nor ${engineVersion(stage, 'v2')} (Kotlin 2.4.10) could parse this file`));
     });
   }
-  if (problems.length > 0) units.push(errorUnit('android:source:detekt', problems.join('\n')));
+  if (problems.length > 0) units.push(errorUnit('android:source:detekt', [...problems, ...leftOut].join('\n')));
+  else if (leftOut.length > 0) units.push({ ...unit('android:source:detekt', 'not-run', [], leftOut.join('\n')), requires: 'temp-folder' });
   return { units, done };
 }
 
@@ -703,10 +738,14 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   if (module.split(':').every((s) => s === '')) return fail(`platforms.android.options.module is ${JSON.stringify(module)}; name the app module, such as ":app"`);
   const java = await stage.javaFor();
   if ('problem' in java) return fail(java.problem);
+  const task = `${module}:lint${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
+  if (ctx.readOnly) {
+    const why = `Android Lint runs the app's Gradle build (${gradlew} ${task}), which writes into the project, and this run writes nothing there; run ${stage.cli} check`;
+    return [{ ...unit(invocation, 'not-run', [], why), requires: 'build' }];
+  }
   const report = `${stage.runDir}/${LINT_REPORT}`;
   const record = `${report}.run.json`;
   const checks = ['HardcodedText', ...(composeLints ? COMPOSE_LINTS_IDS : [])];
-  const task = `${module}:lint${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
   const args = [
     ...gradle.args,
     task,
@@ -850,11 +889,17 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
     }
   }
 
-  await sweepRuns(ctx.root);
-  const stage = new Stage(ctx, deps, await cliCommand(ctx.root, ctx.config.packageDir), await realpath(ctx.root));
+  if (!ctx.readOnly) await sweepRuns(ctx.root);
+  const cli = await cliCommand(ctx.root, ctx.config.packageDir);
+  const realRoot = await realpath(ctx.root);
+  // a read-only run's place for detekt's files, or why there is none; nothing else of such a run needs a folder
+  let noPlace: string | undefined;
+  const scratch = !ctx.readOnly || kotlin.length === 0 ? undefined : await makeScratchDir('izzy-ds-android-', realRoot).catch((err: unknown) => void (noPlace = errorText(err)));
+  const stage = new Stage(ctx, deps, cli, realRoot, scratch?.dir);
   let done = new Set<string>();
   try {
-    if (kotlin.length > 0) {
+    if (noPlace !== undefined) units.push(errorUnit('android:source:detekt', `detekt was not run: its files have no place outside the project: ${noPlace}`));
+    else if (kotlin.length > 0) {
       const detekt = await detektUnits(stage, kotlin, suppressions, kitOff);
       units.push(...detekt.units);
       done = detekt.done;
@@ -862,6 +907,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
     if (ctx.tier !== 'edit' && (xml.length > 0 || (ctx.options.composeLints && kotlin.length > 0))) units.push(...(await lintUnits(stage)));
   } finally {
     await stage.removeRunFolder();
+    await scratch?.remove();
   }
 
   for (const [f, found] of suppressions) {

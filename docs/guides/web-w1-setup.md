@@ -939,6 +939,28 @@ SUPPRESS web/stylelint/declaration-property-unit-allowed-list  src/components/Ca
 
 Without a reason, the finding fails as `suppressed without a reason: …` (exit 1).
 
+A rendered finding from axe's audit (`web/axe/<rule>`, where `<rule>` is a rule of the axe-core izzy-ds pins; a misspelt one is refused as `web/rendered-exception-rule`) can be wrong on one element, for example contrast measured against a gradient. Its exception goes in the component's spec, with a reason and evidence, never in a disable comment. With this in `specs/components/card.md`, and axe failing the card link at `Card/default` in light:
+
+```yaml
+rendered-exceptions:
+  - platform: web
+    rule: web/axe/color-contrast
+    states: [default]
+    configurations: ['*,light,*,*,*']
+    elements: ['a.card-link']
+    reason: 'IZZY (2026-12-22): axe reads the gradient behind the link; the colours measure 5.54:1'
+    evidence: [https://github.com/IZZY-Agency/izzy-ds/issues/160]
+```
+
+the check reports the finding as suppressed and names the exception. When nothing else in the run blocks, it exits 0:
+
+```text
+SUPPRESS web/axe/color-contrast  web Card/default @izzy,light,ltr,default,en a.card-link  IZZY (2026-12-22): axe reads the gradient behind the link; the colours measure 5.54:1  (exception rendered-exceptions[0] in specs/components/card.md; evidence https://github.com/IZZY-Agency/izzy-ds/issues/160)
+EXCEPT   web/axe/color-contrast  web Card/default  matched 1 finding  [rendered-exceptions[0] in specs/components/card.md]
+```
+
+The summary line then reads `1 suppressed (1 by exception)`. Every run with the spec or rendered stage prints one `EXCEPT` line per exception; a run with neither (the edit hook, `--stage source`) prints none, since it renders nothing an exception could cover. A `pr` run that renders nothing the exception covers prints it `not-judged`. Only a nightly run can show that an exception matches nothing any more: it then reports a `web/rendered-exception-unmatched` finding, which fails its unit. Like any new finding, that exits 1 at `baseline` and `strict` and is only reported (exit 0) at `observe`; see the enforcement levels, design §7.1. An expired, refused or unverified exception (missing evidence) doesn't apply, and its finding counts the same way. Every field, status and limit is in the design, §7.5 "Rendered exceptions".
+
 ### Exit codes
 
 | Exit | Meaning |
@@ -1110,7 +1132,7 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 ## Known limits
 
 - **The rendered checks need a gallery and a browser.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, looping animations and screenshots run only when `platforms.web.options.rendered` is set, a spec lists web, the gallery shows its states and Playwright's Chromium is installed; otherwise `izzy-ds check --stage rendered` reports a `NOT-RUN` unit that says which. Screenshots compare on linux only (the pinned Playwright image); record them there with `izzy-ds web update-screenshots`.
-- **`doctor` reports and fixes nothing.** `izzy-ds doctor` lists what is stale, missing or out of date and how ready each platform is for the next level; each problem names the command that fixes it. Without `--rendered` it writes nothing; with `--rendered` it runs the rendered stage as `check` does, so the project's rendered build writes its own output and izzy-ds's ignored `.izzy-ds/cache/` folder, while `doctor` itself changes no project file. A missing config is reported with the `init` command that sets the project up.
+- **`doctor` reports and fixes nothing.** `izzy-ds doctor` lists what is stale, missing or out of date and how ready each platform is for the next level; each problem names the command that fixes it. Without `--rendered` izzy-ds starts no project build and writes nothing of its own into the project; code the project supplies to its own compiler (a Tailwind plugin) can still have effects. A source check that needs a build (only Android and iOS have such checks) is listed as not verified. With `--rendered` it runs the rendered stage as `check` does, so the project's rendered build writes its own output and the stage its run folders in the ignored `.izzy-ds/cache/`, while `doctor` itself writes no config, baseline or last report. A missing config is reported with the `init` command that sets the project up.
 - **CSS-in-JS isn't checked** (spec §7.1a): styled-components, Emotion, Stitches, Linaria, goober, styled-jsx, vanilla-extract and Panda CSS. The example app uses none, and this guide doesn't cover one. If you add one, its styles are not checked, and W1 doesn't warn you.
 - **Unsupported files are errors**, not skips: `.mdx` markup, and `.sass`, `.styl` and `.sss` stylesheets. Keep them out of `source`.
 - **Tailwind.** Tailwind's default-scale classes (`p-4`, `font-semibold`) fail as `web/tailwind-off-scale`, with the token classes to use. `izzy-ds check` compiles each class with your own Tailwind and fails raw values, so utilities that carry their own value (`rounded-full`, `border`, `p-px`, `duration-150`, `transition`, `max-w-3xl`, `container`) fail too. A class string outside a class attribute, class directive or class helper (`clsx`, `cn`, `cva`, `tv`, …, or one you list in `platforms.web.options.classHelpers`), such as a constant passed to `className` later, isn't checked.

@@ -6,11 +6,11 @@ import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import type { Finding, RenderConfig } from '../../../src/core/types.js';
-import { renderedUnitId } from '../../../src/check/units.js';
+import { parseRenderedUnitId, renderedUnitId } from '../../../src/check/units.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { renderMatrix } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
-import { impeccableByUnit, planUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { impeccableByUnit, plannedResults, planUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
@@ -96,12 +96,70 @@ describe('unitResults', () => {
     expect(shot!.findings.map((f) => f.message)).toEqual([`no committed screenshot ${u.screenshot}.png; run ${CLI} web update-screenshots on linux (the pinned CI image) and commit it`]);
   });
 
+  // review finding 1 of #160: a fail unit holds only its findings, so suppressing or baselining every one of them can't
+  // hide a check that didn't run beside them
+  it('a check that did not run beside a finding is its own not-run unit; the fail unit holds only the findings', () => {
+    const XA: RenderConfig = { ...DARK_EN, locale: 'en-XA' };
+    const u = unitWith(['visual', 'axe', 'pseudo'], { id: renderedUnitId('web', 'Button', 'default', XA), config: XA });
+    const axe = [{ rule: 'color-contrast', impact: 'serious', target: 'button', help: 'test input' }];
+    const o: UnitOutcome = { id: u.id, axe, pseudo: { wired: false, hardCoded: [] }, visual: { status: 'match' } };
+    const out = unitResults(u, o, undefined, true, CLI);
+    expect(out.map((r) => [r.unit, r.outcome, r.detail, r.findings.map((f) => f.rule)])).toEqual([
+      [u.id, 'fail', undefined, ['web/axe/color-contrast']],
+      [renderedUnitId('web', 'Button', 'default', XA, 'pseudo-locale'), 'not-run', 'pseudo-locale not loaded on this page', []],
+      [renderedUnitId('web', 'Button', 'default', XA, 'screenshot'), 'pass', undefined, []],
+    ]);
+    // impeccable that didn't run beside an axe finding: its own unit too
+    const imp = unitResults(unitWith(['axe']), { id: u.id, axe }, { error: 'test input' }, true, CLI);
+    expect(imp.map((r) => [r.unit, r.outcome])).toEqual([
+      [renderedUnitId('web', 'Button', 'default', DARK_EN), 'fail'],
+      [renderedUnitId('web', 'Button', 'default', DARK_EN, 'impeccable'), 'not-run'],
+    ]);
+    // a route's sibling unit takes the route unit's id with the check
+    const route = unitWith(['axe', 'pseudo'], { id: `web:rendered:route:/x@fx,dark,ltr,default,en-XA`, route: '/x', config: XA });
+    expect(unitResults(route, { ...o, id: route.id }, undefined, true, CLI).map((r) => r.unit)).toEqual([route.id, `${route.id}#pseudo-locale`]);
+  });
+
+  it('a check that did not run with no finding beside it leaves the unit not-run, as before', () => {
+    const u = unitWith(['axe', 'pseudo']);
+    expect(unitResults(u, { id: u.id, axe: [], pseudo: { wired: false, hardCoded: [] } }, undefined, true, CLI)).toEqual([
+      { unit: u.id, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'pseudo-locale not loaded on this page' },
+    ]);
+  });
+
   it("an HTTP error is the error of each of the unit's units", () => {
     const u = unitWith(['visual', 'axe']);
     const o: UnitOutcome = { id: u.id, error: `${BASE}/x answered HTTP 404` };
     expect(unitResults(u, o, undefined, true, CLI).map((r) => [r.outcome, r.detail, r.findings])).toEqual([
       ['error', `${BASE}/x answered HTTP 404`, []],
       ['error', `${BASE}/x answered HTTP 404`, []],
+    ]);
+  });
+});
+
+// review finding 5 of #160: the ground the core's exception judgement stands on. In a nightly run, every planned
+// configuration of every entry leaves a unit; one whose render is missing is an error there, never silence.
+describe('plannedResults', () => {
+  it('at nightly, every planned (component, state, configuration) has a unit, and a missing render is an error', async () => {
+    const ctx = await ctxOf('nightly');
+    const configs = renderMatrix(HC_PROJECTION, ctx.config, 'en-XA', 'nightly');
+    const entries = [{ component: 'Button', state: 'default' }, { component: 'Button', state: 'disabled' }];
+    const { units } = planUnits(ctx, HC_PROJECTION, configs, entries, [], BASE);
+    const lost = units.find((u) => u.config.appearance === 'high-contrast' && u.state === 'disabled')!;
+    const outcomes = new Map(units.map((u) => [u.id, u === lost ? null : { id: u.id, axe: [], pseudo: { wired: true, hardCoded: [] }, motion: [], visual: { status: 'match' as const } }]));
+    const out = plannedResults(units, outcomes, () => 'test input: Playwright wrote no result for this unit', new Map(), true, CLI);
+    for (const e of entries) {
+      for (const c of configs) {
+        const at = out.filter((r) => {
+          const u = parseRenderedUnitId(r.unit);
+          return u?.component === e.component && u.state === e.state && JSON.stringify(u.config) === JSON.stringify(c);
+        });
+        expect(at.length, `${e.component}/${e.state} @${JSON.stringify(c)}`).toBeGreaterThan(0);
+      }
+    }
+    expect(out.filter((r) => r.unit.startsWith(lost.id)).map((r) => [r.outcome, r.detail])).toEqual([
+      ['error', 'test input: Playwright wrote no result for this unit'],
+      ['error', 'test input: Playwright wrote no result for this unit'],
     ]);
   });
 });

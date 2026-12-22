@@ -102,7 +102,7 @@ function coreCheck(name: string, stage: 'freshness' | 'spec', result: CheckUnitR
 function go(root: string, opts: Partial<RunCheckOptions> = {}, extras: RunCheckExtras = {}): Promise<CheckReport> {
   return runCheck(
     { root, tier: 'pr', scope: { all: true }, ...opts },
-    { readOnly: true, host: 'darwin', env: {}, ...extras, deps: { adapters: [], coreChecks: [], compat: COMPAT, ...extras.deps } },
+    { readOnly: true, builds: true, host: 'darwin', env: {}, ...extras, deps: { adapters: [], coreChecks: [], compat: COMPAT, ...extras.deps } },
   );
 }
 const units = (r: CheckReport) => r.results.map((x) => x.unit);
@@ -392,7 +392,15 @@ describe('runCheck: inputs', () => {
     });
   });
 
-  it('spec-file units belong to the spec stage: a run without it reports none', async () => {
+  it('a run of the rendered stage alone reports a dropped spec, for the platform asked for, and a strict core blocks', async () => {
+    const root = await repo({ core: { level: 'strict' } }, { 'specs/components/button.md': 'no frontmatter here\n' });
+    const r = await go(root, { stages: ['rendered'], platforms: ['web'] }, { deps: { adapters: [passing('web')] } });
+    expect(units(r).filter((u) => u.startsWith('core:spec-file:'))).toEqual(['core:spec-file:specs/components/button.md']);
+    expect(r.evaluation.newFindings.map((f) => f.rule)).toEqual(['core/spec-format']);
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('spec-file units belong to the spec and rendered stages: a run without either reports none', async () => {
     const root = await repo({}, { 'specs/components/button.md': 'no frontmatter here\n' });
     const edit = await go(root, { tier: 'edit' }, { deps: { adapters: [passing('web')] } });
     expect(units(edit).filter((u) => u.startsWith('core:spec-file:'))).toEqual([]);
@@ -613,6 +621,53 @@ describe('runCheck: complete, pruning and the last report', () => {
     const r = await go(root, {}, { readOnly: false, deps: { adapters: [web()], coreChecks: checks() } });
     expect(JSON.parse(await readTextSafe(root, LAST_REPORT_PATH))).toEqual(r);
     expect(r.findings).toHaveLength(1);
+  });
+
+  it('issue #172: a readOnly run without builds never calls the rendered stage: its unit is not-run and needs a build', async () => {
+    const root = await repo();
+    for (const opts of [{}, { stages: ['rendered'] }, { tier: 'nightly' }] satisfies Partial<RunCheckOptions>[]) {
+      const web = passing('web');
+      const r = await go(root, opts, { readOnly: true, builds: undefined, deps: { adapters: [web], coreChecks: checks() } });
+      expect(runCalls(web).filter((c) => c.stage === 'rendered')).toEqual([]);
+      expect(r.results.filter((u) => u.stage === 'rendered')).toEqual([{
+        unit: 'web:rendered', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], requires: 'build',
+        detail: expect.stringMatching(/^the rendered checks build the project, which writes into it, and this run writes nothing there; run npx izzy-ds@\S+ check$/),
+      }]);
+    }
+    const web = passing('web');
+    const r = await go(root, {}, { readOnly: true, builds: true, deps: { adapters: [web], coreChecks: checks() } });
+    expect(runCalls(web).filter((c) => c.stage === 'rendered')).toHaveLength(1);
+    expect(r.results.filter((u) => u.requires === 'build')).toEqual([]);
+  });
+
+  it('issue #172: a core check is told as well that the run writes nothing', async () => {
+    const root = await repo();
+    const seen = async (extras: RunCheckExtras): Promise<unknown[]> => {
+      const got: CoreCheckContext[] = [];
+      await go(root, {}, { ...extras, deps: { adapters: [passing('web')], coreChecks: [coreCheck('specs', 'spec', [], got)] } });
+      return got.map((c) => ('readOnly' in c ? c.readOnly : 'absent'));
+    };
+    expect(await seen({ readOnly: true, builds: undefined })).toEqual([true]);
+    expect(await seen({ readOnly: true, builds: true })).toEqual(['absent']);
+    expect(await seen({ readOnly: false })).toEqual(['absent']);
+  });
+
+  it('issue #172: a readOnly run tells every adapter context it writes nothing; builds: true, or a run that writes, does not', async () => {
+    const root = await repo();
+    const seen = async (extras: RunCheckExtras): Promise<unknown[]> => {
+      const web = passing('web');
+      const run = web.run.bind(web);
+      const flags: unknown[] = [];
+      web.run = (ctx, stage) => {
+        flags.push([stage, 'readOnly' in ctx ? ctx.readOnly : 'absent']);
+        return run(ctx, stage);
+      };
+      await go(root, {}, { ...extras, deps: { adapters: [web], coreChecks: checks() } });
+      return flags;
+    };
+    expect(await seen({ readOnly: true, builds: undefined })).toEqual([['source', true]]); // no rendered stage: the next test
+    expect(await seen({ readOnly: true, builds: true })).toEqual([['source', 'absent'], ['rendered', 'absent']]);
+    expect(await seen({ readOnly: false })).toEqual([['source', 'absent'], ['rendered', 'absent']]);
   });
 
   it('dependencies() throwing → exactly one web:dependencies error unit, even when a spec check builds the graph as Task 6 does', async () => {

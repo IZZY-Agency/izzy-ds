@@ -6,12 +6,14 @@
 // Units this module adds (stage in brackets):
 // - core:config, core:baseline, core:registry [freshness]: an input that couldn't be read (ConfigError, a packageDir
 //   spelled other than on disk included, and BaselineError propagate instead; the CLI exits 2);
-// - core:specs [spec]: loadSpecs rejected; core:spec-file:<file> [spec]: one per spec file with a format problem;
+// - core:specs [spec]: loadSpecs rejected; core:spec-file:<file> [spec]: one per spec file with a format
+//   problem, in a run with a spec or a rendered stage;
 // - core:graph [spec]: the dependency graph couldn't be built; core:<check> [its stage]: a core check threw;
 // - core:cache [rendered]: the rendered cache is ignored this run: git tracks files under it (not-run) or couldn't
 //   say whether it does (error) (cache.ts cacheUse);
 // - <p>:platform, <p>:compat, <p>:compat:<tool> [source]; <p>:source, <p>:rendered (a throw) and
-//   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment).
+//   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment);
+//   <p>:rendered in a read-only run without builds (not-run, build).
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
@@ -51,6 +53,9 @@ import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
+import {
+  applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
+} from './rendered-exceptions.js';
 import { ToolRefusals } from './tool-refusals.js';
 import {
   builtPlatforms, offHostUnit, PLATFORM_ORDER, prepareAdapters, selectedPlatforms, type PreparedAdapter, type SelectedCoreCheckContext,
@@ -67,12 +72,21 @@ export interface RunCheckDeps {
 // host defaults to process.platform, arch to process.arch, env to process.env. Host and arch are also part of every
 // rendered cache digest: renders differ by OS and architecture, so a cache restored on another host misses.
 export interface RunCheckExtras {
+  // izzy-ds itself writes nothing: no cache, no last report. The adapters then start no build of the project and write
+  // nothing into it either (AdapterContext.readOnly), and no rendered stage is called (its unit is `not-run`, with
+  // `requires: 'build'`), unless `builds` is set: the project's builds may run, and write their output and izzy-ds's run
+  // folders under .izzy-ds/cache/.
   readOnly?: boolean;
+  builds?: true;
   deps?: Partial<RunCheckDeps>;
   host?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
   env?: NodeJS.ProcessEnv;
+  // today's UTC date, YYYY-MM-DD: when a spec's rendered exception is past its review-by date
+  today?: () => string;
 }
+
+const todayUTC = (): string => new Date().toISOString().slice(0, 10);
 
 export const LAST_REPORT_PATH = '.izzy-ds/cache/last-report.json';
 
@@ -138,8 +152,11 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     results.push(errorUnit('core:baseline', 'core', 'freshness', messageOf(err)));
   }
   const readOnly = extras.readOnly ?? false;
+  const noBuilds = readOnly && extras.builds !== true;
+  const today = (extras.today ?? todayUTC)();
   const done = (state: {
     config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage; specced?: Partial<Record<Platform, string[]>>;
+    exceptions?: InForce[]; validity?: Validity;
   }): Promise<CheckRun> =>
     finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state }).then((report) => ({ report, packageDir: state.config?.packageDir ?? null }));
   if (config === null) return done({ config, selection: [], unrun: [] });
@@ -157,7 +174,9 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const loaded = await loadSpecs(root, layout.specs);
     specs = loaded.specs;
     if (loaded.problems.length > 0) specInputsRead = false;
-    if (has('spec')) results.push(...specFileUnits(loaded.problems));
+    // a run that renders says it too: a spec left out here takes its component, and its rendered exceptions, out of the
+    // rendered stage (review 2 of #160, finding 3)
+    if (has('spec') || has('rendered')) results.push(...specFileUnits(loaded.problems));
   } catch (err) {
     specInputsRead = false;
     results.push(errorUnit('core:specs', 'core', 'spec', messageOf(err)));
@@ -173,9 +192,12 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
   // A freshness-only run (doctor) prepares nothing, so it reports nothing per platform.
   let ready: PreparedAdapter[] = [];
+  let cli = '';
   if (has('spec') || has('source') || has('rendered')) {
+    cli = await cliCommand(root, config.packageDir);
     const prepared = prepareAdapters({
-      root, cli: await cliCommand(root, config.packageDir), config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
+      root, cli, config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
+      readOnly: noBuilds,
     });
     ready = prepared.ready;
     results.push(...prepared.errors);
@@ -193,10 +215,15 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
   for (const pa of ready) {
     const st = ADAPTER_STAGES.filter((s) => runsStage(pa, s));
-    if (st.length === 0) continue;
     // Off-host: none of its methods is called and its tools are never compared.
-    if (!pa.onHost) for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
-    else toRun.push({ pa, stages: st });
+    if (!pa.onHost) {
+      for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
+      continue;
+    }
+    // The rendered stage is a build: a run that may start none leaves it out here, whoever the caller is (issue #172).
+    if (noBuilds && st.includes('rendered')) results.push(notBuiltUnit(pa.platform, cli));
+    const allowed = noBuilds ? st.filter((s) => s !== 'rendered') : st;
+    if (allowed.length > 0) toRun.push({ pa, stages: allowed });
   }
   let pinned: Promise<Compat> | undefined;
   const compat = () => (pinned ??= deps.compat ? Promise.resolve(deps.compat) : loadCompat());
@@ -224,7 +251,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
 
   // 5. Core checks: freshness, then spec. A unit for a platform outside opts.platforms is dropped.
-  const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host }, run };
+  const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host }, run, ...(noBuilds ? { readOnly: true } : {}) };
   const isSelected = (r: CheckUnitResult) => opts.platforms === undefined || r.scope === 'core' || opts.platforms.includes(r.scope);
   for (const stage of CORE_STAGES) {
     if (!has(stage)) continue;
@@ -238,6 +265,13 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       }
     }
   }
+  // 5a. Every rendered exception's standing (rendered-exceptions.ts), judged once in any run with a spec or rendered
+  // stage: expired, refused, unverified evidence. Its `<p>:spec:rendered-exceptions` units report each one once, and
+  // only an exception in force is applied in finish(). An edit run (source only, the hook) neither judges nor lists them.
+  const rules: ExceptionRules = new Map(ready.map((pa) => [pa.platform, pa.adapter.renderedExceptionRules]));
+  const exceptions = has('spec') || has('rendered') ? exceptionsOf(specs, selection) : [];
+  const validity = await judgeValidity({ root, exceptions, today, rules });
+  results.push(...validity.units);
   // 5b. Copy integrity where the freshness stage didn't report it: before the adapters, whatever their targets (copy-integrity.ts).
   if (!has('freshness')) results.push(...(await copyIntegrityUnits(root, config, selection, run)));
 
@@ -282,7 +316,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     else if (unresolved.includes(p) && CLOSURE_PLATFORMS.includes(p)) unrun.push(`${p}:spec`);
   }
   if (!specInputsRead) for (const s of SCOPE_ORDER) unrun.push(`${s}:spec`);
-  return done({ config, selection, unrun, ...(rendered ? { rendered, specced } : {}) });
+  return done({ config, selection, unrun, exceptions, validity, ...(rendered ? { rendered, specced } : {}) });
 }
 
 // The registry root is resolved inside the repo first, so a consumer's `.izzy-ds/home` symlinked elsewhere is refused
@@ -352,6 +386,11 @@ export async function compareCompat(
   }
 }
 
+const notBuiltUnit = (p: Platform, cli: string): CheckUnitResult => ({
+  unit: `${p}:rendered`, scope: p, stage: 'rendered', outcome: 'not-run', findings: [], requires: 'build',
+  detail: `the rendered checks build the project, which writes into it, and this run writes nothing there; run ${cli} check`,
+});
+
 async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope): Promise<CheckUnitResult[]> {
   const p = pa.platform;
   try {
@@ -368,6 +407,9 @@ function sharedIdDetail(f: Finding, identity: FindingIdentity, id: string, n: nu
   return `${n} findings have the same id ${id} (${f.rule}${where}); the adapter must tell them apart, a rendered finding by a distinct render.element`;
 }
 
+// each ready platform's Adapter.renderedExceptionRules (undefined: it allows none); a platform not ready isn't a key
+type ExceptionRules = ReadonlyMap<Platform, Adapter['renderedExceptionRules']>;
+
 type RenderedCoverage = Pick<Coverage, 'affected'> & { cached: Partial<Record<Platform, string[]>> };
 
 interface FinishInput {
@@ -382,17 +424,43 @@ interface FinishInput {
   specced?: Partial<Record<Platform, string[]>>; // with `rendered`: the components with a spec on each platform
   env: NodeJS.ProcessEnv;
   readOnly: boolean;
+  exceptions?: InForce[]; // the run's rendered exceptions, with their standings (judgeValidity)
+  validity?: Validity;
+}
+
+/**
+ * Whether platform `p`'s platform-wide rendered work all ran: every rendered unit there that isn't a spec'd component's
+ * own or a coverage unit (routes, aggregate checks, spec-less gallery entries) passed or failed, and there is at least
+ * one rendered unit. A component unit beside a platform-wide gap proves nothing.
+ */
+function platformWideRan(results: readonly CheckUnitResult[], p: Platform, specced: ReadonlySet<string>): boolean {
+  const at = results.filter((r) => r.scope === p && r.stage === 'rendered');
+  const platformWide = at.filter((r) => {
+    if (r.unit.startsWith(`${p}:coverage:`)) return false;
+    const u = parseRenderedUnitId(r.unit);
+    return u === null || u.platform !== p || !specced.has(u.component);
+  });
+  return at.length > 0 && platformWide.every(ran);
 }
 
 // 8–10: fingerprint, apply the baseline, evaluate, record what ran completely, and write the last report.
 async function finish(input: FinishInput): Promise<CheckReport> {
   const { opts, stages, config, selection } = input;
   const { tier, scope } = opts;
+  const has = (s: Stage) => stages.includes(s);
+
+  // Rendered exceptions (rendered-exceptions.ts), before any id is taken: a covered finding gets the first exception in
+  // force that covers it as its suppression (a rendered id never includes one). Which exceptions matched, and which a
+  // nightly run shows stale, is judged below from the units that survive validation (review finding 4 of #160).
+  const exceptions = input.exceptions ?? [];
+  const standings = input.validity?.standings ?? new Map();
+  const inForce = exceptions.filter((x) => standings.get(x)?.standing === 'in-force');
+  const applied = applyExceptions(input.results, inForce);
 
   // Every original finding is fingerprinted first: before suppressions move out, so a suppression gaining a reason
   // never shifts another finding's occurrence index; and before the rules below drop any, so a dropped finding has the
   // id its baseline entry carries, and a kept one keeps the id it has once the dropping adapter is fixed.
-  const ids = fingerprintAll(input.results.flatMap((r) => r.findings));
+  const ids = new Map(fingerprintAll(applied.results.flatMap((r) => r.findings)));
   const idOf = (f: Finding) => ids.get(f)!.id;
 
   // A unit whose findings are dropped becomes an error. Each dropped finding existed: its id is withheld (pruning
@@ -408,7 +476,7 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   };
 
   // A finding path that isn't repo-relative POSIX is never stored: its unit becomes an error.
-  const checked = input.results.map((r) => {
+  const checked = applied.results.map((r) => {
     const bad = r.findings.find((f) => f.file !== undefined && !isRepoPath(f.file));
     return bad ? dropped(r, `finding path is not repo-relative POSIX: ${bad.file}`) : r;
   });
@@ -420,7 +488,31 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     if (!shared) return r;
     return dropped(r, sharedIdDetail(shared, ids.get(shared)!.identity, idOf(shared), uses.get(idOf(shared))!));
   });
-  const split = splitSuppressions(distinct);
+
+  // What each exception matched: the suppressed findings that survived validation (a dropped unit's findings match
+  // nothing), each counted for every exception in force that covers it, not only the one it prints. Coverage is
+  // judged over the same validated units, where a dropped unit is an error that proves nothing.
+  const taken = new Map<InForce, Finding[]>(inForce.map((x) => [x, []]));
+  for (const r of distinct) for (const f of r.findings) for (const x of applied.coveredBy.get(f) ?? []) taken.get(x)!.push(f);
+  const fully = new Set<Platform>();
+  if (input.specced) {
+    for (const p of PLATFORM_ORDER) {
+      if (!input.unrun.includes(`${p}:rendered`) && platformWideRan(distinct, p, new Set(input.specced[p] ?? []))) fully.add(p);
+    }
+  }
+  const judge = { tier, renderedRan: has('rendered'), results: distinct, fully };
+  const notJudged = new Map<InForce, string>();
+  const stale: CheckUnitResult[] = [];
+  for (const x of inForce) {
+    if (taken.get(x)!.length > 0) continue;
+    const why = notJudgedBecause(x, judge);
+    if (why === null) stale.push(unmatchedUnit(x));
+    else notJudged.set(x, why);
+  }
+  // a stale unit's finding is the kit's own, about one spec entry: its identity is unique, so its id is the one it
+  // would have among every finding
+  for (const [f, id] of fingerprintAll(stale.flatMap((r) => r.findings))) ids.set(f, id);
+  const split = splitSuppressions([...distinct, ...stale]);
 
   const accepted = new Set(input.baseline.entries.map((e) => e.id));
   const copies = new Map<Finding, FingerprintedFinding>();
@@ -428,7 +520,8 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     let copy = copies.get(f);
     if (copy === undefined) {
       const { id, identity } = ids.get(f)!;
-      copy = { ...f, id, identity, baselined: accepted.has(id) };
+      // the kit's own findings about rendered exceptions are never baselined, whatever the file holds
+      copy = { ...f, id, identity, baselined: accepted.has(id) && !isExceptionRule(f.rule) };
       if (f.suppression !== undefined && (f.suppression.reason?.trim() ?? '') === '') copy.message = `suppressed without a reason: ${f.message}`;
       copies.set(f, copy);
     }
@@ -440,7 +533,6 @@ async function finish(input: FinishInput): Promise<CheckReport> {
 
   // Active scopes: core when a core stage ran; every selected platform outside edit when an adapter stage ran; every
   // scope with a unit. A platform outside opts.platforms never is.
-  const has = (s: Stage) => stages.includes(s);
   const active = new Set<Scope>();
   if (has('freshness') || has('spec')) active.add('core');
   if (tier !== 'edit' && (has('source') || has('rendered'))) for (const p of selection) active.add(p);
@@ -471,20 +563,31 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   if (tier !== 'edit' && has('rendered') && input.specced) {
     for (const p of PLATFORM_ORDER) {
       if (!active.has(p) || unrun.has(`${p}:rendered`)) continue;
-      const specced = new Set(input.specced[p] ?? []);
-      const at = results.filter((r) => r.scope === p && r.stage === 'rendered');
-      const platformWide = at.filter((r) => {
-        if (r.unit.startsWith(`${p}:coverage:`)) return false;
-        const u = parseRenderedUnitId(r.unit);
-        return u === null || u.platform !== p || !specced.has(u.component);
-      });
-      if (at.length > 0 && platformWide.every(ran)) renderedComplete.push(p);
+      if (platformWideRan(results, p, new Set(input.specced[p] ?? []))) renderedComplete.push(p);
     }
   }
 
+  const exceptionReports: ExceptionReport[] = exceptions.map((x) => {
+    const { platform, rule, states } = x.exception;
+    const base = { file: x.spec.file, index: x.index, component: x.spec.name, platform, rule, states: [...states] };
+    const { standing: st, detail } = standings.get(x)!;
+    const found = taken.get(x) ?? [];
+    const matched = found.map(idOf).sort(compare);
+    if (st === 'expired' || st === 'refused' || st === 'unverified') return { ...base, status: st, detail, matched, unmatchedStates: [] };
+    if (st === 'not-ready') return { ...base, status: 'not-judged', detail, matched, unmatchedStates: [] };
+    if (found.length > 0) {
+      const unmatchedStates = states.filter((s) => !found.some((f) => f.render?.state === s));
+      const n = `matched ${found.length} finding${found.length === 1 ? '' : 's'}`;
+      return { ...base, status: 'matched', detail: unmatchedStates.length > 0 ? `${n}; nothing at ${unmatchedStates.join(', ')}` : n, matched, unmatchedStates };
+    }
+    const why = notJudged.get(x);
+    if (why !== undefined) return { ...base, status: 'not-judged', detail: why, matched, unmatchedStates: [] };
+    return { ...base, status: 'unmatched', detail: 'matched nothing in a nightly run that rendered every unit it selects', matched, unmatchedStates: [] };
+  });
+
   const report: CheckReport = {
     version: 1, tier, stages, scope, results, findings, suppressions, evaluation, coverage: buildCoverage(results, stages, input.rendered), complete,
-    renderedComplete, withheld: [...withheld].sort(compare),
+    renderedComplete, withheld: [...withheld].sort(compare), exceptions: exceptionReports,
   };
   if (!input.readOnly) await writeFileSafe(opts.root, LAST_REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
   return report;

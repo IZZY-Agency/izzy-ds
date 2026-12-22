@@ -58,6 +58,12 @@ export interface FormatOptions {
   text?: Text;
 }
 
+// ' (M by exception)' when the run had any rendered exception; '' otherwise, so a run without one reads as before
+function byException(report: CheckReport): string {
+  if ((report.exceptions ?? []).length === 0) return '';
+  return ` (${report.suppressions.filter((f) => f.suppression?.exception !== undefined).length} by exception)`;
+}
+
 export function formatHuman(report: CheckReport, run: FormatOptions = {}): string {
   const ev = report.evaluation;
   const coreOnly = run.platforms !== undefined && run.platforms.length === 0 ? ' · core only' : '';
@@ -74,7 +80,17 @@ export function formatHuman(report: CheckReport, run: FormatOptions = {}): strin
   for (const f of ev.observed) lines.push(findingLine('OBSERVE', f, text));
   for (const f of report.suppressions) {
     const reason = f.suppression?.reason;
-    lines.push(`${tag('SUPPRESS')}${escapeControls(f.rule)}  ${location(f)}  ${reason ? escapeControls(reason) : '-'}`);
+    const ex = f.suppression?.exception;
+    // a spec's rendered exception names itself and its evidence (issue #160): suppressed, never hidden
+    const by = ex ? `  (exception ${escapeControls(f.suppression!.marker)}; evidence ${escapeControls(ex.evidence.join(', '))})` : '';
+    lines.push(`${tag('SUPPRESS')}${escapeControls(f.rule)}  ${location(f)}  ${reason ? escapeControls(reason) : '-'}${by}`);
+  }
+  // every rendered exception of the run, with its status: matched, unmatched, not-judged (and why), expired, refused
+  const exceptions = report.exceptions ?? [];
+  for (const e of exceptions) {
+    const where = `${e.platform} ${e.component}/${e.states.join(',')}`;
+    const verdict = e.status === 'matched' ? e.detail : `${e.status}: ${e.detail}`;
+    lines.push(`${tag('EXCEPT')}${escapeControls(e.rule)}  ${escapeControls(where)}  ${escapeControls(verdict)}  [rendered-exceptions[${e.index}] in ${escapeControls(e.file)}]`);
   }
 
   for (const p of PLATFORM_ORDER) {
@@ -97,7 +113,7 @@ export function formatHuman(report: CheckReport, run: FormatOptions = {}): strin
   const baselined = report.findings.filter((f) => f.baselined).length;
   lines.push(
     `${ev.newFindings.length} new · ${baselined} baselined · ${ev.observed.length} observed · ` +
-      `${report.suppressions.length} suppressed · ${ev.errors.length} errors · ` +
+      `${report.suppressions.length} suppressed${byException(report)} · ${ev.errors.length} errors · ` +
       `${notRun.size} not-run (${ev.blockingNotRun.length} blocking) · ` +
       `${ev.skippedLocally.length} ci-only → exit ${ev.exitCode}`,
   );

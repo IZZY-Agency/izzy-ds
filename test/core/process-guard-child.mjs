@@ -12,9 +12,11 @@
 // With `reap` (round 3, CI) it tracks a stubborn child (grace 300) and a quick one (grace 0), both ended by SIGKILL, and
 // wraps process.kill: when the guard re-raises the signal on itself, it prints `{ stubborn, quick }`, each one's ps state at
 // that moment ('' once reaped, Z for a zombie, which only this process could reap), and the signal then ends it.
-// Usage: node process-guard-child.mjs <dir> [late|reap]
+// With `scratch` (issue #172) it makes a scratch folder (makeScratchDir; `<dir>` is its TMPDIR), writes a file into it,
+// starts one quick child (grace 0) when a third argument `child` asks for it, and prints `{ folder }` (and `quick`).
+// Usage: node process-guard-child.mjs <dir> [late|reap|scratch [child]]
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -46,7 +48,14 @@ const stateOf = (pid) => {
     return ''; // no such process
   }
 };
-if (process.argv[3] === 'reap') {
+if (process.argv[3] === 'scratch') {
+  const { makeScratchDir } = await import(pathToFileURL(path.join(repo, 'src/core/safe-fs.ts')).href);
+  process.env.TMPDIR = dir;
+  const { dir: folder } = await makeScratchDir('izzy-ds-guard-', repo);
+  writeFileSync(path.join(folder, 'config.yml'), 'x'); // test input
+  process.stdout.write(`${JSON.stringify({ folder, ...(process.argv[4] === 'child' ? { quick: start(stubborn, 0) } : {}) })}\n`);
+  setInterval(() => {}, 1000);
+} else if (process.argv[3] === 'reap') {
   const pids = { stubborn: start(stubborn, 300), quick: start(stubborn, 0) };
   // The guard re-raises with process.kill(process.pid, signal): wrapped here, so the moment of the re-raise is seen
   // without a listener of its own (which would make the guard re-raise at once, the process living on).

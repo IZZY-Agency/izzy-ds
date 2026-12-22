@@ -144,6 +144,7 @@ function report(config: Config, results: CheckUnitResult[], over: Partial<CheckR
   const stages = over.stages ?? (['freshness', 'spec', 'source'] as Stage[]);
   return {
     version: 1,
+    exceptions: [],
     tier: 'pr',
     stages,
     scope: { all: true },
@@ -212,8 +213,9 @@ describe('adopt --baseline', { timeout: SLOW }, () => {
       { scope: 'core', from: 'observe', to: 'baseline', reason: REASON, date: DATE },
       { scope: 'web', from: 'observe', to: 'baseline', reason: REASON, date: DATE },
     ]);
-    // the whole check, rendered stage included, read-only
-    expect(check.calls).toEqual([{ opts: { root: r.root, tier: 'pr', scope: { all: true } }, extras: { readOnly: true, env: r.env } }]);
+    // the whole check, rendered stage included: izzy-ds writes nothing, and the project's builds may run (issue #172: a
+    // baseline without Android Lint's findings would fail on them in the next check)
+    expect(check.calls).toEqual([{ opts: { root: r.root, tier: 'pr', scope: { all: true } }, extras: { readOnly: true, builds: true, env: r.env } }]);
   });
 
   it('baselineSnapshot gives the same text, running the check read-only and writing nothing', async () => {
@@ -222,7 +224,7 @@ describe('adopt --baseline', { timeout: SLOW }, () => {
     const before = digestTree(r.root);
     const text = await baselineSnapshot(r.root, REASON, DATE, check.fn, r.env);
     expect(parseBaseline(text).entries).toHaveLength(2);
-    expect(check.calls[0]!.extras).toMatchObject({ readOnly: true });
+    expect(check.calls[0]!.extras).toMatchObject({ readOnly: true, builds: true });
     expect(digestTree(r.root)).toEqual(before);
     expect(digestTree(r.env.XDG_CONFIG_HOME!)).toBeNull();
   });
@@ -435,7 +437,7 @@ describe('adopt --level, raising', { timeout: SLOW }, () => {
     expect(stepsOf(plan)).toEqual([`integrate:${CONFIG_PATH}`]);
     expect(afterOf(plan).platforms.web?.level).toBe('strict');
     expect(afterOf(plan).levelChanges).toEqual([{ scope: 'web', from: 'baseline', to: 'strict', reason: REASON, date: DATE }]);
-    expect(check.calls).toEqual([{ opts: { root: r.root, tier: 'pr', scope: { all: true }, stages: ['freshness', 'spec', 'source'] }, extras: { readOnly: true, env: r.env } }]);
+    expect(check.calls).toEqual([{ opts: { root: r.root, tier: 'pr', scope: { all: true }, stages: ['freshness', 'spec', 'source'] }, extras: { readOnly: true, builds: true, env: r.env } }]);
     // read-only: planning writes nothing, in the repo or in the per-user folder
     expect(digestTree(r.root)).toEqual(before);
     expect(digestTree(r.env.XDG_CONFIG_HOME!)).toBeNull();

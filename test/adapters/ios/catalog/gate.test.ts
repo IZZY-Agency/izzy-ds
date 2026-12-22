@@ -725,3 +725,42 @@ describe('bounded reads and output (I20, I22)', () => {
     expect(byUnit[`ios:source:catalog:${DEEP}`]).toMatchObject({ outcome: 'error', detail: expect.stringContaining('nested') });
   });
 });
+
+// Issue #172: `doctor` runs the gate with a context that says `readOnly`.
+describe('the gate in a read-only run', () => {
+  const entries = (root: string) => readdirSync(root, { recursive: true }).map(String).sort();
+
+  it('starts no build and writes nothing: one not-run unit with the reason and the command that runs it', async () => {
+    const root = repo();
+    const before = entries(root);
+    const { exec, calls } = tools(root);
+    expect(await runCatalogGate({ ...ctx(root), readOnly: true }, deps(exec))).toEqual([{
+      unit: BUILD_UNIT, scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], requires: 'build',
+      detail: expect.stringMatching(/^the String Catalog gate builds the project with Xcode, which writes into it, and this run writes nothing there \(1 catalog not compared\); run npx izzy-ds@\S+ check$/),
+    }]);
+    expect(builds(calls)).toEqual([]);
+    expect(entries(root)).toEqual(before);
+  });
+
+  it('an ordinary check is not weaker for it: the build runs and no unit is left out for it', async () => {
+    const root = repo();
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(builds(calls)).toHaveLength(1);
+    expect(units.map((u) => [u.unit, u.outcome, u.requires])).toEqual([[UNIT, 'pass', undefined]]);
+  });
+
+  it('a catalog that can\'t be read is still its own error; with no catalog there is no unit; a dead run\'s folder stays', async () => {
+    const root = repo();
+    writeFileSync(path.join(root, 'ios/App/Broken.xcstrings'), '{ (test input)');
+    const units = await runCatalogGate({ ...ctx(root), readOnly: true }, deps(tools(root).exec));
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([[BUILD_UNIT, 'not-run'], ['ios:source:catalog:ios/App/Broken.xcstrings', 'error']]);
+
+    const none = repo(false);
+    const host = await hostOf(repo());
+    const stale = `${CATALOG_GATE_DIR}/run-${host}-999999999-00000000`;
+    mkdirSync(path.join(none, stale), { recursive: true });
+    expect(await runCatalogGate({ ...ctx(none), readOnly: true }, deps(tools(none).exec))).toEqual([]);
+    expect(existsSync(path.join(none, stale))).toBe(true);
+  });
+});

@@ -17,7 +17,7 @@ import path from 'node:path';
 import { walkRealPath } from '../../../check/real-path.js';
 import { reportedToAbsolute, resolveToolPath } from '../../../check/tool-paths.js';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { readTextCapped, writeFileSafe } from '../../../core/safe-fs.js';
+import { makeScratchDir, readTextCapped, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
@@ -58,7 +58,7 @@ function stderrLines(stderr: string): string {
   return shown.join('\n') + (lines.length > MAX_STDERR_LINES ? `\n… ${lines.length - MAX_STDERR_LINES} more lines` : '');
 }
 
-const HOW_TO_SEE = `run SwiftLint by hand with the same config (swiftlint lint --config ${SWIFTLINT_CONFIG} <file>) to see why; izzy-ds judges these files only once it runs cleanly`;
+const HOW_TO_SEE = `run SwiftLint by hand with the config izzy-ds check writes (swiftlint lint --config ${SWIFTLINT_CONFIG} <file>) to see why; izzy-ds judges these files only once it runs cleanly`;
 
 /**
  * Writes the kit's SwiftLint config, or IosToolError('swiftlint', …) saying what to do (review codex-1, V10).
@@ -105,7 +105,24 @@ const OTHER_FILE = `SwiftLint's report for the files linted with this one named 
  * unproven.
  */
 export async function lintFiles(
-  ctx: Pick<AdapterContext<IosOptions>, 'root'>, files: string[], tool: SwiftLintTool, deps: IosDeps, realRoot: string,
+  ctx: Pick<AdapterContext<IosOptions>, 'root' | 'readOnly'>, files: string[], tool: SwiftLintTool, deps: IosDeps, realRoot: string,
+  identities?: ReadonlyMap<string, FileIdentity>,
+): Promise<SwiftLintResult> {
+  if (!ctx.readOnly || files.length === 0) return lintWith(ctx.root, SWIFTLINT_CONFIG, ctx, files, tool, deps, realRoot, identities);
+  // a run that writes nothing into the project (issue #172): the config is in a temp folder of this run's own
+  const scratch = await makeScratchDir('izzy-ds-swiftlint-', ctx.root).catch((err: unknown) => {
+    throw new IosToolError('swiftlint', `SwiftLint was not run: its config has no place outside the project: ${(err as Error).message}`);
+  });
+  try {
+    return await lintWith(scratch.dir, path.join(scratch.dir, SWIFTLINT_CONFIG), ctx, files, tool, deps, realRoot, identities);
+  } finally {
+    await scratch.remove();
+  }
+}
+
+/** lintFiles with the kit's config written under `configRoot` and given to SwiftLint as `config`. */
+async function lintWith(
+  configRoot: string, config: string, ctx: Pick<AdapterContext<IosOptions>, 'root'>, files: string[], tool: SwiftLintTool, deps: IosDeps, realRoot: string,
   identities?: ReadonlyMap<string, FileIdentity>,
 ): Promise<SwiftLintResult> {
   const unproven = new Map<string, string>();
@@ -118,10 +135,10 @@ export async function lintFiles(
   for (const chunk of chunks(files, SWIFTLINT_CHUNK)) {
     const asked = new Set(chunk);
     let foreign = false;
-    const args = ['lint', '--strict', '--no-cache', '--quiet', '--reporter', 'json', '--config', SWIFTLINT_CONFIG, ...only, '--', ...chunk];
+    const args = ['lint', '--strict', '--no-cache', '--quiet', '--reporter', 'json', '--config', config, ...only, '--', ...chunk];
     // the executable is the pinned one at every spawn, not only at the probe, and the path hashed is the path run (W07);
     // the config is the kit's text at every launch, whatever a launch before it left in the cache (review codex-1 R04)
-    await writeConfig(ctx.root);
+    await writeConfig(configRoot);
     const bin = await verifySwiftLint(ctx.root, deps);
     const r = await deps.exec(bin, args, { cwd: ctx.root, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS });
     const ended = r.code === 0 || r.code === 2;

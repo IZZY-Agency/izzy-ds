@@ -57,7 +57,7 @@ export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck {
       // runCheck prepared nothing.
       const cli = await cliCommand(root, config.packageDir);
       const prepared = prepareAdapters({
-        root, cli, config, registry, specs: ctx.specs, tier: ctx.tier, scope: ctx.scope, adapters: deps.adapters(), host: selectionOf(ctx).host,
+        root, cli, config, registry, specs: ctx.specs, tier: ctx.tier, scope: ctx.scope, adapters: deps.adapters(), host: selectionOf(ctx).host, readOnly: ctx.readOnly,
       });
       const graph = await getGraph({ root, config, specs: ctx.specs, prepared: prepared.ready });
       // attest exits 2 on these: a context computed without a closure would differ from the one it records

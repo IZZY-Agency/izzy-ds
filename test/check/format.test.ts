@@ -52,6 +52,7 @@ const ciOnly: CheckUnitResult = {
 
 const REPORT: CheckReport = {
   version: 1,
+  exceptions: [],
   tier: 'pr',
   stages: ['freshness', 'spec', 'source', 'rendered'],
   scope: { all: true },
@@ -94,6 +95,7 @@ const REPORT: CheckReport = {
 
 const CLEAN: CheckReport = {
   version: 1,
+  exceptions: [],
   tier: 'edit',
   stages: ['source'],
   scope: { all: false, files: ['src/a.css'], components: [] },

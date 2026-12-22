@@ -16,6 +16,10 @@ export interface AdapterContext<O> {
   // the check run this context belongs to (checkRun's own object): what one run verifies once is keyed on it, and a
   // context without it shares nothing (review codex-1 F01)
   run?: object;
+  // the run writes nothing into the project (`doctor`, issue #172): the source stage starts no build there and keeps its
+  // own files in the system temp folder; a unit that needs a build is `not-run` with `requires: 'build'`. The
+  // engine never calls the rendered stage with it (that stage is a build). Absent: the run may write
+  readOnly?: true;
 }
 
 export interface Adapter<O = unknown> {
@@ -28,6 +32,10 @@ export interface Adapter<O = unknown> {
   // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
+  // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
+  // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
+  // rule says why, in words the `<p>/rendered-exception-rule` finding prints.
+  renderedExceptionRules?: (rule: string) => RuleVerdict;
   tokenOutput: PlatformTokenOutput;
   detect(root: string): Promise<boolean>; // read-only
   // a key for EVERY tool it drives; null = not installed. `stages`: the adapter stages the run selects, so a tool only
@@ -48,3 +56,6 @@ export interface Adapter<O = unknown> {
 export function defineAdapter<O>(a: Adapter<O>): Adapter<O> {
   return a;
 }
+
+/** Whether a spec's rendered exception may name `rule` on a platform (Adapter.renderedExceptionRules), and why not. */
+export type RuleVerdict = { allowed: true } | { allowed: false; why: string };
