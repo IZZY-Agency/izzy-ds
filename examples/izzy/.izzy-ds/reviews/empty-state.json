@@ -17,7 +17,7 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:5bea0146433e705a0243c05ed86e8d77d372bf144dec4d9dc4eb30400944d57d",
+    "digest": "sha256:76ea67c1dc641242caf784a6de2fb446b6591024f90b96763b5ba0c3df75fb86",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
       "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
@@ -54,7 +54,7 @@
       "typography.eyebrow": "sha256:289800c586e202270aac2a107c757b2ff7f5f0f778ca8830b871015a82abd7f2"
     },
     "children": {
-      "Button": "sha256:0305bf3c10641adf9eeac65eeb03cc21ec02181296692f882fafc3647f44c5aa"
+      "Button": "sha256:58c28ce63393a25db48a2e668acd0c3d02753057206fd79d38e49d45ad6f8c55"
     }
   }
 }
