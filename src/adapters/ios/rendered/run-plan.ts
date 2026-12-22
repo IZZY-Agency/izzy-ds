@@ -19,7 +19,11 @@ export interface UnitReport {
 }
 export interface RunReport { version: 1; units: UnitReport[] }
 
-/** Written into every plan: the comparison is exact in pixels, with the perceptual tolerance of Task 7. */
+/**
+ * Written into every plan. No pixel may count as different, and a pixel counts when its colour is more than
+ * (1 - 0.98) * 100 = 2 deltaE away (Core Image's CILabDeltaE on the encoded values; swift-snapshot-testing 1.19.7,
+ * UIImage.swift, perceptuallyCompare). A smaller change of colour matches, on every launch alike.
+ */
 export const SNAPSHOT_PRECISION = 1;
 export const SNAPSHOT_PERCEPTUAL_PRECISION = 0.98;
 

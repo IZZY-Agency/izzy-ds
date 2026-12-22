@@ -6,8 +6,8 @@ import XCTest
 
 // test input: 400×400 px grey images drawn here, `red` pixels of them (one row) in red, standing for what each launch
 // of one state drew. 160000 pixels: 4 red ones leave 99.9975% equal (a near miss), 100 leave 99.9375% (a far one).
-// `faint` is the row of one pixel a step off the grey: unequal, and under the comparison's perceptual threshold.
-private func drawn(red: Int = 0, at row: Int = 0, rows: Int = 1, faint: Int? = nil, side: Int = 400) -> UIImage {
+// `faint` is the row of `wide` pixels a step off the grey: unequal, and under the comparison's perceptual threshold.
+private func drawn(red: Int = 0, at row: Int = 0, rows: Int = 1, faint: Int? = nil, wide: Int = 1, side: Int = 400) -> UIImage {
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
     return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
@@ -17,7 +17,7 @@ private func drawn(red: Int = 0, at row: Int = 0, rows: Int = 1, faint: Int? = n
         context.fill(CGRect(x: 0, y: row, width: red, height: rows))
         if let faint {
             UIColor(white: 0.504, alpha: 1).setFill()
-            context.fill(CGRect(x: 0, y: faint, width: 1, height: 1))
+            context.fill(CGRect(x: 0, y: faint, width: wide, height: 1))
         }
     }
 }
@@ -79,7 +79,7 @@ private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [Launched
         #expect(r.outcome.snapshot == "compared" && r.outcome.launches == 5 && r.relaunches == 4)
         let issue = try #require(r.outcome.issue)
         #expect(issue.rule == "ios/snapshot-mismatch")
-        #expect(issue.message.contains("no full match in 5 launches"))
+        #expect(issue.message.contains("no match in 5 launches"))
         #expect(issue.message.contains("the reference may show the less common rendering; record it again"))
         #expect(r.failedAfter == nearToo.pngData(), "the last launch's picture is the one kept")
         #expect(r.referenceAfter == usual.pngData())
@@ -88,7 +88,7 @@ private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [Launched
     @Test func aFarMissIsNeverLaunchedAgain() throws {
         let r = try run(images(far, usual), reference: usual)
         #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
-        #expect(r.outcome.issue?.message.contains("no full match in") == false)
+        #expect(r.outcome.issue?.message.contains("no match in") == false)
         #expect(r.outcome.launches == 1 && r.relaunches == 0)
         #expect(r.failedAfter == far.pngData())
     }
@@ -99,6 +99,24 @@ private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [Launched
         #expect(size.outcome.issue?.rule == "ios/snapshot-mismatch" && size.relaunches == 0)
         let missing = try run(images(usual, usual), reference: nil)
         #expect(missing.outcome.issue?.rule == "ios/snapshot-missing" && missing.relaunches == 0 && missing.outcome.launches == 1)
+    }
+
+    /// The bound is 0.01% of the pixels, as the comparison counts them: 16 of these 160000.
+    @Test func theNearMissBoundIsOneInTenThousand() throws {
+        let within = try run(images(drawn(red: 15), usual), reference: usual)
+        #expect(within.outcome == SnapshotOutcome(snapshot: "compared", issue: nil, launches: 2))
+        let beyond = try run(images(drawn(red: 17), usual), reference: usual)
+        #expect(beyond.outcome.issue?.rule == "ios/snapshot-mismatch" && beyond.relaunches == 0)
+    }
+
+    /// The comparison's own threshold decides every launch alike: a colour change under it matches at once, however many
+    /// pixels it covers, and never asks for a further launch.
+    @Test func aColourChangeUnderTheThresholdMatchesAtOnce() throws {
+        let slight = drawn(faint: 20, wide: 400)
+        #expect(!differOnly(inside: [CGRect(x: 0, y: 0, width: 400, height: 1)], slight, usual), "test input: the pictures are unequal")
+        let r = try run(images(slight, usual), reference: usual)
+        #expect(r.outcome == SnapshotOutcome(snapshot: "compared", issue: nil, launches: 1))
+        #expect(r.relaunches == 0)
     }
 
     @Test func aFarMissAfterANearOneFailsAtOnce() throws {

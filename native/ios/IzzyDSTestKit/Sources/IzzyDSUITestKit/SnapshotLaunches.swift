@@ -4,7 +4,7 @@ import UIKit
 /// A unit is launched this many times at most, its first launch included.
 let maxLaunches = 5
 
-/// The share of equal pixels from which a mismatch is a near miss.
+/// The share of pixels the comparison does not count as different from which a mismatch is a near miss.
 let nearMissPrecision: Float = 0.9999
 
 /// What a further launch of a unit's state gave.
@@ -19,11 +19,12 @@ enum LaunchedImage {
 ///
 /// iOS chooses some renderings once per launch: the glass around a navigation bar's item comes out in one of two
 /// ways, a few pixels apart (measured on iOS 27.0: about 1 launch in 5 draws the less common one, and every
-/// screenshot within a launch is the same). A strict comparison would fail at random, and a tolerance or a mask would
-/// hide real changes, so the state is launched again instead:
+/// screenshot within a launch is the same). Four near-black pixels of the two are just past the comparison's threshold,
+/// so it would fail at random; a wider threshold or a mask would hide real changes, so the state is launched again:
 ///
 /// - Compare: only a near miss (`nearMissPrecision`) whose every unequal pixel lies inside a system bar's frame, in a
-///   unit with nothing else wrong, is launched again, up to `maxLaunches` in all. Only a full match at the plan's precision passes, and a launch further away fails at once.
+///   unit with nothing else wrong, is launched again, up to `maxLaunches` in all. A later launch
+///   passes only by the comparison the first one had, with the same threshold; one further away fails at once.
 /// - Record: a picture is written once two launches in a row give the same pixels. When they are a hair apart,
 ///   all `maxLaunches` run and the rendering seen most often is written (of two seen as often, the first seen).
 ///   Launches further apart than a hair, or five different pictures, record nothing: that is an error of the unit.
@@ -62,7 +63,7 @@ func settledSnapshot(
         }
     }
     guard launches == maxLaunches, outcome.nearMiss, let issue = outcome.issue else { return outcome.after(launches) }
-    let text = "\(issue.message); no full match in \(launches) launches, each of them a near miss: "
+    let text = "\(issue.message); no match in \(launches) launches, each of them a near miss: "
         + "the reference may show the less common rendering; record it again"
     return SnapshotOutcome(snapshot: outcome.snapshot, issue: Issue(rule: issue.rule, message: text, element: issue.element), error: outcome.error, launches: launches)
 }

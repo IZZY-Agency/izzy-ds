@@ -129,7 +129,7 @@ describe('reportToResults', () => {
   });
 
   it('a failed comparison keeps its finding and says the launches it took', () => {
-    const issues = [{ rule: 'ios/snapshot-mismatch', message: 'test input: no full match in 5 launches', element: 'snapshot' }];
+    const issues = [{ rule: 'ios/snapshot-mismatch', message: 'test input: no match in 5 launches', element: 'snapshot' }];
     const r = byId(reportToResults([u], report(ran(u, { launches: 5, issues })), null, CTX));
     expect([r.get(snap)!.outcome, r.get(snap)!.detail, r.get(snap)!.findings.length]).toEqual(['fail', 'compared on 5 launches', 1]);
     expect(r.get(snap)!.advice).toBeUndefined(); // the finding's message says it
