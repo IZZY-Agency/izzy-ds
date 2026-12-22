@@ -354,7 +354,7 @@ describe('the skill folder', () => {
   // The Compose state of this version (Plan 6 Task 11, the owner's ruling): the rendered checks are not in it, so a plain
   // `check` exits 1 on android:rendered:jvm, and done is `check --stage freshness spec source`. The definition of done
   // says it in the same sentence in the playbook and in the AGENTS.md block; Plan 6 Task 22 removes it from both.
-  const COMPOSE_DONE = /^In a Jetpack Compose app, .*`npx izzy-ds check --stage freshness spec source`.*$/m;
+  const COMPOSE_DONE = /^In a Jetpack Compose app, .*`npx izzy-ds check --platform android --stage freshness spec source`.*$/m;
   it('says what done means in a Compose app, the same sentence in the playbook and the AGENTS.md block', () => {
     const block = readFileSync(path.resolve(SKILL, '../../templates/agents/agents-block.md'), 'utf8');
     const inBlock = COMPOSE_DONE.exec(block)?.[0];
@@ -362,6 +362,31 @@ describe('the skill folder', () => {
     expect(COMPOSE_DONE.exec(read('playbooks/new-component.md'))?.[0]).toBe(inBlock);
     expect(inBlock).toMatch(/not in this version/);
     expect(inBlock).toContain('android:rendered:jvm');
+  });
+
+  // review 2 S7 and S10: the Compose exception covers Android's rendered stage and nothing else. No text names the
+  // whole-repository check that would skip web's and iOS's rendered checks too, each text that names Android's check
+  // names the other platforms' beside it, none says the installed CI runs one check, and adopt's checks that must exit 0
+  // name the Compose form.
+  const ANDROID_DONE = 'check --platform android --stage freshness spec source';
+  it("the Compose exception covers Android only: web and iOS keep their rendered checks", () => {
+    const block = readFileSync(path.resolve(SKILL, '../../templates/agents/agents-block.md'), 'utf8');
+    const texts: [string, string][] = [...OWN.map((rel): [string, string] => [rel, read(rel)]), ['templates/agents/agents-block.md', block]];
+    const problems: string[] = [];
+    for (const [rel, text] of texts) {
+      const flat = text.replace(/\s+/g, ' ');
+      if (flat.includes('check --stage freshness spec source')) problems.push(`${rel}: names the whole-repository check, which skips every platform's rendered checks`);
+      if (/the one the installed CI runs|what the installed CI runs/.test(flat)) problems.push(`${rel}: says the installed CI runs one check`);
+      if (flat.includes(ANDROID_DONE) && !flat.includes('check --platform web')) problems.push(`${rel}: names Android's check without the other platforms'`);
+    }
+    expect(problems).toEqual([]);
+    expect(COMPOSE_DONE.exec(block)?.[0]).toMatch(/web or iOS, their rendered checks and screenshots stay part of done/);
+  });
+  it("adopt's checks that must exit 0 name the Compose form", () => {
+    const lines = read('playbooks/adopt.md').split('\n');
+    for (const anchor of ["with today's findings counted as baselined", 'over the whole repository', 'with every scope at `baseline`']) {
+      expect(lines.find((l) => l.includes(anchor)), anchor).toMatch(/on a Compose app/);
+    }
   });
 
   // The definition of done is written twice: the new-component playbook's list and the AGENTS.md block's "Before calling a

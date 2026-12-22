@@ -25,6 +25,6 @@ Before calling a component or screen done:
 3. impeccable `harden` has run, then `audit` (web) or `audit.native` (iOS, Android) with no P0 or P1 findings, then the unslop review (`unslop.md` in the izzy-ds skill), then `polish`, then one more audit. Record it with `npx izzy-ds attest`, as the izzy-ds skill describes.
 4. Screenshots exist for light and dark, left-to-right and right-to-left, and default and largest text size.
 
-In a Jetpack Compose app, the rendered checks (screenshots, accessibility) are not in this version: a plain `npx izzy-ds check` exits 1 on `android:rendered:jvm` and no screenshot exists, so 1 and 4 read: `npx izzy-ds check --stage freshness spec source` passes, which is what the installed CI runs.
+In a Jetpack Compose app, Android's rendered checks (screenshots, accessibility) are not in this version: a plain `npx izzy-ds check` exits 1 on `android:rendered:jvm` and Android has no screenshots, so for Android 1 reads `npx izzy-ds check --platform android --stage freshness spec source` passes, and 4 does not apply. In a repository that also has web or iOS, their rendered checks and screenshots stay part of done: `npx izzy-ds check --platform web` (or `ios`) passes as well, and 4 holds for them.
 
 The `izzy-ds` skill has the playbooks for setup, adoption, new components, token changes and migration waves.
