@@ -6,7 +6,7 @@ platforms: [web, ios]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, space.stack.xs, typography.label]
-  ios: [color.action.primary, color.focus.ring, color.surface.page, color.text.link, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, size.target.ios, space.inline.sm, typography.label]
+  ios: [color.surface.page, color.text.link]
 states: [default, focus]
 a11y:
   role: navigation
@@ -51,6 +51,8 @@ Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, n
 ## Platform mapping
 
 Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
+
+iOS: the system's `NavigationStack` with a large title on `color.surface.page`, tinted `color.text.link`. The bar holds no focusable element of ours, so the gallery's `focus` state shows the bar as it is.
 
 ## Do's and don'ts
 

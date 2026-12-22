@@ -12,10 +12,15 @@ struct DSEmptyState: View {
     let action: () -> Void
 
     var body: some View {
-        // Centred while it fits; scrolls when a large text size or a long translation makes it taller than the screen.
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView { content }
+        // Always a scroll view, centred while the content is shorter than the screen, so a large text size or a long
+        // translation scrolls. Switching between a plain and a scrolling layout (`ViewThatFits`) as the text grew
+        // made Apple's audit report Dynamic Type as partially unsupported, and a centred column without the scroll
+        // view placed the Button off the pixel grid, a pixel under 44 pt.
+        GeometryReader { proxy in
+            ScrollView {
+                content.frame(minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
