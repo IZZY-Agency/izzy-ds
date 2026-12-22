@@ -249,15 +249,16 @@ function suppressedOnly(results: readonly AtfResult[]): string | null {
 function localAtf(r: RenderUnitResult | string): string {
   const why = typeof r === 'string' ? r : atfGap(r, 'JVM');
   if (typeof r === 'string' || r.a11y === null) return `local JVM ATF: unavailable (${why})`;
+  const notes = judgeNotes(r.a11y); // on every path: what a rule set aside is in no other list
   if (why !== null) {
     // what ATF did find before or beside the gap is still said, and nothing found is not
     const found = localItems(r.a11y);
-    return [`local JVM ATF: unavailable (${why})`, ...(found.length === 0 ? [] : [`it did find ${found.join('; ')}`])].join('; ');
+    return [`local JVM ATF: unavailable (${why})`, ...(found.length === 0 ? [] : [`it did find ${found.join('; ')}`]), ...notes].join('; ');
   }
   const suppressed = suppressedOnly(r.a11y);
-  if (suppressed !== null) return `local JVM ATF: ${suppressed}`;
+  if (suppressed !== null) return `local JVM ATF: ${[suppressed, ...notes].join('; ')}`;
   const items = localItems(r.a11y);
-  return `local JVM ATF: ${[...(items.length === 0 ? ['no issues'] : items), ...judgeNotes(r.a11y)].join('; ')}`;
+  return `local JVM ATF: ${[...(items.length === 0 ? ['no issues'] : items), ...notes].join('; ')}`;
 }
 
 /** The results a local summary lists, counted: at most five, then how many more. */
@@ -720,19 +721,22 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
       const findings = atfFindings(r, e, options.a11yFailOn);
       const gapInAtf = atfGap(r, 'emulator');
-      if (r.a11y === null || gapInAtf !== null) return { ...err(gapInAtf!), findings };
+      if (r.a11y === null) return { ...err(gapInAtf!), findings };
+      // the notes are in the detail whatever the outcome: what a rule set aside is in no other list
+      const notes = judgeNotes(r.a11y);
+      const withNotes = (detail: string) => [detail, ...notes].join('; ');
+      if (gapInAtf !== null) return { ...err(withNotes(gapInAtf)), findings };
       // a NOT_RUN that only says "does not apply here" is dropped, and one of what Compose text never gives ATF, or set
       // aside at a scrollable edge, is named once by its note (atf-not-run.ts); any other, an id the table does not know
       // included, means a check that could have found something was not done
       const skipped = [...new Set(r.a11y
         .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && !namedByNote(a))
         .map((a) => `${a.check} ${a.id}`))];
-      if (skipped.length > 0) return { ...err(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`), findings };
-      const notes = judgeNotes(r.a11y);
+      if (skipped.length > 0) return { ...err(withNotes(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`)), findings };
       const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
       if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted };
       const suppressed = suppressedOnly(r.a11y);
-      if (suppressed !== null) return notRun(suppressed);
+      if (suppressed !== null) return notRun(withNotes(suppressed));
       return { ...pass(), ...noted };
     };
 

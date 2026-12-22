@@ -133,7 +133,8 @@ result never adds a unit.
   the table below (either group, or set aside on an element a scrollable edge cuts), and no failing entry (`ERROR`, or
   `WARNING` at `a11yFailOn: warning`; text contrast on an inactive control is set aside, below). A list holding only `SUPPRESSED` entries is `not-run` (nothing left
   verified). Outside CI the unit is `not-run`, and its detail lists the JVM run's `ERROR`, `WARNING` and out-of-table
-  `NOT_RUN` entries, then the notes below, each once (in CI the notes are the detail of a passing or failing unit).
+  `NOT_RUN` entries, then the notes below, each once. In CI the notes are the detail of a passing or failing unit, and
+  follow the reason in that of a unit that is an error or `not-run`.
 
 ### `NOT_RUN` entries
 

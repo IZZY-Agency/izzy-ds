@@ -506,8 +506,8 @@ describe('runAndroidRendered', () => {
   });
 
   // The NOT_RUN ruling (Task 22): one a11y unit judged with the given ATF results, in CI (emulator) and locally (JVM)
-  const judged = async (a11y: AtfResult[], failOn: 'error' | 'warning' = 'warning') => {
-    const pick = (u: Unit) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y } } : u);
+  const judged = async (a11y: AtfResult[], failOn: 'error' | 'warning' = 'warning', over: Partial<RenderUnitResult> = {}) => {
+    const pick = (u: Unit) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y, ...over } } : u);
     const [ci, local] = await Promise.all([CI, LOCAL].map(async (env) => {
       const root = project();
       const units = fullUnits('pr');
@@ -574,21 +574,18 @@ describe('runAndroidRendered', () => {
     expect(u.local).toMatchObject({ outcome: 'not-run', detail: `local JVM ATF: no issues; ${COMPOSE_TEXT_NOTES}` });
   });
 
-  it("TextContrastCheck 4 with the estimate's own could-not-be-done id on the same element fails the unit, naming that id", async () => {
-    for (const id of [9, 10, 14, 16]) {
-      const at = 'class:android.widget.TextView#7';
-      const u = await judged([
-        { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
-        { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
-      ]);
-      expect(u.ci.outcome, `${id}`).toBe('error');
-      expect(u.ci.detail, `${id}`).toBe(
-        `Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck ${id}: a check that should have run did not, so this unit is not verified`,
-      );
-      expect(u.local.detail, `${id}`).toBe(
-        `local JVM ATF: 1 NOT_RUN TextContrastCheck ${id} at ${at}; text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn`,
-      );
-    }
+  it.each([9, 10, 14, 16])("TextContrastCheck 4 with the estimate's own could-not-be-done id %i on the same element fails the unit, naming that id", async (id) => {
+    const at = 'class:android.widget.TextView#7';
+    const estimate = "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn";
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toBe(
+      `Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck ${id}: a check that should have run did not, so this unit is not verified; ${estimate}`,
+    );
+    expect(u.local.detail).toBe(`local JVM ATF: 1 NOT_RUN TextContrastCheck ${id} at ${at}; ${estimate}`);
   });
 
   const INACTIVE_NOTE = 'text contrast not judged on an inactive control (WCAG 1.4.3)';
@@ -724,6 +721,36 @@ describe('runAndroidRendered', () => {
       expect(u.ci.findings.map((f) => f.rule)).toEqual([`android/a11y.${check}`]);
       expect(u.local.detail).toBe(`local JVM ATF: 1 ${type} ${check} at ds.row`);
     });
+
+  // what a rule set aside is named whatever else the unit holds (review 3, finding 4)
+  const INACTIVE: AtfResult = { check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.label', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
+  const SET_ASIDE = [
+    { rule: 'the edge rule', a: atEdge('TouchTargetSizeCheck', 4, 'ds.row'), note: edgeNote('target size', 'ds.row (its full size is 101×48 dp)') },
+    { rule: 'the not-enabled rule', a: INACTIVE, note: 'text contrast not judged on an inactive control (WCAG 1.4.3)' },
+  ];
+
+  it.each(SET_ASIDE)('what $rule set aside is named beside an unrelated NOT_RUN that fails the unit', async ({ a, note }) => {
+    const u = await judged([a, atEdge('TextContrastCheck', 9, 'ds.text')]);
+    expect(u.ci).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/ATF reported NOT_RUN for TextContrastCheck 9: /) });
+    expect(u.ci.detail).toContain(`; ${note}`);
+    expect(u.local.detail).toBe(`local JVM ATF: 1 NOT_RUN TextContrastCheck 9 at ds.text; ${note}`);
+  });
+
+  it.each(SET_ASIDE)('what $rule set aside is named when ATF did not complete', async ({ a, note }) => {
+    const u = await judged([a], 'warning', { a11yCompleted: false });
+    expect(u.ci).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/ATF did not complete/) });
+    expect(u.ci.detail).toContain(`; ${note}`);
+    expect(u.local.detail).toMatch(/^local JVM ATF: unavailable \(ATF did not complete/);
+    expect(u.local.detail).toContain(`; ${note}`);
+  });
+
+  it.each(SET_ASIDE)('what $rule set aside is named when every other result was suppressed', async ({ a, note }) => {
+    const u = await judged([a, SUPPRESSED]);
+    expect(u.ci).toMatchObject({ outcome: 'not-run', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
+    expect(u.ci.detail).toContain(`; ${note}`);
+    expect(u.local.detail).toMatch(/^local JVM ATF: every result ATF reported/);
+    expect(u.local.detail).toContain(`; ${note}`);
+  });
 
   it('what was set aside at a scrollable edge is no evidence: suppressed results beside it stay unverified', async () => {
     const u = await judged([atEdge('TouchTargetSizeCheck', 4, 'ds.row'), atEdge('TouchTargetSizeCheck', 3, 'ds.button', { type: 'SUPPRESSED' })]);
