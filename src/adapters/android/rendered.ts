@@ -212,8 +212,31 @@ function gradleFailure(what: string, cmd: string, args: string[], r: ProcessResu
   return withHint(message, hint);
 }
 
-function localAtf(r: RenderUnitResult | undefined): string {
-  if (r === undefined || r.a11y === null || r.error !== null) return 'local JVM ATF: unavailable';
+/** Why ATF's own evidence in `r` does not show that it checked the screen; null when it does (R01). */
+function atfGap(r: RenderUnitResult, engine: string): string | null {
+  if (r.a11y === null) return `the ${engine} run wrote no ATF results (a11y is null), so nothing was checked`;
+  if (r.a11yCompleted !== true) return 'ATF did not complete on the screen (a11yCompleted is false), so this unit is not verified';
+  if (r.a11yChecksRun === 0) return 'ATF ran no check on the screen (a11yChecksRun is 0), so nothing was verified; check that the kit runs the ATF check set on the gallery screen';
+  return null;
+}
+
+/**
+ * Why results that are all suppressed verify nothing; null when one says something. A NOT_RUN that does not apply, one of
+ * what Compose text never gives ATF and a contrast warning set aside on an inactive control add no evidence, so they are
+ * left out first; with nothing left, the run was clean.
+ */
+function suppressedOnly(results: readonly AtfResult[]): string | null {
+  const telling = results.filter((a) => !notRunDoesNotApply(a) && notRunNotAvailable(a) === null && !contrastOnInactive(a));
+  if (telling.length === 0 || !telling.every((a) => a.type === 'SUPPRESSED')) return null;
+  return `every result ATF reported on the screen was suppressed (${telling.length}), so nothing on it is verified; review the kit's ATF suppressions`;
+}
+
+/** The local ATF summary of a unit: of the result the judge believes, or why there is none (the same rules as in CI). */
+function localAtf(r: RenderUnitResult | string): string {
+  const why = typeof r === 'string' ? r : atfGap(r, 'JVM');
+  if (typeof r === 'string' || r.a11y === null || why !== null) return `local JVM ATF: unavailable (${why})`;
+  const suppressed = suppressedOnly(r.a11y);
+  if (suppressed !== null) return `local JVM ATF: ${suppressed}`;
   const counts = new Map<string, number>();
   for (const a of r.a11y) {
     if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
@@ -628,7 +651,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (!inCi) {
         if (check !== 'a11y') return notRun('emulator-only configuration');
         // the same words as the screenshot unit: ATF had nothing to run on
-        return notRun(unrendered && !plannedEntries.has(entryKey(e.component, e.state)) ? `local JVM ATF: not run, ${noPreview}` : localAtf(jvm.results.get(key)));
+        return notRun(unrendered && !plannedEntries.has(entryKey(e.component, e.state)) ? `local JVM ATF: not run, ${noPreview}` : localAtf(resultFrom(jvm, 'JVM')));
       }
       emulatorUnits.add(unit);
       if (choice?.kind === 'none') return err(choice.detail);
@@ -643,23 +666,22 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         return shot.ok ? pass() : err(shot.detail);
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
-      if (r.a11y === null) return err('the emulator run wrote no ATF results (a11y is null), so nothing was checked');
-      if (r.a11yCompleted !== true) return err('ATF did not complete on the screen (a11yCompleted is false), so this unit is not verified');
-      if (r.a11yChecksRun === 0) return err('ATF ran no check on the screen (a11yChecksRun is 0), so nothing was verified; check that the kit runs the ATF check set on the gallery screen');
+      // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
+      const findings = atfFindings(r, e, options.a11yFailOn);
+      const gapInAtf = atfGap(r, 'emulator');
+      if (r.a11y === null || gapInAtf !== null) return { ...err(gapInAtf!), findings };
       // a NOT_RUN that only says "does not apply here" is dropped, and one of what Compose text never gives ATF is named
       // once by its note (atf-not-run.ts); any other, an id the table does not know included, means a check that could have
       // found something was not done
       const skipped = [...new Set(r.a11y
         .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && notRunNotAvailable(a) === null)
         .map((a) => `${a.check} ${a.id}`))];
-      if (skipped.length > 0) return err(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`);
-      const findings = atfFindings(r, e, options.a11yFailOn);
+      if (skipped.length > 0) return { ...err(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`), findings };
       const notes = judgeNotes(r.a11y);
       const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
       if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted };
-      if (r.a11y.length > 0 && r.a11y.every((a) => a.type === 'SUPPRESSED')) {
-        return notRun(`every result ATF reported on the screen was suppressed (${r.a11y.length}), so nothing on it is verified; review the kit's ATF suppressions`);
-      }
+      const suppressed = suppressedOnly(r.a11y);
+      if (suppressed !== null) return notRun(suppressed);
       return { ...pass(), ...noted };
     };
 

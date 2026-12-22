@@ -441,7 +441,7 @@ describe('runAndroidRendered', () => {
     const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
     expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))?.detail).toBe('local preview: changed 1.25%');
     expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.detail).toBe('local preview: no golden');
-    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable');
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable (the JVM run wrote no ATF results (a11y is null), so nothing was checked)');
   });
 
   it('a missing preview is not-run without requires, both in and outside CI', async () => {
@@ -471,7 +471,7 @@ describe('runAndroidRendered', () => {
     const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over: { error: 'boom' } } : u));
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
     const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
-    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable');
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable (rendering failed: boom)');
   });
 
   it('a state missing from the gallery: its a11y unit is not-run without requires', async () => {
@@ -620,6 +620,66 @@ describe('runAndroidRendered', () => {
     ]);
     expect(u.ci.outcome).toBe('fail');
     expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TouchTargetSizeCheck']);
+  });
+
+  it('a check that could not be done beside a real finding: still an error, with the finding attached (review 1, item 1)', async () => {
+    // test input: TextContrastCheck 9 (no screen capture) and an undersized target on the same screen
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' },
+    ]);
+    expect(u.ci).toMatchObject({ outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(/NOT_RUN for TextContrastCheck 9/) });
+    expect(u.ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+  });
+
+  it('suppressed results beside NOT_RUNs that say nothing are still unverified (review 1, item 2)', async () => {
+    // test input: exempt NOT_RUNs add no evidence; a result that says something does
+    const suppressed: AtfResult = { check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, message: 'test input' };
+    const doesNotApply: AtfResult = { ...suppressed, type: 'NOT_RUN', id: 1, element: 'ds.label' };
+    const notAvailable: AtfResult = { ...suppressed, check: 'TextSizeCheck', type: 'NOT_RUN', id: 6, element: 'none' };
+    for (const a11y of [[suppressed, doesNotApply], [suppressed, notAvailable], [suppressed, doesNotApply, notAvailable]]) {
+      const u = await judged(a11y);
+      expect(u.ci).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
+      expect(u.local.detail).toMatch(/^local JVM ATF: every result ATF reported on the screen was suppressed \(1\)/);
+    }
+    expect((await judged([doesNotApply])).ci).toMatchObject({ outcome: 'pass' });
+    expect((await judged([])).ci).toMatchObject({ outcome: 'pass' });
+  });
+
+  it('an ERROR with an estimate id on an inactive element fails: only a WARNING is set aside (review 1, item 8)', async () => {
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'ERROR', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TextContrastCheck']);
+    expect(u.local.detail).toBe('local JVM ATF: 1 ERROR TextContrastCheck at class:android.widget.TextView#7');
+  });
+
+  it('a WARNING of the contrast check with another id on an inactive element is not set aside (review 1, item 8)', async () => {
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'WARNING', id: 2, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('fail');
+  });
+
+  it('locally, an incomplete or contradictory result never reads "no issues" (review 1, item 3)', async () => {
+    const at = (over: Partial<RenderUnitResult>, key = PR_KEY) => fullUnits('pr').map((u) => (u.key === key && u.state === 'default' ? { ...u, over } : u));
+    const twice = (dir: string) => writeFileSync(path.join(dir, 'results/copy.json'), readFileSync(path.join(dir, resultFile('Button', 'default', PR_KEY))));
+    const cases: [string, Scenario['jvm'] & object, RegExp][] = [
+      ['ATF did not complete', { units: at({ a11yCompleted: false }) }, /ATF did not complete/],
+      ['ATF ran no check', { units: at({ a11yChecksRun: 0 }) }, /ATF ran no check/],
+      ['the pseudo-locale was not applied', { units: at({ pseudoApplied: false }) }, /pseudo-locale ar-XB was not applied/],
+      ['a second file for the unit', { units: fullUnits('pr'), extra: twice }, /results\/copy\.json/],
+      ['a result nobody planned', { units: fullUnits('pr'), planned: fullUnits('pr').filter((u) => u.key !== PR_KEY || u.state !== 'default') }, /without planning it/],
+    ];
+    for (const [name, jvm, why] of cases) {
+      const root = project();
+      const f = fakeRunner(root, { jvm: { gallery: galleryOf(), ...jvm } });
+      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+      expect(u, name).toMatchObject({ outcome: 'not-run', requires: 'ci-environment' });
+      expect(u.detail, name).toMatch(/^local JVM ATF: unavailable \(/);
+      expect(u.detail, name).toMatch(why);
+    }
   });
 
   it('changed → android/screenshot-changed with render.check screenshot and the full RenderConfig (CI)', async () => {

@@ -147,14 +147,15 @@ export const atfNotAvailableTable = (): ReadonlyMap<string, ReadonlySet<number>>
  * judge sets aside only the estimate's findings, TextContrastCheck 11 (RESULT_ID_TEXTVIEW_HEURISTIC_CONTRAST_NOT_SUFFICIENT),
  * 12 (…_BORDERLINE) and 15 (RESULT_ID_CUSTOMIZED_TEXTVIEW_HEURISTIC_CONTRAST_NOT_SUFFICIENT), and only on an element that
  * is, or sits inside, a not-enabled one (the kit records it, `elementOrAncestorNotEnabled`). Every other finding on such an
- * element still counts. The coordinator's ruling of 2026-12-22 (Plan 6 Task 22).
+ * element still counts, and so does an ERROR with one of these ids: ATF 4.1.1 gives them as warnings only, so an ERROR is
+ * not the estimate this rule knows. The coordinator's ruling of 2026-12-22 (Plan 6 Task 22).
  */
 const CONTRAST_ESTIMATE_IDS: ReadonlySet<number> = new Set([11, 12, 15]);
 const INACTIVE_NOTE = 'text contrast not judged on an inactive control (WCAG 1.4.3)';
 
 /** Whether [a] is a text contrast finding on an inactive control: one the judge neither fails on nor lists. */
 export const contrastOnInactive = (a: AtfResult): boolean =>
-  a.check === 'TextContrastCheck' && CONTRAST_ESTIMATE_IDS.has(a.id) && a.elementOrAncestorNotEnabled;
+  a.type === 'WARNING' && a.check === 'TextContrastCheck' && CONTRAST_ESTIMATE_IDS.has(a.id) && a.elementOrAncestorNotEnabled;
 
 /**
  * What a unit's detail says once about [results]: that contrast on an inactive control was set aside, then the notes of
