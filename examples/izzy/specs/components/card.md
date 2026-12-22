@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Card
 status: stable
-platforms: [web]
+platforms: [web, android]
 built-from: []
 tokens:
   web: [border.width.default, color.border.divider, color.surface.page, color.text.body, color.text.link, color.text.muted, letter-spacing.label, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.surface, size.target.web, space.stack.xl, space.stack.xs, typography.label, typography.title]
+  android: [border.width.default, color.border.divider, color.focus.ring, color.surface.page, color.text.body, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.label, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.surface, size.target.android, space.stack.xl, space.stack.xs, typography.body, typography.label, typography.title]
 states: [default, hover]
 a11y:
   role: article
-  min-target: { web: 24px }
+  min-target: { web: 24px, android: 48dp }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Card.astro
+  android: android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsCard.kt
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -42,13 +44,19 @@ The colour change takes `motion.duration.color` with `motion.easing.standard`; w
 
 Role `article`; its title is a heading, so the list reads as a sequence of headed items. The link's accessible name is its visible text followed by the title (`aria-label`, visible text first for WCAG 2.5.3), so twelve "VIEW DETAILS" links each name their service; the card uses no `id`, so a page can show one service twice. The link opens the service's own page on izzy.agency, `https://izzy.agency/<locale>/services/<slug>/`, with the locale's slug (the English one for the pseudo-locale). The link takes focus in document order and shows the global focus ring. It is at least 24px in each direction (`a11y.min-target`). Every text pair passes AA in both appearances (tokens/contrast.json).
 
+On Android, TalkBack stops three times: the title, a heading; the subtitle; the link. The number is shown but hidden from TalkBack. The link is a clickable box at least `size.target.android` in each direction, named by its visible text followed by the title (`card_link_name`, a positional pattern so a locale can order the two), so each of the twelve links is heard with its service; iOS carries the title as a value, and Android has no such slot. The link has no role: Compose has no link role outside annotated text, and its own link there (`LinkAnnotation`) is a 17dp target, so TalkBack reads "VIEW DETAILS, Corporate AI Training, double tap to activate" and does not say "link". A tap anywhere else on the card opens the same page (a pointer gesture with no node of its own), except on the subtitle: it sits in a `SelectionContainer` whose own box takes the tap, so a tap there opens nothing and a long press selects it.
+
 ## Internationalisation
 
 The title and subtitle come from `src/content/services/{locale}.json` and the link text from `src/i18n/{locale}.json`; the number and the slug stay as the site has them in every locale. Text wraps; nothing truncates. In right-to-left the card's content starts on the right; nothing flips, since it has no icon, and its padding and borders are logical.
 
+On Android, the title, the subtitle and the link text come from the app's string resources, filled from the same site files; the number is untranslatable. The link opens the service's page in the app's language (French for French, English otherwise, the pseudo-locales included).
+
 ## Platform mapping
 
 Web: an `<article>` with a heading and a native `<a>`.
+
+Android: a Material `Card` holding a `Column` of the number, the title, the subtitle and the link's clickable box. `hover` shows with a pointer (`hoverable`); the colour change takes `tween(motion.duration.color, motion.easing.standard)`. The number and the link are `typography.label` at its token weight (700), not normal weight: the font weights are not UI tokens, and JetBrains Mono is instanced at 600 and 700 only.
 
 ## Do's and don'ts
 

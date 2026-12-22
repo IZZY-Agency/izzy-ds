@@ -2,18 +2,20 @@
 spec: izzy-ds/pattern@1
 name: EmptyState
 status: stable
-platforms: [web]
+platforms: [web, android]
 built-from: [Button]
 tokens:
   web: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.inline.md, space.page.gutter, space.stack.md, space.stack.xl, typography.eyebrow]
+  android: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.page.gutter, space.stack.md, space.stack.xl, typography.body, typography.eyebrow]
 states: [default]
 a11y:
-  min-target: { web: 24px }
+  min-target: { web: 24px, android: 48dp }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/EmptyState.astro
+  android: android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsEmptyState.kt
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -44,6 +46,8 @@ The texts come from `src/i18n/{locale}.json` (`error.404.label`, `error.404.desc
 ## Platform mapping
 
 Web: a `<section>` with a heading, a paragraph and the Buttons' native links.
+
+Android: a `Column` of the label, a heading, the description and one primary DsButton; there is no secondary, as on iOS. The description has no 60-character measure, and the caller scrolls the column.
 
 ## Do's and don'ts
 

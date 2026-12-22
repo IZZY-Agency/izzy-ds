@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Navigation
 status: stable
-platforms: [web]
+platforms: [web, android]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, space.stack.xs, typography.label]
+  android: [border.width.default, color.border.control, color.border.divider, color.focus.ring, color.surface.page, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, radius.control, size.target.android, space.page.gutter, typography.label, typography.title]
 states: [default, focus]
 a11y:
   role: navigation
-  min-target: { web: 24px }
+  min-target: { web: 24px, android: 48dp }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Navigation.astro
+  android: android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsTopBar.kt
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -42,6 +44,8 @@ A hovered link turns `color.text.link` and underlined, over `motion.duration.col
 
 Role `navigation`, named "Main navigation" / "Navigation principale". The logo image is decorative (`alt=""`); its link is named by `nav.logoLabel`. Each language link is named by its visible code, EN or FR (WCAG 2.5.3, label in name; izzy.agency's `aria-label="Switch to English"` hides the code, which axe reports as `label-content-name-mismatch`), and described by the site's text, "Switch to English" / "Passer en anglais", through `aria-describedby`; the current one has `aria-current="true"`; the current page's link has `aria-current="page"`. Every link takes focus in document order and is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The logo keeps the site's colours, #dddacf and #f5c542, in both appearances: a logotype is exempt from WCAG 1.4.3 and 1.4.11.
 
+On Android, the title is a heading. Each language segment is named by its code, EN or FR (WCAG 2.5.3), and carries the site's "Switch to English" / "Passer en anglais" as its click label, so TalkBack says "double tap to Switch to English". Each segment is at least `size.target.android` in each direction.
+
 ## Internationalisation
 
 Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, not copy: each carries `translate="no"`, its own `lang` and `hreflang`. The header wraps onto more lines when the labels grow (French and the pseudo-locale), rather than clipping or scrolling. In right-to-left the logo moves to the right edge and the links follow; nothing flips, since there is no icon.
@@ -49,6 +53,8 @@ Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, n
 ## Platform mapping
 
 Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
+
+Android: a Material `TopAppBar` with the title and an EN/FR `SingleChoiceSegmentedButtonRow`, over a `border.width.default` divider of `color.border.divider`. The current language is `color.text.link` and underlined. There is no logo, no main links and no contact link, as on iOS. The `focus` state puts the focus ring on EN. The labels are `typography.label` at its token weight (700).
 
 ## Do's and don'ts
 

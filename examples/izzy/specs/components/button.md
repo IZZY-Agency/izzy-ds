@@ -2,19 +2,21 @@
 spec: izzy-ds/component@1
 name: Button
 status: stable
-platforms: [web]
+platforms: [web, android]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, motion.easing.standard, radius.control, size.control.height, size.target.web, space.inline.md, space.inline.sm, space.inline.xs, typography.label]
+  android: [border.width.default, color.action.primary, color.focus.ring, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.label, motion.duration.color, motion.easing.standard, radius.control, size.control.height, size.target.android, space.inline.md, space.inline.xs, typography.label]
 states: [default, hover, hover-secondary, focus, focus-secondary, pressed, disabled, loading]
 a11y:
   role: button
-  min-target: { web: 24px }
+  min-target: { web: 24px, android: 48dp }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Button.astro
+  android: android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsButton.kt
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -46,6 +48,8 @@ Colour changes take `motion.duration.color` with `motion.easing.standard`; with 
 
 Role `button` for the `<button>` form; the `<a>` form is a link and is announced as one. The accessible name is the visible label. Both forms take keyboard focus in document order and show the focus ring on `:focus-visible`. The primary is 40px tall; the secondary is at least 24px in each direction (`a11y.min-target`, `size.target.web`). The label pairs pass AA in both appearances (tokens/contrast.json). A disabled button leaves the tab order; a loading one says it is busy.
 
+On Android, the label shows in upper case and TalkBack reads the catalog text. The primary is drawn at `size.control.height` (40dp) and reaches 48dp through Material's touch bounds; the secondary is at least `size.target.android` in each direction. Loading reads `button_sending` ("SENDING…" / "ENVOI EN COURS…"); Android has no busy state to announce.
+
 ## Internationalisation
 
 Every label comes from `src/i18n/{locale}.json`. The button grows with its label (no fixed width, no truncation); the pseudo-locale's 40% longer text stays on the button. Nothing mirrors in right-to-left: the button has no icon, and its padding is inline-start and inline-end.
@@ -53,6 +57,8 @@ Every label comes from `src/i18n/{locale}.json`. The button grows with its label
 ## Platform mapping
 
 Web: a native `<button>` for actions and a native `<a>` for navigation, styled by the component's scoped CSS.
+
+Android: the primary is a Material `Button`, the secondary a `TextButton` with its underline drawn 4dp under the text. The ripple is off (`LocalRippleConfiguration provides null`), so the looks above are what shows. The site's numbers stay literal, as they have no token: 0.88 on hover, 0.5 when disabled or loading, and the 0.97 press scale (primary only). There is no transparent border: Android has no forced-colours mode. The label is `typography.label` at its token weight (700).
 
 ## Do's and don'ts
 
