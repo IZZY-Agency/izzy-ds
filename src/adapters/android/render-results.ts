@@ -116,7 +116,7 @@ export interface AtfResult {
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
 export interface RoborazziVerdict {
   type: 'added' | 'changed' | 'unchanged' | 'recorded';
-  diffPercentage: number | null; // CaptureResult.Changed.diffPercentage; null otherwise
+  diffPercentage: number | null; // of a changed capture: the pixels that differ, in percent (0 to 100), which the kit computes from Roborazzi's fraction; null otherwise
   golden: string | null; // goldenFile, actualFile, compareFile as Roborazzi reports them (absolute, or relative to the module)
   actual: string | null;
   compare: string | null;

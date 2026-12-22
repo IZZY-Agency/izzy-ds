@@ -148,4 +148,46 @@ class IzzyDsGalleryTest : KitFixtureTest() {
                 "android:supportsRtl=\"true\" to the <application> element of src/main/AndroidManifest.xml" in xml,
         )
     }
+
+    /** The gallery fixture with the previews of `gallery-units/` beside its own. */
+    private fun unitsApp(case: String): File {
+        val app = fixture("minimal-app", case)
+        File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
+        File(fixtures, "gallery-units/app").copyRecursively(app, overwrite = true)
+        return app
+    }
+
+    /** Runs the fixture's previews of [components] as izzy-ds does and returns each result's text, by `component/state/key`. */
+    private fun compare(app: File, run: String, vararg args: String): Map<String, String> {
+        val out = File(app, "../out").canonicalFile
+        build(app, ":compareRoborazziDebug", "-Pizzyds.run=$run", "-Pizzyds.out=${out.path}", "-Pizzyds.a11y=jvm", *args)
+        fun field(text: String, name: String) = checkNotNull(Regex("\"$name\":\"([^\"]*)\"").find(text)) { "$name in $text" }.groupValues[1]
+        return File(out, "$run/results").listFiles().orEmpty().map { it.readText() }
+            .associateBy { "${field(it, "component")}/${field(it, "state")}/${field(it, "matrixKey")}" }
+    }
+
+    /**
+     * The result's `diffPercentage` is in percent (0 to 100), as the format's README says and izzy-ds prints it; Roborazzi
+     * reports the fraction of differing pixels. The golden is the preview's own capture with 100 pixels painted red.
+     */
+    @Test
+    fun aChangedCaptureReportsThePercentageOfItsPixelsThatDiffer() {
+        val app = unitsApp("gallery-changed")
+        val unit = "fixture-square/default/izzy.light.ltr.default.en"
+        val first = compare(app, "c1", "-Pizzyds.components=fixture-square").getValue(unit)
+        assertTrue(first, "\"type\":\"added\"" in first)
+        val capture = File(app, "../out/c1/screenshots").listFiles().orEmpty().single()
+        val image = javax.imageio.ImageIO.read(capture)
+        for (x in 0 until 10) for (y in 0 until 10) image.setRGB(x, y, 0xFFFF0000.toInt())
+        val golden = File(app, "src/test/screenshots/$unit.png")
+        golden.parentFile.mkdirs()
+        javax.imageio.ImageIO.write(image, "png", golden)
+
+        val second = compare(app, "c2", "-Pizzyds.components=fixture-square").getValue(unit)
+        assertTrue(second, "\"type\":\"changed\"" in second)
+        val percentage = checkNotNull(Regex("\"diffPercentage\":([0-9.eE-]+)").find(second)) { second }.groupValues[1].toDouble()
+        println("izzy-ds changed capture: ${image.width}x${image.height}, 100 pixels differ, diffPercentage $percentage")
+        assertEquals(100.0 * 100 / (image.width * image.height), percentage, 1e-5)
+    }
 }

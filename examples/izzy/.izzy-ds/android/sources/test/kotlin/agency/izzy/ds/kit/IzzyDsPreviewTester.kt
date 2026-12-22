@@ -265,10 +265,16 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             return if (locale == "en-XA") seen.startsWith("[") && seen.any { it.code > 0x7F } else seen.any { it == '\u202E' }
         }
 
+        /**
+         * Roborazzi 1.77.0's `diffPercentage` is a fraction, for all its name (`pixelDifferences.toFloat() / pixelCount`);
+         * the result's is in percent. The float's own decimal digits are moved, so 0.035 gives 3.5.
+         */
+        private fun percentOf(fraction: Float): Double = fraction.toString().toBigDecimal().movePointRight(2).toDouble()
+
         @OptIn(ExperimentalRoborazziApi::class)
         fun CaptureResult.toVerdict(): RoborazziVerdict = RoborazziVerdict(
             type = type,
-            diffPercentage = (this as? CaptureResult.Changed)?.diffPercentage?.toDouble()?.takeIf { it.isFinite() },
+            diffPercentage = (this as? CaptureResult.Changed)?.diffPercentage?.takeIf { it.isFinite() }?.let { percentOf(it) },
             golden = goldenFile,
             actual = actualFile,
             compare = compareFile,

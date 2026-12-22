@@ -29,3 +29,6 @@ to it, and the entry paints by `LocalDsRenderOverride`), `android:supportsRtl="t
 test's ar-XB case requires it, as Android Studio's template sets it) and one `@DsMatrix @DsState` preview of the entry.
 The app has ui-tooling-preview only as the kit wires it (compile-only): a JVM run puts it on the unit test's runtime
 classpath itself.
+
+`gallery-units/` (test inputs): more previews, laid over the gallery fixture by the tests of the kit's preview tester
+(IzzyDsGalleryTest), each file for one behaviour. They are apart from `gallery/` because its own tests count its previews.
