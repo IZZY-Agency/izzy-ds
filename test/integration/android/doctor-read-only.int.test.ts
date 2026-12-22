@@ -126,7 +126,8 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('doctor on an
     expect(outcomes(readOnly.reports[0], DETEKT)).toEqual({ [`${DETEKT}${ACTIVITY}`]: 'pass', [`${DETEKT}${GALLERY}`]: 'pass' });
     expect(outcomes(readOnly.reports[0], 'android:source:lint:')).toEqual({ [LINT]: 'not-run' });
     expect(lines.filter((l) => l.includes(LINT) && l.startsWith('info platforms: '))).toEqual([expect.stringContaining('not verified (')]);
-    expect(lines.at(-1)).toMatch(/^doctor: .*; 1 check needs the project's build and was not run$/);
+    expect(lines.at(-1)).toMatch(/^doctor: .*; the platforms lines above name what it did not run$/);
+    expect(lines.filter((l) => l.includes("1 check needs the project's build and was not run"))).toHaveLength(1);
     expect(lines.at(-1)).not.toMatch(/no problems;/);
     expect(lines.filter((l) => l.includes('the check fails at'))).toEqual([]); // it doesn't know: that is what "not verified" says
 

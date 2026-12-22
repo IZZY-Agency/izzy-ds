@@ -978,12 +978,38 @@ describe('checks that need the project\'s build', () => {
     expect(area(items, 'readiness').find((i) => i.message.startsWith('android'))!.message).toContain(`not-run: ${LINT}`);
   });
 
-  it('the last line says it too, and the exit code is 0', async () => {
+  // review 1 of #172, 7: a gap says a unit may stay undone at a level, not that anyone knows what it would find
+  it('a gap that names the unit does not make its platform ready, and the line names the command that settles it', async () => {
+    const gaps = [{ unit: LINT, reason: 'Ana: no Lint yet (test input)' }];
+    const r = await setUp({ config: configJson({ outputs: ['android'], platforms: { android: { level: 'observe', source: ['app/src/**/*.kt'], gaps } } }) });
+    await writeRepoFile(r.root, '.izzy-ds/baseline.json', JSON.stringify({ version: 1, entries: [] }));
+    const line = async (results: CheckUnitResult[]) => area(await doctor(r, report([...passing, ...results], r.config)), 'readiness').find((i) => i.message.startsWith('android'))!.message;
+    expect(await line([notBuilt()])).toBe(`android: observe → baseline not ready: not-run: ${LINT}; run ${STORED_CLI} doctor --rendered to run it`);
+    // a not-run the gap was made for, one any run reports, is still excused
+    expect(await line([unit(LINT, 'android', 'source', 'not-run', { detail: 'an older kit (test input)' })])).toBe('android: observe → baseline ready');
+  });
+
+  // review 1 of #172, 4: the engine's unit for a rendered stage it may not start
+  it('a rendered stage left out for its build is counted with the others, and is no problem', async () => {
+    const r = await setUp(at('strict'));
+    const rendered = unit('android:rendered', 'android', 'rendered', 'not-run', { requires: 'build', detail: 'a build (test input)' });
+    const items = await doctor(r, report([...passing, notBuilt(), rendered], r.config, { stages: ['freshness', 'spec', 'source', 'rendered'] }));
+    expect(items).toContainEqual({ area: 'platforms', status: 'info', message: 'android:rendered: not verified (a build (test input))' });
+    expect(items).toContainEqual(counted("2 checks need the project's build and were"));
+    expect(problems(items)).toEqual([]);
+  });
+
+  it('the count is printed once, the last line points at it, and the exit code is 0', async () => {
     const r = await setUp(at('strict'));
     await trusted(r);
     const io = fakeIO(r.root, r.env);
     expect(await doctorCommand({ offline: true }, io, { runCheck: stubCheck(report([...passing, notBuilt()], r.config)).fn, adapters: [] })).toBe(0);
-    expect(io.stdout.join('').trimEnd().split('\n').at(-1)).toBe("doctor: no problems in what it looked at; 1 check needs the project's build and was not run");
+    const lines = io.stdout.join('').trimEnd().split('\n');
+    expect(lines.at(-1)).toBe('doctor: no problems in what it looked at; the platforms lines above name what it did not run');
+    expect(lines.filter((l) => /needs? the project's build/.test(l))).toEqual([expect.stringMatching(/^info platforms: 1 check needs the project's build and was not run; run .* doctor --rendered to run them, or .* check$/)]);
+    const json = fakeIO(r.root, r.env);
+    await doctorCommand({ offline: true, json: true }, json, { runCheck: stubCheck(report([...passing, notBuilt()], r.config)).fn, adapters: [] });
+    expect((JSON.parse(json.stdout.join('')) as DoctorItem[]).filter((i) => /needs? the project's build/.test(i.message))).toHaveLength(1);
     const all = fakeIO(r.root, r.env);
     await doctorCommand({ offline: true }, all, { runCheck: stubCheck(report([...passing, unit(LINT, 'android', 'source', 'pass')], r.config)).fn, adapters: [] });
     expect(all.stdout.join('')).toMatch(/^doctor: no problems$/m);

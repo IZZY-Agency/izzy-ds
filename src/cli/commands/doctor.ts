@@ -7,7 +7,7 @@
 import type { Command } from 'commander';
 import { escapeControls } from '../../check/format.js';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
-import { diagnose, notBuiltText, type DoctorDeps, type DoctorItem } from '../../lifecycle/doctor.js';
+import { diagnose, type DoctorDeps, type DoctorItem } from '../../lifecycle/doctor.js';
 import { GitError } from '../../check/git.js';
 import { printedTexts } from '../../lifecycle/package.js';
 import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
@@ -51,7 +51,8 @@ export async function doctorCommand(opts: DoctorCliOptions, io: CommandIO, deps:
     for (const i of items) io.out(line(`${i.status} ${i.area}: ${text(i.message)}`));
     const n = items.filter((i) => i.status === 'problem').length;
     const found = n > 0 ? `${n} problem${n === 1 ? '' : 's'}` : notBuilt > 0 ? 'no problems in what it looked at' : 'no problems';
-    io.out(line(`doctor: ${found}${notBuilt > 0 ? `; ${notBuiltText(notBuilt)}` : ''}`));
+    // the count is the platforms lines' own; here only where to look (review 1 of #172, 9)
+    io.out(line(`doctor: ${found}${notBuilt > 0 ? '; the platforms lines above name what it did not run' : ''}`));
   }
   if (checkFailed) return 2;
   return items.some((i) => i.status === 'problem') ? 1 : 0;

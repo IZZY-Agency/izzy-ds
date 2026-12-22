@@ -167,6 +167,8 @@ function failingUnits(ev: Evaluation, units: readonly CheckUnitResult[]): Set<st
  *   `renderedEvidence` judged the same way (renderedBlockers); a unit both see counts once.
  * `env` is the one runCheck got (review 1 D13): CI is read from it, never from process.env.
  * Blockers: `<n> failing unit(s)`, `error: <unit>`, `not-run: <unit>`; a unit two rules see is listed once.
+ * A unit this run left out itself (needsBuild) blocks either move, whatever the gaps say: a gap accepts that a unit does
+ * not run, and here nobody knows what it finds when it does (review 1 of #172, 7).
  */
 export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: JudgedReport | null, env: NodeJS.ProcessEnv): Readiness[] {
   const scopes: { scope: Scope; level: Level; gaps: readonly Gap[] }[] = [{ scope: 'core', level: config.core.level, gaps: config.core.gaps }];
@@ -181,7 +183,7 @@ export function readiness(config: Config, report: CheckReport, baselineExists: b
     const blockers: string[] = [];
     if (next === 'baseline' && !baselineExists) blockers.push(`no baseline (${BASELINE_PATH})`);
     const policy = next === 'baseline' ? { level: next, gaps: [...gaps] } : { level: next, gaps: [] };
-    const found = [judge(units, scope, policy, report, isCI(env))];
+    const found = [judge(units, scope, policy, report, isCI(env)), { failing: new Set<string>(), errors: [], notRun: units.filter(needsBuild).map((r) => r.unit) }];
     const needsRendered = next === 'strict' && scope !== 'core';
     const rendered = needsRendered ? judgeRendered(renderedEvidence, scope, isCI(env)) : null;
     if (rendered !== null) found.push(rendered);
@@ -218,7 +220,7 @@ const checkDidNotRun = (report: CheckReport): CheckUnitResult | undefined => rep
 // A check a read-only run left out because it needs a build of the project: neither a failure nor ok.
 const needsBuild = (r: CheckUnitResult): boolean => r.outcome === 'not-run' && r.requires === 'build' && r.findings.length === 0;
 /** `<n> check(s) need(s) the project's build and was/were not run`: what doctor prints about needsBuild's units. */
-export const notBuiltText = (n: number): string => (n === 1 ? "1 check needs the project's build and was not run" : `${n} checks need the project's build and were not run`);
+const notBuiltText = (n: number): string => (n === 1 ? "1 check needs the project's build and was not run" : `${n} checks need the project's build and were not run`);
 
 function checkAreas(report: CheckReport, rendered: boolean, cli: string): DoctorItem[] {
   const out: DoctorItem[] = [];
@@ -522,8 +524,11 @@ function readinessArea(config: Config, report: CheckReport, baselineExists: bool
   return readiness(config, report, baselineExists, rendered ? report : null, env).map((r) => {
     if (r.next === null) return item('readiness', 'info', `${r.scope}: at ${r.level}, the highest level`);
     const move = `${r.scope}: ${r.level} → ${r.next}`;
-    const blockers = r.blockers.map((b) => (b === RENDERED_NOT_RUN && !rendered ? `${b}; run ${cli} doctor --rendered to run them` : b));
-    return item('readiness', 'info', r.ready ? `${move} ready` : `${move} not ready: ${blockers.join('; ')}`);
+    if (r.ready) return item('readiness', 'info', `${move} ready`);
+    // what this run left out, and the one command that settles all of it
+    const left = report.results.filter((u) => u.scope === r.scope && needsBuild(u)).length + (!rendered && r.blockers.includes(RENDERED_NOT_RUN) ? 2 : 0);
+    const settle = left === 0 ? '' : `; run ${cli} doctor --rendered to run ${left === 1 ? 'it' : 'them'}`;
+    return item('readiness', 'info', `${move} not ready: ${r.blockers.join('; ')}${settle}`);
   });
 }
 
