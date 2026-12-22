@@ -5,7 +5,7 @@
     "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
     "specs/components/button.md": "sha256:bd60b817a6691ff645f20caba77a4a8cb24b0a054200bc1de3f023c3a449c640",
     "specs/components/card.md": "sha256:d238be3af4cf334e9427db1cfb0066ec0e6c5fa2ec5e9c783b1dc597135d59b5",
-    "specs/components/navigation.md": "sha256:47e2cc6354806dc1b5e117b5b936d5805a94e424097ee9fbdbc93e5605aeac6b",
+    "specs/components/navigation.md": "sha256:4cb041e0e8f429f2533a1e5aa60c9b3980b6795d9faa7add14d19c54014d2924",
     "specs/components/text-field.md": "sha256:ba45dcba843183a78e99697fd96079240253ee3fd821bd14d85e598d33c3b964",
     "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
     "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
@@ -44,9 +44,9 @@
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:d76513d6c5b614d97e0ec0c98cfe6511457e2e6bc21ad90fff49ca11ceaf660c",
+  "inputsDigest": "sha256:83d785a95a520aea7dcae630ba099c260dd3629248de3d1002cdb62ff59d0fb1",
   "kit": "0.0.0",
-  "sourceCommit": "93b1067b1fe0234493b66d1955cee650ce6078d1",
+  "sourceCommit": "b9f4b51db646073bed88c4709a5b9383e0dfd0af",
   "tools": {
     "style-dictionary": "5.7.1"
   },
