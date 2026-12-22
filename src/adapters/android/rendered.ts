@@ -249,7 +249,7 @@ function localAtf(r: RenderUnitResult | string): string {
   if (why !== null) {
     // what ATF did find before or beside the gap is still said, and nothing found is not
     const found = localItems(r.a11y);
-    return `local JVM ATF: unavailable (${why})${found.length === 0 ? '' : `; it did find ${found.join('; ')}`}`;
+    return [`local JVM ATF: unavailable (${why})`, ...(found.length === 0 ? [] : [`it did find ${found.join('; ')}`])].join('; ');
   }
   const suppressed = suppressedOnly(r.a11y);
   if (suppressed !== null) return `local JVM ATF: ${suppressed}`;
