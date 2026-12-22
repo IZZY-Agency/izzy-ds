@@ -94,11 +94,11 @@ describe('reportToResults', () => {
   });
 
   // the relaunch rule: a state iOS draws a hair apart from launch to launch says how many launches its picture took
-  it('a comparison says the launches it took when that is more than one, and from three on what to do about it', () => {
+  it('a comparison says the launches it took when that is more than one, and from the fourth on what to do about it', () => {
     const at = (launches: number) => byId(reportToResults([u], report(ran(u, { launches })), null, CTX)).get(snap)!;
     expect(at(1)).toEqual({ unit: snap, scope: 'ios', stage: 'rendered', outcome: 'pass', findings: [] });
-    expect([at(2).outcome, at(2).detail, at(2).advice]).toEqual(['pass', 'matched on launch 2', undefined]);
-    for (const n of [3, 5]) {
+    for (const n of [2, 3]) expect([at(n).outcome, at(n).detail, at(n).advice]).toEqual(['pass', `matched on launch ${n}`, undefined]);
+    for (const n of [4, 5]) {
       expect([at(n).outcome, at(n).detail, at(n).advice]).toEqual(['pass', `matched on launch ${n}`, `matched on launch ${n}: the reference may show the less common rendering; record it again`]);
     }
   });

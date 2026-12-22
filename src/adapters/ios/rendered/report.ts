@@ -49,12 +49,16 @@ function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
 
 // The runner launches a state again when its picture misses the reference by a hair, and records only what two launches
 // agree on (SnapshotLaunches.swift): a unit that took more launches than the usual one or two says so.
+// From this launch on a match asks for a new reference. The less common rendering came in 23% of 292 launches (iOS 27.0),
+// so a good reference gets here in about 1% of comparisons (5% from launch 3), and one that shows the less common
+// rendering in 47%: 19% match on launch 4 or 5 and carry the advice, 29% never match and fail with the same words.
+const ADVISE_FROM_LAUNCH = 4;
 function compared(id: string, launches: number, snaps: Finding[]): CheckUnitResult {
   if (snaps.length > 0) return result(id, 'fail', snaps, launches > 1 ? `compared on ${launches} launches` : undefined); // the finding's message says the rest
   if (launches <= 1) return result(id, 'pass', snaps);
   const detail = `matched on launch ${launches}`;
   const pass = result(id, 'pass', snaps, detail);
-  return launches < 3 ? pass : { ...pass, advice: `${detail}: the reference may show the less common rendering; record it again` };
+  return launches < ADVISE_FROM_LAUNCH ? pass : { ...pass, advice: `${detail}: the reference may show the less common rendering; record it again` };
 }
 const recordedDetail = (launches: number) => (launches <= 2
   ? 'snapshot recorded; run again to compare'
