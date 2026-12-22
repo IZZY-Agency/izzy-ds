@@ -5,7 +5,6 @@
 // It needs the built CLI (npm run build) and the Android tooling (a JDK 21 in JAVA_HOME, the SDK in ANDROID_HOME) and
 // takes minutes, so it runs only with IZZY_DS_ANDROID_INTEGRATION=1. No golden is recorded: every run only compares (the
 // last test lays two captures into the temporary copy as goldens).
-import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { inflateSync } from 'node:zlib';
@@ -17,6 +16,7 @@ import { parseRenderedUnitId } from '../../../src/check/units.js';
 import type { CheckReport } from '../../../src/check/report.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { applyFileSteps, KIT_DIR } from '../../adapters/android/install-helpers.js';
+import { runWithin } from '../../helpers/run-within.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
@@ -94,8 +94,9 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
   const results = new Map<string, RenderUnitResult>();
   const png = (key: string) => path.join(root, RENDERED, RUN, results.get(key)!.screenshot!.path);
 
-  const run = (command: string, args: string[], env: NodeJS.ProcessEnv = process.env) =>
-    spawnSync(command, args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env });
+  // the check's own exit code says what it found, which each test reads from the report
+  const check = () => runWithin(process.execPath, [CLI, 'check', '--platform', 'android', '--stage', 'rendered', '--tier', 'nightly', '--json'],
+    { cwd: root, timeoutMs: 18 * 60_000, env: { ...process.env, CI: '' }, codes: [0, 1, 2] });
 
   beforeAll(async () => {
     root = tempDir('izzy-ds-multi-brand-');
@@ -105,14 +106,12 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
     const steps = await androidInstallSteps({ root, config, mode: 'init', packageManager: 'npm', plannedFiles: new Map() }, KIT_DIR);
     applyFileSteps(root, steps.filter((s) => s.kind === 'create'));
 
-    const built = run(process.execPath, [CLI, 'build']);
-    expect(built.status, `${built.stdout}\n${built.stderr}`).toBe(0);
+    await runWithin(process.execPath, [CLI, 'build'], { cwd: root, timeoutMs: 2 * 60_000 });
 
-    const rendered = run(path.join(root, 'android/gradlew'), [
+    await runWithin(path.join(root, 'android/gradlew'), [
       '-p', path.join(root, 'android'), '--no-daemon', '--console=plain', ':app:compareRoborazziDebug',
       '-Pizzyds.tier=nightly', `-Pizzyds.run=${RUN}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${path.join(root, RENDERED)}`,
-    ]);
-    expect(rendered.status, `${rendered.stdout}\n${rendered.stderr}`.slice(-6000)).toBe(0);
+    ], { cwd: root, timeoutMs: 17 * 60_000 });
     const dir = path.join(root, RENDERED, RUN, 'results');
     for (const f of readdirSync(dir)) {
       const result = renderUnitResultSchema.parse(JSON.parse(readFileSync(path.join(dir, f), 'utf8')));
@@ -171,9 +170,9 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
     expect(found).toEqual([]);
   });
 
-  it('is read by izzy-ds check under the key of each brand and appearance', () => {
+  it('is read by izzy-ds check under the key of each brand and appearance', async () => {
     // CI is emptied: the stage judges the JVM results only outside CI, and a CI job runs this test too
-    const checked = run(process.execPath, [CLI, 'check', '--platform', 'android', '--stage', 'rendered', '--tier', 'nightly', '--json'], { ...process.env, CI: '' });
+    const checked = await check();
     const report = JSON.parse(checked.stdout) as CheckReport;
     const units = report.results.filter((u) => u.scope === 'android' && u.stage === 'rendered');
     const read = units.map((u) => {
@@ -193,7 +192,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
     expect(wrong).toEqual([]);
   }, 20 * 60_000);
 
-  it('a changed capture: check tells the share of pixels that differ and names pictures that are there after it', () => {
+  it('a changed capture: check tells the share of pixels that differ and names pictures that are there after it', async () => {
     // goldens in this temporary copy only: one unit's own capture, and for another the capture of a different appearance
     const golden = (key: string) => path.join(root, 'android/app/src/test/screenshots/Swatch/default', `${key}.png`);
     const [same, changed, other] = [`beta.light.${PLAIN}`, `alpha.light.${PLAIN}`, `alpha.dark.${PLAIN}`];
@@ -202,7 +201,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
     cpSync(png(other), golden(changed));
     const before = readFileSync(golden(changed));
 
-    const checked = run(process.execPath, [CLI, 'check', '--platform', 'android', '--stage', 'rendered', '--tier', 'nightly', '--json'], { ...process.env, CI: '' });
+    const checked = await check();
     const report = JSON.parse(checked.stdout) as CheckReport;
     const detail = (key: string) => report.results.find((u) => {
       const parsed = parseRenderedUnitId(u.unit);

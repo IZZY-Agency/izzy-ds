@@ -1,7 +1,6 @@
 // The kit's JVM preview tester against the format izzy-ds reads (Plan 6 Task 22): a real Gradle run of the Compose
 // example writes the files, and the strict schemas of render-results.ts read them. It needs the Android tooling (a JDK 21
 // in JAVA_HOME, the SDK in ANDROID_HOME) and minutes, so it runs only with IZZY_DS_ANDROID_INTEGRATION=1.
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,6 +8,7 @@ import { contrastOnInactive, notRunDoesNotApply, notRunNotAvailable } from '../.
 import {
   galleryListSchema, plannedRunSchema, renderUnitResultSchema, resultFile, type RenderUnitResult,
 } from '../../../src/adapters/android/render-results.js';
+import { runWithin } from '../../helpers/run-within.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
@@ -27,15 +27,14 @@ const specStates = (name: string): string[] => {
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8'));
 
 describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('the kit preview tester on the Compose example', () => {
-  it('writes a plan, a gallery and one result per Button state and PR key, each read by the strict schemas', () => {
+  it('writes a plan, a gallery and one result per Button state and PR key, each read by the strict schemas', async () => {
     const out = tempDir('izzy-ds-contract-');
     const run = 'contract';
     const gradlew = path.join(EXAMPLE, 'android/gradlew');
-    const r = spawnSync(gradlew, [
+    await runWithin(gradlew, [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:compareRoborazziDebug',
       '-Pizzyds.tier=pr', '-Pizzyds.components=Button', `-Pizzyds.run=${run}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${out}`,
-    ], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    expect(r.status, `${r.stdout}\n${r.stderr}`.slice(-4000)).toBe(0);
+    ], { cwd: REPO, timeoutMs: 14 * 60_000 });
     const dir = path.join(out, run);
 
     const top = readdirSync(dir);
