@@ -683,6 +683,23 @@ describe('runAndroidRendered', () => {
     }
   });
 
+  it('locally, a window ATF could not read is named with the reason, beside what the other windows gave (review 2, item 4)', async () => {
+    const root = project();
+    const a11y: AtfResult[] = [
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 5, element: 'class:android.view.View#4', elementOrAncestorNotEnabled: false, message: 'too small' },
+      { check: 'WindowNotRead', type: 'NOT_RUN', id: 0, element: 'window 2', elementOrAncestorNotEnabled: false, message: 'java.lang.IllegalStateException: no node' },
+    ];
+    const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over: { a11y, a11yCompleted: false } } : u));
+    const f = fakeRunner(root, { jvm: { gallery: galleryOf(), units } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))).toMatchObject({
+      outcome: 'not-run', requires: 'ci-environment',
+      detail: 'local JVM ATF: unavailable (ATF did not complete on the screen (a11yCompleted is false; window 2 could not be read: ' +
+        'java.lang.IllegalStateException: no node), so this unit is not verified); it did find 1 ERROR TouchTargetSizeCheck at class:android.view.View#4',
+    });
+    expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))!.detail).toMatch(/^local preview: /);
+  });
+
   it('changed → android/screenshot-changed with render.check screenshot and the full RenderConfig (CI)', async () => {
     const root = project();
     const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY

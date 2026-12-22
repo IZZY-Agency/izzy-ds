@@ -217,10 +217,16 @@ function gradleFailure(what: string, cmd: string, args: string[], r: ProcessResu
   return withHint(message, hint);
 }
 
+/** The kit's record of a window ATF threw on (JvmAtf.kt, WINDOW_NOT_READ): the other windows' results stand beside it. */
+const windowNotRead = (a: AtfResult): boolean => a.check === 'WindowNotRead';
+
 /** Why ATF's own evidence in `r` does not show that it checked the screen; null when it does (R01). */
 function atfGap(r: RenderUnitResult, engine: string): string | null {
   if (r.a11y === null) return `the ${engine} run wrote no ATF results (a11y is null), so nothing was checked`;
-  if (r.a11yCompleted !== true) return 'ATF did not complete on the screen (a11yCompleted is false), so this unit is not verified';
+  if (r.a11yCompleted !== true) {
+    const unread = r.a11y.filter(windowNotRead).map((a) => `${a.element} could not be read: ${a.message}`);
+    return `ATF did not complete on the screen (${['a11yCompleted is false', ...unread].join('; ')}), so this unit is not verified`;
+  }
   if (r.a11yChecksRun === 0) return 'ATF ran no check on the screen (a11yChecksRun is 0), so nothing was verified; check that the kit runs the ATF check set on the gallery screen';
   return null;
 }
@@ -239,22 +245,32 @@ function suppressedOnly(results: readonly AtfResult[]): string | null {
 /** The local ATF summary of a unit: of the result the judge believes, or why there is none (the same rules as in CI). */
 function localAtf(r: RenderUnitResult | string): string {
   const why = typeof r === 'string' ? r : atfGap(r, 'JVM');
-  if (typeof r === 'string' || r.a11y === null || why !== null) return `local JVM ATF: unavailable (${why})`;
+  if (typeof r === 'string' || r.a11y === null) return `local JVM ATF: unavailable (${why})`;
+  if (why !== null) {
+    // what ATF did find before or beside the gap is still said, and nothing found is not
+    const found = localItems(r.a11y);
+    return `local JVM ATF: unavailable (${why})${found.length === 0 ? '' : `; it did find ${found.join('; ')}`}`;
+  }
   const suppressed = suppressedOnly(r.a11y);
   if (suppressed !== null) return `local JVM ATF: ${suppressed}`;
+  const items = localItems(r.a11y);
+  return `local JVM ATF: ${[...(items.length === 0 ? ['no issues'] : items), ...judgeNotes(r.a11y)].join('; ')}`;
+}
+
+/** The results a local summary lists, counted: at most five, then how many more. */
+function localItems(results: readonly AtfResult[]): string[] {
   const counts = new Map<string, number>();
-  for (const a of r.a11y) {
+  for (const a of results) {
     if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
+    if (windowNotRead(a)) continue; // the reason the run is not a completed one (atfGap)
     if (notRunDoesNotApply(a)) continue; // the check does not apply here: neither a problem nor news
     if (notRunNotAvailable(a) !== null || contrastOnInactive(a)) continue; // named once below, by its note
     const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${a.element}` : `${a.type} ${a.check} at ${a.element}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const notes = judgeNotes(r.a11y);
-  if (counts.size === 0) return ['local JVM ATF: no issues', ...notes].join('; ');
   const items = [...counts].map(([k, n]) => `${n} ${k}`);
   if (items.length > 5) items.splice(5, items.length - 5, `${items.length - 5} more`);
-  return `local JVM ATF: ${[...items, ...notes].join('; ')}`;
+  return items;
 }
 
 function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn']): Finding[] {

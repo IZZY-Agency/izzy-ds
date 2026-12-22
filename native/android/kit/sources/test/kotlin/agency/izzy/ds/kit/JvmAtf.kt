@@ -48,3 +48,31 @@ fun runJvmAtf(rootView: View): List<AtfResult> {
     }
     return collected
 }
+
+/** The check a window ATF could not read is recorded under, as a `NOT_RUN`; izzy-ds's judge reads it (`rendered.ts`). */
+internal const val WINDOW_NOT_READ = "WindowNotRead"
+
+/** What ATF gave over a preview's windows: [completed] when it read every one, and [checksRun] checks (0 when it read none). */
+internal class WindowsAtf(val results: List<AtfResult>, val completed: Boolean, val checksRun: Int)
+
+/**
+ * Runs ATF ([runJvmAtf]) over [root], the preview's own window, and then over the others of [windows]. An element of
+ * another window says so (`window 2: …`), as each window numbers its elements from 0. A window that throws is recorded as
+ * a [WINDOW_NOT_READ] with the throwable's text and leaves the run incomplete; what the other windows gave stays.
+ */
+internal fun runJvmAtfInWindows(root: View, windows: List<View>): WindowsAtf {
+    val results = mutableListOf<AtfResult>()
+    val all = listOf(root) + windows.filter { it !== root }
+    var read = 0
+    all.forEachIndexed { i, window ->
+        val name = "window ${i + 1}"
+        try {
+            results += runJvmAtf(window).map { if (i == 0) it else it.copy(element = "$name: ${it.element}") }
+            read += 1
+        } catch (t: Throwable) {
+            results += AtfResult(WINDOW_NOT_READ, "NOT_RUN", 0, name, false, IzzyDsPreviewTester.describe(t))
+        }
+    }
+    // Not even the preview's own window in the list: it can't say which others the picture shows.
+    return WindowsAtf(results, completed = root in windows && read == all.size, checksRun = if (read == 0) 0 else atfChecksRun())
+}

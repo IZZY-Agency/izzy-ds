@@ -309,4 +309,22 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
         }
     }
+
+    /**
+     * A window the framework can't read costs its own findings only: the ones of the windows before and after it stay,
+     * the window is named with the reason, and the run is not a completed one. The picture is judged as ever.
+     */
+    @Test
+    fun aWindowThatCannotBeReadLeavesTheOthersFindingsAndAnIncompleteRun() {
+        val app = unitsApp("gallery-unreadable-window")
+        val text = compare(app, "u1", "-Pizzyds.components=fixture-unreadable-dialog")
+            .getValue("fixture-unreadable-dialog/default/izzy.light.ltr.default.en")
+        val errors = Regex("\"check\":\"(\\w+)\",\"type\":\"ERROR\",\"id\":\\d+,\"element\":\"([^\"]+)\"").findAll(text).map { it.groupValues.drop(1) }.toList()
+        println("izzy-ds unreadable dialog: $errors")
+        assertEquals(text, listOf("TouchTargetSizeCheck", "TouchTargetSizeCheck"), errors.map { it[0] })
+        assertEquals("$errors", listOf(false, true), errors.map { it[1].startsWith("window 3: ") })
+        assertTrue(text, "\"check\":\"WindowNotRead\",\"type\":\"NOT_RUN\",\"id\":0,\"element\":\"window 2\"" in text)
+        assertTrue(text, "java.lang.IllegalStateException: the dialog cannot be read" in text)
+        assertTrue(text, "\"a11yCompleted\":false" in text && "\"error\":null" in text && "\"type\":\"added\"" in text)
+    }
 }

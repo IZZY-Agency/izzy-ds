@@ -136,13 +136,10 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
                 val root = checkNotNull(view) { "izzy-ds: the preview's view was not seen" }.rootView
                 unit.pseudoApplied = pseudoApplied(root.context, unit.config.config.locale)
                 if (run.a11y == "jvm") {
-                    val windows = windowRoots()
-                    unit.a11y = runJvmAtf(root) + windows.filter { it !== root }.flatMapIndexed { i, other ->
-                        runJvmAtf(other).map { it.copy(element = "window ${i + 2}: ${it.element}") }
-                    }
-                    // Not even the preview's own window in the list: it can't say which others the picture shows.
-                    unit.a11yCompleted = root in windows
-                    unit.a11yChecksRun = atfChecksRun()
+                    val atf = runJvmAtfInWindows(root, windowRoots())
+                    unit.a11y = atf.results
+                    unit.a11yCompleted = atf.completed
+                    unit.a11yChecksRun = atf.checksRun
                 }
             }
         }
