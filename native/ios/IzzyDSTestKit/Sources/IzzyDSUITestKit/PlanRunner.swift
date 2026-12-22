@@ -132,31 +132,27 @@ public enum IzzyDSPlanRunner {
     private static func launch(_ unit: RunUnit, app: XCUIApplication) -> CanvasArrival {
         app.launchArguments = unit.launchArguments
         app.launch()
-        return awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app).presence })
+        return awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app) })
     }
 
     /// The screenshot of the canvas `identifier`, which must still be there, in front, alone.
     @MainActor
     private static func screenshot(of identifier: String, app: XCUIApplication) -> LaunchedImage {
-        // One read of the tree says that the canvas is there and where the bars are in the picture taken next.
-        let (now, infos) = canvasPresence(app)
-        if let problem = canvasPresenceProblem(foreground: now.foreground, matches: now.matches)
-            ?? (now.matches.first == identifier ? nil : "the canvas changed to \(now.matches.first ?? "none")") {
-            return .unusable("gallery canvas not usable before the screenshot: \(problem)")
+        canvasPicture(of: identifier) {
+            app.state == .runningForeground
+        } tree: {
+            elementInfos(try app.snapshot())
+        } capture: {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch.screenshot().image
         }
-        let image = app.descendants(matching: .any).matching(identifier: identifier).firstMatch.screenshot().image
-        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
-        return .image(image, bars: barFrames(in: infos, canvas: identifier, pixels: pixels, scale: image.scale))
     }
 
     /// Whether the app is in front, and the identifiers of every element that carries a canvas identifier,
-    /// from one snapshot of the app's tree, which it returns too (empty when it can't be read).
+    /// from one snapshot of the app's tree (none when it can't be read).
     @MainActor
-    private static func canvasPresence(_ app: XCUIApplication) -> (presence: CanvasPresence, infos: [ElementInfo]) {
+    private static func canvasPresence(_ app: XCUIApplication) -> CanvasPresence {
         let foreground = app.state == .runningForeground
-        guard let root = try? app.snapshot() else { return (CanvasPresence(foreground: foreground, matches: []), []) }
-        let infos = elementInfos(root)
-        let matches = infos.map(\.identifier).filter { $0.hasPrefix("izzy-ds.canvas") }
-        return (CanvasPresence(foreground: foreground, matches: matches), infos)
+        let infos = (try? app.snapshot()).map(elementInfos) ?? []
+        return CanvasPresence(foreground: foreground, matches: canvasIdentifiers(in: infos))
     }
 }

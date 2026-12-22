@@ -185,8 +185,8 @@ private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [Launched
 }
 
 @Suite struct BarFramesInThePicture {
-    private func node(_ type: XCUIElement.ElementType, _ frame: CGRect, id: String = "") -> ElementInfo {
-        ElementInfo(elementType: type, identifier: id, label: "", frame: frame, inSystemControl: false)
+    private func node(_ type: XCUIElement.ElementType, _ frame: CGRect, id: String = "", window: Int? = 0) -> ElementInfo {
+        ElementInfo(elementType: type, identifier: id, label: "", frame: frame, inSystemControl: false, window: window)
     }
     private let canvas = "izzy-ds.canvas|test-input"
     private let size = CGSize(width: 1200, height: 2400)
@@ -234,6 +234,77 @@ private func images(_ pictures: UIImage..., bars: [CGRect] = [bar]) -> [Launched
         #expect(barFrames(in: [shown, shown, bar], canvas: canvas, pixels: size, scale: 3).isEmpty)
         #expect(barFrames(in: [shown, bar], canvas: canvas, pixels: CGSize(width: 1200, height: 2000), scale: 3).isEmpty)
         #expect(barFrames(in: [shown, bar], canvas: canvas, pixels: size, scale: 3).count == 1)
+    }
+
+    /// A bar of another window (an alert's, a keyboard's) says nothing about the canvas's picture, and neither does one
+    /// when the canvas's window is not known.
+    @Test func onlyBarsOfTheCanvasesOwnWindowCount() {
+        let bar = CGRect(x: 0, y: 62, width: 400, height: 44), screen = CGRect(x: 0, y: 0, width: 400, height: 800)
+        let own = node(.navigationBar, bar, window: 1), other = node(.toolbar, bar.offsetBy(dx: 0, dy: 600), window: 0)
+        #expect(barFrames(in: [other, node(.other, screen, id: canvas, window: 1), own], canvas: canvas, pixels: size, scale: 3)
+            == [CGRect(x: 0, y: 186, width: 1200, height: 132)])
+        #expect(barFrames(in: [node(.other, screen, id: canvas, window: nil), node(.toolbar, bar, window: nil)], canvas: canvas, pixels: size, scale: 3).isEmpty)
+    }
+}
+
+// test input: a made-up tree of one canvas and one bar, read before and after each capture of a drawn picture.
+@Suite @MainActor struct BarsOnBothSidesOfTheCapture {
+    private struct Unreadable: Error {}
+    private typealias Tree = [ElementInfo]
+    private let canvas = "izzy-ds.canvas|test-input"
+    private static let whole = CGRect(x: 0, y: 0, width: 400, height: 400)
+    private static let bar = CGRect(x: 0, y: 0, width: 400, height: 40)
+
+    private func tree(canvas frame: CGRect = whole, bars: [CGRect] = [bar]) -> Tree {
+        [ElementInfo(elementType: .other, identifier: canvas, label: "", frame: frame, inSystemControl: false, window: 0)]
+            + bars.map { ElementInfo(elementType: .navigationBar, identifier: "", label: "", frame: $0, inSystemControl: false, window: 0) }
+    }
+
+    /// A picture one pixel off inside the bar, then on a further launch the reference's own; `after` is what the read
+    /// after the first capture gives (`nil` throws).
+    private func compared(before: Tree, after: Tree?) throws -> Run {
+        var pictures = [drawn(red: 1, at: 10), usual], captures = 0, reads = 0
+        let image = {
+            canvasPicture(of: canvas) { true } tree: {
+                reads += 1
+                #expect(captures == reads / 2, "a read on each side of the capture")
+                guard reads == 2 else { return before }
+                guard let after else { throw Unreadable() }
+                return after
+            } capture: {
+                captures += 1
+                return pictures.removeFirst()
+            }
+        }
+        return try run([image(), image()], reference: usual)
+    }
+
+    @Test func unchangedGeometryAllowsARelaunch() throws {
+        let r = try compared(before: tree(), after: tree())
+        #expect(r.outcome == SnapshotOutcome(snapshot: "compared", issue: nil, launches: 2))
+        #expect(r.relaunches == 1)
+    }
+
+    @Test func geometryThatChangesDuringTheCaptureAllowsNone() throws {
+        let sheet = CGRect(x: 0, y: 300, width: 400, height: 40)
+        for after in [tree(bars: []), tree(bars: [sheet]), tree(bars: [Self.bar, Self.whole]), tree(canvas: Self.whole.offsetBy(dx: 0, dy: 1)), []] {
+            let r = try compared(before: tree(), after: after)
+            #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch", "\(after)")
+            #expect(r.outcome.launches == 1 && r.relaunches == 0, "\(after)")
+        }
+    }
+
+    @Test func aReadThatThrowsAfterTheCaptureAllowsNone() throws {
+        let r = try compared(before: tree(), after: nil)
+        #expect(r.outcome.issue?.rule == "ios/snapshot-mismatch")
+        #expect(r.outcome.launches == 1 && r.relaunches == 0)
+    }
+
+    /// Before the capture an unreadable tree shows no canvas, so no picture is taken.
+    @Test func aReadThatThrowsBeforeTheCaptureTakesNoPicture() {
+        let r = canvasPicture(of: canvas) { true } tree: { throw Unreadable() } capture: { Issue.record("captured"); return usual }
+        guard case .unusable(let detail) = r else { Issue.record("a picture was given"); return }
+        #expect(detail == "gallery canvas not usable before the screenshot: the canvas changed to none")
     }
 }
 

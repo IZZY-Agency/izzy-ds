@@ -123,14 +123,53 @@ func isNearMiss(_ one: UIImage, _ other: UIImage, perceptualPrecision: Float) ->
 /// The frames of the system's bars (`systemBarTypes`) in a picture of the canvas, in the picture's pixels. A bar that
 /// covers the whole canvas is left out, since everything lies inside it: SwiftUI gives each `NavigationStack` an empty
 /// toolbar as large as the screen (iOS 27.0). It fails closed: with no one element `canvas`, or a picture that is not
-/// the canvas's size, no position can be told and there are none.
+/// the canvas's size, no position can be told and there are none. Bars of another window than the canvas's, or with no
+/// window known for the canvas, do not count.
 func barFrames(in infos: [ElementInfo], canvas identifier: String, pixels: CGSize, scale: CGFloat) -> [CGRect] {
-    let shown = infos.filter { $0.identifier == identifier }.map(\.frame)
-    guard shown.count == 1, let canvas = shown.first,
+    guard let (canvas, bars) = canvasGeometry(in: infos, canvas: identifier).map({ ($0.canvas, $0.bars) }),
           (canvas.width * scale).rounded() == pixels.width, (canvas.height * scale).rounded() == pixels.height else { return [] }
-    return infos.filter { systemBarTypes.contains($0.elementType) && !$0.frame.contains(canvas) }.map {
-        CGRect(x: ($0.frame.minX - canvas.minX) * scale, y: ($0.frame.minY - canvas.minY) * scale, width: $0.frame.width * scale, height: $0.frame.height * scale)
+    return bars.filter { !$0.contains(canvas) }.map {
+        CGRect(x: ($0.minX - canvas.minX) * scale, y: ($0.minY - canvas.minY) * scale, width: $0.width * scale, height: $0.height * scale)
     }
+}
+
+/// Where a tree has the canvas and the system's bars of its window, in points of the screen.
+struct CanvasGeometry: Equatable {
+    let canvas: CGRect
+    /// Every bar, one that covers the whole canvas included.
+    let bars: [CGRect]
+}
+
+/// The identifiers of every element that carries a canvas identifier.
+func canvasIdentifiers(in infos: [ElementInfo]) -> [String] {
+    infos.map(\.identifier).filter { $0.hasPrefix("izzy-ds.canvas") }
+}
+
+/// The geometry of the one element `canvas` in `infos`; `nil` when there is none, or several, or it is in no window.
+func canvasGeometry(in infos: [ElementInfo], canvas identifier: String) -> CanvasGeometry? {
+    let shown = infos.filter { $0.identifier == identifier }
+    guard shown.count == 1, let canvas = shown.first, let window = canvas.window else { return nil }
+    return CanvasGeometry(canvas: canvas.frame, bars: infos.filter { systemBarTypes.contains($0.elementType) && $0.window == window }.map(\.frame))
+}
+
+/// The picture of the canvas `identifier`, which must be there, in front, alone, when `tree` is read before `capture`.
+/// `tree` is read again after it: a relaunch needs to know where the bars are in the picture, and one read could tell of
+/// a moment before it. So the picture carries bars only when both reads succeeded and gave the same geometry; with none,
+/// a failed comparison stands (`settledSnapshot`).
+@MainActor
+func canvasPicture(of identifier: String, foreground: () -> Bool, tree: () throws -> [ElementInfo], capture: () -> UIImage) -> LaunchedImage {
+    let now = foreground()
+    let before = (try? tree()) ?? []
+    let matches = canvasIdentifiers(in: before)
+    if let problem = canvasPresenceProblem(foreground: now, matches: matches)
+        ?? (matches.first == identifier ? nil : "the canvas changed to \(matches.first ?? "none")") {
+        return .unusable("gallery canvas not usable before the screenshot: \(problem)")
+    }
+    let image = capture()
+    guard let after = try? tree(), let drawn = canvasGeometry(in: before, canvas: identifier),
+          canvasGeometry(in: after, canvas: identifier) == drawn else { return .image(image, bars: []) }
+    let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+    return .image(image, bars: barFrames(in: before, canvas: identifier, pixels: pixels, scale: image.scale))
 }
 
 /// Whether every unequal pixel of two packed pictures of one size (`packedRGBA`) lies wholly inside one of `bars`.

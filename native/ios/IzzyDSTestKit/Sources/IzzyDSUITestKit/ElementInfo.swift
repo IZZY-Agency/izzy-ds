@@ -29,10 +29,13 @@ public struct ElementInfo: Sendable, Equatable {
     public let markedContainer: MarkedContainer?
     /// True when an ancestor is a navigation bar, toolbar or tab bar (`systemBarTypes`): the system's own bar.
     public let inSystemBar: Bool
+    /// Which window of the tree the element is, or lies in: the windows numbered from 0, depth first, the innermost one
+    /// counting. `nil` for an element in no window.
+    public let window: Int?
 
     public init(
         elementType: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, inSystemControl: Bool,
-        markedContainer: MarkedContainer? = nil, inSystemBar: Bool = false
+        markedContainer: MarkedContainer? = nil, inSystemBar: Bool = false, window: Int? = nil
     ) {
         self.elementType = elementType
         self.identifier = identifier
@@ -41,6 +44,7 @@ public struct ElementInfo: Sendable, Equatable {
         self.inSystemControl = inSystemControl
         self.markedContainer = markedContainer
         self.inSystemBar = inSystemBar
+        self.window = window
     }
 }
 
@@ -56,11 +60,17 @@ let systemControlTypes: Set<XCUIElement.ElementType> = [
 let systemBarTypes: Set<XCUIElement.ElementType> = [.navigationBar, .toolbar, .tabBar]
 
 /// Depth-first flatten of a snapshot tree, root first, marking the descendants of system controls, of
-/// `ds.control.` containers and of system bars.
+/// `ds.control.` containers and of system bars, each with its window.
 @MainActor
 public func elementInfos(_ root: any XCUIElementSnapshot) -> [ElementInfo] {
     var out: [ElementInfo] = []
-    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool, markedContainer: MarkedContainer?, inSystemBar: Bool) {
+    var windows = 0
+    func visit(_ node: any XCUIElementSnapshot, inSystemControl: Bool, markedContainer: MarkedContainer?, inSystemBar: Bool, outer: Int?) {
+        var window = outer
+        if node.elementType == .window {
+            window = windows
+            windows += 1
+        }
         out.append(ElementInfo(
             elementType: node.elementType,
             identifier: node.identifier,
@@ -68,7 +78,8 @@ public func elementInfos(_ root: any XCUIElementSnapshot) -> [ElementInfo] {
             frame: node.frame,
             inSystemControl: inSystemControl,
             markedContainer: markedContainer,
-            inSystemBar: inSystemBar
+            inSystemBar: inSystemBar,
+            window: window
         ))
         let belowSystem = inSystemControl || systemControlTypes.contains(node.elementType)
         let belowMarked = node.identifier.hasPrefix(markedControlPrefix)
@@ -76,10 +87,10 @@ public func elementInfos(_ root: any XCUIElementSnapshot) -> [ElementInfo] {
             : markedContainer
         let belowBar = inSystemBar || systemBarTypes.contains(node.elementType)
         for child in node.children {
-            visit(child, inSystemControl: belowSystem, markedContainer: belowMarked, inSystemBar: belowBar)
+            visit(child, inSystemControl: belowSystem, markedContainer: belowMarked, inSystemBar: belowBar, outer: window)
         }
     }
-    visit(root, inSystemControl: false, markedContainer: nil, inSystemBar: false)
+    visit(root, inSystemControl: false, markedContainer: nil, inSystemBar: false, outer: nil)
     return out
 }
 

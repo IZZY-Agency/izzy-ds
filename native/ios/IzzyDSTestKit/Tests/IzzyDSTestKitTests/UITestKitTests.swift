@@ -262,6 +262,14 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
         #expect(elementInfos(tree).map(\.markedContainer) == [nil, form, box, box, box, box, box, form])
     }
 
+    @Test @MainActor func everyElementSaysItsWindow() {
+        let tree = FakeSnapshot(.application, size: 400, [
+            FakeSnapshot(.window, size: 400, [FakeSnapshot(.other, [FakeSnapshot(.button)])]),
+            FakeSnapshot(.window, size: 400, [FakeSnapshot(.window, [FakeSnapshot(.button)]), FakeSnapshot(.toolbar)]),
+        ])
+        #expect(elementInfos(tree).map(\.window) == [nil, 0, 0, 0, 1, 2, 2, 1])
+    }
+
     @Test @MainActor func everySystemControlTypeExemptsItsDescendants() {
         let types: [XCUIElement.ElementType] = [.switch, .toggle, .slider, .stepper, .segmentedControl, .picker, .pickerWheel, .datePicker]
         for type in types {
