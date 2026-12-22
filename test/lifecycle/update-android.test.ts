@@ -46,11 +46,11 @@ function pkgRoot(): string {
   return dir;
 }
 
-/** A kit folder (test input): the real kit's shipped files, with the preview tester's source when `tester` is set. */
+/** A kit folder (test input): the real kit's shipped files, of its rendered tests (CI_RENDERED_SOURCES) only `sources`. */
 async function kit(sources: readonly string[]): Promise<string> {
   const real = path.join(packageRoot(), 'native/android/kit');
   const dir = tempDir('izzy-ds-kit-');
-  for (const f of await kitFiles(real)) write(dir, f, read(real, f));
+  for (const f of await kitFiles(real)) if (!CI_RENDERED_SOURCES.includes(f)) write(dir, f, read(real, f));
   write(dir, 'kit-files.json', read(real, 'kit-files.json'));
   for (const f of sources) write(dir, f, '// a kit test source (test input)\n');
   return dir;
