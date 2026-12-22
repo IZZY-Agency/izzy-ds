@@ -7,7 +7,8 @@ import SwiftUI
 ///
 /// A SwiftUI `TextField` is one line high (22 pt) whatever frame it is given, so the bordered box around it is the
 /// target: at least 44 pt high, marked `ds.control.text-field` for the kit's target check, and a tap anywhere in it
-/// focuses the field.
+/// focuses the field. The field is one line whose content scrolls, so its prompt can be cut at the largest text sizes:
+/// its name is the label above it.
 struct DSTextField: View {
     let label: LocalizedStringResource
     let prompt: LocalizedStringResource
@@ -41,15 +42,21 @@ struct DSTextField: View {
             .environment(\.layoutDirection, .leftToRight)
             .focused($isFocused)
             .padding(.horizontal, DS.Space.insetField)
-            .frame(minHeight: DS.Size.targetIos)
-            .contentShape(Rectangle())
-            .onTapGesture { isFocused = true }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("ds.control.text-field")
+            .frame(maxWidth: .infinity, minHeight: DS.Size.targetIos, alignment: .leading)
+            // A tap anywhere in the box focuses the field; the field itself carries no gesture and no accessibility
+            // modifier, so it keeps its own frame.
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { isFocused = true }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: DS.Radius.control)
                     .strokeBorder(focused ? Color.ds.focusRing : Color.ds.borderControl, lineWidth: DS.Border.widthDefault)
+                    .allowsHitTesting(false)
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("ds.control.text-field")
             .overlay {
                 if focused {
                     RoundedRectangle(cornerRadius: DS.Radius.control)

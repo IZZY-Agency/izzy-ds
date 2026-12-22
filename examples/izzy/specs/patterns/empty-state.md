@@ -6,7 +6,7 @@ platforms: [web, ios]
 built-from: [Button]
 tokens:
   web: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.inline.md, space.page.gutter, space.stack.md, space.stack.xl, typography.eyebrow]
-  ios: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.page.gutter, space.stack.xl, typography.body, typography.eyebrow]
+  ios: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.page.gutter, space.stack.md, space.stack.xl, typography.body, typography.eyebrow]
 states: [default]
 a11y:
   min-target: { web: 24px, ios: 44pt }

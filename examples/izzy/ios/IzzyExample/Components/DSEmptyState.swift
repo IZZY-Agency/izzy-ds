@@ -2,7 +2,9 @@ import DSTokens
 import SwiftUI
 
 /// EmptyState (specs/patterns/empty-state.md): a message where content is missing, after izzy.agency's 404 page: the
-/// label (a heading), the description and a primary Button, centred. Built on the system's `ContentUnavailableView`.
+/// label (a heading), the description and a primary Button, centred. A plain column: the system's
+/// `ContentUnavailableView` shrank its text when a long translation did not fit, which Apple's audit reports as Dynamic
+/// Type partially unsupported and text clipped.
 struct DSEmptyState: View {
     let label: LocalizedStringResource
     let description: LocalizedStringResource
@@ -18,21 +20,22 @@ struct DSEmptyState: View {
     }
 
     private var content: some View {
-        ContentUnavailableView {
+        VStack(spacing: DS.Space.stackMd) {
             Text(label)
                 .font(Font.ds.eyebrow)
-                .tracking(DS.LetterSpacing.eyebrow)
+                .kerning(DS.LetterSpacing.eyebrow)
                 .textCase(.uppercase)
                 .foregroundStyle(Color.ds.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-        } description: {
             Text(description)
                 .font(Font.ds.body)
                 .foregroundStyle(Color.ds.textBody)
                 .fixedSize(horizontal: false, vertical: true)
-        } actions: {
             DSButton(label: actionLabel, action: action)
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, DS.Space.pageGutter)
         .padding(.vertical, DS.Space.stackXl)
     }
