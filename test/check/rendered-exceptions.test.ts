@@ -224,6 +224,15 @@ describe('matched, unmatched and not-judged', () => {
     expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
   });
 
+  // review finding 5: a unit whose configuration isn't well formed proves nothing about the state
+  it('a nightly run whose only unit at a selected state has a malformed configuration is not-judged', async () => {
+    const units = [...rendered(NIGHTLY_CONFIGS).filter((u) => !u.unit.startsWith('web:rendered:Button/default@')),
+      { unit: 'web:rendered:Button/default@izzy,high-contrast,ltr', scope: 'web', stage: 'rendered', outcome: 'pass', findings: [] } as CheckUnitResult];
+    const r = await go(await repo(buttonWith(nightlyOnly)), web(units), { tier: 'nightly' });
+    expect(r.exceptions[0]).toMatchObject({ status: 'not-judged', detail: 'no web unit with a well-formed configuration rendered Button/default' });
+    expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+  });
+
   it('a listed state that matched nothing beside one that did is printed, not failing', async () => {
     const root = await repo(buttonWith({ states: ['default', 'hover'] }));
     const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));

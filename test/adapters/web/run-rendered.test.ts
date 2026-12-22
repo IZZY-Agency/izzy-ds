@@ -6,11 +6,11 @@ import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import type { Finding, RenderConfig } from '../../../src/core/types.js';
-import { renderedUnitId } from '../../../src/check/units.js';
+import { parseRenderedUnitId, renderedUnitId } from '../../../src/check/units.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { renderMatrix } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
-import { impeccableByUnit, planUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { impeccableByUnit, plannedResults, planUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
@@ -133,6 +133,33 @@ describe('unitResults', () => {
     expect(unitResults(u, o, undefined, true, CLI).map((r) => [r.outcome, r.detail, r.findings])).toEqual([
       ['error', `${BASE}/x answered HTTP 404`, []],
       ['error', `${BASE}/x answered HTTP 404`, []],
+    ]);
+  });
+});
+
+// review finding 5 of #160: the ground the core's exception judgement stands on. In a nightly run, every planned
+// configuration of every entry leaves a unit; one whose render is missing is an error there, never silence.
+describe('plannedResults', () => {
+  it('at nightly, every planned (component, state, configuration) has a unit, and a missing render is an error', async () => {
+    const ctx = await ctxOf('nightly');
+    const configs = renderMatrix(HC_PROJECTION, ctx.config, 'en-XA', 'nightly');
+    const entries = [{ component: 'Button', state: 'default' }, { component: 'Button', state: 'disabled' }];
+    const { units } = planUnits(ctx, HC_PROJECTION, configs, entries, [], BASE);
+    const lost = units.find((u) => u.config.appearance === 'high-contrast' && u.state === 'disabled')!;
+    const outcomes = new Map(units.map((u) => [u.id, u === lost ? null : { id: u.id, axe: [], pseudo: { wired: true, hardCoded: [] }, motion: [], visual: { status: 'match' as const } }]));
+    const out = plannedResults(units, outcomes, () => 'test input: Playwright wrote no result for this unit', new Map(), true, CLI);
+    for (const e of entries) {
+      for (const c of configs) {
+        const at = out.filter((r) => {
+          const u = parseRenderedUnitId(r.unit);
+          return u?.component === e.component && u.state === e.state && JSON.stringify(u.config) === JSON.stringify(c);
+        });
+        expect(at.length, `${e.component}/${e.state} @${JSON.stringify(c)}`).toBeGreaterThan(0);
+      }
+    }
+    expect(out.filter((r) => r.unit.startsWith(lost.id)).map((r) => [r.outcome, r.detail])).toEqual([
+      ['error', 'test input: Playwright wrote no result for this unit'],
+      ['error', 'test input: Playwright wrote no result for this unit'],
     ]);
   });
 });

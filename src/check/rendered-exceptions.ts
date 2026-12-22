@@ -248,6 +248,10 @@ export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
       return !ran(r) && (u.config === null || selectsConfig(x.exception, u.config));
     });
     if (bad !== undefined) return `${bad.unit} did not pass or fail`;
+    // A unit without a well-formed configuration proves nothing (review finding 5 of #160). One unit judged at a well-formed
+    // configuration stands for the state: an adapter leaves an error or not-run unit for every configuration it planned
+    // and didn't render (the web adapter's plannedResults), so a selected configuration with no unit isn't in the matrix.
+    if (!at.some((r) => ran(r) && parseRenderedUnitId(r.unit)!.config !== null)) return `no ${platform} unit with a well-formed configuration rendered ${x.spec.name}/${state}`;
   }
   return null;
 }

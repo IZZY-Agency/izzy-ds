@@ -173,6 +173,20 @@ async function readOutcome(root: string, id: string, results: string): Promise<U
 
 // ---- outcomes to units ----
 
+/**
+ * The results of every planned unit: its outcome, or, when the run left none (a render that timed out, crashed or was
+ * never reached), an error from `missing`. Every planned unit that carries a check gives at least one result (every
+ * matrix unit carries `visual`), so a planned configuration is never silent: it passes, fails, errors or is not-run.
+ * The core relies on this (rendered-exceptions.ts notJudgedBecause): one unit judged at a state stands for the state,
+ * because a configuration the plan had and didn't render leaves an error or not-run unit there, never nothing.
+ */
+export function plannedResults(
+  units: readonly RenderUnit[], outcomes: ReadonlyMap<string, UnitOutcome | null>, missing: (u: RenderUnit) => string,
+  imp: ReadonlyMap<string, Impeccable>, comparable: boolean, update: string,
+): CheckUnitResult[] {
+  return units.flatMap((u) => unitResults(u, outcomes.get(u.id) ?? { id: u.id, error: missing(u) }, imp.get(u.id), comparable, update));
+}
+
 /** A unit's '#screenshot' unit id: renderedUnitId's for a gallery entry, the route unit's id + '#screenshot' for a route. */
 const shotUnitOf = (u: RenderUnit) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
 
@@ -674,15 +688,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
 
-    const rendered: CheckUnitResult[] = [];
-    for (const u of units) {
-      const outcome = outcomes.get(u.id) ?? {
-        id: u.id,
-        error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
-          `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
-      };
-      rendered.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable, update));
-    }
+    const rendered = plannedResults(units, outcomes, (u) => report.byTitle.get(u.id) ?? report.runWide ?? runError ??
+      `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`, imp.byId, comparable, update);
     if (imp.unit !== null) rendered.push(imp.unit);
     rendered.push(...a11y.units, ...collisions);
     const results = mergeStorybookA11y(rendered, a11y.byUnit);
