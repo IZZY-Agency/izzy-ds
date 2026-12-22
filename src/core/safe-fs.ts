@@ -25,12 +25,12 @@
 // directory-fd APIs, so the re-checks below (after `mkdir`, before `rename`/`unlink`, `O_NOFOLLOW` on reads) only
 // narrow that window, on a best-effort basis; they cannot close it.
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, mkdtempSync, realpathSync, type Stats } from 'node:fs';
+import { constants, mkdtempSync, realpathSync, rmSync, type Stats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { guardFolder } from './process-guard.js';
+import { guardCleanup } from './process-guard.js';
 
 export class UnsafePathError extends Error {
   readonly path: string;
@@ -517,7 +517,7 @@ export async function removeTreeSafe(root: string, rel: string): Promise<void> {
  * project at `root` has to hand a tool as files (issue #172). `dir` is its real path, a root for the functions above.
  * Refused, with nothing created, when the temp folder really is the project or lies inside it, by its path or through a
  * link. `remove` deletes it with everything in it, in a `finally`; it never throws, so a clean-up never replaces what the
- * run found. A stop signal removes it too (guardFolder).
+ * run found. A stop signal removes it too (guardCleanup).
  */
 export async function makeScratchDir(prefix: string, root: string): Promise<{ dir: string; remove: () => Promise<void> }> {
   const [parent, project] = await Promise.all([fsp.realpath(tmpdir()), fsp.realpath(root)]);
@@ -526,7 +526,7 @@ export async function makeScratchDir(prefix: string, root: string): Promise<{ di
     throw new UnsafePathError(parent, 'the system temp folder is inside the project, and this run writes nothing there; set TMPDIR (TEMP on Windows) to a folder outside the project');
   }
   const dir = mkdtempSync(path.join(parent, prefix)); // sync: no signal comes between the folder and its guard
-  const release = guardFolder(dir);
+  const release = guardCleanup(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   // retried: a tool stopped for its time limit may still be writing its last file
   const remove = () => fsp.rm(dir, { recursive: true, force: true, maxRetries: 5 }).then(release, () => undefined);
   return { dir, remove };

@@ -871,7 +871,7 @@ describe('makeScratchDir', () => {
   const temp = (dir: string) => ['TMPDIR', 'TEMP', 'TMP'].forEach((k) => vi.stubEnv(k, dir));
 
   it('makes a folder in the system temp folder and removes it with what it holds', async () => {
-    const outside = fs.realpathSync(tempDir('izzy-ds-scratch-'));
+    const outside = fs.realpathSync.native(tempDir('izzy-ds-scratch-'));
     temp(outside);
     const s = await makeScratchDir('izzy-ds-x-', root);
     expect(path.dirname(s.dir)).toBe(outside);
