@@ -915,8 +915,22 @@ describe('read-only with the real runCheck', () => {
     const env = { XDG_CONFIG_HOME: path.join(home, 'config') };
     const repo = digestTree(root);
     const user = digestTree(env.XDG_CONFIG_HOME);
-    const items = await runDoctor(root, { rendered: false, offline: false }, { adapters, env });
+    // The Android adapter finds its JDK in the process environment, not in `env` (issue filed by the coordinator, Plan 6
+    // Task 22): a set IZZY_DS_JAVA_HOME with no JDK in it is a problem that stops the lookup before JAVA_HOME and PATH, so
+    // this test never starts the example's Gradle on whatever JDK the machine has. The Gradle path gets its own test,
+    // gated with the Android integration tests, with the fix of what the Android source stage writes there.
+    const noJdk = tempDir('izzy-ds-doctor-no-jdk-');
+    repos.push(noJdk);
+    vi.stubEnv('IZZY_DS_JAVA_HOME', noJdk);
+    let items: DoctorItem[];
+    try {
+      items = await runDoctor(root, { rendered: false, offline: false }, { adapters, env });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(items.length).toBeGreaterThan(0);
+    // the fast path is the path taken: Android's JDK is refused, by name
+    expect(items).toContainEqual({ area: 'versions', status: 'problem', message: expect.stringContaining(`android:compat:java: IZZY_DS_JAVA_HOME is ${JSON.stringify(noJdk)} but `) });
     expect(digestTree(root)).toEqual(repo);
     expect(digestTree(env.XDG_CONFIG_HOME)).toEqual(user);
     // a copy of the example, a git commit, the real check and two whole-tree digests: about 1.5 s alone, and past the
