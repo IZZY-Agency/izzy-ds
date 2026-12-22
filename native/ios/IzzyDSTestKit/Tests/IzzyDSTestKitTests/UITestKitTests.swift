@@ -63,6 +63,18 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
         let issues = targetSizeIssues([info(.button, 43.5, 44.333_333, id: "test-input")], minTarget: 44)
         #expect(issues.map(\.message) == ["43.5×44.33 pt is under 44×44 pt"])
     }
+
+    // The verdict uses the precision the message prints, so a size that prints as 44 passes and a failing one never
+    // prints as 44 (a real run reported "100.67×44 pt is under 44×44 pt").
+    @Test func aSizeJustUnderTheMinimumFailsAtTheMessagesPrecision() {
+        let issues = targetSizeIssues([info(.button, 100.67, 43.994, id: "test-input")], minTarget: 44)
+        #expect(issues.map(\.message) == ["100.67×43.99 pt is under 44×44 pt"])
+    }
+
+    @Test(arguments: [43.995, 43.999, 44.0])
+    func aSizeThatRoundsToTheMinimumPasses(height: Double) {
+        #expect(targetSizeIssues([info(.button, 100.67, CGFloat(height), id: "test-input")], minTarget: 44).isEmpty)
+    }
 }
 
 /// A test double for the snapshot tree `app.snapshot()` returns.

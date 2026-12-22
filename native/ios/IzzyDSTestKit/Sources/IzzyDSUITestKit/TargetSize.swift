@@ -11,8 +11,10 @@ public func targetSizeIssues(_ elements: [ElementInfo], minTarget: Double) -> [I
         // A stock system control is exempt itself, whatever its identifier, and so are its parts.
         guard !element.inSystemControl, !systemControlTypes.contains(element.elementType) else { return nil }
         guard actionableTypes.contains(element.elementType) || element.identifier.hasPrefix("ds.control.") else { return nil }
-        let width = Double(element.frame.width)
-        let height = Double(element.frame.height)
+        // Judged at the precision the message prints, so a size that prints as the minimum passes and a failing
+        // one never prints as it: 0.01 pt is far below a pixel at any display scale.
+        let width = hundredths(Double(element.frame.width))
+        let height = hundredths(Double(element.frame.height))
         guard width < minTarget || height < minTarget else { return nil }
         let m = points(minTarget)
         return Issue(
@@ -21,6 +23,11 @@ public func targetSizeIssues(_ elements: [ElementInfo], minTarget: Double) -> [I
             element: elementName(identifier: element.identifier, type: element.elementType, label: element.label)
         )
     }
+}
+
+/// `value` rounded to the nearest 0.01, halves away from zero.
+func hundredths(_ value: Double) -> Double {
+    (value * 100).rounded() / 100
 }
 
 /// Points rounded to two decimals, without trailing zeros: `44`, `43.5`, `44.33`. No integer conversion,
