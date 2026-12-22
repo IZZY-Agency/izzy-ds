@@ -27,8 +27,9 @@ dependencies {
     androidTestImplementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
-    // the generated DsMatrix.kt (tokens-dist/android) declares the render matrix as @Preview annotations, on every variant
-    implementation(libs.androidx.compose.ui.tooling.preview)
+    // the previews (src/debug) use @Preview; the kit gives every variant ui-tooling-preview compile-only for the
+    // generated DsMatrix.kt, so release ships none of it
+    debugImplementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.core.ktx)
