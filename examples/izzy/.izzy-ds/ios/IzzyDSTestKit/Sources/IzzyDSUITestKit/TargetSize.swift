@@ -8,31 +8,50 @@ let actionableTypes: Set<XCUIElement.ElementType> = [.button, .link, .textField,
 let markedControlPrefix = "ds.control."
 
 /// The text-entry types. SwiftUI keeps a `TextField`'s frame at its line of text whatever frame it is given, so one
-/// inside a `ds.control.` container is judged through that container, which is checked like any marked element.
+/// inside a `ds.control.` container can be judged through that container (`isJudgedByContainer`).
 let textEntryTypes: Set<XCUIElement.ElementType> = [.textField, .secureTextField, .searchField]
 
 /// `ios/target-size` for every actionable element under `minTarget` in width or height.
 /// Elements inside a stock system control are exempt: the system manages their hit region. So are the items inside a
-/// system bar (`systemBarTypes`): the bar is the system's.
-public func targetSizeIssues(_ elements: [ElementInfo], minTarget: Double) -> [Issue] {
+/// system bar (`systemBarTypes`): the bar is the system's. A text field too small itself but judged through its marked
+/// container gives no issue and one `note`, which names both, so that is never silent.
+public func targetSizeIssues(
+    _ elements: [ElementInfo], minTarget: Double,
+    isHittable: (MarkedContainer) -> Bool = { _ in false }, note: (String) -> Void = { _ in }
+) -> [Issue] {
     elements.compactMap { element in
         guard !element.inSystemBar else { return nil }
         // A stock system control is exempt itself, whatever its identifier, and so are its parts.
         guard !element.inSystemControl, !systemControlTypes.contains(element.elementType) else { return nil }
         guard actionableTypes.contains(element.elementType) || element.identifier.hasPrefix(markedControlPrefix) else { return nil }
-        guard !(element.inMarkedControl && textEntryTypes.contains(element.elementType)) else { return nil }
-        // Judged at the precision the message prints, so a size that prints as the minimum passes and a failing
-        // one never prints as it: 0.01 pt is far below a pixel at any display scale.
+        // All three are judged at the precision the message prints, so a size that prints as the minimum passes and a
+        // failing one never prints as it: 0.01 pt is far below a pixel at any display scale.
+        let minimum = hundredths(minTarget)
         let width = hundredths(Double(element.frame.width))
         let height = hundredths(Double(element.frame.height))
-        guard width < minTarget || height < minTarget else { return nil }
+        guard width < minimum || height < minimum else { return nil }
         let m = points(minTarget)
+        let name = elementName(identifier: element.identifier, type: element.elementType, label: element.label)
+        if let container = element.markedContainer, isJudgedByContainer(element, container, isHittable: isHittable) {
+            let size = "\(points(hundredths(Double(container.frame.width))))×\(points(hundredths(Double(container.frame.height)))) pt"
+            note("the \(m) pt target of \(name) (\(points(width))×\(points(height)) pt) was judged through its container \(container.identifier) (\(size))")
+            return nil
+        }
         return Issue(
             rule: "ios/target-size",
             message: "\(points(width))×\(points(height)) pt is under \(m)×\(m) pt",
-            element: elementName(identifier: element.identifier, type: element.elementType, label: element.label)
+            element: name
         )
     }
+}
+
+/// Whether a text field is judged through the marked container around it, which is checked like any marked element:
+/// only when the container is that field's own target. So the field carries no `ds.control.` identifier itself, and the
+/// container, the innermost marked one, is enabled, holds this text-entry element and no other, and can be hit. The kit
+/// does not tap it to see that the field gets the focus: a tap changes the state under test. That is the marker's claim.
+private func isJudgedByContainer(_ element: ElementInfo, _ container: MarkedContainer, isHittable: (MarkedContainer) -> Bool) -> Bool {
+    textEntryTypes.contains(element.elementType) && !element.identifier.hasPrefix(markedControlPrefix)
+        && container.isEnabled && container.textEntries == 1 && isHittable(container)
 }
 
 /// `value` rounded to the nearest 0.01, halves away from zero.
