@@ -2,6 +2,7 @@ package agency.izzy.ds.kit
 
 import agency.izzy.ds.generated.IzzyDsThemeBridge
 import android.content.ComponentName
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
@@ -71,7 +72,15 @@ class IzzyDsJvmCapabilityTest {
         compose.waitForIdle()
         println("izzy-ds capability arXb: canary=${escaped(seen)} layoutDirection=$direction")
         assertTrue("ar-XB adds a bidi control to the canary, saw ${escaped(seen)}", seen.any { it in BIDI_MARKS || it in BIDI_EMBEDDINGS })
-        assertEquals(LayoutDirection.Rtl, direction)
+        val supportsRtl = compose.activity.applicationInfo.flags and ApplicationInfo.FLAG_SUPPORTS_RTL != 0
+        val why = if (supportsRtl) {
+            "ar-XB laid Compose out ${direction}, not right to left"
+        } else {
+            "ar-XB laid Compose out left to right: the app's manifest does not declare right-to-left support; add " +
+                "android:supportsRtl=\"true\" to the <application> element of src/main/AndroidManifest.xml (izzy-ds checks " +
+                "every right-to-left configuration of the render matrix)"
+        }
+        assertEquals(why, LayoutDirection.Rtl, direction)
     }
 
     @Test

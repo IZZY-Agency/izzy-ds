@@ -123,4 +123,29 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             File(run, gallery.single()).readText().trim(),
         )
     }
+
+    /**
+     * Right to left is part of what the kit checks: an app whose manifest does not declare `android:supportsRtl` lays an
+     * `ar-XB` configuration out left to right, and the kit's capability test fails saying so, with the attribute and
+     * where it goes.
+     */
+    @Test
+    fun anAppWithoutSupportsRtlFailsTheArXbCaseNamingTheManifestAttribute() {
+        val app = fixture("minimal-app", "gallery-no-rtl")
+        File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
+        File(app, "src/main/AndroidManifest.xml").writeText(
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application />\n</manifest>\n",
+        )
+        fail(app, ":testDebugUnitTest", "--tests", "agency.izzy.ds.kit.IzzyDsJvmCapabilityTest", "-Pizzyds.run=r1")
+        val xml = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.kit.IzzyDsJvmCapabilityTest.xml").readText()
+            .replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'").replace("&amp;", "&")
+        val failures = Regex("<testcase name=\"(\\w+)\"[^>]*>\\s*<failure").findAll(xml).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("arXb"), failures)
+        assertTrue(
+            xml,
+            "ar-XB laid Compose out left to right: the app's manifest does not declare right-to-left support; add " +
+                "android:supportsRtl=\"true\" to the <application> element of src/main/AndroidManifest.xml" in xml,
+        )
+    }
 }
