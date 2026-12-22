@@ -5,7 +5,8 @@
 import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
 import { AttestationError, computeContext, reviewPath, serializeAttestation, unverifiedClosures, validateCommands, type Attestation } from '../../check/attest.js';
-import { createDigester } from '../../check/digest.js';
+import { canonicalJson, createDigester } from '../../check/digest.js';
+import { exceptionsOf, judgeValidity } from '../../check/rendered-exceptions.js';
 import { getGraph } from '../../check/graph.js';
 import { withHint } from '../../check/hints.js';
 import { builtPlatforms, prepareAdapters } from '../../check/prepare.js';
@@ -14,12 +15,13 @@ import type { Adapter } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { homeLayout } from '../../core/layout.js';
 import { loadRegistry, RegistryError, type Registry } from '../../core/registry.js';
-import { resolveInside } from '../../core/safe-fs.js';
+import { readBytesSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
+import type { Spec } from '../../core/seams.js';
 import { tokenResolvers, type TokenResolver } from '../../core/token-resolvers.js';
 import { escapeControls } from '../../check/format.js';
 import { cliCommand, printedTexts } from '../../lifecycle/package.js';
 import { loadSpecs } from '../../spec/load.js';
-import { kebabName } from '../../spec/parse.js';
+import { kebabName, parseSpec } from '../../spec/parse.js';
 import { exitCodeTwo, line, processIO, type CommandIO } from '../command-io.js';
 
 export interface AttestDeps {
@@ -108,18 +110,37 @@ export async function attestCommand(specName: string, opts: AttestCliOptions, io
 
     const resolved = await resolvers[0]!(root, config);
     const context = await computeContext({ root, config, spec, specs: loaded.specs, graph, resolved, digester: createDigester(root) });
-    const record: Attestation = { version: 1, spec: spec.name, date: io.today(), impeccable: opts.impeccable, commands, findings: { p0, p1 }, context };
+    // The record covers the spec bytes it digested, and attest prints what those bytes say (review finding 14 of #160):
+    // read them once more, and write only when they are the digested bytes and parse to the spec everything else was
+    // computed from. An edit that lands while attest runs is refused, never recorded under the old exceptions' names.
+    const bytes = await readBytesSafe(root, spec.file);
+    let attested: Spec | null = null;
+    if (sha256(bytes) === context.files[spec.file]) {
+      try {
+        const reread = parseSpec(Buffer.from(bytes).toString('utf8'), spec.file);
+        if (canonicalJson(reread) === canonicalJson(spec)) attested = reread;
+      } catch {
+        attested = null; // no longer a valid spec: it changed
+      }
+    }
+    if (attested === null) return fail(`${spec.file} changed while attest ran; run it again`);
+    const date = io.today();
+    // each rendered exception with the standing check gives it on the same day (rendered-exceptions.ts judgeValidity):
+    // the adapters' rule verdicts, the review-by date against the record's date, and the evidence
+    const rules = new Map(ready.map((pa) => [pa.platform, pa.adapter.renderedExceptionRules]));
+    const validity = await judgeValidity({ root, exceptions: exceptionsOf([attested], platforms), today: date, rules });
+
+    const record: Attestation = { version: 1, spec: spec.name, date, impeccable: opts.impeccable, commands, findings: { p0, p1 }, context };
     const file = reviewPath(spec);
     await writeReviewFile(root, file, serializeAttestation(record));
     io.out(line(`wrote ${file} (context ${context.digest})`));
     // What this attestation covers includes the spec's rendered exceptions (issue #160): name each, so none passes
-    // into "reviewed" unseen. The record's digest covers the spec, so editing one makes the record stale.
-    const today = io.today();
-    for (const e of spec.renderedExceptions ?? []) {
-      if (!platforms.includes(e.platform)) continue;
+    // into "reviewed" unseen. The record's digest always covers the spec, so editing one makes the record stale.
+    for (const [x, { standing, detail }] of validity.standings) {
+      const e = x.exception;
       const configs = e.configurations === 'all' ? 'all' : e.configurations.join(' ');
       const what = `${e.platform} ${e.rule} at ${e.states.join(', ')} (${configs}): ${e.reason}`;
-      const head = e.reviewBy !== undefined && e.reviewBy < today ? `rendered exception expired (review-by ${e.reviewBy})` : 'rendered exception in force';
+      const head = standing === 'in-force' ? 'rendered exception in force' : `rendered exception ${standing === 'not-ready' ? 'not judged' : standing} (${detail})`;
       io.out(line(escapeControls(`${head}: ${what}`)));
     }
     return 0;
