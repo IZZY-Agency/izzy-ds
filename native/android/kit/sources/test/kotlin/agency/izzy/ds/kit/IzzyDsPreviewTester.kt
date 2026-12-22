@@ -52,6 +52,7 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         val lifecycle = options.testLifecycleOptions as ComposePreviewTester.Options.JUnit4TestLifecycleOptions
         val run = RunSettings.current()
         val configs = run.configs()
+        requirePreviewAnnotation()
         val scanner = AndroidComposablePreviewScanner()
             .scanPackageTrees(*options.scanOptions.packages.toTypedArray())
             .let { if (options.scanOptions.includePrivatePreviews) it.includePrivatePreviews() else it }
@@ -187,6 +188,7 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
 
     private companion object {
         private const val CANARY = "izzy_ds_pseudo_canary"
+        private const val PREVIEW_ANNOTATION = "androidx.compose.ui.tooling.preview.Preview"
         private val SEGMENT = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
 
         fun unitOf(preview: ComposablePreview<AndroidPreviewInfo>): Triple<String, String, String> {
@@ -203,6 +205,22 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             Class.forName(preview.declaringClass).declaredMethods
                 .filter { it.name == preview.methodName }
                 .firstNotNullOfOrNull { it.getAnnotation(DsState::class.java) }
+
+        /**
+         * The preview scanner reads `@Preview` by loading its class and finds no preview, in silence, when it can't: the
+         * run stops instead. The kit's plugin puts the library on the unit test's runtime classpath of a JVM run.
+         */
+        fun requirePreviewAnnotation() {
+            try {
+                Class.forName(PREVIEW_ANNOTATION)
+            } catch (_: ClassNotFoundException) {
+                throw IllegalStateException(
+                    "izzy-ds: $PREVIEW_ANNOTATION is not on the unit test's runtime classpath, so no @DsMatrix preview " +
+                        "can be found; the kit's plugin adds androidx.compose.ui:ui-tooling-preview to testDebugRuntimeOnly " +
+                        "in a JVM run: is agency.izzy.ds.android applied, and does the build exclude that library?",
+                )
+            }
+        }
 
         /** A component or state name becomes a folder of the goldens: one plain path segment. */
         fun safeSegment(name: String) {

@@ -17,4 +17,9 @@ These folders are test inputs, not real projects. Each test copies the fixture i
 
 `gallery/` (test inputs): laid over a copy of `minimal-app` and `tokens` by IzzyDsGalleryTest: the generated theme
 bridge's shape with ids that throw for an unknown value, a gallery with one entry, and a Robolectric test of the kit's
-gallery activity.
+gallery activity. For an unfiltered unit test run, which runs the kit's own tests too: its own
+`tokens/izzy-ds-render-matrix.json` (the example's generated matrix), a `Dark` appearance (the theme bridge test switches
+to it, and the entry paints by `LocalDsRenderOverride`), `android:supportsRtl="true"` in `app/src/main` (the capability
+test's ar-XB case requires it, as Android Studio's template sets it) and one `@DsMatrix @DsState` preview of the entry.
+The app has ui-tooling-preview only as the kit wires it (compile-only): a JVM run puts it on the unit test's runtime
+classpath itself.

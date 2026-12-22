@@ -90,6 +90,11 @@ internal fun configureJvmRun(project: Project, ext: IzzyDsExtension, kit: KitPro
     deps.add("testDebugImplementation", "androidx.compose.ui:ui-test-junit4")
     // The activity Roborazzi's compose capture hosts a preview in, merged into the debug manifest Robolectric reads.
     deps.add("debugImplementation", "androidx.compose.ui:ui-test-manifest")
+    // The preview scanner loads @Preview to read DsMatrix's previews: without the library on the unit test's runtime
+    // classpath it finds none. The kit gives the tokens it compile-only, so the run adds it, again with no version: the
+    // app's Compose BOM or Compose UI decides it, as for the compile classpath, whose check of the same unit test resolves
+    // first and gives the kit's message when nothing does. An app that has it already gets the one version Gradle picks.
+    deps.add("testDebugRuntimeOnly", IzzyDsAndroidPlugin.PREVIEW_LIBRARY)
 
     components.beforeVariants(components.selector().withBuildType("debug")) { builder ->
         (builder as? HasHostTestsBuilder)?.hostTests?.get(HostTestBuilder.UNIT_TEST_TYPE)?.includeAndroidResources = true

@@ -3,6 +3,7 @@ package agency.izzy.ds.gradle
 import java.io.File
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The gallery activity (P07, P17), through the Robolectric test in src/test/fixtures/gallery (a test input). */
@@ -17,5 +18,82 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertEquals(TaskOutcome.SUCCESS, result.task(test)?.outcome)
         val xml = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.GalleryActivityTest.xml").readText()
         assertEquals("tests=\"8\"", Regex("tests=\"\\d+\"").find(xml)?.value)
+    }
+
+    /**
+     * Plan 6 Task 22's note of 2026-12-08: with the preview tester shipped, an unfiltered unit test run of an app with the
+     * kit passes, and the tester writes the run's record, plan, gallery and results into `<izzyds.out>/<izzyds.run>/`.
+     * The fixture's one preview (`@DsMatrix`, two configurations) is in the pull request tier once; the app has
+     * ui-tooling-preview only as the kit wires it (compile-only), so this also sees the kit put it on the run's classpath.
+     */
+    @Test
+    fun anUnfilteredTestRunPassesAndWritesTheRunRecordThePlanTheGalleryAndTheResult() {
+        val app = fixture("minimal-app", "gallery-unfiltered")
+        File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
+        val out = File(app, "../out")
+        val test = ":testDebugUnitTest"
+        val result = build(app, test, "-Pizzyds.run=u1", "-Pizzyds.out=${out.absolutePath}")
+        assertEquals(TaskOutcome.SUCCESS, result.task(test)?.outcome)
+        val run = File(out, "u1")
+        val names = run.list().orEmpty().sorted()
+        val planned = names.filter { it.matches(Regex("planned-[0-9a-f-]{36}\\.json")) }
+        val gallery = names.filter { it.matches(Regex("gallery-[0-9a-f-]{36}\\.json")) }
+        assertEquals("one plan, one gallery, the run record and the results, nothing else: $names", 1, planned.size)
+        assertEquals("one gallery: $names", 1, gallery.size)
+        assertEquals((gallery + planned + listOf("module.json", "results")).sorted(), names)
+        assertEquals(
+            "{\"version\":1,\"run\":\"u1\",\"engine\":\"jvm\",\"planned\":[{\"component\":\"fixture-card\",\"state\":\"default\",\"matrixKey\":\"izzy.dark.ltr.largest.en\"}]}",
+            File(run, planned.single()).readText().trim(),
+        )
+        assertEquals(
+            "{\"version\":1,\"run\":\"u1\",\"entries\":[{\"component\":\"fixture-card\",\"state\":\"default\"}]}",
+            File(run, gallery.single()).readText().trim(),
+        )
+        assertEquals("one result: ${File(run, "results").list()?.toList()}", 1, File(run, "results").list()?.size)
+        val xml = File(app, "build/test-results/testDebugUnitTest").listFiles().orEmpty().map { it.name }.sorted()
+        assertTrue("the fixture's own test ran too: $xml", "TEST-agency.izzy.ds.fixture.GalleryActivityTest.xml" in xml)
+    }
+
+    /**
+     * The preview scanner needs `@Preview`'s class at run time, and finds no preview in silence without it: a build that
+     * takes the library off the unit test's runtime classpath (here an exclude, as the kit's plugin itself always adds it
+     * in a JVM run) stops the run with a message naming the library and the classpath.
+     */
+    @Test
+    fun aRunWithoutThePreviewLibraryAtRunTimeFailsAndSaysWhy() {
+        val app = fixture("minimal-app", "gallery-no-preview-library") {
+            it + "\nconfigurations.matching { it.name == \"debugUnitTestRuntimeClasspath\" }.configureEach {\n" +
+                "    exclude(group = \"androidx.compose.ui\", module = \"ui-tooling-preview\")\n}\n"
+        }
+        File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
+        val out = File(app, "../out")
+        fail(app, ":testDebugUnitTest", "-Pizzyds.run=x1", "-Pizzyds.out=${out.absolutePath}")
+        val xml = File(app, "build/test-results/testDebugUnitTest/TEST-com.github.takahirom.roborazzi.RoborazziPreviewParameterizedTests.xml").readText()
+        assertTrue(
+            xml,
+            "izzy-ds: androidx.compose.ui.tooling.preview.Preview is not on the unit test&apos;s runtime classpath" in xml ||
+                "izzy-ds: androidx.compose.ui.tooling.preview.Preview is not on the unit test's runtime classpath" in xml,
+        )
+        assertTrue(xml, "androidx.compose.ui:ui-tooling-preview" in xml)
+    }
+
+    /** An app that has the preview library itself, as Android Studio's template does, gets one version of it in a run. */
+    @Test
+    fun anAppWithThePreviewLibraryGetsOneVersionOfItInARun() {
+        val app = fixture("minimal-app", "gallery-own-preview-library") {
+            it.replace(
+                "    testImplementation(\"junit:junit:4.13.2\")",
+                "    testImplementation(\"junit:junit:4.13.2\")\n    debugImplementation(\"androidx.compose.ui:ui-tooling-preview\")",
+            )
+        }
+        val result = build(app, ":dependencies", "--configuration", "debugUnitTestRuntimeClasspath", "-Pizzyds.run=d1")
+        val lines = result.output.lines().filter { "androidx.compose.ui:ui-tooling-preview" in it }
+        val versions = lines.mapNotNull { Regex("ui-tooling-preview(?::[^ ]*)? -> ([0-9][^ ]*)|ui-tooling-preview:([0-9][^ ]*)").find(it) }
+            .map { m -> m.groupValues.drop(1).first { v -> v.isNotEmpty() } }.toSet()
+        println("izzy-ds preview library in a run: $lines")
+        assertEquals("one resolved version in: $lines", 1, versions.size)
+        assertTrue("nothing unresolved in: $lines", lines.none { "FAILED" in it })
     }
 }
