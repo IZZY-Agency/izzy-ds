@@ -1674,6 +1674,16 @@ describe('runAndroidSource: a read-only run', () => {
     });
   });
 
+  // `requires: 'build'` belongs to a read-only run alone: an ordinary check of the same project, at the same tier, runs Lint
+  it('an ordinary check is not weaker for it: Gradle runs Lint and no unit is left out for its build', async () => {
+    withGradle();
+    const { run, calls } = fake();
+    const units = await runAndroidSource(ctx({ tier: 'pr' }), deps(run));
+    expect(calls.filter(isGradle)).toHaveLength(1);
+    expect(byUnit(units, LINT)).toMatchObject({ outcome: 'pass' });
+    expect(units.filter((u) => u.requires === 'build')).toEqual([]);
+  });
+
   it('what stops Lint before Gradle starts is still an error (no wrapper)', async () => {
     withGradle();
     rmSync(path.join(root, 'gradlew'));

@@ -554,7 +554,7 @@ Removing generated files trusts nothing a pull request can edit. `tokens-dist/re
 | `update` | dependency manifests and lockfiles (devDependencies, Gradle version catalog entries), to the versions in the new `compat.json`, journaled, via plan | — | updates, via plan |
 | `migrate` | upgrades schema-bearing files (specs, config) to a new format version, via plan | rebuilds | — |
 | `remove` | undoes journaled integration edits, via plan | detaches (section 9.5) | removes, via plan |
-| `doctor` | — | — | — (read-only, always) |
+| `doctor` | — | — | — (read-only, always; `--rendered` allows the project's own builds, which write their output: section 9.5) |
 
 ### 9.4 Home and consumer repos
 
@@ -587,6 +587,8 @@ Decided: v1 supports both one repo for every platform and separate repos per pla
 - `izzy-ds update`: updates kit-managed files to the installed version and `compat.json`, via a plan.
 - `izzy-ds migrate`: upgrades project-owned schema-bearing files (spec frontmatter, config) to a new format version, via a plan. Kept separate from `update`, so kit updates never rewrite the team's files.
 - `izzy-ds doctor`: **read-only**. Reports stale outputs, specs pointing at missing tokens or files, version mismatches against `compat.json`, missing hooks or trust, consumers behind their home, unsupported styling, and how ready each platform is to move up a level.
+  - Without `--rendered` it starts no build of the project and writes nothing into it, ignored files included. A source check that needs such a build (Android Lint, the iOS String Catalog check) is reported as not verified, with the command that runs it, and counted in the last line; it is never `ok`. The checks that need no build still run, with their own files in the system temp folder.
+  - `--rendered` allows the project's builds: the rendered stage and those source checks run as in `check`. The builds write their output, and izzy-ds its ignored `.izzy-ds/cache/` folder. `doctor` itself still changes no project file.
 - `izzy-ds remove`: via a plan, removes kit-managed files and the managed blocks, and reverses every journaled integration edit (Xcode package reference, Gradle include, gallery entry, dependencies). If a journaled file changed since, it's shown as a conflict instead of being reverted blindly. Generated outputs are **detached**, not deleted: they stay as plain project-owned files, so the app keeps building with its current tokens.
 - `izzy-ds trust`: marks this repo as trusted for automatic hooks on this machine (section 9.6).
 

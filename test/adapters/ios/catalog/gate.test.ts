@@ -742,6 +742,14 @@ describe('the gate in a read-only run', () => {
     expect(entries(root)).toEqual(before);
   });
 
+  it('an ordinary check is not weaker for it: the build runs and no unit is left out for it', async () => {
+    const root = repo();
+    const { exec, calls } = tools(root);
+    const units = await runCatalogGate(ctx(root), deps(exec));
+    expect(builds(calls)).toHaveLength(1);
+    expect(units.map((u) => [u.unit, u.outcome, u.requires])).toEqual([[UNIT, 'pass', undefined]]);
+  });
+
   it('a catalog that can\'t be read is still its own error; with no catalog there is no unit; a dead run\'s folder stays', async () => {
     const root = repo();
     writeFileSync(path.join(root, 'ios/App/Broken.xcstrings'), '{ (test input)');
