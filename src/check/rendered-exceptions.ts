@@ -11,6 +11,8 @@
 //   `<p>/rendered-exception-expired`;
 // - refused: the platform's adapter allows no exception for that rule (Adapter.renderedExceptionRules; an adapter
 //   without it allows none). It never applies, and the spec stage reports `<p>/rendered-exception-rule`;
+// - unverified: a repo path it gives as evidence is missing (or not a regular file inside the repo). It doesn't apply,
+//   and the spec stage reports `<p>/rendered-exception-evidence`;
 // - matched: it suppressed at least one finding in this run. States it lists that matched nothing are printed beside it;
 // - unmatched: it suppressed nothing, and every unit it selects was judged in this run. Only a nightly run renders
 //   every configuration of every component (rendered.ts), so only a nightly run can show that; the run reports
@@ -29,7 +31,7 @@ export const exceptionRule = (p: Platform, kind: ExceptionRuleKind): string => `
 // refuses them, so that module needs no import from here).
 export { isExceptionRule } from './baseline.js';
 
-export type ExceptionStatus = 'matched' | 'unmatched' | 'not-judged' | 'expired' | 'refused';
+export type ExceptionStatus = 'matched' | 'unmatched' | 'not-judged' | 'expired' | 'refused' | 'unverified';
 
 /** One exception's verdict in a run (`report.exceptions`). */
 export interface ExceptionReport {
@@ -82,13 +84,6 @@ export function covers(spec: Spec, e: RenderedException, f: Finding): boolean {
   return e.elements === 'all' || (element !== undefined && e.elements.includes(element));
 }
 
-/** expired / refused / in force, the same in the spec stage and in the rendered judgement. `today` is YYYY-MM-DD. */
-export function standing(e: RenderedException, today: string, allows: ((rule: string) => boolean) | undefined): 'expired' | 'refused' | 'in-force' {
-  if (e.reviewBy !== undefined && e.reviewBy < today) return 'expired';
-  if (allows === undefined || !allows(e.rule)) return 'refused';
-  return 'in-force';
-}
-
 /** Every exception of `specs` on `platforms`, in spec file order, then list order. */
 export function exceptionsOf(specs: readonly Spec[], platforms: readonly Platform[]): InForce[] {
   const out: InForce[] = [];
@@ -100,50 +95,77 @@ export function exceptionsOf(specs: readonly Spec[], platforms: readonly Platfor
   return out;
 }
 
-export interface SpecStageInput {
+/**
+ * An exception's standing in a run, before any finding is matched. Only `in-force` ever suppresses. In order:
+ * - expired: its review-by date is past;
+ * - refused: its platform is ready and its adapter lets no exception cover the rule;
+ * - unverified: a repo path it gives as evidence isn't a regular file inside the repo, or couldn't be read;
+ * - not-ready: its platform isn't ready in this run, so whether its rule is allowed is unknown.
+ */
+export type Standing = 'in-force' | 'expired' | 'refused' | 'unverified' | 'not-ready';
+
+export interface ValidityInput {
   root: string;
-  specs: readonly Spec[];
-  platforms: readonly Platform[]; // the run's selected platforms
+  exceptions: readonly InForce[]; // exceptionsOf the run's specs and selected platforms
   today: string; // YYYY-MM-DD
   // the rule predicate of each ready platform's adapter (undefined when it allows none); a platform not here isn't
   // ready, so its rules are not judged
   rules: ReadonlyMap<Platform, ((rule: string) => boolean) | undefined>;
 }
 
+export interface Validity {
+  standings: Map<InForce, { standing: Standing; detail: string }>;
+  // `<p>:spec:rendered-exceptions` per platform with any exception: its findings for each one expired, refused or
+  // unverified
+  units: CheckUnitResult[];
+}
+
 /**
- * The spec stage's judgement of every exception: `<p>:spec:rendered-exceptions` per selected platform that has any,
- * with a finding for each that is expired, whose rule the adapter refuses, or whose repo-path evidence is missing.
+ * Every exception's standing, judged once per run in any stage selection that applies or judges exceptions (review
+ * finding 3 of #160): the same standings decide what suppresses, and the same units report why, so a finding is
+ * emitted once whichever of the spec and rendered stages run.
  */
-export async function exceptionSpecUnits(input: SpecStageInput): Promise<CheckUnitResult[]> {
+export async function judgeValidity(input: ValidityInput): Promise<Validity> {
+  const standings = new Map<InForce, { standing: Standing; detail: string }>();
   const units: CheckUnitResult[] = [];
-  for (const p of input.platforms) {
-    const mine = exceptionsOf(input.specs, [p]);
-    if (mine.length === 0) continue;
+  const platforms = [...new Set(input.exceptions.map((x) => x.exception.platform))];
+  for (const p of platforms) {
     const findings: Finding[] = [];
-    for (const x of mine) {
+    for (const x of input.exceptions.filter((y) => y.exception.platform === p)) {
       const { exception: e, spec, index } = x;
       const at = (kind: ExceptionRuleKind, field: string, snippet: string, message: string): Finding => ({
         rule: exceptionRule(p, kind), scope: p, stage: 'spec', file: spec.file, symbol: `rendered-exceptions.${index}.${field}`, snippet,
         message: `${spec.name}: the ${p} exception for ${e.rule} ${message}`,
       });
-      if (e.reviewBy !== undefined && e.reviewBy < input.today) {
-        findings.push(at('expired', 'review-by', e.reviewBy, `was to be reviewed by ${e.reviewBy}; it no longer applies. Look at it again: remove it, or renew its review-by with fresh evidence`));
+      const expired = e.reviewBy !== undefined && e.reviewBy < input.today;
+      if (expired) {
+        findings.push(at('expired', 'review-by', e.reviewBy!, `was to be reviewed by ${e.reviewBy}; it no longer applies. Look at it again: remove it, or renew its review-by with fresh evidence`));
       }
-      if (input.rules.has(p)) {
-        const allows = input.rules.get(p);
-        if (allows === undefined || !allows(e.rule)) {
-          findings.push(at('rule', 'rule', e.rule, `names a rule izzy-ds lets no exception cover on ${p}; it never applies`));
-        }
-      }
+      const ready = input.rules.has(p);
+      const allows = input.rules.get(p);
+      const refused = ready && (allows === undefined || !allows(e.rule));
+      if (refused) findings.push(at('rule', 'rule', e.rule, `names a rule izzy-ds lets no exception cover on ${p}; it never applies`));
+      const missing: string[] = [];
       for (const [i, ev] of e.evidence.entries()) {
         if (ev.startsWith('https://')) continue;
         const found = await implementationExists(input.root, ev);
-        if (!found.ok) findings.push(at('evidence', `evidence.${i}`, ev, `gives evidence ${ev}, which ${found.why}`));
+        if (found.ok) continue;
+        missing.push(`${ev} ${found.why}`);
+        findings.push(at('evidence', `evidence.${i}`, ev, `gives evidence ${ev}, which ${found.why}; it doesn't apply until its evidence is there`));
       }
+      const standing: Standing = expired ? 'expired' : refused ? 'refused' : missing.length > 0 ? 'unverified' : ready ? 'in-force' : 'not-ready';
+      const detail = {
+        'expired': `its review-by date ${e.reviewBy} is past; it no longer applies`,
+        'refused': `izzy-ds lets no exception cover ${e.rule} on ${p}; it never applies`,
+        'unverified': `its evidence ${missing.join(', ')}; it doesn't apply until its evidence is there`,
+        'not-ready': `${p} isn't ready in this run`,
+        'in-force': '',
+      }[standing];
+      standings.set(x, { standing, detail });
     }
     units.push({ unit: `${p}:spec:rendered-exceptions`, scope: p, stage: 'spec', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
   }
-  return units;
+  return { standings, units };
 }
 
 const markerOf = (x: InForce): string => `rendered-exceptions[${x.index}] in ${x.spec.file}`;

@@ -52,7 +52,7 @@ import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } 
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
 import {
-  applyExceptions, exceptionSpecUnits, exceptionsOf, isExceptionRule, notJudgedBecause, standing, unmatchedUnit, type ExceptionReport, type InForce,
+  applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
 } from './rendered-exceptions.js';
 import { ToolRefusals } from './tool-refusals.js';
 import {
@@ -148,9 +148,9 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   const today = (extras.today ?? todayUTC)();
   const done = (state: {
     config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage; specced?: Partial<Record<Platform, string[]>>;
-    specs?: Spec[]; rules?: ExceptionRules;
+    exceptions?: InForce[]; validity?: Validity;
   }): Promise<CheckRun> =>
-    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, today, ...state }).then((report) => ({ report, packageDir: state.config?.packageDir ?? null }));
+    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state }).then((report) => ({ report, packageDir: state.config?.packageDir ?? null }));
   if (config === null) return done({ config, selection: [], unrun: [] });
 
   // this run's own object: what a core check and an adapter verify once per run is keyed on it (CoreCheckContext.run)
@@ -247,9 +247,13 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       }
     }
   }
-  // 5a. The spec stage's judgement of every rendered exception (rendered-exceptions.ts): expired, refused, missing evidence.
+  // 5a. Every rendered exception's standing (rendered-exceptions.ts), judged once in any run with a spec or rendered
+  // stage: expired, refused, unverified evidence. Its `<p>:spec:rendered-exceptions` units report each one once, and
+  // only an exception in force is applied in finish(). An edit run (source only, the hook) neither judges nor lists them.
   const rules: ExceptionRules = new Map(ready.map((pa) => [pa.platform, pa.adapter.renderedExceptionRules]));
-  if (has('spec')) results.push(...(await exceptionSpecUnits({ root, specs, platforms: selection, today, rules })));
+  const exceptions = has('spec') || has('rendered') ? exceptionsOf(specs, selection) : [];
+  const validity = await judgeValidity({ root, exceptions, today, rules });
+  results.push(...validity.units);
   // 5b. Copy integrity where the freshness stage didn't report it: before the adapters, whatever their targets (copy-integrity.ts).
   if (!has('freshness')) results.push(...(await copyIntegrityUnits(root, config, selection, run)));
 
@@ -294,7 +298,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     else if (unresolved.includes(p) && CLOSURE_PLATFORMS.includes(p)) unrun.push(`${p}:spec`);
   }
   if (!specInputsRead) for (const s of SCOPE_ORDER) unrun.push(`${s}:spec`);
-  return done({ config, selection, unrun, specs, rules, ...(rendered ? { rendered, specced } : {}) });
+  return done({ config, selection, unrun, exceptions, validity, ...(rendered ? { rendered, specced } : {}) });
 }
 
 // The registry root is resolved inside the repo first, so a consumer's `.izzy-ds/home` symlinked elsewhere is refused
@@ -397,9 +401,8 @@ interface FinishInput {
   specced?: Partial<Record<Platform, string[]>>; // with `rendered`: the components with a spec on each platform
   env: NodeJS.ProcessEnv;
   readOnly: boolean;
-  today: string; // YYYY-MM-DD
-  specs?: Spec[]; // the loaded specs: their rendered exceptions
-  rules?: ExceptionRules;
+  exceptions?: InForce[]; // the run's rendered exceptions, with their standings (judgeValidity)
+  validity?: Validity;
 }
 
 /**
@@ -425,15 +428,9 @@ async function finish(input: FinishInput): Promise<CheckReport> {
 
   // Rendered exceptions (rendered-exceptions.ts), before any id is taken: a covered finding gets the exception as its
   // suppression (a rendered id never includes one), and an exception a nightly run shows stale adds its failing unit.
-  // judged and listed in runs with a spec or rendered stage; an edit run (source only, the hook) neither renders nor lists them
-  const exceptions = has('spec') || has('rendered') ? exceptionsOf(input.specs ?? [], selection) : [];
-  const rules = input.rules ?? new Map();
-  const standings = new Map(exceptions.map((x) => {
-    const p = x.exception.platform;
-    const st = standing(x.exception, input.today, rules.get(p));
-    return [x, st === 'expired' || rules.has(p) ? st : ('not-ready' as const)];
-  }));
-  const inForce = exceptions.filter((x) => standings.get(x) === 'in-force');
+  const exceptions = input.exceptions ?? [];
+  const standings = input.validity?.standings ?? new Map();
+  const inForce = exceptions.filter((x) => standings.get(x)?.standing === 'in-force');
   const applied = applyExceptions(input.results, inForce);
   const fully = new Set<Platform>();
   if (input.specced) {
@@ -541,12 +538,11 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   const exceptionReports: ExceptionReport[] = exceptions.map((x) => {
     const { platform, rule, states } = x.exception;
     const base = { file: x.spec.file, index: x.index, component: x.spec.name, platform, rule, states: [...states] };
-    const st = standings.get(x)!;
+    const { standing: st, detail } = standings.get(x)!;
     const taken = applied.taken.get(x) ?? [];
     const matched = taken.map(idOf).sort(compare);
-    if (st === 'expired') return { ...base, status: 'expired', detail: `its review-by date ${x.exception.reviewBy} is past; it no longer applies`, matched, unmatchedStates: [] };
-    if (st === 'refused') return { ...base, status: 'refused', detail: `izzy-ds lets no exception cover ${rule} on ${platform}; it never applies`, matched, unmatchedStates: [] };
-    if (st === 'not-ready') return { ...base, status: 'not-judged', detail: `${platform} isn't ready in this run`, matched, unmatchedStates: [] };
+    if (st === 'expired' || st === 'refused' || st === 'unverified') return { ...base, status: st, detail, matched, unmatchedStates: [] };
+    if (st === 'not-ready') return { ...base, status: 'not-judged', detail, matched, unmatchedStates: [] };
     if (taken.length > 0) {
       const unmatchedStates = states.filter((s) => !taken.some((f) => f.render?.state === s));
       const n = `matched ${taken.length} finding${taken.length === 1 ? '' : 's'}`;

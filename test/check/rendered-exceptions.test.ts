@@ -255,10 +255,30 @@ describe('expired, refused and missing evidence (spec stage)', () => {
   it('a repo path as evidence must exist: web/rendered-exception-evidence', async () => {
     const root = await repo(buttonWith({ evidence: ['docs/evidence/missing.txt'] }));
     const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));
-    expect(r.findings.map((f) => f.rule)).toEqual(['web/rendered-exception-evidence']);
+    // unverified, so it doesn't apply: the axe finding fails beside the evidence finding (review finding 3)
+    expect(r.findings.map((f) => f.rule).sort()).toEqual([RULE, 'web/rendered-exception-evidence']);
+    expect(r.exceptions[0]).toMatchObject({ status: 'unverified', detail: "its evidence docs/evidence/missing.txt doesn't exist; it doesn't apply until its evidence is there" });
     const ok = await go(await repo(buttonWith({ evidence: ['docs/evidence/card.txt'] }), { 'docs/evidence/card.txt': 'test input\n' }), web(rendered(PR_CONFIGS)));
     expect(ok.findings).toEqual([]);
   });
+});
+
+// review finding 3: validity is judged once per run, in any stage selection that applies or judges exceptions
+describe('expired, refused and unverified evidence in any stage selection', () => {
+  const cases: [string, Ex, string, string, ((rule: string) => boolean) | null][] = [
+    ['missing evidence', { evidence: ['docs/evidence/missing.txt'] }, 'web/rendered-exception-evidence', 'unverified', (r) => r.startsWith('web/axe/')],
+    ['a past review-by', { reviewBy: '2026-12-21' }, 'web/rendered-exception-expired', 'expired', (r) => r.startsWith('web/axe/')],
+    ['a refused rule', {}, 'web/rendered-exception-rule', 'refused', null],
+  ];
+  for (const stages of [['rendered'], ['spec', 'rendered']] as const) {
+    it.each(cases)(`--stage ${stages.join(',')}: %s never suppresses, and its finding is emitted once`, async (_what, ex, rule, status, allows) => {
+      const r = await go(await repo(buttonWith(ex)), web(rendered(PR_CONFIGS, [axe('default', LIGHT)]), allows), { stages: [...stages] });
+      expect(r.suppressions).toEqual([]);
+      expect(r.findings.map((f) => f.rule).sort()).toEqual([RULE, rule]);
+      expect(r.exceptions.map((e) => e.status)).toEqual([status]);
+      expect(r.evaluation.exitCode).toBe(1);
+    });
+  }
 });
 
 describe('the exception and the baseline', () => {
