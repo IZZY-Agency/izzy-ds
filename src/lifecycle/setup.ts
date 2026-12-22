@@ -37,7 +37,9 @@ import { assertPackageDir, detectPlatforms } from './detect.js';
 import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
-import { proposalRoute, setupRetry, withConfigured } from './adopt/phases.js';
+import { optionArg, proposalRoute, setupRetry, withConfigured } from './adopt/phases.js';
+import { checkOptionFlags, optionPath, parseOptionFlags, withOption, type OptionFlag } from './option-flags.js';
+import { namesOption } from '../core/option-refusal.js';
 import { unscannablePlatforms } from './adopt/scan.js';
 import { syncSteps } from './home/sync.js';
 import { assertPlanBudget } from './home/plan-budget.js';
@@ -68,6 +70,7 @@ export interface SetupOptions {
   agents?: AgentId[];
   platforms?: Platform[];
   packageDir?: string; // written to config.packageDir; default '.'
+  options?: string[]; // each --option as given, <platform>.<key>=<value> (issue #143): checked, then written to the config a first setup creates
 }
 export interface SetupDeps {
   adapters: readonly Adapter[];
@@ -484,6 +487,22 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   );
 }
 
+// Issue #143: a re-run's --option must agree with the config on disk, by assertAgrees' rule and wording: a key the config
+// doesn't set, or sets to another value, is the config's to change (by hand: no command sets a platform option).
+function assertOptionsAgree(onDisk: Config, flags: readonly OptionFlag[], given: ReadonlyMap<Platform, Record<string, unknown>>, opts: SetupOptions, cli: string): void {
+  for (const f of flags) {
+    const p = f.platform as Platform; // checkOptionFlags took only the platforms of this run
+    const value = given.get(p)![f.key];
+    const options = onDisk.platforms[p]?.options;
+    const set = typeof options === 'object' && options !== null && Object.hasOwn(options, f.key);
+    const current: unknown = set ? (options as Record<string, unknown>)[f.key] : undefined;
+    if (set && current === value) continue;
+    const against = set ? `${JSON.stringify(current)} in ${CONFIG_PATH}` : `${CONFIG_PATH}, which does not set ${optionPath(p, f.key)}`;
+    const retry = setupRetry(cli, opts.mode, { ...opts, options: (opts.options ?? []).filter((t) => t !== f.text) });
+    throw new PlanError('invalid', `--option ${f.platform}.${f.key} ${JSON.stringify(value)} contradicts ${against}; ${opts.mode} plans from the config it finds, so drop ${optionArg(f.text)}, then run ${retry}`);
+  }
+}
+
 // The way back to a consumer's configured role (review codex-2 H13): its pin, never --import or --outputs.
 function consumerWayOut(opts: SetupOptions, pin: string): string {
   const outputs = opts.outputs !== undefined ? ' and drop --outputs' : '';
@@ -497,10 +516,13 @@ function consumerWayOut(opts: SetupOptions, pin: string): string {
 async function draftConfigOf(
   root: string,
   opts: SetupOptions,
-  at: { chosen: readonly Platform[]; level: 'strict' | 'observe'; packageDir: string; consumer: boolean; home: HomePin | undefined },
+  at: { chosen: readonly Platform[]; level: 'strict' | 'observe'; packageDir: string; consumer: boolean; home: HomePin | undefined; options: ReadonlyMap<Platform, Record<string, unknown>> },
 ): Promise<Config> {
   const platforms: Partial<Record<Platform, PlatformConfig>> = {};
-  for (const p of at.chosen) platforms[p] = await proposePlatformConfig(root, p, at.level, at.packageDir);
+  for (const p of at.chosen) {
+    const options = at.options.get(p); // --option (issue #143): the install reads them as if the developer had written them
+    platforms[p] = { ...(await proposePlatformConfig(root, p, at.level, at.packageDir)), ...(options === undefined ? {} : { options }) };
+  }
   return {
     version: 1,
     role: opts.role,
@@ -556,6 +578,7 @@ export const productMissing = (retry: string): string =>
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
   await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
+  const optionFlags = parseOptionFlags(opts.options ?? []); // issue #143: the form first, before any other refusal
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
   // D09: --home is refused for itself (parseHomeSpec never quotes a refused value) and for its role before any message quotes
@@ -573,6 +596,11 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (onDisk !== null && packageDirEdit !== null) onDisk = { ...onDisk, packageDir: opts.packageDir! };
   if (onDisk !== null) assertPackageDir(onDisk.packageDir, CONFIG_PATH); // detect's gate, before its first use
   if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
+  // the chosen platforms: the config's on a re-run, else --platforms, else the ones an adapter detects (none: a config
+  // with no platform yet). Known here so that each --option is checked against them before anything is planned
+  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
+  const givenOptions = checkOptionFlags(optionFlags, chosen, deps.adapters);
+  if (onDisk !== null) assertOptionsAgree(onDisk, optionFlags, givenOptions, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
   const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
   let owners: string[] | undefined;
@@ -609,8 +637,6 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
 
   // 1. the config, parsed at every step: a consumer's pin is in it from the start
   const level = opts.mode === 'init' ? 'strict' : 'observe';
-  // the chosen platforms: --platforms, else the ones an adapter detects (none: a config with no platform yet)
-  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
   // Plan 5 Task 11 ruling: a platform only detected, whose install refuses, is never left out silently; while another
   // detected platform remains, its refusal says how to go on without it (review codex-1 R19: with none, the refusal alone)
   const detectedOnly = onDisk === null && opts.platforms === undefined;
@@ -627,7 +653,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (onDisk !== null) config = onDisk;
   else {
     const home: HomePin | undefined = fetched === null ? undefined : { url: homeSpec!.url, ref: homeSpec!.ref, commit: fetched.commit, digest: fetched.digest };
-    configStep = { kind: 'create', path: CONFIG_PATH, contents: configText(await draftConfigOf(root, opts, { chosen, level, packageDir, consumer, home })), owner: 'project' };
+    configStep = { kind: 'create', path: CONFIG_PATH, contents: configText(await draftConfigOf(root, opts, { chosen, level, packageDir, consumer, home, options: givenOptions })), owner: 'project' };
     config = parsedConfig(configStep.contents);
   }
   const steps: ApplyStep[] = configStep === null ? (packageDirEdit === null ? [] : [packageDirEdit]) : [configStep];
@@ -672,8 +698,14 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     try {
       planned = await adapter.installSteps({ root, config, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
     } catch (e) {
-      if (e instanceof Error) throw new PlanError('invalid', `${p}: ${refusalText(p, e.message)}`);
-      throw e;
+      if (!(e instanceof Error)) throw e;
+      // issue #143: a refusal that an option settles, on a setup that creates the config, has no file to point at: it is
+      // worded for that state and prints the command again with the option added
+      const said =
+        configStep !== null && namesOption(e)
+          ? withHint(e.firstSetup, `this setup creates ${CONFIG_PATH}, so give the option to the setup: run ${setupRetry(cli, opts.mode, { ...opts, options: withOption(opts.options, p, e.option.key, e.option.example) })}`)
+          : e.message;
+      throw new PlanError('invalid', `${p}: ${refusalText(p, said)}`);
     }
     for (const s of planned) {
       if (s.kind === 'run' && s.afterBuild !== undefined) {

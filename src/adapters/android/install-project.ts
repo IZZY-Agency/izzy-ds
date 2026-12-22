@@ -6,6 +6,7 @@
 import path from 'node:path';
 import type { Config } from '../../core/config.js';
 import { androidOptionsFrom } from './options.js';
+import { inConfig } from '../../core/option-refusal.js';
 import { AndroidInstallError, refuseLinks, type ProjectFiles } from './install-io.js';
 import { accessorOf, moduleOf, parseCatalog, pluginIdOf, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { blocksNamed, dialectOf, GradleScriptError, lexGradle, mentions, startsStatement, type Token } from './gradle-script.js';
@@ -104,11 +105,11 @@ async function findRoot(files: ProjectFiles, config: Config): Promise<string> {
     }
     if (found.length === 1) return found[0]!;
     if (found.length > 1) {
-      throw new AndroidInstallError(found[0]!, `Gradle settings files are in ${found.join(' and ')}: izzy-ds will not guess which is the project. Set platforms.android.options.gradleRoot in .izzy-ds/config.json to the one to install into.`);
+      throw new AndroidInstallError(found[0]!, (d) => `Gradle settings files are in ${found.join(' and ')}: izzy-ds will not guess which is the project. Set platforms.android.options.gradleRoot${inConfig(d)} to the one to install into.`, { key: 'gradleRoot', example: found[0]! });
     }
     level = next;
   }
-  throw new AndroidInstallError('.', 'no settings.gradle(.kts) is in the repository root or two levels below it. Set platforms.android.options.gradleRoot in .izzy-ds/config.json to the folder that holds it.');
+  throw new AndroidInstallError('.', (d) => `no settings.gradle(.kts) is in the repository root or two levels below it. Set platforms.android.options.gradleRoot${inConfig(d)} to the folder that holds it.`, { key: 'gradleRoot', example: '<folder>' });
 }
 
 // The Gradle files of this build: every `*.gradle(.kts)` and `*.versions.toml` under the root, never inside a folder that
@@ -295,7 +296,7 @@ export async function scanProject(files: ProjectFiles, gradleRoot: string, libsR
   await walk(files, gradleRoot, 0, list, otherBuilds);
   for (const p of files.plannedUnder(gradleRoot)) if (/\.gradle(\.kts)?$|\.versions\.toml$/.test(p) && !list.includes(p) && !otherBuilds.some((o) => p.startsWith(`${path.posix.dirname(o)}/`))) list.push(p);
   if (list.length > MAX_FILES) {
-    throw new AndroidInstallError(gradleRoot, `${gradleRoot} holds more than ${MAX_FILES} Gradle files: izzy-ds does not check a project that large. Set platforms.android.options.gradleRoot to a smaller folder, or install by hand.`);
+    throw new AndroidInstallError(gradleRoot, `${gradleRoot} holds more than ${MAX_FILES} Gradle files: izzy-ds does not check a project that large. Set platforms.android.options.gradleRoot to a smaller folder, or install by hand.`, { key: 'gradleRoot', example: '<folder>' });
   }
   list.sort();
   const libsFile = join(gradleRoot, 'gradle/libs.versions.toml');

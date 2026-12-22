@@ -3,14 +3,23 @@
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { readTextCapped } from '../../core/safe-fs.js';
+import { worded, type OptionRefusal, type RefusedOption, type Wording } from '../../core/option-refusal.js';
 
-/** Every refusal of the install: the file it is about, and a message that says what to change. */
-export class AndroidInstallError extends Error {
+/**
+ * Every refusal of the install: the file it is about, and a message that says what to change. One that an option of
+ * platforms.android.options settles names it (`option`) and is worded for a first setup too (issue #143).
+ */
+export class AndroidInstallError extends Error implements OptionRefusal {
   readonly file: string;
-  constructor(file: string, message: string) {
-    super(message);
+  readonly firstSetup: string;
+  readonly option?: RefusedOption;
+  constructor(file: string, message: string | Wording, option?: RefusedOption) {
+    const text = worded(message);
+    super(text.onDisk);
     this.name = 'AndroidInstallError';
     this.file = file;
+    this.firstSetup = text.firstSetup;
+    if (option !== undefined) this.option = option;
   }
 }
 
@@ -37,6 +46,7 @@ export async function refuseLinks(root: string, rel: string): Promise<void> {
         at,
         `${at} is a link${at === rel ? '' : `, and ${rel} is reached through it`}: izzy-ds installs into files and folders of the repository itself, never through a link. ` +
           `Replace ${at} by the real file or folder (or point the install at the real Gradle root with platforms.android.options.gradleRoot) and run it again.`,
+        { key: 'gradleRoot', example: '<folder>' },
       );
     }
   }

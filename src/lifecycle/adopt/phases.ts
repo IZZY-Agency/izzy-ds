@@ -14,9 +14,9 @@ export const ADOPT_PHASES: Record<AdoptPhase, { flag: string | null; takes: read
   propose: { flag: '--propose', takes: [] },
   wire: { flag: '--wire', takes: ['agents', 'platforms', 'packageDir'] },
   // a consumer is set up with --home, which names its home; --import is for the repository that holds the design system
-  import: { flag: '--import', takes: ['role', 'locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'outputs', 'agents', 'platforms', 'packageDir'], roles: ['home', 'both'], required: ['role', 'locales', 'sourceLocale', 'a11y'] },
+  import: { flag: '--import', takes: ['role', 'locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'outputs', 'agents', 'platforms', 'packageDir', 'option'], roles: ['home', 'both'], required: ['role', 'locales', 'sourceLocale', 'a11y'] },
   // a consumer builds no token outputs (its home does) and its role is fixed: no --role, no --outputs
-  home: { flag: '--home', takes: ['locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'agents', 'platforms', 'packageDir'], roles: ['consumer'], required: ['locales', 'sourceLocale', 'a11y'] },
+  home: { flag: '--home', takes: ['locales', 'sourceLocale', 'a11y', 'prefix', 'owners', 'agents', 'platforms', 'packageDir', 'option'], roles: ['consumer'], required: ['locales', 'sourceLocale', 'a11y'] },
   baseline: { flag: '--baseline', takes: ['reason'] },
   level: { flag: '--level', takes: ['reason'] },
 };
@@ -53,8 +53,11 @@ export interface SetupValues {
   agents?: AgentId[];
   platforms?: Platform[];
   packageDir?: string;
+  options?: readonly string[]; // each --option as given, <platform>.<key>=<value> (issue #143)
 }
 const word = (s: string) => (/^[A-Za-z0-9@+._/,:#-]+$/.test(s) ? s : shellWord(s));
+/** `--option <platform>.<key>=<value>` as a shell word ("=" needs no quotes after the command's name). */
+export const optionArg = (text: string): string => `--option ${/^[A-Za-z0-9@+._/,:#=-]+$/.test(text) ? text : shellWord(text)}`;
 
 /**
  * The setup command that runs again with `values` (review D07): `<cli> init --scaffold …` or `<cli> adopt --import …` /
@@ -79,6 +82,7 @@ export function setupRetry(cli: string, mode: 'init' | 'adopt', values: SetupVal
   add('agents', values.agents?.join(','));
   add('platforms', values.platforms?.join(','));
   add('packageDir', values.packageDir);
+  for (const text of values.options ?? []) parts.push(optionArg(text));
   return `${cli} ${head} ${parts.join(' ')}`;
 }
 
