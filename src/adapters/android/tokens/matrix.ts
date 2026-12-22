@@ -11,7 +11,7 @@ import { kotlinString } from '../../../core/escape.js';
 import type { ResolvedSet } from '../../../core/seams.js';
 import type { RenderConfig, Tier } from '../../../core/types.js';
 import type { AndroidOutputOptions } from '../options.js';
-import { GENERATED_HEADER } from './render-theme.js';
+import { GENERATED_HEADER, MATRIX_NAME_SUPPRESSION } from './render-theme.js';
 import { themeAxes } from './model.js';
 
 export interface MatrixConfig {
@@ -226,6 +226,7 @@ export function renderMatrixKt(
     '// Android Studio applies no brand or high-contrast override: it shows those previews in the default theme. The kit',
     '// renders each through IzzyDsThemeBridge.',
     ...previews,
+    ...MATRIX_NAME_SUPPRESSION,
     'annotation class DsMatrix',
     '',
   ].join('\n');
