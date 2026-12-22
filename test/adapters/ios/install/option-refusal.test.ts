@@ -66,6 +66,20 @@ describe('the iOS refusals that name an option, in both states', () => {
     expect(e.option).toEqual({ key: 'project', example: 'FixtureApp.xcodeproj' });
   });
 
+  it('a shared scheme file it cannot read is refused with the scheme option set too, so the refusal names no option', async () => {
+    const root = fixtureRepo();
+    const file = 'FixtureApp.xcodeproj/xcshareddata/xcschemes/FixtureApp.xcscheme';
+    const text = readFileSync(path.join(root, file), 'utf8');
+    writeFileSync(path.join(root, file), text.slice(0, text.indexOf('</BuildActionEntries>'))); // test input: cut short
+    for (const options of [undefined, { scheme: 'FixtureApp' }]) {
+      const e = await refused(root, options);
+      expect(e.message).toMatch(
+        /^FixtureApp\.xcodeproj\/xcshareddata\/xcschemes\/FixtureApp\.xcscheme: is not a scheme izzy-ds can read \(.+\); repair it in Xcode or remove it, then plan again: izzy-ds reads every shared scheme of the project, with platforms\.ios\.options\.scheme set or not$/s,
+      );
+      expect(e.option).toBeUndefined();
+    }
+  });
+
   it('a refusal that names no option carries none, and its first-setup text is its message', () => {
     const e = new IosInstallError('a/b.swift', 'is not UTF-8 text; add it by hand');
     expect(e.option).toBeUndefined();

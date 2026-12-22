@@ -160,6 +160,9 @@ async function entryFileOf(root: string, pbx: Pbx, targetId: string, target: Pli
   throw new IosInstallError(undefined, `the target ${appTarget} of ${pbx.file} has ${what}, so izzy-ds can't tell the app's entry file; in it, ${BY_HAND}`);
 }
 
+// Issue #143: the shared schemes are read whether or not platforms.ios.options.scheme is set (a set scheme is checked
+// against them too), so a scheme file izzy-ds can't read is never settled by that option
+const SCHEME_FILES = `izzy-ds reads every shared scheme of the project, with ${OPT}.scheme set or not`;
 const SCHEME_PARSER = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', parseAttributeValue: false, parseTagValue: false, isArray: (name) => name === 'BuildActionEntry' });
 
 /**
@@ -173,14 +176,14 @@ async function sharedSchemes(root: string, project: string): Promise<{ name: str
     names = (await readdir(await resolveInside(root, dir), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith('.xcscheme')).map((e) => e.name).sort();
   } catch (err) {
     if (isMissing(err)) return [];
-    throw new IosInstallError(dir, `can't be read (${(err as Error).message}); set ${OPT}.scheme by hand`);
+    throw new IosInstallError(dir, `can't be read (${(err as Error).message}); make it readable, then plan again: ${SCHEME_FILES}`);
   }
   const container = `container:${path.posix.basename(project)}`;
   const out: { name: string; builds: Set<string> }[] = [];
   for (const file of names) {
     const rel = `${dir}/${file}`;
-    const text = await readText(root, rel, MAX_TEXT_BYTES, `set ${OPT}.scheme by hand`);
-    const unreadable = (why: string) => new IosInstallError(rel, `is not a scheme izzy-ds can read (${why}); set ${OPT}.scheme by hand`);
+    const text = await readText(root, rel, MAX_TEXT_BYTES, `repair it in Xcode or remove it, then plan again: ${SCHEME_FILES}`);
+    const unreadable = (why: string) => new IosInstallError(rel, `is not a scheme izzy-ds can read (${why}); repair it in Xcode or remove it, then plan again: ${SCHEME_FILES}`);
     // Review L08: the parser takes XML its validator refuses (a scheme cut short in a merge parses to one that builds
     // nothing), so the file is validated, and must hold a Scheme element, before its build entries are read
     const valid = XMLValidator.validate(text ?? '');
