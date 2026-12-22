@@ -47,6 +47,8 @@ struct DSCard: View {
                 openURL(page)
             } label: {
                 Text(viewDetails)
+                    // the card is aligned to the start: a wrapped link stays there (the Button's style centres)
+                    .multilineTextAlignment(.leading)
             }
             // the site's `.btn-secondary`, as the Button's secondary; amber while the card is hovered
             .buttonStyle(DSButtonStyle(variant: .secondary))
