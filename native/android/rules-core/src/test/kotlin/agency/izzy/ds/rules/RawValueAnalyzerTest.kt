@@ -612,4 +612,19 @@ class RawValueAnalyzerTest {
         assertEquals(listOf(RuleIds.UNPARSABLE), ParseHealthAnalyzer.analyze(file).map { it.ruleId })
         assertEquals(emptyList(), RawValueAnalyzer.analyze(file))
     }
+
+    @Test
+    fun `judges the amounts inside a draw style as anywhere else (issue 163)`() {
+        // test input: a pixel width is no design unit, so it is not judged; a dp width is
+        val code = """
+            import androidx.compose.ui.graphics.drawscope.Stroke
+
+            fun DrawScope.a() {
+                drawRect(color = DsColor.textDefault, style = Stroke(width = 2f))
+                drawRect(color = DsColor.textDefault, style = Stroke(width = 2.dp.toPx()))
+            }
+        """.trimIndent()
+
+        assertEquals(listOf("2.dp"), flagged(code))
+    }
 }
