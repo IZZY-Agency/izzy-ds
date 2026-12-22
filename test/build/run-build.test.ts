@@ -481,10 +481,10 @@ describe('runBuild', () => {
       expect([...(err as NameCollisionError).names].sort()).toEqual(['color.text-default', 'color.text.default']);
     });
 
-    it("outputs: ['web', 'ios'] with no ios output registered", async () => {
-      const err = await refuses(() => runBuild(root, { ...config, outputs: ['web', 'ios'] }, gens()));
+    it("outputs: ['web', 'android'] with no android output among the generator's adapters", async () => {
+      const err = await refuses(() => runBuild(root, { ...config, outputs: ['web', 'android'] }, gens()));
       expect(err).toBeInstanceOf(BuildError);
-      expect((err as Error).message).toBe('no token output registered for platform ios');
+      expect((err as Error).message).toBe('no token output registered for platform android');
     });
 
     it('a symlink where an output goes', async () => {

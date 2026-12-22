@@ -2,7 +2,7 @@
 
 Use this after adoption ([adopt.md](adopt.md)), when a scope is at `baseline` and `.izzy-ds/baseline.json` holds the findings the project had that day. Each wave is one pull request: it replaces the raw values in one set of files with tokens, and removes what it fixed from the baseline. The baseline only shrinks. When a scope is ready, it moves to `strict`.
 
-SwiftUI and Jetpack Compose are not in this version: the scopes are `core` and `web`.
+The steps below are written for the scopes `core` and `web`. Jetpack Compose is not in this version.
 
 Read `../SKILL.md` first: its hard rules apply to every step, and every apply goes as its **Applying a plan** says. Below, `npx izzy-ds <command>` is the short form of the command as izzy-ds prints it.
 

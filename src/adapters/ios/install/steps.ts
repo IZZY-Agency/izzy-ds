@@ -19,6 +19,7 @@ import type { IosDeps } from '../deps.js';
 import { DEFAULT_TEST_KIT, iosOptionsSchema, operand, type IosOptions } from '../options.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
+import { IosToolError, resolveDeveloperDir } from '../toolchain.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
 import { IosInstallError } from './error.js';
@@ -224,7 +225,7 @@ function refuseInvisible(key: 'project' | 'workspace' | 'scheme', value: string 
  * merged as `{ ...derived, ...current.options }`. Values the config already sets are used in place of derived ones.
  */
 export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>, current: PlatformConfig | undefined, deps: IosDeps): Promise<{
-  options: IosOptions; appTargetId: string; entryFile: string; registryMentions: string[]; patch: Patch;
+  options: IosOptions; appTargetId: string; entryFile: string; registryMentions: string[]; patch: Patch; next: string[];
 }> {
   void deps; // spawns nothing: the checker is asked only by the entry step
   const given = isObj(current?.options) ? current.options : {};
@@ -283,13 +284,14 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
 
   const { entryFile, registryMentions } = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
   const entryDir = path.posix.dirname(entryFile);
-  const projectGlob = globLiteral(projectDir);
   const entryGlob = globLiteral(entryDir);
+  // the app's code: its project's folder, and the local packages the project references outside it (review codex-1 R17)
+  const codeGlobs = [projectDir, ...localPackageDirs(pbx, projectDir, [text('testKit') ?? DEFAULT_TEST_KIT, iosDistDir(config)])].map(globLiteral);
   const lists: Record<ListKey, string[]> = {
-    source: [under(projectGlob, '**/*.swift')],
+    source: codeGlobs.map((g) => under(g, '**/*.swift')),
     generated: [`${iosDistDir(config)}/**`],
     galleries: [under(entryGlob, STATES_FILE), under(entryGlob, 'Gallery/<component>Gallery.swift'), `${globLiteral(snapshots)}/**`],
-    translations: [under(projectGlob, '**/*.xcstrings')],
+    translations: codeGlobs.map((g) => under(g, '**/*.xcstrings')),
   };
   const patch: Patch = {};
   for (const k of ['source', 'generated', 'galleries', 'translations'] as const) if ((current?.[k] ?? []).length === 0) patch[k] = lists[k];
@@ -302,7 +304,13 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
     }
     patch.options = merged;
   }
-  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch };
+  // a local package the project links by a folder reference (older Xcode: its product dependency names no package) isn't
+  // read: the developer is told which, and where to add it, when the lists are filled here (R17)
+  const byFolder = Object.keys(patch).includes('source') ? folderLinkedProducts(pbx) : [];
+  const next = byFolder.length === 0 ? [] : [
+    `${project} links ${byFolder.map((p) => JSON.stringify(p)).join(', ')} from local Swift packages by a folder reference, which izzy-ds doesn't read, so their files aren't checked: if they hold this app's code, add each package folder's \`<folder>/**/*.swift\` to platforms.ios.source and \`<folder>/**/*.xcstrings\` to platforms.ios.translations`,
+  ];
+  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch, next };
 }
 
 /** The kit's test kit files, checked against the package's native manifest, each as [package path, text]. */
@@ -375,27 +383,86 @@ function projectSwiftlintStep(file: string, disk: string | null, parent: string)
   return { kind: 'integrate', path: file, before: disk, after, description: `Inherit izzy-ds's SwiftLint rules in the Xcode build: add \`${line}\`` };
 }
 
-/** The steps that install izzy-ds into an iOS app, in Plan 5 Task 10's order. */
+/** The kit's files that no project read decides, by path, in the plan's order. */
+function ownKitSteps(config: Config): Map<string, PlanStep> {
+  const kit = (p: string, contents: string): [string, PlanStep] => [p, { kind: 'create', path: p, contents, owner: 'kit' }];
+  return new Map([kit(`${TOOLS_PACKAGE_DIR}/Package.swift`, toolsPackageSwift()), kit(KIT_SWIFTLINT, swiftlintConfigYaml(swiftlintSeverity(config.platforms.ios?.level ?? 'observe')))]);
+}
+
+/**
+ * The product names the project links from a package it names no reference to (a local package by folder reference, as
+ * Xcode before 15 linked one). Xcode 16 and later also leave the `package` key out of a product of a package that has an
+ * XCLocalSwiftPackageReference (objectVersion 77 files), and so may the kit's own products once Xcode saves the project:
+ * so a project holding any local package reference names none (localPackageDirs reads those; review codex-1 R17).
+ */
+function folderLinkedProducts(pbx: Pbx): string[] {
+  const out: string[] = [];
+  if ([...pbx.byId.values()].some((d) => str(d, 'isa') === 'XCLocalSwiftPackageReference')) return out;
+  for (const d of pbx.byId.values()) {
+    if (str(d, 'isa') !== 'XCSwiftPackageProductDependency' || str(d, 'package') !== undefined) continue;
+    const name = str(d, 'productName');
+    if (name !== undefined && !out.includes(name)) out.push(name);
+  }
+  return out.sort();
+}
+
+/**
+ * The repo-relative folders of the local Swift packages the project references (its PBXProject's packageReferences of isa
+ * XCLocalSwiftPackageReference; relativePath is relative to the project's folder) that lie outside the project's folder
+ * and inside the repository, without the kit's own (`kitDirs`: the test kit, the tokens packages). Screens kept in such
+ * a package (App/App.xcodeproj beside Packages/Feature) are the same app's code (review codex-1 R17).
+ */
+function localPackageDirs(pbx: Pbx, projectDir: string, kitDirs: readonly string[]): string[] {
+  const within = (p: string, dir: string) => dir === '.' || p === dir || p.startsWith(`${dir}/`);
+  const out: string[] = [];
+  for (const id of idList(pbx.project, 'packageReferences')) {
+    const ref = pbx.byId.get(id);
+    const rel = str(ref, 'relativePath');
+    if (str(ref, 'isa') !== 'XCLocalSwiftPackageReference' || rel === undefined) continue;
+    const dir = path.posix.normalize(path.posix.join(projectDir, rel)).replace(/\/+$/, '');
+    if (dir === '..' || dir.startsWith('../') || path.posix.isAbsolute(dir) || within(dir, projectDir)) continue;
+    if (kitDirs.some((k) => within(dir, k)) || out.includes(dir)) continue;
+    out.push(dir);
+  }
+  return out;
+}
+
+/**
+ * The steps that install izzy-ds into an iOS app, in Plan 5 Task 10's order. With `ctx.only`, just the steps of those
+ * paths (review codex-1 R16): when each is a kit file no project read decides (a level change keeps the SwiftLint config),
+ * without the installer's other work, so no project read, no checker and no Xcode, on any host; else the whole plan's.
+ */
 export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]> {
+  if (ctx.only === undefined) return allSteps(ctx, deps);
+  const wanted = new Set(ctx.only);
+  const own = ownKitSteps(ctx.config);
+  const steps = [...wanted].every((p) => own.has(p)) ? [...own.values()] : await allSteps(ctx, deps);
+  return steps.filter((s) => 'path' in s && wanted.has(s.path));
+}
+
+async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]> {
   const { root, config } = ctx;
   const current = config.platforms.ios;
   const derived = await deriveIosConfig(root, config, current, deps);
   const options = iosOptionsSchema.parse(derived.patch.options ?? current?.options);
   const steps: PlanStep[] = [];
   const disk = (rel: string, advice = 'fix or remove it, then plan again') => readText(root, rel, MAX_TEXT_BYTES, advice);
-  const createUnlessSame = async (rel: string, contents: string, owner: 'kit' | 'project', source?: string) => {
-    if ((await disk(rel)) !== contents) steps.push({ kind: 'create', path: rel, contents, owner, ...(source === undefined ? {} : { source }) });
+  // review codex-1 R01: every kit file, also one whose bytes are already on disk, as the web and Android adapters return
+  // them: the planner drops a create that changes nothing, and update deletes a manifest file no step creates
+  const createKit = (rel: string, contents: string, source?: string) => {
+    steps.push({ kind: 'create', path: rel, contents, owner: 'kit', ...(source === undefined ? {} : { source }) });
   };
 
   // 0. the config
-  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch });
+  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(derived.next.length > 0 ? { next: derived.next } : {}) });
   // 1. the test kit
-  for (const [key, text] of await kitFiles(deps.pkgRoot)) await createUnlessSame(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, 'kit', key);
+  for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint
-  await createUnlessSame(`${TOOLS_PACKAGE_DIR}/Package.swift`, toolsPackageSwift(), 'kit');
+  const own = ownKitSteps(config);
+  steps.push(own.get(`${TOOLS_PACKAGE_DIR}/Package.swift`)!);
   steps.push({ kind: 'run', command: ['swift', 'package', '--package-path', TOOLS_PACKAGE_DIR, 'resolve'], description: 'Resolve the pinned SwiftLint binary' });
   // 3. the kit's SwiftLint config; a first install starts at observe
-  await createUnlessSame(KIT_SWIFTLINT, swiftlintConfigYaml(swiftlintSeverity(current?.level ?? 'observe')), 'kit');
+  steps.push(own.get(KIT_SWIFTLINT)!);
   // 4. the project's SwiftLint config, for the Xcode plugin
   const projectDir = path.posix.dirname(options.project);
   const lintFile = under(projectDir, '.swiftlint.yml');
@@ -451,10 +518,23 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   const entry = await entryEdit(root, options, [derived.entryFile], deps);
   if (entry !== null) steps.push(entry);
   // 8. the CI workflow
-  await createUnlessSame(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options.timeouts), 'kit');
+  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options.timeouts));
   // 9. the ignore rules: SwiftPM's build folders (.izzy-ds/cache/ is already ignored by the kit's own block)
   const ignore = (await disk('.gitignore')) ?? '';
   const block = `${TOOLS_PACKAGE_DIR}/.build/\n${options.testKit}/.build/\n`;
   if (upsertBlock(ignore, '.gitignore', 'izzy-ds-ios', block) !== ignore) steps.push({ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-ios', block });
+  // 10. a full Xcode, on macOS. Setup runs xcodebuild (5a), so without one its apply would stop at that run and roll
+  // back: it refuses now, at plan time. Update refuses too, without looking at what is left of its plan (it drops the runs
+  // when no file step is left): its pins move for all platforms together, and its runs have to finish on that machine.
+  // Last, so a refusal of the project itself (one no Xcode cures) comes first. A caller that sets `only` keeps no run (a
+  // run has no path), so a level change doesn't need Xcode. Off macOS the entry step (7) refused already.
+  if (ctx.only === undefined && deps.os === 'darwin') {
+    try {
+      await resolveDeveloperDir(options, deps);
+    } catch (err) {
+      if (!(err instanceof IosToolError)) throw err;
+      throw new IosInstallError(undefined, `izzy-ds sets up and updates an iOS app only on a Mac with a full Xcode, where the plan's runs can finish (xcodebuild resolves the app's Swift packages): ${err.message}`);
+    }
+  }
   return steps;
 }

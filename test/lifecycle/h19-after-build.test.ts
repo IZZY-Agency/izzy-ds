@@ -78,9 +78,7 @@ describe('H19: a marked run of an adapter comes after the home build', { timeout
     fs.rmSync(path.join(root, CONFIG_PATH));
     for (const [p, t] of Object.entries({ 'PRODUCT.md': PRODUCT, 'package.json': PKG, 'package-lock.json': LOCK })) write(root, p, t);
     const plan = await planSetup(root, opts({ platforms: ['web', 'ios'] }), { adapters: stubs(), env: userEnv() });
-    // the one conflict a home outputting ios has until Task 11 registers the iOS token output (src/adapters/index.ts);
-    // the steps are planned all the same
-    expect(plan.conflicts.filter((c) => !c.reason.startsWith('no token output registered for platform ios'))).toEqual([]);
+    expect(plan.conflicts).toEqual([]);
     const l = labels(plan);
     const build = plan.steps.findIndex(isBuild);
     expect(build).toBeGreaterThan(0);

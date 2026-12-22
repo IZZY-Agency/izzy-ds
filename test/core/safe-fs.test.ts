@@ -12,6 +12,7 @@ import {
   readBytesSafe,
   readBytesStable,
   readTextCapped,
+  readTextHeadSafe,
   readTextSafe,
   removeFileSafe,
   removeTreeSafe,
@@ -658,6 +659,23 @@ describe('readTextSafe', () => {
     const err = await readTextSafe(root, 'missing/f.txt').then(() => undefined, (e: unknown) => e);
     expect(err).not.toBeInstanceOf(UnsafePathError);
     expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
+  });
+});
+
+describe('readTextHeadSafe', () => {
+  // Review codex-1 R13: a small file is read with a buffer of its size, so a large cap costs nothing up front.
+  it('reads a small file whole under a cap no buffer could hold', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'héllo\n'); // test input
+    expect(await readTextHeadSafe(root, 'f.txt', Number.MAX_SAFE_INTEGER)).toBe('héllo\n');
+  });
+
+  it('keeps the head up to the cap, dropping a character the cap cuts', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'héllo\n'); // 7 bytes; test input
+    expect(await readTextHeadSafe(root, 'f.txt', 7)).toBe('héllo\n');
+    expect(await readTextHeadSafe(root, 'f.txt', 3)).toBe('hé');
+    expect(await readTextHeadSafe(root, 'f.txt', 2)).toBe('h');
+    fs.writeFileSync(path.join(root, 'e.txt'), ''); // test input
+    expect(await readTextHeadSafe(root, 'e.txt', 1024)).toBe('');
   });
 });
 

@@ -165,6 +165,22 @@ describe('runCheck: stages and tiers', () => {
     expect(r.evaluation.exitCode).toBe(0);
   });
 
+  // review codex-1 R14: an adapter whose source stage also reads `translations` (iOS's copy units over String Catalogs)
+  // runs at edit for an edited catalog; one without the field (web) does not, so a web project's runs stay as they are
+  it('edit with only a translations file runs the source stage of the adapter that reads translations, and only it', async () => {
+    const catalog = 'Sources/Localizable.xcstrings';
+    const root = await repo({ platforms: { web: { ...WEB, translations: ['src/**/*.json'] }, ios: { ...IOS, translations: ['Sources/**/*.xcstrings'] } }, outputs: ['web', 'ios'] });
+    const web = passing('web');
+    const ios = passing('ios', { sourceReadsTranslations: true });
+    const scope: CheckScope = { all: false, files: [catalog], components: [] };
+    await go(root, { tier: 'edit', scope }, { deps: { adapters: [web, ios] } });
+    expect(ios.calls).toEqual([{ method: 'toolVersions', stages: ['source'] }, { method: 'run', stage: 'source', scope }]);
+    expect(web.calls).toEqual([]);
+    const webOnly = passing('web');
+    await go(root, { tier: 'edit', scope: { all: false, files: ['src/en.json'], components: [] } }, { deps: { adapters: [webOnly, passing('ios', { sourceReadsTranslations: true })] } });
+    expect(webOnly.calls).toEqual([]);
+  });
+
   it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered with the graph-selected scope', async () => {
     const root = await repo();
     const log: string[] = [];

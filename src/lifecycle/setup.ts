@@ -611,6 +611,15 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   const level = opts.mode === 'init' ? 'strict' : 'observe';
   // the chosen platforms: --platforms, else the ones an adapter detects (none: a config with no platform yet)
   const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
+  // Plan 5 Task 11 ruling: a platform only detected, whose install refuses, is never left out silently; while another
+  // detected platform remains, its refusal says how to go on without it (review codex-1 R19: with none, the refusal alone)
+  const detectedOnly = onDisk === null && opts.platforms === undefined;
+  const refusalText = (p: Platform, message: string): string => {
+    const others = chosen.filter((o) => o !== p);
+    return detectedOnly && others.length > 0
+      ? withHint(message, `${p} was set up because it was detected: to set up izzy-ds without it, run this again with --platforms ${others.join(',')}`)
+      : message;
+  };
   // a re-run builds no draft (PR #21 review): the config on disk wins, so neither its platforms are proposed again nor its
   // prefix derived again (a package.json with no usable name would refuse a prefix the config already holds)
   let config: Config;
@@ -663,7 +672,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     try {
       planned = await adapter.installSteps({ root, config, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
     } catch (e) {
-      if (e instanceof Error) throw new PlanError('invalid', `${p}: ${e.message}`);
+      if (e instanceof Error) throw new PlanError('invalid', `${p}: ${refusalText(p, e.message)}`);
       throw e;
     }
     for (const s of planned) {
@@ -770,20 +779,23 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     // home that builds web checks a draft spec's implementation (src/spec/integrity.ts), and the consumer builds Button only
     // after the sync plan is approved and applied (PR #96 review P10)
     // an adopted project drafts specs for the components it already has (design §9.2 step 4; issue #97 finding 6), a new
-    // one starts from Button; a consumer's order is the one Button's line gives (PR #96 review P10)
-    opts.mode === 'adopt'
-      ? consumer
+    // one starts from Button; a consumer's order is the one Button's line gives (PR #96 review P10). The new-component
+    // playbook has steps for the web only, so a plan that doesn't set up web has no Button line (Plan 5 Task 11 ruling 3)
+    ...(opts.mode === 'adopt'
+      ? [consumer
         ? `Draft a spec for each component this project already has, from its code, and review it with the developer. The specs live in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/<component>.md for each one and ` +
           'fill it in; if the home builds web itself, its check also needs each component at the path its spec names. ' +
           'Then rebuild and check the home with its own izzy-ds (its build, then its check), commit, and have the developer tag the release izzy-ds-home@<version> and push the tag. ' +
           `Then, here, run ${cli} sync --ref izzy-ds-home@<version>, and after the developer approves its plan diff, run the apply line it prints: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
-        : `Draft a spec for each component this project already has, from its code, and review it with the developer: copy ${TEMPLATES_AT}/component.md to specs/components/<component>.md for each one and fill it in.`
-      : consumer
+        : `Draft a spec for each component this project already has, from its code, and review it with the developer: copy ${TEMPLATES_AT}/component.md to specs/components/<component>.md for each one and fill it in.`]
+      : !chosen.includes('web')
+        ? []
+        : [consumer
         ? `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec, which lives in the home repository: there, copy ${TEMPLATES_AT}/component.md to specs/components/button.md and ` +
           'fill it in with the developer; if the home builds web itself, its check also needs the component at the path the spec names, so write it there first. ' +
           'Then rebuild and check the home with its own izzy-ds (its build, then its check), commit, and have the developer tag the release izzy-ds-home@<version> and push the tag. ' +
           `Then, here, run ${cli} sync --ref izzy-ds-home@<version>, and after the developer approves its plan diff, run the apply line it prints; build Button here only after that apply: this repository's checks read specs from ${homeLayout(config).specs}, the mirror sync updates.`
-        : `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`,
+        : `Build Button by following the izzy-ds skill's playbooks/new-component.md (new-component playbook) on the web, starting from its spec: copy ${TEMPLATES_AT}/component.md to specs/components/button.md and fill it in with the developer.`]),
   ];
   // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step
   await assertPlanBudget(root, steps);

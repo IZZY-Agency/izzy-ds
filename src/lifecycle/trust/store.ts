@@ -392,12 +392,13 @@ async function executableDigest(abs: string, real: string, w: Walk): Promise<str
 async function executableDigests(
   root: string,
   config: Config,
+  pkgRoot: string,
   w: Walk,
 ): Promise<{ executables: Record<string, string | null>; executablePaths: Record<string, string | null> }> {
   const executables: Record<string, string | null> = {};
   const executablePaths: Record<string, string | null> = {};
   for (const resolve of trustExecutables) {
-    for (const exe of await resolve(root, config)) {
+    for (const exe of await resolve(root, config, pkgRoot)) {
       if (!path.isAbsolute(exe.path)) {
         w.problems.push(`${exe.path} is not an absolute path; a trust resolver must name an executable by its absolute path`);
         continue;
@@ -663,7 +664,7 @@ async function snapshotOf(
     packagePath: pkgReal,
     configDigests: await configDigests(realRoot, cfg.digest, w),
     native: nativeDigests(pkgReal, new Map(own), kept.get(NATIVE_MANIFEST), w),
-    ...(await executableDigests(realRoot, config, w)),
+    ...(await executableDigests(realRoot, config, pkgReal, w)),
     ...(await dependencyClosure(pkgReal, pj!, w)),
   };
   return { snapshot, problems, unread: w.unread };

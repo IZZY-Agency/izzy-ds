@@ -180,10 +180,14 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     ready = prepared.ready;
     results.push(...prepared.errors);
   }
-  const sourceGlobs = (p: Platform) => config.platforms[p]?.source ?? [];
+  // the files a platform's source stage reads: its `source`, and its `translations` when the adapter says so (R14)
+  const sourceGlobs = (pa: PreparedAdapter) => {
+    const pc = config.platforms[pa.platform];
+    return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
+  };
   const runsStage = (pa: PreparedAdapter, stage: AdapterStage): boolean => {
     if (!has(stage)) return false;
-    if (stage === 'source' && tier === 'edit' && !scope.all) return scope.files.some((f) => matchesAny(f, sourceGlobs(pa.platform)));
+    if (stage === 'source' && tier === 'edit' && !scope.all) return scope.files.some((f) => matchesAny(f, sourceGlobs(pa)));
     return true;
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
@@ -196,7 +200,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
   let pinned: Promise<Compat> | undefined;
   const compat = () => (pinned ??= deps.compat ? Promise.resolve(deps.compat) : loadCompat());
-  const compared = await Promise.all(toRun.map(({ pa, stages: st }) => compareCompat(pa, root, compat, st)));
+  const compared = await Promise.all(toRun.map(({ pa, stages: st }) => compareCompat(pa, root, compat, st, tier)));
   // `tools` is also the rendered stage's tool versions (Task 11): toolVersions runs at most once per platform.
   const passed: { pa: PreparedAdapter; stages: AdapterStage[]; tools: Record<string, string | null> }[] = [];
   toRun.forEach((entry, i) => {
@@ -314,13 +318,14 @@ export async function compareCompat(
   root: string,
   compat: () => Promise<Compat>,
   stages: readonly AdapterStage[],
+  tier?: Tier,
 ): Promise<{ tools?: Record<string, string | null>; errors: CheckUnitResult[] }> {
   const p = pa.platform;
   try {
     const errors: CheckUnitResult[] = [];
     let installed: Record<string, string | null>;
     try {
-      installed = await pa.adapter.toolVersions(root, stages);
+      installed = await pa.adapter.toolVersions(root, stages, tier);
     } catch (err) {
       // a refusal that belongs to one tool is that tool's compat error; the rest are still compared
       if (!(err instanceof ToolRefusals)) throw err;

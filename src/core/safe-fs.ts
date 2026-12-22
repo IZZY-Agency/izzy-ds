@@ -216,10 +216,12 @@ async function readUpTo(fh: Pick<FileHandle, 'read'>, buf: Uint8Array): Promise<
  */
 export async function readTextHeadSafe(root: string, rel: string, maxBytes: number): Promise<string> {
   return readContained(root, rel, async (fh) => {
-    const buf = new Uint8Array(maxBytes);
+    // A buffer of the file's size and one byte more, never above the cap (review R13): a small file costs its size, and
+    // a file that grew since is cut as at the cap.
+    const buf = new Uint8Array(Math.min(maxBytes, (await fh.stat()).size + 1));
     const got = await readUpTo(fh, buf);
     let end = got;
-    if (got > 0 && got === maxBytes) {
+    if (got > 0 && got === buf.length) {
       // back off a multi-byte character the limit cut: continuation bytes are 10xxxxxx
       let lead = end - 1;
       while (lead > 0 && end - lead < 4 && (buf[lead]! & 0xc0) === 0x80) lead--;

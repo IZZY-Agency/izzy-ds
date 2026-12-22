@@ -17,7 +17,9 @@ const CANDIDATES: Record<Platform, Record<Exclude<GlobField, 'galleries'>, reado
     components: ['src/components/**/*.{tsx,jsx,vue,svelte,astro}'],
     translations: ['src/i18n/**/*.json', 'src/locales/**/*.json', 'locales/**/*.json', 'public/locales/**/*.json'],
   },
-  ios: { source: ['**/*.swift'], components: [], translations: ['**/*.xcstrings'] },
+  // review codex-1 R17: none for iOS. Its installer fills source and translations from the app's project (its folder and
+  // the local packages it references), which a repository-wide glob would shadow, since an installer fills only empty lists
+  ios: { source: [], components: [], translations: [] },
   android: { source: ['**/src/main/**/*.kt'], components: [], translations: ['**/src/main/res/values*/strings.xml'] },
 };
 // Storybook's default config folder (Plan 4 Task 15 writes `<packageDir>/<configDir>/**` for a configured one). The

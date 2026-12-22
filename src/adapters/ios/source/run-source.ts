@@ -13,7 +13,10 @@
 //   others without it as context. A tool that fails keeps the linked and refused sources' units beside its own;
 // - at `pr` and `nightly`, the String Catalog gate's units (catalog/gate.ts), once per run, whatever the tools above
 //   gave: the gate reports its own refusals (no macOS, no Xcode, packages not resolved) as units in its own words.
-// At `edit` nothing else runs, and only SwiftLint and the checker are spawned (never xcode-select, xcodebuild or xcrun).
+// At `edit` nothing else runs, and only SwiftLint and the checker are spawned (never xcode-select, xcodebuild or xcrun);
+// a developer dir the config names is refused there unless DEVELOPER_DIR is set, because the trust record can't hold what
+// SwiftLint loads from it (trust.ts). Compat applies the same policy (toolchain.ts tierDeveloperDir), so `check` gives
+// one error, `ios:compat:xcode`, before this stage; the stage on its own gives `ios:source:xcode`.
 // Off macOS nothing is spawned: the stage reports itself `not-run`, as runCheck does for a darwin-only adapter.
 import { realpath } from 'node:fs/promises';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -22,7 +25,7 @@ import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { CATALOG_BUILD_UNIT, runCatalogGate } from '../catalog/gate.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
-import { IosToolError, resolveChecker, resolveDeveloperDir } from '../toolchain.js';
+import { IosToolError, resolveChecker, tierDeveloperDir } from '../toolchain.js';
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
 import { iosCopyUnits } from './copy.js';
 import { iosSourceFiles } from './files.js';
@@ -79,7 +82,8 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
     known = [...contextUnit, ...byUnit([...refusedUnits, ...linkUnits])];
     const ready = files.inScope.filter((f) => inputs.ready.has(f));
     const context = files.all.filter((f) => !inputs.refused.has(f));
-    const developerDir = await resolveDeveloperDir(ctx.options, deps);
+    // the tier's developer dir: at edit the option is refused unless DEVELOPER_DIR is set, as the refusal advises (R03)
+    const developerDir = await tierDeveloperDir(ctx.options, deps, ctx.tier);
     const swiftlint = await pinnedSwiftLint(ctx.root, developerDir, deps);
     await resolveChecker(deps);
     const request = await checkerRequest(realRoot, { inScope: ready, all: context }, checkerRegistry(ctx), deps);

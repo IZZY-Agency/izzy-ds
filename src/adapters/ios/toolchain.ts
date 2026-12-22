@@ -4,9 +4,11 @@
 // only SwiftLint and the checker, never xcode-select, xcodebuild or xcrun.
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { ToolRefusals } from '../../check/tool-refusals.js';
 import { NativeIntegrityError, verifiedNativePath } from '../../core/native.js';
 import { UnsafePathError, readBytesStableAt, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
 import type { IosDeps } from './deps.js';
+import type { Stage, Tier } from '../../core/types.js';
 import type { IosOptions } from './options.js';
 
 export class IosToolError extends Error {
@@ -61,6 +63,30 @@ export async function resolveDeveloperDir(o: Pick<IosOptions, 'developerDir'>, d
     }
   }
   return real!;
+}
+
+/**
+ * At `edit` the developer dir comes only from the environment or the default (Task 11 trust ruling): SwiftLint loads
+ * sourcekitd from it, and what that loads from a developer dir the repository names can't be listed completely for the
+ * trust record (trust.ts). The tiers the developer starts use the option as it is.
+ */
+export function editDeveloperDirRefused(dir: string): IosToolError {
+  return new IosToolError(
+    'xcode',
+    `${OPTION} names ${dir}, which the edit tier doesn't use: SwiftLint loads Xcode's sourcekitd from it, and izzy-ds can't list everything that loads for this repository's trust record, so nothing was run; ` +
+      `set DEVELOPER_DIR in the environment to that Xcode's Contents/Developer folder instead (check at the pr and nightly tiers uses the option as it is)`,
+  );
+}
+
+/**
+ * The developer dir a check at `tier` uses: the one policy of compat and the source stage (review codex-1 R03). At `edit`:
+ * DEVELOPER_DIR when it is set; else, with the option set, the edit refusal (editDeveloperDirRefused), found by reading
+ * the config alone; else the default. At the other tiers, and with no tier: resolveDeveloperDir's order.
+ */
+export async function tierDeveloperDir(o: Pick<IosOptions, 'developerDir'>, deps: IosDeps, tier: Tier | undefined): Promise<string> {
+  if (tier !== 'edit') return resolveDeveloperDir(o, deps);
+  if (o.developerDir !== undefined && deps.env.DEVELOPER_DIR === undefined) throw editDeveloperDirRefused(o.developerDir);
+  return resolveDeveloperDir({}, deps);
 }
 
 /** The environment a tool runs with: `env` without unset variables, and DEVELOPER_DIR. */
@@ -124,7 +150,12 @@ function outcome(r: { code: number | null; signal: string | null; timedOut: bool
   return r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;
 }
 
-export async function resolveSwiftLint(root: string, developerDir: string, deps: IosDeps): Promise<{ path: string; version: string }> {
+/**
+ * The pinned SwiftLint and its version. `version` runs with `developerDir` in DEVELOPER_DIR, or, with `withDeveloperDir`
+ * false, with DEVELOPER_DIR left out of its environment (a developer dir the repository names is never handed to a tool
+ * that may run at `edit`; `version` loads no sourcekitd).
+ */
+export async function resolveSwiftLint(root: string, developerDir: string, deps: IosDeps, withDeveloperDir = true): Promise<{ path: string; version: string }> {
   let bin: string;
   try {
     bin = await resolveInside(root, SWIFTLINT_BIN); // every folder on the way resolved: none may lead outside
@@ -142,7 +173,9 @@ export async function resolveSwiftLint(root: string, developerDir: string, deps:
     throw new IosToolError('swiftlint', `SwiftLint is not resolved (${SWIFTLINT_BIN}): run swift package --package-path ${TOOLS_PACKAGE} resolve`);
   }
   const hashed = await verifySwiftLint(root, deps);
-  const r = await deps.exec(hashed, ['version'], { cwd: root, env: toolEnv(developerDir, deps.env), timeoutMs: VERSION_TIMEOUT_MS });
+  const env = toolEnv(developerDir, deps.env);
+  if (!withDeveloperDir) delete env.DEVELOPER_DIR;
+  const r = await deps.exec(hashed, ['version'], { cwd: root, env, timeoutMs: VERSION_TIMEOUT_MS });
   const version = r.stdout.trim();
   if (r.code !== 0 || r.timedOut || version === '') {
     throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} version ${outcome(r)}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').at(-1)}`}`);
@@ -180,18 +213,36 @@ async function snapshotPin(root: string, testKit: string): Promise<string | null
 }
 
 /**
- * The versions Plan 2 compares with compat.json: Xcode (version.plist), SwiftLint (its `version`) and the runner's
- * swift-snapshot-testing pin, for the developer dir `o` configures (resolveDeveloperDir). A tool that is missing is null; off macOS every key is null. Spawns only SwiftLint.
+ * What Plan 2's compat step compares (the adapter's `toolVersions`): only the tools compat.json pins, SwiftLint and the
+ * runner's swift-snapshot-testing. Xcode isn't one (its snapshot pin is PINNED_XCODE), but a developer dir that isn't a
+ * full Xcode is the `xcode` refusal, and a SwiftLint that can't be read the `swiftlint` refusal (ToolRefusals): each
+ * message says what is wrong and how to fix it, where a null would read as "not installed". A refused tool is left out
+ * of the versions, so it isn't also reported missing. Off macOS every key is null and nothing is spawned. The snapshot
+ * runner's pin only when `run.stages` names the rendered stage, or names none (review codex-1 R15); `run.tier`: see
+ * tierDeveloperDir.
  */
-export async function iosToolVersions(
+export async function iosCompatVersions(
   root: string,
   deps: IosDeps,
   testKit = '.izzy-ds/ios/IzzyDSTestKit',
   o: Pick<IosOptions, 'developerDir'> = {},
-): Promise<Record<'xcode' | 'swiftlint' | 'swift-snapshot-testing', string | null>> {
-  if (deps.os !== 'darwin') return { xcode: null, swiftlint: null, 'swift-snapshot-testing': null };
-  const developerDir = await resolveDeveloperDir(o, deps).catch(() => null);
-  const xcode = developerDir === null ? null : await xcodeVersion(developerDir).catch(() => null);
-  const swiftlint = developerDir === null ? null : await resolveSwiftLint(root, developerDir, deps).then((s) => s.version, () => null);
-  return { xcode, swiftlint, 'swift-snapshot-testing': await snapshotPin(root, testKit) };
+  run: { tier?: Tier; stages?: readonly Stage[] } = {},
+): Promise<Partial<Record<'swiftlint' | 'swift-snapshot-testing', string | null>>> {
+  const { tier } = run;
+  const rendered = run.stages === undefined || run.stages.includes('rendered');
+  if (deps.os !== 'darwin') return { swiftlint: null, ...(rendered ? { 'swift-snapshot-testing': null } : {}) };
+  const pins: Record<string, string | null> = rendered ? { 'swift-snapshot-testing': await snapshotPin(root, testKit) } : {};
+  const refusals = new Map<string, string>();
+  const refused = (err: unknown): null => {
+    if (!(err instanceof IosToolError)) throw err;
+    refusals.set(err.tool, err.message);
+    return null;
+  };
+  const developerDir = await tierDeveloperDir(o, deps, tier).catch(refused);
+  // a configured dir is resolved (reads only) but never put in SwiftLint's environment: with no tier this may be edit
+  const configured = tier !== 'edit' && o.developerDir !== undefined;
+  const swiftlint = developerDir === null ? null : await resolveSwiftLint(root, developerDir, deps, !configured).then((s) => s.version, refused);
+  // a refusal is Xcode's or SwiftLint's, and either way SwiftLint's version is unknown
+  if (refusals.size > 0) throw new ToolRefusals(pins, refusals);
+  return { swiftlint, ...pins };
 }
