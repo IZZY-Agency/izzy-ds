@@ -352,6 +352,14 @@ describe('the skill folder', () => {
   ])('fails a skill text that names %s', (_name, text) => {
     expect(platformProblems(text)).not.toEqual([]);
   });
+  it("the Compose playbook says what a developer's machine prints, what CI does with it, and what a tier renders", () => {
+    const text = read('playbooks/new-component.md');
+    // the local detail never knows a11yFailOn (rendered.ts, localAtf): the warning is printed whatever it is
+    expect(text).toMatch(/`1 WARNING TextContrastCheck at …`\), whatever `a11yFailOn` is, and fails nothing there/);
+    expect(text).toMatch(/In CI, [^.]*`a11yFailOn: warning`, the default,[^.]*fails the unit[^.]*`error`[^.]*fails nothing and is not printed/);
+    expect(text).not.toMatch(/in every configuration of the render matrix/);
+    expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
+  });
   it('passes a skill text that names iOS, SwiftUI, Xcode, Compose, Android and the native review', () => {
     expect(platformProblems('A SwiftUI app is checked on macOS with a full Xcode. The iOS units run there. `audit.native` reads its native reference.')).toEqual([]);
     expect(platformProblems('A Jetpack Compose app is set up and its source is checked. The rendered checks of Android are not in this version.')).toEqual([]);
