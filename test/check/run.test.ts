@@ -615,6 +615,24 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(r.findings).toHaveLength(1);
   });
 
+  it('issue #172: a readOnly run tells every adapter context it writes nothing; builds: true, or a run that writes, does not', async () => {
+    const root = await repo();
+    const seen = async (extras: RunCheckExtras): Promise<unknown[]> => {
+      const web = passing('web');
+      const run = web.run.bind(web);
+      const flags: unknown[] = [];
+      web.run = (ctx, stage) => {
+        flags.push([stage, 'readOnly' in ctx ? ctx.readOnly : 'absent']);
+        return run(ctx, stage);
+      };
+      await go(root, {}, { ...extras, deps: { adapters: [web], coreChecks: checks() } });
+      return flags;
+    };
+    expect(await seen({ readOnly: true })).toEqual([['source', true], ['rendered', true]]);
+    expect(await seen({ readOnly: true, builds: true })).toEqual([['source', 'absent'], ['rendered', 'absent']]);
+    expect(await seen({ readOnly: false })).toEqual([['source', 'absent'], ['rendered', 'absent']]);
+  });
+
   it('dependencies() throwing → exactly one web:dependencies error unit, even when a spec check builds the graph as Task 6 does', async () => {
     const root = await repo();
     const web = passing('web', { dependencies: new Error('tsc crashed') });

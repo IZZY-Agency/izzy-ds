@@ -804,3 +804,37 @@ describe('adopt is a built command', () => {
     expect(adopt.helpInformation().replace(/\s+/g, ' ')).toContain(said);
   });
 });
+
+// Issue #172: the scan is step 1 of adoption, "read-only; writes only .izzy-ds/adoption-report.md" (spec §9.2).
+describe('the scan of an Android project starts no check and no build', () => {
+  it('writes the report and nothing else, with a Gradle wrapper and a JDK at hand', async () => {
+    const root = fs.realpathSync.native(tempDir('izzy-ds-scan-android-'));
+    fs.cpSync(path.join(import.meta.dirname, '../fixtures/android/install-app'), root, { recursive: true });
+    // test inputs: a wrapper and a java that leave a mark when anything runs them
+    const tools = fs.realpathSync.native(tempDir('izzy-ds-scan-tools-'));
+    const mark = path.join(tools, 'ran');
+    const script = `#!/bin/sh\necho "$0 $@" >> '${mark}'\n`;
+    fs.mkdirSync(path.join(tools, 'bin'));
+    for (const p of [path.join(root, 'android/gradlew'), path.join(tools, 'bin/java')]) fs.writeFileSync(p, script, { mode: 0o755 });
+    vi.stubEnv('IZZY_DS_JAVA_HOME', tools);
+    const before = digestTree(root);
+    try {
+      const refuse = (() => Promise.reject(new Error('the scan ran a check'))) as unknown as NonNullable<Parameters<typeof adoptCommand>[2]>['runCheck'];
+      expect(await adoptCommand({}, io(root, userEnv()), { adapters: registered, runCheck: refuse })).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const after = digestTree(root);
+    expect(Object.keys(after).filter((k) => !(k in before)).filter((k) => !k.endsWith('/'))).toEqual(['.izzy-ds/adoption-report.md']);
+    for (const [k, v] of Object.entries(before)) expect(after[k], k).toBe(v);
+    expect(fs.existsSync(mark)).toBe(false);
+  }, 30_000);
+});
+
+describe('what --baseline and --level run (issue #172)', () => {
+  it.each(['--baseline', '--level'])('%s: --help says it runs the project\'s build where a check needs one, and what that leaves', (flag) => {
+    const said = buildProgram().commands.find((c) => c.name() === 'adopt')!.options.find((o) => o.long === flag)!.description;
+    expect(said).toMatch(/runs the project's build where a platform's checks need one/);
+    expect(said).toMatch(/leaves that build's (ignored )?output/);
+  });
+});

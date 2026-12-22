@@ -67,7 +67,11 @@ export interface RunCheckDeps {
 // host defaults to process.platform, arch to process.arch, env to process.env. Host and arch are also part of every
 // rendered cache digest: renders differ by OS and architecture, so a cache restored on another host misses.
 export interface RunCheckExtras {
+  // izzy-ds itself writes nothing: no cache, no last report. The adapters then start no build of the project and write
+  // nothing into it either (AdapterContext.readOnly), unless `builds` is set: the project's builds may run, and write
+  // their output and izzy-ds's run folders under .izzy-ds/cache/. A read-only run that selects the rendered stage sets it.
   readOnly?: boolean;
+  builds?: true;
   deps?: Partial<RunCheckDeps>;
   host?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
@@ -176,6 +180,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   if (has('spec') || has('source') || has('rendered')) {
     const prepared = prepareAdapters({
       root, cli: await cliCommand(root, config.packageDir), config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
+      readOnly: readOnly && extras.builds !== true,
     });
     ready = prepared.ready;
     results.push(...prepared.errors);

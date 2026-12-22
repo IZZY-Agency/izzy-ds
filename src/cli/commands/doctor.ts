@@ -2,11 +2,12 @@
 // the areas' order, each izzy-ds command in it in the form the reader's terminal runs (printedTexts), or the items as
 // stored with --json (as `check --json` prints its report). Exit codes as `check`'s: 0 with no problem (ok and info
 // items only), 1 with one, 2 when the check itself couldn't run (a config or baseline error), with every area still
-// printed. Without --rendered doctor writes nothing; with it, the rendered stage runs as `check` runs it.
+// printed. Without --rendered doctor writes nothing and starts no build; with it, the rendered stage and the source checks
+// that need a build run as `check` runs them.
 import type { Command } from 'commander';
 import { escapeControls } from '../../check/format.js';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
-import { diagnose, type DoctorDeps, type DoctorItem } from '../../lifecycle/doctor.js';
+import { diagnose, notBuiltText, type DoctorDeps, type DoctorItem } from '../../lifecycle/doctor.js';
 import { GitError } from '../../check/git.js';
 import { printedTexts } from '../../lifecycle/package.js';
 import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
@@ -43,13 +44,14 @@ export async function doctorCommand(opts: DoctorCliOptions, io: CommandIO, deps:
   if (deps.runCheck !== undefined) doctorDeps.runCheck = deps.runCheck;
   if (deps.git !== undefined) doctorDeps.git = deps.git;
   if (deps.pkgRoot !== undefined) doctorDeps.pkgRoot = deps.pkgRoot;
-  const { items, packageDir, checkFailed } = await diagnose(root, { rendered: opts.rendered === true, offline: opts.offline === true }, doctorDeps);
+  const { items, packageDir, checkFailed, notBuilt } = await diagnose(root, { rendered: opts.rendered === true, offline: opts.offline === true }, doctorDeps);
   if (opts.json) io.out(`${safeJson(items)}\n`);
   else {
     const text = await printedTexts(root, packageDir, deps.pkgRoot, io.root);
     for (const i of items) io.out(line(`${i.status} ${i.area}: ${text(i.message)}`));
     const n = items.filter((i) => i.status === 'problem').length;
-    io.out(line(n === 0 ? 'doctor: no problems' : `doctor: ${n} problem${n === 1 ? '' : 's'}`));
+    const found = n > 0 ? `${n} problem${n === 1 ? '' : 's'}` : notBuilt > 0 ? 'no problems in what it looked at' : 'no problems';
+    io.out(line(`doctor: ${found}${notBuilt > 0 ? `; ${notBuiltText(notBuilt)}` : ''}`));
   }
   if (checkFailed) return 2;
   return items.some((i) => i.status === 'problem') ? 1 : 0;
@@ -61,7 +63,7 @@ export function register(program: Command): void {
     .description('report what is stale, missing or out of date in this izzy-ds setup, and how ready each platform is for the next level (read-only)')
     .option(
       '--rendered',
-      "also run the rendered stage as izzy-ds check does: it runs the project's rendered build, which writes that build's output and izzy-ds's ignored .izzy-ds/cache/ folder; doctor itself changes no project file, and without this flag writes nothing",
+      "also run what needs a build of the project, as izzy-ds check does: the rendered stage, Android Lint and the iOS String Catalog check; those builds write their output and izzy-ds's ignored .izzy-ds/cache/ folder; doctor itself changes no project file, and without this flag starts no build and writes nothing",
     )
     .option('--offline', "don't ask a consumer's home for its releases (the online check runs git as it is configured, as sync does)")
     .option('--json', 'print the items as JSON')

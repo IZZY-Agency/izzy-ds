@@ -16,6 +16,10 @@ export interface AdapterContext<O> {
   // the check run this context belongs to (checkRun's own object): what one run verifies once is keyed on it, and a
   // context without it shares nothing (review codex-1 F01)
   run?: object;
+  // the run writes nothing into the project (`doctor`, issue #172): the source stage starts no build there and keeps its
+  // own files in the system temp folder; a unit that needs a build is `not-run` with `requires: 'build'`. Absent: it may
+  // write. A run that selects the rendered stage always may: that stage is a build
+  readOnly?: true;
 }
 
 export interface Adapter<O = unknown> {

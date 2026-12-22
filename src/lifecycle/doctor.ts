@@ -1,5 +1,6 @@
 // `izzy-ds doctor` (spec §9.5, Plan 3 Task 22): read-only. One runCheck call with `readOnly: true`, then one report per
-// area. Nothing here writes: every file is read through safe-fs, the trust record through verifyTrust, the home's tags
+// area. That call starts no build of the project unless --rendered allows them: a source check that needs one (Android
+// Lint, the iOS String Catalog gate) is then listed as not verified and counted, never `ok` (issue #172). Nothing here writes: every file is read through safe-fs, the trust record through verifyTrust, the home's tags
 // through listHomeTags (a `git ls-remote`). An area that can't run (no config, no registry, no manifest, a file that
 // doesn't parse) is one `problem` item naming why, and every other area still reports.
 //
@@ -69,6 +70,7 @@ export interface Diagnosis {
   config: Config | null;
   packageDir: string; // the config's, when the lifecycle rules accept it, else '.': what the printer reads commands with
   checkFailed: boolean;
+  notBuilt: number; // the checks that need the project's build and were not run (`requires: 'build'`)
 }
 
 // The order the areas are reported in: the plan's (Task 22).
@@ -213,6 +215,11 @@ const CONFIG_UNREAD = `not checked: ${CONFIG_PATH} can't be read`;
 // A report that holds a core:config error: runCheck returned before it ran any stage.
 const checkDidNotRun = (report: CheckReport): CheckUnitResult | undefined => report.results.find((r) => r.unit === 'core:config' && r.outcome === 'error');
 
+// A check a read-only run left out because it needs a build of the project: neither a failure nor ok.
+const needsBuild = (r: CheckUnitResult): boolean => r.outcome === 'not-run' && r.requires === 'build' && r.findings.length === 0;
+/** `<n> check(s) need(s) the project's build and was/were not run`: what doctor prints about needsBuild's units. */
+export const notBuiltText = (n: number): string => (n === 1 ? "1 check needs the project's build and was not run" : `${n} checks need the project's build and were not run`);
+
 function checkAreas(report: CheckReport, rendered: boolean, cli: string): DoctorItem[] {
   const out: DoctorItem[] = [];
   const bad = (r: CheckUnitResult) => r.outcome === 'fail' || r.outcome === 'error' || r.findings.length > 0;
@@ -239,9 +246,14 @@ function checkAreas(report: CheckReport, rendered: boolean, cli: string): Doctor
     if (rendered && r.stage === 'rendered' && blocked.has(r.unit)) out.push(item('platforms', 'problem', `${r.unit}: the rendered stage could not run: ${r.detail ?? 'not run'}`));
     else out.push(item('platforms', 'info', unverified(r)));
   }
+  const notBuilt = report.results.filter(needsBuild);
+  if (notBuilt.length > 0) out.push(item('platforms', 'info', `${notBuiltText(notBuilt.length)}; run ${cli} doctor --rendered to run them, or ${cli} check`));
   if (rendered && !report.stages.includes('rendered')) out.push(item('platforms', 'problem', 'the rendered stage did not run'));
   // doctor doesn't list the findings, but never says "no problems" where check fails at the current levels (review 2 Y01)
-  const failing = failingUnits(report.evaluation, report.results).size;
+  // (a check this run left out for its build is not one: whether it fails is not known here)
+  const failingNow = failingUnits(report.evaluation, report.results);
+  for (const r of notBuilt) failingNow.delete(r.unit);
+  const failing = failingNow.size;
   if (failing > 0) {
     const units = failing === 1 ? '1 unit fails or blocks' : `${failing} units fail or block`;
     out.push(item('platforms', 'problem', `the check fails at this project's levels: ${units}; run ${cli} check for the findings`));
@@ -635,7 +647,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   let checkFailed = false;
   const stages: Stage[] = ['freshness', 'spec', 'source', ...(opts.rendered ? (['rendered'] as Stage[]) : [])];
   try {
-    report = await (deps.runCheck ?? runCheck)({ root, tier: 'pr', scope: { all: true }, stages }, { readOnly: true, env });
+    report = await (deps.runCheck ?? runCheck)({ root, tier: 'pr', scope: { all: true }, stages }, { readOnly: true, ...(opts.rendered ? { builds: true } : {}), env });
   } catch (e) {
     checkFailed = true;
     items.push(item('outputs', 'problem', `the check could not run: ${configText(e)}`));
@@ -682,7 +694,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   if (packageDirProblem !== null) items.push(item('kit', 'problem', packageDirProblem));
   const order = (a: DoctorArea) => DOCTOR_AREAS.indexOf(a);
   items.sort((a, b) => order(a.area) - order(b.area)); // stable: each area keeps its own order
-  return { items, config, packageDir, checkFailed };
+  return { items, config, packageDir, checkFailed, notBuilt: report === null ? 0 : report.results.filter(needsBuild).length };
 }
 
 /** Every area's items (spec §9.5). Read-only. */

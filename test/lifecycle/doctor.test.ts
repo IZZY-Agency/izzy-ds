@@ -205,7 +205,8 @@ describe('runDoctor: one read-only check', () => {
         scope: { all: true },
         stages: rendered ? ['freshness', 'spec', 'source', 'rendered'] : ['freshness', 'spec', 'source'],
       });
-      expect(s.calls[0]!.extras).toMatchObject({ readOnly: true });
+      // --rendered is the one flag that allows the project's builds, the source stage's included (issue #172)
+      expect(s.calls[0]!.extras).toEqual({ readOnly: true, ...(rendered ? { builds: true } : {}), env: r.env });
     }
   });
 
@@ -915,13 +916,86 @@ describe('read-only with the real runCheck', () => {
     const env = { XDG_CONFIG_HOME: path.join(home, 'config') };
     const repo = digestTree(root);
     const user = digestTree(env.XDG_CONFIG_HOME);
-    const items = await runDoctor(root, { rendered: false, offline: false }, { adapters, env });
+    // The Android adapter finds its JDK in the process environment, not in `env` (issue filed by the coordinator, Plan 6
+    // Task 22): a set IZZY_DS_JAVA_HOME with no JDK in it is a problem that stops the lookup before JAVA_HOME and PATH, so
+    // this test never starts the example's Gradle on whatever JDK the machine has. The Gradle path gets its own test,
+    // gated with the Android integration tests, with the fix of what the Android source stage writes there.
+    const noJdk = tempDir('izzy-ds-doctor-no-jdk-');
+    repos.push(noJdk);
+    vi.stubEnv('IZZY_DS_JAVA_HOME', noJdk);
+    let items: DoctorItem[];
+    try {
+      items = await runDoctor(root, { rendered: false, offline: false }, { adapters, env });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(items.length).toBeGreaterThan(0);
     expect(digestTree(root)).toEqual(repo);
     expect(digestTree(env.XDG_CONFIG_HOME)).toEqual(user);
     // a copy of the example, a git commit, the real check and two whole-tree digests: about 1.5 s alone, and past the
     // default 5 s when the whole suite runs beside it (the merge gate of PR #81)
   }, 30_000);
+});
+
+// Issue #172: a read-only run starts no build, so a check that needs one is not looked at: doctor says so and counts them,
+// never calls the project healthy on them, and never says the check fails because of them.
+describe('checks that need the project\'s build', () => {
+  const LINT = 'android:source:lint::app:debug';
+  const WHY = `Android Lint runs the app's Gradle build (test input); run ${STORED_CLI} check`;
+  const at = (level: string) => ({ config: configJson({ outputs: ['android'], platforms: { android: { level, source: ['app/src/**/*.kt'] } } }) });
+  const passing = [unit('core:registry', 'core', 'freshness', 'pass'), unit('core:spec', 'core', 'spec', 'pass')];
+  const notBuilt = (u = LINT) => unit(u, 'android', 'source', 'not-run', { requires: 'build', detail: WHY });
+  const counted = (n: string) => ({ area: 'platforms', status: 'info', message: `${n} not run; run ${STORED_CLI} doctor --rendered to run them, or ${STORED_CLI} check` });
+
+  it.each(['observe', 'baseline', 'strict'])('at %s: not verified, counted, and no problem of its own', async (level) => {
+    const r = await setUp(at(level));
+    const items = await doctor(r, report([...passing, notBuilt()], r.config));
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'info', message: `${LINT}: not verified (${WHY})` },
+      counted("1 check needs the project's build and was"),
+    ]);
+    expect(problems(items)).toEqual([]);
+  });
+
+  it('two such checks are counted once, together; none gives no line', async () => {
+    const r = await setUp(at('strict'));
+    const two = await doctor(r, report([...passing, notBuilt(), notBuilt('ios:source:catalog-build')], r.config));
+    expect(two).toContainEqual(counted("2 checks need the project's build and were"));
+    const none = await doctor(r, report([...passing, unit(LINT, 'android', 'source', 'pass')], r.config));
+    expect(none.filter((i) => /needs? the project's build/.test(i.message))).toEqual([]);
+  });
+
+  it('a unit that fails beside one is still a problem, counted without it; an ordinary not-run still blocks', async () => {
+    const r = await setUp(at('strict'));
+    const failing = unit('android:source:copy:a.xml', 'android', 'source', 'fail');
+    const items = await doctor(r, report([...passing, notBuilt(), failing, unit('android:source:x', 'android', 'source', 'not-run')], r.config));
+    expect(problems(items, 'platforms').map((i) => i.message)).toEqual([`the check fails at this project's levels: 2 units fail or block; run ${STORED_CLI} check for the findings`]);
+  });
+
+  it('readiness lists it as a blocker: a level is not called ready on work nobody looked at', async () => {
+    const r = await setUp(at('baseline'));
+    const items = await doctor(r, report([...passing, notBuilt()], r.config));
+    expect(area(items, 'readiness').find((i) => i.message.startsWith('android'))!.message).toContain(`not-run: ${LINT}`);
+  });
+
+  it('the last line says it too, and the exit code is 0', async () => {
+    const r = await setUp(at('strict'));
+    await trusted(r);
+    const io = fakeIO(r.root, r.env);
+    expect(await doctorCommand({ offline: true }, io, { runCheck: stubCheck(report([...passing, notBuilt()], r.config)).fn, adapters: [] })).toBe(0);
+    expect(io.stdout.join('').trimEnd().split('\n').at(-1)).toBe("doctor: no problems in what it looked at; 1 check needs the project's build and was not run");
+    const all = fakeIO(r.root, r.env);
+    await doctorCommand({ offline: true }, all, { runCheck: stubCheck(report([...passing, unit(LINT, 'android', 'source', 'pass')], r.config)).fn, adapters: [] });
+    expect(all.stdout.join('')).toMatch(/^doctor: no problems$/m);
+  });
+
+  it('--help says --rendered allows every build of the project, and what doctor writes without it', () => {
+    const cmd = buildProgram().commands.find((c) => c.name() === 'doctor')!;
+    const said = cmd.options.find((o) => o.long === '--rendered')!.description;
+    expect(said).toMatch(/Android Lint/);
+    expect(said).toMatch(/String Catalog/);
+    expect(said).toMatch(/without this flag/);
+  });
 });
 
 // Review 1 of PR #81: doctor never says `ok` about something it did not look at.

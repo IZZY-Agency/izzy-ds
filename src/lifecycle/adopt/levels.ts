@@ -6,8 +6,9 @@
 // it as a replacement while the file is the kit's own (its manifest digest), drops it when unchanged and reports a
 // hand-edited one as a conflict.
 //
-// A raise takes one step, and only when doctor's `readiness` calls the scope ready: judged on a read-only check without
-// the rendered stage and, for a platform's move to strict, on the last full report (LAST_REPORT_PATH) for its rendered
+// A raise takes one step, and only when doctor's `readiness` calls the scope ready: judged on a check without the rendered
+// stage (izzy-ds writes nothing; the build a source check needs may run and write its output, so that no level is given
+// on work nobody looked at: issue #172) and, for a platform's move to strict, on the last full report (LAST_REPORT_PATH) for its rendered
 // units. Nothing ties that report to the present tree. It must be this version's report of a whole check; its findings
 // are judged against the baseline as it loads now, and its CI-only units by this run's environment. One committed to
 // git, reached through a link, or read in CI without IZZY_DS_TRUST_CACHE=1 is no evidence (spec §7.1). A raise to
@@ -241,7 +242,7 @@ function nextSteps(cli: string, scope: Scope, to: Level, blockers: readonly stri
 }
 
 // The readiness gate of a raise (spec §9.2 step 5): throws PlanError listing the blockers unless doctor's readiness
-// calls the scope ready. Read-only: the check writes nothing. Returns the plan's notes: on the way to strict, the
+// calls the scope ready. The check writes no cache and no last report; the project's builds may run. Returns the plan's notes: on the way to strict, the
 // baselined findings that go on passing there (the design says strict once the baseline is empty; the plan's rule lets
 // them through, so the reader is told). `read` is what the plan binds, as digests (null: absent): the baseline. The last
 // report can't be bound: apply backs up every bound file, and no state path under .izzy-ds/cache may be one.
@@ -252,7 +253,7 @@ async function assertReady(root: string, config: Config, scope: Scope, to: Level
   if (recorded.state === 'broken') throw brokenBaseline(recorded.why, cli);
   let report: CheckReport;
   try {
-    report = await (deps.runCheck ?? runCheck)({ root, tier: 'pr', scope: { all: true }, stages: ['freshness', 'spec', 'source'] }, { readOnly: true, env });
+    report = await (deps.runCheck ?? runCheck)({ root, tier: 'pr', scope: { all: true }, stages: ['freshness', 'spec', 'source'] }, { readOnly: true, builds: true, env });
   } catch (e) {
     if (e instanceof BaselineError) throw brokenBaseline(`${e.field}: ${e.message}`, cli);
     throw e;

@@ -28,6 +28,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants, realpathSync, type Stats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 export class UnsafePathError extends Error {
@@ -508,6 +509,16 @@ export async function removeTreeSafe(root: string, rel: string): Promise<void> {
   if (!existing.isDirectory()) throw new UnsafePathError(rel, `${q(rel)} is not a folder`);
   await assertDirUnchanged(dir, rel);
   await fsp.rm(dest, { recursive: true, force: true });
+}
+
+/**
+ * A new, empty folder of this process's own in the system temp folder, for what a run that writes nothing into the
+ * project has to hand a tool as files (issue #172). `dir` is its real path, a root for the functions above. `remove`
+ * deletes it with everything in it, in a `finally`; it never throws, so a clean-up never replaces what the run found.
+ */
+export async function makeScratchDir(prefix: string): Promise<{ dir: string; remove: () => Promise<void> }> {
+  const dir = await fsp.realpath(await fsp.mkdtemp(path.join(tmpdir(), prefix)));
+  return { dir, remove: () => fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined) };
 }
 
 // Sync counterpart of `realInside` for toRepoPath, without the containment check: realpath of the deepest existing
