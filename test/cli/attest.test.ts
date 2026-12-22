@@ -161,6 +161,39 @@ describe('izzy-ds attest', () => {
     expect(out).toBe(`wrote .izzy-ds/reviews/button.json (context ${context.digest})\n`);
   });
 
+  it('names every rendered exception of the spec it attests, with its rule, states and reason (issue #160)', async () => {
+    const withExceptions = specText(BUTTON).replace(
+      'fixtures: []',
+      [
+        'rendered-exceptions:', // test input
+        '  - platform: web',
+        '    rule: web/axe/color-contrast',
+        '    states: [default]',
+        "    configurations: ['*,light,*,*,*']",
+        '    elements: all',
+        "    reason: 'IZZY (2026-12-22): axe reads the gradient behind the link'",
+        '    evidence: [https://github.com/IZZY-Agency/izzy-ds/issues/160]',
+        '  - platform: web',
+        '    rule: web/axe/link-name',
+        '    states: [default]',
+        '    configurations: all',
+        '    elements: all',
+        "    reason: 'IZZY (2026-01-02): to look at again'",
+        '    evidence: [https://github.com/IZZY-Agency/izzy-ds/issues/160]',
+        "    review-by: '2026-01-31'",
+        'fixtures: []',
+      ].join('\n'),
+    );
+    const root = await repo({ ...FILES, 'specs/components/button.md': withExceptions });
+    const { code, out, err } = await attest(root);
+    expect([err, code]).toEqual(['', 0]);
+    const lines = out.trimEnd().split('\n');
+    expect(lines.slice(1)).toEqual([
+      'rendered exception in force: web web/axe/color-contrast at default (*,light,*,*,*): IZZY (2026-12-22): axe reads the gradient behind the link',
+      expect.stringMatching(/^rendered exception expired \(review-by 2026-01-31\): web web\/axe\/link-name at default \(all\): IZZY \(2026-01-02\): to look at again$/),
+    ]);
+  });
+
   it('finds the spec by its kebab name too', async () => {
     const root = await repo();
     expect((await attest(root, 'button')).code).toBe(0);

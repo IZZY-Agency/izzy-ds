@@ -112,6 +112,16 @@ export async function attestCommand(specName: string, opts: AttestCliOptions, io
     const file = reviewPath(spec);
     await writeReviewFile(root, file, serializeAttestation(record));
     io.out(line(`wrote ${file} (context ${context.digest})`));
+    // What this attestation covers includes the spec's rendered exceptions (issue #160): name each, so none passes
+    // into "reviewed" unseen. The record's digest covers the spec, so editing one makes the record stale.
+    const today = io.today();
+    for (const e of spec.renderedExceptions ?? []) {
+      if (!platforms.includes(e.platform)) continue;
+      const configs = e.configurations === 'all' ? 'all' : e.configurations.join(' ');
+      const what = `${e.platform} ${e.rule} at ${e.states.join(', ')} (${configs}): ${e.reason}`;
+      const head = e.reviewBy !== undefined && e.reviewBy < today ? `rendered exception expired (review-by ${e.reviewBy})` : 'rendered exception in force';
+      io.out(line(escapeControls(`${head}: ${what}`)));
+    }
     return 0;
   } catch (err) {
     if (err instanceof ConfigError) {

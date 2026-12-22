@@ -29,6 +29,10 @@ export const webAdapter = defineAdapter<WebOptions>({
   platform: 'web',
   optionsSchema: webOptionsSchema,
   outputOptionsSchema: webOutputOptionsSchema,
+  // A spec's rendered-exceptions may cover only axe's audit (issue #160): a third-party judge that can be wrong on an
+  // element. Never a screenshot comparison, a hard-coded string, motion, impeccable (it has its own reasoned marker) or
+  // Storybook's a11y run (its overrides carry their own reason).
+  renderedExceptionRules: (rule) => /^web\/axe\/[^/]+$/.test(rule),
   tokenOutput: webTokenOutput,
   detect,
   toolVersions: (root, stages) => webToolVersions(root, undefined, stages),
