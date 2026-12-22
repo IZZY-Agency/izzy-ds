@@ -48,6 +48,29 @@ class IzzyDsRulesV2Test {
     }
 
     @Test
+    fun `DsTokenUse takes a draw call's style = Stroke(…) for a draw style and still judges a text style (issue 163)`() {
+        val rule = DsTokenUse(TestConfig("registrySymbols" to listOf("DsColor.textDefault")))
+        // test input: the focus ring of issue 163, then the app's own Stroke and a text style that is no token
+        val draw = """
+            import androidx.compose.ui.graphics.drawscope.Stroke
+
+            fun DrawScope.ring(stroke: Float) = drawRect(color = DsColor.textDefault, style = Stroke(stroke))
+        """.trimIndent()
+        val other = """
+            import com.example.draw.Stroke
+
+            fun DrawScope.ring(stroke: Float) = drawRect(color = DsColor.textDefault, style = Stroke(stroke))
+            @Composable fun A(label: String) = Text(label, style = loadStyle())
+        """.trimIndent()
+
+        assertEquals(emptyList(), rule.lint(draw))
+        val found = rule.lint(other).map { it.message }
+        assertEquals(2, found.size, found.toString())
+        assertTrue(found[0].contains("found 'Stroke(stroke)'"), found[0])
+        assertTrue(found[1].contains("found 'loadStyle()'"), found[1])
+    }
+
+    @Test
     fun `DsHardcodedText and DsUnparsableSource report through the wrapper`() {
         assertEquals(1, DsHardcodedText(Config.empty).lint("fun A() { Text(\"Hello\") } // test input").size)
         assertEquals(1, DsUnparsableSource(Config.empty).lint("fun a( { // test input", compile = false).size)

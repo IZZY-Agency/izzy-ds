@@ -129,7 +129,9 @@ const unitResult = z
 // completed platform-wide answer, so no format 2 entry is read either.
 // Format 4 (PR #60 review 2, F5): a format 3 entry may hold a Storybook story's findings from before they named their axe
 // rule and element; the digest holds the kit's version, which builds of one release share, so no format 3 entry is read.
-const CACHE_FORMAT = 4;
+// Format 5 (#160 review 2, finding 2): a format 4 entry may hold a fail unit that also stands for a check that didn't run,
+// which now is a not-run outcome of its own and never cached; a reasoned exception would pass that unit.
+const CACHE_FORMAT = 5;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

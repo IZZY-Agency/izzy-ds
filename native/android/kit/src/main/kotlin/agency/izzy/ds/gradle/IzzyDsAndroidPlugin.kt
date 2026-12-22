@@ -8,11 +8,14 @@ import java.util.Properties
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.artifacts.Configuration
+import org.gradle.api.artifacts.component.ModuleComponentSelector
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 
 /**
  * `agency.izzy.ds.android`: wires an Android app or library module for izzy-ds. In an ordinary build it adds only the
- * generated tokens to every variant, the gallery (API, activity, resources and activity-compose) to the debug variant,
- * the `izzyDs` extension, `izzyDsDiagnostics` and the detekt wiring. A run (`-Pizzyds.run`, or
+ * generated tokens to every variant (with ui-tooling-preview, compile-only, which they import), the gallery (API,
+ * activity, resources and activity-compose) to the debug variant, the `izzyDs` extension, `izzyDsDiagnostics` and the detekt wiring. A run (`-Pizzyds.run`, or
  * `-Pandroid.testInstrumentationRunnerArguments.izzyds.run`) adds what the debug unit test or the debug androidTest
  * needs (RunModes.kt); `-Pizzyds.lint=true` is the Lint audit. Nothing of the gallery reaches a release build.
  */
@@ -84,12 +87,48 @@ abstract class IzzyDsAndroidPlugin : Plugin<Project> {
             diagnostics.configure { json.set(diagnosticsLine) }
         }
 
+        // The generated tokens import ui-tooling-preview (DsMatrix.kt's @Preview), so every compile classpath that sees
+        // them gets it: compile-only, so nothing more ships, and without a version, so the app's Compose BOM picks it.
+        val tokensCompileOnly = project.configurations.dependencyScope(TOKENS_COMPILE_ONLY)
+        project.dependencies.add(TOKENS_COMPILE_ONLY, PREVIEW_LIBRARY)
+
         components.onVariants(components.selector().all()) { variant ->
             (variant.sources.kotlin ?: variant.sources.java).addDir(ext.tokensDir.get().asFile)
+            // the variant and the unit test, androidTest and test fixtures that compile against its sources
+            for (component in variant.components) {
+                component.compileConfiguration.extendsFrom(tokensCompileOnly.get())
+                checkPreviewVersion(component.name, component.compileConfiguration)
+            }
             if (variant.buildType != "debug") return@onVariants
             val sources = File(kit.kitDir, "sources")
             (variant.sources.kotlin ?: variant.sources.java).addDir(File(sources, "debug/kotlin"))
             variant.sources.res.addDir(File(sources, "debug/res"))
+        }
+    }
+
+    // The library's version comes from the app's Compose BOM, or, with no BOM, from the app's versioned Compose UI: the
+    // Gradle module metadata of androidx.compose.ui:ui requires ui-tooling-preview at ui's own version ("ui is in atomic
+    // group androidx.compose.ui"; ui 1.9.2 and 1.12.1 have the constraint, 1.0.1 does not), so an app with versions
+    // written out builds. Nothing gives a version when the classpath has no Compose version at all, typically a BOM on
+    // debugImplementation only, seen from release. Gradle would then say only "Could not find
+    // androidx.compose.ui:ui-tooling-preview:."; the kit says what to add. The check runs when the classpath resolves,
+    // so a configuration-cache run gives it too.
+    private fun checkPreviewVersion(component: String, classpath: Configuration) {
+        val name = classpath.name
+        classpath.incoming.afterResolve {
+            val unversioned = resolutionResult.allDependencies.filterIsInstance<UnresolvedDependencyResult>().any {
+                val requested = it.requested as? ModuleComponentSelector
+                requested != null && "${requested.group}:${requested.module}" == PREVIEW_LIBRARY && requested.version.isEmpty()
+            }
+            if (unversioned) {
+                throw GradleException(
+                    "izzy-ds adds $PREVIEW_LIBRARY to the $component compile classpath ($name) without a version, because " +
+                        "the generated tokens (DsMatrix.kt) import its @Preview, and nothing on that classpath gives it one: " +
+                        "typically the Compose BOM is on debugImplementation only. Put the Compose BOM on implementation, " +
+                        "implementation(platform(\"androidx.compose:compose-bom:<version>\")), or declare $PREVIEW_LIBRARY " +
+                        "with a version.",
+                )
+            }
         }
     }
 
@@ -144,6 +183,8 @@ abstract class IzzyDsAndroidPlugin : Plugin<Project> {
     companion object {
         const val PREVIEW_TESTER = "agency.izzy.ds.kit.IzzyDsPreviewTester"
         const val DEFAULT_ROBOLECTRIC_SDK = 35
+        const val PREVIEW_LIBRARY = "androidx.compose.ui:ui-tooling-preview"
+        const val TOKENS_COMPILE_ONLY = "izzyDsTokensCompileOnly"
         private val ANDROID_PLUGINS = listOf("com.android.application", "com.android.library")
 
         internal fun relativePath(project: Project, file: File): String = pathFrom(project.projectDir.toPath(), file.toPath())

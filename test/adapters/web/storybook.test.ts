@@ -410,6 +410,12 @@ describe('mergeStorybookA11y', () => {
     expect(merged.map((r) => [r.unit, r.outcome])).toEqual([['clean', 'pass'], ['dirty', 'fail']]);
   });
 
+  // #160 review 2, finding 1: `fail` would lose the check that didn't run once every finding is suppressed or baselined
+  it('a not-run unit stays not-run, with its reason, and carries the findings', () => {
+    const merged = mergeStorybookA11y([unit('a', 'not-run', [], 'why')], new Map([['a', [finding('web/storybook-a11y')]]]));
+    expect(merged.map((r) => [r.unit, r.outcome, r.detail, r.findings.map((f) => f.rule)])).toEqual([['a', 'not-run', 'why', ['web/storybook-a11y']]]);
+  });
+
   it('leaves a clean story alone, and an error unit an error', () => {
     const merged = mergeStorybookA11y([unit('a', 'not-run', [], 'why'), unit('e', 'error', [], 'broke')], new Map([['a', []], ['e', [finding('web/storybook-a11y')]]]));
     expect(merged.map((r) => [r.unit, r.outcome, r.detail])).toEqual([['a', 'not-run', 'why'], ['e', 'error', 'broke']]);

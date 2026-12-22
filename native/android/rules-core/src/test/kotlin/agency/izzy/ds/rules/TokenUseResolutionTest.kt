@@ -374,4 +374,162 @@ class TokenUseResolutionTest {
 
         assertEquals(listOf("loadColor()"), found)
     }
+
+    @Test
+    fun `D01 takes a draw call's style = Stroke(…) for a draw style, not a text style (issue 163)`() {
+        // test input: the Compose example's focus ring, whose width the caller passes
+        val found = flagged(
+            """
+            import androidx.compose.foundation.Canvas
+            import androidx.compose.ui.graphics.drawscope.Stroke
+
+            @Composable
+            fun FocusRing(stroke: Float, modifier: Modifier) {
+                Canvas(modifier) {
+                    drawRect(color = DsColor.textDefault, style = Stroke(stroke))
+                }
+            }
+            """,
+        )
+
+        assertEquals(emptyList(), found)
+    }
+
+    @Test
+    fun `D02 reads Stroke and Fill of drawscope through an import, an alias, the full name and a star import`() {
+        // test input
+        val found = flagged(
+            """
+            import androidx.compose.ui.graphics.drawscope.Fill
+            import androidx.compose.ui.graphics.drawscope.Stroke as Outline
+            import androidx.compose.ui.graphics.drawscope.Fill as Solid
+
+            fun DrawScope.a(w: Float) {
+                drawCircle(color = DsColor.textDefault, style = Fill)
+                drawRect(color = DsColor.textDefault, style = (Outline(width = w)))
+                drawOval(color = DsColor.textDefault, style = Solid)
+                drawLine(color = DsColor.textDefault, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
+                drawPath(path, color = DsColor.textDefault, style = androidx.compose.ui.graphics.drawscope.Fill)
+            }
+            """,
+            """
+            import androidx.compose.ui.graphics.drawscope.*
+
+            fun DrawScope.b(w: Float) {
+                drawRoundRect(color = DsColor.textDefault, style = Stroke(width = w))
+                drawArc(color = DsColor.textDefault, startAngle = 0f, sweepAngle = 90f, useCenter = false, style = Fill)
+            }
+            """,
+        )
+
+        assertEquals(emptyList(), found)
+    }
+
+    @Test
+    fun `D03 judges a Stroke or Fill that is not drawscope's, and a style it cannot resolve, as before`() {
+        // test input: the app's own Stroke and Fill, by import, star import, same-file class and local binding
+        val found = flagged(
+            """
+            import com.example.draw.Stroke
+
+            fun DrawScope.a(w: Float) = drawRect(color = DsColor.textDefault, style = Stroke(w))
+            """,
+            """
+            import com.example.draw.*
+
+            fun DrawScope.b(w: Float) = drawRect(color = DsColor.textDefault, style = Stroke(w))
+            fun DrawScope.c() = drawRect(color = DsColor.textDefault, style = Fill)
+            """,
+            """
+            import androidx.compose.ui.graphics.drawscope.*
+
+            class Stroke(val w: Float)
+
+            fun DrawScope.d(w: Float) = drawRect(color = DsColor.textDefault, style = Stroke(w))
+            fun DrawScope.e(shapes: Shapes, w: Float) = drawRect(color = DsColor.textDefault, style = shapes.Stroke(w))
+            fun DrawScope.f() {
+                val Fill = loadStyle()
+                drawRect(color = DsColor.textDefault, style = Fill)
+            }
+            """,
+            """
+            import androidx.compose.ui.graphics.drawscope.Stroke
+
+            fun DrawScope.g(w: Float) {
+                drawRect(color = DsColor.textDefault, style = loadStyle())
+                drawRect(color = DsColor.textDefault, style = if (w > 1f) Stroke(w) else Fill)
+            }
+            """,
+        )
+
+        assertEquals(
+            listOf("Stroke(w)", "Stroke(w)", "Fill", "Stroke(w)", "shapes.Stroke(w)", "Fill", "loadStyle()", "Stroke(w)", "Fill"),
+            found,
+        )
+    }
+
+    @Test
+    fun `D05 follows a same-file val to its draw style one step, as it follows a val to its token`() {
+        // test input: a stroke named once and drawn twice; then names it cannot prove
+        val found = flagged(
+            """
+            import androidx.compose.ui.graphics.drawscope.Fill
+            import androidx.compose.ui.graphics.drawscope.Stroke as Outline
+
+            private val hairline = androidx.compose.ui.graphics.drawscope.Stroke(1f)
+
+            fun DrawScope.a(w: Float) {
+                val stroke = Outline(width = w)
+                val fill = (Fill)
+                drawRect(color = DsColor.textDefault, style = stroke)
+                drawCircle(color = DsColor.textDefault, style = stroke)
+                drawOval(color = DsColor.textDefault, style = fill)
+                drawLine(color = DsColor.textDefault, style = hairline)
+            }
+
+            fun DrawScope.b(w: Float) {
+                var moving = Outline(w)
+                val made = makeStroke(w)
+                val again = stroke
+                drawRect(color = DsColor.textDefault, style = moving)
+                drawRect(color = DsColor.textDefault, style = made)
+                drawRect(color = DsColor.textDefault, style = again)
+            }
+
+            fun DrawScope.c(w: Float) {
+                val twice = Outline(w)
+                drawRect(color = DsColor.textDefault, style = twice)
+            }
+
+            fun DrawScope.d() {
+                val twice = loadStyle()
+                drawRect(color = DsColor.textDefault, style = twice)
+            }
+            """,
+        )
+
+        assertEquals(listOf("moving", "made", "again", "twice", "twice"), found)
+    }
+
+    @Test
+    fun `D04 still judges a text style at style`() {
+        // test input
+        val found = flagged(
+            """
+            import androidx.compose.material3.Text
+            import androidx.compose.ui.graphics.drawscope.Stroke
+            import androidx.compose.ui.text.TextStyle
+
+            @Composable
+            fun A(label: String) {
+                Text(label, style = DsTypography.bodyMd)
+                Text(label, style = loadStyle())
+                Text(label, style = TextStyle(color = loadColor()))
+                BasicText(label, style = MaterialTheme.typography.bodyLarge)
+            }
+            """,
+        )
+
+        assertEquals(listOf("DsTypography.bodyMd", "loadStyle()", "loadColor()", "MaterialTheme.typography.bodyLarge"), found)
+    }
 }

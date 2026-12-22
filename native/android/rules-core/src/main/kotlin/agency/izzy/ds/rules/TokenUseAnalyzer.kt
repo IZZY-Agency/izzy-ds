@@ -107,12 +107,54 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             when {
                 everyArgument -> sites += value to (named ?: name)
                 named == null -> Unit
+                named == STYLE_PARAMETER && isDrawStyle(value) -> Unit
                 named in CONSTRAINED_PARAMETERS -> sites += value to named
                 defaultsColors && named.endsWith(COLOR_SUFFIX) -> sites += value to named
             }
         }
         return sites
     }
+
+    /** True when the file imports every name of [DRAW_STYLE_PACKAGE] (`import androidx.compose.ui.graphics.drawscope.*`). */
+    private val drawStylesStarImported = file.importDirectives
+        .any { it.isAllUnder && it.importedFqName?.asString() == DRAW_STYLE_PACKAGE }
+
+    /**
+     * True when [value] is a Compose `DrawStyle`: `Stroke(…)` or `Fill` of [DRAW_STYLE_PACKAGE], or a same-file name
+     * whose every declaration is a `val` initialised with one (one step, as a `val` is followed to its token).
+     */
+    private fun isDrawStyle(value: KtExpression?): Boolean {
+        val expression = unwrap(value)
+        if (expression is KtNameReferenceExpression) {
+            val found = declarations[expression.getReferencedName()]
+            if (found != null) {
+                return found.all { it is KtProperty && !it.isVar && !it.hasDelegate() && isDrawStyleValue(it.initializer) }
+            }
+        }
+        return isDrawStyleValue(expression)
+    }
+
+    /**
+     * True when [value] itself is drawscope's `Stroke(…)` or `Fill`: imported (an alias too) or written with its
+     * package; bare only under a star import of the package and with no same-file declaration of the name, which
+     * Kotlin would read first.
+     */
+    private fun isDrawStyleValue(value: KtExpression?): Boolean {
+        val expression = unwrap(value) ?: return false
+        val call = callOf(expression)
+        if (call != null) {
+            val callee = names.callee(call) ?: return false
+            val receiver = callee.receiver
+            if (receiver != null && !(receiver is Path.Static && receiver.isPackage)) return false
+            return namesDrawStyle(callee.name, callee.exact, DRAW_STROKE)
+        }
+        val path = names.path(expression) as? Path.Static ?: return false
+        return namesDrawStyle(path.name, path.exact, DRAW_FILL)
+    }
+
+    private fun namesDrawStyle(name: String, exact: Boolean, style: String): Boolean =
+        if (exact) name == "$DRAW_STYLE_PACKAGE.$style"
+        else name == style && drawStylesStarImported && declarations[style] == null
 
     /**
      * The values under [start] that are not allowed, each as written (with its parentheses and signs) and with the

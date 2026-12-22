@@ -1,0 +1,35 @@
+// Which web rendered rules a spec's rendered-exceptions may cover (issue #160). The rule ids are the ones the web
+// rendered stage reports (src/adapters/web/rendered/*); the axe ids are axe-core's, at the version the kit pins.
+import { describe, expect, it } from 'vitest';
+import { webAdapter } from '../../../src/adapters/web/index.js';
+import { AXE_VERSION } from '../../../src/adapters/web/rendered/axe-rules.js';
+
+const verdict = (rule: string) => webAdapter.renderedExceptionRules?.(rule);
+
+describe('web renderedExceptionRules', () => {
+  it.each(['web/axe/color-contrast', 'web/axe/link-name', 'web/axe/target-size'])('allows the axe audit rule %s', (rule) => {
+    expect(verdict(rule)).toEqual({ allowed: true });
+  });
+
+  it.each([
+    'web/visual-diff', // a screenshot comparison: update the golden instead
+    'web/screenshot-missing',
+    'web/hard-coded-string',
+    'web/looping-animation',
+    'web/transition-all',
+    'web/impeccable/overused-font', // impeccable has its own reasoned inline marker
+    'web/storybook-a11y/color-contrast',
+    'web/storybook-a11y-override',
+    'web/axe/', // no rule id
+    'web/axe/color-contrast/x',
+    'ios/a11y-contrast',
+    'web/rendered-exception-unmatched',
+  ])('refuses %s', (rule) => {
+    expect(verdict(rule)).toEqual({ allowed: false, why: 'only axe\'s audit, web/axe/<rule>, can be excepted on web' });
+  });
+
+  // review finding 8: a misspelt axe rule is refused, never left to match nothing
+  it.each(['colro-contrast', 'Color-Contrast', 'color_contrast'])('refuses web/axe/%s, which is not a rule of the pinned axe-core', (id) => {
+    expect(verdict(`web/axe/${id}`)).toEqual({ allowed: false, why: `${id} is not a rule of axe-core ${AXE_VERSION}` });
+  });
+});

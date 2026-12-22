@@ -234,6 +234,8 @@ fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark, edge-input
 ---
 ```
 
+An optional `rendered-exceptions` list records reasoned exceptions for rendered findings, where a platform's own audit is wrong on an element (§7.5).
+
 Required prose sections, in order:
 
 1. **Purpose** — what it's for and when *not* to use it.
@@ -445,6 +447,40 @@ Verified 2026-10-26.
 - The baseline only shrinks. `check --update-baseline` removes entries that were fixed, and **only for scopes that ran successfully in that run**. A partial or `--changed` run never prunes what it didn't check.
 - Adding an entry requires `--accept <finding> --reason "<who decided: why>"`. It's recorded in the file and shows up in review.
 - **Inline suppressions** (`swiftlint:disable`, `@Suppress`, `eslint-disable`, `stylelint-disable`, `impeccable-disable`) are reported as suppressions. A new one without a reason comment fails. The reason uses the tool's own syntax where it has one (stylelint/ESLint ` -- <reason>`, impeccable `: <reason>`). Otherwise it's a comment `// izzy-ds: <reason>` on the same line or the line directly above (Kotlin `@Suppress`, SwiftLint).
+- **Rendered exceptions** (issue #160). A platform's own audit can be wrong on one element. Apple's contrast audit failed a link whose colours measure 5.54:1, and Android's contrast check estimates from pixels and depends on density. For such a case the component's spec holds a reasoned exception instead of a baseline entry, so it sits next to the component it excuses and comes back into view with every review of that spec:
+
+  ```yaml
+  rendered-exceptions:
+    - platform: web
+      rule: web/axe/color-contrast            # exactly as check prints it
+      states: [default, hover]                # spec states, listed; there is no wildcard
+      configurations: ['*,light,*,*,fr']      # brand,appearance,direction,textSize,locale as check prints it; * per field, or: all
+      elements: ['a.card-link']               # element ids as check prints them, or: all
+      reason: 'IZZY (2026-12-22): axe reads the gradient behind the link; the colours measure 5.54:1'
+      evidence: [https://github.com/IZZY-Agency/izzy-ds/issues/160, docs/evidence/card-link.txt]
+      review-by: 2027-06-30                   # optional
+  ```
+
+  Every field but `review-by` is required, and nothing means "everything" unless it is written out: an exception lists its states, and only writes `all` for configurations or elements on purpose. `reason` takes the baseline's form, `<who decided>: <why>`. `evidence` holds `https://` links with a host, or repo paths, each a regular file inside the repo. An entry that repeats another (its lists in any order) is a `core/spec-format` finding. On Android an element id carries an index and moves when the layout changes, so `elements: all` within a narrow state and configuration is often the steadier choice there.
+
+  Matching happens once, in `check`, over every adapter's rendered findings. A matched finding is reported as suppressed, with the exception and its evidence: on its `SUPPRESS` line, in `--json` as `suppression.exception`, and never hidden. It keeps its baseline id. When two exceptions cover one finding, the finding names the first, and both count as matched. When a finding is both in the baseline and matched, the exception wins: the finding is suppressed, and `check --update-baseline` removes its entry like a fixed one. A run whose stages include `spec` or `rendered` gives each exception of its selected platforms one status, printed as an `EXCEPT` line and in `--json` `exceptions[]`. A run with neither stage (the edit hook, `--stage source`, a freshness-only run) judges and lists none, and a `--platform` filter lists only that platform's: a run that renders nothing an exception could cover has nothing to say about it. Both fields were added within report version 1, which readers parse loosely, so version 1 still reads.
+
+  | Status | When | Effect |
+  |---|---|---|
+  | `matched` | it suppressed at least one finding | listed states where it matched nothing are printed beside it, and don't fail |
+  | `unmatched` | a **nightly** run rendered every unit it selects (every listed state, each passing or failing, no coverage gap, no platform-wide rendered gap), and it matched nothing | a `<platform>/rendered-exception-unmatched` finding |
+  | `not-judged` | it matched nothing in a run that did not render all it selects: every `pr` run, a platform-wide gap, a selected unit that errored or didn't run; or its platform isn't ready | printed with the reason; never fails |
+  | `expired` | its `review-by` date is past | it no longer applies, so its findings fail again; a `<platform>/rendered-exception-expired` finding |
+  | `refused` | the platform lets no exception cover its rule | it never applies; a `<platform>/rendered-exception-rule` finding, with the reason |
+  | `unverified` | a repo path it gives as evidence is missing, or not a regular file inside the repo | it doesn't apply; a `<platform>/rendered-exception-evidence` finding (a path that can't be read is an `error` unit) |
+
+  Each such finding fails its unit, and the command then exits as for any new finding at the platform's level (§7.1, enforcement levels): 1 at `baseline` and `strict`; reported, exit 0, at `observe`. These standings are judged once per run, in any run whose stages include `spec` or `rendered`, so each finding is reported once and an exception that is expired, refused or unverified never suppresses, whichever stages run.
+
+  Only a nightly run renders every configuration of every component, so **only the nightly tier finds an exception that has gone stale**. A team that never runs nightly is never told, and a `pr` run prints the exception `not-judged` with that reason.
+
+  Limits. An exception covers only rendered-stage findings, never the source or spec stage. A crash, a timeout, a missing render or a coverage gap is an `error` or `not-run` unit, not a finding, so no exception reaches it. Each adapter names the rules an exception may cover (`Adapter.renderedExceptionRules`); an adapter that names none allows none. On the web that is axe's audit, `web/axe/<rule>` where `<rule>` is a rule of the axe-core the kit pins (its rule ids ship with the kit, so a run without a browser or an install knows them, and a misspelt id is refused, saying so): never a screenshot difference, a hard-coded string, motion, impeccable (it has its own reasoned marker) or Storybook's a11y run. iOS and Android get theirs in a later change. A unit fails by its findings alone: a check that didn't run beside a finding is its own `not-run` unit (on the web `…#pseudo-locale` or `…#impeccable`), so suppressing every finding of a unit never hides a check that didn't run. None of the `<platform>/rendered-exception-*` findings can be excepted, accepted or kept in the baseline: the baseline file refuses an entry for one.
+
+  The review attestation always covers the spec, even where a `generated` or `translations` glob would leave it out, so adding or changing an exception makes the component's record stale until the reviews run again. `attest` prints each exception with the standing `check` gives it on the record's date (in force, expired, refused, unverified), and refuses to write a record when the spec changes while it runs.
 - `error` outcomes are never baselineable.
 - When the baseline is empty and every platform is `strict`, the project is fully strict.
 

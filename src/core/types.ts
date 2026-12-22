@@ -32,7 +32,8 @@ export interface Finding {
     element?: string;
     check?: string; // which rendered check produced it ('a11y', 'targets', 'snapshot', 'pseudo', …)
   };
-  suppression?: { marker: string; reason?: string }; // an inline suppression was observed here
+  // an inline suppression was observed here, or (rendered findings) a spec's reasoned exception covers it (issue #160)
+  suppression?: { marker: string; reason?: string; exception?: { file: string; index: number; evidence: string[] } };
 }
 
 export interface CheckUnitResult {
@@ -40,7 +41,9 @@ export interface CheckUnitResult {
   scope: Scope;
   stage: Stage;
   outcome: OutcomeKind;
-  findings: Finding[]; // non-empty only when outcome === 'fail'; evaluate() judges findings on any unit, and its outcome too
+  // A 'fail' unit fails by its findings alone. A 'not-run' or 'error' unit that also has findings keeps its outcome, never
+  // 'fail' (splitSuppressions says why); evaluate() judges the findings of any unit, and its outcome too.
+  findings: Finding[];
   detail?: string; // why 'error' or 'not-run'
   advice?: string; // a sentence for a person, only when a passing unit asks for something; formatHuman prints it
   requires?: 'ci-environment'; // can only run faithfully in the pinned CI image
