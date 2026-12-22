@@ -9,7 +9,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { isDeepStrictEqual } from 'node:util';
 import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
-import { expandRepoGlobs } from '../../../core/glob.js';
+import { expandRepoGlobs, literalGlobPrefix } from '../../../core/glob.js';
 import { invisibleCodePoint } from '../../../core/invisible.js';
 import { loadNativeManifest } from '../../../core/native.js';
 import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
@@ -19,6 +19,7 @@ import type { IosDeps } from '../deps.js';
 import { DEFAULT_TEST_KIT, iosOptionsSchema, operand, type IosOptions } from '../options.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
+import { catalogNext } from '../catalog/gate.js';
 import { IosToolError, resolveDeveloperDir } from '../toolchain.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
@@ -86,18 +87,15 @@ async function readProject(root: string, project: string, byHand: string): Promi
 }
 
 /**
- * A folder path as a config glob that matches only it (review H13): each character Node's glob matcher reads as magic
- * is put in a one-character class (`App[1]` → `App[[]1[]]`). Braces can't be escaped that way (brace expansion runs
- * first; evidence H13-glob-escape-probe.txt), and a leading `!` or a backslash is ambiguous: such a name is refused.
+ * A folder path as a config glob that matches only it (review H13), by the one rule src/core/glob.ts holds
+ * (`literalGlobPrefix`). A name a glob can't hold literally is refused, naming the keys to set by hand.
  */
 function globLiteral(dir: string): string {
-  if (dir === '.') return dir;
-  for (const seg of dir.split('/')) {
-    if (/[{}\\]/.test(seg) || seg.startsWith('!')) {
-      throw new IosInstallError(undefined, `the folder ${JSON.stringify(dir)} has a name a config glob can't hold literally ({, }, \\ or a leading !): set platforms.ios.source, galleries and translations by hand, or rename the folder`);
-    }
+  const glob = literalGlobPrefix(dir);
+  if (glob === null) {
+    throw new IosInstallError(undefined, `the folder ${JSON.stringify(dir)} has a name a config glob can't hold literally ({, }, \\, a leading !, a trailing , or |, .. or a control character): set platforms.ios.source, galleries and translations by hand, or rename the folder`);
   }
-  return dir.replace(/[*?[\]()+@]/g, '[$&]');
+  return glob;
 }
 
 /** Every Swift file below a literal repo folder (review H13: a folder name is never a glob); links are not followed. */
@@ -284,17 +282,21 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
 
   const { entryFile, registryMentions } = await entryFileOf(root, pbx, appTargetId, target, appTarget, projectDir);
   const entryDir = path.posix.dirname(entryFile);
-  const entryGlob = globLiteral(entryDir);
   // the app's code: its project's folder, and the local packages the project references outside it (review codex-1 R17)
-  const codeGlobs = [projectDir, ...localPackageDirs(pbx, projectDir, [text('testKit') ?? DEFAULT_TEST_KIT, iosDistDir(config)])].map(globLiteral);
-  const lists: Record<ListKey, string[]> = {
-    source: codeGlobs.map((g) => under(g, '**/*.swift')),
-    generated: [`${iosDistDir(config)}/**`],
-    galleries: [under(entryGlob, STATES_FILE), under(entryGlob, 'Gallery/<component>Gallery.swift'), `${globLiteral(snapshots)}/**`],
-    translations: codeGlobs.map((g) => under(g, '**/*.xcstrings')),
+  const codeGlobs = () => [projectDir, ...localPackageDirs(pbx, projectDir, [text('testKit') ?? DEFAULT_TEST_KIT, iosDistDir(config)])].map(globLiteral);
+  // each default is derived, and its folders checked by globLiteral, only for a list the config leaves empty: a folder a
+  // glob can't hold is refused only when its default is needed (review 2 S6)
+  const lists: Record<ListKey, () => string[]> = {
+    source: () => codeGlobs().map((g) => under(g, '**/*.swift')),
+    generated: () => [`${iosDistDir(config)}/**`],
+    galleries: () => {
+      const entryGlob = globLiteral(entryDir);
+      return [under(entryGlob, STATES_FILE), under(entryGlob, 'Gallery/<component>Gallery.swift'), `${globLiteral(snapshots)}/**`];
+    },
+    translations: () => codeGlobs().map((g) => under(g, '**/*.xcstrings')),
   };
   const patch: Patch = {};
-  for (const k of ['source', 'generated', 'galleries', 'translations'] as const) if ((current?.[k] ?? []).length === 0) patch[k] = lists[k];
+  for (const k of ['source', 'generated', 'galleries', 'translations'] as const) if ((current?.[k] ?? []).length === 0) patch[k] = lists[k]();
   if (!valid) {
     const merged = { ...derived, ...given };
     const check = iosOptionsSchema.safeParse(merged);
@@ -453,8 +455,14 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
     steps.push({ kind: 'create', path: rel, contents, owner: 'kit', ...(source === undefined ? {} : { source }) });
   };
 
-  // 0. the config
-  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(derived.next.length > 0 ? { next: derived.next } : {}) });
+  // 0. the config, and the next lines: last, the String Catalog gate's resolve for this Mac (#147), with its Xcode when
+  // one is found (step 10 refuses a plan without one)
+  const developerDir = deps.os === 'darwin' ? await resolveDeveloperDir(options, deps).catch((err: unknown) => {
+    if (err instanceof IosToolError) return undefined;
+    throw err;
+  }) : undefined;
+  const next = [...derived.next, ...(developerDir === undefined ? [] : [catalogNext(developerDir, options)])];
+  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(next.length > 0 ? { next } : {}) });
   // 1. the test kit
   for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint
@@ -518,7 +526,7 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
   const entry = await entryEdit(root, options, [derived.entryFile], deps);
   if (entry !== null) steps.push(entry);
   // 8. the CI workflow
-  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options.timeouts));
+  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options));
   // 9. the ignore rules: SwiftPM's build folders (.izzy-ds/cache/ is already ignored by the kit's own block)
   const ignore = (await disk('.gitignore')) ?? '';
   const block = `${TOOLS_PACKAGE_DIR}/.build/\n${options.testKit}/.build/\n`;

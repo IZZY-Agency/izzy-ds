@@ -12,6 +12,15 @@ import SwiftSyntax
 ///   members, then members of the type a chain's prefix names. Where none of those applies, every
 ///   declaration of the name in `contextFiles` must be accepted (the conservative by-name fallback), so an
 ///   unrelated raw declaration of the same name can flag a use.
+/// - `Text(name)` (`ios/text-unlocalized`) is judged by the declarations the name can refer to (#148): resolved
+///   scope-first, and without those that can't be the one meant: `private` or `fileprivate` in another file, a local
+///   out of scope, and, in the by-name fallback, a member of a context struct, enum, actor or class that is neither
+///   around the use nor its superclass. Where the checker can't tell a type is unrelated (a protocol's or an external
+///   type's extension, a member read through a value it can't type), the declaration still decides, and the finding
+///   names the one that did, by file and line ("may refer to" when the name was judged by name, not resolved). A local
+///   answers only after its declaration and never in its own `guard`'s failure block; a global doesn't hide a member
+///   the type may inherit; a receiver is typed only through what the file can see; `$name` has no referent. Tuple
+///   fields, array elements and function-local types of one name are not typed (issue #150).
 /// - Calls resolve owner-first (L2, M4): a method called on a value or type declared in `contextFiles` is judged
 ///   by that type's function; a bare call inside a type, like a `self.` call, by the type's own or inherited
 ///   methods, then by the enclosing types', then by globals, never by another type's methods. A method on a
@@ -108,7 +117,7 @@ struct SourceFile {
         self.path = path
         tree = Parser.parse(source: text)
         converter = SourceLocationConverter(fileName: path, tree: tree)
-        declarations = FileDeclarations(tree)
+        declarations = FileDeclarations(tree, path: path, converter: converter)
     }
 
     func line(of node: some SyntaxProtocol) -> Int {

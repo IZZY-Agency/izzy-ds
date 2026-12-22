@@ -27,9 +27,10 @@ private final class StringRuleVisitor: SyntaxVisitor {
                 findings.append(context.source.finding("ios/text-verbatim", at: node) { _ in
                     "Text(verbatim:) bypasses the String Catalog; pass a localised key instead (spec §7.3)"
                 })
-            } else if node.arguments.count == 1, let only = node.firstUnlabeled, !isLocalized(only.expression) {
+            } else if node.arguments.count == 1, let only = node.firstUnlabeled, let why = unlocalized(only.expression) {
                 findings.append(context.source.finding("ios/text-unlocalized", at: node) { snippet in
                     "\"\(snippet)\" shows a string that isn't localised; use String(localized:), a LocalizedStringKey or a LocalizedStringResource (spec §7.3)"
+                        + (why.map { "; \($0.name) \($0.isCertain ? "is judged by its declaration" : "may refer to the declaration") at \($0.declaration.file):\($0.declaration.line), which isn't typed LocalizedStringKey or LocalizedStringResource" } ?? "")
                 })
             }
         } else if let name, accessibilityStrings.contains(name), let argument = node.firstUnlabeled?.expression {
@@ -69,6 +70,33 @@ private final class StringRuleVisitor: SyntaxVisitor {
 
     /// Whether `Text(expr)` shows a localised string.
     private func isLocalized(_ expr: ExprSyntax) -> Bool {
+        unlocalized(expr) == nil
+    }
+
+    /// Nil when `Text(expr)` shows a localised string; otherwise `.some`, holding the name and the declaration that
+    /// decided when a name's declaration did (#148), so the finding can name it.
+    private func unlocalized(_ expr: ExprSyntax) -> Unlocalized?? {
+        isLocalizedForm(expr) ? nil : .some(decidingDeclaration(expr))
+    }
+
+    /// The first declaration, in file and line order, that keeps a name in `expr` (or in one of its branches) from
+    /// being localised.
+    private func decidingDeclaration(_ expr: ExprSyntax) -> Unlocalized? {
+        let expr = unwrapped(expr)
+        if let branches = branchExpressions(expr) {
+            return branches.lazy.compactMap { $0.flatMap { self.isLocalizedForm($0) ? nil : self.decidingDeclaration($0) } }.first
+        }
+        guard let name = finalName(expr) else { return nil }
+        let referents = context.names.referents(of: expr, in: context.source.path)
+        let unsafe = referents.declarations.filter { !isLocalizedDeclaration($0) }
+        return unsafe.min { ($0.file, $0.line) < ($1.file, $1.line) }.map { Unlocalized(name: name, declaration: $0, isCertain: referents.isCertain) }
+    }
+
+    private func isLocalizedDeclaration(_ declaration: Declaration) -> Bool {
+        declaration.annotation.map(localizedTypes.contains) ?? false
+    }
+
+    private func isLocalizedForm(_ expr: ExprSyntax) -> Bool {
         let expr = unwrapped(expr)
         // A literal is a `LocalizedStringKey`, unless it is only interpolation (`"\(name)"`).
         if let literal = expr.as(StringLiteralExprSyntax.self) {
@@ -85,7 +113,7 @@ private final class StringRuleVisitor: SyntaxVisitor {
         if let member = expr.as(MemberAccessExprSyntax.self), member.base == nil { return true }
         // A ternary, `if` or `switch` of literals is a `LocalizedStringKey` too (verified in the macOS 27 SDK).
         if let branches = branchExpressions(expr) {
-            return branches.allSatisfy { $0.map(isLocalized) ?? false }
+            return branches.allSatisfy { $0.map(isLocalizedForm) ?? false }
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
             switch call.calleeName {
@@ -96,11 +124,21 @@ private final class StringRuleVisitor: SyntaxVisitor {
             default: return false
             }
         }
-        if let name = finalName(expr) {
-            return context.names.isDeclared(name, onlyAs: localizedTypes)
+        // A name: every declaration it can refer to must be localised (#148).
+        if finalName(expr) != nil {
+            let referents = context.names.referents(of: expr, in: context.source.path).declarations
+            return !referents.isEmpty && referents.allSatisfy(isLocalizedDeclaration)
         }
         return false
     }
+}
+
+/// A name `Text` shows, and the declaration of it that isn't localised.
+private struct Unlocalized {
+    let name: String
+    let declaration: Declaration
+    /// False when the checker couldn't resolve the name and the declaration is one it may refer to.
+    let isCertain: Bool
 }
 
 /// Whether an assigned value (a sequence's operands) is a string literal, or a ternary or concatenation

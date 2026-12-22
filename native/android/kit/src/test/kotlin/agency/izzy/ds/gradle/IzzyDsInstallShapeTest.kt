@@ -327,5 +327,7 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
         val reused = gradle(*audit)
         assertTrue(reused.output, reused.output.contains("Reusing configuration cache."))
         assertTrue(report.isFile && File(report.path + ".run.json").isFile)
+        // the record's folders, from the configuration cache as well: the app's own, relative to the root project's
+        assertTrue(File(report.path + ".run.json").readText().contains("\"projectDir\":\"app\",\"dependencyDirs\":[]"))
     }
 }

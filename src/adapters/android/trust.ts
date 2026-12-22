@@ -17,9 +17,8 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { loadNativeManifest } from '../../core/native.js';
-import { packageRoot } from '../../core/package-root.js';
 import type { TrustedExecutable, TrustExecutableResolver } from '../../core/trust-executables.js';
-import { locateJava } from './java.js';
+import { javaLauncherName, locateJava } from './java.js';
 import { androidOptionsFrom } from './options.js';
 import { toolCacheDir, toolsFor, type Engine } from './tools.js';
 
@@ -91,13 +90,17 @@ export async function javaHomeFiles(home: string, repoRoot: string): Promise<Tru
   return out;
 }
 
-export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv; pkgRoot?: string }): TrustExecutableResolver {
-  return async (root, config) => {
+// The rules JARs come from `pkgRoot`, the izzy-ds package the trust store resolved and hashes, never the running CLI's
+// own package, so one snapshot never mixes two installations (review codex-1 R06).
+export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv }): TrustExecutableResolver {
+  return async (root, config, pkgRoot) => {
     if (config.platforms.android === undefined) return [];
     const options = androidOptionsFrom(config);
-    const pkgRoot = deps.pkgRoot ?? packageRoot();
     const out: TrustedExecutable[] = [];
-    for (const tool of toolsFor(options, false)) out.push({ path: path.join(toolCacheDir(deps.env), tool.file), expected: tool.sha256 });
+    // the detekt CLI JARs are what a launch starts; the compose-rules JARs are what detekt reads (TrustedExecutable.starts)
+    for (const tool of toolsFor(options, false)) {
+      out.push({ path: path.join(toolCacheDir(deps.env), tool.file), expected: tool.sha256, ...(tool.id === 'detekt-cli' ? { starts: true as const } : {}) });
+    }
     let manifest;
     try {
       manifest = await loadNativeManifest(pkgRoot);
@@ -111,10 +114,14 @@ export function androidTrustResolver(deps: { env: NodeJS.ProcessEnv; pkgRoot?: s
       out.push({ path: path.join(pkgRoot, rel), expected });
     }
     const java = locateJava(options, deps.env);
-    if (!('problem' in java) && java.source === 'config' && options.javaHome !== undefined) out.push(...(await javaHomeFiles(options.javaHome, root)));
+    if (!('problem' in java) && java.source === 'config' && options.javaHome !== undefined) {
+      // of the JDK, its launcher is what a launch starts; the rest is what it reads
+      const launcher = path.join(options.javaHome, 'bin', javaLauncherName());
+      for (const f of await javaHomeFiles(options.javaHome, root)) out.push(f.path === launcher ? { ...f, starts: true } : f);
+    }
     return out;
   };
 }
 
-/** The resolver the registration appends to `trustExecutables` (a separate pull request). */
+/** The resolver src/core/trust-executables.ts lists, over the process environment. */
 export const androidTrustExecutables: TrustExecutableResolver = androidTrustResolver({ env: process.env });

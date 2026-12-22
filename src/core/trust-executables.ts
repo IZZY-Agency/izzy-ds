@@ -1,9 +1,15 @@
+import { androidTrustExecutables } from '../adapters/android/trust.js';
 import { iosTrustExecutables } from '../adapters/ios/trust.js';
 import type { Config } from './config.js';
 
 export interface TrustedExecutable {
   path: string; // absolute path of the executable
   expected?: string; // pinned 'sha256:<hex>' when known (cached tool JARs)
+  // For display only: the program a launch of the edit tier runs (a JDK's java, a detekt CLI JAR, SwiftLint, the Swift
+  // checker), not a file that program reads. `trust`, `trust --status` and `doctor` keep it on its own line when they
+  // group a folder's files (src/lifecycle/trust/group.ts). Never recorded, never digested apart, never compared: a
+  // resolver that sets it on nothing behaves as before. A path no resolver names any more can't carry it.
+  starts?: true;
 }
 
 /**
@@ -23,4 +29,4 @@ export interface TrustedExecutable {
 export type TrustExecutableResolver = (root: string, config: Config, pkgRoot: string) => Promise<TrustedExecutable[]>;
 
 // The fifth registry: Plans 5 and 6 append; Plan 3's trust store and hook read it.
-export const trustExecutables: TrustExecutableResolver[] = [iosTrustExecutables];
+export const trustExecutables: TrustExecutableResolver[] = [iosTrustExecutables, androidTrustExecutables];

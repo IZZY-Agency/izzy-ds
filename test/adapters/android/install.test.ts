@@ -8,6 +8,7 @@ import { loadCompat } from '../../../src/core/compat.js';
 import { kitFiles, renderKitCatalog } from '../../../src/adapters/android/kit-catalog.js';
 import { AndroidInstallError, androidInstallSteps } from '../../../src/adapters/android/install.js';
 import type { PlanStep } from '../../../src/core/seams.js';
+import { expandRepoGlobs } from '../../../src/core/glob.js';
 import { androidProjectConfig, applyFileSteps, context, copyFixture, edit, GROOVY_FIXTURE, KIT_DIR, read, tempDir, write } from './install-helpers.js';
 
 const SETTINGS = 'android/settings.gradle.kts';
@@ -409,15 +410,81 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
     if (config.kind !== 'set-platform-config') throw new Error('unreachable');
     expect(config.platform).toBe('android');
     expect(config.patch.options).toEqual({ gradleRoot: 'android', module: ':app', variant: 'debug' });
-    expect(config.patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/app/src/main/res/layout*/**/*.xml']);
+    expect(config.patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/**/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
     expect(config.patch.generated).toEqual(['tokens-dist/android/**']);
     expect(config.patch.components).toEqual(['android/app/src/main/**/ui/components/*.kt']);
     expect(config.patch.galleries?.at(-1)).toBe('android/app/src/test/screenshots/**');
     expect(config.patch.galleries?.[0]).toBe('android/app/src/debug/kotlin/**/<component>Previews.kt');
-    expect(config.patch.translations).toEqual(['android/app/src/main/res/values*/strings*.xml']);
+    expect(config.patch.translations).toEqual(['android/app/src/main/res/values*/strings*.xml', 'android/**/src/main/res/values*/strings.xml']);
     expect(list.find((s) => s.kind === 'run')).toMatchObject({ command: ['izzy-ds', 'tools', 'fetch', 'android'] });
     const last = list.at(-1)!;
     expect(last).toEqual({ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-android', block: '.izzy-ds/android/build/\n.izzy-ds/android/.gradle/\n.izzy-ds/android/.kotlin/' });
+  });
+
+  // R17 ruling: with no lists in the config, every module of the build under the Gradle root is checked (a feature
+  // module's screens), a second app outside it is not. Review F5: a source or translations list the project wrote stays
+  // exactly as it is, on init, adopt and update; only an empty one is filled.
+  describe('source and translations reach every module of the build, and only it', () => {
+    const patchOf = async (root: string, config = androidProjectConfig()) => {
+      const s = (await steps(root, config)).find((x) => x.kind === 'set-platform-config')!;
+      if (s.kind !== 'set-platform-config') throw new Error('unreachable');
+      return s.patch;
+    };
+    const layout = (root: string) => {
+      // test inputs: a feature module inside the Gradle root, a second app outside it, build logic inside it
+      for (const dir of ['android/feature/home', 'web-shell/android/app']) {
+        write(root, `${dir}/src/main/kotlin/Screen.kt`, 'class Screen\n');
+        write(root, `${dir}/src/main/res/values/strings.xml`, '<resources/>\n');
+        write(root, `${dir}/src/main/res/layout/screen.xml`, '<LinearLayout/>\n');
+      }
+      write(root, 'android/app/src/main/res/layout/main.xml', '<LinearLayout/>\n');
+      write(root, 'android/build-logic/convention/src/main/kotlin/Convention.kt', 'class Convention\n');
+    };
+
+    it('a config with no lists gets the app module and every module under the Gradle root', async () => {
+      const root = copyFixture();
+      layout(root);
+      const patch = await patchOf(root);
+      // the module-wide layout glob covers the app's own, so the app's is not listed beside it
+      expect(patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/**/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
+      expect(patch.translations).toEqual(['android/app/src/main/res/values*/strings*.xml', 'android/**/src/main/res/values*/strings.xml']);
+      const source = await expandRepoGlobs(root, patch.source!);
+      expect(source).toContain('android/feature/home/src/main/kotlin/Screen.kt');
+      expect(source).toContain('android/build-logic/convention/src/main/kotlin/Convention.kt');
+      expect(source).toContain('android/feature/home/src/main/res/layout/screen.xml');
+      expect(source).toContain('android/app/src/main/res/layout/main.xml');
+      expect(source.filter((f) => f.startsWith('web-shell/'))).toEqual([]);
+      const translations = await expandRepoGlobs(root, patch.translations!);
+      expect(translations).toContain('android/feature/home/src/main/res/values/strings.xml');
+      expect(translations.filter((f) => f.startsWith('web-shell/'))).toEqual([]);
+    });
+
+    it.each(['init', 'adopt'] as const)('a source and a translations list the project wrote stay exactly as they are (%s)', async (mode) => {
+      const root = copyFixture();
+      layout(root);
+      const config = androidProjectConfig(undefined);
+      // test inputs: lists that name one feature only
+      config.platforms.android!.source = ['android/feature/home/src/main/**/*.kt'];
+      config.platforms.android!.translations = ['android/feature/home/src/main/res/values/strings.xml'];
+      const s = (await androidInstallSteps(context(root, { mode }, config), KIT_DIR)).find((x) => x.kind === 'set-platform-config')!;
+      if (s.kind !== 'set-platform-config') throw new Error('unreachable');
+      expect(s.patch.source).toEqual(['android/feature/home/src/main/**/*.kt']);
+      expect(s.patch.translations).toEqual(['android/feature/home/src/main/res/values/strings.xml']);
+      // the kit's own entries are still added to the lists it needs
+      expect(s.patch.generated).toEqual(['tokens-dist/android/**']);
+    });
+
+    it('lists it filled itself come back unchanged on the next install (an update at the same version plans nothing)', async () => {
+      const root = copyFixture();
+      layout(root);
+      const first = await patchOf(root);
+      const config = androidProjectConfig(undefined);
+      config.platforms.android!.source = first.source!;
+      config.platforms.android!.translations = first.translations!;
+      const again = await patchOf(root, config);
+      expect(again.source).toEqual(first.source);
+      expect(again.translations).toEqual(first.translations);
+    });
   });
 
   it('the workflow is created as a kit file', async () => {

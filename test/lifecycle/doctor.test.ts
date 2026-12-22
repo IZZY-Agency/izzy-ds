@@ -1,6 +1,7 @@
 // `izzy-ds doctor` (Plan 3 Task 22, spec §9.5): read-only, every area reported, one runCheck call. Every config, report,
 // registry, manifest, journal, hook file and home repository below is a test input; the reports are run through Plan 0's
 // own `evaluate`, so their evaluations are the ones runCheck would give those results.
+import { androidAdapter } from '../../src/adapters/android/index.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,11 +19,12 @@ import { adapters as registeredAdapters } from '../../src/adapters/index.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../src/lifecycle/doctor.js';
-import { kitVersion } from '../../src/lifecycle/package.js';
+import { kitVersion, printedCli } from '../../src/lifecycle/package.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
 import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
 import { computeTrustSnapshot, recordTrust } from '../../src/lifecycle/trust/store.js';
+import { trustExecutables } from '../../src/core/trust-executables.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { platformNames } from '../../src/core/names.js';
@@ -496,6 +498,53 @@ describe('trust', () => {
     expect(io.stdout.join('')).not.toContain(r.root); // review 1 D16: no absolute checkout path in --json
   });
 
+  it('more than 10 trust problems of one kind under one folder are one line naming trust --status --all (the grouping ruling)', async () => {
+    const r = await setUp();
+    await withKitHook(r);
+    installKit(r.root, KIT);
+    // test input: a JDK-shaped folder of 30 files the config once named (a javaHome), then removed
+    const home = fs.realpathSync.native(tempDir('izzy-ds-doctor-jdk-'));
+    const files = ['release', 'bin/java', ...Array.from({ length: 14 }, (_, i) => `lib/p${i}.so`), ...Array.from({ length: 14 }, (_, i) => `legal/n${i}.md`)].map((rel) => {
+      const abs = path.join(home, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, 'test input\n');
+      return abs;
+    });
+    trustExecutables.push(async () => files.map((p) => ({ path: p })));
+    await trusted(r);
+    trustExecutables.pop(); // the config no longer names it: no resolver lists its files
+    const lines = problems(await doctor(r, clean(r.config)), 'trust').map((i) => i.message);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(new RegExp(`^30 files under ${`${home}${path.sep}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} are no longer there since it was trusted \\(to list each, run \\S+ trust --status --all\\); to let the agent hooks run here, run \\S+ trust in a terminal$`));
+  });
+
+  // review 2 S2: the command that lists each is printed as the retrust command beside it is, for the reader's folder
+  it('doctor --root from another folder prints the --all command in the same form as the trust command on its line', async () => {
+    const r = await setUp();
+    await withKitHook(r);
+    installKit(r.root, KIT);
+    // test input: a folder of 12 files the config once named (a javaHome), then removed
+    const home = fs.realpathSync.native(tempDir('izzy-ds-doctor-jdk-'));
+    const files = Array.from({ length: 12 }, (_, i) => `p${i}.so`).map((rel) => {
+      const abs = path.join(home, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, 'test input\n');
+      return abs;
+    });
+    trustExecutables.push(async () => files.map((p) => ({ path: p })));
+    await trusted(r);
+    trustExecutables.pop();
+    const elsewhere = fs.realpathSync.native(tempDir('izzy-ds-doctor-elsewhere-'));
+    repos.push(elsewhere);
+    const io = { ...fakeIO(elsewhere, r.env), findRoot: async () => r.root };
+    expect(await doctorCommand({}, io, { runCheck: stubCheck(clean(r.config)).fn, adapters: [] })).toBe(1);
+    const cli = await printedCli(r.root, '.', undefined, elsewhere);
+    const trustLines = io.stdout.join('').split('\n').filter((l) => l.startsWith('problem trust: '));
+    expect(trustLines).toEqual([
+      `problem trust: 12 files under ${home}${path.sep} are no longer there since it was trusted (to list each, run ${cli} trust --status --all); to let the agent hooks run here, run ${cli} trust in a terminal`,
+    ]);
+  });
+
   it("with no izzy-ds hook in any host, trust is not checked: no problem (review 2 Y05)", async () => {
     const r = await setUp();
     const NO_HOOK = [{ area: 'trust', status: 'info', message: 'not checked: trust lets the izzy-ds agent hook run, and no agent hook file here has it' }];
@@ -609,6 +658,23 @@ describe('styling', () => {
     const r = await setUp();
     const items = await doctor(r, clean(r.config), {}, { adapters: [scanNotBuiltStub('web')] });
     expect(area(items, 'styling')).toEqual([{ area: 'styling', status: 'info', message: "web: unsupported styling isn't reported: this version has no web scan" }]);
+  });
+
+  it('android: the styling lines name the app only, never what izzy-ds writes (tokens-dist, the home mirror, the kit)', async () => {
+    const r = await setUp({
+      config: configJson({ platforms: { android: { level: 'observe', source: ['android/app/src/main/**/*.kt'] } }, outputs: ['android'] }),
+    });
+    // test inputs: a dark-only colour (the scan lists it as unsupported) in the app and in every folder izzy-ds writes
+    const night = '<resources>\n  <color name="night_test_input">#000000</color>\n</resources>\n';
+    const kt = 'package a\nimport androidx.compose.ui.graphics.Color\nval x = Color(0x1234)\n';
+    await writeRepoFile(r.root, 'android/app/src/main/res/values-night/colors.xml', night);
+    await writeRepoFile(r.root, 'tokens-dist/android/res/values-night/colors.xml', night);
+    await writeRepoFile(r.root, 'tokens-dist/android/kotlin/agency/izzy/ds/generated/DsColor.kt', kt);
+    await writeRepoFile(r.root, '.izzy-ds/home/tokens-dist/android/kotlin/agency/izzy/ds/generated/DsColor.kt', kt);
+    await writeRepoFile(r.root, '.izzy-ds/android/plugin/src/main/kotlin/Kit.kt', kt);
+    const lines = area(await doctor(r, clean(r.config), {}, { adapters: [androidAdapter] }), 'styling').map((i) => i.message);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^android: android\/app\/src\/main\/res\/values-night\/colors\.xml:2 /);
   });
 });
 

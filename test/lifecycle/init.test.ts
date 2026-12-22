@@ -607,6 +607,14 @@ describe('plannedContents', () => {
 });
 
 describe('proposePlatformConfig', () => {
+  it('proposes no android source or translations: the installer scopes them to the Gradle root (R17 ruling)', async () => {
+    const r = repo({ 'android/app/src/main/kotlin/A.kt': 'class A\n', 'android/app/src/main/res/values/strings.xml': '<resources/>\n' }); // test inputs
+    const android = await proposePlatformConfig(r.root, 'android', 'strict');
+    expect(android.source).toEqual([]);
+    expect(android.translations).toEqual([]);
+    expect(android.generated).toEqual(['tokens-dist/**']);
+  });
+
   it('proposes only globs that match, and the Storybook galleries only with .storybook/', async () => {
     const r = repo({ 'src/locales/en.json': '{}\n', 'src/app.tsx': 'export {};\n' });
     const plain = await proposePlatformConfig(r.root, 'web', 'strict');

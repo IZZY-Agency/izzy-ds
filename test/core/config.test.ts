@@ -168,6 +168,14 @@ describe('parseConfig', () => {
 
   it('requires sourceLocale to be in locales', () => {
     expect(fieldOf(() => parseConfig(cfg({ sourceLocale: 'de' })))).toBe('locales');
+    expect(() => parseConfig(cfg({ sourceLocale: 'de' }))).toThrow(/^locales: must include sourceLocale$/);
+  });
+
+  it('names both spellings when locales has sourceLocale in another case', () => {
+    // Two spellings of one tag are refused: the message says which two, not that the locale is missing.
+    const parse = () => parseConfig(cfg({ sourceLocale: 'en-US', locales: ['en-us', 'fr'] }));
+    expect(fieldOf(parse)).toBe('locales');
+    expect(parse).toThrow(/^locales: must spell sourceLocale the same way: sourceLocale is en-US, locales has en-us$/);
   });
 
   it('rejects locales that Intl.getCanonicalLocales rejects', () => {

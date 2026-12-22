@@ -239,7 +239,12 @@ const schema = z
       }
     }
     if (!c.locales.includes(c.sourceLocale)) {
-      ctx.addIssue({ code: 'custom', path: ['locales'], message: 'must include sourceLocale' });
+      // Two spellings of one tag stay refused; naming both is the fix a reader needs (issue #105, M05).
+      const other = c.locales.find((l) => l.toLowerCase() === c.sourceLocale.toLowerCase());
+      const message = other === undefined
+        ? 'must include sourceLocale'
+        : `must spell sourceLocale the same way: sourceLocale is ${c.sourceLocale}, locales has ${other}`;
+      ctx.addIssue({ code: 'custom', path: ['locales'], message });
     }
     if (c.role === 'consumer' && c.home === undefined) {
       ctx.addIssue({ code: 'custom', path: ['home'], message: 'is required when role is "consumer"' });

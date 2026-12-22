@@ -37,7 +37,7 @@ import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, RegistryError, type Registry } from '../core/registry.js';
 import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
-import type { CheckUnitResult, Finding, Platform, Scope, ScopePolicy, Stage, Tier } from '../core/types.js';
+import { ALL_STAGES, type CheckUnitResult, type Finding, type Platform, type Scope, type ScopePolicy, type Stage, type Tier } from '../core/types.js';
 import { loadSpecs, type SpecProblem } from '../spec/load.js';
 import { cliCommand } from '../lifecycle/package.js';
 import {
@@ -76,7 +76,7 @@ export interface RunCheckExtras {
 
 export const LAST_REPORT_PATH = '.izzy-ds/cache/last-report.json';
 
-export const ALL_STAGES: readonly Stage[] = ['freshness', 'spec', 'source', 'rendered'];
+export { ALL_STAGES }; // defined in core/types.ts (the Android CI workflow reads it from there)
 const CORE_STAGES = ['freshness', 'spec'] as const;
 const ADAPTER_STAGES = ['source', 'rendered'] as const;
 // The stages `complete` reports on; rendered entries are judged unit by unit (Task 12).

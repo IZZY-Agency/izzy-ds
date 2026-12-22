@@ -1,6 +1,7 @@
 // Adoption scan for an existing Android project (Plan 6 Task 10). Read-only: it reports what the files hold.
 import { XMLValidator } from 'fast-xml-parser';
 import { expandRepoGlobs } from '../../core/glob.js';
+import { OUTPUT_DIR } from '../../core/layout.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { lineAt, lineStartsOf, splitKotlin } from './kotlin-text.js';
@@ -17,7 +18,9 @@ const GLOBS = [
   '**/lint.xml',
   '**/res/layout*/*.xml',
 ];
-const EXCLUDE = ['build/**', '.gradle/**', '.izzy-ds/**', '**/build/**'];
+// what izzy-ds writes itself is never the project's own: the generated tokens (OUTPUT_DIR), and under .izzy-ds the home
+// mirror, the copied kit and its build, and the run folders
+const EXCLUDE = ['build/**', '.gradle/**', '.izzy-ds/**', `${OUTPUT_DIR}/**`, '**/build/**'];
 const SUPERSEDED = 'Superseded: izzy-ds runs these tools without baselines, so adopt records the same findings in .izzy-ds/baseline.json';
 const VIEWS_UNSUPPORTED = 'Android Views (XML layouts): only Lint HardcodedText applies; izzy-ds token rules cover Compose';
 
