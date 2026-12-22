@@ -1,4 +1,5 @@
 // `izzy-ds attest` (Plan 2 Task 13). Every repo, spec, token value and stub here is a labelled test input.
+import { writeFileSync } from 'node:fs';
 import { readFile, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -378,5 +379,33 @@ describe('attest and rendered exceptions', () => {
     expect(err).toContain('specs/components/button.md changed while attest ran; run it again');
     expect(out).toBe('');
     expect(await exists(root, '.izzy-ds/reviews/button.json')).toBe(false);
+  });
+
+  // review 2, finding 5 (declined): the record is the digest of the bytes attest read and printed, so an edit after that
+  // read, here before the record is even written, is what a later edit is: check finds the record stale
+  it('an exception edited after attest read the spec, before the record is written, makes the record stale', async () => {
+    const spec = withExceptions(specText(BUTTON), EXCEPTION('web', 'web/axe/color-contrast'));
+    const root = await repo({ ...FILES, 'specs/components/button.md': spec });
+    const coreChecks = [createAttestationCheck({ adapters: () => [webAdapter], resolvers: () => [resolver] })];
+    const stale = async () => {
+      const r = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['spec'] }, { readOnly: true, env: {}, deps: { adapters: [webAdapter], coreChecks, compat: { izzyDs: '0.0.0', tools: {} } } });
+      return r.findings.filter((f) => f.rule === 'core/attestation-stale').map((f) => f.file);
+    };
+    const io = fakeIO(root);
+    const today = io.today;
+    let edits = 0;
+    io.today = () => {
+      // attest asks for the date once the spec's bytes are verified and before it writes the record
+      writeFileSync(path.join(root, 'specs/components/button.md'), spec.replace("reason: 'IZZY (2026-12-22): test input'", "reason: 'IZZY (2026-12-22): test input, edited'"));
+      edits++;
+      return today();
+    };
+    expect(await attestCommand('Button', OK, io, deps({ adapters: [webAdapter] }))).toBe(0);
+    expect(edits).toBe(1);
+    expect(io.stdout.join('')).toContain('IZZY (2026-12-22): test input\n'); // what was read, digested and printed
+    expect(await stale()).toEqual(['.izzy-ds/reviews/button.json']);
+    // the record is of the bytes that were read: with them back, it is current
+    await writeRepoFile(root, 'specs/components/button.md', spec);
+    expect(await stale()).toEqual([]);
   });
 });
