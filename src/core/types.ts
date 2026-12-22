@@ -41,7 +41,9 @@ export interface CheckUnitResult {
   scope: Scope;
   stage: Stage;
   outcome: OutcomeKind;
-  findings: Finding[]; // non-empty only when outcome === 'fail'; evaluate() judges findings on any unit, and its outcome too
+  // A 'fail' unit fails by its findings alone. A 'not-run' or 'error' unit that also has findings keeps its outcome, never
+  // 'fail' (splitSuppressions says why); evaluate() judges the findings of any unit, and its outcome too.
+  findings: Finding[];
   detail?: string; // why 'error' or 'not-run'
   requires?: 'ci-environment'; // can only run faithfully in the pinned CI image
 }

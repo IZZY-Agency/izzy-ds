@@ -17,7 +17,7 @@ import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
 import type { RenderUnit } from '../../src/adapters/web/rendered/plan-file.js';
-import { unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
+import { mergeStorybookA11y, unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
 
 const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', import.meta.url), 'utf8');
 const SPEC = 'specs/components/button.md';
@@ -189,6 +189,41 @@ describe('an exception never turns an incomplete unit green', () => {
     expect(r.evaluation.blockingNotRun.map((x) => [x.unit, x.detail])).toEqual([[`${u.id}#pseudo-locale`, 'pseudo-locale not loaded on this page']]);
     expect(r.results.filter((x) => x.outcome === 'pass' && (x.detail ?? '').includes('pseudo-locale'))).toEqual([]);
     expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  // review 2, finding 1: the same page in a Storybook gallery, where axe runs in the story's own Vitest pass and its
+  // findings join the unit the pseudo-locale check left not-run
+  describe('a Storybook finding on a page whose pseudo-locale check did not run', () => {
+    const XA: RenderConfig = { ...LIGHT, locale: 'en-XA' };
+    const u: RenderUnit = {
+      id: unitId('default', XA), component: 'Button', state: 'default', config: XA, url: 'http://127.0.0.1:4391/x', checks: ['pseudo'], screenshot: 'x',
+    };
+    const story = (f: Finding) => web([...rendered(PR_CONFIGS), ...mergeStorybookA11y(unitResults(u, { id: u.id, pseudo: { wired: false, hardCoded: [] } }, undefined, true, 'izzy-ds'), new Map([[u.id, [f]]]))]);
+    const gap = [[u.id, 'pseudo-locale not loaded on this page']];
+
+    it.each([
+      ['a reasoned story-level override', BUTTON, { suppression: { marker: 'storybook a11y override', reason: 'Team: story-level override' } }],
+      ["a spec's exception", buttonWith({}), {}],
+    ])('suppressed by %s: the gap still blocks at strict', async (_what, spec, over) => {
+      const r = await go(await repo(spec), story(axe('default', XA, over)));
+      expect(r.suppressions.map((f) => f.rule)).toEqual([RULE]);
+      expect(r.findings).toEqual([]);
+      expect(r.evaluation.blockingNotRun.map((x) => [x.unit, x.detail])).toEqual(gap);
+      expect(r.evaluation.exitCode).toBe(1);
+    });
+
+    it.each(['baseline', 'strict'] as const)('baselined at %s: the gap still blocks', async (level) => {
+      const adapter = story(axe('default', XA));
+      const root = await repo(BUTTON, {}, level);
+      const first = await go(root, adapter);
+      expect(first.evaluation.newFindings.map((f) => f.rule)).toEqual([RULE]);
+      await saveBaseline(root, withAccepted(await loadBaseline(root), first.findings, 'IZZY (2026-12-22): test input', TODAY));
+      const r = await go(root, adapter);
+      expect(r.findings.map((f) => f.baselined)).toEqual([true]);
+      expect(r.evaluation.newFindings).toEqual([]);
+      expect(r.evaluation.blockingNotRun.map((x) => [x.unit, x.detail])).toEqual(gap);
+      expect(r.evaluation.exitCode).toBe(1);
+    });
   });
 });
 

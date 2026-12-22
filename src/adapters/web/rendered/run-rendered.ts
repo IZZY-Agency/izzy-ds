@@ -353,7 +353,9 @@ async function impeccableAt(p: WebProject, units: RenderUnit[], cli: string): Pr
  * Adds Storybook's accessibility results to the component units they belong to. A story's unit that the Playwright pass
  * made no unit for (a story has no axe check there) is made here: `pass` when its Vitest run was clean, `fail` with
  * findings, `error` when the pass can't say. A unit's error stays; the Storybook pass's error makes the unit an error,
- * keeping its findings.
+ * keeping its findings. Findings make only a `pass` unit `fail`: a `not-run` unit stays not-run and carries them, so the
+ * check that didn't run still blocks once they are all suppressed or baselined (splitSuppressions). This pass gets the
+ * unit, not the checks behind it, so it can't give that check a unit of its own as resultsOf does.
  */
 export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, StoryA11yResult | Finding[]>): CheckUnitResult[] {
   const out = [...results];
@@ -373,7 +375,7 @@ export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyM
     }
     const r = out[i]!;
     if (findings.length === 0 || r.outcome === 'error') continue;
-    out[i] = { ...r, outcome: 'fail', findings: [...r.findings, ...findings] };
+    out[i] = { ...r, outcome: r.outcome === 'pass' ? 'fail' : r.outcome, findings: [...r.findings, ...findings] };
   }
   return out;
 }

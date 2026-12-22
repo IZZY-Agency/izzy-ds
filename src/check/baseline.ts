@@ -181,9 +181,11 @@ export function fingerprintAll(findings: readonly Finding[]): Map<Finding, { id:
  * finding. Every Finding returned is the same object as in the input (nothing is copied or changed), so lookups in
  * a `fingerprintAll` map still hit; the input units are not modified.
  *
- * That `pass` is true only because a `fail` unit fails by its findings alone: an adapter gives anything else that kept a
- * unit from passing (a check that didn't run, an error) a unit of its own (the web adapter's resultsOf), since one
- * outcome can't say both. Baselining relies on the same: a unit whose findings are all baselined blocks nothing.
+ * The rule for every adapter: a unit that had a reason not to pass, apart from its findings, never becomes `pass` when
+ * they are suppressed or baselined. A `not-run` or `error` outcome is that reason, so it is never overwritten here, and
+ * evaluate() judges it beside the findings such a unit carries. A `fail` unit says it fails by its findings alone: an
+ * adapter that adds findings to a not-run or error unit keeps the outcome (the web adapter's mergeStorybookA11y), or gives
+ * what didn't run a unit of its own (its resultsOf). It never reports `fail` for both, which the core couldn't tell.
  */
 export function splitSuppressions(results: CheckUnitResult[]): { results: CheckUnitResult[]; suppressed: Finding[] } {
   const suppressed: Finding[] = [];
