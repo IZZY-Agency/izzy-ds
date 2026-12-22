@@ -17,6 +17,8 @@ const PR9 = [
   'izzy.light.rtl.default.ar-XB',
   'izzy.light.rtl.largest.ar-XB',
 ];
+// What DsTheme follows in Studio for the ordinary light/dark sets below (model.system).
+const STUDIO = { light: 'light', dark: 'dark' } as const;
 const prKeys = (m: ReturnType<typeof buildRenderMatrix>) => m.configs.filter((c) => c.tiers.includes('pr')).map((c) => c.key).sort();
 
 describe('androidQualifier', () => {
@@ -142,14 +144,41 @@ describe('renderMatrixKt', () => {
   it('escapes the brand in name and group', () => {
     const odd = 'q"\\$x\n'; // test input: a brand id holding a quote, a backslash, a dollar and a newline
     const m = buildRenderMatrix(fixtureSet({ brands: [odd], appearances: ['dark'] }), androidConfig(), options());
-    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens');
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark');
     expect(kt).toContain(`group = ${kotlinString(`${odd}/dark`)}`);
     expect(kt.split('\n').filter((l) => l.startsWith('@Preview')).every((l) => l.endsWith(')'))).toBe(true);
   });
 
+  // Issue #105 (M03): Studio applies no brand or high-contrast override, so a label naming a brand or an appearance Studio
+  // does not show says what Studio shows; `name` stays the matrix key the rendered stage reads.
+  const groupOf = (kt: string, key: string) => kt.split('\n').find((l) => l.startsWith(`@Preview(name = "${key}"`))?.match(/group = ("(?:[^"\\]|\\.)*")/)?.[1];
+
+  it('says which appearance Studio shows when the group names another (light/dark follow the system)', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark', 'light', 'high-contrast'] }), androidConfig(), options());
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', { light: 'light', dark: 'dark' }, 'dark');
+    expect(groupOf(kt, 'izzy.high-contrast.ltr.default.en')).toBe(kotlinString('izzy/high-contrast (Studio: izzy/light)'));
+    expect(groupOf(kt, 'izzy.dark.ltr.default.en')).toBe(kotlinString('izzy/dark'));
+    expect(groupOf(kt, 'izzy.light.ltr.default.en')).toBe(kotlinString('izzy/light'));
+  });
+
+  it('names the default appearance when Studio cannot follow the system', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark', 'high-contrast'] }), androidConfig(), options());
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', { light: null, dark: 'dark' }, 'dark');
+    expect(groupOf(kt, 'izzy.high-contrast.ltr.default.en')).toBe(kotlinString('izzy/high-contrast (Studio: izzy/dark)'));
+    expect(groupOf(kt, 'izzy.dark.ltr.default.en')).toBe(kotlinString('izzy/dark'));
+  });
+
+  it('says which brand Studio shows when the group names another brand', () => {
+    const m = buildRenderMatrix(fixtureSet({ brands: ['izzy', 'beta'], appearances: ['dark', 'light'] }), androidConfig(), options({ brands: ['izzy', 'beta'] }));
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark');
+    expect(groupOf(kt, 'beta.dark.ltr.default.en')).toBe(kotlinString('beta/dark (Studio: izzy/dark)'));
+    expect(groupOf(kt, 'beta.light.ltr.default.en')).toBe(kotlinString('beta/light (Studio: izzy/light)'));
+    expect(groupOf(kt, 'izzy.dark.ltr.default.en')).toBe(kotlinString('izzy/dark'));
+  });
+
   it('stacks one @Preview per jvm config on DsMatrix', () => {
     const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark', 'light'] }), androidConfig(), options());
-    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens');
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark');
     expect(kt).toContain('package agency.izzy.ds.tokens\n');
     expect(kt).toContain('import android.content.res.Configuration');
     expect(kt).toContain('import androidx.compose.ui.tooling.preview.Preview');
@@ -188,7 +217,7 @@ describe('K10: Android qualifiers', () => {
   it('a numeric region reaches the matrix as b+ in Kotlin and JSON', () => {
     const m = buildRenderMatrix(fixtureSet({ brands: ['izzy'], appearances: ['dark'] }), androidConfig({ locales: ['en', 'es-419'] }), options());
     expect(m.configs.find((c) => c.config.locale === 'es-419')!.qualifier).toBe('b+es+419');
-    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain('locale = "b+es+419"');
+    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark')).toContain('locale = "b+es+419"');
   });
 });
 
@@ -217,7 +246,7 @@ describe('K11: direction from the script, else the language', () => {
     const keys = m.configs.map((c) => c.key);
     expect(keys).toContain('izzy.dark.rtl.default.az-Arab');
     expect(keys).not.toContain('izzy.dark.ltr.default.az-Arab');
-    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain('@Preview(name = "izzy.dark.rtl.default.az-Arab"');
+    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark')).toContain('@Preview(name = "izzy.dark.rtl.default.az-Arab"');
   });
 });
 
@@ -286,7 +315,7 @@ describe('M04: script and region are read from their BCP 47 positions, never fro
     const note = 'the rendering does not apply -u-nu-latn: an Android qualifier holds a language, script, region and one variant';
     expect(row.note).toBe(note);
     expect(m.configs.filter((c) => c.config.locale !== 'ar-EG-u-nu-latn').every((c) => !('note' in c))).toBe(true);
-    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens')).toContain(`// ${row.key}: ${note}\n@Preview(name = "${row.key}", group = "izzy/dark", locale = "b+ar+EG",`);
+    expect(renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark')).toContain(`// ${row.key}: ${note}\n@Preview(name = "${row.key}", group = "izzy/dark", locale = "b+ar+EG",`);
   });
 });
 
@@ -299,7 +328,7 @@ describe('M08: a right-to-left source locale', () => {
       ['izzy.dark.rtl.default.ar-EG', 'rtl', 'ar-rEG'],
       ['izzy.dark.rtl.largest.ar-EG', 'rtl', 'ar-rEG'],
     ]);
-    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens');
+    const kt = renderMatrixKt(m, 'agency.izzy.ds.tokens', STUDIO, 'dark');
     for (const c of source) expect(kt).toContain(`@Preview(name = "${c.key}", group = "izzy/dark", locale = "ar-rEG"`);
   });
 });

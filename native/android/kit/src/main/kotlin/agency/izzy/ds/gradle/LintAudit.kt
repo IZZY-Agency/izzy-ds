@@ -9,8 +9,12 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.Project
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
@@ -27,7 +31,8 @@ import org.gradle.work.DisableCachingByDefault
  * (the ids Lint is restricted to; default HardcodedText), `izzyds.lintOut` (where the variant's XML report is exported,
  * with `<lintOut>.run.json` beside it) and `izzyds.composeLints` (compose-lint-checks on Lint's classpath).
  * The caller passes `-Pandroid.experimental.lint.defaultBaselineConvention=false` too, so no baseline applies by
- * AGP's convention.
+ * AGP's convention. The audit checks the module's project dependencies as well (`lint.checkDependencies`), so a
+ * feature module's layout is reported; a team's own `lint` run keeps the scope its build gives it.
  */
 internal class LintAudit(val checks: List<String>, val out: File?, val composeLints: Boolean) {
     companion object {
@@ -65,6 +70,8 @@ internal fun configureLintAudit(project: Project, audit: LintAudit, kit: KitProp
         lint.checkOnly.clear()
         lint.checkOnly.addAll(audit.checks)
         lint.abortOnError = false
+        // The app's library modules too: the record names the folders this covered (IzzyDsLintReportTask.dependencyDirs)
+        lint.checkDependencies = true
         // Absolute file paths in the report: the source stage gives no analysis base.
         lint.absolutePaths = true
         // P12: the requested ids are checked and reported whatever the module set. xmlReport is deprecated in AGP 9.4.1
@@ -78,6 +85,9 @@ internal fun configureLintAudit(project: Project, audit: LintAudit, kit: KitProp
         refuseSilencingLintXml(project, lint.lintConfig, audit.checks)
     }
     val runs = project.gradle.sharedServices.registerIfAbsent("izzyDsLintRuns", IzzyDsLintRuns::class.java) {}
+    // Each project of this build by its build-tree path, as its folder relative to the root project's: read at
+    // configuration time (paths and folders are fixed by then), so the configuration cache holds.
+    val folders = project.rootProject.allprojects.associate { it.buildTreePath to rootRelative(project, it.projectDir) }
     components.onVariants(components.selector().all()) { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
         val reportTasks = project.tasks.matching { it.name == "lintReport$name" }
@@ -110,12 +120,19 @@ internal fun configureLintAudit(project: Project, audit: LintAudit, kit: KitProp
             this.variant.set(variant.name)
             checks.set(audit.checks)
             composeLints.set(audit.composeLints)
+            projectDir.set(rootRelative(project, project.projectDir))
+            projectFolders.set(folders)
+            runtimeGraph.set(variant.runtimeConfiguration.incoming.resolutionResult.rootComponent)
             lintRuns.set(runs)
             usesService(runs)
         }
         project.tasks.matching { it.name == "lint$name" }.configureEach { finalizedBy(copy) }
     }
 }
+
+/** [dir] relative to the root project's folder, `/`-separated; `.` for the root itself. */
+private fun rootRelative(project: Project, dir: File): String =
+    project.rootDir.toPath().relativize(dir.toPath()).joinToString("/").ifEmpty { "." }
 
 // A lint.xml can't be switched off for one invocation: one that silences a requested id fails the audit, naming it.
 private fun refuseSilencingLintXml(project: Project, lintConfig: File?, checks: List<String>) {
@@ -198,6 +215,12 @@ abstract class IzzyDsLintReportTask : DefaultTask() {
     @get:Input abstract val variant: Property<String>
     @get:Input abstract val checks: ListProperty<String>
     @get:Input abstract val composeLints: Property<Boolean>
+    /** The module's folder, relative to the root project's. */
+    @get:Input abstract val projectDir: Property<String>
+    /** Every project of the build, by build-tree path, as its folder relative to the root project's. */
+    @get:Input abstract val projectFolders: MapProperty<String, String>
+    /** The variant's runtime dependency graph, whose projects Lint checks with the module (`checkDependencies`). */
+    @get:Input abstract val runtimeGraph: Property<ResolvedComponentResult>
     @get:Internal abstract val lintRuns: Property<IzzyDsLintRuns>
 
     init {
@@ -230,10 +253,29 @@ abstract class IzzyDsLintReportTask : DefaultTask() {
         source.copyTo(out)
         val json = toJson(
             linkedMapOf(
-                "version" to 1, "module" to module.get(), "variant" to variant.get(), "checks" to checks.get(),
-                "composeLints" to composeLints.get(),
+                "version" to 2, "module" to module.get(), "variant" to variant.get(), "checks" to checks.get(),
+                "composeLints" to composeLints.get(), "projectDir" to projectDir.get(), "dependencyDirs" to dependencyDirs(),
             ),
         )
         record.writeText("$json\n")
+    }
+
+    /** The folders of the projects in the variant's runtime graph, direct or not, but the module's own; sorted. */
+    private fun dependencyDirs(): List<String> {
+        val root = runtimeGraph.get()
+        val folders = projectFolders.get()
+        val seen = mutableSetOf(root.id)
+        val queue = ArrayDeque(listOf(root))
+        val dirs = sortedSetOf<String>()
+        while (queue.isNotEmpty()) {
+            for (dep in queue.removeFirst().dependencies.filterIsInstance<ResolvedDependencyResult>()) {
+                val next = dep.selected
+                if (!seen.add(next.id)) continue
+                queue.add(next)
+                (next.id as? ProjectComponentIdentifier)?.let { id -> folders[id.buildTreePath]?.let { dirs.add(it) } }
+            }
+        }
+        dirs.remove(projectDir.get())
+        return dirs.toList()
     }
 }

@@ -188,15 +188,30 @@ export function buildRenderMatrix(set: ResolvedSet, config: Config, options: And
   return { version: 1, defaultBrand, brands, appearances, configs };
 }
 
-/** `annotation class DsMatrix` with one @Preview per config the JVM renders. */
-export function renderMatrixKt(matrix: RenderMatrix, packageName: string): string {
+/**
+ * `annotation class DsMatrix` with one @Preview per config the JVM renders. `system` and `defaultAppearance` are the
+ * model's (`systemAppearances`): what DsTheme shows in Android Studio, which applies no override (the default brand).
+ * A group naming another brand or appearance says what Studio shows: `izzy/high-contrast (Studio: izzy/light)`,
+ * `beta/dark (Studio: izzy/dark)` (issue #105). Nothing reads the group; `name` is the matrix key the rendered stage reads.
+ */
+export function renderMatrixKt(
+  matrix: RenderMatrix,
+  packageName: string,
+  system: { light: string | null; dark: string | null },
+  defaultAppearance: string,
+): string {
+  const followsSystem = system.light !== null && system.dark !== null;
+  const studioShows = (night: boolean) => (followsSystem ? (night ? system.dark : system.light)! : defaultAppearance);
   const previews = matrix.configs
     .filter((c) => c.screenshotEngine === 'jvm')
     .map((c) => {
       const night = c.night ? 'Configuration.UI_MODE_NIGHT_YES' : 'Configuration.UI_MODE_NIGHT_NO';
+      const shown = studioShows(c.night);
+      const same = c.config.brand === matrix.defaultBrand && shown === c.config.appearance;
+      const group = `${c.config.brand}/${c.config.appearance}${same ? '' : ` (Studio: ${matrix.defaultBrand}/${shown})`}`;
       return (
         (c.note === undefined ? '' : `// ${c.key.replace(/[\r\n]/g, ' ')}: ${c.note}\n`) +
-        `@Preview(name = ${kotlinString(c.key)}, group = ${kotlinString(`${c.config.brand}/${c.config.appearance}`)}, ` +
+        `@Preview(name = ${kotlinString(c.key)}, group = ${kotlinString(group)}, ` +
         `locale = ${kotlinString(c.qualifier)}, fontScale = ${c.fontScale}f, uiMode = ${night} or Configuration.UI_MODE_TYPE_NORMAL)`
       );
     });

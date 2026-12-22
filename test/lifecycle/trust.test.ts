@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { trustedByStore } from '../../src/adapters/android/source.js';
 import { coreChecks } from '../../src/check/core-checks.js';
-import { trustCommand, type TrustDeps } from '../../src/cli/commands/trust.js';
+import { groupSizeText, trustCommand, type TrustDeps } from '../../src/cli/commands/trust.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { buildProgram } from '../../src/cli/program.js';
 import type { CoreCheckContext } from '../../src/core/seams.js';
@@ -1064,10 +1064,10 @@ describe('izzy-ds trust', () => {
     expect(io.stderr.join('')).toBe('izzy-ds trust: --status and --revoke can\'t be used together\n');
   });
 
-  it('is a built command, registered with --status and --revoke', () => {
+  it('is a built command, registered with --status, --revoke and --all', () => {
     expect(Object.keys(NOT_BUILT)).not.toContain('trust');
     const cmd = buildProgram().commands.find((c) => c.name() === 'trust');
-    expect(cmd?.options.map((o) => o.long).sort()).toEqual(['--revoke', '--status']);
+    expect(cmd?.options.map((o) => o.long).sort()).toEqual(['--all', '--revoke', '--status']);
   });
 });
 
@@ -1232,5 +1232,139 @@ describe('metadata decoded as the kit\'s own loaders decode it (review 2, X07)',
     edit(path.join(f.root, '.izzy-ds', 'manifest.json'), (s) => `﻿${s}`);
     await expect(loadManifest(f.root)).rejects.toThrow(/not valid JSON/);
     await expect(computeTrustSnapshot(f.root)).rejects.toThrow(/not valid JSON/);
+  });
+});
+
+// The grouped lines (coordinator's ruling on the Android registration): a folder of more than 10 files is one line in the
+// prompt (its path, the number of files, their size) and in --status; `--all` prints every file; what a launch starts
+// stays on its own line; the record is the same with or without --all. The JDK-shaped folder is a test input.
+describe('izzy-ds trust: grouped lines and --all', () => {
+  const ioFor = (f: Fixture) => ({ ...fakeIO(f.root, f.env), now: () => NOW });
+  const terminal = (answer: string, asked: string[] = []): TrustDeps => ({ isTTY: true, prompt: async (q) => (asked.push(q), answer) });
+  const noTerminal: TrustDeps = { isTTY: false, prompt: async () => 'never (test input)' };
+  const printed = (f: Fixture) => printedCli(f.root, '.', undefined, f.root);
+  // test input: a JDK-shaped folder of 30 files, 100 bytes each: release, bin/java (what the launch starts), lib/ and legal/
+  function jdk(): { home: string; files: string[]; java: string } {
+    const home = fs.realpathSync.native(tempDir('izzy-ds-trust-jdk-'));
+    const rels = ['release', 'bin/java', ...Array.from({ length: 14 }, (_, i) => `lib/part-${String(i).padStart(2, '0')}.so`), ...Array.from({ length: 14 }, (_, i) => `legal/n-${String(i).padStart(2, '0')}.md`)];
+    for (const rel of rels) write(home, rel, `${'x'.repeat(99)}\n`);
+    return { home, files: rels.map((r) => path.join(home, ...r.split('/'))), java: path.join(home, 'bin', 'java') };
+  }
+  const withJdk = (j: ReturnType<typeof jdk>) =>
+    trustExecutables.push(async () => j.files.map((p): TrustedExecutable => (p === j.java ? { path: p, starts: true } : { path: p })));
+
+  it('the prompt shows a folder of more than 10 files as its path, count and size, keeps what a launch starts apart, and names --all before it asks', async () => {
+    const f = fixture();
+    const j = jdk();
+    withJdk(j);
+    const io = ioFor(f);
+    const asked: string[] = [];
+    expect(await trustCommand({}, io, terminal('no', asked))).toBe(1);
+    const lines = io.stdout.join('').split('\n');
+    expect(lines).toContain(`  ${j.home}${path.sep} 29 files, 2.8 KiB`);
+    expect(lines).toContain(`  ${j.java} ${sha(`${'x'.repeat(99)}\n`)}`);
+    expect(lines.some((l) => l.includes(`${j.home}${path.sep}lib${path.sep}`))).toBe(false);
+    expect(lines.filter((l) => l !== '').at(-1)).toBe(`a folder of more than 10 files is one line; ${await printed(f)} trust --all lists every file`);
+    expect(asked).toEqual(['Type trust to trust this repo: ']);
+  });
+
+  it('--all lists every file and no grouped line, and records the same record as without it', async () => {
+    const f = fixture();
+    const j = jdk();
+    withJdk(j);
+    const all = ioFor(f);
+    expect(await trustCommand({ all: true }, all, terminal('trust'))).toBe(0);
+    const out = all.stdout.join('');
+    for (const p of j.files) expect(out).toContain(`  ${p} sha256:`);
+    expect(out).not.toContain('29 files');
+    expect(out).not.toContain('--all');
+    const withAll = fs.readFileSync(trustFilePath(f.env));
+    expect(await trustCommand({ revoke: true }, ioFor(f), noTerminal)).toBe(0);
+    expect(await trustCommand({}, ioFor(f), terminal('trust'))).toBe(0);
+    expect(fs.readFileSync(trustFilePath(f.env))).toEqual(withAll);
+  });
+
+  it('--status groups what differs and names --status --all; --status --all lists each', async () => {
+    const f = fixture();
+    const j = jdk();
+    withJdk(j);
+    await trusted(f);
+    trustExecutables.length = 0; // the config no longer names the JDK (javaHome removed): no resolver names its files
+    const io = ioFor(f);
+    expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
+    expect(io.stdout.join('')).toBe(
+      `izzy-ds trust: ${f.root} is not trusted:\n` +
+        `  30 files under ${j.home}${path.sep} are no longer there since it was trusted\n` +
+        `a folder of more than 10 of one kind is one line; ${await printed(f)} trust --status --all lists each\n` +
+        `next: ask the developer to run ${await printed(f)} trust in a terminal\n`,
+    );
+    const all = ioFor(f);
+    expect(await trustCommand({ status: true, all: true }, all, noTerminal)).toBe(1);
+    const lines = all.stdout.join('').split('\n').filter((l) => l.endsWith('is no longer there since it was trusted'));
+    expect(lines).toHaveLength(30);
+  });
+
+  it('--status keeps a path a launch starts now on its own line', async () => {
+    const f = fixture();
+    const j = jdk();
+    withJdk(j);
+    await trusted(f);
+    for (const p of j.files) fs.writeFileSync(p, 'test input: changed\n');
+    const io = ioFor(f);
+    expect(await trustCommand({ status: true }, io, noTerminal)).toBe(1);
+    const out = io.stdout.join('');
+    expect(out).toContain(`  29 files under ${j.home}${path.sep} changed since it was trusted\n`);
+    expect(out).toContain(`  ${j.java} changed since it was trusted\n`);
+  });
+
+  // review 2 S1: the size is what the snapshot hashed, so a link counts its target's bytes; a size not read is said
+  it("a grouped folder's size follows a link to a file inside it, as the snapshot does", async () => {
+    const f = fixture();
+    const j = jdk();
+    const link = j.files.find((p) => p.endsWith('part-00.so'))!;
+    fs.rmSync(link);
+    fs.symlinkSync(path.join('..', 'release'), link); // test input: lib/part-00.so -> ../release (100 bytes)
+    withJdk(j);
+    const io = ioFor(f);
+    expect(await trustCommand({}, io, terminal('no'))).toBe(1);
+    expect(io.stdout.join('').split('\n')).toContain(`  ${j.home}${path.sep} 29 files, 2.8 KiB`);
+  });
+
+  it('a size that cannot be read is said, not counted as 0', async () => {
+    const j = jdk();
+    const gone = path.join(j.home, 'lib', 'removed-after-the-snapshot.so'); // test input: not there
+    expect(await groupSizeText(j.files.slice(0, 3))).toBe('300 B');
+    expect(await groupSizeText([...j.files.slice(0, 3), gone])).toBe("300 B, and 1 file's size can't be read");
+    expect(await groupSizeText([gone, `${gone}.2`])).toBe("0 B, and 2 files' sizes can't be read");
+  });
+
+  // review 2 S3: nothing was recorded, and a first attempt has no record a second run could compare with, so every
+  // difference found after the answer is printed, none grouped, and no --all hint
+  it('what changed while the developer answered is printed in full, never grouped', async () => {
+    const f = fixture();
+    const j = jdk();
+    withJdk(j);
+    const io = ioFor(f);
+    const answering: TrustDeps = {
+      isTTY: true,
+      prompt: async () => {
+        for (const p of j.files) fs.writeFileSync(p, 'test input: changed while answering\n');
+        return 'trust';
+      },
+    };
+    expect(await trustCommand({}, io, answering)).toBe(1);
+    const err = io.stderr.join('');
+    expect(err.startsWith('izzy-ds trust: the repository changed while you answered, so nothing was recorded; run it again to see the change:\n')).toBe(true);
+    for (const p of j.files) expect(err).toContain(`  ${p} changed since it was trusted\n`);
+    expect(err).not.toContain('files under');
+    expect(err).not.toContain('--all');
+    expect(fs.existsSync(trustFilePath(f.env))).toBe(false);
+  });
+
+  it('--all with --revoke is a usage error', async () => {
+    const f = fixture();
+    const io = ioFor(f);
+    expect(await trustCommand({ all: true, revoke: true }, io, noTerminal)).toBe(2);
+    expect(io.stderr.join('')).toBe("izzy-ds trust: --all and --revoke can't be used together\n");
   });
 });

@@ -54,7 +54,7 @@ export interface ScannedFile {
   requests: Request[];
   kit: KitMention[];
   unresolved: Unresolved[];
-  pluginIds: { id: string; line: number }[]; // every plugin id the file requests by a literal or a resolved alias
+  pluginIds: { id: string; line: number; applyFalse: boolean }[]; // every plugin id the file requests by a literal or a resolved alias
 }
 export interface Project {
   gradleRoot: string;
@@ -153,7 +153,8 @@ function versionAfter(tokens: Token[], end: number, file: string): Ver | null {
 // The last token of the request whose id string is at `k`: the `)` of `id("…")`, or the string itself.
 const requestEnd = (tokens: Token[], k: number): number => (tokens[k - 1]?.text === '(' && tokens[k + 1]?.text === ')' ? k + 1 : k);
 
-function applyFalseAfter(tokens: Token[], k: number): boolean {
+/** Whether the plugin request whose token is at `k` ends in `apply false` (or `apply(false)`). */
+export function applyFalseAfter(tokens: Token[], k: number): boolean {
   for (let j = k + 1; j < tokens.length; j++) {
     if (startsStatement(tokens, j) && tokens[j]!.text !== '.') return false;
     if (tokens[j]!.text === 'apply') {
@@ -192,7 +193,7 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
   const requests: Request[] = [];
   const kit: KitMention[] = [];
   const unresolved: Unresolved[] = [];
-  const pluginIds: { id: string; line: number }[] = [];
+  const pluginIds: ScannedFile['pluginIds'] = [];
   const catalogVersion = (entry: CatalogEntry): Ver | null => {
     const v = versionOf(libs!.catalog, entry);
     return v.text !== null || v.unreadable ? { ...v, file: libs!.file } : null;
@@ -206,7 +207,7 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
       }
       if (v === KIT_ID) kit.push({ file: rel, line: t.line, k });
       if (isPluginIdContext(tokens, k)) {
-        pluginIds.push({ id: v, line: t.line });
+        pluginIds.push({ id: v, line: t.line, applyFalse: applyFalseAfter(tokens, k) });
         const kind = kindOf(v);
         if (kind !== null) requests.push({ kind, id: v, file: rel, line: t.line, k, version: versionAfter(tokens, requestEnd(tokens, k), rel), applyFalse: applyFalseAfter(tokens, k) });
       }
@@ -231,7 +232,7 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
       }
       const id = pluginIdOf(entry[1]);
       if (id === KIT_ID) kit.push({ file: rel, line: t.line, k });
-      if (id !== null) pluginIds.push({ id, line: t.line });
+      if (id !== null) pluginIds.push({ id, line: t.line, applyFalse: applyFalseAfter(tokens, k) });
       const kind = id === null ? null : kindOf(id);
       // the version on the request goes before the catalog's
       if (id !== null && kind !== null) requests.push({ kind, id, file: rel, line: t.line, k, version: versionAfter(tokens, close, rel) ?? catalogVersion(entry[1]), applyFalse: applyFalseAfter(tokens, k) });

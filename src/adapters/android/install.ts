@@ -28,6 +28,7 @@ import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, 
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
 import { attrsOf, childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
+import { CI_RENDERED_SOURCES } from './versions.js';
 import { ANDROID_WORKFLOW_PATH, renderAndroidWorkflow } from './workflow.js';
 
 export { AndroidInstallError } from './install-io.js';
@@ -423,7 +424,8 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const galleryNext: string[] = [];
   // 1. the kit's files
   const catalogPath = `${KIT_DIR_REL}/gradle/libs.versions.toml`;
-  for (const f of await kitFiles(kitDir)) {
+  const kitList = await kitFiles(kitDir);
+  for (const f of kitList) {
     if (`${KIT_DIR_REL}/${f}` === catalogPath) continue; // rendered below, from compat.json
     const contents = await readTextSafe(kitDir, f);
     steps.push({ kind: 'create', path: `${KIT_DIR_REL}/${f}`, contents, owner: 'kit', source: `native-dist/android/kit/${f}` });
@@ -455,11 +457,18 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     galleryNext.push(`${unread.join(', ')} ${unread.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unread.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
   }
   // 5. the workflow
-  steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir), owner: 'kit' });
+  steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir, CI_RENDERED_SOURCES.every((f) => kitList.includes(f))), owner: 'kit' });
 
   const m = globDir;
   const existing = config.platforms.android;
   const union = (prior: string[] | undefined, added: string[]) => [...new Set([...(prior ?? []), ...added])];
+  // Review F5: a source or translations list the project wrote stays exactly as it is (on init, adopt and update), as iOS
+  // keeps them. An empty or absent one is filled: the config cannot tell an explicitly empty list from an absent one (both
+  // parse to []), and an empty list checks nothing. The fill is the app module's globs plus every module of this build
+  // under the Gradle root (a feature module's screens, build logic too), never a second app outside it; the module folder
+  // holds the Gradle root, so its glob prefix exists. The module-wide layout glob covers the app's own layouts.
+  const buildGlob = (rest: string) => (gradleRoot === '.' ? `**/${rest}` : `${literalGlobPrefix(gradleRoot)!}/**/${rest}`);
+  const written = (prior: string[] | undefined, fill: string[]) => ((prior ?? []).length > 0 ? prior! : fill);
   // a JDK path in the shared config: the CI runner (the workflow sets up Temurin 21) has none there
   const javaNext =
     typeof raw.javaHome === 'string'
@@ -470,11 +479,11 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     kind: 'set-platform-config',
     platform: 'android',
     patch: {
-      source: union(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, `${m}/src/main/res/layout*/**/*.xml`]),
+      source: written(existing?.source, [`${m}/src/{${sourceSets.join(',')}}/**/*.kt`, buildGlob('src/main/res/layout*/**/*.xml'), buildGlob('src/main/**/*.kt')]),
       generated: union(existing?.generated, [`${dist}/**`]),
       components: union(existing?.components, [`${m}/src/main/**/ui/components/*.kt`]),
       galleries: union(existing?.galleries, [`${m}/src/debug/kotlin/**/<component>Previews.kt`, `${m}/src/test/screenshots/**`]),
-      translations: union(existing?.translations, [`${m}/src/main/res/values*/strings*.xml`]),
+      translations: written(existing?.translations, [`${m}/src/main/res/values*/strings*.xml`, buildGlob('src/main/res/values*/strings.xml')]),
       options: { ...(existing?.options ?? {}), gradleRoot, module, variant },
     },
     ...(next.length > 0 ? { next } : {}),

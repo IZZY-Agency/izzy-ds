@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   decodeIzzySuffix,
+  findingMessage,
   findingRuleId,
   locateSarifResults,
   parseDetektSarif,
@@ -271,5 +272,26 @@ describe('parseLintXml (format 6)', () => {
     const parsed = await parseLintXml(xml, { realRoot: repo, analysisBase: repo });
     expect(parsed.findings).toHaveLength(1);
     expect(parsed.findings[0]?.column).toBeUndefined();
+  });
+});
+
+describe('findingMessage', () => {
+  // the message Lint printed for the kit's Compose checks on AGP 9.2.0 (real run, trimmed); the file is test input shaped
+  const obsolete = {
+    tool: 'lint' as const, ruleId: 'ObsoleteLintCustomCheck', file: 'app/build/x.jar',
+    message: 'Library lint checks reference invalid APIs; these checks **will be skipped**!\n\nLint found an issue registry (`slack.lint.compose.ComposeLintsIssueRegistry`)\nwhich contains some references to invalid API',
+  };
+  it("says whose checks were skipped and the ways out, when Lint skips the kit's Compose checks", () => {
+    const text = findingMessage(obsolete);
+    expect(text.startsWith(obsolete.message)).toBe(true);
+    expect(text).toContain('Compose lint checks');
+    expect(text).toContain('did not run');
+    expect(text).toContain('composeLints');
+    expect(text).toContain('Android Gradle plugin');
+  });
+  it('leaves every other message as the tool wrote it', () => {
+    expect(findingMessage({ ...obsolete, message: 'Library lint checks reference invalid APIs; (`other.Registry`)' })).toBe('Library lint checks reference invalid APIs; (`other.Registry`)');
+    expect(findingMessage({ ...obsolete, ruleId: 'HardcodedText' })).toBe(obsolete.message);
+    expect(findingMessage({ ...obsolete, tool: 'detekt' })).toBe(obsolete.message);
   });
 });

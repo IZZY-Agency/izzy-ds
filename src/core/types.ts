@@ -4,6 +4,9 @@ export type Level = 'observe' | 'baseline' | 'strict';
 export type Tier = 'edit' | 'pr' | 'nightly';
 export type OutcomeKind = 'pass' | 'fail' | 'error' | 'not-run';
 export type Stage = 'freshness' | 'spec' | 'source' | 'rendered';
+/** Every stage, in run order: the one list (check/run.ts re-exports it; the Android CI workflow derives its source-only
+ * step from it, which can't import check/run.ts without an import cycle through the adapters). */
+export const ALL_STAGES: readonly Stage[] = ['freshness', 'spec', 'source', 'rendered'];
 
 export interface RenderConfig {
   brand: string;

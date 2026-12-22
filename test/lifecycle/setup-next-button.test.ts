@@ -1,12 +1,13 @@
 // Plan 5 Task 11 ruling 3: the setup plan's "Build Button" next step points at the skill's new-component playbook, which
-// has steps for the web only. A plan that sets up web keeps the line byte for byte, with iOS beside it too; a plan that sets
-// up iOS alone has no such line. The adapters are the lifecycle stubs (they plan nothing); the token fixture is the
+// has steps for the web only. A plan that sets up web keeps the line byte for byte, with iOS, Android or both beside it; a
+// plan that sets up iOS alone, Android alone or the two together has no such line. The adapters are the lifecycle stubs (they plan nothing); the token fixture is the
 // labelled basic fixture; every other file and value is a test input.
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Platform } from '../../src/core/types.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
+import { packageRoot } from '../../src/core/package-root.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -31,12 +32,19 @@ const opts = (platforms: Platform[], over: Partial<SetupOptions> = {}): SetupOpt
   ...over,
 });
 const userEnv = (): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
-const adapters = () => [lifecycleStub('web'), lifecycleStub('ios')];
+const adapters = () => [lifecycleStub('web'), lifecycleStub('ios'), lifecycleStub('android')];
 
 async function next(platforms: Platform[], over: Partial<SetupOptions> = {}): Promise<string[]> {
   const root = await copyFixture('basic');
   fs.rmSync(path.join(root, CONFIG_PATH));
   for (const [p, t] of Object.entries({ 'PRODUCT.md': PRODUCT, 'package.json': PKG, 'package-lock.json': LOCK })) fs.writeFileSync(path.join(root, p), t);
+  if (platforms.includes('android')) {
+    // Android's first build maps every Material 3 role: the kit's example set (prefix izzy), as update-android.test.ts; the
+    // basic fixture's has no status or border colours
+    fs.rmSync(path.join(root, 'tokens'), { recursive: true });
+    fs.cpSync(path.join(packageRoot(), 'examples/izzy/tokens'), path.join(root, 'tokens'), { recursive: true });
+    over = { prefix: 'izzy', ...over };
+  }
   return (await planSetup(root, opts(platforms, over), { adapters: adapters(), env: userEnv() })).next;
 }
 const button = (lines: string[]) => lines.filter((l) => l.includes('Build Button') || l.includes('new-component'));
@@ -49,9 +57,16 @@ describe("the setup plan's Button step", { timeout: SLOW }, () => {
     expect(web).toHaveLength(1);
     expect(web[0]).toMatch(/^Build Button by following the izzy-ds skill's playbooks\/new-component\.md \(new-component playbook\) on the web, /);
     expect(button(await next(['web', 'ios']))).toEqual(web);
+    expect(button(await next(['web', 'android']))).toEqual(web);
+    expect(button(await next(['web', 'ios', 'android']))).toEqual(web);
   });
 
   it('a plan that sets up iOS alone has no Button step: the playbook has no SwiftUI steps', async () => {
     for (const role of ['both', 'home'] as const) expect(button(await next(['ios'], { role }))).toEqual([]);
+  });
+
+  it('a plan that sets up Android alone, or iOS and Android, has no Button step: the playbook has no Compose steps', async () => {
+    for (const role of ['both', 'home'] as const) expect(button(await next(['android'], { role }))).toEqual([]);
+    expect(button(await next(['ios', 'android']))).toEqual([]);
   });
 });

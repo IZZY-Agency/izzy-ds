@@ -20,7 +20,8 @@ const CANDIDATES: Record<Platform, Record<Exclude<GlobField, 'galleries'>, reado
   // review codex-1 R17: none for iOS. Its installer fills source and translations from the app's project (its folder and
   // the local packages it references), which a repository-wide glob would shadow, since an installer fills only empty lists
   ios: { source: [], components: [], translations: [] },
-  android: { source: ['**/src/main/**/*.kt'], components: [], translations: ['**/src/main/res/values*/strings.xml'] },
+  // Android's source and translations come from its installer, scoped to the Gradle root it finds (R17 ruling).
+  android: { source: [], components: [], translations: [] },
 };
 // Storybook's default config folder (Plan 4 Task 15 writes `<packageDir>/<configDir>/**` for a configured one). The
 // config renders every story, so it is a shared gallery glob, a web global input of the dependency graph.

@@ -87,12 +87,21 @@ export const FIXED_NAMES: readonly string[] = Object.freeze([
   'DsValues', 'LocalDsValues', 'DsBrand', 'DsAppearance', 'DsRenderOverride', 'LocalDsRenderOverride', 'dsSystemAppearance',
   'DsFonts', 'LocalDsFonts', 'DsFontWeights', 'dsVariableFontFamily', 'dsStaticFontFamily', 'dsMaterialTypography', 'dsShapes',
   'dsValuesFor', 'dsColorSchemeFor', 'DsTheme', 'DsMatrix', 'DsMaterialTheme',
+  // the JVM classes Kotlin makes for the top-level declarations of DsTheme.kt and DsMaterialTheme.kt: an object of the same
+  // name would be a duplicate class at compile time
+  'DsThemeKt', 'DsMaterialThemeKt',
 ]);
+/** The parameter count of a fixed top-level function that Kotlin tells apart by its signature from a function of the same
+ * name (overloads): the scheme dispatcher takes (brand, appearance), a typography group's takes (brand, appearance, fonts). */
+const FIXED_ARITY: Readonly<Record<string, number>> = Object.freeze({ dsColorSchemeFor: 2 });
 
 export interface DeclaredName {
   name: string;
   /** The token whose group declares it; absent for a name of the generator's own. */
   token?: string;
+  /** For a top-level function: its parameter count. Two functions of one name and different counts are overloads, which
+   * Kotlin resolves by their calls; anything else of one name is a clash. */
+  arity?: number;
   what: string;
 }
 
@@ -101,7 +110,7 @@ const isTypography = (g: { tokens: ModelToken[] }) => g.tokens.every((t) => t.ty
 
 /** Every top-level name the token package declares for these axes and groups, in a fixed order. */
 export function declaredNames(model: { brands: string[]; appearances: string[]; themed: Groups; constants: Groups }): DeclaredName[] {
-  const out: DeclaredName[] = FIXED_NAMES.map((name) => ({ name, what: 'a name of the generated theme' }));
+  const out: DeclaredName[] = FIXED_NAMES.map((name) => ({ name, what: 'a name of the generated theme', ...(FIXED_ARITY[name] === undefined ? {} : { arity: FIXED_ARITY[name] }) }));
   const pairs = model.brands.flatMap((b) => model.appearances.map((a) => [b, a] as const));
   for (const [b, a] of pairs) {
     out.push({ name: valuesInstance(b, a), what: `the theme values of ${b} / ${a}` });
@@ -115,7 +124,7 @@ export function declaredNames(model: { brands: string[]; appearances: string[]; 
     out.push({ name: valuesClassOf(g.object), token, what: `the values class of ${g.object}` });
     if (!isTypography(g)) continue;
     out.push({ name: localOf(g.object), token, what: `the composition local of ${g.object}` });
-    out.push({ name: dispatcherOf(g.object), token, what: `the builder dispatch of ${g.object}` });
+    out.push({ name: dispatcherOf(g.object), token, what: `the builder dispatch of ${g.object}`, arity: 3 });
     for (const [b, a] of pairs) out.push({ name: builderOf(g.object, b, a), token, what: `the ${g.object} builder of ${b} / ${a}` });
   }
   return out;
@@ -125,9 +134,11 @@ export function declaredNames(model: { brands: string[]; appearances: string[]; 
 export function assertDeclaredNamesUnique(names: readonly DeclaredName[]): void {
   const seen = new Map<string, DeclaredName>();
   for (const d of names) {
-    const other = seen.get(d.name);
+    // functions of one name with different parameter counts are overloads, kept apart by their arity
+    const key = d.arity === undefined ? d.name : `${d.name}/${d.arity}`;
+    const other = seen.get(key) ?? (d.arity === undefined ? undefined : seen.get(d.name));
     if (other === undefined) {
-      seen.set(d.name, d);
+      seen.set(key, d);
       continue;
     }
     const token = d.token ?? other.token;

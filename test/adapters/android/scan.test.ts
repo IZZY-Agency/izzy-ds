@@ -1,7 +1,10 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { scanAndroid } from '../../../src/adapters/android/scan.js';
+import { OUTPUT_DIR } from '../../../src/core/layout.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const fixture = (n: string) => path.join(import.meta.dirname, '../../fixtures/android', n);
 const RES = 'android/app/src/main/res/values';
@@ -169,5 +172,25 @@ describe('scanAndroid', () => {
     expect(s.markdown).toContain('- app/config/baseline.xml (1 entry)');
     expect(s.markdown).toMatch(/- Unreadable baseline: lib\/config\/baseline\.xml \(line \d+: .+\)/);
     expect(s.markdown).not.toContain('- lib/config/baseline.xml (');
+  });
+
+  it('leaves out what the kit writes: the generated tokens, the home mirror under .izzy-ds and the copied kit build', async () => {
+    const dir = tempDir('izzy-android-scan-generated-');
+    const put = (rel: string, text: string) => {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), text);
+    };
+    // test inputs: one app value, and the same kind of value in every folder izzy-ds itself writes
+    const kt = (name: string) => `package a\nimport androidx.compose.ui.graphics.Color\nval ${name} = Color(0xFF123456)\n`;
+    const colors = '<resources>\n  <color name="kit_test_input">#123456</color>\n</resources>\n';
+    put('android/app/src/main/kotlin/a/App.kt', kt('AppTestInput'));
+    put(`${OUTPUT_DIR}/android/kotlin/agency/izzy/ds/generated/DsColor.kt`, kt('Generated'));
+    put(`${OUTPUT_DIR}/android/res/values/colors.xml`, colors);
+    put(`.izzy-ds/home/${OUTPUT_DIR}/android/kotlin/agency/izzy/ds/generated/DsColor.kt`, kt('Mirror'));
+    put('.izzy-ds/android/plugin/src/main/kotlin/Kit.kt', kt('Kit'));
+    put('.izzy-ds/android/build/generated/Gen.kt', kt('KitBuild'));
+    put('.izzy-ds/cache/android/runs/x/Run.kt', kt('Run'));
+    const s = await scanAndroid(dir);
+    expect([...new Set(s.values.map((v) => v.file))]).toEqual(['android/app/src/main/kotlin/a/App.kt']);
   });
 });

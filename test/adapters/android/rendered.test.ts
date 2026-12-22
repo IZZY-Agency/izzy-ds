@@ -14,6 +14,8 @@ import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions }
 import { RUN_ID, RUN_LIMITS, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
+import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
+import { kitVersion } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
@@ -125,7 +127,13 @@ function fakeRunner(root: string, s: Scenario) {
   return { run, calls };
 }
 
-function project(opts: { matrix?: RenderMatrix | null; gallery?: boolean; consumer?: boolean } = {}): string {
+// test inputs: the installed kit's two test sources the stage needs (Tasks 22 and 24); `kitTests: false` leaves them out
+const KIT_TEST_SOURCES = [
+  '.izzy-ds/android/sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt',
+  '.izzy-ds/android/sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt',
+];
+
+function project(opts: { matrix?: RenderMatrix | null; gallery?: boolean; consumer?: boolean; kitTests?: boolean | 'tester' } = {}): string {
   const root = tempDir('izzy-android-rendered-');
   const matrix = opts.matrix === undefined ? MATRIX : opts.matrix;
   const dist = opts.consumer ? '.izzy-ds/home/tokens-dist/android' : 'tokens-dist/android';
@@ -136,6 +144,11 @@ function project(opts: { matrix?: RenderMatrix | null; gallery?: boolean; consum
     writeFileSync(path.join(root, '.izzy-ds/android/settings.gradle.kts'), '// test input\n');
     mkdirSync(path.join(root, 'app'), { recursive: true });
     writeFileSync(path.join(root, 'app/build.gradle.kts'), 'plugins {\n  id("com.android.application")\n  id("agency.izzy.ds.android")\n}\n'); // test input
+    const written = opts.kitTests === false ? [] : opts.kitTests === 'tester' ? KIT_TEST_SOURCES.slice(0, 1) : KIT_TEST_SOURCES;
+    for (const rel of written) {
+      mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      writeFileSync(path.join(root, rel), '// test input\n');
+    }
   }
   return root;
 }
@@ -163,6 +176,79 @@ function fullUnits(tier: Tier, components: Spec[] = [BUTTON], brands?: string[])
   return components.flatMap((c) => c.states.flatMap((state) => selected(MATRIX, tier, brands).map((m) => ({ component: c.name, state, key: m.key }))));
 }
 const galleryOf = (components: Spec[] = [BUTTON]): [string, string][] => components.flatMap((c) => c.states.map((s): [string, string] => [c.name, s]));
+
+describe('runAndroidRendered: the kit test sources it renders with (Tasks 22 and 24)', () => {
+  const never = async () => false; // the running izzy-ds ships neither source
+  const always = async () => true;
+
+  it('no tester source in the installed kit and none in this izzy-ds: one blocking not-run, before Gradle, naming the source stage', async () => {
+    const root = project({ kitTests: false });
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, kitShips: never });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ unit: JVM_UNIT, outcome: 'not-run', scope: 'android', stage: 'rendered' });
+    expect(out[0]!.requires).toBeUndefined(); // blocking: never the CI-environment kind
+    // the rest is every stage but rendered, the same list the workflow's source-only step runs (one source, no drift)
+    expect(SOURCE_ONLY_STAGES).toEqual(['freshness', 'spec', 'source']);
+    expect(out[0]!.detail).toBe(
+      `rendered checks for Compose are not in this version of izzy-ds (its kit has no IzzyDsPreviewTester.kt); npx izzy-ds@${kitVersion()} check --platform android --stage freshness spec source checks the rest`,
+    );
+    expect(f.calls).toEqual([]); // Gradle never started
+  });
+
+  it('the same answer in CI and at the nightly tier', async () => {
+    for (const [env, tier] of [[CI, 'pr'], [LOCAL, 'nightly'], [CI, 'nightly']] as const) {
+      const root = project({ kitTests: false });
+      const f = fakeRunner(root, {});
+      const out = await runAndroidRendered(ctx(root, { tier }), { run: f.run, env, kitShips: never });
+      expect(out.map((u) => [u.unit, u.outcome, u.requires])).toEqual([[JVM_UNIT, 'not-run', undefined]]);
+      expect(f.calls).toEqual([]);
+    }
+  });
+
+  it('this izzy-ds ships the tester and the project copy is older: the update command is named', async () => {
+    const root = project({ kitTests: false });
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, kitShips: always });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ unit: JVM_UNIT, outcome: 'not-run' });
+    expect(out[0]!.requires).toBeUndefined();
+    expect(out[0]!.detail).toMatch(/ update\b/);
+    expect(out[0]!.detail).toContain('IzzyDsPreviewTester.kt');
+    expect(out[0]!.detail).not.toContain('not in this version');
+    expect(f.calls).toEqual([]);
+  });
+
+  it("the emulator's test class missing: in CI one not-run, before Gradle; locally the JVM run still goes", async () => {
+    const root = project({ kitTests: 'tester' });
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, kitShips: never });
+    expect(out.map((u) => [u.unit, u.outcome, u.requires])).toEqual([[JVM_UNIT, 'not-run', undefined]]);
+    expect(out[0]!.detail).toContain('IzzyDsGalleryA11yTest.kt');
+    expect(f.calls).toEqual([]);
+    const local = project({ kitTests: 'tester' });
+    const g = fakeRunner(local, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+    await runAndroidRendered(ctx(local), { run: g.run, env: LOCAL, runId: 'r1', kitShips: never });
+    expect(g.calls.some((c) => c.args.some((a) => a.includes(':compareRoborazzi')))).toBe(true);
+  });
+
+  it("izzy-ds's own file list can't be read: the not-run says so, never a crash", async () => {
+    const root = project({ kitTests: false });
+    const f = fakeRunner(root, {});
+    const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, kitShips: async () => { throw new Error('manifest unreadable'); } });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ unit: JVM_UNIT, outcome: 'not-run' });
+    expect(out[0]!.detail).toContain('manifest unreadable');
+    expect(f.calls).toEqual([]);
+  });
+
+  it('both sources present: nothing changes, the run goes on', async () => {
+    const root = project();
+    const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+    await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1', kitShips: never });
+    expect(f.calls.length).toBeGreaterThan(0);
+  });
+});
 
 describe('runAndroidRendered', () => {
   it('edit tier returns [] and runs nothing', async () => {

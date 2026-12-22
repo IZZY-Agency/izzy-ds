@@ -156,19 +156,19 @@ describe('iosAdapter', () => {
 
 // review codex-1 R06: the package root is the one the trust store resolved (its third argument), never the running CLI's
 describe('iosTrustExecutables', () => {
-  it('names the pinned SwiftLint, the checker and the rules it reads, each with its digest', async () => {
+  it('names the pinned SwiftLint, the checker and the rules it reads, each with its digest; SwiftLint and the checker are what a launch starts', async () => {
     const pkg = pkgRoot({});
     const root = tempDir('ios-trust-root-');
     expect(await iosTrustExecutables(root, iosConfig(), pkg.root)).toEqual([
-      { path: path.join(root, ...SWIFTLINT_BIN.split('/')), expected: `sha256:${SWIFTLINT_SHA256}` },
-      { path: path.join(pkg.root, 'native-dist/ios/izzy-ds-swift-check'), expected: pkg.checker },
+      { path: path.join(root, ...SWIFTLINT_BIN.split('/')), expected: `sha256:${SWIFTLINT_SHA256}`, starts: true },
+      { path: path.join(pkg.root, 'native-dist/ios/izzy-ds-swift-check'), expected: pkg.checker, starts: true },
       { path: path.join(pkg.root, 'native-dist/ios/rules.json'), expected: pkg.rules },
     ]);
   });
 
   it('names only SwiftLint when the manifest lacks the checker or its rules, or there is none (a dev checkout)', async () => {
     const root = tempDir('ios-trust-root-');
-    const swiftlint = [{ path: path.join(root, ...SWIFTLINT_BIN.split('/')), expected: `sha256:${SWIFTLINT_SHA256}` }];
+    const swiftlint = [{ path: path.join(root, ...SWIFTLINT_BIN.split('/')), expected: `sha256:${SWIFTLINT_SHA256}`, starts: true }];
     expect(await iosTrustExecutables(root, iosConfig(), pkgRoot({ 'native-dist/ios/izzy-ds-swift-check': '' }).root)).toEqual(swiftlint);
     expect(await iosTrustExecutables(root, iosConfig(), pkgRoot({ 'native-dist/ios/rules.json': '' }).root)).toEqual(swiftlint);
     expect(await iosTrustExecutables(root, iosConfig(), pkgRoot(null).root)).toEqual(swiftlint);

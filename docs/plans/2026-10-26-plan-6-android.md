@@ -121,7 +121,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   - Lint runs with `-Pizzyds.lint=true` (the kit forces `lint.baseline = null`) and `-Pandroid.experimental.lint.defaultBaselineConvention=false`.
   - A `LintBaseline` issue in the Lint report is an `error`.
 - Neither tool can ignore inline suppressions, so the adapter reports every marker itself.
-- Suppression reasons: none of detekt, Lint, Kotlin or Android XML has a native reason syntax, so a reason is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML. It goes on the same line or on the line directly above.
+- Suppression reasons: none of detekt, Lint, Kotlin or Android XML has a native reason syntax, so a reason is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML. It goes on a line of its own directly above the marker (2026-12-21: not on the marker's line; see Task 6).
 
 ### Rendered units
 - Ids come only from Plan 2's `renderedUnitId('android', component, state, config, check)`, with `check` either `screenshot` or `a11y`.
@@ -692,6 +692,8 @@ The matrix is generated in the home over the theme's brands. Each app narrows it
 
   Android Studio applies no brand or high-contrast override, so it shows those previews in the default theme. The kit tester applies the bridge.
 
+  > **2026-12-15 (issue #105, M03):** when the brand or appearance Studio shows (the default brand; DsTheme's `dsSystemAppearance()` for the preview's `uiMode`) is not the group's, the group says what Studio shows: `group = "izzy/high-contrast (Studio: izzy/light)"`, `group = "beta/dark (Studio: izzy/dark)"`. A one-brand set without high contrast keeps its file byte for byte. `name` is unchanged; nothing reads the group.
+
 - [ ] **Step 1: Write the failing tests**
 
 `material.test.ts`. Typography tokens:
@@ -894,7 +896,8 @@ export function tokenUsageInSource(src: string, index: Map<string, RegistryToken
   - `ids.kotlin` = `['IzzyDs','DsTokenUse','DsRawValue','DsHardcodedText','DsUnparsableSource','all']`, plus, when `composeRules` is on, `Compose` and every `COMPOSE_RULES_IDS` entry. `Compose:<Id>` and `compose-rules:<Id>` normalise to `<Id>`, and `Compose` alone names the whole pack;
   - `ids.lint` = `['HardcodedText','AndroidLintHardcodedText','all']`, plus every `COMPOSE_LINTS_IDS` entry when `composeLints` is on.
   > **2026-12-15 (review codex-1 of PR #123): the spellings the engines accept.** Both detekt engines (1.23.8 `internal/Suppressions.kt`, 2.0.0-alpha.6 `suppressors/Suppressions.kt`) accept, for a kit rule `R`: `R`, `ALL`, `all`, `All` (exactly those three cases), `IzzyDs`, `IzzyDs.R`, `IzzyDs:R`, each after removing every `detekt.`/`detekt:` in any case anywhere in the argument, and after removing quotes (so `"""R"""` counts). `ids.kotlin` therefore also holds `ALL` and `All`, and the scanner strips `detekt[.:]` case-insensitively anywhere before matching. They differ at element level: 1.23.8 stops before the file's own annotations and reads only the first `@Suppress` entry of an element, while 2.0.0-alpha.6 reads every entry and the file too. `kitFileSuppressions(src)` returns the kit ids that `@file:` markers name, which the stage uses for a file missing from the engine's list. Each spelling is proven at file and element level on both real engines in `detekt.real.test.ts`.
-- The reason (Global Constraints) is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML, on the same line or the line directly above.
+- The reason (Global Constraints) is `// izzy-ds: <reason>` in Kotlin, or `<!-- izzy-ds: <reason> -->` in XML, on a line of its own directly above the marker.
+  > **2026-12-21 (registration; review of PR #92, A16):** the same line no longer gives a reason. A trailing `// izzy-ds:` on the marker's line would give it to every marker on that line, so the code accepts only a comment line alone directly above: in Kotlin a line that starts with `// izzy-ds:`, in XML a single-line comment node above the element's start tag. A closing-line comment of a multiline annotation gives none.
 - Each marker becomes `{ rule: 'android/inline-suppression', scope: 'android', stage: 'source', file, line, message: '<marker> suppresses <ids>', snippet: <marker>, suppression: { marker, reason } }`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1004,6 +1007,8 @@ export function androidToolVersions(root: string, deps?: { env?: NodeJS.ProcessE
 - `roborazzi`, `robolectric`, `accessibility-test-framework`, `composable-preview-scanner`, `kotlin` and `android-gradle-plugin-api`, from `.izzy-ds/android/gradle/libs.versions.toml`, each or `null`;
 - `compose-rules`, `compose-rules-2` and `compose-lint-checks`, only when enabled.
 
+> **2026-12-15 (Task 11, real run; ruling):** `gradle` is gone from `androidToolVersions` and from `compat.json`. It was the project's own wrapper version, compared exactly, so right after `init` every check of an app not on exactly 9.7.1 (or without a wrapper) stopped at `android:compat:gradle`, the edit tier too, which starts no Gradle. The install accepts every Android Gradle plugin from 9.2.0 and never touches the wrapper; a Gradle that can't build the kit fails the Lint and rendered units through Gradle itself. Every key left describes the kit's own tools or copied files (the fetched JARs, `.izzy-ds/android/gradle/libs.versions.toml`) or the JDK the detekt launch runs on, never a version the project chose. Nothing else read `compat.json`'s `gradle`. The rendered result cache digests the tool versions, but Android's closures are unresolved (`dependencies` is `null`), so its rendered units are never cached: when Android gains closures, its digest must take the wrapper's `gradle-wrapper.properties` as an input, so that a Gradle change still invalidates cached results.
+
 - [ ] **Step 1: Write the failing tests**
 
 - `ANDROID_EXTERNAL_TOOLS` has 6 entries, and the v2 `detekt-cli` entry has `sha256 === 'sha256:d46ca62ea4d62769b5d5c3ba94d49fa9b80ba11c7dba74ddb6df7fcc2c19c5fd'`.
@@ -1018,6 +1023,7 @@ export function androidToolVersions(root: string, deps?: { env?: NodeJS.ProcessE
   - stderr `openjdk version "21.0.5" 2024-10-15` → `{ major: 21 }`, with `bin` an absolute path;
   - `"25.0.1"` → a problem matching `/21.*9772/`.
 - `androidToolVersions(root, { env: { IZZY_DS_CACHE_DIR: <empty temp dir> }, run: <stub runner where java is missing> })`, on a fixture with a kit catalog and a Gradle 9.7.1 wrapper properties file under `gradleRoot`, deep-equals `{ java: null, detekt: null, 'detekt-2': null, gradle: '9.7.1', roborazzi: '1.77.0', robolectric: '4.17', 'accessibility-test-framework': '4.1.1', 'composable-preview-scanner': '0.9.3', kotlin: '2.4.21', 'android-gradle-plugin-api': '9.4.1' }`. Without the wrapper file, `gradle` is `null`.
+  > **2026-12-15 (Task 11):** no `gradle` key any more (see the note above): the test deep-equals the object without it, and a 9.5.0 wrapper, a 9.7.1 one or none give no `gradle` key.
 - `test/cli/tools.test.ts`: `izzy-ds tools fetch ios` exits 2 naming the supported platforms; `tools fetch android` with an injected fake fetch prints 2 lines (no optional packs).
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1358,6 +1364,8 @@ git commit -m "feat(android): scan colours, dimensions, literals and tool baseli
 ### Task 11: Install steps, kit catalog, compat entries and adapter registration
 
 > **2026-12-08 (from Task 9, review 1 of PR #113):** the rendered stage no longer reads the module's build file. With the kit installed (`.izzy-ds/android/settings.gradle.kts`) it runs Gradle, and a run that writes no run record (`module.json`) is an `error` at every tier the stage runs, `pr` included. Its hint: "may not apply agency.izzy.ds.android, or the installed kit is older than the CLI". So registration and install must never leave a project with the kit installed and the plugin not applied to `platforms.android.options.module` without telling the developer: either apply the plugin in the same step, or say that the `pr` check will error until it is applied. `gradleLaunch` is async and takes the repository root (`await gradleLaunch(gradleDir, platform, root)`).
+
+> **2026-12-15 (registration, real run):** `toolVersions` returns only keys `compat.json` pins (a test holds every returned key to the shipped file), and no longer the project's Gradle wrapper version (ruling; see the dated note under Task 7). Detection claims only a Compose app: a module that applies `com.android.application` and the Compose compiler plugin (or `buildFeatures.compose`), read by tokens; React Native, Flutter and Capacitor apps are not claimed. Lint issues in the generated tokens and under `.izzy-ds/` are left out, as the source stage leaves those folders out.
 
 **Files:**
 - Create: `src/adapters/android/kit-catalog.ts`, `src/adapters/android/install.ts`, `src/adapters/android/workflow.ts`, `src/adapters/android/trust.ts`, `src/adapters/android/index.ts`
@@ -2378,6 +2386,8 @@ git commit -m "feat(example-android): add the five components, their previews an
 ```
 
 ### Task 22: Kit JVM preview tester
+
+> **2026-12-22 (Task 11's shared step, the owner's ruling):** until the tester ships, the rendered stage of a Compose app is one blocking not-run (`android:rendered:jvm`), so a plain `check` exits 1 and the readers' texts say that done means `npx izzy-ds check --stage freshness spec source`. This task removes that Compose exception in the same commit as the texts: `skills/izzy-ds/SKILL.md` (the opening paragraph), `skills/izzy-ds/playbooks/init.md`, `adopt.md` and `new-component.md` (its **In a Jetpack Compose app** and the Compose sentence under the definition of done), `templates/agents/agents-block.md` (the same sentence under its done list), the plugin's copy (`npm run sync:plugin-skill`), and the Compose rule and `COMPOSE_DONE` test in `test/repo/skill.test.ts`.
 
 > **2026-12-08 (review of PR #112):** the tester ships with this task, and from then an unfiltered `testDebugUnitTest -Pizzyds.run=<id>` on the kit's fixture must pass (its tests filter to their own class today, because the tester does not exist yet). Preview tests and the tester exist only in a JVM run (Task 17's note). Robolectric 4.17 has no `getActivityInfo(ComponentName, ComponentInfoFlags)`, so the gallery activity calls the `Int` overload; keep it, the tester runs that activity.
 

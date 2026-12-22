@@ -9,8 +9,9 @@ import org.junit.Before
 
 /**
  * Real Gradle builds of the fixtures under src/test/fixtures (test inputs), through TestKit with the kit on the plugin
- * classpath. They need the Android SDK; without ANDROID_HOME every test is skipped with that reason. Where the runs
- * live and how they are cleaned up: the comment on `tasks.test` in build.gradle.kts.
+ * classpath. They need the Android SDK with the platform the fixtures compile against; without ANDROID_HOME, or without
+ * that platform in it, every test is skipped with that reason (review F12). Where the runs live and how they are cleaned
+ * up: the comment on `tasks.test` in build.gradle.kts.
  */
 abstract class KitFixtureTest {
     protected val fixtures = File(System.getProperty("izzyds.kitTest.fixtures"))
@@ -21,6 +22,16 @@ abstract class KitFixtureTest {
     fun needsAndroidSdk() {
         val sdk = System.getenv("ANDROID_HOME")?.takeIf { it.isNotEmpty() }
         assumeTrue("ANDROID_HOME is not set: the kit's fixture builds need the Android SDK", sdk != null && File(sdk).isDirectory)
+        // AGP names the platform of compileSdk 37 android-37.0 (an older SDK android-37); without it, AGP would try to
+        // install it during the build and fail there
+        val platform = File(sdk, "platforms").listFiles().orEmpty().any {
+            (it.name == "android-$COMPILE_SDK" || it.name.startsWith("android-$COMPILE_SDK.")) && File(it, "android.jar").isFile
+        }
+        assumeTrue(
+            "the Android SDK at ANDROID_HOME has no platform $COMPILE_SDK (platforms/android-$COMPILE_SDK.0 with android.jar), which the " +
+                "kit's fixture builds compile against: install it with sdkmanager \"platforms;android-$COMPILE_SDK.0\"",
+            platform,
+        )
     }
 
     // A fresh copy of the fixture and of tokens/ under build/fixture-runs/<case>/, so the builds write nothing here.
@@ -75,6 +86,8 @@ abstract class KitFixtureTest {
             .associate { it.substringBefore('=') to it.substringAfter('=') }
 
     protected companion object {
+        /** The compileSdk of every fixture under src/test/fixtures and of the modules the tests write. */
+        const val COMPILE_SDK = 37
         const val SEEN_TEST = "agency.izzy.ds.fixture.SeenPropertiesTest"
         const val EMULATOR_RUN = "-Pandroid.testInstrumentationRunnerArguments.izzyds.run"
 

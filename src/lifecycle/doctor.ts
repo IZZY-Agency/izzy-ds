@@ -35,6 +35,7 @@ import { assertPackageDir } from './detect.js';
 import { printedWord } from './shell.js';
 import { HOOK_HOST_MAX, izzyHookListing, kitHookState, TOO_LARGE, type HookAgent } from './wire/hooks.js';
 import type { AgentId } from './plan/types.js';
+import { groupTrustReasons } from './trust/group.js';
 import { KIT_CHANGED, verifyTrust } from './trust/store.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock } from './wire/product-facts.js';
 
@@ -435,7 +436,13 @@ async function trustArea(root: string, env: NodeJS.ProcessEnv, cli: string, pack
   // checkout-relative labels (review 1 D16): verifyTrust names the checkout and its files by their absolute real paths
   const realRoot = await realpath(root).catch(() => root);
   const relabel = (t: string) => t.split(`${realRoot}${path.sep}`).join('').split(realRoot).join('this repo');
-  const reasons = status.reasons.length > 0 ? status.reasons.map(relabel) : ['this repo is not trusted on this machine'];
+  // more than 10 of one kind under one folder are one line, naming the command that lists each (group.ts); what a launch
+  // starts now stays on its own line. The command follows `run`, so the CLI prints it for the reader's folder as it does
+  // the trust command on the same line (review 2 S2)
+  const each = groupTrustReasons(status.reasons, new Set(status.starts));
+  const folded = new Set(each.lines.filter((l) => !status.reasons.includes(l)));
+  const listed = each.lines.map((l) => (folded.has(l) ? `${l} (to list each, run ${cli} trust --status --all)` : l));
+  const reasons = listed.length > 0 ? listed.map(relabel) : ['this repo is not trusted on this machine'];
   // the installed kit changed: trust's own line about where the change came from, before the advice to run it
   if (status.kitChanged === true) return reasons.map((r) => item('trust', 'problem', `${r}. ${KIT_CHANGED} Then, ${advice}`));
   return reasons.map((r) => item('trust', 'problem', `${r}; ${advice}`));
