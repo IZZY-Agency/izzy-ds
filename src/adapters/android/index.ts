@@ -60,6 +60,8 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
     return out;
   },
   // spec §7.1: Kotlin import closures aren't resolved in v1, so every Android file's closure is unknown
+  // and its rendered results are never cached. Before this returns closures: a cached finding would name pictures a later
+  // run has cleared (rendered.ts, PUBLISHED_DIR)
   dependencies: async () => null,
   scan: (root) => scanAndroid(root),
   installSteps: (ctx) => androidInstallSteps(ctx),

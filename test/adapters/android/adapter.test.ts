@@ -49,6 +49,8 @@ describe('the android adapter', () => {
     expect(adapters.find((a) => a.platform === 'web')!.sourceReadsTranslations).toBeUndefined();
   });
 
+  // so none of its rendered results is cached (test/check/rendered.test.ts, "dependencies null"), and no replayed finding
+  // names a picture that is gone (review 2, item 3)
   it('resolves no import closures (dependencies is null)', async () => {
     expect(await androidAdapter.dependencies({} as never, ['android/app/src/main/kotlin/A.kt'])).toBeNull();
   });
