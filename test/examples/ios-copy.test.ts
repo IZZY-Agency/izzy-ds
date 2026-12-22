@@ -77,8 +77,21 @@ describe('the iOS example copy', () => {
     for (const n of NUMS) {
       const entry = entries.find((e) => new RegExp(`^\\s*num: ${Number(n)},`).test(e));
       expect(entry, n).toBeDefined();
-      for (const l of LOCALES) expect(entry, `${n} ${l}`).toContain(`"${links[`service.${n}`]![l]}"`);
+      const page = /page: SitePage\(en: "([^"]*)", fr: "([^"]*)"\)/.exec(entry!);
+      expect({ en: page?.[1], fr: page?.[2] }, n).toEqual(links[`service.${n}`]);
     }
+  });
+
+  it('opens the French page for French and the English one otherwise, for the contact page and every service', () => {
+    const swift = (file: string) => readFileSync(path.join(IOS, 'IzzyExample/Support', file), 'utf8');
+    const french = 'let french = Bundle.main.preferredLocalizations.first == "fr"';
+    const contact = swift('ContactPage.swift');
+    expect(contact).toContain(french);
+    const urls = /URL\(string: french \? "([^"]*)" : "([^"]*)"\)/.exec(contact);
+    expect({ fr: urls?.[1], en: urls?.[2] }).toEqual(sources().links.cta);
+    const page = swift('SitePage.swift');
+    expect(page).toContain(french);
+    expect(page).toContain('URL(string: french ? fr : en)');
   });
 
   it('has en and fr translated units for every key', () => {
@@ -111,7 +124,7 @@ describe('the iOS example copy', () => {
         }
       }
     }
-    // A service's page, built as the web card builds it (web/src/i18n/t.ts serviceHref) from the site's own slug.
+    // A service's page, built as the web card builds it (serviceHref in this repository's examples/izzy/web/src/i18n/t.ts) from the site's own slug.
     for (const n of NUMS) {
       for (const l of LOCALES) {
         const items = doc(`src/content/services/${l}.json`) as { num: string; slug: string }[];
