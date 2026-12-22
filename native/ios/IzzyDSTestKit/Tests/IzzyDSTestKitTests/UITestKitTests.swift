@@ -114,16 +114,39 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
 // WCAG 1.4.3 exempts an inactive control from the contrast minimum, as axe does on the web.
 @Suite struct DisabledControls {
     @Test func aDisabledControlsContrastIssueIsDropped() {
-        #expect(!reportsAuditIssue(.contrast, elementEnabled: false))
+        #expect(!reportsAuditIssue(.contrast, elementEnabled: false, elementType: .button))
     }
 
     @Test func anEnabledControlsContrastIssueIsKept() {
-        #expect(reportsAuditIssue(.contrast, elementEnabled: true))
+        #expect(reportsAuditIssue(.contrast, elementEnabled: true, elementType: .button))
     }
 
     @Test(arguments: [XCUIAccessibilityAuditType.textClipped, .dynamicType, .hitRegion, .sufficientElementDescription])
     func aDisabledControlsOtherIssuesAreKept(type: XCUIAccessibilityAuditType) {
-        #expect(reportsAuditIssue(type, elementEnabled: false))
+        #expect(reportsAuditIssue(type, elementEnabled: false, elementType: .button))
+    }
+}
+
+// A one-line text-entry element is a line whose content scrolls: Apple's "Text of this SwiftUI.UIKitTextField may be
+// clipped at larger Dynamic Type sizes" (Xcode 27.0, iOS 27.0) reports what such a field is, so it is dropped there.
+@Suite struct TextEntryElements {
+    @Test(arguments: [XCUIElement.ElementType.textField, .secureTextField, .searchField])
+    func aTextEntryElementsTextClippedIssueIsDropped(type: XCUIElement.ElementType) {
+        #expect(!reportsAuditIssue(.textClipped, elementEnabled: true, elementType: type))
+    }
+
+    @Test(arguments: [XCUIAccessibilityAuditType.contrast, .dynamicType, .hitRegion, .sufficientElementDescription, .trait])
+    func aTextEntryElementsOtherIssuesAreKept(type: XCUIAccessibilityAuditType) {
+        #expect(reportsAuditIssue(type, elementEnabled: true, elementType: .textField))
+    }
+
+    @Test(arguments: [XCUIElement.ElementType.staticText, .button, .textView, .other])
+    func anotherElementsTextClippedIssueIsKept(type: XCUIElement.ElementType) {
+        #expect(reportsAuditIssue(.textClipped, elementEnabled: true, elementType: type))
+    }
+
+    @Test func anUnreadableElementsTextClippedIssueIsKept() {
+        #expect(reportsAuditIssue(.textClipped, elementEnabled: true, elementType: nil))
     }
 }
 
