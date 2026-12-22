@@ -22,7 +22,7 @@ public enum IzzyDSPlanRunner {
         try report.write(to: path)
         for unit in units {
             report.units.append(UnitReport(id: unit.id, status: "error", detail: "the runner stopped during this unit",
-                                           audits: [], issues: [], snapshot: "skipped"))
+                                           audits: [], issues: [], snapshot: "skipped", launches: 0))
             try report.write(to: path)
             report.units[report.units.count - 1] = running(unit)
             try report.write(to: path)
@@ -32,19 +32,16 @@ public enum IzzyDSPlanRunner {
     @MainActor
     static func runUnit(_ unit: RunUnit, app: XCUIApplication, plan: RunPlan, record: SnapshotRecord) -> UnitReport {
         let types = auditTypes(expectedCanvas: unit.expectedCanvas)
-        func failed(_ detail: String, _ issues: [Issue] = [], audits: [String] = []) -> UnitReport {
-            UnitReport(id: unit.id, status: "error", detail: detail, audits: audits, issues: issues, snapshot: "skipped")
+        func failed(_ detail: String, _ issues: [Issue] = [], audits: [String] = [], launches: Int = 1) -> UnitReport {
+            UnitReport(id: unit.id, status: "error", detail: detail, audits: audits, issues: issues, snapshot: "skipped", launches: launches)
         }
         // Checked before launch: a unit must open its own state, as its own receipt says.
         if let problem = expectedCanvasProblem(unit) ?? launchArgumentProblem(unit) {
-            return failed(problem)
+            return failed(problem, launches: 0)
         }
-        app.launchArguments = unit.launchArguments
-        app.launch()
         defer { app.terminate() }
-
         let got: String
-        switch awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app) }) {
+        switch launch(unit, app: app) {
         case .shown(let identifier): got = identifier
         case .unusable(let detail): return failed(detail)
         }
@@ -82,15 +79,40 @@ public enum IzzyDSPlanRunner {
 
         var outcome: SnapshotOutcome?
         if plan.snapshot.compare {
-            // The screenshot must still be of this canvas, in front, alone.
-            let now = canvasPresence(app)
-            if let problem = canvasPresenceProblem(foreground: now.foreground, matches: now.matches) ?? (now.matches.first == got ? nil : "the canvas changed to \(now.matches.first ?? "none")") {
-                return failed("gallery canvas not usable before the screenshot: \(problem)", issues, audits: audit.audits)
+            let first: UIImage
+            switch screenshot(of: got, app: app) {
+            case .image(let image): first = image
+            case .unusable(let detail): return failed(detail, issues, audits: audit.audits)
             }
-            let canvas = app.descendants(matching: .any).matching(identifier: got).firstMatch
-            outcome = snapshotStep(canvas, unit: unit, plan: plan, record: record)
+            // The audits judged the first launch; a further one only draws the same canvas again.
+            outcome = snapshotStep(first, unit: unit, plan: plan, record: record, unitIsClean: issues.isEmpty) {
+                app.terminate()
+                switch launch(unit, app: app) {
+                case .shown: return screenshot(of: got, app: app)
+                case .unusable(let detail): return .unusable(detail)
+                }
+            }
         }
         return unitReport(id: unit.id, audits: audit.audits, issues: issues, snapshot: outcome)
+    }
+
+    /// Launches the app at the unit's state and waits for its canvas.
+    @MainActor
+    private static func launch(_ unit: RunUnit, app: XCUIApplication) -> CanvasArrival {
+        app.launchArguments = unit.launchArguments
+        app.launch()
+        return awaitCanvas(expected: unit.expectedCanvas, probe: { canvasPresence(app) })
+    }
+
+    /// The screenshot of the canvas `identifier`, which must still be there, in front, alone.
+    @MainActor
+    private static func screenshot(of identifier: String, app: XCUIApplication) -> LaunchedImage {
+        let now = canvasPresence(app)
+        if let problem = canvasPresenceProblem(foreground: now.foreground, matches: now.matches)
+            ?? (now.matches.first == identifier ? nil : "the canvas changed to \(now.matches.first ?? "none")") {
+            return .unusable("gallery canvas not usable before the screenshot: \(problem)")
+        }
+        return .image(app.descendants(matching: .any).matching(identifier: identifier).firstMatch.screenshot().image)
     }
 
     /// Whether the app is in front, and the identifiers of every element that carries a canvas identifier,

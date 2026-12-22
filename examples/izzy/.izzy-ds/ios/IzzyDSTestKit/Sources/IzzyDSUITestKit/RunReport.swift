@@ -37,14 +37,19 @@ public struct UnitReport: Codable, Sendable, Equatable {
     public let issues: [Issue]
     /// `compared`, `recorded` or `skipped`. Snapshot problems are issues whose rule starts with `ios/snapshot-`.
     public let snapshot: String
+    /// How many times the app was launched for this unit: 1 for a comparison that matched (or missed) at once, up to 5
+    /// when the state is drawn a hair apart from launch to launch (`settledSnapshot`), at least 2 for a recording;
+    /// 0 when the unit was never launched, or the runner stopped during it.
+    public let launches: Int
 
-    public init(id: String, status: String, detail: String?, audits: [String], issues: [Issue], snapshot: String) {
+    public init(id: String, status: String, detail: String?, audits: [String], issues: [Issue], snapshot: String, launches: Int) {
         self.id = id
         self.status = status
         self.detail = detail
         self.audits = audits
         self.issues = issues
         self.snapshot = snapshot
+        self.launches = launches
     }
 }
 

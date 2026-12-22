@@ -238,9 +238,11 @@ private struct Row {
         let report = unitReport(id: "u", audits: ["contrast"], issues: [audit],
                                 snapshot: SnapshotOutcome(snapshot: "skipped", issue: nil, error: "test input: reference could not be recorded"))
         #expect(report == UnitReport(id: "u", status: "error", detail: "test input: reference could not be recorded",
-                                     audits: ["contrast"], issues: [audit], snapshot: "skipped"))
+                                     audits: ["contrast"], issues: [audit], snapshot: "skipped", launches: 1))
         let clean = unitReport(id: "u", audits: ["contrast"], issues: [], snapshot: SnapshotOutcome(snapshot: "compared", issue: nil))
-        #expect(clean.status == "ran" && clean.detail == nil && clean.snapshot == "compared")
+        #expect(clean.status == "ran" && clean.detail == nil && clean.snapshot == "compared" && clean.launches == 1)
+        let third = unitReport(id: "u", audits: ["contrast"], issues: [], snapshot: SnapshotOutcome(snapshot: "compared", issue: nil, launches: 3))
+        #expect(third.launches == 3)
         #expect(unitReport(id: "u", audits: [], issues: [], snapshot: nil).snapshot == "skipped")
     }
 

@@ -29,7 +29,8 @@ describe('the iOS kit files in the example', () => {
   it('holds the test kit as the kit has it', () => {
     expect(existsSync(COPY)).toBe(true);
     const copied = files(COPY);
-    expect(copied).toContain('Package.swift');
+    // every file of the kit, too: a kit file added later is not in an older copy
+    expect(copied).toEqual(files(KIT));
     for (const f of copied) expect(digest(path.join(COPY, f)), f).toBe(digest(path.join(KIT, f)));
   });
 

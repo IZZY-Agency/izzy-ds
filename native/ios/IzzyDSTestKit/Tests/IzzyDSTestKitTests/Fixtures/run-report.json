@@ -23,6 +23,7 @@
           "rule" : "ios/a11y-contrast"
         }
       ],
+      "launches" : 1,
       "snapshot" : "compared",
       "status" : "ran"
     },
@@ -35,6 +36,7 @@
       "issues" : [
 
       ],
+      "launches" : 1,
       "snapshot" : "skipped",
       "status" : "error"
     }

@@ -47,6 +47,18 @@ function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
   return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render };
 }
 
+// The runner launches a state again when its picture misses the reference by a hair, and records only what two launches
+// agree on (SnapshotLaunches.swift): a unit that took more launches than the usual one or two says so.
+const RECORD_AGAIN = 'the reference may show the less common rendering; record it again';
+function comparedDetail(launches: number, matched: boolean): string | undefined {
+  if (launches <= 1) return undefined;
+  if (!matched) return `compared on ${launches} launches`; // the finding's message says the rest
+  return `matched on launch ${launches}${launches >= 3 ? `; ${RECORD_AGAIN}` : ''}`;
+}
+const recordedDetail = (launches: number) => (launches <= 2
+  ? 'snapshot recorded; run again to compare'
+  : `snapshot recorded: ${launches} launches drew it a hair apart, and the rendering seen most often was written; run again to compare`);
+
 function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitResult[] {
   const bad = r.issues.find((i) => !RULE.test(i.rule));
   if (bad !== undefined) return bothError(u, `the runner reported an issue with rule ${JSON.stringify(bad.rule)}, which is not an ios/ rule`);
@@ -64,9 +76,9 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
       : { ...renderedError(id, `the plan asked not to compare snapshots, but the runner says ${r.snapshot}`), requires: 'ci-environment' };
   } else if (r.snapshot === 'compared' && ctx.record !== 'all') {
     // `all` records every reference without comparing (Task 7), so a comparison under it is a contradiction
-    snap = result(id, snaps.length > 0 ? 'fail' : 'pass', snaps);
+    snap = result(id, snaps.length > 0 ? 'fail' : 'pass', snaps, comparedDetail(r.launches, snaps.length === 0));
   } else if (r.snapshot === 'recorded' && snaps.length === 0 && ctx.record !== 'never') {
-    snap = result(id, 'not-run', [], 'snapshot recorded; run again to compare');
+    snap = result(id, 'not-run', [], recordedDetail(r.launches));
   } else if (r.snapshot !== 'skipped' && (r.snapshot === 'compared' || ctx.record === 'never')) {
     snap = renderedError(id, `the plan's recording mode is ${ctx.record}, but the runner says ${r.snapshot}`);
   } else {

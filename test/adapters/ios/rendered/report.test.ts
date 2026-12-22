@@ -13,7 +13,7 @@ const planned = (state: string, config = DEFAULT): PlannedUnit => ({ id: rendere
 const CTX: ReportContext = { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' } };
 // test input: report entries shaped as the Swift runner writes them (Fixtures/run-report.json)
 const ran = (u: PlannedUnit, over: Partial<UnitReport> = {}): UnitReport => ({
-  id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', ...over,
+  id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', launches: 1, ...over,
 });
 const report = (...units: UnitReport[]): RunReport => ({ version: 1, units });
 const byId = (results: ReturnType<typeof reportToResults>) => new Map(results.map((r) => [r.unit, r]));
@@ -91,6 +91,29 @@ describe('reportToResults', () => {
       unit: snap, scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], requires: 'ci-environment',
       detail: 'snapshots compare only on Xcode 27.0 with iPhone 17 iOS 27.0; this machine has Xcode 27.1',
     });
+  });
+
+  // the relaunch rule: a state iOS draws a hair apart from launch to launch says how many launches its picture took
+  it('a comparison says the launches it took when that is more than one, and from three on what to do about it', () => {
+    const at = (launches: number) => byId(reportToResults([u], report(ran(u, { launches })), null, CTX)).get(snap)!;
+    expect(at(1)).toEqual({ unit: snap, scope: 'ios', stage: 'rendered', outcome: 'pass', findings: [] });
+    expect([at(2).outcome, at(2).detail]).toEqual(['pass', 'matched on launch 2']);
+    for (const n of [3, 5]) {
+      expect([at(n).outcome, at(n).detail]).toEqual(['pass', `matched on launch ${n}; the reference may show the less common rendering; record it again`]);
+    }
+  });
+
+  it('a failed comparison keeps its finding and says the launches it took', () => {
+    const issues = [{ rule: 'ios/snapshot-mismatch', message: 'test input: no full match in 5 launches', element: 'snapshot' }];
+    const r = byId(reportToResults([u], report(ran(u, { launches: 5, issues })), null, CTX));
+    expect([r.get(snap)!.outcome, r.get(snap)!.detail, r.get(snap)!.findings.length]).toEqual(['fail', 'compared on 5 launches', 1]);
+    expect(r.get(u.id)!.detail).toBeUndefined();
+  });
+
+  it('a recording names the state whose launches differed', () => {
+    const at = (launches: number) => byId(reportToResults([u], report(ran(u, { snapshot: 'recorded', launches })), null, { ...CTX, record: 'all' })).get(snap)!;
+    expect(at(2).detail).toBe('snapshot recorded; run again to compare');
+    expect([at(5).outcome, at(5).detail]).toEqual(['not-run', 'snapshot recorded: 5 launches drew it a hair apart, and the rendering seen most often was written; run again to compare']);
   });
 
   it('a snapshot answer that contradicts the plan is error, never a pass', () => {

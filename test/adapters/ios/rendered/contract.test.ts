@@ -39,17 +39,20 @@ describe('the run plan and report contract', () => {
 
   it('runReportSchema parses the runner’s report fixture', () => {
     const report = runReportSchema.parse(JSON.parse(readFileSync(`${FIXTURES}/run-report.json`, 'utf8')));
-    expect(report.units.map((u) => [u.status, u.snapshot, u.audits.length])).toEqual([['ran', 'compared', 7], ['error', 'skipped', 0]]);
+    expect(report.units.map((u) => [u.status, u.snapshot, u.audits.length, u.launches])).toEqual([['ran', 'compared', 7, 1], ['error', 'skipped', 0, 1]]);
     expect(report.units[1]!.detail).toMatch(/^gallery config not applied/);
   });
 
-  it('runReportSchema is strict: an unknown key, a wrong status or a missing audits list does not parse', () => {
-    const good = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [], snapshot: 'skipped' }] };
+  it('runReportSchema is strict: an unknown key, a wrong status, a missing audits list or launch count does not parse', () => {
+    const good = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [], snapshot: 'skipped', launches: 1 }] };
     expect(runReportSchema.safeParse(good).success).toBe(true);
     expect(runReportSchema.safeParse({ ...good, extra: 1 }).success).toBe(false);
     expect(runReportSchema.safeParse({ version: 2, units: [] }).success).toBe(false);
     expect(runReportSchema.safeParse({ version: 1, units: [{ ...good.units[0], status: 'passed' }] }).success).toBe(false);
     const { audits: _a, ...noAudits } = good.units[0]!;
     expect(runReportSchema.safeParse({ version: 1, units: [noAudits] }).success).toBe(false);
+    const { launches: _l, ...noLaunches } = good.units[0]!;
+    expect(runReportSchema.safeParse({ version: 1, units: [noLaunches] }).success).toBe(false);
+    for (const launches of [-1, 1.5, '1']) expect(runReportSchema.safeParse({ version: 1, units: [{ ...good.units[0], launches }] }).success, String(launches)).toBe(false);
   });
 });
