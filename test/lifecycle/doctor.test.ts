@@ -1037,6 +1037,15 @@ describe('checks that need the project\'s build', () => {
     expect(said).toMatch(/Android Lint/);
     expect(said).toMatch(/String Catalog/);
     expect(said).toMatch(/without this flag/);
+    // review 1 of #172, 10: what is guaranteed and what may remain are said apart
+    expect(said).toMatch(/doctor itself writes no config, baseline or last report/);
+    expect(said).toMatch(/run folders in \.izzy-ds\/cache\//);
+    const adopt = buildProgram().commands.find((c) => c.name() === 'adopt')!;
+    for (const flag of ['--baseline', '--level']) {
+      const text = adopt.options.find((o) => o.long === flag)!.description;
+      expect(text).toMatch(/a refusal writes no plan, baseline or last report/);
+      expect(text).toMatch(/build output and izzy-ds's run folders in \.izzy-ds\/cache\/ may remain/);
+    }
   });
 });
 

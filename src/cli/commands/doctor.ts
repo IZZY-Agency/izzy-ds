@@ -64,7 +64,7 @@ export function register(program: Command): void {
     .description('report what is stale, missing or out of date in this izzy-ds setup, and how ready each platform is for the next level (read-only)')
     .option(
       '--rendered',
-      "also run what needs a build of the project, as izzy-ds check does: the rendered stage, Android Lint and the iOS String Catalog check; those builds write their output and izzy-ds's ignored .izzy-ds/cache/ folder; doctor itself changes no project file, and without this flag starts no build and writes nothing",
+      "also run what needs a build of the project, as izzy-ds check does: the rendered stage, Android Lint and the iOS String Catalog check; those builds write their output, and their checks run folders in .izzy-ds/cache/; doctor itself writes no config, baseline or last report, and without this flag it starts no build and writes nothing into the project",
     )
     .option('--offline', "don't ask a consumer's home for its releases (the online check runs git as it is configured, as sync does)")
     .option('--json', 'print the items as JSON')
