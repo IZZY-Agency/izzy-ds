@@ -36,6 +36,22 @@ fun parseMatrix(text: String): RenderMatrix {
 fun selectConfigs(matrix: RenderMatrix, tier: String, appBrands: List<String>): List<MatrixConfig> =
     matrix.configs.filter { tier in it.tiers && ("pr" in it.tiers || appBrands.isEmpty() || it.config.brand in appBrands) }
 
+private val RUNNER_NAME = Regex("[A-Za-z][A-Za-z0-9-]*")
+
+/**
+ * The names an emulator run's runner argument [argument] lists in [value], joined with `:`; none when it is missing or empty.
+ * Not the JVM run's `,`: AGP 9.4.1 hands a runner argument over only up to its first comma. No name can hold a `:`: a
+ * component is a spec's name (`[A-Z][A-Za-z0-9]*`) and a brand a token set's (`[a-z][a-z0-9-]*`). A list that is anything
+ * else stops the run, which would otherwise render a part of what was asked. What AGP cut can't be seen from here:
+ * izzy-ds holds the answers against what it asked for.
+ */
+internal fun runnerNames(argument: String, value: String?): List<String> {
+    if (value.isNullOrEmpty()) return emptyList()
+    val names = value.split(':')
+    check(names.all { RUNNER_NAME.matches(it) }) { "izzy-ds: the runner argument $argument is \"$value\", not names joined with \":\"" }
+    return names
+}
+
 /** One gallery entry in one configuration: what the emulator run shows and audits. */
 data class GalleryUnit(val component: String, val state: String, val config: MatrixConfig)
 

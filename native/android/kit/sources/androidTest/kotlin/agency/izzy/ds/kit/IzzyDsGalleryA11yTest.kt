@@ -37,7 +37,7 @@ import org.junit.runners.Parameterized
  * izzy-ds's accessibility pass on the emulator (Plan 6 Task 24), run by the rendered stage in CI
  * (`connected<Variant>AndroidTest`, this class alone, with the run's `izzyds.*` runner arguments).
  *
- * It shows every gallery entry of `izzyds.components` in every configuration of the run's matrix selection, in the kit's
+ * It shows every gallery entry of `izzyds.components` (names joined with `:`) in every configuration of the run's matrix selection, in the kit's
  * [IzzyDsGalleryActivity]: the activity applies the brand and the appearance, and a device configuration override the
  * locale, the direction, the font scale and the night mode. For each it writes one result in izzy-ds's format to
  * `izzy-ds/<izzyds.run>/` of the test storage: ATF's results in every window, whether a pseudo-locale applied, a picture
@@ -138,7 +138,7 @@ class IzzyDsGalleryA11yTest(@Suppress("unused") private val name: String, privat
         val units: List<GalleryUnit>
 
         init {
-            fun list(key: String) = arguments.getString(key).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            fun list(key: String) = runnerNames(key, arguments.getString(key))
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val matrix = parseMatrix(instrumentation.context.assets.open("izzy-ds-render-matrix.json").use { it.readBytes().toString(Charsets.UTF_8) })
             val tier = arguments.getString("izzyds.tier")?.takeIf { it.isNotEmpty() } ?: "pr"

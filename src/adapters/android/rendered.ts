@@ -482,13 +482,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     if (inCi && choice?.kind === 'device' && jvmFailure === null && record.ok) {
       const jvmRecord = record;
       const p = '-Pandroid.testInstrumentationRunnerArguments.';
+      // AGP 9.4.1 hands the test a runner argument only up to its first comma, so the emulator's lists are joined with
+      // ':', which no component or brand name can hold
+      const list = (names: string) => names.replaceAll(',', ':');
       const emuArgs = [
         ...gradle.args,
         `${options.module}:connected${variant}AndroidTest`,
         `${p}class=${GALLERY_A11Y_TEST}`,
         `${p}izzyds.tier=${tier}`,
-        `${p}izzyds.components=${components}`,
-        `${p}izzyds.brands=${brands}`,
+        `${p}izzyds.components=${list(components)}`,
+        `${p}izzyds.brands=${list(brands)}`,
         `${p}izzyds.run=${runId}`,
         `-Pizzyds.run=${runId}`,
         `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,

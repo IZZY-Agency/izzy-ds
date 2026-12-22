@@ -30,7 +30,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
     const r = spawnSync(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:connectedDebugAndroidTest',
-      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button,Card`, `${p}izzyds.run=${run}`,
+      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card`, `${p}izzyds.run=${run}`,
     ], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     expect(r.status, `${r.stdout}\n${r.stderr}`.slice(-4000)).toBe(0);
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());

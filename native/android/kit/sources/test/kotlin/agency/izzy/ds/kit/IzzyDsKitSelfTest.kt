@@ -111,6 +111,18 @@ class IzzyDsKitSelfTest {
     }
 
     @Test
+    fun anEmulatorRunsListIsReadWholeOrRefused() {
+        assertEquals(emptyList<String>(), runnerNames("izzyds.components", null))
+        assertEquals(emptyList<String>(), runnerNames("izzyds.components", ""))
+        assertEquals(listOf("Button", "Card2"), runnerNames("izzyds.components", "Button:Card2"))
+        assertEquals(listOf("izzy", "beta-2"), runnerNames("izzyds.brands", "izzy:beta-2"))
+        for (bad in listOf("Button,Card", "Button:", ":Button", "Button::Card", "Button: Card", "Button Card", ":", " ")) {
+            val e = assertThrows("\"$bad\"", IllegalStateException::class.java) { runnerNames("izzyds.components", bad) }
+            assertTrue("${e.message}", e.message.orEmpty().contains("izzyds.components") && e.message.orEmpty().contains("\"$bad\""))
+        }
+    }
+
+    @Test
     fun aUnitThatRendersWithOtherSettingsSaysWhichAndOneWithItsOwnSaysNothing() {
         val fr = parseMatrix(TWO_BRANDS).configs.first { it.config.locale == "fr" }
         assertNull(settingsProblem(fr, settingsOf(fr)))

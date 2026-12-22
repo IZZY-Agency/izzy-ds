@@ -404,7 +404,7 @@ describe('runAndroidRendered', () => {
       '-Pandroid.testInstrumentationRunnerArguments.class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.tier=pr',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.components=Button',
-      '-Pandroid.testInstrumentationRunnerArguments.izzyds.brands=izzy,beta',
+      '-Pandroid.testInstrumentationRunnerArguments.izzyds.brands=izzy:beta', // AGP cuts a runner argument at its first comma
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=r1',
       '-Pizzyds.run=r1',
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
@@ -956,12 +956,42 @@ describe('runAndroidRendered', () => {
     expect(some.some((u) => u.unit.includes('ServicesList'))).toBe(false);
   });
 
+  // Plan 6 Task 24's first emulator run: AGP cut the device's component list, so its plan was cut too. What a check asks
+  // for is held against the answers, never against the plan the device wrote from what reached it.
+  it.each([
+    ['a component', { all: false, files: [], components: ['Button', 'Card'] }, [BUTTON, CARD], (u: Unit) => u.component === 'Card'],
+    ['a screen without a spec', { all: true, files: [], components: [] }, [BUTTON], (u: Unit) => u.component === 'Card'],
+    ['a brand', { all: false, files: [], components: ['Button', 'Card'] }, [BUTTON, CARD], (u: Unit) => u.key.startsWith('beta.')],
+  ])('in CI, %s the emulator neither planned nor answered is an error for each of its units, never a pass', async (_what, scope, specs, cut) => {
+    const root = project();
+    const units = fullUnits('nightly', [BUTTON, CARD]);
+    const kept = units.filter((u) => !cut(u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf([BUTTON, CARD]) }, emu: { units: kept, planned: kept } });
+    const out = await runAndroidRendered(ctx(root, { specs, scope, tier: 'nightly' }), { run: f.run, env: CI, runId: 'r1' });
+    const a11y = out.filter((u) => u.unit.endsWith('#a11y'));
+    const failed = a11y.filter((u) => u.outcome !== 'pass');
+    expect(a11y).toHaveLength(units.length);
+    expect(failed).toHaveLength(units.length - kept.length);
+    expect(failed.length).toBeGreaterThan(0);
+    for (const u of failed) expect(u).toMatchObject({ outcome: 'error', detail: expect.stringContaining('the emulator run neither planned it nor wrote a result for it') });
+  });
+
   it('scope.components is honoured and passed as -Pizzyds.components=Button', async () => {
     const root = project();
     const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
     const out = await runAndroidRendered(ctx(root, { specs: [BUTTON, CARD], scope: { all: false, files: [], components: ['Button'] } }), { run: f.run, env: LOCAL, runId: 'r1' });
     expect(out.some((u) => u.unit.includes(':rendered:Card/'))).toBe(false);
     expect(f.calls[0]!.args).toContain('-Pizzyds.components=Button');
+  });
+
+  it("the JVM run's component list is joined with commas, the emulator's with colons", async () => {
+    const root = project();
+    const units = fullUnits('pr', [BUTTON, CARD]);
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf([BUTTON, CARD]) }, emu: { units } });
+    await runAndroidRendered(ctx(root, { specs: [BUTTON, CARD], scope: { all: false, files: [], components: ['Button', 'Card'] } }), { run: f.run, env: CI, runId: 'r1' });
+    const args = f.calls.filter((c) => c.cmd.endsWith('gradlew')).map((c) => c.args);
+    expect(args[0]).toContain('-Pizzyds.components=Button,Card');
+    expect(args[1]).toContain('-Pandroid.testInstrumentationRunnerArguments.izzyds.components=Button:Card');
   });
 
   it('a scope with no android component runs nothing', async () => {
