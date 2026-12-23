@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { lineAt, lineIndex } from '../../../src/adapters/web/scan/lines.js';
 import { readStyles, type StyleSyntax } from '../../../src/adapters/web/scan/styles.js';
 import { collectWebScan, webScan } from '../../../src/adapters/web/scan.js';
 import { tempDir } from '../../helpers/temp.js';
+import { COMMIT } from '../../support/site-copy.js';
 
 const fixture = (name: string) => realpathSync(path.join(import.meta.dirname, '../../fixtures', name));
 const ADOPT = fixture('web-adopt');
@@ -180,11 +182,14 @@ describe('bounds and containment', () => {
   });
 });
 
-// Local only: an izzy.agency checkout at b078e5c, only read (plan Task 14 Step 4). Spec §10's 27 was a grep over
+// Local only: an izzy.agency checkout, only read (plan Task 14 Step 4). Its HEAD must be the pinned commit (b078e5c): the
+// scan walks the working tree, so this test cannot read at a commit with `git show` as the example's tests do. Spec §10's 27 was a grep over
 // src/styles/*.css; the site also holds four such declarations in markup <style> blocks (coordinator ruling, 2026-12-04).
 describe.runIf(process.env.IZZY_SITE)('real-site', () => {
   it('real-site: counts physical margin/padding in the stylesheets and the <style> blocks', async () => {
     const site = process.env.IZZY_SITE!;
+    const head = execFileSync('git', ['-C', site, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    if (head !== COMMIT) throw new Error(`this test needs the IZZY_SITE checkout's HEAD at ${COMMIT}, and it is at ${head}: it scans the working tree, so it cannot read at a commit as the other tests do`);
     const facts = await collectWebScan(site);
     const byFile = Object.fromEntries(facts.physicalByFile);
     console.log(JSON.stringify({ physicalByFile: byFile, layoutByProperty: Object.fromEntries(facts.layoutByProperty), stopped: facts.stopped }, null, 2));
