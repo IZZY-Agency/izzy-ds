@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { applyReversal } from '../../src/lifecycle/plan/ownership.js';
 import type { ApplyStep, Conflict } from '../../src/lifecycle/plan/types.js';
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
+import { limit } from '../helpers/limits.js';
 
 const fresh = (): string => {
   const s = hookConfigStep('claude-code', null) as Extract<ApplyStep, { kind: 'integrate' }>;
@@ -33,7 +34,7 @@ describe('A3-5: the placeholder never matches a team element, however it is spel
     const step = hookConfigStep('claude-code', host) as Extract<ApplyStep, { kind: 'integrate' }>;
     expect(performance.now() - started).toBeLessThan(5_000);
     expect(step.after).toBe(host);
-  }, 20_000);
+  }, limit(20_000));
 });
 
 describe('A3-6: every refusal names a way out that passes the next check', () => {

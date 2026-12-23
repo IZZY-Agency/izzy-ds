@@ -32,12 +32,13 @@ import { fakeRunner } from './helpers/apply-fixture.js';
 import { iosAdapter } from '../../src/adapters/ios/index.js';
 import { iosInstallSteps } from '../../src/adapters/ios/install/steps.js';
 import { deps as iosDeps, fakePkg, tools } from '../adapters/ios/source/support.js';
+import { limit } from '../helpers/limits.js';
 
 const DATE = '2026-10-26'; // fakeIO's today()
 const NOW = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
 const REASON = 'Sergey: baseline is empty'; // test input
 const VERSION = kitVersion();
-const SLOW = 60_000; // other workers load this machine
+const SLOW = limit(60_000); // other workers load this machine
 const SWIFTLINT = '.izzy-ds/ios/swiftlint.yml';
 // test input: the shape of Plan 5 Task 10's kit SwiftLint config (seven rules), at one severity
 const swiftlintYaml = (severity: 'warning' | 'error') =>

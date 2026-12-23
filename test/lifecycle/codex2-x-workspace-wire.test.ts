@@ -7,6 +7,7 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
 import { tempDir } from '../helpers/temp.js';
 import { isolateGit } from '../support/git.js';
+import { limit } from '../helpers/limits.js';
 
 const json = (v: unknown) => `${JSON.stringify(v)}\n`;
 const NPM_LOCK = json({ name: 'ws', lockfileVersion: 3, requires: true, packages: {} });
@@ -22,7 +23,7 @@ function tree(files: Record<string, string>): string {
 const wire = (root: string, packageDir?: string) =>
   planWire(root, 'init', { createdAt: '2026-11-27T00:00:00.000Z', agents: ['claude-code'], ...(packageDir ? { packageDir } : {}) }, { adapters: [], env: { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') } });
 
-describe('planWire in a workspace', { timeout: 60_000 }, () => {
+describe('planWire in a workspace', { timeout: limit(60_000) }, () => {
   it('pnpm member: the install step says it rewrites the workspace root lockfile, and base holds its digest', async () => {
     isolateGit();
     const root = tree({

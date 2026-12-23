@@ -10,6 +10,7 @@ import { parseArtifact, ArtifactError } from '../../src/lifecycle/home/artifact.
 import { JOURNAL_PATH } from '../../src/lifecycle/plan/paths.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const deep = `${'['.repeat(200_000)}${']'.repeat(200_000)}`;
 
@@ -19,7 +20,7 @@ describe('a deeply nested repository JSON value (A1-11, every reader)', () => {
     try { parseManifest(`{"version":1,"x":${deep}}`); } catch (e) { err = e; }
     expect(err).toBeInstanceOf(PlanError);
     expect((err as Error).message).toMatch(/nested deeper than/);
-  }, 60_000);
+  }, limit(60_000));
 
   it('is refused as invalid by the journal reader', async () => {
     const root = fs.realpathSync.native(tempDir('izzy-ds-codex-x-depth-'));
@@ -28,12 +29,12 @@ describe('a deeply nested repository JSON value (A1-11, every reader)', () => {
     const err = await loadJournal(root).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
     expect((err as Error).message).toMatch(/nested deeper than/);
-  }, 60_000);
+  }, limit(60_000));
 
   it('is refused by the artifact reader', () => {
     let err: unknown;
     try { parseArtifact(`{"version":1,"x":${deep}}`); } catch (e) { err = e; }
     expect(err).toBeInstanceOf(ArtifactError);
     expect((err as Error).message).toMatch(/nested deeper than|not readable/);
-  }, 60_000);
+  }, limit(60_000));
 });

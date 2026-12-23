@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertStateDirOutside } from '../../src/lifecycle/user-dir.js';
 import { git, isolateGit } from '../support/git.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const INSIDE = /is inside the checkout .*; run izzy-ds with XDG_CONFIG_HOME set to a folder outside it/;
 beforeEach(() => isolateGit());
@@ -39,7 +40,7 @@ function superproject(base: string, shape: string): string {
   return top;
 }
 
-describe('a per-user folder in any enclosing superproject is refused (S1-2)', { timeout: 60_000 }, () => {
+describe('a per-user folder in any enclosing superproject is refused (S1-2)', { timeout: limit(60_000) }, () => {
   for (const shape of ['git folder', 'separate git dir', 'linked worktree']) {
     it.skipIf(process.platform === 'win32')(`superproject with a ${shape}: refused inside it, accepted outside`, async () => {
       const base = fs.realpathSync.native(tempDir('izzy-ds-c3a-sep-'));
@@ -57,7 +58,7 @@ describe('a per-user folder in any enclosing superproject is refused (S1-2)', { 
   }
 });
 
-describe('a linked worktree beside its main checkout (S1-2, S1-5: one rule, enclosingCheckouts)', { timeout: 60_000 }, () => {
+describe('a linked worktree beside its main checkout (S1-2, S1-5: one rule, enclosingCheckouts)', { timeout: limit(60_000) }, () => {
   it.skipIf(process.platform === 'win32')('refuses a per-user folder in the main checkout, which its commondir names', async () => {
     const base = fs.realpathSync.native(tempDir('izzy-ds-c3a-sep-'));
     const main = path.join(base, 'main');

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertStateDirOutside } from '../../src/lifecycle/user-dir.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const INSIDE = /is inside the checkout .*; run izzy-ds with XDG_CONFIG_HOME set to a folder outside it/;
 
@@ -20,7 +21,7 @@ function repoAt(dir: string): void {
 beforeEach(() => isolateGit());
 afterEach(() => vi.unstubAllEnvs());
 
-describe('every checkout that holds the project counts (R1-4)', { timeout: 60_000 }, () => {
+describe('every checkout that holds the project counts (R1-4)', { timeout: limit(60_000) }, () => {
   it.skipIf(process.platform === 'win32')('refuses a per-user folder in the superproject of a real submodule', () => {
     const base = fs.realpathSync.native(tempDir('izzy-ds-codex2-a-super-'));
     const source = path.join(base, 'source');

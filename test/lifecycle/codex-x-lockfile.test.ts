@@ -9,6 +9,7 @@ import { loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { PlanError, type ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -36,7 +37,7 @@ const SWAPPED = /package-lock\.json (isn't a plain file any more|can't be read a
 const refusal = (e: unknown) => e instanceof PlanError && SWAPPED.test(e.message);
 const refusedIn = (e: unknown): boolean => refusal(e) || (e instanceof Error && refusal((e as { cause?: unknown }).cause)) || (e instanceof Error && SWAPPED.test(e.message));
 
-describe.skipIf(process.platform === 'win32')('the lockfile checked again before the install (A3-1)', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('the lockfile checked again before the install (A3-1)', { timeout: limit(60_000) }, () => {
   it('a lockfile swapped for a link after planning: refused, the install never runs', async () => {
     const plan = await planned(f, draft('init', [install], { packageManager: 'npm' }));
     swapLockfile();

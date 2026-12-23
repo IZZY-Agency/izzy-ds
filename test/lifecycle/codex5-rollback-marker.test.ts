@@ -12,6 +12,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -19,11 +20,11 @@ beforeEach(async () => {
   f = await makeFixture({ 'package.json': '{ "name": "app", "version": "1.0.0" }\n' });
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const posix = process.platform !== 'win32';
 const at = (rel: string) => path.join(f.root, ...rel.split('/'));
 const read = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8') : null);
@@ -66,7 +67,7 @@ async function rollback(): Promise<{ out: string | null; restored: string[]; not
   return { out, restored, notes: notes.join('\n') };
 }
 
-describe.skipIf(!posix)('U1-1/U2-1/U4-1: stopped after a step was marked as being written, before its target', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('U1-1/U2-1/U4-1: stopped after a step was marked as being written, before its target', { timeout: limit(60_000) }, () => {
   it('a file a person created with exactly the planned bytes is taken as the apply\'s write: removed, its path named', async () => {
     await stoppedAfterMarker([editA, createNew], 'docs/new.md');
     expect(read('docs/new.md')).toBeNull(); // the apply never touched it
@@ -100,7 +101,7 @@ describe.skipIf(!posix)('U1-1/U2-1/U4-1: stopped after a step was marked as bein
 // Review 2 of PR #67, X09: the per-user folder made group-writable after the stop (test input). apply's checkpoint read
 // gives what main gives: the private checkpoint is read, so the marked step is still taken as the apply's own write. A
 // folder-mode refusal in userStateDirIfAny would be swallowed there and read as "no checkpoint" instead.
-describe.skipIf(!posix)('review 2, X09: a group-writable per-user folder changes nothing for apply\'s checkpoint read', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('review 2, X09: a group-writable per-user folder changes nothing for apply\'s checkpoint read', { timeout: limit(60_000) }, () => {
   it('rollback still takes the marked step as the apply\'s write', async () => {
     await stoppedAfterMarker([editA, createNew], 'docs/new.md');
     writeFileSync(at('docs/new.md'), NEW); // test input: the planned bytes, saved while the apply is stopped

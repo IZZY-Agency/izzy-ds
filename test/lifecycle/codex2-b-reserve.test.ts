@@ -13,6 +13,7 @@ import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -20,11 +21,11 @@ beforeEach(async () => {
   f = await makeFixture();
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
 const OLD = 'the only copy from before an older apply\n';
 type Mkdir = (p: string, o?: unknown) => Promise<unknown>;
@@ -51,7 +52,7 @@ const records = () => {
   return existsSync(file) ? readFileSync(file, 'utf8') : '';
 };
 
-describe.skipIf(process.platform === 'win32')('R2-2: a recovery folder moved into the digest path while apply begins', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('R2-2: a recovery folder moved into the digest path while apply begins', { timeout: limit(60_000) }, () => {
   it('moved in before the folder is made: refused, never written into, the record dropped', async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX]));

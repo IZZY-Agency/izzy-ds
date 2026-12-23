@@ -16,6 +16,7 @@ import { followWays, psWords, transcript } from './helpers/follow.js';
 import { printedExe, printedWord } from '../../src/lifecycle/shell.js';
 import { kitVersion, neutralNpx } from '../../src/lifecycle/package.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 type Fsp = Record<'rename' | 'rm', (...a: unknown[]) => Promise<unknown>>;
 const enospc = () => Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
@@ -69,7 +70,7 @@ async function follow(message: string, shell?: 'posix' | 'powershell') {
   return followWays(f.root, `cat '${said}' >&2; exit 2`, { env: f.env, ...(shell === undefined ? {} : { shell }) });
 }
 
-describe('finding 5: an I/O failure while the apply begins', { timeout: 60_000 }, () => {
+describe('finding 5: an I/O failure while the apply begins', { timeout: limit(60_000) }, () => {
   for (const [name, at] of [
     ['the first staged copy', 'copy'],
     ["the journal's pending save", 'journal'],
@@ -116,7 +117,7 @@ describe('finding 5: an I/O failure while the apply begins', { timeout: 60_000 }
 // PowerShell, where a bare `C:\Users\…` is one word as it stands; run through `sh`, each `\` escaped the next letter and the
 // rollback was sent to a root that doesn't exist. Here the root's own path holds a `\` (a folder name on POSIX, a separator
 // on Windows), and the PowerShell form of the message is followed on every platform.
-describe('round 5: a printed way out is followed in the shell it is printed for', { timeout: 60_000 }, () => {
+describe('round 5: a printed way out is followed in the shell it is printed for', { timeout: limit(60_000) }, () => {
   it("reads a PowerShell line's words as PowerShell does: each printed word comes back as the value it was printed from", () => {
     // test inputs: paths with spaces, quotes (straight and typographic), backslashes, a drive and `@`
     const values = ['C:\\Users\\dev\\site', "C:\\it's here\\x", 'C:\\a \u2018b\u2019 \u201ac\u201b', '/tmp/a\\b', 'izzy-ds@1.2.3', '--root'];

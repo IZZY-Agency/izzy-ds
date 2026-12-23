@@ -38,6 +38,7 @@ import { fakeIO } from '../support/repo.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner, releaseStops, selfReadsAsDead, stopAt } from './helpers/apply-fixture.js';
 import { readTree, readTreeAndFolders } from './helpers/tree.js';
+import { limit } from '../helpers/limits.js';
 
 const DATE = '2026-12-05'; // test input
 const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
@@ -1034,7 +1035,7 @@ describe('review 2: what a remove plan binds and schedules', { timeout: SLOW }, 
 // committed remove, still there) as every planner refuses it, through the same rule (pendingRefusal and mayPlan), and
 // writes nothing: neither the repo nor the per-user folder. Its way out is the one `apply` takes.
 // each test applies init's two plans, a remove and doctor: 5 to 10 s alone, more under load
-describe('doctor: a remove stopped in its clean-up, as the planners refuse it', { timeout: 60_000 }, () => {
+describe('doctor: a remove stopped in its clean-up, as the planners refuse it', { timeout: limit(60_000) }, () => {
   const noCheck = (async () => {
     throw new Error('the check is not under test here');
   }) as typeof runCheck;
