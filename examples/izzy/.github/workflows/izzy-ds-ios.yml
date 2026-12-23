@@ -12,24 +12,29 @@ concurrency:
 jobs:
   ios:
     runs-on: xcode-27
-    timeout-minutes: 182
+    timeout-minutes: 182 # setup 15 + checker and SwiftLint 20 + 4 builds x 10 + rendered stage tools 62 + runner 40 + upload 5
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+        timeout-minutes: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
+        timeout-minutes: 1
       - run: npm ci
         working-directory: web
+        timeout-minutes: 6
       - name: Resolve the pinned SwiftLint (izzy-ds tools package)
         run: swift package --package-path .izzy-ds/ios/tools resolve
+        timeout-minutes: 3
       - name: Check out the app's pinned Swift packages for the String Catalog check
         run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
+        timeout-minutes: 3
       - id: check
         run: |
           rm -rf .izzy-ds/cache/ios/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?

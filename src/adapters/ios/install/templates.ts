@@ -122,22 +122,36 @@ const UPLOAD_STEP = {
   },
 };
 
-// Around the check: the checkout, Node, the project's install and the two resolve steps have no deadline of their own
-// (together under 2 minutes for the example on GitHub's Mac, 2026-12-23), and the upload comes last.
+// Around the check: the checkout, Node, the project's install and the two resolve steps (together under 2 minutes for
+// the example on GitHub's Mac, 2026-12-23), and the upload comes last. Nothing those steps run has a deadline of its
+// own, so each step has a limit here, and a hung one ends there, not at the job's: the project's install takes what the
+// others leave of the setup's minutes.
 const SETUP_MINUTES = 15;
+const STEP_MINUTES = { checkout: 2, node: 1, corepack: 1, tools: 3, catalog: 3 };
 const UPLOAD_MINUTES = 5;
 // The checker runs for the specs and for the sources, SwiftLint once for each 200 files (two such runs are counted).
 const SOURCE_TOOLS_MINUTES = 4 * (SOURCE_TOOL_TIMEOUT_MS / 60_000);
 
+/** The project's install steps (ciInstallSteps: Node, `corepack enable` where the manager needs it, the install), limited. */
+function limitedInstall(steps: Record<string, unknown>[]): Record<string, unknown>[] {
+  const others = [STEP_MINUTES.node, ...steps.slice(1, -1).map(() => STEP_MINUTES.corepack)];
+  const install = SETUP_MINUTES - [STEP_MINUTES.checkout, ...others, STEP_MINUTES.tools, STEP_MINUTES.catalog].reduce((a, b) => a + b, 0);
+  return steps.map((step, n) => ({ ...step, 'timeout-minutes': others[n] ?? install }));
+}
+
 /**
- * The job's limit: room for every deadline of the check. GitHub ends a job at its limit with nothing uploaded, so the
+ * The job's limit, in the parts it is the sum of: room for every deadline of the check. GitHub ends a job at its limit with nothing uploaded, so the
  * check must meet its own deadlines first: then it writes its report, partial results included, and the upload runs. The
  * builds are each catalog build, its catalog's sync (which has a build's deadline), the app and the tokens package. Not
  * counted: further catalogs of one build and SwiftLint runs past the second, which take seconds.
  */
-function jobMinutes({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | 'catalogBuilds'>): number {
+function jobLimit({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | 'catalogBuilds'>): { minutes: number; sum: string } {
   const builds = 2 * catalogBuilds.length + 2;
-  return SETUP_MINUTES + SOURCE_TOOLS_MINUTES + builds * timeouts.buildMinutes + STAGE_TOOLS_MINUTES + timeouts.testMinutes + UPLOAD_MINUTES;
+  const parts: [string, number, string?][] = [
+    ['setup', SETUP_MINUTES], ['checker and SwiftLint', SOURCE_TOOLS_MINUTES], ['builds', builds * timeouts.buildMinutes, `${builds} builds x ${timeouts.buildMinutes}`],
+    ['rendered stage tools', STAGE_TOOLS_MINUTES], ['runner', timeouts.testMinutes], ['upload', UPLOAD_MINUTES],
+  ];
+  return { minutes: parts.reduce((total, [, m]) => total + m, 0), sum: parts.map(([what, m, said]) => said ?? `${what} ${m}`).join(' + ') };
 }
 
 /**
@@ -145,13 +159,14 @@ function jobMinutes({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | '
  * nightly), after Plan 3's install steps for the project's own package manager. Before the check it resolves the
  * SwiftLint tools package and checks out the app's pinned packages where the String Catalog gate builds from: the gate
  * never fetches, and a CI checkout has no cache (#147). After a failed check it uploads the failed snapshots' actual
- * images and the report. The job's limit is longer than all the deadlines of one check run (jobMinutes).
+ * images and the report. The job's limit is longer than all the deadlines of one check run (jobLimit), and says so.
  */
 export function iosWorkflowYaml(
   pm: PackageManager, packageDir: string, options: Pick<IosOptions, 'timeouts' | 'project' | 'workspace' | 'catalogBuilds'>,
 ): string {
   checkWorkflowWords(options);
-  const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
+  const install = limitedInstall(ciInstallSteps(pm, packageDir)); // checks packageDir as the core workflow does
+  const limit = jobLimit(options);
   const cli = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
     name: 'izzy-ds-ios',
@@ -161,13 +176,13 @@ export function iosWorkflowYaml(
     jobs: {
       ios: {
         'runs-on': 'xcode-27',
-        'timeout-minutes': jobMinutes(options),
+        'timeout-minutes': limit.minutes,
         env: { DEVELOPER_DIR: PINNED_DEVELOPER_DIR },
         steps: [
-          { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
+          { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false }, 'timeout-minutes': STEP_MINUTES.checkout },
           ...install,
-          { name: 'Resolve the pinned SwiftLint (izzy-ds tools package)', run: `swift package --package-path ${TOOLS_PACKAGE_DIR} resolve` },
-          { name: "Check out the app's pinned Swift packages for the String Catalog check", run: catalogResolveCommand(options, { pinnedOnly: true }) },
+          { name: 'Resolve the pinned SwiftLint (izzy-ds tools package)', run: `swift package --package-path ${TOOLS_PACKAGE_DIR} resolve`, 'timeout-minutes': STEP_MINUTES.tools },
+          { name: "Check out the app's pinned Swift packages for the String Catalog check", run: catalogResolveCommand(options, { pinnedOnly: true }), 'timeout-minutes': STEP_MINUTES.catalog },
           { id: 'check', run: checkScript(`${cli} check --tier ${TIER} --platform ios`) },
           UPLOAD_STEP,
         ],
@@ -176,5 +191,7 @@ export function iosWorkflowYaml(
   };
   let text = stringify(workflow, { lineWidth: 0 });
   for (const pin of Object.values(ACTION_PINS)) text = text.replaceAll(`uses: ${pin.uses}\n`, `uses: ${pin.uses} # ${pin.tag}\n`);
+  // the job's own line, at its indent: a team pays for the Mac's minutes, so the limit says what it is made of
+  text = text.replace(`\n    timeout-minutes: ${limit.minutes}\n`, `\n    timeout-minutes: ${limit.minutes} # ${limit.sum}\n`);
   return text;
 }

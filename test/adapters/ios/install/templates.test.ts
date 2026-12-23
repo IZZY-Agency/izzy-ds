@@ -75,6 +75,20 @@ describe('galleryStatesSwift', () => {
 describe('iosWorkflowYaml', () => {
   const steps = (text: string) => ((parse(text) as { jobs: { ios: { steps: Obj[] } } }).jobs.ios.steps);
 
+  const untimed = ({ 'timeout-minutes': _, ...step }: Obj): Obj => step;
+
+  // The setup steps have no deadline of their own in what they run: without one here, a hung checkout, install or
+  // download would hold a paid Mac until the job's limit.
+  it.each(['npm', 'pnpm', 'yarn-classic', 'yarn-berry'] as PackageManager[])('%s: each step before the check has a limit, and together they are the setup part of the job\'s limit', (pm) => {
+    const all = steps(iosWorkflowYaml(pm, '.', OPTIONS));
+    const check = all.findIndex((s) => s.id === 'check');
+    const limits = all.slice(0, check).map((s) => s['timeout-minutes'] as number);
+    expect(limits.filter((m) => !Number.isInteger(m) || m < 1)).toEqual([]);
+    expect(limits.reduce((a, b) => a + b, 0)).toBe(15);
+    // the check's deadlines are the check's own, and the upload is the job's limit's to end
+    expect(all.slice(check).filter((s) => 'timeout-minutes' in s)).toEqual([]);
+  });
+
   it('passes the hygiene rules and pins the Xcode', () => {
     expect(IOS_WORKFLOW_PATH).toBe('.github/workflows/izzy-ds-ios.yml');
     const text = iosWorkflowYaml('npm', '.', OPTIONS);
@@ -84,7 +98,7 @@ describe('iosWorkflowYaml', () => {
     expect(doc.permissions).toEqual({ contents: 'read' });
     expect(doc.jobs.ios['runs-on']).toBe('xcode-27');
     expect(doc.jobs.ios.env).toEqual({ DEVELOPER_DIR: PINNED_DEVELOPER_DIR });
-    expect(steps(text)[0]).toEqual({ uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } });
+    expect(untimed(steps(text)[0]!)).toEqual({ uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } });
     expect(text).toContain(`uses: ${ACTION_PINS.checkout.uses} # ${ACTION_PINS.checkout.tag}\n`);
     expect(text).not.toMatch(/pull_request_target|secrets|write/);
   });
@@ -94,8 +108,8 @@ describe('iosWorkflowYaml', () => {
       const text = iosWorkflowYaml(pm, '.', OPTIONS);
       const install = ciInstallSteps(pm, '.');
       const after = steps(text).slice(1);
-      expect(after.slice(0, install.length)).toEqual(install);
-      expect(after.slice(install.length)).toEqual([
+      expect(after.slice(0, install.length).map(untimed)).toEqual(install);
+      expect(after.slice(install.length).map(untimed)).toEqual([
         TOOLS_STEP,
         CATALOG_STEP,
         {
@@ -197,6 +211,14 @@ describe('iosWorkflowYaml', () => {
     expect(limit).toBe(SETUP + SOURCE + (2 * options.catalogBuilds.length + 2) * buildMinutes + STAGE_TOOLS_MINUTES + testMinutes + UPLOAD);
   });
 
+  it("the job's limit says what it is the sum of, beside the number: a team pays for a Mac's minutes", () => {
+    expect(iosWorkflowYaml('npm', 'web', exampleOptions())).toContain(
+      '\n    timeout-minutes: 182 # setup 15 + checker and SwiftLint 20 + 4 builds x 10 + rendered stage tools 62 + runner 40 + upload 5\n',
+    );
+    const own = iosWorkflowYaml('npm', '.', { ...OPTIONS, catalogBuilds: [], timeouts: { buildMinutes: 5, testMinutes: 200 } });
+    expect(own).toContain('\n    timeout-minutes: 312 # setup 15 + checker and SwiftLint 20 + 2 builds x 5 + rendered stage tools 62 + runner 200 + upload 5\n');
+  });
+
   // test/examples/ios-example.e2e.test.ts compares every kit file, but only on a Mac; this one runs everywhere
   it("the example's committed workflow is the one written for its config", () => {
     expect(readFileSync(`examples/izzy/${IOS_WORKFLOW_PATH}`, 'utf8')).toBe(iosWorkflowYaml('npm', 'web', exampleOptions()));
@@ -207,10 +229,10 @@ describe('iosWorkflowYaml', () => {
     const install = ciInstallSteps('npm', 'web');
     expect(install[0]).toMatchObject({ with: { 'cache-dependency-path': 'web/package-lock.json' } });
     const after = steps(text).slice(1);
-    expect(after.slice(0, install.length)).toEqual(install);
+    expect(after.slice(0, install.length).map(untimed)).toEqual(install);
     const [swift, catalog, check] = after.slice(install.length);
-    expect(swift).toEqual(TOOLS_STEP);
-    expect(catalog).toEqual(CATALOG_STEP);
+    expect(untimed(swift!)).toEqual(TOOLS_STEP);
+    expect(untimed(catalog!)).toEqual(CATALOG_STEP);
     expect(String(check!.run)).toMatch(/\n\.\/web\/node_modules\/\.bin\/izzy-ds check .*--platform ios \|\| \{\n/);
     expect(check).not.toHaveProperty('working-directory');
     expect(workflowHygieneProblems(text)).toEqual([]);
