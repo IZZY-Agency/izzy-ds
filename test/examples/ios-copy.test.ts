@@ -1,6 +1,7 @@
-// The SwiftUI example's copy (Plan 5 Task 12): every String Catalog key has its source in izzy.agency at b078e5c
+// The SwiftUI example's copy (Plan 5 Task 12): every String Catalog key names a source in izzy.agency at b078e5c
 // (ios/copy-sources.json), the curated 12 services only, no client name, en and fr translated, and the fonts are Plan 4's
-// files from examples/izzy/fonts, referenced in place.
+// files from examples/izzy/fonts, referenced in place. That the values are the site's own is compared here only with
+// IZZY_SITE set to a checkout of the site; without it copy-proof.test.ts proves it against the committed hashes.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -106,7 +107,7 @@ describe('the iOS example copy', () => {
     }
   });
 
-  it.runIf(process.env.IZZY_SITE)('takes every value from izzy.agency at the commit', () => {
+  it.runIf(process.env.IZZY_SITE)('with the checkout (IZZY_SITE): every value equals the one in izzy.agency at the commit', () => {
     const repo = process.env.IZZY_SITE!;
     const files = new Map<string, unknown>();
     const doc = (file: string) => {
