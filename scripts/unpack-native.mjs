@@ -171,7 +171,8 @@ function extract(fd, members) {
 
 function main() {
   const [folder, ...platforms] = process.argv.slice(2);
-  if (folder === undefined || new Set(platforms).size !== platforms.length || !platforms.every((p) => ARCHIVE.exec(archiveOf(p))?.[1] === p)) {
+  // an option is no folder: taken for one that does not exist, it would exit 0 having unpacked nothing
+  if (folder === undefined || folder === '' || folder.startsWith('-') || new Set(platforms).size !== platforms.length || !platforms.every((p) => ARCHIVE.exec(archiveOf(p))?.[1] === p)) {
     fail(['usage: node scripts/unpack-native.mjs <staging folder> [platform ...], each platform named once']);
   }
   const staging = path.resolve(folder);

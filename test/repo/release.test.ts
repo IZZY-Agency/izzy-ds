@@ -111,7 +111,10 @@ function releaseProblems(text: string): string[] {
   ]);
   eq('verify checkout depth', jobs.verify?.steps?.[0]?.with?.['fetch-depth'], 0);
   eq('the CI check', linesOf(jobs.verify?.steps?.[4]?.run), CI_LINES);
-  eq('pack steps', (jobs.pack?.steps ?? []).map(sig), [
+  // of the unpack step and the payload checks the whole run counts, not its first line
+  const whole = (i: number) => i >= 7 && i <= 7 + platforms.length;
+  const run = (s: any) => `run ${String(s?.run ?? '').trim()}`;
+  eq('pack steps', (jobs.pack?.steps ?? []).map((s: any, i: number) => (whole(i) ? run(s) : sig(s))), [
     'uses actions/checkout',
     'uses actions/setup-node',
     'run npm ci',
@@ -122,7 +125,7 @@ function releaseProblems(text: string): string[] {
     // exactly the archives of the native jobs pack needs, and each platform's folder as its build script writes it
     `run ${['node scripts/unpack-native.mjs native-staging', ...platforms].join(' ')}`,
     ...platforms.map((platform, i) => {
-      const got = sig(jobs.pack?.steps?.[8 + i] ?? {});
+      const got = run(jobs.pack?.steps?.[8 + i]);
       const scripts = [`run node scripts/build-native-${platform}.mjs --check`, `run scripts/build-native-${platform}.sh --check`];
       return scripts.includes(got) ? got : scripts[0];
     }),
@@ -310,6 +313,9 @@ describe('release.yml', () => {
     ['unpacking whatever arrived', (t) => withUnpacked(t, () => [])],
     ["a needed platform's payload check removed", swap(SAMPLE_CHECK, '')],
     ["Android's payload check removed", swap('      - run: node scripts/build-native-android.mjs --check\n', '')],
+    // the whole of each step is compared, not its first line (review 2 of PR #184)
+    ['a manifest written inside the unpack step', (t) => t.replace(UNPACK, (all) => `${all.replace('run: ', 'run: |\n          ')}          node scripts/write-native-manifest.mjs\n`)],
+    ['a manifest written inside a payload check', swap(SAMPLE_CHECK, `${SAMPLE_CHECK.replace('run: ', 'run: |\n          ')}          node scripts/write-native-manifest.mjs\n`)],
     ['a payload check after the manifest', (t) => t.replace(SAMPLE_CHECK, '').replace(MANIFEST_STEP, `${MANIFEST_STEP}${SAMPLE_CHECK}`)],
   ];
   it.each(payloadMutants)('refuses a release.yml with %s', (_name, mutate) => {

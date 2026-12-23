@@ -176,8 +176,11 @@ describe('unpack-native.mjs', () => {
     expect(existsSync(path.join(repo, 'native-dist/ios'))).toBe(false);
   });
 
-  it('refuses a call without a staging folder', () => {
+  // an option is no folder: taken for one that does not exist, it would exit 0 having unpacked nothing (review 2 of PR #184)
+  it.each([[[]], [['']], [['--check']], [['-h']], [['--check', 'android']]])('refuses a call with no staging folder first: %j', (args) => {
     const repo = scratchRepo([SCRIPT]);
-    expect(runScript(repo, SCRIPT, []).status).toBe(1);
+    const r = runScript(repo, SCRIPT, args);
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain('usage: node scripts/unpack-native.mjs');
   });
 });
