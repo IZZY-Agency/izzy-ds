@@ -40,7 +40,8 @@ const selector = z.enum(Object.keys(SELECTORS) as [Selector, ...Selector[]]);
 /** Where the site holds a value. A link's value is the whole address of a page: the origin and the page's route. */
 const source = z.union([
   z.strictObject({ file, pointer, sha256: hash }), // a string in a JSON file, by JSON pointer
-  z.strictObject({ file, selector, sha256: hash }), // a named place in a file that is not JSON
+  // a named place in a file that is not JSON, which is the selector's own file
+  z.strictObject({ file, selector, sha256: hash }).refine((s) => s.file === SELECTORS[s.selector].file, 'not the file of its selector'),
   z.strictObject({ page, sha256: hash }), // the address of a page file
   z.strictObject({ page, file, pointer, sha256: hash }), // the address of a [slug] page, the slug by JSON pointer
 ]);
@@ -209,7 +210,7 @@ export const renderFixture = (fixture: Fixture): string => `${JSON.stringify(fix
 
 /** Writes the fixture again from the checkout env.IZZY_SITE names. Never in CI, where nobody would see the change; and only once everything is generated. */
 export function updateFixture(target: string, shown: Shown[], env: NodeJS.ProcessEnv): void {
-  if (env.CI) throw new Error('UPDATE_SITE_COPY writes the committed fixture, so it runs on a developer\'s machine, never in CI');
+  if (env.CI || env.GITHUB_ACTIONS) throw new Error('UPDATE_SITE_COPY writes the committed fixture, so it runs on a developer\'s machine, never in CI');
   if (!env.IZZY_SITE) throw new Error('UPDATE_SITE_COPY needs IZZY_SITE, a checkout of the izzy.agency site');
   const text = renderFixture(buildFixture(siteAt(env.IZZY_SITE), shown));
   parseFixture(text);

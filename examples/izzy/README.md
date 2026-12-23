@@ -10,14 +10,16 @@ The texts of the web and iOS apps, and their links to izzy.agency, are the site'
 repository is private, so the izzy-ds repository keeps the SHA-256 of each one, with its place in the site's files, in
 `test/fixtures/izzy-site-copy.json`. What the tests prove depends on whether they can read the site:
 
-- Without a checkout of the site (CI, a fork), `test/examples/copy-proof.test.ts` lists each app's texts and links from
-  its sources and checks every one of them against that file. CI also builds the web app and checks the texts and links
-  of the pages as built, before any script runs. Neither can tell whether the file itself matches the site.
-- With `IZZY_SITE` set to a checkout, the same test also reads the site at the commit and proves the file: every hash,
-  every value, and that the file is exactly what its generator writes.
+- Without a checkout of the site (CI, a fork), `test/examples/copy-proof.test.ts` reads each app's texts and links from
+  its sources and checks every one it reads against the hashes in that file. CI also builds the web app and does the same
+  with the pages as built, before any script runs. A form that the tests know they can't read fails.
+- That the hashes are the site's is checked only on a machine with the private checkout: with `IZZY_SITE` set to it, the
+  same test also reads the site at the commit and proves every hash, every value, and that the file is exactly what its
+  generator writes.
 
-So a text can only become another text of the site. A new text, or a newer commit of the site (`COMMIT` in
-`test/support/site-copy.ts`), needs the file written again from the site, and that change shows in review:
+So CI fails when a text or a link changes alone. A text and its hash changed together pass CI: a reviewer sees the changed
+hash, and the test on a machine with the checkout fails. A new text, or a newer commit of the site (`COMMIT` in
+`test/support/site-copy.ts`), needs the file written again from the site:
 
 ```sh
 UPDATE_SITE_COPY=1 IZZY_SITE=<checkout of the site> npx vitest run test/examples/copy-proof.update.test.ts

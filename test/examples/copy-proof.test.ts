@@ -67,6 +67,7 @@ describe('reading the fixture', () => {
     ['a path out of the site', entry, '"page": "src/pages/../../about.astro"', 'link.about'],
     ['an absolute path', entry, '"page": "/src/pages/en/about.astro"', 'link.about'],
     ['an unknown selector', '"selector": "langSwitcher.en"', '"selector": "switchToEnglish[^>]*>"', 'nav.languageCode.en'],
+    ['a selector of another file', '"file": "src/components/LangSwitcher.astro",\n        "selector": "langSwitcher.en"', '"file": "src/components/Other.astro",\n        "selector": "langSwitcher.en"', 'nav.languageCode.en'],
     ['a hash of another kind', '"sha256": "sha256:', '"sha256": "md5:', 'sha256'],
   ])('refuses %s', (_what, from, to, message) => {
     expect(committed).toContain(from);
@@ -83,6 +84,7 @@ describe('writing the fixture', () => {
   // this repository is a real one without the site's commit, so generating from it fails
   it.each([
     ['in CI, even with a checkout', { CI: 'true', IZZY_SITE: packageRoot() }, 'never in CI'],
+    ['in GitHub Actions, where a step has unset CI', { GITHUB_ACTIONS: 'true', IZZY_SITE: packageRoot() }, 'never in CI'],
     ['without a checkout', {}, 'needs IZZY_SITE'],
     ['from a repository that lacks the commit', { IZZY_SITE: packageRoot() }, 'has no commit'],
   ])('is refused %s, and the file stays as it was', (_what, env, message) => {
