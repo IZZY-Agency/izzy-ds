@@ -205,3 +205,67 @@ jobs:
       - run: IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts
       # the kit an app gets here is the unpacked one
       - run: IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android
+
+  # The Compose example (Plan 6 Task 26) passes izzy-ds check at strict as a team's app does: by the steps of the workflow
+  # that the installer wrote into it (examples/izzy/.github/workflows/izzy-ds-android.yml, which GitHub doesn't run there),
+  # with izzy-ds built from this checkout, and always at the nightly tier: the screenshots of all 14 configurations on the
+  # JVM, the accessibility checks on the emulator. The job also runs what no other job does: the example's own tests, the
+  # two slow suites with real Gradle builds (issue #135) and the emulator's contract test. When the check fails, its
+  # pictures are uploaded; the example's reference pictures are recorded from them. timeout-minutes: the installed
+  # workflow's, until three green runs are measured.
+  android-example:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      # basic: the action's MIT-licensed cache, as in android-native
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          cache-provider: basic
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # the detekt rules and the kit, which the check takes from the package
+      - run: npm run build:native:android
+      # the review records name files of the example's web app: without its packages each record is an error
+      - run: npm ci --prefix examples/izzy/web
+      - run: node dist/cli/index.js tools fetch android
+      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/android/gradle.slow.test.ts test/adapters/android/install.real.slow.test.ts
+      # only with a run's name does the kit add its test libraries, which these tests use, to the app
+      - run: examples/izzy/android/gradlew -p examples/izzy/android :app:testDebugUnitTest -Pizzyds.run=ci
+      - name: Enable KVM group perms
+        run: |-
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # each line of the script has a shell of its own, in the example's folder; the second is the installed workflow's
+      - id: check
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          working-directory: examples/izzy
+          script: |
+            cd ../.. && IZZY_DS_ANDROID_EMULATOR=1 npx vitest run test/integration/android/kit-emulator-contract.int.test.ts
+            rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; ./web/node_modules/.bin/izzy-ds check --platform android --tier nightly || { status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }
+      - name: Upload the failed check's pictures and report
+        if: failure() && steps.check.outputs.failed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: izzy-ds-android-failed-${{ github.run_attempt }}
+          path: |
+            examples/izzy/.izzy-ds/cache/android/run/failed-snapshots/**/*_actual.png
+            examples/izzy/.izzy-ds/cache/android/run/failed-snapshots/**/*_compare.png
+            examples/izzy/.izzy-ds/cache/last-report.json
+          include-hidden-files: true

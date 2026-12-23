@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { ANDROID_ACTION_PINS } from '../../src/adapters/android/workflow.js';
+import { ANDROID_ACTION_PINS, KVM_STEP } from '../../src/adapters/android/workflow.js';
 import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -116,6 +116,78 @@ describe("ci.yml's android-native job", () => {
       expect(s).not.toHaveProperty('if');
       expect(s).not.toHaveProperty('continue-on-error');
     }
+  });
+});
+
+// The Compose example is checked as a team's app is: by the steps of the workflow that the installer wrote into it, which
+// runs in no repository of ours, with izzy-ds built from this checkout.
+describe("ci.yml's android-example job", () => {
+  const example = job(ci, 'android-example');
+  const steps = example.steps ?? [];
+  const installed = (parse(readFileSync('examples/izzy/.github/workflows/izzy-ds-android.yml', 'utf8')) as { jobs: Record<string, Job> }).jobs.android!;
+  const emulator = (j: Job) => (j.steps ?? []).find((s) => s.uses === ANDROID_ACTION_PINS.emulatorRunner.uses);
+  const upload = (j: Job) => (j.steps ?? []).find((s) => s.uses === ACTION_PINS.uploadArtifact.uses);
+
+  it('runs on Linux with the measured limit', () => {
+    expect(example['runs-on']).toBe('ubuntu-24.04');
+    expect(example['timeout-minutes']).toBe(60);
+  });
+
+  it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
+    expect(uses(example)).toEqual(uses(installed));
+    expect(steps.slice(0, 4).every((s) => s.run === undefined)).toBe(true);
+    for (const pin of [ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, ANDROID_ACTION_PINS.setupGradle.uses]) {
+      expect(withOf(example, pin), pin).toEqual(withOf(installed, pin));
+    }
+    // Node as this repository's other jobs have it: izzy-ds is built here
+    expect(withOf(example, ACTION_PINS.setupNode.uses)).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
+  });
+
+  it("builds izzy-ds, installs the example's web app, whose records the check reads, and runs what needs no emulator", () => {
+    expect(runs(example)).toEqual([
+      'npm ci',
+      'npm run build',
+      'npm run build:native:android',
+      'npm ci --prefix examples/izzy/web',
+      'node dist/cli/index.js tools fetch android',
+      'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/android/gradle.slow.test.ts test/adapters/android/install.real.slow.test.ts',
+      'examples/izzy/android/gradlew -p examples/izzy/android :app:testDebugUnitTest -Pizzyds.run=ci',
+      KVM_STEP.run,
+    ]);
+  });
+
+  it("on the installed workflow's emulator, runs the contract test and then the installed check line, at nightly", () => {
+    const step = emulator(example);
+    const { script, ...device } = (step?.with ?? {}) as { script?: string };
+    const { script: line, ...theirs } = emulator(installed)!.with as { script: string };
+    const tier = /--tier \$\{\{.*?\}\}/;
+    expect(line).toMatch(tier);
+    // the paths of the line are the example's; each line of the script has a shell of its own
+    expect(device).toEqual({ ...theirs, 'working-directory': 'examples/izzy' });
+    expect((script ?? '').trim().split('\n')).toEqual([
+      'cd ../.. && IZZY_DS_ANDROID_EMULATOR=1 npx vitest run test/integration/android/kit-emulator-contract.int.test.ts',
+      line.replace(tier, '--tier nightly'),
+    ]);
+    expect(step?.id).toBe('check');
+    expect(steps.at(-2)).toBe(step);
+  });
+
+  it("uploads what the installed workflow uploads, from the example's folder", () => {
+    const theirs = upload(installed)!;
+    const paths = String(theirs.with!.path).trim().split('\n').map((p) => `examples/izzy/${p}`);
+    const { path: ours, ...rest } = upload(example)?.with ?? {};
+    const { path: _, ...theirRest } = theirs.with!;
+    expect(String(ours).trim().split('\n')).toEqual(paths);
+    expect(rest).toEqual(theirRest);
+    expect(upload(example)?.if).toBe(theirs.if);
+    expect(steps.at(-1)).toBe(upload(example));
+  });
+
+  it('has no condition but the upload\'s, and nothing that may fail', () => {
+    expect(example.steps).toBeDefined();
+    expect(example).not.toHaveProperty('if');
+    for (const s of [example, ...steps]) expect(s).not.toHaveProperty('continue-on-error');
+    for (const s of steps.slice(0, -1)) expect(s).not.toHaveProperty('if');
   });
 });
 
