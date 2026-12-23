@@ -114,6 +114,8 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
           'api-level': 35,
           target: 'google_apis',
           arch: 'x86_64',
+          // without a profile the runner's device has 160 dpi, where ATF's estimate finds too little contrast in good text
+          profile: 'pixel_4a',
           'disable-animations': true,
           // one line: the emulator's action runs each line in a shell of its own
           script: "rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; "

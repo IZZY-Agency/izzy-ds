@@ -41,6 +41,13 @@ export const KVM_STEP = {
   ].join('\n'),
 } as const;
 
+/**
+ * The emulator's device: a phone of 1080 x 2340 pixels at 440 dpi. With no profile the SDK makes a device of 160 dpi, where
+ * a letter's strokes are thinner than a pixel, and ATF, which estimates a text's contrast from the captured pixels, warns
+ * about text that has enough of it (issue #167).
+ */
+const EMULATOR_PROFILE = 'pixel_4a';
+
 /** The one step of the form without rendered checks: said in its name, so a green job never reads as a full check. */
 export const SOURCE_ONLY_STEP_NAME = 'Source checks (rendered checks for Compose are not in this version)';
 
@@ -102,7 +109,7 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
                 {
                   id: 'check',
                   uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
-                  with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: checkLine(`${bin} check --platform android --tier ${TIER}`) },
+                  with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', profile: EMULATOR_PROFILE, 'disable-animations': true, script: checkLine(`${bin} check --platform android --tier ${TIER}`) },
                 },
                 UPLOAD_STEP,
               ]

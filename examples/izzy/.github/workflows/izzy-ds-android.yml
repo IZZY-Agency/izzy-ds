@@ -43,6 +43,7 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
+          profile: pixel_4a
           disable-animations: true
           script: rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; ./web/node_modules/.bin/izzy-ds check --platform android --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} || { status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }
       - name: Upload the failed check's pictures and report
