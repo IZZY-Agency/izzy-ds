@@ -3,7 +3,7 @@
 // native-dist/<platform>/, refusing, by name, everything else, before it writes anything. Every archive here is a
 // test input: built in the test by `ustar()` below, or by the system's `tar` on test-input files.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runScript, scratchRepo, writeAt } from '../helpers/release-scratch.js';
@@ -59,7 +59,9 @@ function staged(archives: Record<string, Buffer>) {
   return { repo, staging };
 }
 
-const unpack = (repo: string, staging: string) => runScript(repo, SCRIPT, [staging]);
+const platformsIn = (staging: string) => readdirSync(staging).flatMap((f) => /^native-(.+)\.tar$/.exec(f)?.[1] ?? []);
+/** Unpacks, expecting `platforms`: by default the very archives in the staging folder. */
+const unpack = (repo: string, staging: string, platforms = platformsIn(staging)) => runScript(repo, SCRIPT, [staging, ...platforms]);
 
 describe('unpack-native.mjs', () => {
   it.skipIf(!posix)("unpacks the system tar's ustar archive, keeping each file's bytes and its executable bit", () => {
@@ -91,7 +93,7 @@ describe('unpack-native.mjs', () => {
     expect(readFileSync(path.join(repo, `native-dist/android/${long}/c.json`), 'utf8')).toBe('test input android\n');
   });
 
-  it('exits 0 and writes nothing when there is no archive at all', () => {
+  it('exits 0 and writes nothing when no platform is expected and there is no archive', () => {
     const { repo, staging } = staged({});
     const r = unpack(repo, staging);
     expect(r.status, r.out).toBe(0);
@@ -99,6 +101,34 @@ describe('unpack-native.mjs', () => {
     const missing = runScript(repo, SCRIPT, [path.join(repo, 'no-such-folder')]);
     expect(missing.status, missing.out).toBe(0);
     expect(existsSync(path.join(repo, 'native-dist'))).toBe(false);
+  });
+
+  // The release's pack job downloads by a pattern, which finds nothing without failing (review 1 of PR #184): the
+  // platforms its native jobs build are named, and the archives must be exactly theirs.
+  const one = (platform: string) => ustar([{ name: `native-dist/${platform}/a`, data: 'test input\n' }]);
+  const mismatches: [string, Record<string, Buffer>, string[], string][] = [
+    ['an expected archive that is missing', { 'native-ios.tar': one('ios') }, ['android', 'ios'], 'native-android.tar is missing'],
+    ['an empty staging folder when a platform is expected', {}, ['android'], 'native-android.tar is missing'],
+    ['an archive of a platform that is not expected', { 'native-android.tar': one('android'), 'native-ios.tar': one('ios') }, ['android'], 'native-ios.tar is not expected'],
+    ['any archive when no platform is expected', { 'native-ios.tar': one('ios') }, [], 'native-ios.tar is not expected'],
+    ['a platform named twice', { 'native-ios.tar': one('ios') }, ['ios', 'ios'], 'usage'],
+    ['an expected platform that is no platform name', { 'native-ios.tar': one('ios') }, ['ios', 'native-dist/x'], 'usage'],
+  ];
+  for (const [what, archives, platforms, names] of mismatches) {
+    it(`refuses ${what}, and writes nothing`, () => {
+      const { repo, staging } = staged(archives);
+      const r = unpack(repo, staging, platforms);
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain(names);
+      expect(existsSync(path.join(repo, 'native-dist'))).toBe(false);
+    });
+  }
+
+  it('refuses a staging folder that does not exist when a platform is expected', () => {
+    const { repo } = staged({});
+    const r = unpack(repo, path.join(repo, 'no-such-folder'), ['android']);
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain('native-android.tar is missing');
   });
 
   // Each refusal names what it refuses and writes nothing: one good archive beside it stays unpacked too.
@@ -146,9 +176,8 @@ describe('unpack-native.mjs', () => {
     expect(existsSync(path.join(repo, 'native-dist/ios'))).toBe(false);
   });
 
-  it('refuses a wrong number of arguments', () => {
+  it('refuses a call without a staging folder', () => {
     const repo = scratchRepo([SCRIPT]);
     expect(runScript(repo, SCRIPT, []).status).toBe(1);
-    expect(runScript(repo, SCRIPT, ['a', 'b']).status).toBe(1);
   });
 });

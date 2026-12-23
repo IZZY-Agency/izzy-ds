@@ -1,12 +1,14 @@
 # Releasing izzy-ds
 
 The owner's checklist for publishing izzy-ds to npm (spec §12). The release workflow is
-`.github/workflows/release.yml`. It starts on a pushed `v*` tag and runs three jobs, each needing the one before it:
+`.github/workflows/release.yml`. It starts on a pushed `v*` tag and runs four jobs, each needing the one before it:
 
 - `verify` does nothing unless the tag is protected (`github.ref_protected`). It checks the version, that the tagged
   commit is on `main`, and that `ci.yml` passed on `main` for that exact commit.
-- `pack` builds, typechecks and tests the tagged commit, writes and checks the native manifest, packs one tarball,
-  checks what is in it, installs it into a scratch project and smoke-tests it, then hands the tarball and its sha256 to
+- `native-android` builds what the package ships for Android (the two detekt rules JARs; the Gradle kit, as source; the
+  pinned tool list) and hands it on as one archive. It can only read the repository. `pack` waits for it.
+- `pack` builds, typechecks and tests the tagged commit, unpacks and checks the Android archive (a missing or
+  incomplete one fails the release), writes and checks the native manifest, packs one tarball, checks what is in it, installs it into a scratch project and smoke-tests it, then hands the tarball and its sha256 to
   `publish`. It has no `id-token` and no environment.
 - `publish` runs in the `npm-release` environment. It is the only job with `id-token: write` and `npm publish`, and it
   runs no code from the repository: no checkout, no install, no build. It downloads the tarball `pack` tested, checks
@@ -147,20 +149,23 @@ query in "Once, before the first release", step 3.1). It passes only on `complet
 the three other cases it met: no run, a run not finished (with its status), or a run that ended otherwise (with its
 conclusion).
 
-**Native jobs** (`native-android` builds the detekt rules JARs, the Gradle test kit and the pinned tool list; Plan 5
-adds `native-ios`). Each one `needs: verify`, has
+**Native jobs** (`native-android`; Plan 5 adds `native-ios`). Each one `needs: verify`, has
 `permissions: { contents: read }` and no `id-token`, environment or `npm publish`, and never writes
 `native-dist/manifest.json`. It fills `native-dist/<platform>/`, packs it with
 `tar --format=ustar -cf native-<platform>.tar native-dist/<platform>` (`COPYFILE_DISABLE=1` before it on macOS, so
 no AppleDouble files go in), and uploads that one file with `archive: false` and `if-no-files-found: error`. Its id is
-added to `pack.needs`. `scripts/unpack-native.mjs` reads only POSIX ustar headers: a path longer than ustar's
+added to `pack.needs`, its platform to the `unpack-native.mjs` line of `pack`, and after that line a step runs the
+platform's build script with `--check`, which fails unless `native-dist/<platform>/` is what that script builds
+(`test/repo/release.test.ts` holds the three together). `scripts/unpack-native.mjs` reads only POSIX ustar headers: a path longer than ustar's
 prefix (155 bytes) and name (100 bytes) can't ship, and pax or GNU long-name headers are refused.
 
 **`pack`** (permissions `contents: read`): checks out the tag, `npm ci`, typecheck, build, `npm test`; downloads every
-`native-*.tar`, unpacks each through `scripts/unpack-native.mjs` (only regular files and folders under
+`native-*.tar`, unpacks each through `scripts/unpack-native.mjs` (exactly the archives of the platforms named, a missing
+or another one refused; only regular files and folders under
 `native-dist/<platform>/` for the platform in the archive's name; links, absolute paths, `..`, duplicates, two paths
 that differ only by case, any other member type, a truncated archive, nonzero padding and data after the two
-end-of-archive blocks refused); writes `native-dist/manifest.json` and checks it. Then `npm pack`, and right after it
+end-of-archive blocks refused); checks each platform's folder with its build script's
+`--check`; writes `native-dist/manifest.json` and checks it. Then `npm pack`, and right after it
 takes the tarball's sha256. `scripts/check-packed.mjs` checks `npm pack`'s output: exactly one tarball of this package
 at `package.json`'s version; the `bin` target, every `exports` target and at least one file under each `files` entry
 in it; `native-dist/` holding exactly `manifest.json` and the files that manifest lists; nothing outside `files` but

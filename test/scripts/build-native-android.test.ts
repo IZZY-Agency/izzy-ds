@@ -323,6 +323,46 @@ describe.skipIf(process.platform === 'win32')('scripts/build-native-android.mjs'
     }
   });
 
+  // The release's pack job (review 1 of PR #184): what the archive held is compared with what the build writes, by the
+  // build's own list, so a file lost on the way is refused before the manifest records what is left.
+  describe('--check', () => {
+    const check = (root: string) => run(root, { args: ['--check'], javaHome: null });
+    const built = () => {
+      const root = tree({ kit: 'real' });
+      const r = run(root, { args: ['--no-manifest'] });
+      expect(r.status, r.stderr).toBe(0);
+      return root;
+    };
+
+    it('accepts what the build wrote, needs no JDK, runs no Gradle and changes nothing', () => {
+      const root = built();
+      const before = [snapshot(root), snapshot(outIn(root))];
+      const r = check(root);
+      expect(r.status, r.stderr).toBe(0);
+      expect([snapshot(root), snapshot(outIn(root))]).toEqual(before);
+    });
+
+    const broken: [string, (out: string) => void, string][] = [
+      ['a missing JAR', (out) => rmSync(path.join(out, 'izzy-ds-detekt-rules-v2.jar')), 'izzy-ds-detekt-rules-v2.jar is missing'],
+      ['an empty JAR', (out) => writeFileSync(path.join(out, 'izzy-ds-detekt-rules-v1.jar'), ''), 'izzy-ds-detekt-rules-v1.jar is empty'],
+      ['a missing kit file', (out) => rmSync(path.join(out, 'kit/src/main/kotlin/agency/izzy/ds/gradle/LintAudit.kt')), 'LintAudit.kt is missing'],
+      ['a missing tool list', (out) => rmSync(path.join(out, 'external-tools.json')), 'external-tools.json is missing'],
+      ['a kit file that differs from the checkout', (out) => writeFileSync(path.join(out, 'kit/build.gradle.kts'), '// test input\n'), 'kit/build.gradle.kts differs'],
+      ['a file the build does not write', (out) => void write(path.join(out, 'kit/extra.txt')), 'kit/extra.txt is not'],
+      ['a link', (out) => symlinkSync('build.gradle.kts', path.join(out, 'kit/link.kts')), 'kit/link.kts is not'],
+      ['no folder at all', (out) => rmSync(out, { recursive: true }), 'native-dist/android'],
+    ];
+    it.each(broken)('refuses %s, naming it, and deletes nothing', (_what, breakIt, names) => {
+      const root = built();
+      breakIt(outIn(root));
+      const before = existsSync(outIn(root)) ? snapshot(outIn(root)) : null;
+      const r = check(root);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(names);
+      expect(existsSync(outIn(root)) ? snapshot(outIn(root)) : null).toEqual(before);
+    });
+  });
+
   it('an unknown argument is a usage error (2) and changes nothing', () => {
     const root = tree();
     const stale = write(path.join(outIn(root), 'stale.txt'));

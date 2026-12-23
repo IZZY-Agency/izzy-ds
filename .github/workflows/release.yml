@@ -112,7 +112,10 @@ jobs:
           pattern: native-*.tar
           merge-multiple: true
           path: native-staging
-      - run: node scripts/unpack-native.mjs native-staging
+      # the download's pattern finds nothing without failing: the platforms of the native jobs above are named here, and
+      # each one's folder must be what its build writes, before the manifest records what is there
+      - run: node scripts/unpack-native.mjs native-staging android
+      - run: node scripts/build-native-android.mjs --check
       - run: node scripts/write-native-manifest.mjs
       - run: node scripts/write-native-manifest.mjs --check
       - run: mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"
