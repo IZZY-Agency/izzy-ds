@@ -11,6 +11,7 @@ import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
 import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
 import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
 import { PUBLISHED_DIR } from '../../../src/adapters/android/rendered.js';
+import { packageRoot } from '../../../src/core/package-root.js';
 import { ALL_STAGES, LAST_REPORT_PATH } from '../../../src/check/run.js';
 import { tempDir } from '../../helpers/temp.js';
 
@@ -212,4 +213,10 @@ it('writes the workflow at the path the install creates', () => {
 it('refuses a packageDir the core workflow refuses, and quotes one with a space in the run line', () => {
   expect(() => renderAndroidWorkflow('npm', '../x', true)).toThrow();
   expect(() => renderAndroidWorkflow('npm', 'a${{b', true)).toThrow();
+});
+
+it('the skill names the device the installed workflow names', () => {
+  const profile = /^ +profile: (\S+)$/m.exec(renderAndroidWorkflow('npm', '.', true))?.[1];
+  expect(profile).toBeDefined();
+  expect(readFileSync(path.join(packageRoot(), 'skills/izzy-ds/playbooks/new-component.md'), 'utf8')).toContain(`the phone the installed Android job names, \`${profile}\``);
 });
