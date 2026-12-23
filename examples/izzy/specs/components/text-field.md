@@ -46,7 +46,7 @@ Role `textbox`. The accessible name is the label text; the placeholder is a hint
 
 iOS: the field is named by the label through VoiceOver; the visible label above it is hidden from VoiceOver, so the name is read once. The bordered box is at least `size.target.ios` high and a tap anywhere in it focuses the field. A note below the field (`typography.body`, `color.text.muted`) is replaced by an error (`color.status.error`) when there is one; a new error is announced to VoiceOver, since the field itself takes no accessibility modifier that would tie the error to it. No gallery state shows the error look yet (issue #155). The field is one line, so its prompt can be cut at the largest text sizes; the label wraps and keeps the name readable. With Reduce Motion the border and ring change instantly.
 
-On Android, the field is named by its label; the label shows in upper case for display only. An error replaces the note under the field, and its words go to TalkBack through the field's `error` semantics; no gallery state shows the error look yet (#155). The email field is left-to-right text with the email keyboard and the `EmailAddress` content type, so autofill offers addresses.
+On Android, the field is named by its label; the label shows in upper case for display only. An error replaces the note under the field, and its words go to TalkBack through the field's `error` semantics alone, so they are said once; no gallery state shows the error look yet (#155). The email field is left-to-right text with the email keyboard and the `EmailAddress` content type, so autofill offers addresses.
 
 ## Internationalisation
 

@@ -142,7 +142,13 @@ fun DsTextField(
                     )
                 },
                 placeholder = placeholder?.let { { Text(text = it, style = DsTypography.body) } },
-                supportingText = note?.let { { Text(text = it, style = DsTypography.body) } },
+                supportingText = note?.let {
+                    {
+                        // an error is said by the field (its `error` above), so the drawn words are not a second stop
+                        val drawnOnly = if (error != null) Modifier.clearAndSetSemantics { } else Modifier
+                        Text(text = it, modifier = drawnOnly, style = DsTypography.body)
+                    }
+                },
                 isError = error != null,
                 colors = colors,
                 container = {

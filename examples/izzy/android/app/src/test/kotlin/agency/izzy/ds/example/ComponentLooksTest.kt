@@ -39,8 +39,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLayoutResult
@@ -226,6 +230,25 @@ class ComponentLooksTest {
         assertTrue("the ring ends at ${rows.last()} px, above the note (${below.top} px)", rows.last() <= below.top + 1)
         assertRing("left", screen.row((rows.first() + rows.last()) / 2))
         assertRing("right", screen.row((rows.first() + rows.last()) / 2).reversed())
+    }
+
+    /** The error stays in sight and in the field's `error`; its words are not a second stop for a screen reader. */
+    @Test
+    fun theErrorIsDrawnAndSaidOnce() {
+        val error = string(R.string.newsletter_error)
+        var red = Color.Unspecified
+        show {
+            red = DsColor.statusError
+            DsTextField(state = rememberTextFieldState(), label = string(R.string.newsletter_email_label), error = error)
+        }
+        val field = compose.onNode(hasSetTextAction())
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.Error, error))
+        compose.onAllNodesWithText(error, useUnmergedTree = true).assertCountEquals(0)
+        val bounds = field.fetchSemanticsNode().boundsInRoot
+        val screen = shot()
+        val drawn = ((bounds.bottom - px(DsSpace.stackMd)).toInt() until bounds.bottom.toInt())
+            .sumOf { y -> screen.row(y).count { it near red } }
+        assertTrue("the error's words show under the box ($drawn px of its colour)", drawn > 100)
     }
 
     /** Material stacks the selected segment above the others, and it covered the side of the ring they share. */
