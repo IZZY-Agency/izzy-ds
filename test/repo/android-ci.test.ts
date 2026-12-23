@@ -32,9 +32,9 @@ const ARCHIVE = 'tar --format=ustar -cf native-android.tar native-dist/android';
 describe("ci.yml's android-native job", () => {
   const native = job(ci, 'android-native');
 
-  it('runs on Linux with a limit', () => {
+  it('runs on Linux with the measured limit', () => {
     expect(native['runs-on']).toBe('ubuntu-24.04');
-    expect(native['timeout-minutes']).toEqual(expect.any(Number));
+    expect(native['timeout-minutes']).toBe(30);
   });
 
   it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {
@@ -79,11 +79,11 @@ describe("ci.yml's android-native job", () => {
 describe("release.yml's native-android job", () => {
   const native = job(release, 'native-android');
 
-  it('needs verify, may only read, and has a limit', () => {
+  it('needs verify, may only read, and has the floor limit of a build with no cache', () => {
     expect([native.needs].flat()).toEqual(['verify']);
     expect(native.permissions).toEqual({ contents: 'read' });
     expect(native['runs-on']).toBe('ubuntu-24.04');
-    expect(native['timeout-minutes']).toEqual(expect.any(Number));
+    expect(native['timeout-minutes']).toBe(10);
   });
 
   it("can't publish: no environment, no identity token, no npm publish", () => {

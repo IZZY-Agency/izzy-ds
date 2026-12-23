@@ -52,11 +52,13 @@ jobs:
             *) echo "::error::ci.yml on main for $GITHUB_SHA has not finished: its status is ${run% *}"; exit 1 ;;
           esac
   # what the package ships for Android (Plan 6 Task 27), built with no cache; ci.yml's android-native job runs the same
-  # two commands and tests what they make
+  # two commands and tests what they make. timeout-minutes is a floor, not a measurement: max(10, ceil(1.5 x the slowest
+  # measured run of these commands)); in three ci.yml runs of 2026-12-23 they took 60, 69 and 51 seconds, which alone
+  # gives 2. Every run here downloads Gradle and the dependencies, so a slow network must not fail a release.
   native-android:
     needs: [verify]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
