@@ -179,14 +179,25 @@ jobs:
       - run: node scripts/build-native-android.mjs --no-manifest
       - run: tar --format=ustar -cf native-android.tar native-dist/android
       - run: mkdir native-staging && mv native-android.tar native-staging/ && rm -r native-dist
-      - run: node scripts/unpack-native.mjs native-staging
+      - run: node scripts/unpack-native.mjs native-staging android
+      - run: node scripts/build-native-android.mjs --check
       - run: node scripts/write-native-manifest.mjs
       - run: node scripts/write-native-manifest.mjs --check
-      # two builds, and a build in another folder, give the same JAR bytes: the release's build makes what was tested here
-      - run: IZZY_DS_ANDROID_E2E=1 npx vitest run test/scripts/build-native-android.e2e.test.ts
+      # IZZY_DS_ANDROID_PAYLOAD=1: native-dist/android is the payload under test, so these compare with it or take the kit
+      # from it. Here: two builds, and a build in another folder, give the very bytes of the unpacked JARs
+      - run: IZZY_DS_ANDROID_E2E=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/scripts/build-native-android.e2e.test.ts
       - run: native/android/gradlew -p native/android check
+      # without this platform the kit's tests are skipped and Gradle succeeds (KitFixtureTest.kt, needsAndroidSdk)
+      - name: the Android SDK has the platform the kit's tests build against
+        run: |
+          for jar in "$ANDROID_HOME"/platforms/android-37/android.jar "$ANDROID_HOME"/platforms/android-37.*/android.jar; do
+            if [ -f "$jar" ]; then exit 0; fi
+          done
+          echo "::error::the Android SDK at ANDROID_HOME ($ANDROID_HOME) has no platform 37, so every Gradle build of the kit's tests would be skipped"
+          exit 1
       - run: native/android/gradlew -p native/android/kit test
       - run: node dist/cli/index.js tools fetch android --all
       # the unpacked JARs in both real detekt engines; without the variable these files skip where a tool is missing
       - run: IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts
-      - run: IZZY_DS_ANDROID_INTEGRATION=1 npx vitest run test/integration/android
+      # the kit an app gets here is the unpacked one
+      - run: IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android

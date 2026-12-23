@@ -47,7 +47,10 @@ async function project(change: (root: string) => void = () => undefined): Promis
   for (const f of files) write(root, f.path, typeof f.contents === 'string' ? f.contents : Buffer.from(f.contents).toString('latin1'));
   const generated = { web: [], ios: [], android: files.map((f) => f.path) };
   write(root, REGISTRY_PATH, JSON.stringify(buildRegistry(set, 'ds', { web: {} }, generated)));
-  applyFileSteps(root, await androidInstallSteps(context(root, {}, config), KIT_DIR));
+  // IZZY_DS_ANDROID_PAYLOAD=1 (ci.yml's android-native job): the kit as the package ships it, from native-dist/android,
+  // where a user's install takes it; else the repository's own source of it
+  const kit = process.env['IZZY_DS_ANDROID_PAYLOAD'] === '1' ? undefined : KIT_DIR;
+  applyFileSteps(root, await androidInstallSteps(context(root, {}, config), kit));
   write(root, '.izzy-ds/config.json', text);
   const native = path.join(packageRoot(), 'native/android');
   cpSync(path.join(native, 'gradlew'), path.join(root, 'android/gradlew'));

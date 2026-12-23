@@ -3,11 +3,14 @@
 // job. The contract every native job of the release meets is test/repo/release.test.ts; what is held here is Android's
 // own: the JDK, no cache in a release build, and that ci.yml runs the very commands the release will run.
 // One describe per job: another Android job of ci.yml gets a describe of its own.
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { ANDROID_ACTION_PINS } from '../../src/adapters/android/workflow.js';
 import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
+import { tempDir } from '../helpers/temp.js';
 
 interface Step { id?: string; name?: string; uses?: string; run?: string; if?: unknown; with?: Record<string, unknown>; env?: Record<string, unknown> }
 interface Job { needs?: string | string[]; 'runs-on'?: string; permissions?: unknown; environment?: unknown; 'timeout-minutes'?: number; steps?: Step[] }
@@ -27,6 +30,8 @@ const WRAPPER_VALIDATION = ANDROID_ACTION_PINS.setupGradle.uses.replace('/setup-
 // v7.0.2, the action release.yml's pack job uploads with
 const UPLOAD = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9';
 const BUILD = 'node scripts/build-native-android.mjs --no-manifest';
+const KIT_FIXTURE_TEST = 'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/KitFixtureTest.kt';
+const CHECK = 'node scripts/build-native-android.mjs --check';
 const ARCHIVE = 'tar --format=ustar -cf native-android.tar native-dist/android';
 
 describe("ci.yml's android-native job", () => {
@@ -43,33 +48,62 @@ describe("ci.yml's android-native job", () => {
     expect(withOf(native, ACTION_PINS.checkout.uses)).toEqual({ 'persist-credentials': false });
     expect(withOf(native, ANDROID_ACTION_PINS.setupJava.uses)).toEqual({ distribution: 'temurin', 'java-version': '21' });
     expect(compat.tools.java).toBe('21');
+    // the action's MIT-licensed cache; without the input it takes its proprietary one
+    expect(withOf(native, ANDROID_ACTION_PINS.setupGradle.uses)).toEqual({ 'cache-provider': 'basic' });
     expect(withOf(native, ACTION_PINS.setupNode.uses)).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
   });
 
   // The payload the tests run on is what the release would ship: built, archived, unpacked and recorded by the release's
   // own commands, so a JAR lost on the way, or an archive the release refuses, fails here and not on a tag.
   it("builds the payload with the release's commands, then tests the unpacked payload", () => {
-    expect(runs(native)).toEqual([
+    expect(runs(native).filter((r) => r !== sdkCheck?.run?.trim())).toEqual([
       'npm ci',
       'npm run build',
       BUILD,
       ARCHIVE,
       'mkdir native-staging && mv native-android.tar native-staging/ && rm -r native-dist',
-      'node scripts/unpack-native.mjs native-staging',
+      'node scripts/unpack-native.mjs native-staging android',
+      CHECK,
       'node scripts/write-native-manifest.mjs',
       'node scripts/write-native-manifest.mjs --check',
-      'IZZY_DS_ANDROID_E2E=1 npx vitest run test/scripts/build-native-android.e2e.test.ts',
+      'IZZY_DS_ANDROID_E2E=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/scripts/build-native-android.e2e.test.ts',
       'native/android/gradlew -p native/android check',
       'native/android/gradlew -p native/android/kit test',
       'node dist/cli/index.js tools fetch android --all',
       'IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts',
-      'IZZY_DS_ANDROID_INTEGRATION=1 npx vitest run test/integration/android',
+      'IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android',
     ]);
   });
 
-  it('has no conditional step and none that may fail', () => {
+  // The kit's tests skip where there is no SDK, or not the platform their fixture apps compile against (KitFixtureTest.kt,
+  // needsAndroidSdk), and Gradle still succeeds: the job must stop there instead.
+  const steps = native.steps ?? [];
+  const kitTests = steps.findIndex((s) => s.run === 'native/android/gradlew -p native/android/kit test');
+  const sdkCheck = steps[kitTests - 1];
+  it.skipIf(process.platform === 'win32')("fails, right before the kit's tests, without the SDK platform they need", () => {
+    const need = /^\s*const val COMPILE_SDK = (\d+)$/m.exec(readFileSync(KIT_FIXTURE_TEST, 'utf8'))?.[1];
+    expect(need).toMatch(/^\d+$/);
+    const check = (folders: string[] | null) => {
+      const sdk = path.join(tempDir('izzy-ds-sdk-'), 'sdk');
+      for (const f of folders ?? []) {
+        mkdirSync(path.join(sdk, 'platforms', f), { recursive: true });
+        writeFileSync(path.join(sdk, 'platforms', f, 'android.jar'), ''); // test input
+      }
+      const env = { PATH: process.env.PATH, ...(folders === null ? {} : { ANDROID_HOME: sdk }) };
+      return spawnSync('bash', ['-e', '-c', sdkCheck?.run ?? 'exit 99'], { encoding: 'utf8', env });
+    };
+    expect(check([`android-${need}.0`]).status).toBe(0);
+    expect(check([`android-${need}`]).status).toBe(0);
+    for (const without of [null, [], ['android-36'], [`android-${need}0`]]) {
+      const r = check(without);
+      expect(r.status, String(without)).toBe(1);
+      expect(r.stdout).toMatch(/^::error::.*platform \d+/m);
+    }
+  });
+
+  it('has no condition and nothing that may fail, on the job or a step', () => {
     expect(native.steps).toBeDefined();
-    for (const s of native.steps ?? []) {
+    for (const s of [native, ...steps]) {
       expect(s).not.toHaveProperty('if');
       expect(s).not.toHaveProperty('continue-on-error');
     }
@@ -112,9 +146,18 @@ describe("release.yml's native-android job", () => {
     expect(last?.with).toEqual({ path: 'native-android.tar', archive: false, 'if-no-files-found': 'error' });
   });
 
-  it('is waited for by pack, which treats every native archive alike', () => {
+  it('has no condition and nothing that may fail, on the job or a step', () => {
+    expect(native.steps).toBeDefined();
+    for (const s of [native, ...(native.steps ?? [])]) {
+      expect(s).not.toHaveProperty('if');
+      expect(s).not.toHaveProperty('continue-on-error');
+    }
+  });
+
+  // release.test.ts holds that pack expects exactly the archives of the jobs it needs, and where the check stands
+  it('is waited for by pack, which checks the payload as ci.yml does', () => {
     expect(job(release, 'pack').needs).toContain('native-android');
-    expect(JSON.stringify(job(release, 'pack').steps)).not.toMatch(/android/i);
+    expect(runs(job(release, 'pack')).filter((r) => /android/i.test(r))).toEqual([expect.stringMatching(/^node scripts\/unpack-native\.mjs native-staging .*\bandroid\b/), CHECK]);
     expect(JSON.stringify(job(release, 'publish'))).not.toMatch(/android/i);
   });
 });
