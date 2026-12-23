@@ -74,6 +74,9 @@ function releaseProblems(text: string): string[] {
   eq('on', wf.on, { push: { tags: ['v*'] } });
   eq('the top-level permissions', wf.permissions, {});
   eq('concurrency', wf.concurrency, { group: 'release', 'cancel-in-progress': false, queue: 'max' });
+  const platforms = (Array.isArray(jobs.pack?.needs) ? [...jobs.pack.needs] : []).map(String).filter((id) => id !== 'verify').map((id) => id.replace(/^native-/, '')).sort();
+  // pack's steps after the download sit one further on for each native platform, whose payload check comes in between
+  const step = (i: number) => jobs.pack?.steps?.[i + platforms.length];
   const natives = Object.keys(jobs).filter((id) => !['verify', 'pack', 'publish'].includes(id));
   for (const id of ['verify', 'pack', 'publish']) if (!(id in jobs)) p.push(`no ${id} job`);
   // nothing may skip a required check or let a job run past a failed or skipped one
@@ -108,7 +111,10 @@ function releaseProblems(text: string): string[] {
   ]);
   eq('verify checkout depth', jobs.verify?.steps?.[0]?.with?.['fetch-depth'], 0);
   eq('the CI check', linesOf(jobs.verify?.steps?.[4]?.run), CI_LINES);
-  eq('pack steps', (jobs.pack?.steps ?? []).map(sig), [
+  // of the unpack step and the payload checks the whole run counts, not its first line
+  const whole = (i: number) => i >= 7 && i <= 7 + platforms.length;
+  const run = (s: any) => `run ${String(s?.run ?? '').trim()}`;
+  eq('pack steps', (jobs.pack?.steps ?? []).map((s: any, i: number) => (whole(i) ? run(s) : sig(s))), [
     'uses actions/checkout',
     'uses actions/setup-node',
     'run npm ci',
@@ -116,7 +122,13 @@ function releaseProblems(text: string): string[] {
     'run npm run build',
     'run npm test',
     'uses actions/download-artifact',
-    'run node scripts/unpack-native.mjs native-staging',
+    // exactly the archives of the native jobs pack needs, and each platform's folder as its build script writes it
+    `run ${['node scripts/unpack-native.mjs native-staging', ...platforms].join(' ')}`,
+    ...platforms.map((platform, i) => {
+      const got = run(jobs.pack?.steps?.[8 + i]);
+      const scripts = [`run node scripts/build-native-${platform}.mjs --check`, `run scripts/build-native-${platform}.sh --check`];
+      return scripts.includes(got) ? got : scripts[0];
+    }),
     'run node scripts/write-native-manifest.mjs',
     'run node scripts/write-native-manifest.mjs --check',
     'run mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"',
@@ -128,19 +140,19 @@ function releaseProblems(text: string): string[] {
     'uses actions/upload-artifact',
   ]);
   // the digest is taken in the step right after npm pack (M01), and checked again right before the upload
-  eq('the digest step', jobs.pack?.steps?.[11]?.id, 'tarball');
-  eq('the digest', linesOf(jobs.pack?.steps?.[11]?.run), [
+  eq('the digest step', step(11)?.id, 'tarball');
+  eq('the digest', linesOf(step(11)?.run), [
     'name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"',
     'echo "name=$name" >> "$GITHUB_OUTPUT"',
     'echo "sha256=$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d \' \' -f 1)" >> "$GITHUB_OUTPUT"',
   ]);
-  eq('the re-check before the upload', jobs.pack?.steps?.[15]?.env, { TARBALL: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', SHA256: '${{ steps.tarball.outputs.sha256 }}' });
-  const smoke = linesOf(jobs.pack?.steps?.[13]?.run);
+  eq('the re-check before the upload', step(15)?.env, { TARBALL: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', SHA256: '${{ steps.tarball.outputs.sha256 }}' });
+  const smoke = linesOf(step(13)?.run);
   for (const line of SMOKE_LINES) if (!smoke.includes(line)) p.push(`the smoke test lacks ${line}`);
   eq('the native download', jobs.pack?.steps?.[6]?.with, { pattern: 'native-*.tar', 'merge-multiple': true, path: 'native-staging' });
   eq('pack.outputs', jobs.pack?.outputs, { tarball: '${{ steps.tarball.outputs.name }}', sha256: '${{ steps.tarball.outputs.sha256 }}', artifact_id: '${{ steps.upload.outputs.artifact-id }}' });
-  eq('the upload step', jobs.pack?.steps?.[16]?.id, 'upload');
-  eq('the tarball upload', jobs.pack?.steps?.[16]?.with, { path: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', archive: false, 'if-no-files-found': 'error' });
+  eq('the upload step', step(16)?.id, 'upload');
+  eq('the tarball upload', step(16)?.with, { path: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', archive: false, 'if-no-files-found': 'error' });
   // publish runs no repository code: no checkout, no install, no build, no script
   eq('publish steps', (jobs.publish?.steps ?? []).map(sig), [
     `run ${OUTPUT_LINES[0]}`,
@@ -157,7 +169,7 @@ function releaseProblems(text: string): string[] {
   eq('publish file check', linesOf(jobs.publish?.steps?.[3]?.run), FILE_LINES);
   eq('publish file check env', jobs.publish?.steps?.[3]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}', SHA256: '${{ needs.pack.outputs.sha256 }}' });
   eq('publish env', jobs.publish?.steps?.[4]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}' });
-  // the native-job contract (Plans 5-6; none in 0.1)
+  // the native-job contract (docs/releasing.md)
   for (const id of natives) {
     const platform = /^native-([a-z][a-z0-9-]*)$/.exec(id)?.[1];
     if (platform === undefined) {
@@ -176,8 +188,9 @@ function releaseProblems(text: string): string[] {
   return p;
 }
 
-// A native job that meets the contract (test input for the mutants below; Plans 5-6 add the real ones).
-const NATIVE_JOB = `  native-ios:
+// A native job that meets the contract, of a platform that does not exist (test input for the mutants below), so it never
+// meets a real native job of release.yml.
+const NATIVE_JOB = `  native-sample:
     needs: [verify]
     runs-on: macos-15
     timeout-minutes: 30
@@ -187,15 +200,30 @@ const NATIVE_JOB = `  native-ios:
       - uses: ${ACTION_PINS.checkout.uses} # v7.0.1
         with:
           persist-credentials: false
-      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-sample.tar native-dist/sample
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: native-ios.tar
+          path: native-sample.tar
           archive: false
           if-no-files-found: error
 `;
+/** The text with pack's `needs` list changed; whatever native jobs release.yml has are in it. */
+const withPackNeeds = (text: string, change: (needs: string[]) => string[]): string => {
+  const line = /^ {2}pack:\n {4}needs: \[([^\]]*)\]\n/m;
+  expect(text).toMatch(line);
+  return text.replace(line, (_all, needs: string) => `  pack:\n    needs: [${change(needs.split(', ')).join(', ')}]\n`);
+};
+const UNPACK = /^( {6}- run: node scripts\/unpack-native\.mjs native-staging)(.*)\n/m;
+/** The text with the platforms pack's unpacking expects changed. */
+const withUnpacked = (text: string, change: (platforms: string[]) => string[]): string => {
+  expect(text).toMatch(UNPACK);
+  return text.replace(UNPACK, (_all, run: string, rest: string) => `${[run, ...change(rest.split(' ').filter((x) => x !== ''))].join(' ')}\n`);
+};
+const MANIFEST_STEP = '      - run: node scripts/write-native-manifest.mjs\n';
+const SAMPLE_CHECK = '      - run: node scripts/build-native-sample.mjs --check\n';
+/** The text with NATIVE_JOB (or `job`) added in every place a native job needs. */
 const withNative = (text: string, job: string = NATIVE_JOB) =>
-  `${text.replace('  pack:\n    needs: [verify]\n', '  pack:\n    needs: [verify, native-ios]\n')}${job}`;
+  `${withUnpacked(withPackNeeds(text, (needs) => [...needs, 'native-sample']), (platforms) => [...platforms, 'sample'].sort()).replace(MANIFEST_STEP, `${SAMPLE_CHECK}${MANIFEST_STEP}`)}${job}`;
 
 describe('release.yml', () => {
   it('meets the release contract', () => {
@@ -204,7 +232,7 @@ describe('release.yml', () => {
 
   it('accepts a native job that meets the contract, listed in pack.needs', () => {
     const text = withNative(releaseRaw);
-    expect(text).toContain('needs: [verify, native-ios]');
+    expect(text).toMatch(/^ {4}needs: \[verify, .*native-sample\]$/m);
     expect(releaseProblems(text)).toEqual([]);
   });
 
@@ -222,7 +250,7 @@ describe('release.yml', () => {
     ['a step condition in pack', swap('      - run: npm test\n', "      - if: github.event_name == 'push'\n        run: npm test\n")],
     ['continue-on-error on a check', swap('      - run: npm test\n', '      - run: npm test\n        continue-on-error: true\n')],
     ['publish not needing verify', swap('needs: [verify, pack]', 'needs: [pack]')],
-    ['pack not needing verify', swap('  pack:\n    needs: [verify]\n', '  pack:\n    needs: []\n')],
+    ['pack not needing verify', (t) => withPackNeeds(t, (needs) => needs.filter((id) => id !== 'verify'))],
     ['no exact-commit CI check', swap('&event=push&branch=main&per_page=1', '&per_page=1')],
     ['no main ancestry check', swap('      - name: the tagged commit is on main\n        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main\n', '')],
     ['a shallow verify checkout', swap('          fetch-depth: 0\n', '')],
@@ -255,7 +283,7 @@ describe('release.yml', () => {
     ['the pending queue dropped', swap('  queue: max\n', '')],
     ['no smoke test', swap('          npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/package/izzy-ds-$version.tgz"\n', '')],
     ['no tests before packing', swap('      - run: npm test\n', '')],
-    ['the unchecked tar loop back', swap('      - run: node scripts/unpack-native.mjs native-staging\n', '      - run: for f in native-staging/native-*.tar; do tar -xf "$f"; done\n')],
+    ['the unchecked tar loop back', (t) => t.replace(UNPACK, '      - run: for f in native-staging/native-*.tar; do tar -xf "$f"; done\n')],
   ];
   const nativeMutants: [string, string][] = [
     ['a native job not needing verify', NATIVE_JOB.replace('    needs: [verify]\n', '    needs: []\n')],
@@ -275,6 +303,26 @@ describe('release.yml', () => {
   });
   it('refuses a native job left out of pack.needs', () => {
     expect(releaseProblems(`${releaseRaw}${NATIVE_JOB}`)).not.toEqual([]);
+  });
+  // the platforms pack expects are those of the native jobs it needs, no fewer and no more (review 1 of PR #184): each
+  // mutant differs from a text the contract accepts by that one change
+  const accepted = withNative(releaseRaw);
+  const payloadMutants: [string, (t: string) => string][] = [
+    ['unpacking one platform fewer than pack needs', (t) => withUnpacked(t, (platforms) => platforms.filter((p) => p !== 'sample'))],
+    ['unpacking one platform more than pack needs', (t) => withUnpacked(t, (platforms) => [...platforms, 'zz'])],
+    ['unpacking whatever arrived', (t) => withUnpacked(t, () => [])],
+    ["a needed platform's payload check removed", swap(SAMPLE_CHECK, '')],
+    ["Android's payload check removed", swap('      - run: node scripts/build-native-android.mjs --check\n', '')],
+    // the whole of each step is compared, not its first line (review 2 of PR #184)
+    ['a manifest written inside the unpack step', (t) => t.replace(UNPACK, (all) => `${all.replace('run: ', 'run: |\n          ')}          node scripts/write-native-manifest.mjs\n`)],
+    ['a manifest written inside a payload check', swap(SAMPLE_CHECK, `${SAMPLE_CHECK.replace('run: ', 'run: |\n          ')}          node scripts/write-native-manifest.mjs\n`)],
+    ['a payload check after the manifest', (t) => t.replace(SAMPLE_CHECK, '').replace(MANIFEST_STEP, `${MANIFEST_STEP}${SAMPLE_CHECK}`)],
+  ];
+  it.each(payloadMutants)('refuses a release.yml with %s', (_name, mutate) => {
+    expect(releaseProblems(accepted)).toEqual([]);
+    const text = mutate(accepted);
+    expect(text).not.toBe(accepted);
+    expect(releaseProblems(text)).not.toEqual([]);
   });
 
   it('is the only workflow that can publish', () => {
