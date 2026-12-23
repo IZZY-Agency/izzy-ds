@@ -45,6 +45,7 @@ import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.toUpperCase
 import androidx.compose.ui.unit.Dp
+import kotlin.math.roundToInt
 
 /** The site's two buttons: `.btn-primary`, a filled block, and `.btn-secondary`, an underlined text action. */
 enum class DsButtonVariant { Primary, Secondary }
@@ -141,7 +142,7 @@ private fun Modifier.touchBox(min: Dp): Modifier = layout { measurable, constrai
     val button = measurable.measure(constraints)
     val width = maxOf(button.width, min.roundToPx())
     val height = maxOf(button.height, min.roundToPx())
-    layout(width, height) { button.place((width - button.width) / 2, (height - button.height) / 2) }
+    layout(width, height) { button.place(((width - button.width) / 2f).roundToInt(), ((height - button.height) / 2f).roundToInt()) }
 }
 
 @Composable
