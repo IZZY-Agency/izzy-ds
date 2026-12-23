@@ -137,6 +137,11 @@ payload_files() {
   done
 }
 
+# Without these two there is no payload, whatever else git lists: asked before a build and before a check.
+for file in native/ios/rules.json native/ios/IzzyDSTestKit/Package.swift; do
+  [ -n "$(git -C "$root" ls-files -- "$file")" ] || die "git lists no $file"
+done
+
 if [ "$check" = yes ]; then
   [ -f "$check_script" ] || die "$root has no scripts/check-native-ios.mjs"
   payload_files | node "$check_script" "$root"
@@ -186,7 +191,6 @@ payload_files | while IFS= read -r -d '' file && IFS= read -r -d '' target; do
   mkdir -p -- "${target%/*}"
   cp -- "$root/$file" "$target"
 done
-[ -f "$out/rules.json" ] && [ -f "$out/IzzyDSTestKit/Package.swift" ] || die 'git lists no native/ios/rules.json or no native/ios/IzzyDSTestKit/Package.swift'
 
 if [ "$manifest" = yes ]; then
   node "$manifest_script"

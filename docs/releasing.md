@@ -80,26 +80,25 @@ These are still open. Each must be settled before the first tag is pushed.
    2. Push the tag `v<version>` on that commit. It starts `release.yml`. Wait until `verify` and `pack` have passed and
       `publish` is waiting for the `npm-release` deployment. **Do not approve it**: no trusted publisher exists yet.
       Note the run's id (`gh run list --workflow release.yml --limit 1`).
-   3. Download the tarball `pack` uploaded:
-      find its id with
-      `gh api "repos/IZZY-Agency/izzy-ds/actions/runs/<run id>/artifacts" --jq '.artifacts[] | select(.name == "izzy-ds-<version>.tgz") | .id'`,
-      then `gh api repos/IZZY-Agency/izzy-ds/actions/artifacts/<id>/zip > <dir>/izzy-ds-<version>.tgz`. The artifact is
+   3. Download the tarball `pack` uploaded, by its artifact id. A run that was started again can hold a tarball of each
+      attempt under the same name, so a name does not say which one you get. `pack`'s last step writes the id into the
+      job's summary, on the run's page: `izzy-ds-<version>.tgz`, the attempt that packed it, the artifact id and the
+      sha256. The waiting `publish` uses the newest `pack`: with more than one line, take the one of the highest attempt (an
+      attempt that ran only the failed jobs may show none; then look at the page of the attempt before it). Then
+      `gh api repos/IZZY-Agency/izzy-ds/actions/artifacts/<id>/zip > <dir>/izzy-ds-<version>.tgz`. The artifact is
       the tarball itself, uploaded with `archive: false`, so its name is the file's name, and the endpoint gives the file
       and no zip, whatever its address says. `gh run download` can't fetch it: it expects a zip and stops with "not a
-      valid zip file" (both observed on 2026-12-23 with a `native-ios.tar` of `ci.yml`). Not confirmed: that an artifact
-      can be downloaded while its run is still waiting on an environment. If the download fails
-      while the run waits, cancel the run first (step 6) and download it then: GitHub keeps a run's artifacts for the
+      valid zip file" (both observed on 2026-12-23 with a `native-ios.tar` of `ci.yml`). Not confirmed: that the summary
+      can be read and an artifact downloaded while their run is still waiting on an environment. If either fails
+      while the run waits, cancel the run first (step 6) and go on then: GitHub keeps a run's artifacts for the
       repository's retention period (90 days by default); that this holds for an artifact uploaded before the run was
       cancelled is not confirmed either.
-   4. Check the tarball's sha256. `pack`'s `sha256` output can't be read from outside the run (it reaches only
-      `publish`; the job objects of GitHub's REST API, as documented, list no outputs), so compare with the artifact's
-      `digest`, the SHA-256 that `actions/upload-artifact` computed of what it uploaded, which the upload step's log
-      also prints:
-      `gh api "repos/IZZY-Agency/izzy-ds/actions/runs/<run id>/artifacts" --jq '.artifacts[] | select(.name == "izzy-ds-<version>.tgz") | .digest'`
-      prints `sha256:<hex>`; `shasum -a 256 <dir>/izzy-ds-<version>.tgz` must print the same `<hex>`. `pack` checked,
-      just before that upload, that the file still had the sha256 it took right after `npm pack`. The digest of an
-      artifact uploaded with `archive: false` is the file's own sha256 (observed on 2026-12-23 with the same
-      `native-ios.tar`); if the two differ, stop.
+   4. Check the tarball's sha256. `shasum -a 256 <dir>/izzy-ds-<version>.tgz` must print the sha256 of that line of the
+      summary: `pack` took it right after `npm pack`, and checked just before the upload that the file still had it. The
+      artifact's `digest`, the SHA-256 that `actions/upload-artifact` computed of what it uploaded, must be the same:
+      `gh api repos/IZZY-Agency/izzy-ds/actions/artifacts/<id> --jq .digest`, with the same id, prints `sha256:<hex>`.
+      The digest of an artifact uploaded with `archive: false` is the file's own sha256 (observed on 2026-12-23 with the
+      same `native-ios.tar`); if any two of the three differ, stop.
    5. Inspect the tarball (`tar -tzf <dir>/izzy-ds-<version>.tgz`): `package/native-dist/manifest.json` is there and
       nothing outside `package.json`'s `files`.
    6. Cancel the run, so nobody can approve its `publish` later: `gh run cancel <run id>` (if step 3 did not already).
@@ -197,12 +196,13 @@ For iOS the two halves prove different things:
   Intel Mac. It gives the SHA-256 of that file as `checker_sha256`.
 - `pack`, on Ubuntu, proves with `scripts/build-native-ios.sh --check` that the unpacked folder holds exactly the files
   a build writes, that the rules and the kit are the checkout's own bytes, and that the checker is executable, holds
-  exactly the two architectures, a program for each, and has a signature block in its arm64 half. It can't tell whether
-  that signature holds or whether the checker runs. So it then compares the checker's SHA-256 with `checker_sha256`,
+  exactly the two architectures, a program for each, apart from each other, and has a whole signature container in its
+  arm64 half. It can't tell whether that signature holds or whether the checker runs. So it then compares the checker's SHA-256 with `checker_sha256`,
   and a difference, or an output that is empty, fails the release.
 
-`ci.yml`'s `ios-checker` job runs the same build, archive, unpack and check for every commit, and runs the checker once
-more after npm has packed and installed it.
+`ci.yml`'s `ios-checker` job runs the same build, archive, unpack and check, and runs the checker once more after npm has
+packed and installed it. It runs for every push to `main`, so for the commit a release is made of, every night and by
+hand; on a pull request only when that changes a file the job depends on (the lists are in `scripts/mac-jobs.mjs`).
 
 **What the first release proves.** No native job and no `pack` has run on a tag yet. What no other run stands in for:
 that the archives the native jobs upload reach `pack` through `actions/download-artifact` (`pattern: native-*.tar`,

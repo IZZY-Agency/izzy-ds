@@ -73,7 +73,10 @@ const VERIFIED: Record<string, { build: string; id: string; outputs: Record<stri
       'codesign --verify --architecture arm64 "$checker"',
       'arch -arm64 "$checker" --version',
       'arch -x86_64 "$checker" --version',
-      'echo "sha256=$(shasum -a 256 "$checker" | cut -d \' \' -f 1)" >> "$GITHUB_OUTPUT"',
+      'set -o pipefail',
+      'sha256="$(shasum -a 256 "$checker" | cut -d \' \' -f 1)"',
+      '[[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::shasum gave no sha256 of the checker"; exit 1; }',
+      'echo "sha256=$sha256" >> "$GITHUB_OUTPUT"',
     ],
     env: { SHA256: '${{ needs.native-ios.outputs.checker_sha256 }}' },
     compare: [
@@ -82,7 +85,10 @@ const VERIFIED: Record<string, { build: string; id: string; outputs: Record<stri
     ],
   },
 };
-const linesOf = (run: unknown) => String(run ?? '').split('\n').map((l) => l.trim()).filter((l) => l !== '');
+// What the first release's checklist reads (docs/releasing.md): the id of the tarball of this very attempt, as the upload
+// step gave it, and pack's own sha256 of it, which no other place outside the run shows.
+const SUMMARY = "printf '`%s`, packed by attempt %s of this run: artifact id `%s`, sha256 `%s`\\n' \"$TARBALL\" \"$GITHUB_RUN_ATTEMPT\" \"$ARTIFACT_ID\" \"$SHA256\" >> \"$GITHUB_STEP_SUMMARY\"";
+const linesOf = (run: unknown) => String(run ?? '').split('\n').map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('# '));
 
 function releaseProblems(text: string): string[] {
   const p: string[] = [];
@@ -163,6 +169,7 @@ function releaseProblems(text: string): string[] {
     'run IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts',
     'run echo "$SHA256  $TARBALL" | sha256sum --check --strict',
     'uses actions/upload-artifact',
+    `run ${SUMMARY}`,
   ]);
   verified.forEach((platform, i) => eq(`pack's comparison for ${platform}`, jobs.pack?.steps?.[8 + platforms.length + i]?.env, VERIFIED[platform]!.env));
   // the digest is taken in the step right after npm pack (M01), and checked again right before the upload
@@ -179,6 +186,7 @@ function releaseProblems(text: string): string[] {
   eq('pack.outputs', jobs.pack?.outputs, { tarball: '${{ steps.tarball.outputs.name }}', sha256: '${{ steps.tarball.outputs.sha256 }}', artifact_id: '${{ steps.upload.outputs.artifact-id }}' });
   eq('the upload step', step(16)?.id, 'upload');
   eq('the tarball upload', step(16)?.with, { path: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', archive: false, 'if-no-files-found': 'error' });
+  eq("the summary's env", step(17)?.env, { TARBALL: '${{ steps.tarball.outputs.name }}', SHA256: '${{ steps.tarball.outputs.sha256 }}', ARTIFACT_ID: '${{ steps.upload.outputs.artifact-id }}' });
   // publish runs no repository code: no checkout, no install, no build, no script
   eq('publish steps', (jobs.publish?.steps ?? []).map(sig), [
     `run ${OUTPUT_LINES[0]}`,
@@ -368,6 +376,35 @@ describe('release.yml', () => {
     const text = mutate(accepted);
     expect(text).not.toBe(accepted);
     expect(releaseProblems(text)).not.toEqual([]);
+  });
+
+  // The step as GitHub runs it on the Mac (`bash -e`), with stand-ins for the Mac's tools (test inputs).
+  describe.skipIf(process.platform === 'win32')("native-ios's verification step", () => {
+    const run = (shasum: string) => {
+      const dir = tempDir('izzy-ds-native-ios-step-');
+      const jobs = (parse(releaseRaw) as { jobs: Record<string, { steps: any[] }> }).jobs;
+      const step = jobs['native-ios']!.steps.find((s) => s.id === 'checker');
+      mkdirSync(path.join(dir, 'bin'));
+      for (const [tool, text] of Object.entries({ codesign: 'exit 0', arch: 'echo 1', shasum })) writeFileSync(path.join(dir, 'bin', tool), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+      writeFileSync(path.join(dir, 'output'), '');
+      const r = spawnSync('bash', ['-e', '-c', step.run], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(dir, 'output') } });
+      return { status: r.status, output: readFileSync(path.join(dir, 'output'), 'utf8') };
+    };
+    const HEX = createHash('sha256').update('test input').digest('hex');
+    it('gives the digest', () => {
+      expect(run(`echo "${HEX}  $3"`)).toEqual({ status: 0, output: `sha256=${HEX}\n` });
+    });
+    it.each([
+      ['a read error', 'echo "shasum: test input: Input/output error" >&2; exit 1'],
+      ['a read error after a digest', `echo "${HEX}  $3"; exit 1`],
+      ['nothing', 'exit 0'],
+      ['something else than a digest', 'echo "test input"'],
+      ['an upper-case digest', `echo "${HEX.toUpperCase()}  $3"`],
+    ])('fails with no output when shasum gives %s', (_what, shasum) => {
+      const r = run(shasum);
+      expect(r.status).not.toBe(0);
+      expect(r.output).toBe('');
+    });
   });
 
   it('is the only workflow that can publish', () => {

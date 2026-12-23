@@ -111,7 +111,11 @@ jobs:
           codesign --verify --architecture arm64 "$checker"
           arch -arm64 "$checker" --version
           arch -x86_64 "$checker" --version
-          echo "sha256=$(shasum -a 256 "$checker" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          # inside an echo a shasum that fails would pass, with an empty output that a retry of pack alone would reuse
+          set -o pipefail
+          sha256="$(shasum -a 256 "$checker" | cut -d ' ' -f 1)"
+          [[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::shasum gave no sha256 of the checker"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -195,6 +199,15 @@ jobs:
           path: ${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}
           archive: false
           if-no-files-found: error
+      # a run that is started again can hold a tarball of each attempt under one name: the first release's checklist
+      # (docs/releasing.md) takes this one by its id
+      - name: the tarball's id and sha256, for the run's summary
+        env:
+          TARBALL: ${{ steps.tarball.outputs.name }}
+          SHA256: ${{ steps.tarball.outputs.sha256 }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          printf '`%s`, packed by attempt %s of this run: artifact id `%s`, sha256 `%s`\n' "$TARBALL" "$GITHUB_RUN_ATTEMPT" "$ARTIFACT_ID" "$SHA256" >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: [verify, pack]
     runs-on: ubuntu-24.04
