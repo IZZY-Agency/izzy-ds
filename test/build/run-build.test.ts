@@ -21,6 +21,7 @@ import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { listing } from '../support/listing.js';
 import { STORED_CLI as CLI } from '../lifecycle/helpers/printed.js';
+import { skipOrFail } from '../helpers/mac-only.js';
 
 const FIXTURE_CSS = [
   'tokens-dist/fixture/fixture-a-dark.css',
@@ -884,7 +885,7 @@ describe('runBuild', () => {
     // file, so the test is skipped.
     it('never removes a case alias of a file it wrote', async (ctx) => {
       await listOrphan('tokens-dist/fixture/Fixture-A-Light.css');
-      if (!fs.existsSync(file(root, 'tokens-dist/fixture/Fixture-A-Light.css'))) ctx.skip();
+      if (!fs.existsSync(file(root, 'tokens-dist/fixture/Fixture-A-Light.css'))) skipOrFail(ctx, 'a case-sensitive volume has no alias of the file');
       const result = await runBuild(root, config, gens());
       expect([result.removed, result.unowned]).toEqual([[], []]); // the file it just wrote: neither removed nor reported
       expect(fs.existsSync(file(root, 'tokens-dist/fixture/fixture-a-light.css'))).toBe(true);

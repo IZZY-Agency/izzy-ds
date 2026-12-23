@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectRoot } from '../../src/cli/project-root.js';
 import { GitError } from '../../src/check/git.js';
 import { ConfigError } from '../../src/core/config.js';
+import { skipOrFail } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { cliAt } from '../lifecycle/helpers/printed.js';
@@ -78,8 +79,8 @@ describe('projectRoot', () => {
   // PR #15 Codex review (P2): git's top was compared as git spelled it, against the current folder's real path. With
   // GIT_WORK_TREE spelled in another case on a case-folding file system they never matched, and the walk went on past
   // the work tree to a parent project's config.
-  it('stops at the work tree when git spells its top in another case, never taking a parent folder\'s config', async () => {
-    if (!foldsCase()) return; // only a case-folding file system can spell one folder two ways
+  it('stops at the work tree when git spells its top in another case, never taking a parent folder\'s config', async (ctx) => {
+    if (!foldsCase()) skipOrFail(ctx, 'only a case-folding file system can spell one folder two ways');
     config('outer');
     gitInit(dir('outer', 'repo'));
     const cwd = dir('outer', 'repo', 'src');

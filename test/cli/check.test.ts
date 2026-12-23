@@ -24,6 +24,7 @@ import { testRegistry } from '../support/fixtures.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter } from '../support/stub-adapter.js';
+import { oneName } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
@@ -739,7 +740,7 @@ describe('input errors', () => {
   });
 
   // PR #10 C5: a packageDir whose real path isn't its spelling would drop every web build input spelled from it.
-  it.runIf(CASE_INSENSITIVE)('a packageDir spelled in another letter case than on disk → 2 with the config error line', async () => {
+  it.runIf(oneName(CASE_INSENSITIVE))('a packageDir spelled in another letter case than on disk → 2 with the config error line', async () => {
     const root = await repo({ packageDir: 'Apps/Web' }, { 'apps/web/package.json': '{}\n' });
     const r = await check(root, {}, { adapters: [adapter('web')] });
     expect(r.code).toBe(2);
@@ -747,7 +748,7 @@ describe('input errors', () => {
     expect(r.out).toBe('');
   });
 
-  it.runIf(NORMALISATION_INSENSITIVE)('one stored in another Unicode normalisation → the same, with both spellings escaped', async () => {
+  it.runIf(oneName(NORMALISATION_INSENSITIVE))('one stored in another Unicode normalisation → the same, with both spellings escaped', async () => {
     const root = await repo({ packageDir: 'caf\u00e9' }, { 'cafe\u0301/package.json': '{}\n' });
     const r = await check(root, {}, { adapters: [adapter('web')] });
     expect(r.code).toBe(2);

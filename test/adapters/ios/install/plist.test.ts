@@ -164,7 +164,7 @@ describe('readPlist against @bacons/xcode (oracle)', () => {
 
 // Apple's reader as the judge of the format (review H21): on every project file of the repository and on hand-edited
 // inputs, plutil and the kit's reader both accept with the same graph, or both refuse.
-describe.skipIf(!onMac)('readPlist against plutil (macOS)', () => {
+describe.runIf(onMac)('readPlist against plutil (macOS)', () => {
   const files = execFileSync('git', ['ls-files', '-z', '--', '*.pbxproj'], { encoding: 'utf8' }).split('\0').filter(Boolean);
   it.each(files)('%s: same verdict and graph', (file) => {
     expect(expectSameVerdict(readFileSync(file, 'utf8'), file)).toBe(true);

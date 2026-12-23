@@ -17,9 +17,10 @@ import { loadRegistry } from '../../src/core/registry.js';
 import type { Tier } from '../../src/core/types.js';
 import { findBlock } from '../../src/lifecycle/plan/blocks.js';
 import { loadSpecs } from '../../src/spec/load.js';
+import { canRun } from '../helpers/mac-only.js';
 
 const EXAMPLE = path.join(import.meta.dirname, '../../examples/izzy');
-const ready = process.env.IZZY_DS_IOS_E2E === '1' && process.platform === 'darwin';
+const ready = canRun(process.env.IZZY_DS_IOS_E2E === '1' && process.platform === 'darwin', 'IZZY_DS_IOS_E2E is not 1');
 const SPECS = ['Button', 'TextField', 'Card', 'Navigation', 'EmptyState'];
 
 async function iosCtx(tier: Tier): Promise<AdapterContext<IosOptions>> {

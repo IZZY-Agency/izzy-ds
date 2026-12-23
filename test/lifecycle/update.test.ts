@@ -35,6 +35,7 @@ import { printShell, printedWord } from '../../src/lifecycle/shell.js';
 import { planUpdate } from '../../src/lifecycle/update.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { oneName } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { fakeIO } from '../support/repo.js';
@@ -371,7 +372,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
     fs.writeFileSync(path.join(d, 'a'), '');
     return fs.existsSync(path.join(d, 'A'));
   })();
-  it.skipIf(!caseInsensitive)('U05: a kit file renamed only in letter case is not deleted on a case-insensitive disk', async () => {
+  it.runIf(oneName(caseInsensitive))('U05: a kit file renamed only in letter case is not deleted on a case-insensitive disk', async () => {
     const r = await setUp();
     const next = pkgRootAt(VERSION);
     fs.renameSync(path.join(next, 'skills/izzy-ds/unslop.md'), path.join(next, 'skills/izzy-ds/Unslop.md'));

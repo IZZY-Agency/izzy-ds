@@ -8,6 +8,7 @@ import { defaultIosDeps, type IosDeps } from '../../../src/adapters/ios/deps.js'
 import { scanIos } from '../../../src/adapters/ios/scan.js';
 import { CHECKER_BIN } from '../../../src/adapters/ios/toolchain.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
+import { canRun } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
 import { digestTree } from './scan-support.js';
 import { CHECKER, RULES } from './source/support.js';
@@ -15,7 +16,7 @@ import { CHECKER, RULES } from './source/support.js';
 const E2E = process.env.IZZY_DS_IOS_E2E === '1';
 // an explicitly given checker wins over an installed one (review codex-1, N26)
 const checkerSource = process.env.IZZY_DS_IOS_CHECKER ?? (existsSync(CHECKER_BIN) ? path.resolve(CHECKER_BIN) : undefined);
-const ready = E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource);
+const ready = canRun(E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource), `there is no checker (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER)`);
 if (E2E && !ready) {
   console.warn(`scan.e2e skipped: needs macOS and a checker binary (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER); platform ${process.platform}, checker ${checkerSource ?? 'unset'}`);
 }

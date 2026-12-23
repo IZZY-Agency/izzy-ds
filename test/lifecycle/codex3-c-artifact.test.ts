@@ -9,6 +9,7 @@ import { generators } from '../../src/build/generators.js';
 import { runBuild } from '../../src/build/run-build.js';
 import { loadConfig } from '../../src/core/config.js';
 import { listedTwin, newListings } from '../../src/lifecycle/home/artifact.js';
+import { oneName } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
@@ -65,7 +66,7 @@ function caseInsensitive(dir: string): boolean {
 
 describe('S4-8: one listing per folder per walk', () => {
   const root = fs.realpathSync.native(tempDir('izzy-ds-s48-'));
-  it.skipIf(!caseInsensitive(root))('a case-only rename of 300 files in one folder lists that folder once', async () => {
+  it.runIf(oneName(caseInsensitive(root)))('a case-only rename of 300 files in one folder lists that folder once', async () => {
     const N = 300;
     const byFold = new Map<string, string>();
     const onDisk: string[] = [];

@@ -5,13 +5,14 @@ import { execFileExec, type ExecResult } from '../../../../src/adapters/ios/exec
 import { iosTokenOutput } from '../../../../src/adapters/ios/tokens/output.js';
 import { DEFAULT_DEVELOPER_DIR, toolEnv } from '../../../../src/adapters/ios/toolchain.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
+import { canRun } from '../../../helpers/mac-only.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { config } from './sets.js';
 
 // Mac only, on request (IZZY_DS_IOS_E2E=1): the real example's tokens (examples/izzy) as a DSTokens package, built by
 // Xcode (DEVELOPER_DIR, else /Applications/Xcode.app). The `test` cases boot the pinned simulator; the
 // `build-for-testing` case compiles the package and its tests for the simulator SDK without booting one.
-const E2E = process.env.IZZY_DS_IOS_E2E === '1';
+const E2E = canRun(process.env.IZZY_DS_IOS_E2E === '1', 'IZZY_DS_IOS_E2E is not 1');
 const MINUTES = 60_000;
 const DEVELOPER_DIR = process.env.DEVELOPER_DIR || DEFAULT_DEVELOPER_DIR;
 const SIMULATOR = 'platform=iOS Simulator,name=iPhone 17,OS=27.0';

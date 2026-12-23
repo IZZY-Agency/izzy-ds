@@ -12,6 +12,7 @@ import { assertStateHomeYours, ensureUserStateDir, userStateDir } from '../../sr
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt, pinned } from './helpers/printed.js';
+import { onMac } from '../helpers/mac-only.js';
 
 // Task 3, round 14 (task-3-round14.md), the round-13 re-reviewer's findings (r13-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. As in round 13, "another run" here is the same uid with
@@ -286,7 +287,7 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
         `if that run, container or machine is gone for good, run ${cliAt(f.root)} apply --rollback --adopt`,
     );
   });
-  it.skipIf(process.platform === 'linux')('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {
+  it.runIf(onMac())('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {
     const { plan, dir } = await foreign({ uid: 98765, gid: 98765 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
       `${head(plan.digest, 98765, dir, UNREAD)}run ${pinned(f.root)} apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ` +

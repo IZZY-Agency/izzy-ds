@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { defaultIosDeps } from '../../src/adapters/ios/deps.js';
 import { execFileExec } from '../../src/adapters/ios/exec.js';
 import { CHECKER_BIN, resolveChecker } from '../../src/adapters/ios/toolchain.js';
+import { canRun, onMac, skipOrFail } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 
 const SOURCE = path.resolve(import.meta.dirname, '../..');
@@ -23,7 +24,10 @@ const DESCRIBE_DEADLINE_MS = 120_000;
 // What a vitest limit adds to the deadlines under it, so the deadline fires first and the runner has time to end the run.
 const MARGIN_MS = 60_000;
 const SWEEP_MS = 10_000;
-const ON_REQUEST = process.platform === 'darwin' && process.env.IZZY_DS_IOS_E2E === '1';
+const ON_REQUEST = canRun(process.platform === 'darwin' && process.env.IZZY_DS_IOS_E2E === '1', 'IZZY_DS_IOS_E2E is not 1');
+// A binary's first start is slow: macOS checks 38 MB, and Rosetta translates the whole Intel half before it runs. On
+// GitHub's Mac that start took 3.4, 4.4 and 5.1 s (2026-12-23), so vitest's 5 s can't hold it.
+const FIRST_START_MS = 120_000;
 
 // Untracked test inputs in the kit folder: none of them may ship.
 const STRAYS = [`${KIT}/Sources/IzzyDSGallery/test-input-untracked.swift`, `${KIT}/test-input-untracked/.DS_Store`, `${KIT}/xcuserdata/test-input.txt`];
@@ -177,14 +181,14 @@ describe.runIf(ON_REQUEST)('scripts/build-native-ios.sh on this Mac', () => {
     expect(lstatSync(bin()).mode & 0o111).toBe(0o111);
     sh(root, 'codesign', ['--verify', '--architecture', 'arm64', bin()]); // throws on an invalid or missing signature
     expect(sh(root, bin(), ['--version']).trim()).toBe('1');
-  });
+  }, FIRST_START_MS);
 
   it('runs the x86_64 slice, where this Mac can', (context) => {
     // an Intel Mac, or Rosetta on Apple silicon, can run any x86_64 program; without either, `arch` fails
     if (spawnSync('arch', ['-x86_64', '/usr/bin/true']).status !== 0)
-      context.skip('the x86_64 slice was NOT run: `arch -x86_64 /usr/bin/true` fails here (no Rosetta)');
+      skipOrFail(context, 'the x86_64 slice was NOT run: `arch -x86_64 /usr/bin/true` fails here (no Rosetta)');
     expect(sh(root, 'arch', ['-x86_64', bin(), '--version']).trim()).toBe('1');
-  });
+  }, FIRST_START_MS);
 
   it('ships a kit SwiftPM reads with the same products and libraries as the repository\'s, and no test target', async () => {
     // a copy, so SwiftPM writes nothing into the folder that ships
@@ -241,7 +245,7 @@ function alive(pid: number): boolean {
 }
 
 // Not gated on the opt-in: it builds nothing, and it is the only run the sweep gets short of a stalled build.
-describe.runIf(process.platform === 'darwin')('a build past its deadline, with a stand-in', () => {
+describe.runIf(onMac())('a build past its deadline, with a stand-in', () => {
   it('ends what left the process group and names the checkout, and leaves the rest', async () => {
     const checkout = realpathSync(tempDir('izzy-ds-sweep-'));
     const other = realpathSync(tempDir('izzy-ds-sweep-')); // the same name up to the random end

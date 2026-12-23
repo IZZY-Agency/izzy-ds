@@ -8,12 +8,13 @@ import { describe, expect, it } from 'vitest';
 import { scanIos } from '../../../src/adapters/ios/scan.js';
 import { iosTokenOutput } from '../../../src/adapters/ios/tokens/output.js';
 import { loadTokenSource } from '../../../src/tokens/resolve.js';
+import { onMac } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
 import { deps, tools } from './source/support.js';
 import { config as tokenConfig } from './tokens/sets.js';
 
 describe('scanIos and the generated token package', () => {
-  it.skipIf(process.platform !== 'darwin')('reads no colour set or Swift file under tokens-dist/ or .izzy-ds/, and still reads the app catalog (macOS: off it the scan reads nothing)', async () => {
+  it.runIf(onMac())('reads no colour set or Swift file under tokens-dist/ or .izzy-ds/, and still reads the app catalog (macOS: off it the scan reads nothing)', async () => {
     const root = tempDir('izzy-ds-ios-scan-generated-');
     cpSync('examples/izzy/tokens', path.join(root, 'tokens'), { recursive: true });
     const generated = await iosTokenOutput.generate((await loadTokenSource(root)).set, tokenConfig({ role: 'both', prefix: 'izzy' }));

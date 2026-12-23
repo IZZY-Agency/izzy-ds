@@ -201,8 +201,8 @@ For iOS the two halves prove different things:
   and a difference, or an output that is empty, fails the release.
 
 `ci.yml`'s `ios-checker` job runs the same build, archive, unpack and check, and runs the checker once more after npm has
-packed and installed it. It runs for every push to `main`, so for the commit a release is made of, every night and by
-hand; on a pull request only when that changes a file the job depends on (the lists are in `scripts/mac-jobs.mjs`).
+packed and installed it. It runs for every pull request, every push to
+`main`, so for the commit a release is made of, every night and by hand.
 
 **What the first release proves.** No native job and no `pack` has run on a tag yet. What no other run stands in for:
 that the archives the native jobs upload reach `pack` through `actions/download-artifact` (`pattern: native-*.tar`,

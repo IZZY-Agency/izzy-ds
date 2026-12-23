@@ -1,32 +1,26 @@
 // Decides which of ci.yml's Mac jobs a pull request starts (its mac-jobs job runs this, on Ubuntu): a job whose files the
-// pull request doesn't touch asks for no Mac. GitHub's Macs are scarce: on 2026-12-23 it never started 23 of 35 of them.
+// pull request doesn't touch asks for no Mac. GitHub's Macs are scarce: on 2026-12-23 it never started 25 of 38 of them.
 //
 // It writes `<job>=true` or `<job>=false` to GITHUB_OUTPUT for every job of LISTS. On anything but a pull request, and
 // whenever it cannot tell what changed, every answer is true. It fails open twice: ci.yml skips a job only on a plain
 // `false` of a mac-jobs that ended well, so a decision that never came starts the job as well.
 //
-// macos-suites has no list, and so always runs: its tests import most of src/. test/repo/ios-ci.test.ts holds the lists
-// to what the jobs name.
+// ios-checker and macos-suites have no list, and so always run: with the tests they run they load most of src/, and 24 or
+// more of the last 30 merged pull requests would have started each. test/repo/ios-ci.test.ts holds a list to what its
+// job names and loads.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-// What each job reads: a folder (it ends in `/`, everything under it) or one file. The build copies the test kit and the
-// rules, so all of native/ios counts for both.
-const SHARED = ['.github/workflows/', 'native/ios/', 'package.json', 'package-lock.json', '.nvmrc', 'scripts/mac-jobs.mjs'];
+// What each job reads: a folder (it ends in `/`, everything under it) or one file.
 /** @type {Record<string, string[]>} */
 export const LISTS = {
-  'ios-checker': [
-    ...SHARED,
-    'scripts/build-native-ios.sh', 'scripts/check-native-ios.mjs', 'scripts/unpack-native.mjs', 'scripts/write-native-manifest.mjs',
-    // the smoke test of the packed kit: how it is packed, how the test runs, and all that the reader of the installed
-    // checker loads. test/repo/ios-ci.test.ts holds the src/ and test/ names to the import graph.
-    'tsdown.config.ts', 'vitest.config.ts', 'tsconfig.json',
-    'src/core/native.ts', 'src/core/package-root.ts', 'src/core/process-guard.ts', 'src/core/safe-fs.ts',
-    'test/repo/installed-package.test.ts',
-    'test/helpers/limits.ts', 'test/helpers/release-scratch.ts', 'test/helpers/temp-setup.ts', 'test/helpers/temp.ts',
+  'ios-testkit': [
+    '.github/workflows/', 'native/ios/', 'package.json', 'package-lock.json', '.nvmrc', 'scripts/mac-jobs.mjs',
+    // the test of the generated tokens package: the example's tokens, what turns them into Swift, and how the test runs
+    'examples/izzy/tokens/', 'src/adapters/ios/', 'src/check/', 'src/cli/', 'src/core/', 'src/lifecycle/', 'src/tokens/',
+    'test/adapters/ios/tokens/', 'test/helpers/', 'tsconfig.json', 'vitest.config.ts',
   ],
-  'ios-testkit': SHARED,
 };
 
 /**

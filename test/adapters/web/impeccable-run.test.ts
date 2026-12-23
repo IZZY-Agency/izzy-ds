@@ -13,6 +13,7 @@ import { ToolMissingError, ToolRefusedError } from '../../../src/adapters/web/to
 import { toRepoPath } from '../../../src/core/safe-fs.js';
 import type { Finding, RenderConfig } from '../../../src/core/types.js';
 import { gone } from '../../helpers/processes.js';
+import { oneName } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
 import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
@@ -532,7 +533,7 @@ describe("impeccable's native engine, never its npm shim", () => {
 
   // APFS opens a folder spelled node_module\u017f as node_modules, and the engine's real path keeps that spelling: it
   // is a node_modules folder, held to the same boundary. Only where the disk folds U+017F.
-  it.runIf(foldsLongS)('runs an untracked engine whose folder on disk is spelled node_module\u017f', async () => {
+  it.runIf(oneName(foldsLongS))('runs an untracked engine whose folder on disk is spelled node_module\u017f', async () => {
     const root = gitRoot('izzy-ds-impeccable-long-s-disk-');
     dirs.push(root);
     mkdirSync(path.join(root, 'node_module\u017f'));

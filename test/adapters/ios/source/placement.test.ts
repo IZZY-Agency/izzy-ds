@@ -6,6 +6,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js';
 import { ctx, deps, repo, tools } from './support.js';
+import { onMac } from '../../../helpers/mac-only.js';
 
 const NFC = 'ios/App/\u00C9cran.swift';
 const NFD = 'ios/App/E\u0301cran.swift';
@@ -14,7 +15,7 @@ const SWIFT = '// test input\nlet t = Text(verbatim: "x")\n';
 // macOS only: the two spellings are one file on APFS, which ignores the Unicode form of a name. On a file system that
 // does not (ext4 on the Linux runners), they are two different names, the reported one names no file, and there is
 // nothing to place; the stage runs SwiftLint on macOS alone.
-describe.skipIf(process.platform !== 'darwin')('a violation whose path SwiftLint spells in the other Unicode form (W04)', () => {
+describe.runIf(onMac())('a violation whose path SwiftLint spells in the other Unicode form (W04)', () => {
   for (const [onDisk, reported] of [[NFD, NFC], [NFC, NFD]] as const) {
     it(`${onDisk === NFD ? 'decomposed on disk, reported precomposed' : 'precomposed on disk, reported decomposed'}: placed on the file`, async () => {
       const root = await repo({ [onDisk]: SWIFT, 'ios/App/Other.swift': '// test input\nlet a = 1\n' });

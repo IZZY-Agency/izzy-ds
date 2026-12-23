@@ -136,14 +136,13 @@ jobs:
       - run: npx --prefix web izzy-ds check --platform web --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
         working-directory: examples/izzy
 
-  # Which Mac jobs a pull request starts: those of which it changed a file (the lists are in the script). A Mac is scarce,
-  # and a job GitHub never starts makes the run red. On main, at night and by hand every job runs; so it does when this job
+  # Whether a pull request starts ios-testkit: when it changed a file of its list (in the script). A Mac is scarce, and a
+  # job GitHub never starts makes the run red. On main, at night and by hand it runs always; so it does when this job
   # fails or can't tell. A skipped job doesn't make the run red.
   mac-jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      ios-checker: ${{ steps.jobs.outputs.ios-checker }}
       ios-testkit: ${{ steps.jobs.outputs.ios-testkit }}
     steps:
       # a pull request's checkout is its merge into the base; depth 2 brings the base it is compared with
@@ -156,17 +155,14 @@ jobs:
 
   # The iOS pieces (Plan 5 Task 14), on the Mac image that has Xcode 27.0 and its simulator; every job names that Xcode,
   # because the image's default is a newer one. test/repo/ios-ci.test.ts holds these jobs to the adapter's constants.
-  # The checker leaves its job as a tar: a zipped artifact would drop its executable bit. Limits: half as much again as
-  # the slowest run. For ios-testkit that is 481 s (run 51439782528). The green runs of the other two would give 19 and 24
-  # minutes, but in run 51387932315 one machine built one architecture in 514 s, where others took 270 to 309: there
-  # ios-checker needs about 19 minutes by itself (so 30), and macos-suites up to its own build test's deadline of 26 (so
-  # 40). All of 2026-12-23, on image 20261216.0451, which a booted simulator overloads: they are measured again when that
-  # image is fixed (#192).
+  # The checker leaves its job as a tar: a zipped artifact would drop its executable bit. The rule for the limits is half
+  # as much again as the slowest run, but at least what the slowest machine seen needs: on 2026-12-23 one built one
+  # architecture in 514 s where others took 270 to 309 (run 51387932315), and macos-suites holds its own build test's
+  # deadline of 26 minutes (so 40). ios-checker (50) and ios-testkit (30) are estimates: they got tests that no run on
+  # GitHub has measured yet. All on image 20261216.0451, which a booted simulator overloads (#192).
   ios-checker:
-    needs: [mac-jobs]
-    if: ${{ !cancelled() && (needs.mac-jobs.result != 'success' || needs.mac-jobs.outputs.ios-checker != 'false') }}
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
@@ -212,12 +208,24 @@ jobs:
           arch -arm64 "$checker" --version
           arch -x86_64 "$checker" --version
       - run: IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts
+      # the Mac-only tests that need the checker in native-dist/ (test/repo/mac-tests.test.ts); the example's own check
+      # needs its pinned SwiftLint and packages, which the kit never fetches itself
+      - run: swift package --package-path examples/izzy/.izzy-ds/ios/tools resolve
+      - run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
+        working-directory: examples/izzy
+      - run: >-
+          IZZY_DS_IOS_E2E=1 IZZY_DS_REQUIRE_MAC_TESTS=1 npx vitest run
+          test/adapters/ios/doctor-read-only.e2e.test.ts
+          test/adapters/ios/install/install.e2e.test.ts
+          test/adapters/ios/scan.e2e.test.ts
+          test/adapters/ios/source/source.e2e.test.ts
+          test/examples/ios-example.e2e.test.ts
 
   ios-testkit:
     needs: [mac-jobs]
     if: ${{ !cancelled() && (needs.mac-jobs.result != 'success' || needs.mac-jobs.outputs.ios-testkit != 'false') }}
     runs-on: xcode-27
-    timeout-minutes: 13
+    timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
@@ -229,9 +237,20 @@ jobs:
         working-directory: native/ios/IzzyDSTestKit
       - run: xcodebuild build-for-testing -project Runner/IzzyDSRunner.xcodeproj -scheme IzzyDSRunner -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
         working-directory: native/ios/IzzyDSTestKit
+      # the tokens package's own tests, on the simulator that is up by now
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: >-
+          IZZY_DS_IOS_E2E=1 IZZY_DS_REQUIRE_MAC_TESTS=1 npx vitest run
+          test/adapters/ios/tokens/package.e2e.test.ts
 
-  # The Mac-only tests the iOS jobs above don't run: the checker's build script end to end, and the file-system tests on
-  # the Mac's own volumes (HFS+, case-sensitive APFS).
+  # The Mac-only tests that need nothing but a Mac: the checker's build script end to end, what the generated Swift and
+  # the Xcode project edits are judged with, and the file-system tests on the Mac's own volumes (HFS+, case-sensitive APFS,
+  # and its default one, where two spellings are one name). test/repo/mac-tests.test.ts holds which job runs which file;
+  # IZZY_DS_REQUIRE_MAC_TESTS makes a test that can't run here fail, where it would be skipped elsewhere.
   macos-suites:
     runs-on: xcode-27
     timeout-minutes: 40
@@ -248,7 +267,29 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: IZZY_DS_IOS_E2E=1 npx vitest run test/scripts/build-native-ios.e2e.test.ts test/core/safe-fs.test.ts test/lifecycle/apply.test.ts test/lifecycle/apply-round3.test.ts test/lifecycle/ownership.test.ts
+      - run: >-
+          IZZY_DS_IOS_E2E=1 IZZY_DS_REQUIRE_MAC_TESTS=1 npx vitest run
+          test/scripts/build-native-ios.e2e.test.ts
+          test/adapters/ios/install/pbxproj.test.ts
+          test/adapters/ios/install/plist.test.ts
+          test/adapters/ios/scan-generated.test.ts
+          test/adapters/ios/source/placement.test.ts
+          test/adapters/ios/tokens/output.test.ts
+          test/adapters/web/compiled-check.test.ts
+          test/adapters/web/impeccable-run.test.ts
+          test/adapters/web/tool-guard.test.ts
+          test/build/run-build.test.ts
+          test/cli/check.test.ts
+          test/cli/project-root.test.ts
+          test/core/safe-fs.test.ts
+          test/lifecycle/apply-round14.test.ts
+          test/lifecycle/apply-round3.test.ts
+          test/lifecycle/apply.test.ts
+          test/lifecycle/codex2-c-twin.test.ts
+          test/lifecycle/codex3-c-artifact.test.ts
+          test/lifecycle/finalize.test.ts
+          test/lifecycle/ownership.test.ts
+          test/lifecycle/update.test.ts
 
   # Claude Code's own validator over the plugin marketplace and the plugin folder (Plan 3 Task 19). Two runs: from the
   # marketplace root it checks the manifests but doesn't open a listed plugin's hook or skill files.

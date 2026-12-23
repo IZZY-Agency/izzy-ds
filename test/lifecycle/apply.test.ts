@@ -23,6 +23,7 @@ import { testConfig } from '../support/fixtures.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
 import { readTree } from './helpers/tree.js';
+import { onMac, skipOrFail } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { withLockfile, withPlannedReads } from './helpers/apply-fixture.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
@@ -581,7 +582,7 @@ describe('applyPlan', () => {
     });
   });
 
-  it.skipIf(process.platform !== 'darwin')('writes, backs up and restores in new non-ASCII folders on an HFS+ volume', async (ctx) => {
+  it.runIf(onMac())('writes, backs up and restores in new non-ASCII folders on an HFS+ volume', async (ctx) => {
     // A scratch HFS+ image (no sudo needed): HFS+ stores a new folder's name decomposed (NFD), so `Café` created by
     // izzy-ds reads back as `Cafe` + U+0301.
     const scratch = tempDir('izzy-ds-hfs-');
@@ -594,8 +595,8 @@ describe('applyPlan', () => {
         execFileSync('hdiutil', ['create', '-size', '16m', '-fs', 'HFS+', '-volname', 'izzyt3', '-layout', 'NONE', image], { stdio: 'ignore' });
         execFileSync('hdiutil', ['attach', '-nobrowse', '-mountpoint', mount, image], { stdio: 'ignore' });
         attached = true;
-      } catch {
-        ctx.skip(); // no hdiutil, or it needs privileges here
+      } catch (err) {
+        skipOrFail(ctx, 'hdiutil makes or mounts no HFS+ volume here', err);
       }
       const repo = path.join(mount, 'repo');
       await mkdir(repo);
