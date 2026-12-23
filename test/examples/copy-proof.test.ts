@@ -10,6 +10,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EXAMPLE, PLATFORMS, iosCopy, iosUnlisted, webCopy } from '../support/example-copy.js';
 import { COMMIT, FIXTURE, LOCALES, buildFixture, readFixture, renderFixture, siteAt, unproven, unused, valueAt, type Locale, type Shown } from '../support/site-copy.js';
+import { packageRoot } from '../../src/core/package-root.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -150,6 +151,13 @@ describe('a change in the example files fails without the checkout', () => {
   it('an entry whose platform use is gone is found', () => {
     const shown = shownByAll().filter((s) => s.key !== 'link.about');
     expect(unused(shown, readFixture())).toEqual(['link.about en', 'link.about fr']);
+  });
+});
+
+describe('siteAt', () => {
+  it('refuses a repository that lacks the commit, and says so', () => {
+    // this repository: a real one without the site's commit
+    expect(() => siteAt(packageRoot())).toThrow(`has no commit ${COMMIT}: IZZY_SITE must be a checkout of the izzy.agency site that has it`);
   });
 });
 

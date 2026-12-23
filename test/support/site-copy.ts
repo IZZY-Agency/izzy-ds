@@ -69,6 +69,11 @@ export function unused(shown: Shown[], fixture: Fixture): string[] {
 export type Site = (file: string) => string;
 
 export function siteAt(repo: string): Site {
+  try {
+    execFileSync('git', ['-C', repo, 'cat-file', '-e', `${COMMIT}^{commit}`], { stdio: 'pipe' });
+  } catch (cause) {
+    throw new Error(`${repo} has no commit ${COMMIT}: IZZY_SITE must be a checkout of the izzy.agency site that has it`, { cause });
+  }
   const files = new Map<string, string>();
   return (file) => {
     if (!files.has(file)) files.set(file, execFileSync('git', ['-C', repo, 'show', `${COMMIT}:${file}`], { encoding: 'utf8' }));
