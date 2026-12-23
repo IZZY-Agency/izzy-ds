@@ -1,14 +1,17 @@
 // The IZZY example's Android strings and fonts (Plan 6 Task 18). The strings come from izzy.agency at one commit,
 // through examples/izzy/android/tools/extract-strings.mjs; the fonts are Plan 4's, copied by copy-fonts.mjs.
-// The check against the site runs only with IZZY_SITE set to an izzy.agency clone (any HEAD: the test clones it
-// again at the commit into a temp folder and never changes it); without it that test is skipped and says why.
-import { execFileSync } from 'node:child_process';
+// The check against the site runs only with IZZY_SITE set to an izzy.agency checkout (any HEAD: the site's files are read
+// at the commit, by site-copy.ts); without it that test is skipped and says why. That each text is the site's is also
+// proven without the checkout, by copy-proof.test.ts; this test proves that the files are what the generator writes.
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { androidStringXml } from '../../examples/izzy/android/tools/extract-strings.mjs';
+import { androidStringXml, extract } from '../../examples/izzy/android/tools/extract-strings.mjs';
 import { sha256 } from '../../src/core/safe-fs.js';
+import { packageRoot } from '../../src/core/package-root.js';
 import { tempDir } from '../helpers/temp.js';
+import { siteAt } from '../support/site-copy.js';
 
 const EXAMPLE = path.join(import.meta.dirname, '../../examples/izzy');
 const ANDROID = path.join(EXAMPLE, 'android');
@@ -169,16 +172,21 @@ describe('examples/izzy/android strings', () => {
 
   it.skipIf(SITE === undefined)(
     SITE === undefined
-      ? 'regenerates byte-identical from izzy.agency at the commit (skipped: IZZY_SITE is not set to an izzy.agency clone)'
+      ? 'regenerates byte-identical from izzy.agency at the commit (skipped: IZZY_SITE is not set to an izzy.agency checkout)'
       : 'regenerates byte-identical from izzy.agency at the commit',
     () => {
-      const site = path.join(tempDir('izzy-android-site-'), 'site');
-      execFileSync('git', ['clone', '--quiet', '--local', '--no-checkout', SITE!, site]);
-      execFileSync('git', ['-C', site, 'checkout', '--quiet', COMMIT]);
       const out = tempDir('izzy-android-strings-');
-      execFileSync(process.execPath, [path.join(ANDROID, 'tools/extract-strings.mjs'), '--source', site, '--out', out]);
+      expect(extract(siteAt(SITE!), out).sort()).toEqual([...GENERATED].sort());
       for (const rel of GENERATED) expect(read(path.join(out, rel)), rel).toBe(read(path.join(ANDROID, rel)));
     },
-    120_000,
   );
+
+  it('the generator as a command refuses a checkout at another commit, and writes nothing', () => {
+    const out = tempDir('izzy-android-strings-');
+    // this repository: a real one, never at the site's commit
+    const run = spawnSync(process.execPath, [path.join(ANDROID, 'tools/extract-strings.mjs'), '--source', packageRoot(), '--out', out], { encoding: 'utf8' });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(new RegExp(`^extract-strings: .* is at [0-9a-f]{40}; content-source\\.json pins ${COMMIT}\\n$`));
+    expect(readdirSync(out)).toEqual([]);
+  });
 });
