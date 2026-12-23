@@ -3,7 +3,8 @@
 // read it refuses, with the file and line: a raw string, any string with a template (a text put together at run time is
 // not one text of the site, whatever its parts are), a string with its own template sign (`$$"`), a character literal
 // (`'"'` would open a string that is none) and a name in backticks that is more than a word (it may hold a comment
-// sign). A block comment is read, with the ones nested in it: Kotlin has no regex literal that could hide its sign.
+// sign). A block comment is read, with the ones nested in it: Kotlin has no regex literal that could hide its sign. A bare
+// carriage return is refused, because it ends a line comment and most editors do not show it.
 
 import type { SwiftLiteral, SwiftSource } from './swift-strings.js';
 
@@ -11,9 +12,12 @@ import type { SwiftLiteral, SwiftSource } from './swift-strings.js';
 export type KotlinSource = SwiftSource;
 
 const ESCAPES: Record<string, string> = { '\\': '\\', t: '\t', b: '\b', n: '\n', r: '\r', '"': '"', "'": "'", $: '$' };
+/** What starts a template: a dollar sign before a name, a name in backticks or a brace. Any other one is text. */
+const TEMPLATE = /^\$[\p{L}_`{]/u;
 const blank = (s: string) => s.replace(/[^\n]/g, ' ');
 
-export function scanKotlin(text: string, file: string): KotlinSource {
+export function scanKotlin(source: string, file: string): KotlinSource {
+  const text = source.replaceAll('\r\n', '\n');
   let code = '';
   let masked = '';
   const literals: SwiftLiteral[] = [];
@@ -42,6 +46,7 @@ export function scanKotlin(text: string, file: string): KotlinSource {
     return refuse('a block comment that does not end', start);
   };
 
+  if (text.includes('\r')) refuse('a carriage return with no line feed', text.indexOf('\r'));
   while (i < text.length) {
     if (text.startsWith('//', i)) {
       const end = text.indexOf('\n', i);
@@ -64,7 +69,7 @@ export function scanKotlin(text: string, file: string): KotlinSource {
       let end = i + 1;
       while (text[end] !== '"') {
         if (end >= text.length || text[end] === '\n') refuse('a string that does not end on its line', start);
-        if (text[end] === '$') refuse('a string with a template', start);
+        if (TEMPLATE.test(text.slice(end, end + 3))) refuse('a string with a template', start);
         if (text[end] !== '\\') {
           value += text[end++];
           continue;
