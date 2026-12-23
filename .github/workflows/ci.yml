@@ -134,6 +134,89 @@ jobs:
       - run: npx --prefix web izzy-ds check --platform web --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
         working-directory: examples/izzy
 
+  # The iOS pieces (Plan 5 Task 14), on the Mac image that has Xcode 27.0 and its simulator; every job names that Xcode,
+  # because the image's default is a newer one. test/repo/ios-ci.test.ts holds these jobs to the adapter's constants.
+  # The checker leaves its job as a tar: a zipped artifact would drop its executable bit. Limits: half as much again as
+  # the slowest machine seen needs (2026-12-23: one architecture's build took 304 s on one machine, 514 s on another).
+  ios-checker:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: swift test --package-path native/ios/IzzyDSSwiftCheck
+      - run: scripts/build-native-ios.sh --no-manifest
+      - name: the checker is built for both architectures
+        run: |
+          archs="$(lipo -archs native-dist/ios/izzy-ds-swift-check)"
+          if [ "$archs" != "x86_64 arm64" ]; then echo "::error::the checker holds $archs, not x86_64 arm64"; exit 1; fi
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: native-ios.tar
+          archive: false
+          if-no-files-found: error
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: rm -r native-dist && tar -xf native-ios.tar
+      - run: node scripts/write-native-manifest.mjs
+      # what a user's Mac gets: the checker after npm has packed and installed it
+      - run: mkdir "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"
+      - name: the checker installed from the packed tarball is executable, signed and runs (its Intel half under Rosetta)
+        run: |
+          mkdir "$RUNNER_TEMP/smoke"
+          echo '{"name":"izzy-ds-smoke","private":true}' > "$RUNNER_TEMP/smoke/package.json"
+          npm install --prefix "$RUNNER_TEMP/smoke" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/package/izzy-ds-*.tgz
+          checker="$RUNNER_TEMP/smoke/node_modules/izzy-ds/native-dist/ios/izzy-ds-swift-check"
+          test -x "$checker"
+          codesign --verify --architecture arm64 "$checker"
+          arch -arm64 "$checker" --version
+          arch -x86_64 "$checker" --version
+      - run: IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts
+
+  ios-testkit:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: xcodebuild test -scheme IzzyDSTestKit-Package -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
+        working-directory: native/ios/IzzyDSTestKit
+      - run: xcodebuild build-for-testing -project Runner/IzzyDSRunner.xcodeproj -scheme IzzyDSRunner -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
+        working-directory: native/ios/IzzyDSTestKit
+
+  # The Mac-only tests the iOS jobs above don't run: the checker's build script end to end, and the file-system tests on
+  # the Mac's own volumes (HFS+, case-sensitive APFS).
+  macos-suites:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: IZZY_DS_IOS_E2E=1 npx vitest run test/scripts/build-native-ios.e2e.test.ts test/core/safe-fs.test.ts test/lifecycle/apply.test.ts test/lifecycle/apply-round3.test.ts test/lifecycle/ownership.test.ts
+
   # Claude Code's own validator over the plugin marketplace and the plugin folder (Plan 3 Task 19). Two runs: from the
   # marketplace root it checks the manifests but doesn't open a listed plugin's hook or skill files.
   plugin:
