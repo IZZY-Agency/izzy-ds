@@ -275,6 +275,18 @@ class ComponentLooksTest {
         assertTrue("the error's words show under the box ($drawn px of its colour)", drawn > 100)
     }
 
+    /** As on the web and iOS; Material sets the label 4 dp and the note 16 dp in. */
+    @Test
+    fun theFieldsLabelBoxAndNoteStartOnOneEdge() {
+        val label = string(R.string.newsletter_email_label)
+        val note = string(R.string.newsletter_note)
+        show { DsTextField(state = rememberTextFieldState(), label = label, supportingText = note) }
+        val box = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot.left
+        for (text in listOf(label, note)) {
+            assertEquals(text, box, compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left, 1f)
+        }
+    }
+
     /** Material stacks the selected segment above the others, and it covered the side of the ring they share. */
     @Test
     fun theSelectedLanguageDoesNotCoverTheRingOfTheFocusedOne() {

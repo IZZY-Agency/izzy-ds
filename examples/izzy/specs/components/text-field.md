@@ -7,7 +7,7 @@ built-from: []
 tokens:
   web: [border.width.default, color.border.control, color.focus.ring, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.control, size.control.height, space.inset.field, space.stack.xs, typography.body, typography.label]
   ios: [border.width.default, color.border.control, color.focus.ring, color.status.error, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, radius.control, size.target.ios, space.inset.field, space.stack.xs, typography.body, typography.label]
-  android: [color.border.control, color.focus.ring, color.status.error, color.surface.page, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.control, size.control.height, typography.body, typography.label]
+  android: [color.border.control, color.focus.ring, color.status.error, color.surface.page, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, radius.control, size.control.height, space.stack.xs, typography.body, typography.label]
 states: [default, focus]
 a11y:
   role: textbox
@@ -60,7 +60,7 @@ Web: a native `<label>` and `<input>`.
 
 iOS: a `Text` label above a one-line SwiftUI `TextField`, after the site's newsletter form. It is the email field only (email keyboard and content type, no capitalisation or autocorrection). The colour change eases out over `motion.duration.color`.
 
-Android: Material's outlined text field built from its parts, a `BasicTextField` over a `TextFieldState` with `OutlinedTextFieldDefaults.decorator` and `TextFieldLabelPosition.Above`, the label above the box; a whole `OutlinedTextField` could draw the focus ring only around the label, the box and the note together. Material's own inner padding replaces `space.inset.field`. The label is `typography.label` at its token weight (700).
+Android: a `BasicTextField` over a `TextFieldState` in Material's outlined box (`OutlinedTextFieldDefaults.decorator`), with the label above and the note below it, `space.stack.xs` apart and on the box's own edge; the focus ring is drawn around the box alone. Material's own inner padding replaces `space.inset.field`. The label is `typography.label` at its token weight (700).
 
 ## Do's and don'ts
 
