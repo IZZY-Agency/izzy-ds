@@ -33,6 +33,12 @@ What this does not prove:
   its page. A wrong heading shows in the committed pictures of the pages.
 - What a script writes after a page has loaded; the pictures show that too.
 - How the iOS card draws a service's number; its pictures cover that.
+- That the Android app's code hands a text on as it is, by every way there is to change one. The test refuses the ways it
+  lists (the text functions of Kotlin, Compose and Java, an operator on a looked-up text, a second place that opens an
+  address), and without a Kotlin parser it can miss another. The app's reference pictures, which show every text as
+  drawn, cover the texts. No picture shows an address: `ComponentContractTest` and `ServicesScreenTest`, in the app's own
+  tests, hold which page a card opens and which one the contact button opens. The labels and the empty state's title are
+  shown in capitals by code, as the web and iOS do by style, and the pictures show the result.
 - Not from the site at all: the footer's year (`web/src/content/site.json`; the site takes it from the clock), the iOS
   app's name under its icon, the comma with which the Android card joins its link's text and the service's title for
   TalkBack, and the titles of izzy-ds's own gallery pages. (The Android app's name is the site's: its logo's alt text.)
