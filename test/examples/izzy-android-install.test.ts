@@ -1,7 +1,8 @@
 // The Compose example is what the Android installer leaves (Plan 6 Task 26), as ios-example.e2e.test.ts holds the SwiftUI
-// one: the install steps, run on examples/izzy with the kit's source, find nothing left to do, and its config is the one
-// they derive. No Gradle and no emulator: the steps read files only, so every CI job runs this. That the kit's
-// copy has no file beside the kit's is izzy-android-kit-sync.test.ts.
+// one. The test makes the installer's plan for examples/izzy, with the kit's source, and compares it with what is there:
+// each file the plan would create, the config it derives, and which kinds of step are left. It applies nothing and does
+// not run the step that fetches the tools. No Gradle and no emulator: planning reads files only, so every CI job runs
+// this. That the kit's copy has no file beside the kit's is izzy-android-kit-sync.test.ts.
 // Write the installer's files again (the workflow, the kit): UPDATE_EXAMPLE_KIT=1 npx vitest run test/examples/izzy-android
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -14,6 +15,7 @@ import { packageRoot } from '../../src/core/package-root.js';
 import { writeFileSafe } from '../../src/core/safe-fs.js';
 import type { PlanStep } from '../../src/core/seams.js';
 import { findBlock } from '../../src/lifecycle/plan/blocks.js';
+import { updatesExampleKit } from '../support/example-kit.js';
 
 const EXAMPLE = path.join(packageRoot(), 'examples/izzy');
 const KIT_DIR = path.join(packageRoot(), 'native/android/kit');
@@ -29,6 +31,11 @@ const patchOf = (steps: PlanStep[]) => {
 };
 
 describe('the Compose example, against the Android install steps', () => {
+  it.runIf(process.env.UPDATE_EXAMPLE_KIT === '1')('is written again, on a developer\'s command only', async () => {
+    if (!updatesExampleKit()) return;
+    for (const s of await stepsOn(await loadConfig(EXAMPLE))) if (s.kind === 'create' && s.owner === 'kit') await writeFileSafe(EXAMPLE, s.path, s.contents);
+  });
+
   it('holds every file the installer writes, and nothing is left to edit', async () => {
     const steps = await stepsOn(await loadConfig(EXAMPLE));
     // the settings file, the module's build file and the debug manifest have their edits
@@ -37,7 +44,6 @@ describe('the Compose example, against the Android install steps', () => {
     // a file of the project's own is planned only where it is not there yet: the gallery object
     expect(creates.filter((s) => s.owner !== 'kit').map((s) => s.path)).toEqual([]);
     expect(creates.map((s) => s.path)).toContain(ANDROID_WORKFLOW_PATH);
-    if (process.env.UPDATE_EXAMPLE_KIT === '1') for (const s of creates) await writeFileSafe(EXAMPLE, s.path, s.contents);
     for (const s of creates) expect(disk(s.path), s.path).toBe(s.contents);
     // what is left changes no file: the config, compared below, and the fetch of the tools
     expect(steps.filter((s) => s.kind !== 'create').map((s) => s.kind)).toEqual(['set-platform-config', 'run']);
