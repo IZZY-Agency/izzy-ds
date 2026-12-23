@@ -148,3 +148,44 @@ jobs:
           node-version-file: .nvmrc
       - run: npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict
       - run: npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate plugins/izzy-ds --strict
+
+  # The Android pieces the package ships (native/android; Plan 6 Task 27): the two detekt rules JARs and the Gradle test
+  # kit. The payload is built, archived, unpacked and recorded with the commands the release uses (release.yml
+  # native-android and pack), and the tests after it run on what was unpacked. No emulator here: a test that needs one
+  # gates itself on another variable than IZZY_DS_ANDROID_INTEGRATION.
+  android-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      # basic: the action's MIT-licensed cache; its default one is a proprietary component under Gradle's terms of use
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          cache-provider: basic
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/build-native-android.mjs --no-manifest
+      - run: tar --format=ustar -cf native-android.tar native-dist/android
+      - run: mkdir native-staging && mv native-android.tar native-staging/ && rm -r native-dist
+      - run: node scripts/unpack-native.mjs native-staging
+      - run: node scripts/write-native-manifest.mjs
+      - run: node scripts/write-native-manifest.mjs --check
+      # two builds, and a build in another folder, give the same JAR bytes: the release's build makes what was tested here
+      - run: IZZY_DS_ANDROID_E2E=1 npx vitest run test/scripts/build-native-android.e2e.test.ts
+      - run: native/android/gradlew -p native/android check
+      - run: native/android/gradlew -p native/android/kit test
+      - run: node dist/cli/index.js tools fetch android --all
+      # the unpacked JARs in both real detekt engines; without the variable these files skip where a tool is missing
+      - run: IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts
+      - run: IZZY_DS_ANDROID_INTEGRATION=1 npx vitest run test/integration/android

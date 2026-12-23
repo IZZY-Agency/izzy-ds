@@ -147,7 +147,8 @@ query in "Once, before the first release", step 3.1). It passes only on `complet
 the three other cases it met: no run, a run not finished (with its status), or a run that ended otherwise (with its
 conclusion).
 
-**Native jobs** (none in 0.1; Plans 5 and 6 add `native-ios` and `native-android`). Each one `needs: verify`, has
+**Native jobs** (`native-android` builds the detekt rules JARs, the Gradle test kit and the pinned tool list; Plan 5
+adds `native-ios`). Each one `needs: verify`, has
 `permissions: { contents: read }` and no `id-token`, environment or `npm publish`, and never writes
 `native-dist/manifest.json`. It fills `native-dist/<platform>/`, packs it with
 `tar --format=ustar -cf native-<platform>.tar native-dist/<platform>` (`COPYFILE_DISABLE=1` before it on macOS, so
@@ -182,4 +183,4 @@ by that id, checks that the tarball is a regular file (not a link) and that its 
 tarball.
 
 The manifest is generated at release time and is never committed: `/native-dist` is in `.gitignore`, and
-`native-dist` is in `package.json`'s `files`. With no native job yet, it is `{ "version": 1, "files": {} }`.
+`native-dist` is in `package.json`'s `files`. It lists every file the native jobs built, with its digest.
