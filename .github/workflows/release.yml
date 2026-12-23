@@ -167,8 +167,11 @@ jobs:
       - id: tarball
         run: |
           name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"
+          set -o pipefail
+          sha256="$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d ' ' -f 1)"
+          [[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256sum gave no sha256 of the tarball"; exit 1; }
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - run: node scripts/check-packed.mjs "$RUNNER_TEMP/pack.json"
       # init and apply from a tarball of this same commit, installed from a local registry, run in ci.yml's web job
       # (test/lifecycle/init-web.e2e.slow.test.ts), which verify requires green; this step checks the release's own

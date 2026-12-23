@@ -176,8 +176,11 @@ function releaseProblems(text: string): string[] {
   eq('the digest step', step(11)?.id, 'tarball');
   eq('the digest', linesOf(step(11)?.run), [
     'name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"',
+    'set -o pipefail',
+    'sha256="$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d \' \' -f 1)"',
+    '[[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256sum gave no sha256 of the tarball"; exit 1; }',
     'echo "name=$name" >> "$GITHUB_OUTPUT"',
-    'echo "sha256=$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d \' \' -f 1)" >> "$GITHUB_OUTPUT"',
+    'echo "sha256=$sha256" >> "$GITHUB_OUTPUT"',
   ]);
   eq('the re-check before the upload', step(15)?.env, { TARBALL: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', SHA256: '${{ steps.tarball.outputs.sha256 }}' });
   const smoke = linesOf(step(13)?.run);
@@ -402,6 +405,37 @@ describe('release.yml', () => {
       ['an upper-case digest', `echo "${HEX.toUpperCase()}  $3"`],
     ])('fails with no output when shasum gives %s', (_what, shasum) => {
       const r = run(shasum);
+      expect(r.status).not.toBe(0);
+      expect(r.output).toBe('');
+    });
+  });
+
+  // The same for pack's digest of the tarball, run as GitHub runs it on Ubuntu (`bash -e`: no pipefail of its own), with a
+  // stand-in for sha256sum (a test input).
+  describe.skipIf(process.platform === 'win32')("pack's digest step", () => {
+    const run = (sha256sum: string) => {
+      const dir = tempDir('izzy-ds-pack-digest-step-');
+      const jobs = (parse(releaseRaw) as { jobs: Record<string, { steps: any[] }> }).jobs;
+      const step = jobs.pack!.steps.find((s) => s.id === 'tarball');
+      mkdirSync(path.join(dir, 'bin'));
+      writeFileSync(path.join(dir, 'bin', 'sha256sum'), `#!/bin/sh\n${sha256sum}\n`, { mode: 0o755 });
+      writeFileSync(path.join(dir, 'output'), '');
+      const env = { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(dir, 'output'), GITHUB_REF_NAME: 'v1.2.3', RUNNER_TEMP: dir };
+      const r = spawnSync('bash', ['-e', '-c', step.run], { cwd: dir, encoding: 'utf8', env });
+      return { status: r.status, output: readFileSync(path.join(dir, 'output'), 'utf8') };
+    };
+    const HEX = createHash('sha256').update('test input').digest('hex');
+    it('gives the name and the digest', () => {
+      expect(run(`echo "${HEX}  $1"`)).toEqual({ status: 0, output: `name=izzy-ds-1.2.3.tgz\nsha256=${HEX}\n` });
+    });
+    it.each([
+      ['a read error', 'echo "sha256sum: test input: Input/output error" >&2; exit 1'],
+      ['a read error after a digest', `echo "${HEX}  $1"; exit 1`],
+      ['nothing', 'exit 0'],
+      ['something else than a digest', 'echo "test input"'],
+      ['an upper-case digest', `echo "${HEX.toUpperCase()}  $1"`],
+    ])('fails with no output when sha256sum gives %s', (_what, sha256sum) => {
+      const r = run(sha256sum);
       expect(r.status).not.toBe(0);
       expect(r.output).toBe('');
     });
