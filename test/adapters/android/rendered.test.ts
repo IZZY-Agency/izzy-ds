@@ -717,6 +717,16 @@ describe('runAndroidRendered', () => {
     expect(u.local.detail).toBe(`local JVM ATF: 1 NOT_RUN ${a.check} ${a.id} at ds.row`);
   });
 
+  // what the kit records of it: IzzyDsJvmCapabilityTest `jvmAtfOfACutSelectedTab` (the coordinator's ruling: it stays an error)
+  it('a selected tab that is its own label, cut by the edge, has no known size: the unit is not verified, and says which check', async () => {
+    const u = await judged([atEdge('TextContrastCheck', 16, 'class:android.widget.TextView#6', { elementFullSize: null })]);
+    expect(u.ci).toMatchObject({
+      outcome: 'error', findings: [],
+      detail: `Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck 16: a check that should have run did not, so this unit is not verified`,
+    });
+    expect(u.local).toMatchObject({ outcome: 'not-run', detail: 'local JVM ATF: 1 NOT_RUN TextContrastCheck 16 at class:android.widget.TextView#6' });
+  });
+
   it.each((['ERROR', 'WARNING'] as const).flatMap((type) => EDGE_IDS.map(([check, id]) => ({ type, check, id }))))(
     'at a scrollable edge an $type of $check $id is a finding as anywhere', async ({ type, check, id }) => {
       const u = await judged([atEdge(check, id, 'ds.row', { type })]);

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -26,6 +27,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
@@ -245,6 +247,36 @@ class IzzyDsJvmCapabilityTest {
     @Test
     fun jvmAtfUnderAMovedAncestor() =
         assertEquals(listOf(FullSize(120, 120, cut = true)), sizesOfACutTargetUnder(Modifier.graphicsLayer(translationX = 20f, translationY = 10f)))
+
+    /**
+     * Compose keeps the click action of a selected tab or radio button and tells accessibility that it is not clickable
+     * (1.12.1, AndroidComposeViewAccessibilityDelegateCompat), so one that is its own label matches no node. Cut, it has no
+     * size, and izzy-ds fails the unit when ATF could not judge its contrast. A label in a text of its own has its size.
+     */
+    @Test
+    fun jvmAtfOfACutSelectedTab() {
+        var tab by mutableStateOf(Triple(false, Role.Tab, false))
+        val row = @Composable {
+            val (selected, role, ownText) = tab
+            val choice = Modifier.fillMaxWidth().height(80.dp).selectable(selected, role = role) {}
+            if (ownText) Box(choice) { BasicText("Label", Modifier.fillMaxSize()) } else BasicText("Label", choice)
+        }
+        fun label(results: List<AtfResult>) = results.filter { it.check == "TextContrastCheck" && it.id == 4 && it.elementAgainstScrollableEdge }
+            .also { println("izzy-ds capability tab $tab: $it") }.map { it.elementFullSize }.toSet()
+        val first = label(resultsOfARow(30.dp) { row() })
+        fun labelOf(selected: Boolean, role: Role, ownText: Boolean = false): Set<FullSize?> {
+            tab = Triple(selected, role, ownText)
+            compose.waitForIdle()
+            return label(runJvmAtf(compose.activity.window.decorView))
+        }
+        val known = first.single()
+        assertEquals("a tab that is not selected has its size", 80 to true, known?.height to known?.cut)
+        assertEquals("a selected tab has none", setOf(null), labelOf(selected = true, Role.Tab))
+        assertEquals("a selected radio button has none", setOf(null), labelOf(selected = true, Role.RadioButton))
+        assertEquals("one that is not selected has", setOf(known), labelOf(selected = false, Role.RadioButton))
+        assertEquals("another selected role has", setOf(known), labelOf(selected = true, Role.Checkbox))
+        assertEquals("a selected tab's label in a text of its own has", setOf(known), labelOf(selected = true, Role.Tab, ownText = true))
+    }
 
     /**
      * Targets so close that their touch areas overlap: Compose gives accessibility only what is left of each, so no node

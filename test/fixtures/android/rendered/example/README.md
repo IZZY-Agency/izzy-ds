@@ -195,6 +195,11 @@ result id tells them apart, so:
     configuration; and a cut target whose neighbour, still hidden below the edge, overlaps its touch area.
   - A target whose neighbours overlap its touch area has no `elementFullSize`, as Compose gives accessibility only the part
     that is left. So a dense list at a scrollable edge can fail the unit. The remedy is the target's: 48 dp of its own.
+  - A selected tab or radio button that is its own label (text and `selectable` on one composable) has none either. Compose
+    1.12.1 keeps the click action of a node with `Role.Tab` or `Role.RadioButton` whose `Selected` is `true` and gives
+    accessibility `isClickable = false`, for these two roles and that state only, so its node does not match. Cut by the edge,
+    such a label fails the unit on `TextContrastCheck` 16. The kit does not copy that rule: the app chooses its Compose
+    version, and on another one the copy could be wrong unseen. A label in a text of its own, inside the tab, has its size.
 - At `a11yFailOn: error` a `WARNING` fails nothing, and in CI a passing unit's line is not printed, so a warning there is
   not shown at all (the default is `warning`).
 - `LinkPurposeUnclearCheck` 1 (`RESULT_ID_ENGLISH_LOCALE_ONLY`) is in the table: that check knows English phrases only,
