@@ -9,8 +9,8 @@
 //   5. the CI workflow, the config patch (globs of the module, options gradleRoot/module/variant), `tools fetch android`
 //      and the ignore block for what Gradle writes into the included kit build.
 // Always emitted, and so a second run's list holds them: the kit-file, catalog and workflow creates (identical to the
-// files on disk), the config patch, the run step and the ignore block; none of them changes a byte. The two edits, the
-// manifest and the gallery object appear only where they are not there yet.
+// files on disk), the config patch and the run step; none of them changes a byte. The two edits, the manifest, the gallery
+// object and the ignore block appear only where they are not there yet.
 // Never a wrong edit: one top-level block of the wanted kind or a refusal that names the file and the lines to add by hand
 // (AndroidInstallError); never half: a module that can't be edited refuses the whole install.
 import path from 'node:path';
@@ -21,6 +21,7 @@ import { literalGlobPrefix } from '../../core/glob.js';
 import { inConfig, yours, type RefusedOption } from '../../core/option-refusal.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { InstallContext, PlanStep } from '../../core/seams.js';
+import { BlockError, upsertBlock } from '../../lifecycle/plan/blocks.js';
 import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
@@ -258,6 +259,16 @@ async function holdsApp(files: ProjectFiles, dir: string): Promise<boolean> {
   } catch (e) {
     if (e instanceof AndroidInstallError) return false;
     throw e;
+  }
+}
+
+/** Whether a file holds the block as the step would write it. A broken block is not held: the plan reports it as a conflict. */
+function holdsBlock(text: string, { path: rel, marker, block }: { path: string; marker: string; block: string }): boolean {
+  try {
+    return upsertBlock(text, rel, marker, block) === text;
+  } catch (err) {
+    if (err instanceof BlockError) return false;
+    throw err;
   }
 }
 
@@ -528,7 +539,8 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     ...(next.length > 0 ? { next } : {}),
   });
   steps.push({ kind: 'run', command: ['izzy-ds', 'tools', 'fetch', 'android'], description: "Fetch the checks' Android tools (detekt and its rule sets) into the izzy-ds cache" });
-  steps.push({ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-android', block: '.izzy-ds/android/build/\n.izzy-ds/android/.gradle/\n.izzy-ds/android/.kotlin/' });
+  const ignore = { path: '.gitignore', marker: 'izzy-ds-android', block: '.izzy-ds/android/build/\n.izzy-ds/android/.gradle/\n.izzy-ds/android/.kotlin/' };
+  if (!holdsBlock((await files.text(ignore.path)) ?? '', ignore)) steps.push({ kind: 'managed-block', ...ignore });
 
   for (const s of steps) {
     if (!('path' in s)) continue;
