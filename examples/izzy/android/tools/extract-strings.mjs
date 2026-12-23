@@ -83,15 +83,29 @@ function siteName(nav) {
 
 const contentSource = () => JSON.parse(readFileSync(path.join(ANDROID, 'content-source.json'), 'utf8'));
 
-/** Reads a file of the site at the pinned commit, as siteAt in test/support/site-copy.ts does. */
-function siteAtCommit(sourceDir) {
-  const { commit } = contentSource();
+/**
+ * Reads files of a repository at a commit, whatever its HEAD, its working tree and its replace refs hold. The tests of the
+ * example read the site through it too (siteAt in test/support/site-copy.ts).
+ * @param {string} repo
+ * @param {string} commit
+ * @param {string} needs what to give instead, when the repository has no such commit
+ * @returns {(file: string) => string}
+ */
+export function filesAt(repo, commit, needs) {
+  const git = (...args) => execFileSync('git', ['--no-replace-objects', '-C', repo, ...args], { stdio: 'pipe' });
   try {
-    execFileSync('git', ['-C', sourceDir, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'pipe' });
-  } catch {
-    throw new Refusal(`${sourceDir} has no commit ${commit}: --source must be a checkout of the izzy.agency site that has it`);
+    git('cat-file', '-e', `${commit}^{commit}`);
+  } catch (cause) {
+    throw new Refusal(`${repo} has no commit ${commit}: ${needs}`, { cause });
   }
-  return (rel) => execFileSync('git', ['-C', sourceDir, 'show', `${commit}:${rel}`], { encoding: 'utf8' });
+  return (file) => {
+    const bytes = git('show', `${commit}:${file}`);
+    try {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch (cause) {
+      throw new Refusal(`${file} is not UTF-8 at ${commit}`, { cause });
+    }
+  };
 }
 
 /** Writes the files below outDir and returns their paths; `site` gives the text of a file of the site at the pinned commit. */
@@ -208,7 +222,8 @@ export function extract(site, outDir) {
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const { source, out = ANDROID } = args(process.argv.slice(2));
-    for (const rel of extract(siteAtCommit(path.resolve(source)), path.resolve(out))) process.stdout.write(`extract-strings: wrote ${rel}\n`);
+    const site = filesAt(path.resolve(source), contentSource().commit, '--source must be a checkout of the izzy.agency site that has it');
+    for (const rel of extract(site, path.resolve(out))) process.stdout.write(`extract-strings: wrote ${rel}\n`);
   } catch (e) {
     process.stderr.write(`extract-strings: ${e instanceof Error ? e.message : String(e)}\n`);
     process.exit(1);

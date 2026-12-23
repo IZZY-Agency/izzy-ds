@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { filesAt } from '../../examples/izzy/android/tools/extract-strings.mjs';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { readJsonSource } from '../../src/lifecycle/json.js';
 
@@ -95,22 +96,19 @@ export function unused(shown: Shown[], fixture: Fixture): string[] {
 
 export type Site = (file: string) => string;
 
-export function siteAt(repo: string): Site {
-  try {
-    execFileSync('git', ['-C', repo, 'cat-file', '-e', `${COMMIT}^{commit}`], { stdio: 'pipe' });
-  } catch (cause) {
-    throw new Error(`${repo} has no commit ${COMMIT}: IZZY_SITE must be a checkout of the izzy.agency site that has it`, { cause });
-  }
+/** The site's files at the pinned commit; another commit only in the test of this function. */
+export function siteAt(repo: string, commit = COMMIT): Site {
+  const read = filesAt(repo, commit, 'IZZY_SITE must be a checkout of the izzy.agency site that has it');
   const files = new Map<string, string>();
   return (file) => {
-    if (!files.has(file)) files.set(file, execFileSync('git', ['-C', repo, 'show', `${COMMIT}:${file}`], { encoding: 'utf8' }));
+    if (!files.has(file)) files.set(file, read(file));
     return files.get(file)!;
   };
 }
 
 /** Why a test that scans a checkout's working tree can't run on this one, or null. Such a test can't read at a commit as siteAt does. */
 export function workingTreeProblem(repo: string, commit: string): string | null {
-  const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '-C', repo, ...args], { encoding: 'utf8' });
+  const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '--no-replace-objects', '-C', repo, ...args], { encoding: 'utf8' });
   const why = 'it scans the working tree, so it cannot read at a commit as the other tests do';
   const head = git('rev-parse', 'HEAD').trim();
   if (head !== commit) return `this test needs the IZZY_SITE checkout's HEAD at ${commit}, and it is at ${head}: ${why}`;

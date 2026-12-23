@@ -33,12 +33,14 @@ What this does not prove:
   its page. A wrong heading shows in the committed pictures of the pages.
 - What a script writes after a page has loaded; the pictures show that too.
 - How the iOS card draws a service's number; its pictures cover that.
-- That the Android app's code hands a text on as it is, by every way there is to change one. The test refuses the ways it
-  lists (the text functions of Kotlin, Compose and Java, an operator on a looked-up text, a second place that opens an
-  address), and without a Kotlin parser it can miss another. The app's reference pictures, which show every text as
-  drawn, cover the texts. No picture shows an address: `ComponentContractTest` and `ServicesScreenTest`, in the app's own
-  tests, hold which page a card opens and which one the contact button opens. The labels and the empty state's title are
-  shown in capitals by code, as the web and iOS do by style, and the pictures show the result.
+- What happens to an Android text or address after its line. The proof holds the reviewed lines: every line of the Kotlin
+  code that looks a text up or carries an address to the browser is listed in `test/support/example-copy.ts`, whole, and
+  one that is new, changed or gone fails until somebody has looked at it and listed it. Past that line, the test refuses the
+  usual functions that change a text, and the rest is covered elsewhere. A text: the app's reference pictures show it as
+  drawn. An address, which no picture shows: `ComponentContractTest` asserts that a card's link opens the
+  catalog's page of its service, in English and in French, and its title the same page, and `ServicesScreenTest` that the contact button opens the
+  contact page of each language, by its full address. The labels and the empty state's title are shown in capitals by
+  code, as the web and iOS do by style, and the pictures show the result.
 - Not from the site at all: the footer's year (`web/src/content/site.json`; the site takes it from the clock), the iOS
   app's name under its icon, the comma with which the Android card joins its link's text and the service's title for
   TalkBack, and the titles of izzy-ds's own gallery pages. (The Android app's name is the site's: its logo's alt text.)
