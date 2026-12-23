@@ -4,6 +4,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,7 +12,6 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -97,30 +97,43 @@ class ComposeNodes(rootView: View) {
 
     /**
      * The scale [n] is drawn at in its composition, its ancestors' and its own modifiers' together: (1, 1) without a
-     * transform. `null` when that does not tell its size: it is turned or mirrored, or it can't be told which of its
-     * modifiers its bounds are of. Compose names that modifier nowhere; it has the node's size and place, and where several
-     * have, they must be drawn at one scale.
+     * transform. `null` when that does not tell its size: something on its way to the root does more than move it and scale
+     * it along the axes, or it can't be told which of its modifiers its bounds are of. Compose names that modifier nowhere;
+     * it has the node's size and place, and where several have, they must be drawn at one scale.
      */
     private fun drawnScale(n: SemanticsNode): Offset? {
         val at = n.positionInRoot
-        val own = (n.layoutInfo.getModifierInfo().map { it.coordinates } + n.layoutInfo.coordinates)
+        return (n.layoutInfo.getModifierInfo().map { it.coordinates } + n.layoutInfo.coordinates)
             .filter { it.isAttached && it.size == n.size && it.localToRoot(Offset.Zero) == at }
-        val scales = own.map { drawnScale(it) }
-        val first = scales.firstOrNull() ?: return null
-        return first.takeIf { scales.all { s -> s != null && abs(s.x - first.x) < SAME_SCALE && abs(s.y - first.y) < SAME_SCALE } }
+            .map { drawnScale(it) }.distinct().singleOrNull()
     }
 
-    /** Where a square's sides go says how [c] is drawn; `null` unless it stays upright. */
+    /**
+     * The scales of every step from [c] up to the root, multiplied. Each step's own matrix is read, not where it takes some
+     * points, which a rotation out of the screen's plane can leave upright; and not the matrix of all steps together, in
+     * which two such rotations can undo each other, as they don't on the screen, where each layer is drawn flat into the next.
+     */
     private fun drawnScale(c: LayoutCoordinates): Offset? {
-        val o = c.localToRoot(Offset.Zero)
-        val right = c.localToRoot(Offset(SQUARE, 0f)) - o
-        val down = c.localToRoot(Offset(0f, SQUARE)) - o
-        val upright = abs(right.y) < SQUARE * SAME_SCALE && abs(down.x) < SQUARE * SAME_SCALE
-        return Offset(right.x / SQUARE, down.y / SQUARE).takeIf { upright && it.x > 0f && it.y > 0f }
+        val step = Matrix()
+        var scale = Offset(1f, 1f)
+        var at = c
+        while (true) {
+            val parent = at.parentCoordinates ?: return scale
+            parent.transformFrom(at, step)
+            if (!movesAndScalesOnly(step)) return null
+            scale = Offset(scale.x * step[0, 0], scale.y * step[1, 1])
+            at = parent
+        }
     }
 
-    private companion object {
-        const val SQUARE = 1000f // px, about a screen: large enough for a small turn to show
-        const val SAME_SCALE = 1e-4f // a tenth of a pixel over it; a float at 2000 px is exact to 0.0002
-    }
+    /**
+     * Whether [m] is a move in the plane and a positive scale along x and y, and nothing else: every other term, which a
+     * rotation in or out of the plane, a skew or a perspective sets, is exactly the identity's.
+     */
+    private fun movesAndScalesOnly(m: Matrix): Boolean =
+        m[0, 0] > 0f && m[1, 1] > 0f && (0..3).all { row ->
+            (0..3).all { column ->
+                (row == 3 && column < 2) || (row == column && row < 2) || m[row, column] == if (row == column) 1f else 0f
+            }
+        }
 }

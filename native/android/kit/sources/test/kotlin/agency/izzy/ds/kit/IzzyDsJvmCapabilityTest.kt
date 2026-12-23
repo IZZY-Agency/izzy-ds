@@ -208,6 +208,45 @@ class IzzyDsJvmCapabilityTest {
     }
 
     /**
+     * The sizes recorded for a cut 120 dp target three layouts below an [ancestor] of its size, whose layout is [visible]
+     * on the screen. A turn of 60 degrees halves a side, so each edge is on a whole pixel, where ATF's bounds match the node's.
+     * Less than the 32 dp ATF asks at the screen's edge has to be there, or it passes the target.
+     */
+    private fun sizesOfACutTargetUnder(ancestor: Modifier, between: Modifier = Modifier, visible: Dp = 30.dp): List<FullSize?> =
+        resultsOfARow(visible) { Box(ancestor) { Box(between) { Box { Box(Modifier.size(120.dp).clickable {}) } } } }
+            .filter { it.check == "TouchTargetSizeCheck" && it.id in 3..5 && it.elementAgainstScrollableEdge }.map { it.elementFullSize }
+
+    /** A rotation out of the screen's plane leaves the target upright and looks like a smaller scale: its size is not known. */
+    @Test
+    fun jvmAtfUnderAnAncestorRotatedAboutX() =
+        assertEquals(listOf(null), sizesOfACutTargetUnder(Modifier.graphicsLayer(rotationX = 60f), visible = 40.dp))
+
+    @Test
+    fun jvmAtfUnderAnAncestorRotatedAboutY() =
+        assertEquals(listOf(null), sizesOfACutTargetUnder(Modifier.graphicsLayer(rotationY = 60f)))
+
+    @Test
+    fun jvmAtfUnderAnAncestorRotatedNearTheCamera() =
+        assertEquals(listOf(null), sizesOfACutTargetUnder(Modifier.graphicsLayer(rotationX = 60f, cameraDistance = 2f), visible = 40.dp))
+
+    @Test
+    fun jvmAtfUnderATurnedAncestor() =
+        assertEquals(listOf(null), sizesOfACutTargetUnder(Modifier.graphicsLayer(rotationZ = 2f), visible = 20.dp))
+
+    /** Two rotations that undo each other as matrices don't on the screen: each layer is drawn flat into the next. */
+    @Test
+    fun jvmAtfUnderTwoOppositeRotations() =
+        assertEquals(listOf(null), sizesOfACutTargetUnder(Modifier.graphicsLayer(rotationX = 60f), Modifier.graphicsLayer(rotationX = -60f), visible = 50.dp))
+
+    @Test
+    fun jvmAtfUnderAScaledAncestor() =
+        assertEquals(listOf(FullSize(60, 90, cut = true)), sizesOfACutTargetUnder(Modifier.graphicsLayer(scaleX = 0.5f, scaleY = 0.75f)))
+
+    @Test
+    fun jvmAtfUnderAMovedAncestor() =
+        assertEquals(listOf(FullSize(120, 120, cut = true)), sizesOfACutTargetUnder(Modifier.graphicsLayer(translationX = 20f, translationY = 10f)))
+
+    /**
      * Targets so close that their touch areas overlap: Compose gives accessibility only what is left of each, so no node
      * has ATF's bounds and no size is recorded. izzy-ds then fails such a target at a scrollable edge. The last row on the
      * screen has its size: the row that would overlap it is not there yet, so nothing says that it will.
