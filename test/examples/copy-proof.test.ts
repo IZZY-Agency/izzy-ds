@@ -5,7 +5,7 @@
 // A new text, or a newer COMMIT, needs the fixture written again, from the site and never by hand:
 //   UPDATE_SITE_COPY=1 IZZY_SITE=<checkout> npx vitest run test/examples/copy-proof.test.ts
 // The web pages as built are checked in izzy-site.slow.test.ts.
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EXAMPLE, PLATFORMS, iosCopy, iosUnlisted, webCopy } from '../support/example-copy.js';
@@ -93,7 +93,7 @@ describe('what the platforms hold', () => {
     expect([...keys].filter((k) => /^service\.\d{3}\.num$/.test(k))).toHaveLength(12);
   });
 
-  it('iOS: every string literal of the Swift sources is a catalog key, a proven link, a gallery state or a known name', () => {
+  it('iOS: every string literal of the Swift sources is a key, a proven link or a known name, each in its place, and no address is built', () => {
     expect(iosUnlisted(EXAMPLE)).toEqual([]);
   });
 });
@@ -133,10 +133,31 @@ describe('a change in the example files fails without the checkout', () => {
     // a text or link the site never had
     ['web text with no entry', 'web/src/i18n/en.json', '"nav.blog": "BLOG"', '"nav.blog": "BLOG", "nav.jobs": "JOBS"', 'nav.jobs en (web/src/i18n/en.json) has no entry in the fixture'],
     ['web link with no entry', 'web/src/components/Card.astro', "t('accordion.viewDetails');", "t('accordion.viewDetails'); const more = 'https://izzy.agency/en/jobs/';", 'does not read, so nothing proves it: web/src/components/Card.astro'],
-    ['iOS text outside the catalog', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("Everything")', 'ServicesScreen.swift: "Everything"'],
+    ['iOS text outside the catalog', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("Everything")', 'ServicesScreen.swift:11: "Everything"'],
     ['iOS link with no entry', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: "https://izzy.agency/en/jobs/")!', 'does not read, so nothing proves it: ios/IzzyExample/Screens/ServicesScreen.swift'],
+    // review 1 of #185: forms of Swift and of a catalog that hid a text or a link
+    ['iOS multi-line text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("""\n    Everything\n    """)', 'ServicesScreen.swift:11: a multi-line string literal'],
+    ['iOS text holding a comment sign', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("services // all of them")', 'ServicesScreen.swift:11: "services // all of them"'],
+    ['iOS identifier shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("ds.control.text-field")', 'ServicesScreen.swift:11: "ds.control.text-field"'],
+    ['iOS language code shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("fr")', 'ServicesScreen.swift:11: "fr"'],
+    ['iOS key shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text(verbatim: "services.heading1")', 'ServicesScreen.swift:11: "services.heading1"'],
+    ['iOS link shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("https://izzy.agency/en/contact/")', 'ServicesScreen.swift'],
+    ['iOS link changed at run time', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: ContactPage.url.appendingPathComponent("fr")', 'ServicesScreen.swift:21: .appendingPathComponent builds'],
+    ['iOS link with a query', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: ContactPage.url.appending(queryItems: [])', 'ServicesScreen.swift:21: .appending(queryItems: builds'],
+    ['iOS link from a variable', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: address)!', 'ServicesScreen.swift:21: URL( builds'],
+    ['iOS text of another table', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'LocalizedStringResource("services.heading1")', 'LocalizedStringResource("services.heading1", table: "fr")', 'ServicesScreen.swift:11: table: looks a text up'],
+    ['iOS text with a plural', 'ios/IzzyExample/Localizable.xcstrings', '"value" : "GO HOME"\n          }', '"value" : "GO HOME"\n          },\n          "variations" : {}', 'error.404.goHome en in the String Catalog is not one plain text'],
   ])('%s', (_what, file, from, to, found) => {
     expect(check(file, from, to).join('\n')).toContain(found);
+  });
+
+  it.each(['fr.xcstrings', 'fr.lproj/Localizable.strings', 'Plural.stringsdict'])('a second table of texts, %s', (table) => {
+    const root = tempDir('izzy-copy-proof-');
+    cpSync(path.join(EXAMPLE, 'ios/IzzyExample'), path.join(root, 'ios/IzzyExample'), { recursive: true });
+    const file = path.join(root, 'ios/IzzyExample', table);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, '');
+    expect(() => iosCopy(root)).toThrow(`ios/IzzyExample/${table}: a second file of texts`);
   });
 
   it('nothing changed: nothing found', () => {

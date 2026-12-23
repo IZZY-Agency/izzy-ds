@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { LOCALES, type Shown } from './site-copy.js';
+import { scanSwift, type SwiftSource } from './swift-strings.js';
 
 export const EXAMPLE = path.join(import.meta.dirname, '../../examples/izzy');
 
@@ -97,19 +98,31 @@ export function webCopy(root: string): Shown[] {
 }
 
 const SWIFT = 'ios/IzzyExample';
-type Catalog = { strings: Record<string, { localizations?: Record<string, { stringUnit?: { value?: string } }> }> };
-const catalogOf = (root: string) => JSON.parse(readFileSync(path.join(root, SWIFT, 'Localizable.xcstrings'), 'utf8')) as Catalog;
+const CATALOG = `${SWIFT}/Localizable.xcstrings`;
+type Catalog = { strings: Record<string, { localizations?: Record<string, { stringUnit?: { value?: unknown } }> }> };
+const catalogOf = (root: string) => JSON.parse(readFileSync(path.join(root, CATALOG), 'utf8')) as Catalog;
+
+const filesIn = (root: string, dir: string) =>
+  readdirSync(path.join(root, dir), { recursive: true, encoding: 'utf8' }).map((f) => `${dir}/${f.replaceAll('\\', '/')}`).sort();
+const swiftOf = (root: string) =>
+  new Map<string, SwiftSource>(filesIn(root, SWIFT).filter((f) => f.endsWith('.swift')).map((f) => [f, scanSwift(readFileSync(path.join(root, f), 'utf8'), f)]));
 
 /** The SwiftUI app: the String Catalog, each service's number as the card prints it, and every link to the site. */
 export function iosCopy(root: string): Shown[] {
+  // one catalog: a second one, or an older kind of table, could hold another text for a key
+  const table = filesIn(root, SWIFT).find((f) => /\.(xcstrings|strings|stringsdict)$/i.test(f) && f !== CATALOG);
+  if (table !== undefined) throw new Error(`${table}: a second file of texts, which the proof does not read`);
+
   const shown: Shown[] = [];
   for (const [key, { localizations = {} }] of Object.entries(catalogOf(root).strings)) {
-    for (const [locale, { stringUnit }] of Object.entries(localizations)) {
-      if (typeof stringUnit?.value !== 'string') throw new Error(`${key} ${locale} in the String Catalog is not one plain text`);
-      shown.push({ key, locale, value: stringUnit.value, where: `${SWIFT}/Localizable.xcstrings` });
+    for (const [locale, localization] of Object.entries(localizations)) {
+      // nothing beside the one text: no variations (plurals, devices) and no substitutions
+      const value = localization.stringUnit?.value;
+      if (typeof value !== 'string' || Object.keys(localization).length !== 1) throw new Error(`${key} ${locale} in the String Catalog is not one plain text`);
+      shown.push({ key, locale, value, where: CATALOG });
     }
   }
-  const reader = new Reader(code(root, SWIFT, /\.swift$/));
+  const reader = new Reader(new Map([...swiftOf(root)].map(([file, { code }]) => [file, code])));
   const link = (key: string, en: string, fr: string, where: string) => {
     shown.push({ key, locale: 'en', value: en, where }, { key, locale: 'fr', value: fr, where });
   };
@@ -117,7 +130,7 @@ export function iosCopy(root: string): Shown[] {
   const service =
     /Service\(\s*num: (\d+), title: LocalizedStringResource\("service\.(\d+)\.title"\), subtitle: LocalizedStringResource\("service\.(\d+)\.subtitle"\),\s*page: SitePage\(en: "([^"]*)", fr: "([^"]*)"\)/g;
   for (const [n, title, subtitle, en, fr] of reader.take(services, service) as [string, string, string, string, string][]) {
-    const num = n.padStart(3, '0'); // DSCard prints three digits
+    const num = n.padStart(3, '0'); // DSCard prints three digits; the Card's pictures cover how the number is drawn
     if (title !== num || subtitle !== num) throw new Error(`${services}: service ${num} has the texts of ${title} and ${subtitle}`);
     link(`service.${num}.num`, num, num, services);
     link(`link.service.${num}`, en, fr, services);
@@ -128,15 +141,45 @@ export function iosCopy(root: string): Shown[] {
   return shown;
 }
 
-/** String literals of the Swift sources that are not shown to anyone: a language, a locale for digits, a test identifier. */
-const IOS_NAMES = new Set(['fr', 'en_US_POSIX', 'ds.control.text-field']);
+/** Where a string literal may stand: the code right before its opening quote, and what it may be there. */
+type Place = { after: RegExp; is: (value: string, known: { keys: Set<string>; links: Set<string> }) => boolean };
+const PLACES: Place[] = [
+  // a text: a key of the catalog, looked up as one
+  { after: /\bLocalizedStringResource\($/, is: (v, { keys }) => keys.has(v) },
+  { after: /: LocalizedStringResource = $/, is: (v, { keys }) => keys.has(v) },
+  // a link that iosCopy reads
+  { after: /\bSitePage\(en: (?:"[^"\n]*", fr: )?$/, is: (v, { links }) => links.has(v) },
+  { after: /\bURL\(string: french \? (?:"[^"\n]*" : )?$/, is: (v, { links }) => links.has(v) },
+  // the gallery's names of a component and its state, which no screen shows
+  { after: /\bIzzyGalleryState\((?:"\w+", )?$/, is: (v) => /^[\w-]+$/.test(v) },
+  // names nobody reads: the language the app runs in, the locale of the digits, a test identifier
+  { after: /\.preferredLocalizations\.first == $/, is: (v) => v === 'fr' },
+  { after: /\bLocale\(identifier: $/, is: (v) => v === 'en_US_POSIX' },
+  { after: /\.accessibilityIdentifier\($/, is: (v) => v === 'ds.control.text-field' },
+];
 
-/** The Swift sources' string literals that are no catalog key, no link of iosCopy, no gallery state and no known name. */
+/** Forms that build an address or look a text up elsewhere; the app opens constants and has one catalog. */
+const REFUSED: [RegExp, string][] = [
+  [/\.(?:append|appending)\(\s*(?:path|component|components|queryItems|percentEncoded\w*):/g, 'builds an address at run time'],
+  [/\.(?:append|appending|delete|deleting)(?:Last)?Path\w*|\.(?:standardize|resolveSymlinks|resolvingSymlinks)\w*|\.(?:standardized|absoluteURL|baseURL)\b/g, 'builds an address at run time'],
+  [/\b(?:NSURL|URL)Components\b|\bURLQueryItem\b|\bNSURL\b|\bURLRequest\b|\brelativeTo:|\bURL\.init\b|\.init\(\s*(?:string|fileURLWithPath|filePath|dataRepresentation):/g, 'builds an address at run time'],
+  [/\bURL\(/g, 'builds an address at run time'],
+  [/\b(?:table|tableName|bundle):/g, 'looks a text up outside the one catalog'],
+];
+/** The two addresses the app makes, each of constants that iosCopy reads: SitePage's and ContactPage's. */
+const CONSTANT_URL = /\bURL\(string: french \? (?:fr : en|"[^"\n]*" : "[^"\n]*")\)/g;
+
+/** What the Swift sources hold beside iosCopy's list: a string literal out of its place, or a form of REFUSED. */
 export function iosUnlisted(root: string): string[] {
-  const known = new Set([...Object.keys(catalogOf(root).strings), ...iosCopy(root).filter((s) => s.key.startsWith('link.')).map((s) => s.value), ...IOS_NAMES]);
-  return [...code(root, SWIFT, /\.swift$/)].flatMap(([file, text]) =>
-    [...text.replace(/IzzyGalleryState\("\w+", "[\w-]+"\)/g, '').matchAll(/"((?:[^"\\\n]|\\.)*)"/g)].filter((m) => m[1] !== '' && !known.has(m[1]!)).map((m) => `${file}: ${m[0]}`),
-  );
+  const known = { keys: new Set(Object.keys(catalogOf(root).strings)), links: new Set(iosCopy(root).filter((s) => s.key.startsWith('link.')).map((s) => s.value)) };
+  return [...swiftOf(root)].flatMap(([file, { code, masked, literals }]) => {
+    const strings = literals
+      .filter(({ value, start }) => value !== '' && !PLACES.some(({ after, is }) => is(value, known) && after.test(code.slice(0, start))))
+      .map(({ value, line }) => `${file}:${line}: ${JSON.stringify(value)} is not a text or a link of the list, in its place`);
+    const forms = masked.replace(CONSTANT_URL, (all) => ' '.repeat(all.length));
+    const refused = REFUSED.flatMap(([form, what]) => [...forms.matchAll(form)].map((m) => `${file}:${forms.slice(0, m.index).split('\n').length}: ${m[0]} ${what}`));
+    return [...strings, ...refused];
+  });
 }
 
 /** Every platform of the example, and what it shows. */
