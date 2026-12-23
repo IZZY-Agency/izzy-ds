@@ -9,6 +9,10 @@
 //   node scripts/build-native-android.mjs                 build and write the manifest (npm run build:native:android)
 //   node scripts/build-native-android.mjs --no-manifest   leave the manifest alone (CI's native job; the release's
 //                                                         pack job writes it)
+//   node scripts/build-native-android.mjs --check         build nothing: fail unless native-dist/android/ holds exactly
+//                                                         the files a build writes (the release's pack job, on what it
+//                                                         unpacked): both JARs, not empty, and each copied file as it
+//                                                         is in this checkout. It needs no JDK and writes nothing
 //
 // A --no-manifest run writes under native-dist/android/ only, plus Gradle's own build state under native/android/
 // (build/, .gradle/, .kotlin/: git ignores them). A run without the flag also writes native-dist/manifest.json. A run
@@ -25,7 +29,7 @@
 // names; nothing else in the environment picks the JDK. macOS and Linux only.
 // Plain ESM on Node's own modules.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -210,9 +214,11 @@ function run(cmd, args, opts) {
 /** Everything checked while nothing is deleted yet; returns what the build needs. */
 function preflight(argv) {
   let manifest = true;
+  let checkOnly = false;
   if (argv.length === 1 && argv[0] === '--no-manifest') manifest = false;
+  else if (argv.length === 1 && argv[0] === '--check') checkOnly = true;
   else if (argv.length !== 0) {
-    throw new Stop(`usage: node ${SCRIPT_REL} [--no-manifest]\n  writes ${OUT_REL}/ (deleted first), Gradle build state under ${ANDROID}/, and, without --no-manifest, native-dist/manifest.json`, 2);
+    throw new Stop(`usage: node ${SCRIPT_REL} [--no-manifest | --check]\n  writes ${OUT_REL}/ (deleted first), Gradle build state under ${ANDROID}/, and, without --no-manifest, native-dist/manifest.json; --check writes nothing`, 2);
   }
   if (process.platform !== 'darwin' && process.platform !== 'linux') throw new Stop(`building the Android rules JARs needs macOS or Linux; nothing was changed`);
   // The root comes from the path the script was invoked by, as written: its `scripts` folder is checked before anything
@@ -242,10 +248,34 @@ function preflight(argv) {
   for (const e of ENGINES) used.push(`${ANDROID}/detekt-${e}`, `${ANDROID}/detekt-${e}/build`, `${ANDROID}/detekt-${e}/build/libs`, jarRel(e));
   for (const u of used) if (isLink(path.join(root, u))) throw new Stop(`${u} is a symbolic link; remove it, the build follows no link there`);
   if (!existsSync(path.join(root, ANDROID, 'gradlew')) || !existsSync(path.join(root, 'scripts/write-native-manifest.mjs'))) throw new Stop(`${root} is not the izzy-ds repository`);
-  const javaHome = checkJava(root, env);
+  const javaHome = checkOnly ? undefined : checkJava(root, env);
   const copies = payload(root, env, kitGlobs(root, env));
   for (const [file] of copies) checkSource(root, file);
-  return { root, env, manifest, javaHome, copies };
+  return { root, env, manifest, checkOnly, javaHome, copies };
+}
+
+/** Every path under `dir` that is not a folder, as sorted POSIX paths relative to it; a link is one, never followed. */
+function filesUnder(dir, rel = '') {
+  return readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) => {
+    const p = rel === '' ? e.name : `${rel}/${e.name}`;
+    return e.isDirectory() ? filesUnder(dir, p) : [p];
+  }).sort();
+}
+
+/** What is wrong with native-dist/android/ as the output of a build of this checkout; empty when nothing is. */
+function payloadProblems({ root, copies }) {
+  const out = path.join(root, OUT_REL);
+  if (!existsSync(out) || !lstatSync(out).isDirectory()) return [`${OUT_REL} is not a folder`];
+  const sources = new Map([...ENGINES.map((e) => [jarName(e), null]), ...copies.map(([file, target]) => [target, file])]);
+  const held = filesUnder(out);
+  const found = held.filter((f) => sources.has(f) && lstatSync(path.join(out, f)).isFile());
+  const problems = held.filter((f) => !found.includes(f)).map((f) => `${OUT_REL}/${f} is not a file the build writes`);
+  for (const [target, source] of sources) {
+    if (!found.includes(target)) problems.push(`${OUT_REL}/${target} is missing`);
+    else if (source === null && lstatSync(path.join(out, target)).size === 0) problems.push(`${OUT_REL}/${target} is empty`);
+    else if (source !== null && !readFileSync(path.join(out, target)).equals(readFileSync(path.join(root, source)))) problems.push(`${OUT_REL}/${target} differs from ${source}`);
+  }
+  return problems;
 }
 
 function build({ root, env, manifest, javaHome, copies }) {
@@ -276,6 +306,12 @@ function main() {
     if (!(err instanceof Stop)) throw err;
     say(err.message);
     return err.status;
+  }
+  if (ready.checkOnly) {
+    const problems = payloadProblems(ready);
+    for (const p of problems) say(p);
+    if (problems.length === 0) process.stdout.write(`${NAME}: ${OUT_REL}/ holds the ${ENGINES.length + ready.copies.length} files a build writes\n`);
+    return problems.length === 0 ? 0 : 1;
   }
   const out = path.join(ready.root, OUT_REL);
   rmSync(out, { recursive: true, force: true });

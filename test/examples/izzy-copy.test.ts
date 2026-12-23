@@ -1,5 +1,6 @@
-// The IZZY example app's copy (Plan 4 Task 19): every string comes from izzy.agency at b078e5c, a fixed key set, the
-// curated 12 services (IZZY, 2026-10-28), no client name, and the specs' built-from as Task 20 attests them.
+// The IZZY example app's copy (Plan 4 Task 19): a fixed key set, the curated 12 services (IZZY, 2026-10-28), no client
+// name, and the specs' built-from as Task 20 attests them. These tests check the structure only; copy-proof.test.ts
+// checks each listed value against the hashes of izzy.agency at b078e5c.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';

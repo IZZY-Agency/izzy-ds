@@ -8,6 +8,7 @@ import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { stepLog } from '../helpers/steps.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
@@ -172,17 +173,21 @@ describe.skipIf(process.platform === 'win32')('row 3: the documented limit of pl
 
 describe('row 4: the debris sweep removes only the exact temp names it derives', () => {
   it("D: a team's .izzy-tmp-<hex> file and folders survive a failing apply's rollback and a resumed apply", async () => {
+    const step = stepLog();
+    step('write the files and plan');
     const name = '.izzy-tmp-0123456789abcdef';
     await writeRepoFile(f.root, 'src/index.ts', 'x\n');
     await writeRepoFile(f.root, `src/${name}`, TEAM);
     mkdirSync(at(name));
     mkdirSync(at('src/.izzy-tmp-fedcba9876543210'));
     const plan = await planned(f, draft('init', [create('src/new/a.md', 'a\n'), failingRun], { packageManager: 'npm' }));
+    step('the failing apply and its rollback');
     const err = await applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => 1).runner })).catch((e: unknown) => e);
     expect((err as Error).message).toBe('step 2 failed: npm install exited with code 1; the plan was rolled back (restored src/new/a.md)');
     const survived = () => [existsSync(at(`src/${name}`)), existsSync(at(name)), existsSync(at('src/.izzy-tmp-fedcba9876543210'))];
     expect(survived()).toEqual([true, true, true]);
     // a resumed apply sweeps too
+    step('the resumed apply');
     await beginTransaction(f.root, plan, f.env);
     expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
     expect(survived()).toEqual([true, true, true]);

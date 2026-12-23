@@ -3,12 +3,15 @@
 // temporary folder beside the checkout, and asserts on the written files.
 // Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`), as izzy-app.slow.test.ts does.
 import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { packageRoot } from '../../src/core/package-root.js';
 import { tempDir } from '../helpers/temp.js';
+import { EXAMPLE, webCopy } from '../support/example-copy.js';
+import { cssProblems, pageProblems, provenWeb } from '../support/page-copy.js';
+import { readFixture } from '../support/site-copy.js';
 
 const run = promisify(execFile);
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 240_000 });
@@ -92,5 +95,36 @@ describe('the services screen', () => {
       const line = catalog(locale)['footer.copyright']!.replace('{year}', site.copyrightYear);
       expect(page(`${locale}/services/index.html`)).toContain(line);
     }
+  });
+});
+
+// Issue #180: copy-proof.test.ts checks what the example's files hold; this checks the pages as built, before any script
+// runs, so a text typed into a template, or a link its reading of the code misses, is found too. The checker is
+// test/support/page-copy.ts, with its own cases. No checkout of the site is needed.
+describe("the pages as built, before any script runs, show only the site's texts and links (test/fixtures/izzy-site-copy.json)", () => {
+  const web = webCopy(EXAMPLE);
+  const proven = provenWeb(readFixture(), web.map((s) => s.key), site.copyrightYear);
+  const built = () => readdirSync(out, { recursive: true, encoding: 'utf8' }).map((f) => `/${f.replaceAll('\\', '/')}`).sort();
+
+  it('every page: its texts, and its links out, which are all the links that copy-proof.test.ts reads from the code', () => {
+    const files = new Set(built());
+    const pages = [...files].filter((f) => f.endsWith('.html'));
+    for (const p of ['/404.html', '/index.html', ...['en', 'fr'].flatMap((l) => [`/${l}/services/index.html`, `/${l}/404/index.html`])]) expect(pages).toContain(p);
+    for (const c of ['Button', 'Card', 'EmptyState', 'Navigation', 'TextField']) expect(pages, c).toContain(`/fr/izzy-ds/states/${c}/default/index.html`);
+    const problems: string[] = [];
+    const shown = new Set<string>();
+    for (const route of pages) {
+      const found = pageProblems(page(route), route, proven, files);
+      problems.push(...found.problems);
+      for (const link of found.links) shown.add(link);
+    }
+    expect(problems).toEqual([]);
+    expect([...shown].sort()).toEqual([...new Set(web.filter((s) => s.key.startsWith('link.')).map((s) => s.value))].sort());
+  });
+
+  it('every stylesheet: it adds no text', () => {
+    const sheets = built().filter((f) => f.endsWith('.css'));
+    expect(sheets.length).toBeGreaterThan(0);
+    expect(sheets.flatMap((f) => cssProblems(page(f)).map((p) => `${f}: ${p}`))).toEqual([]);
   });
 });

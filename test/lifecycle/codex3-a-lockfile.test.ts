@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { type ApprovedLockfile, assertInstallTarget, detectPackageManager, segmentsMatch } from '../../src/lifecycle/detect.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 function tree(files: Record<string, string>): string {
   const top = fs.realpathSync.native(tempDir('izzy-ds-c3a-lock-'));
@@ -124,7 +125,7 @@ describe('Yarn 1 stops at the nearest workspace declaration (S3-2)', () => {
     expect(r.status, r.stderr).toBe(0);
     const changed = Object.entries(before).filter(([rel, d]) => digest(root, rel) !== d).map(([rel]) => rel);
     expect(changed).toEqual([named]);
-  }, 60_000);
+  }, limit(60_000));
 });
 
 describe('the workspace matcher does bounded work (S1-9, S2-6, S3-8, S4-9)', () => {

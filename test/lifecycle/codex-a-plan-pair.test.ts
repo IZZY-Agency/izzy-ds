@@ -22,6 +22,7 @@ import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
+import { limit } from '../helpers/limits.js';
 
 const HOME_URL = 'vendor/home'; // test input: where the consumer holds its copy of the fixture home
 const TAG = 'izzy-ds-home@0.1.0'; // test input
@@ -69,7 +70,7 @@ const cliIO = (root: string, env: NodeJS.ProcessEnv, now = '2026-11-27T10:00:00.
 });
 const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-describe('apply refuses a plan.json whose plan.diff is another plan\'s (A1-1, A2-3, A4-1)', { timeout: 60_000 }, () => {
+describe('apply refuses a plan.json whose plan.diff is another plan\'s (A1-1, A2-3, A4-1)', { timeout: limit(60_000) }, () => {
   // Two planning runs from the same files: run B's plan.json beside run A's plan.diff, as a stop between writePlan's two
   // renames leaves it, or as two runs leave it when A's diff rename lands last.
   async function mismatched() {
@@ -118,7 +119,7 @@ describe('apply refuses a plan.json whose plan.diff is another plan\'s (A1-1, A2
   });
 });
 
-describe('writePlan publishes under the apply lock, after checking what it planned from (A1-1, A1-5)', { timeout: 60_000 }, () => {
+describe('writePlan publishes under the apply lock, after checking what it planned from (A1-1, A1-5)', { timeout: limit(60_000) }, () => {
   it('refuses to publish once a file the plan read changed since planning', async () => {
     const c = consumer();
     expect(await syncCommand({}, cliIO(c.root, c.env))).toBe(0);

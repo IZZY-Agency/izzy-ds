@@ -12,6 +12,7 @@ import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -25,7 +26,7 @@ afterEach(async () => {
 });
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit x' };
 
-describe.skipIf(process.platform === 'win32')('a per-user record inside the checkout (A1-3, the unlocked readers)', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('a per-user record inside the checkout (A1-3, the unlocked readers)', { timeout: limit(60_000) }, () => {
   it('is refused by the gates and never makes the pending transaction this run’s', async () => {
     const root = realpathSync.native(f.root);
     await writeRepoFile(root, 'docs/x.md', 'x\n');

@@ -26,11 +26,11 @@
 // izzy-ds prints for here: PowerShell on Windows, shell.ts printShell). The walk's own runner is `sh`, so a PowerShell line
 // is read as PowerShell reads it (psWords) and handed to `sh` word for word: the same argv. Run as a sh line, a bare
 // `C:\Users\…` lost every `\`.
-import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
+import { spawnChild } from '../../helpers/child.js';
 import { tempDir } from '../../helpers/temp.js';
 import { printShell, type PrintShell } from '../../../src/lifecycle/shell.js';
 
@@ -127,14 +127,8 @@ const asSh = (printed: string, shell: PrintShell) => (shell === 'posix' ? printe
 function sh(repo: string, printed: string, o: FollowOptions, form: 'sh' | PrintShell = 'sh'): Promise<Hop> {
   const cmd = toTestCli(form === 'sh' ? printed : asSh(printed, form));
   const env = { ...o.env, PATH: `${izzyBin()}:${process.env.PATH ?? '/usr/bin:/bin'}` };
-  return new Promise((resolve) => {
-    const p = spawn('sh', ['-c', cmd], { cwd: repo, env, ...(o.as ? { uid: o.as.uid, gid: o.as.gid } : {}) });
-    let out = '';
-    let err = '';
-    p.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')));
-    p.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
-    p.on('close', (code) => resolve({ cmd, code, out: `${out}${err}`.trim() }));
-  });
+  const run = spawnChild('a followed way out', 'sh', ['-c', cmd], { cwd: repo, env, ...(o.as ? { uid: o.as.uid, gid: o.as.gid } : {}) });
+  return run.then(({ code, out, err }) => ({ cmd, code, out: `${out}${err}`.trim() }));
 }
 
 const RUN = new RegExp(String.raw`\brun ((?:sudo [^;]*?|env [^;]*?)?${CLI} apply --rollback(?: --adopt)?)(?=[;,.]|$|\n| as uid)`, 'g');

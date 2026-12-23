@@ -7,6 +7,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const alive = (pid: number): boolean => {
   try {
@@ -39,7 +40,7 @@ describe.skipIf(process.platform === 'win32')('process-guard', () => {
     } finally {
       child.kill('SIGKILL');
     }
-  }, 30_000);
+  }, limit(30_000));
 
   it('on a stop signal: SIGTERM first to a child with a grace period, SIGKILL after it, SIGKILL at once with none, then the signal re-raised', async () => {
     const dir = tempDir('izzy-ds-guard-');
@@ -80,7 +81,7 @@ describe.skipIf(process.platform === 'win32')('process-guard', () => {
         }
       }
     }
-  }, 60_000);
+  }, limit(60_000));
   it('a child tracked while the stop signal waits is stopped too, before the signal is re-raised (round 3, finding 1)', async () => {
     const dir = tempDir('izzy-ds-guard-');
     const child = spawn(process.execPath, [path.join(import.meta.dirname, 'process-guard-child.mjs'), dir, 'late'], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -128,7 +129,7 @@ describe.skipIf(process.platform === 'win32')('process-guard', () => {
         }
       }
     }
-  }, 60_000);
+  }, limit(60_000));
   it('reaps each child it killed before it re-raises the signal, so none is left a zombie where PID 1 reaps nothing (round 3, CI)', async () => {
     const dir = tempDir('izzy-ds-guard-');
     const child = spawn(process.execPath, [path.join(import.meta.dirname, 'process-guard-child.mjs'), dir, 'reap'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -166,5 +167,5 @@ describe.skipIf(process.platform === 'win32')('process-guard', () => {
         }
       }
     }
-  }, 60_000);
+  }, limit(60_000));
 });

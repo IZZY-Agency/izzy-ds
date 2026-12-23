@@ -1,13 +1,16 @@
 # Releasing izzy-ds
 
 The owner's checklist for publishing izzy-ds to npm (spec §12). The release workflow is
-`.github/workflows/release.yml`. It starts on a pushed `v*` tag and runs three jobs, each needing the one before it:
+`.github/workflows/release.yml`. It starts on a pushed `v*` tag and runs four jobs, each needing the one before it:
 
 - `verify` does nothing unless the tag is protected (`github.ref_protected`). It checks the version, that the tagged
   commit is on `main`, and that `ci.yml` passed on `main` for that exact commit.
-- `pack` builds, typechecks and tests the tagged commit, writes and checks the native manifest, packs one tarball,
-  checks what is in it, installs it into a scratch project and smoke-tests it, then hands the tarball and its sha256 to
-  `publish`. It has no `id-token` and no environment.
+- `native-android` builds what the package ships for Android (the two detekt rules JARs; the Gradle kit, as source; the
+  pinned tool list) and hands it on as one archive. It can only read the repository. `pack` waits for it.
+- `pack` builds, typechecks and tests the tagged commit, unpacks and checks the Android archive (a missing or
+  incomplete one fails the release), writes and checks the native manifest, packs one tarball, checks what is in it,
+  installs it into a scratch project and smoke-tests it, then hands the tarball and its sha256 to `publish`. It has
+  no `id-token` and no environment.
 - `publish` runs in the `npm-release` environment. It is the only job with `id-token: write` and `npm publish`, and it
   runs no code from the repository: no checkout, no install, no build. It downloads the tarball `pack` tested, checks
   its sha256 and publishes it with npm trusted publishing (OIDC), with no token.
@@ -19,17 +22,17 @@ refuses a prerelease or build metadata.
 
 These are still open. Each must be settled before the first tag is pushed.
 
-- **Not published yet; the repository is private.** Nothing has been released: izzy-ds is not on npm, and the
-  repository is private. Remove this item once the first version is on npm.
+- **Not published yet.** Nothing has been released: izzy-ds is not on npm. Remove this item once the first version is on
+  npm.
 - **The publication route.** Today the kit is served from a local registry in the tests
-  (`test/helpers/local-registry.ts`), and nothing reaches the public npm registry. Publishing to npm, and making the
-  repository public, which the README's `npx skills add` and `claude plugin marketplace add` lines need, are the
-  owner's decision.
-- **The repository must be public before provenance can be promised.** npm generates provenance only for a public
-  package published by trusted publishing from a public repository; it is not supported for private repositories, even
-  when the package is public. On GitHub Free, Pro and Team, an environment's required reviewers, and the setting that
-  stops administrators from bypassing its rules, are available only for public repositories. Making it public is the
-  owner's switch.
+  (`test/helpers/local-registry.ts`), and nothing reaches the public npm registry. Publishing to npm is the owner's
+  decision. The repository is public, which the README's `npx skills add` and `claude plugin marketplace add` lines
+  need.
+- **The repository must stay public for provenance.** npm generates provenance only for a public package published by
+  trusted publishing from a public repository; it is not supported for private repositories, even when the package is
+  public. On GitHub Free, Pro and Team, an environment's required reviewers, and the setting that stops administrators
+  from bypassing its rules, are available only for public repositories. The repository is public now, so both are
+  available. Its visibility is the owner's switch.
 - **The trust digest's scope** (PR #67). `izzy-ds trust` snapshots the kit's own files and every file of its resolved
   runtime dependency closure (option B in PR #67, about 1 s per `verifyTrust`). Options A and C are lighter and leave
   more unseen. The owner decides which ships before the hook calls it on every edit.
@@ -123,8 +126,8 @@ These are still open. Each must be settled before the first tag is pushed.
    `node scripts/check-release-version.mjs v<version>` exits 1, naming each place left behind, unless all four agree
    with the tag.
 2. Merge it to `main` and wait for that commit's `ci.yml` run to pass. The rendered and end-to-end tests run only in
-   `ci.yml`'s `web`, `example-web`, `ios-testkit`, `ios-example` and `macos-suites` jobs; `pack` runs the default suite
-   (`npm test`, which leaves out `*.slow.test.ts`).
+   `ci.yml`'s `web` and `example-web` jobs; `pack` runs the default suite (`npm test`, which leaves out
+   `*.slow.test.ts`).
 3. Push the tag `v<version>` on that commit.
 4. **Before approving the `npm-release` deployment**, the reviewer checks, for the run's commit:
    - it is on `main`: `git merge-base --is-ancestor <sha> origin/main` exits 0;
@@ -147,32 +150,50 @@ query in "Once, before the first release", step 3.1). It passes only on `complet
 the three other cases it met: no run, a run not finished (with its status), or a run that ended otherwise (with its
 conclusion).
 
-**Native jobs** (`native-ios` builds the Swift checker for arm64 and x86_64 and the iOS test kit; Plan 6 adds
-`native-android`). Each one `needs: verify`, has
+**Native jobs** (`native-android`; Plan 5 adds `native-ios`). Each one `needs: verify`, has
 `permissions: { contents: read }` and no `id-token`, environment or `npm publish`, and never writes
 `native-dist/manifest.json`. It fills `native-dist/<platform>/`, packs it with
 `tar --format=ustar -cf native-<platform>.tar native-dist/<platform>` (`COPYFILE_DISABLE=1` before it on macOS, so
-no AppleDouble files go in), and uploads that one file with `archive: false` and `if-no-files-found: error`. Its id is
-added to `pack.needs`. `scripts/unpack-native.mjs` reads only POSIX ustar headers: a path longer than ustar's
-prefix (155 bytes) and name (100 bytes) can't ship, and pax or GNU long-name headers are refused.
+no AppleDouble files go in), and uploads that one file with `archive: false` and `if-no-files-found: error`.
+`scripts/unpack-native.mjs` reads only POSIX ustar headers: a path longer than ustar's prefix (155 bytes) and name
+(100 bytes) can't ship, and pax or GNU long-name headers are refused.
 
-**`pack`** (permissions `contents: read`): checks out the tag, `npm ci`, typecheck, build, `npm test`; downloads every
-`native-*.tar`, unpacks each through `scripts/unpack-native.mjs` (only regular files and folders under
-`native-dist/<platform>/` for the platform in the archive's name; links, absolute paths, `..`, duplicates, two paths
-that differ only by case, any other member type, a truncated archive, nonzero padding and data after the two
-end-of-archive blocks refused); writes `native-dist/manifest.json` and checks it. Then `npm pack`, and right after it
-takes the tarball's sha256. `scripts/check-packed.mjs` checks `npm pack`'s output: exactly one tarball of this package
-at `package.json`'s version; the `bin` target, every `exports` target and at least one file under each `files` entry
-in it; `native-dist/` holding exactly `manifest.json` and the files that manifest lists; nothing outside `files` but
-what npm always packs (`package.json`, README and LICENSE files at the package root); and no `publishConfig` in
-`package.json`. The smoke test installs the tarball into a scratch project with `--ignore-scripts`, checks that
-`izzy-ds --version` prints the tag's version, and imports each `exports` entry that needs no peer dependency
-(`eslint/editor`, `stylelint/editor`, `web/appearance`, `web/rendered`, `web/storybook`; `./stylelint` imports its peer
-`stylelint`, which the scratch project doesn't install, and `./package.json` is not imported); then the kit's own
-reader checks the installed manifest. Just before the upload, the tarball's sha256 is checked again against the one
-taken after `npm pack`, which catches a later step changing the file by mistake (it can't guard against the tagged
-commit's own code, which `pack` runs and which is the code being released). It uploads the tarball as is
-(`archive: false`) and hands on three outputs: the tarball's name, its sha256 and the artifact's id.
+A native job brings three things to `pack`, which `test/repo/release.test.ts` holds together:
+
+- its id in `pack.needs`;
+- its platform on the `scripts/unpack-native.mjs` line, in alphabetical order;
+- a step after that line and before the manifest, in the same order, that runs the platform's build script with
+  `--check` (`node scripts/build-native-<platform>.mjs --check` or `scripts/build-native-<platform>.sh --check`). It is
+  read-only, runs on Ubuntu, where `pack` runs, whatever system the build itself needs, and fails unless
+  `native-dist/<platform>/` holds exactly the files the build writes; where the package ships a file to be executed, it
+  checks that file's executable bit too.
+
+Some of a payload may be impossible to verify on Ubuntu: a macOS binary's signature, or that both halves of a universal
+binary run. Then the native job verifies that itself, on the system that can, before it packs the archive, and gives the
+SHA-256 of each file it verified as a job output. `pack` compares those with the files it unpacked, before the manifest,
+so what ships is what was verified. `native-android` has nothing only another system could verify: `pack` compares its
+copied files with the checkout and checks that both JARs are there and not empty; `ci.yml`'s `android-native` job runs
+the JARs of the same commit in detekt.
+
+**`pack`** (permissions `contents: read`): checks out the tag, `npm ci`, typecheck, build, `npm test`; downloads
+every `native-*.tar`, unpacks each through `scripts/unpack-native.mjs` (exactly the archives of the platforms named,
+a missing or another one refused; only regular files and folders under `native-dist/<platform>/` for the platform in
+the archive's name; links, absolute paths, `..`, duplicates, two paths that differ only by case, any other member
+type, a truncated archive, nonzero padding and data after the two end-of-archive blocks refused); checks each
+platform's folder with its build script's `--check`; writes `native-dist/manifest.json` and checks it. Then
+`npm pack`, and right after it takes the tarball's sha256. `scripts/check-packed.mjs` checks `npm pack`'s output: exactly
+one tarball of this package at `package.json`'s version; the `bin` target, every `exports` target and at least one
+file under each `files` entry in it; `native-dist/` holding exactly `manifest.json` and the files that manifest
+lists; nothing outside `files` but what npm always packs (`package.json`, README and LICENSE files at the package
+root); and no `publishConfig` in `package.json`. The smoke test installs the tarball into a scratch project with
+`--ignore-scripts`, checks that `izzy-ds --version` prints the tag's version, and imports each `exports` entry that
+needs no peer dependency (`eslint/editor`, `stylelint/editor`, `web/appearance`, `web/rendered`, `web/storybook`;
+`./stylelint` imports its peer `stylelint`, which the scratch project doesn't install, and `./package.json` is not
+imported); then the kit's own reader checks the installed manifest. Just before the upload, the tarball's sha256 is
+checked again against the one taken after `npm pack`, which catches a later step changing the file by mistake (it
+can't guard against the tagged commit's own code, which `pack` runs and which is the code being released). It
+uploads the tarball as is (`archive: false`) and hands on three outputs: the tarball's name, its sha256 and the
+artifact's id.
 
 **`publish`** (environment `npm-release`; permissions `contents: read`, `id-token: write`): first checks `pack`'s
 outputs: the tag is a plain release tag, the name is `izzy-ds-<version>.tgz` for that tag, the sha256 is 64 lower-case

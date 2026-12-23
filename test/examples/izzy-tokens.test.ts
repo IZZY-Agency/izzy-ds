@@ -1,6 +1,5 @@
 // The IZZY example's token source (Plan 4 Tasks 17-18). Every value is IZZY's real brand: izzy.agency at b078e5c, or an
 // owner decision of 2026-10-26. Nothing here is a test input.
-import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -11,6 +10,7 @@ import { STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
 import { toHex, type DtcgColor } from '../../src/tokens/color.js';
 import { parseTokenDocument, RESERVED_SEGMENTS } from '../../src/tokens/dtcg.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
+import { COMMIT, siteAt } from '../support/site-copy.js';
 
 const EXAMPLE = path.join(import.meta.dirname, '../../examples/izzy');
 const TOKENS = path.join(EXAMPLE, 'tokens');
@@ -218,7 +218,7 @@ const FOUNDATION: Record<string, [string, unknown]> = {
 const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
 
 // ---- Provenance: `izzy.agency@b078e5c <file>:<line>` citations.
-const SITE_COMMIT = 'b078e5c';
+const SITE_COMMIT = COMMIT.slice(0, 7);
 const SITE_FILES = ['tokens', 'base', 'layout', 'components', 'nav', 'pages'].map((f) => `src/styles/${f}.css`);
 interface Citation {
   file: string;
@@ -280,9 +280,10 @@ const CSS_INITIAL: Record<string, { property: string; value: unknown }> = {
 };
 const SUB_TYPES: Record<string, string> = { fontFamily: 'fontFamily', fontWeight: 'fontWeight', fontSize: 'dimension', letterSpacing: 'dimension', lineHeight: 'number' };
 
-/** The site checkout's cited lines, var()s resolved through the custom properties of tokens.css and layout.css. */
+/** The site's cited lines at the commit, var()s resolved through the custom properties of tokens.css and layout.css. */
 function siteReader(site: string) {
-  const files = new Map(SITE_FILES.map((f) => [f, readFileSync(path.join(site, f), 'utf8').split('\n')]));
+  const show = siteAt(site);
+  const files = new Map(SITE_FILES.map((f) => [f, show(f).split('\n')]));
   const vars = new Map<string, string>();
   for (const f of ['src/styles/tokens.css', 'src/styles/layout.css'])
     for (const l of files.get(f)!) {
@@ -391,11 +392,10 @@ describe('examples/izzy token source', () => {
     }
   });
 
-  // Local only: a checkout of izzy.agency at b078e5c, only read (as test/adapters/web/scan.test.ts uses IZZY_SITE).
+  // Local only: a checkout of izzy.agency, any HEAD; the files are read at b078e5c with `git show`.
   describe.runIf(process.env.IZZY_SITE)('real-site', () => {
     it('real-site: each cited line holds the declaration the token value comes from', () => {
       const site = process.env.IZZY_SITE!;
-      expect(execFileSync('git', ['-C', site, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()).toMatch(new RegExp(`^${SITE_COMMIT}`));
       const read = siteReader(site);
       const dark = permutation('dark');
       for (const { file, name, description } of cited()) {

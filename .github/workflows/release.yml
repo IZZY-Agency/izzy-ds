@@ -10,7 +10,7 @@ name: release
 # pack takes the tarball's sha256 right after npm pack and checks it again just before the upload, which catches a later
 # step changing the file by mistake; it can't guard against the tagged commit's own code, which pack runs and which is
 # the code being released.
-# Native jobs (native-ios; Plan 6 adds native-android) follow the contract in docs/releasing.md and are listed in pack.needs.
+# Native jobs (native-android; Plan 5 adds iOS) follow the contract in docs/releasing.md and are listed in pack.needs.
 on:
   push:
     tags: ['v*']
@@ -51,32 +51,41 @@ jobs:
             completed\ *) echo "::error::ci.yml on main for $GITHUB_SHA ended with ${run#completed }, not success"; exit 1 ;;
             *) echo "::error::ci.yml on main for $GITHUB_SHA has not finished: its status is ${run% *}"; exit 1 ;;
           esac
-  native-ios:
+  # what the package ships for Android (Plan 6 Task 27), built with no cache; ci.yml's android-native job runs the same
+  # two commands and tests what they make. timeout-minutes is a floor, not a measurement: max(10, ceil(1.5 x the slowest
+  # measured run of these commands)); in three ci.yml runs of 2026-12-23 they took 60, 69 and 51 seconds, which alone
+  # gives 2. Every run here downloads Gradle and the dependencies, so a slow network must not fail a release.
+  native-android:
     needs: [verify]
-    runs-on: xcode-27
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: xcodebuild -version
-      - run: scripts/build-native-ios.sh --no-manifest
-      - name: the checker is built for both architectures
-        run: |
-          archs="$(lipo -archs native-dist/ios/izzy-ds-swift-check)"
-          if [ "$archs" != "x86_64 arm64" ]; then echo "::error::the checker holds $archs, not x86_64 arm64"; exit 1; fi
-      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          cache-disabled: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: node scripts/build-native-android.mjs --no-manifest
+      - run: tar --format=ustar -cf native-android.tar native-dist/android
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: native-ios.tar
+          path: native-android.tar
           archive: false
           if-no-files-found: error
   pack:
-    needs: [verify, native-ios]
+    needs: [verify, native-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -103,7 +112,10 @@ jobs:
           pattern: native-*.tar
           merge-multiple: true
           path: native-staging
-      - run: node scripts/unpack-native.mjs native-staging
+      # the download's pattern finds nothing without failing: the platforms of the native jobs above are named here, and
+      # each one's folder must be what its build writes, before the manifest records what is there
+      - run: node scripts/unpack-native.mjs native-staging android
+      - run: node scripts/build-native-android.mjs --check
       - run: node scripts/write-native-manifest.mjs
       - run: node scripts/write-native-manifest.mjs --check
       - run: mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"

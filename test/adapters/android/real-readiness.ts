@@ -6,6 +6,7 @@
 //   3. otherwise one that is missing: SKIP, whatever JAVA_HOME holds;
 //   4. all provisioned: no JDK variable set (IZZY_DS_JAVA_HOME or JAVA_HOME; PATH never counts): SKIP with the reason;
 //      a JDK set whose launcher is missing, not executable or not Java 21: FAIL.
+// IZZY_DS_REQUIRE_ANDROID_TOOLS=1 (ci.yml's android-native job, which provisions everything) makes each SKIP a FAIL.
 // judgeReadiness is a function of its inputs (real-readiness.test.ts holds its table); realArtifacts gives it the real
 // ones.
 import { existsSync } from 'node:fs';
@@ -23,13 +24,16 @@ export interface Artifact {
 }
 export type Readiness = { java: string; paths: Record<string, string> } | { skip: string } | { fail: string };
 
+const unprovisioned = (why: string, env: NodeJS.ProcessEnv): Readiness =>
+  env['IZZY_DS_REQUIRE_ANDROID_TOOLS'] === '1' ? { fail: `IZZY_DS_REQUIRE_ANDROID_TOOLS=1, but ${why}` } : { skip: why };
+
 export async function judgeReadiness(artifacts: Artifact[], env: NodeJS.ProcessEnv, run: Runner): Promise<Readiness> {
   const states = await Promise.all(artifacts.map(async (a) => ({ id: a.id, state: await a.check() })));
   const bad = states.flatMap(({ state }) => ('bad' in state ? [state.bad] : []));
   if (bad.length > 0) return { fail: bad.join('; ') };
   const missing = states.flatMap(({ state }) => ('missing' in state ? [state.missing] : []));
-  if (missing.length > 0) return { skip: missing.join('; ') };
-  if (!env['IZZY_DS_JAVA_HOME'] && !env['JAVA_HOME']) return { skip: 'no JDK set in IZZY_DS_JAVA_HOME or JAVA_HOME' };
+  if (missing.length > 0) return unprovisioned(missing.join('; '), env);
+  if (!env['IZZY_DS_JAVA_HOME'] && !env['JAVA_HOME']) return unprovisioned('no JDK set in IZZY_DS_JAVA_HOME or JAVA_HOME', env);
   const only = { ...env, PATH: '' }; // only an explicitly set JDK, never whatever is on PATH
   const candidate = locateJava(androidOptionsSchema.parse({}), only);
   if ('problem' in candidate) return { fail: `the JDK set is not usable: ${candidate.problem}` };

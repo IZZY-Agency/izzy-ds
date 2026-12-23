@@ -13,6 +13,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 // Task 3, round 3 (task-3-round3.md). Every repo, link, package, plan and lock below is a test input.
 let f: Fixture;
@@ -96,7 +97,7 @@ describe.skipIf(process.platform === 'win32')('row 1: sameness checks never fold
       if (attached !== '') execFileSync('hdiutil', ['detach', '-force', attached], { stdio: 'ignore' });
       await rm(scratch, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, limit(60_000));
 });
 
 describe.skipIf(process.platform === 'win32')('row 2: --rollback never drops its record through a linked .izzy-ds', () => {
@@ -301,7 +302,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
       await Promise.all(outcomes);
     }
     expect(most).toBeLessThanOrEqual(1);
-  }, 30_000);
+  }, limit(30_000));
 
   it('never takes over a takeover lock a stopped run left; it names the way out', async () => {
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));

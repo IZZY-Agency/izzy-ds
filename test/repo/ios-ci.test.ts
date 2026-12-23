@@ -119,25 +119,3 @@ describe("ci.yml's macOS jobs", () => {
     ]);
   });
 });
-
-describe("release.yml's native-ios job", () => {
-  const release = workflow('release.yml');
-  const job = release.jobs['native-ios'] ?? { steps: [] };
-
-  it('builds the checker as ios-checker does, after verify, with no rights but reading', () => {
-    expect(needs(job)).toEqual(['verify']);
-    expect(job['runs-on']).toBe('xcode-27');
-    expect(job['timeout-minutes']).toBe(30);
-    expect(job.env).toEqual({ DEVELOPER_DIR: PINNED_DEVELOPER_DIR });
-    expect(job.permissions).toEqual({ contents: 'read' });
-    expect(job).not.toHaveProperty('environment');
-    expect(job.steps[0]).toEqual({ uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } });
-    expect(job.steps[1]).toEqual({ run: 'xcodebuild -version' });
-    expect(JSON.stringify(job)).not.toMatch(/id-token|npm publish|write-native-manifest/);
-    expectBuildsTheChecker(job);
-  });
-
-  it('is what pack waits for', () => {
-    expect(needs(release.jobs.pack!)).toContain('native-ios');
-  });
-});

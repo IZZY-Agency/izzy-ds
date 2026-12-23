@@ -71,6 +71,16 @@ describe('judgeReadiness', () => {
     const r = await judgeReadiness(all(), { PATH: path.join(jdk(), 'bin') }, runner(21).run);
     expect(r).toEqual({ skip: expect.stringMatching(/no JDK set in IZZY_DS_JAVA_HOME or JAVA_HOME/) });
   });
+  // ci.yml's android-native job provisions everything and sets the variable: there a skip would be a green job that
+  // proved nothing
+  it('IZZY_DS_REQUIRE_ANDROID_TOOLS=1 turns each skip into a failure with the same reason', async () => {
+    const required = { IZZY_DS_REQUIRE_ANDROID_TOOLS: '1' };
+    const tool = await judgeReadiness([ok('detekt-v1'), missing('jar-v1')], { ...required, JAVA_HOME: jdk() }, runner(21).run);
+    expect(tool).toEqual({ fail: 'IZZY_DS_REQUIRE_ANDROID_TOOLS=1, but jar-v1 is missing; provision it' });
+    const java = await judgeReadiness(all(), required, runner(21).run);
+    expect(java).toEqual({ fail: 'IZZY_DS_REQUIRE_ANDROID_TOOLS=1, but no JDK set in IZZY_DS_JAVA_HOME or JAVA_HOME' });
+  });
+
   it('everything provisioned, Java 21: ready, with the launcher and every artifact path', async () => {
     const { run, calls } = runner(21);
     const r = await judgeReadiness(all(), { JAVA_HOME: jdk() }, run);

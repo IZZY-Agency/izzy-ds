@@ -1,0 +1,1086 @@
+{
+  "about": "SHA-256 (of the UTF-8 bytes) of each izzy.agency text and link the example shows, and its place in the site's repository at the commit; a link is hashed as its whole address. Generated, never edited by hand: test/examples/copy-proof.update.test.ts writes it.",
+  "commit": "b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7",
+  "entries": {
+    "accordion.viewDetails": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/accordion.viewDetails",
+        "sha256": "sha256:ead9187111913e956842452350dd18b26506401fb678caa90c54bc1c8963d4f6"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/accordion.viewDetails",
+        "sha256": "sha256:5da3e6df2450de1f97f3ef6d7857c8a05cbea155305e7a495bed06f164a9aa39"
+      }
+    },
+    "capabilities.sectionLabel": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/capabilities.sectionLabel",
+        "sha256": "sha256:9460f16ac9b5171e7f3d3f2336ec66b547231be8996ea9a0ad25079f84641be4"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/capabilities.sectionLabel",
+        "sha256": "sha256:126e02567f608c4fadfb2f96ef19dad3bbd12459cd26adee342c853bf137f4f5"
+      }
+    },
+    "contact.cta": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/contact.cta",
+        "sha256": "sha256:573fc221900e5ceada41f9a1bdf426652a24ef19a440568772b303d806d863a2"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/contact.cta",
+        "sha256": "sha256:e1978cb742119ec91a1adb3d1dcf43ac8205725ebf191ea37df1131a1a88fd4b"
+      }
+    },
+    "contactPage.formEmail": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/contactPage.formEmail",
+        "sha256": "sha256:969ccbd3cf6300ecd5c880459d81ae9027df7517563184a1b8b15282db230621"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/contactPage.formEmail",
+        "sha256": "sha256:2550d962e536e7c0889f563a957c5389c97aa7507881efe2b754769b814d8256"
+      }
+    },
+    "contactPage.formEmailPlaceholder": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/contactPage.formEmailPlaceholder",
+        "sha256": "sha256:652740e1be1cdb970e9b471c980ac4dfbe1578616e92f5b46769a2d10d408c9a"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/contactPage.formEmailPlaceholder",
+        "sha256": "sha256:95fbcfae1b9bf3f154244454edbad48e7892e3b0b4afff0aac0eb82e404f61e3"
+      }
+    },
+    "contactPage.formName": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/contactPage.formName",
+        "sha256": "sha256:dcd1d5223f73b3a965c07e3ff5dbee3eedcfedb806686a05b9b3868a2c3d6d50"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/contactPage.formName",
+        "sha256": "sha256:b2c124536d218059c091750c0a8e7d30b55563164f478147fa4cafdf549545d8"
+      }
+    },
+    "contactPage.formNamePlaceholder": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/contactPage.formNamePlaceholder",
+        "sha256": "sha256:2c6b2e253c01fb2ed7209c15766745ccee92a35ac8209f544789bdf9500e0944"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/contactPage.formNamePlaceholder",
+        "sha256": "sha256:2db2a89d7a3faa682f6deb662ee9699fdf7e3277dd550bd72c06a639a3c005b8"
+      }
+    },
+    "contactPage.formSending": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/contactPage.formSending",
+        "sha256": "sha256:3922816fd66e7f92d3e7c5c597c3713e2c4237e5cfa372c572519e66b21df8af"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/contactPage.formSending",
+        "sha256": "sha256:5eebe93c5800ac8d78a5aac8557883b77c1943817c61d1f6ef2a9fc9c1dcc370"
+      }
+    },
+    "error.404.contactUs": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/error.404.contactUs",
+        "sha256": "sha256:2477c54e2498141267d938582bc0543c42fb0b5d89a68b065053e2ec4b186e6e"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/error.404.contactUs",
+        "sha256": "sha256:9939bfb474f6e0b4bf87a426958905ef6b00c821db131bc26a1ea28a4459627b"
+      }
+    },
+    "error.404.desc": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/error.404.desc",
+        "sha256": "sha256:f2882177bbff3759d26f505d101277b48959abe9b8f8d5c4ae9a02840519de0a"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/error.404.desc",
+        "sha256": "sha256:bc59dc636aa966f8d2c37ea97b1b24027f67846d6830b6995c2a0820a412c7a8"
+      }
+    },
+    "error.404.goHome": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/error.404.goHome",
+        "sha256": "sha256:f86d1d50a94f8e0725ccf32b39e328466210551e8e6c0b209bdf174e0120a98b"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/error.404.goHome",
+        "sha256": "sha256:0db653b09786f1fef4879ecce0b8567ddeff61b21ac6f6127fe236db4b8c5b2b"
+      }
+    },
+    "error.404.label": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/error.404.label",
+        "sha256": "sha256:80445c76061351ab356cb17501735b79dc6149fcec6cb13ce6b543e14476d510"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/error.404.label",
+        "sha256": "sha256:a2716e26f0c6d50a44a1c259040a33f5acb558c7859ed84ea0e734131f44125c"
+      }
+    },
+    "footer.copyright": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.copyright",
+        "sha256": "sha256:aa847b0e4afb078c3bb94c10eb3afcd0d7fe2cd20a7b1f70e0f70847e521872a"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.copyright",
+        "sha256": "sha256:aa847b0e4afb078c3bb94c10eb3afcd0d7fe2cd20a7b1f70e0f70847e521872a"
+      }
+    },
+    "footer.newsletter.emailLabel": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.emailLabel",
+        "sha256": "sha256:969ccbd3cf6300ecd5c880459d81ae9027df7517563184a1b8b15282db230621"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.emailLabel",
+        "sha256": "sha256:2550d962e536e7c0889f563a957c5389c97aa7507881efe2b754769b814d8256"
+      }
+    },
+    "footer.newsletter.error": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.error",
+        "sha256": "sha256:1708a56a77986e3610aa3c042ffaa6fd07a9dbd84a056968b347cd7ebdbaca6f"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.error",
+        "sha256": "sha256:5c5f05420dcee0fec5793b842da13a94c01613f88f7e6f3e0950037626bcedb2"
+      }
+    },
+    "footer.newsletter.note": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.note",
+        "sha256": "sha256:461f8758206b36fd4ddfaf6740b33dc0de41c9c7acb9121525993b781d5e18bb"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.note",
+        "sha256": "sha256:5b1061c1942028e7b9f41ce1a8b4d7cb575c17add9d03bbe882b348930dfbc3b"
+      }
+    },
+    "footer.newsletter.placeholder": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.placeholder",
+        "sha256": "sha256:97af051a28d9808c72ba34c39e22223ddd0d9166eab7eb13dd6621228976e0e3"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.placeholder",
+        "sha256": "sha256:834098421a0d8cc6b1ae757843c730c3fb43585bb286b2c49a91bebaea08fe5f"
+      }
+    },
+    "hero.ctaPrimary": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/hero.ctaPrimary",
+        "sha256": "sha256:da0e690cb0bff918182292db9c7002a6915bc91765a5cdf77a1f25942f605abb"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/hero.ctaPrimary",
+        "sha256": "sha256:ef0b7ff0979b7dcaf6bc262297cef402b30c7da40cef355b87bb60e9f98f989d"
+      }
+    },
+    "link.about": {
+      "en": {
+        "page": "src/pages/en/about.astro",
+        "sha256": "sha256:4bdf7fa03e45b4ac2f9ce453a3f4cb29a9f3ae882a24c987bc6c9a2da2793e04"
+      },
+      "fr": {
+        "page": "src/pages/fr/a-propos.astro",
+        "sha256": "sha256:dbdef8259ad01d0955f0553a712649c8401dbdc14de76438c9ff7fabf78336b7"
+      }
+    },
+    "link.blog": {
+      "en": {
+        "page": "src/pages/en/blog/index.astro",
+        "sha256": "sha256:d0f29422601cfd45e1adea9e6502329fa530be19799df5bb56335d2381683c4c"
+      },
+      "fr": {
+        "page": "src/pages/fr/blog/index.astro",
+        "sha256": "sha256:ffa76d264b17467d89ab1d154e16fa35ef2cc614424b203e9a7398ffb7f3f396"
+      }
+    },
+    "link.caseStudies": {
+      "en": {
+        "page": "src/pages/en/case-studies.astro",
+        "sha256": "sha256:a0011aee6b660f46804f74b204b55db24b538e84d7f637eadcb7d74abf112276"
+      },
+      "fr": {
+        "page": "src/pages/fr/etudes-de-cas.astro",
+        "sha256": "sha256:122d0c6ec7a96b2fda9c5a0191ea1c512a4fb4e74fc4ebf7e07b5d9c2632cedb"
+      }
+    },
+    "link.contact": {
+      "en": {
+        "page": "src/pages/en/contact.astro",
+        "sha256": "sha256:eff9f5913d43e71103659418fe93dd30f344876343458c480794021fb4a462c2"
+      },
+      "fr": {
+        "page": "src/pages/fr/contactez-nous.astro",
+        "sha256": "sha256:1a2cea4c0cf2878c942995d61f9798469f411b63d4708e240e45e8c80149eb81"
+      }
+    },
+    "link.home": {
+      "en": {
+        "page": "src/pages/en/index.astro",
+        "sha256": "sha256:d0756aa01bc568862468c9cc128ab34f8691538e361cb38224410e7318dec028"
+      },
+      "fr": {
+        "page": "src/pages/fr/index.astro",
+        "sha256": "sha256:5529a71c8e8631f930bc24be411a21554ef3294d790a9db57a85b8cbae81ede5"
+      }
+    },
+    "link.products": {
+      "en": {
+        "page": "src/pages/en/products/index.astro",
+        "sha256": "sha256:f1d22fd4d060cb8443ad5d4a8a1f71210054b2ab0f1f1345af46c0e46ab933da"
+      },
+      "fr": {
+        "page": "src/pages/fr/produits/index.astro",
+        "sha256": "sha256:171dd7ddbe8fa0a03045e013a75a653444ece12783f376814ce73b2d524741a2"
+      }
+    },
+    "link.service.001": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/0/slug",
+        "sha256": "sha256:23484e880ede20611fb97c68ac3af10525f6328e6c3a37747020315d54c991ff"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/0/slug",
+        "sha256": "sha256:9c0bd4500610feb9e02e6443455d8a4a685ac31266dee441696514ab0af5f996"
+      }
+    },
+    "link.service.002": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/1/slug",
+        "sha256": "sha256:7f4f76dc1b2e7a20fff2faf0e1671edefe8fff46c41275a636eeb3544f8dfd76"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/1/slug",
+        "sha256": "sha256:9a467157a8fd721f8b06d73636e09e5c3298d4988d1ee2742fa22b51a0e1f9ac"
+      }
+    },
+    "link.service.003": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/2/slug",
+        "sha256": "sha256:4e785b992464b7eb2b1865c0149f3989b8ddf37237156d797f1905ada6afe759"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/2/slug",
+        "sha256": "sha256:59d3e268dc8b9e32202734238c318a55b279b5484ffa3771b3689c869a3c1957"
+      }
+    },
+    "link.service.004": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/3/slug",
+        "sha256": "sha256:420d18519c438feecb96949da7cf63f1a0e7665d6563aa8e7f71bfa4dd9675d9"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/3/slug",
+        "sha256": "sha256:ab1fa9c5138aaa78d60cf84be00dad1be71c88532a55cf7020621d2e370d41d1"
+      }
+    },
+    "link.service.005": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/4/slug",
+        "sha256": "sha256:b4dbda5f48570dab5c96cbecf82e5dbc78d9be50b876bb236bb62e96e93ca4c6"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/4/slug",
+        "sha256": "sha256:843c8449f89ce3432096fb11a67fe58a51ca8a8a51d1bff096baa021ece98a85"
+      }
+    },
+    "link.service.006": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/5/slug",
+        "sha256": "sha256:53ce4ec2e27405b506595fcecf10650fc74cacd0129803244d31b4e5301c5736"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/5/slug",
+        "sha256": "sha256:70673101cfeb00bb4dd763d03b847984233223585389429a4f2bc1eddc042914"
+      }
+    },
+    "link.service.007": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/6/slug",
+        "sha256": "sha256:a59029591a433c15691f512dda7b9c3feb26ad23f0ff1f042ecea544b07edd53"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/6/slug",
+        "sha256": "sha256:d3e653adba3801391cbce3ac6bd8eef3e06b9a39f09196d05b46061910c5906e"
+      }
+    },
+    "link.service.008": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/7/slug",
+        "sha256": "sha256:347d78b32a7015aecd7108cab40d8a91863e4dae73027462fd4540ebb9757e0e"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/7/slug",
+        "sha256": "sha256:e863d102698226e9418f145f9572a106fd778363d21ba5ffab217e4c40e9ca6a"
+      }
+    },
+    "link.service.009": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/8/slug",
+        "sha256": "sha256:4c16c2b3c7c3d2f87b4cd15c4b1de52475a693b725e46815c7faf65c78272509"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/8/slug",
+        "sha256": "sha256:c5eeb97839a2b21ade3c699d16649182e9b3d6d9d4664d35f7f27991dcea6595"
+      }
+    },
+    "link.service.012": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/11/slug",
+        "sha256": "sha256:c63df27729597156d91a1bf5078203fc105261948b033ec5c914c5eaeda45c79"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/11/slug",
+        "sha256": "sha256:d849cf46aa90440e06d78d0e54306db5e62e8c46efa33a3f752e703ac1074da1"
+      }
+    },
+    "link.service.014": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/13/slug",
+        "sha256": "sha256:1927a52c34593254385dd3c8afbf2b8369133bf57bc87d6a5e782f69ed18b276"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/13/slug",
+        "sha256": "sha256:b17c3f8509461b5c0bd7f53c023ee959543eeca7d4ab1812762d4c855bc6a663"
+      }
+    },
+    "link.service.016": {
+      "en": {
+        "page": "src/pages/en/services/[slug].astro",
+        "file": "src/content/services/en.json",
+        "pointer": "/15/slug",
+        "sha256": "sha256:6fcb3ef9a354be29e35373941a9d498f294d04d34989b5b61520c5cb2b3cfe35"
+      },
+      "fr": {
+        "page": "src/pages/fr/services/[slug].astro",
+        "file": "src/content/services/fr.json",
+        "pointer": "/15/slug",
+        "sha256": "sha256:c2213215a613dc2fbe207747375930ee93ff81b89e254a284f3b376f051cddfd"
+      }
+    },
+    "nav.about": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.about",
+        "sha256": "sha256:72b70ae3032dfe31f3573e22e9782e8d35ebb1d03a2c4b3bfa247cbdfe3551dc"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.about",
+        "sha256": "sha256:b96f8462ecef43684bf4c751de270f7375d471f2b7c0f54f7c6e3077e3885ada"
+      }
+    },
+    "nav.blog": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.blog",
+        "sha256": "sha256:73b87c5c1247e877a2d027e749b2d01f1d2dd3c15ad7436379036d1927622730"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.blog",
+        "sha256": "sha256:73b87c5c1247e877a2d027e749b2d01f1d2dd3c15ad7436379036d1927622730"
+      }
+    },
+    "nav.capabilities": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.capabilities",
+        "sha256": "sha256:bb02bd341ff451b64723906ce900be390327322a85ad21ed0213d754dd570f13"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.capabilities",
+        "sha256": "sha256:e2960d80be3a5d41a3bb38c3e1d640704c5cf4a183395f754d4a0d6661c3414e"
+      }
+    },
+    "nav.caseStudies": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.caseStudies",
+        "sha256": "sha256:fffcd6df928aa5ff2fd95f5cf24ad4ebab17013139f35725ee3fefbe23fa9a46"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.caseStudies",
+        "sha256": "sha256:634bb694206b701cdb100bcbac12e707f500535e2b3b88852770cb693b713533"
+      }
+    },
+    "nav.contact": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.contact",
+        "sha256": "sha256:2477c54e2498141267d938582bc0543c42fb0b5d89a68b065053e2ec4b186e6e"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.contact",
+        "sha256": "sha256:f82ecbb5e510588c497d4cd055f5846140db9787b83838aee00808f0a5065d71"
+      }
+    },
+    "nav.languageCode.en": {
+      "en": {
+        "file": "src/components/LangSwitcher.astro",
+        "selector": "langSwitcher.en",
+        "sha256": "sha256:69374b09b1681162ba2d6bba92d6a167ea5ca5921eb172eb173e999e3be5d8ba"
+      },
+      "fr": {
+        "file": "src/components/LangSwitcher.astro",
+        "selector": "langSwitcher.en",
+        "sha256": "sha256:69374b09b1681162ba2d6bba92d6a167ea5ca5921eb172eb173e999e3be5d8ba"
+      }
+    },
+    "nav.languageCode.fr": {
+      "en": {
+        "file": "src/components/LangSwitcher.astro",
+        "selector": "langSwitcher.fr",
+        "sha256": "sha256:501c26b2571a1f7fd72df8c21593874fc874c97145717470596895d1c22203f7"
+      },
+      "fr": {
+        "file": "src/components/LangSwitcher.astro",
+        "selector": "langSwitcher.fr",
+        "sha256": "sha256:501c26b2571a1f7fd72df8c21593874fc874c97145717470596895d1c22203f7"
+      }
+    },
+    "nav.logoLabel": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.logoLabel",
+        "sha256": "sha256:629c296380939376d7e1262c25933b795f1a845b9b49e1a9b0398225b5f43d29"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.logoLabel",
+        "sha256": "sha256:46660a67a3464c6b0bd2e6ec8e610562dea12fb6f720383a13fbc9e8177888dc"
+      }
+    },
+    "nav.mainNavLabel": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.mainNavLabel",
+        "sha256": "sha256:eb355944b92d10582856f8aea34b3e319ba465b8aa4c294973cf53f665399a2c"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.mainNavLabel",
+        "sha256": "sha256:4ea15f9a0d372b3ed7cc35513369d10b4bfb004b2c3982728cc93f12e02a5da7"
+      }
+    },
+    "nav.products": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.products",
+        "sha256": "sha256:3370c7a727ef40cd55ee69f63a296848e9343d68debd0fd16b6e8961d3e0ba39"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.products",
+        "sha256": "sha256:79b64be1e333a0623fceec5405bbd162a8dfb0a3acb6a8fbc415f51cbb668957"
+      }
+    },
+    "nav.skipToMain": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.skipToMain",
+        "sha256": "sha256:c887f134c26ea8310e1fb4bd6fbab7b640393bd1b556e62691c7a442be92ec2a"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.skipToMain",
+        "sha256": "sha256:f9a02b065dc3b8744353d912a8831a9af0fa91a2ca46a5f0334eb61ed6234ad5"
+      }
+    },
+    "nav.switchToEnglish": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.switchToEnglish",
+        "sha256": "sha256:5f434646ab9efeafc4354df10131f0ef2a4a8db3d301aba52f177cea9d0b4a9e"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.switchToEnglish",
+        "sha256": "sha256:03fdce5dc10875eae0759934f32f2b68401ade9202abc521b5f5e752efad8cca"
+      }
+    },
+    "nav.switchToFrench": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/nav.switchToFrench",
+        "sha256": "sha256:615d666558fac23cb4721af3ec7481aeaaf7f17dbe7a5b64db344ae8ac7a0b27"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/nav.switchToFrench",
+        "sha256": "sha256:a973084722f9c60922b63b9c9a0d20b662af26ea55633eede05291996afe79e7"
+      }
+    },
+    "service.001.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/0/num",
+        "sha256": "sha256:7a3e6b16cb75f48fb897eff3ae732f3154f6d203b53f33660f01b4c3b6bc2df9"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/0/num",
+        "sha256": "sha256:7a3e6b16cb75f48fb897eff3ae732f3154f6d203b53f33660f01b4c3b6bc2df9"
+      }
+    },
+    "service.001.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/0/subtitle",
+        "sha256": "sha256:fc3ebfb7266a38fe3d2c27d61903296e239185b482f9aeeaacb31ab9c62d532f"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/0/subtitle",
+        "sha256": "sha256:de20040ec5647254622262c2615010f0d88a34108d141956635f7f783f43c454"
+      }
+    },
+    "service.001.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/0/title",
+        "sha256": "sha256:d93ae1abe365e6f07c8743c1000a231b620b6273ad964dcb525054d5a8490201"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/0/title",
+        "sha256": "sha256:dba7a9d35ae0eb0bea9779f328f9b98ae488536c36f06d0ef298fb9f371312b0"
+      }
+    },
+    "service.002.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/1/num",
+        "sha256": "sha256:a1dd6837f284625bdb1cb68f1dbc85c5dc4d8b05bae24c94ed5f55c477326ea2"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/1/num",
+        "sha256": "sha256:a1dd6837f284625bdb1cb68f1dbc85c5dc4d8b05bae24c94ed5f55c477326ea2"
+      }
+    },
+    "service.002.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/1/subtitle",
+        "sha256": "sha256:4bb3116e4bf26f5af1d046400be35d0d60f1c2e609ddada5bba94092d8d1af23"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/1/subtitle",
+        "sha256": "sha256:590dd6590ee8c4ad81673d795179fa7e4ebce741235d0c35377133664c862396"
+      }
+    },
+    "service.002.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/1/title",
+        "sha256": "sha256:cc1319f73471bf30eae2b3012f90cb019403b61ae07c49dee7222047c9511fd8"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/1/title",
+        "sha256": "sha256:8a377514eb9233f1928b3013fdf5d7ec42450d61bc86842ca753967834a4c85d"
+      }
+    },
+    "service.003.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/2/num",
+        "sha256": "sha256:88c0413bfef1d0570a8a6f9c780a8d2c9e90c4d107551d62bf3cec9ff1f5b634"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/2/num",
+        "sha256": "sha256:88c0413bfef1d0570a8a6f9c780a8d2c9e90c4d107551d62bf3cec9ff1f5b634"
+      }
+    },
+    "service.003.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/2/subtitle",
+        "sha256": "sha256:3b92c5cd876be9c803fe7e45ea0fd6a5220e81bfdceee0f6b3d0fe11720a6613"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/2/subtitle",
+        "sha256": "sha256:448274c97df17646f917c45250cd5c83c65acc5589aacee77a20f7a542db1d10"
+      }
+    },
+    "service.003.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/2/title",
+        "sha256": "sha256:c0c100b89efcf43b150e2d213779b3370e5008148d43fbb704cc3d70d965e438"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/2/title",
+        "sha256": "sha256:be52a6305135265c1711dfc5932d3f59b871c98c203c5da4e835c25008fc7973"
+      }
+    },
+    "service.004.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/3/num",
+        "sha256": "sha256:9c1850fcaa632f2189deac5e9b66e02fa85be92a920b6cae7696c9b691e4bacb"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/3/num",
+        "sha256": "sha256:9c1850fcaa632f2189deac5e9b66e02fa85be92a920b6cae7696c9b691e4bacb"
+      }
+    },
+    "service.004.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/3/subtitle",
+        "sha256": "sha256:78c6691e5a9dda06b6021fdf06a82fda033bdf9a02ab84375532a80dac4443e6"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/3/subtitle",
+        "sha256": "sha256:9c54a3a5067fae80018dee60df336cc3d4047c92dc76609ec77a25f4fe533f47"
+      }
+    },
+    "service.004.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/3/title",
+        "sha256": "sha256:a0ff6038a031e849dfba73226a62a4b7fe46e4ce5103fb2a873ec3a51e285e24"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/3/title",
+        "sha256": "sha256:20237597a4ea4a0be9c451683509168b6fe8b66d78ef8a24d9f414e6d7d35551"
+      }
+    },
+    "service.005.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/4/num",
+        "sha256": "sha256:5a96acc64c72c5b2b890cf2855d036cacc054d61a360be4da12c1fa47dc0b480"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/4/num",
+        "sha256": "sha256:5a96acc64c72c5b2b890cf2855d036cacc054d61a360be4da12c1fa47dc0b480"
+      }
+    },
+    "service.005.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/4/subtitle",
+        "sha256": "sha256:7ae551b7569f3a58ac192d0fc46c177a4e650c8b2e747639a3f54dce64e80419"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/4/subtitle",
+        "sha256": "sha256:b4d2fe83006865bf0f61d8e3ea1055f4a47a3a0c60ef60e8b265d4aeac1876d5"
+      }
+    },
+    "service.005.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/4/title",
+        "sha256": "sha256:ddd0cfa04fbead61c4e7010c9efd63873fe5d22ec613be43f493fc2642f9c11c"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/4/title",
+        "sha256": "sha256:fdb550140986955fd6078ecf3075767eac89ecb34610ffd398e47a6f47fe8382"
+      }
+    },
+    "service.006.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/5/num",
+        "sha256": "sha256:c0f890f2fd6b058103ded8d296e49ba3b924661210ca87ff190de41dbb91dee0"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/5/num",
+        "sha256": "sha256:c0f890f2fd6b058103ded8d296e49ba3b924661210ca87ff190de41dbb91dee0"
+      }
+    },
+    "service.006.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/5/subtitle",
+        "sha256": "sha256:61c73e083f14f7e74f199f9ab8e169e7d8d8641b566e1fc7c41957d4b1bce312"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/5/subtitle",
+        "sha256": "sha256:263c0ee33c8b9c19badfab2477c970784ef37cd46628fdcc5dfa4a4192c96f6e"
+      }
+    },
+    "service.006.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/5/title",
+        "sha256": "sha256:d4a3a5f9ce7b60132fa3238a765e3efd21f3c67977538ee784754771c2fb6e3b"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/5/title",
+        "sha256": "sha256:f2f0fd6ce85cb855bbfbb2314bf9efaadf4e19f5506b38b80b40b871bc158758"
+      }
+    },
+    "service.007.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/6/num",
+        "sha256": "sha256:629f4cf9337b0d0c76f305d860f98894cfa8c279516b425747514ca8710deb97"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/6/num",
+        "sha256": "sha256:629f4cf9337b0d0c76f305d860f98894cfa8c279516b425747514ca8710deb97"
+      }
+    },
+    "service.007.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/6/subtitle",
+        "sha256": "sha256:99cf229ebf48064738f976a446768aa5b7de32096a52cc1a4c3c038ba823e1ad"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/6/subtitle",
+        "sha256": "sha256:59b5c690a69be1daf7cdd080af278b29bc1dc45d1e9795127542fc05b395a2d4"
+      }
+    },
+    "service.007.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/6/title",
+        "sha256": "sha256:8fbad05e2dd504db5d20e15b262b67ec94552400c66b7dc88d0517055e160e03"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/6/title",
+        "sha256": "sha256:0e9180c87e8f7ab3a10da8355bd5be41b09a21364fb680e7190e33d72f4ab873"
+      }
+    },
+    "service.008.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/7/num",
+        "sha256": "sha256:cc1af790b8e0c7460a7d41f6b57105ac04b4cac6a1edf9653bf85b006b77ee80"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/7/num",
+        "sha256": "sha256:cc1af790b8e0c7460a7d41f6b57105ac04b4cac6a1edf9653bf85b006b77ee80"
+      }
+    },
+    "service.008.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/7/subtitle",
+        "sha256": "sha256:a39f0a96aad81fcf21c5b620c3361b2377593cc6b08c09f600a42196437ef526"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/7/subtitle",
+        "sha256": "sha256:a2e69e5b753232a63d0490f46edfacb91c91bf36199b4255467f5302473c1e3f"
+      }
+    },
+    "service.008.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/7/title",
+        "sha256": "sha256:d80846e42613e8e48d5f0306a65bf1757ad8eb62ab18b9d54703f8b77cd1b96d"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/7/title",
+        "sha256": "sha256:ed75b411053744b0053b595f8937ddba8741504dda736121dbebcbbdf7c80f1c"
+      }
+    },
+    "service.009.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/8/num",
+        "sha256": "sha256:5371e1a064f3cfff62decbc181fdfa0fe8e6fc078afad0e36e438a960d38a4e3"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/8/num",
+        "sha256": "sha256:5371e1a064f3cfff62decbc181fdfa0fe8e6fc078afad0e36e438a960d38a4e3"
+      }
+    },
+    "service.009.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/8/subtitle",
+        "sha256": "sha256:8289422dfcc1d114ff13e39c2ad9db6e3551c6baf220dc1c6d6cf3ac941561e9"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/8/subtitle",
+        "sha256": "sha256:63bec1ccadbfb870d7e083e9686c6188832ad0fdfbe08527499c2b4f21b60b9a"
+      }
+    },
+    "service.009.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/8/title",
+        "sha256": "sha256:f7b5178178fd0e6e4342d23f44e6c6a14b21d1cafbf177e6a10c83bbddaedbf8"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/8/title",
+        "sha256": "sha256:e702316eaba26df5c4f4f31232f986c8b1c3600e8a7db73f35501c45745f9f2c"
+      }
+    },
+    "service.012.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/11/num",
+        "sha256": "sha256:bf6aaaab7c143ca12ae448c69fb72bb4cf1b29154b9086a927a0a91ae334cdf7"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/11/num",
+        "sha256": "sha256:bf6aaaab7c143ca12ae448c69fb72bb4cf1b29154b9086a927a0a91ae334cdf7"
+      }
+    },
+    "service.012.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/11/subtitle",
+        "sha256": "sha256:d59347f5b9431a00751e339a956b2c36a2081860f0afdc7c31ee2ab95f7b2c13"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/11/subtitle",
+        "sha256": "sha256:0a68377c7a37ab92204014bd3ece8b97f10c0320b7642c072c85012eedf57022"
+      }
+    },
+    "service.012.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/11/title",
+        "sha256": "sha256:fe83cf2e8dbd5c101f9535742b0fc579e9e5073d7468cf6b9355a611cf3f1707"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/11/title",
+        "sha256": "sha256:0078fa4a11247282998ec50b340d13ff599cd552c43bf6a48ec194b89f273ed2"
+      }
+    },
+    "service.014.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/13/num",
+        "sha256": "sha256:72abdfcd75400cfee271e737b4f112e5f671d3691d215ed616db2ad8d5a7778d"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/13/num",
+        "sha256": "sha256:72abdfcd75400cfee271e737b4f112e5f671d3691d215ed616db2ad8d5a7778d"
+      }
+    },
+    "service.014.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/13/subtitle",
+        "sha256": "sha256:7f7ca06463c4b8636858262f0bd03baf3b7af0abf1b9d218f90d1b1fffe804b7"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/13/subtitle",
+        "sha256": "sha256:e4c5b4482c6098fc019b4e2c1629e3b0412632bd1965ddddd4b65e79190476b3"
+      }
+    },
+    "service.014.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/13/title",
+        "sha256": "sha256:8a682efaec0ccf3034024735b55615d8fd611d560a862d447b3f1a74320c52af"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/13/title",
+        "sha256": "sha256:2013b527151585ae1359633a2d080f2178c8c2d7ad4dfebb8952eef5a14cf04c"
+      }
+    },
+    "service.016.num": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/15/num",
+        "sha256": "sha256:8449c20ed663992df29144b6634547fde54fa73ceaa67f70dc211acb1052e29a"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/15/num",
+        "sha256": "sha256:8449c20ed663992df29144b6634547fde54fa73ceaa67f70dc211acb1052e29a"
+      }
+    },
+    "service.016.subtitle": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/15/subtitle",
+        "sha256": "sha256:34af5c9d3f90cc0098e9fc22b3bad01f9bd7d97c73457517847bdb179b9317ec"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/15/subtitle",
+        "sha256": "sha256:f86c7909792a9be5aac132816840e1a9eed6837c5115b8e3fd92dfbc4c362bb8"
+      }
+    },
+    "service.016.title": {
+      "en": {
+        "file": "src/content/services/en.json",
+        "pointer": "/15/title",
+        "sha256": "sha256:84e158164061b0fd455ecb543dadd3393ceab86caaf3831cb8e4f407919cbd4b"
+      },
+      "fr": {
+        "file": "src/content/services/fr.json",
+        "pointer": "/15/title",
+        "sha256": "sha256:b2cdcdc63edd03e16b5e1cfa765ff2e07e87d0be5e44011e659231745a0f3347"
+      }
+    },
+    "services.heading1": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/services.heading1",
+        "sha256": "sha256:a8254e103b34e29b5cd9509f16bdf48e790a3b17e7d00f3a0021c980ca9d863d"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/services.heading1",
+        "sha256": "sha256:61d28879642f61ce794f7b699453976030d1cec3dcda5c7a07a253c16681dbb9"
+      }
+    },
+    "services.heroDesc": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/services.heroDesc",
+        "sha256": "sha256:525862f72a386a7d95ddd8d095179c9efabd1ed52e1b278467cc808bd2fcca00"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/services.heroDesc",
+        "sha256": "sha256:9783af99eb22b40dc42ab47f18e6c3ed98930e61e85fa62e123242649de690a1"
+      }
+    },
+    "services.heroLabel": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/services.heroLabel",
+        "sha256": "sha256:bb02bd341ff451b64723906ce900be390327322a85ad21ed0213d754dd570f13"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/services.heroLabel",
+        "sha256": "sha256:e2960d80be3a5d41a3bb38c3e1d640704c5cf4a183395f754d4a0d6661c3414e"
+      }
+    },
+    "services.pageTitle": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/services.pageTitle",
+        "sha256": "sha256:eee3bacc0f12500c360cda310403d3903d1b361a7fc39c4fec6924171e7e1855"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/services.pageTitle",
+        "sha256": "sha256:6cb38998f9aa587295692792598097faf47f40a28a51c78485c07005e4b15198"
+      }
+    }
+  }
+}

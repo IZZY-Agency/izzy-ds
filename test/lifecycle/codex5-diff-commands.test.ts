@@ -15,8 +15,9 @@ import { printShell } from '../../src/lifecycle/shell.js';
 import { tempDir } from '../helpers/temp.js';
 import { isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
+import { limit } from '../helpers/limits.js';
 
-const SLOW = 60_000;
+const SLOW = limit(60_000);
 const VERSION = kitVersion();
 const PKG = '{\n  "name": "site",\n  "version": "1.0.0"\n}\n';
 const LOCK = '{\n  "name": "site",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": {}\n}\n';

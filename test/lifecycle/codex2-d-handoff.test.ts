@@ -6,7 +6,6 @@
 // - R4-2: an unconfigured folder below a configured one is named with --root even from inside it.
 // - R3-9: the local launcher is named only when it is executable and runs the declared bin.
 // Every checkout, plan, install and file is a test input.
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -17,16 +16,19 @@ import { kitVersion, launcherRuns } from '../../src/lifecycle/package.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { printedExe, printedWord } from '../../src/lifecycle/shell.js';
+import { runChild } from '../helpers/child.js';
+import { stepLog } from '../helpers/steps.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO } from '../support/repo.js';
 import { draft, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
 import { CMD_SHIM, installKit } from './helpers/install-kit.js';
 import { runPrinted } from './helpers/printed-shell.js';
+import { limit } from '../helpers/limits.js';
 
 const posix = process.platform !== 'win32';
 const noTTY = { isTTY: false, confirm: async () => '' };
 // the words a POSIX shell makes of a printed command line
-const words = (line: string, cwd: string) => execFileSync('/bin/sh', ['-c', `for w in ${line}; do printf '%s\\n' "$w"; done`], { cwd, encoding: 'utf8' }).trimEnd().split('\n');
+const words = (line: string, cwd: string) => runChild('the words of the printed line', '/bin/sh', ['-c', `for w in ${line}; do printf '%s\\n' "$w"; done`], { cwd }).trimEnd().split('\n');
 const flag = (argv: string[], name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
 function checkout(name: string): string {
   const root = path.join(fs.realpathSync.native(tempDir('izzy-ds-codex2-d-')), name);
@@ -38,7 +40,7 @@ function checkout(name: string): string {
 // a plan whose AGENTS.md block apply asks about (marked), so a run without a terminal refuses it with a retry
 const marked = (text: string): ApplyStep => ({ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: `${text}\n`, confirm: 'needs-confirmation' });
 
-describe.skipIf(!posix)('the consent refusal from another checkout (R2-7, R3-4)', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('the consent refusal from another checkout (R2-7, R3-4)', { timeout: limit(60_000) }, () => {
   it('names B with --root; followed from A it applies B and leaves A pending', async () => {
     const a: Fixture = await makeFixture();
     const b: Fixture = { ...(await makeFixture()), env: a.env };
@@ -63,7 +65,7 @@ describe.skipIf(!posix)('the consent refusal from another checkout (R2-7, R3-4)'
   });
 });
 
-describe('the printed apply names the reviewed plan (R4-1)', { timeout: 60_000 }, () => {
+describe('the printed apply names the reviewed plan (R4-1)', { timeout: limit(60_000) }, () => {
   it("refuses a plan another planning run wrote after the review, and applies the reviewed one by its printed command", async () => {
     const env = { XDG_CONFIG_HOME: tempDir('izzy-ds-user-') };
     const b = checkout('B');
@@ -91,10 +93,13 @@ describe('the printed apply names the reviewed plan (R4-1)', { timeout: 60_000 }
 describe("apply's next steps from another checkout (R1-9, R3-10, R4-3)", { timeout: 60_000 }, () => {
   it('names B and the install apply made; a next step followed from A runs B’s izzy-ds on B', async () => {
     const env = { XDG_CONFIG_HOME: tempDir('izzy-ds-user-') };
+    const step = stepLog();
     const a = checkout('A');
+    step('init of A');
     expect(await initCommand({}, fakeIO(a, env), { adapters: [] })).toBe(0); // A has a pending plan of its own
     const b = checkout("B it's");
     const planning = fakeIO(b, env);
+    step('init of B from A');
     expect(await initCommand({}, planning, { adapters: [], cwd: a })).toBe(0);
     const digest = (await readPlan(b)).digest;
     // the install the wire plan's npm step makes (the fake runner runs nothing)
@@ -103,19 +108,21 @@ describe("apply's next steps from another checkout (R1-9, R3-10, R4-3)", { timeo
       return 0;
     });
     const io = { ...fakeIO(a, env), findRoot: () => projectRoot(a, b) };
+    step('apply of B from A');
     expect(await applyCommand({ yes: true, plan: digest }, io, { confirm: noTTY, runner: run.runner })).toBe(0);
     const out = io.stdout.join('');
     const launcher = path.join(b, 'node_modules', '.bin', posix ? 'izzy-ds' : 'izzy-ds.cmd');
     const cli = `${printedExe(launcher)} --root ${printedWord(b)}`;
     expect(out).toContain(`${cli} init --page`);
     expect(out).not.toContain('./node_modules/.bin/izzy-ds');
-    const step = out.split('\n').find((l) => l.includes(`${cli} init --page`))!;
-    const command = step.slice(step.indexOf(cli), step.indexOf(' init --page') + ' init --page'.length);
+    const next = out.split('\n').find((l) => l.includes(`${cli} init --page`))!;
+    const command = next.slice(next.indexOf(cli), next.indexOf(' init --page') + ' init --page'.length);
+    step('the printed next step, run from A');
     expect(runPrinted(command, a)).toBe(`ran --root ${b} init --page\n`);
   });
 });
 
-describe('an unconfigured folder below a configured project (R4-2)', { timeout: 60_000 }, () => {
+describe('an unconfigured folder below a configured project (R4-2)', { timeout: limit(60_000) }, () => {
   it('init names its root from inside it, so the printed apply never walks up to the ancestor', async () => {
     const env = { XDG_CONFIG_HOME: tempDir('izzy-ds-user-') };
     const top = checkout('top');

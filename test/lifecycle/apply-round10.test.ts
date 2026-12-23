@@ -13,6 +13,7 @@ import { applyLockPath, checkUserStateFile, ensureUserStateDir, pendingRecordPat
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 // Task 3, round 10 (task-3-round10.md), the round-9 re-reviewer's repros (r9-review/repros.md in the ledger). Every repo,
 // folder, plan, lock and file below is a test input. After a stop, `--rollback` always finishes in one run: what it can't
@@ -769,7 +770,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       };
       await follow([{ message: why(lock), fix }], []);
       expect(existsSync(pendingRecordPath(f.env))).toBe(false);
-    }, 20_000); // a live holder of a record lock is waited for 10 s
+    }, limit(20_000)); // a live holder of a record lock is waited for 10 s
   }
 
   // a resume refused before it touches anything: each way out it names, followed, finishes the rollback

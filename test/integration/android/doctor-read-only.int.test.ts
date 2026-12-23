@@ -22,6 +22,7 @@ import { runDoctor } from '../../../src/lifecycle/doctor.js';
 import { buildRegistry } from '../../../src/tokens/registry-build.js';
 import { fixtureRoles, fixtureSet, typographyTokens } from '../../adapters/android/fixtures.js';
 import { applyFileSteps, context, copyFixture, KIT_DIR, write } from '../../adapters/android/install-helpers.js';
+import { androidPayload } from '../../helpers/android-payload.js';
 import { tempDir } from '../../helpers/temp.js';
 import { changes, digestTree } from '../../helpers/tree.js';
 import { initRepo, isolateGit } from '../../support/git.js';
@@ -47,7 +48,10 @@ async function project(change: (root: string) => void = () => undefined): Promis
   for (const f of files) write(root, f.path, typeof f.contents === 'string' ? f.contents : Buffer.from(f.contents).toString('latin1'));
   const generated = { web: [], ios: [], android: files.map((f) => f.path) };
   write(root, REGISTRY_PATH, JSON.stringify(buildRegistry(set, 'ds', { web: {} }, generated)));
-  applyFileSteps(root, await androidInstallSteps(context(root, {}, config), KIT_DIR));
+  // the kit as the package ships it, from native-dist/android, where a user's install takes it; or, on a developer
+  // machine, the repository's own source of it (test/helpers/android-payload.ts)
+  const kit = androidPayload(process.env) ? undefined : KIT_DIR;
+  applyFileSteps(root, await androidInstallSteps(context(root, {}, config), kit));
   write(root, '.izzy-ds/config.json', text);
   const native = path.join(packageRoot(), 'native/android');
   cpSync(path.join(native, 'gradlew'), path.join(root, 'android/gradlew'));
