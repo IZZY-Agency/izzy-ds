@@ -37,7 +37,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -72,6 +75,7 @@ fun DsCard(
     val linkHovered by linkInteractions.collectIsHoveredAsState()
     val focused by linkInteractions.collectIsFocusedAsState()
     val uriHandler = LocalUriHandler.current
+    val inputMode = LocalInputModeManager.current
     val titleColor by animateColorAsState(
         targetValue = if (hovered) DsColor.textLink else DsColor.textDefault,
         animationSpec = tween(DsMotion.durationColor, easing = DsMotion.easingStandard),
@@ -109,7 +113,9 @@ fun DsCard(
             )
             // Its own taps end here, so a tap on the subtitle opens nothing; a long press still selects it.
             Box(Modifier.pointerInput(Unit) { detectTapGestures { } }) {
-                SelectionContainer {
+                // Selecting needs the focus, and a pointer or a finger gives it. For the keyboard it would be a stop on every
+                // card that shows nothing and does nothing.
+                SelectionContainer(Modifier.focusProperties { canFocus = inputMode.inputMode != InputMode.Keyboard }) {
                     Text(text = subtitle, color = DsColor.textBody, style = DsTypography.body.copy(hyphens = Hyphens.Auto))
                 }
             }

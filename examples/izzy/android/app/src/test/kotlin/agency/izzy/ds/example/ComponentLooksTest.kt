@@ -11,6 +11,7 @@ import agency.izzy.ds.tokens.DsFocus
 import agency.izzy.ds.tokens.DsMotion
 import agency.izzy.ds.tokens.DsSpace
 import agency.izzy.ds.tokens.DsTheme
+import android.widget.Magnifier
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.FocusInteraction
@@ -27,11 +28,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -41,13 +48,19 @@ import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.LayoutDirection
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -62,6 +75,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 
 /**
  * What the components draw in the states a person meets together (focused under a pointer, focused beside a selected
@@ -78,7 +93,7 @@ class ComponentLooksTest {
     private var page = Color.Unspecified
     private var ring = Color.Unspecified
 
-    private fun string(id: Int): String = compose.activity.getString(id)
+    private fun string(id: Int, vararg args: Any): String = compose.activity.getString(id, *args)
     private fun px(dp: Dp): Int = with(compose.density) { dp.roundToPx() }
 
     /** [content] on the page's colour, with room around it for the ring. */
@@ -193,6 +208,48 @@ class ComponentLooksTest {
     }
 
     /** The site's `.btn-primary` moves to its 0.97 over `motion.duration.color` (Button.astro), so it is no jump. */
+    @Test
+    fun theKeyboardStopsAtTheCardsLinksAndNowhereElse() {
+        lateinit var focus: FocusManager
+        lateinit var input: InputModeManager
+        val services = serviceCatalog.take(2)
+        show {
+            focus = LocalFocusManager.current
+            input = LocalInputModeManager.current
+            Column { services.forEach { DsCard(string(it.num), string(it.title), string(it.subtitle), it.pageEn) } }
+        }
+        compose.runOnIdle { assertTrue("the keyboard is in use", input.requestInputMode(InputMode.Keyboard) && input.inputMode == InputMode.Keyboard) }
+        // round the two cards twice, wherever the keyboard started
+        val stops = List(2 * services.size) {
+            compose.runOnIdle { focus.moveFocus(FocusDirection.Next) }
+            compose.waitForIdle()
+            compose.onAllNodes(isFocused()).fetchSemanticsNodes().flatMap { node -> node.config.getOrElse(SemanticsProperties.ContentDescription) { listOf("no name") } }
+        }
+        val links = services.map { listOf(string(R.string.card_link_name, string(R.string.card_view_details), string(it.title))) }
+        assertTrue("what has the focus after each Tab: $stops", stops.all { it in links } && stops.toSet() == links.toSet())
+    }
+
+    @Test
+    @Config(shadows = [NoMagnifier::class])
+    fun aLongPressSelectsAWordOfTheSubtitle() = assertSelects { performTouchInput { longClick(Offset(width / 10f, height / 4f)) } }
+
+    @Test
+    fun aMouseSelectsAWordOfTheSubtitle() = assertSelects { performMouseInput { doubleClick(Offset(width / 10f, height / 4f)) } }
+
+    /** [gesture] on the card's subtitle leaves the selection's tint behind the pressed word. */
+    private fun assertSelects(gesture: SemanticsNodeInteraction.() -> Unit) {
+        val service = serviceCatalog.first()
+        show { DsCard(string(service.num), string(service.title), string(service.subtitle), service.pageEn) }
+        val subtitle = compose.onNodeWithText(string(service.subtitle))
+        val before = subtitle.captureToImage().toPixelMap()
+        subtitle.gesture()
+        compose.waitForIdle()
+        val after = subtitle.captureToImage().toPixelMap()
+        val tinted = (0 until before.width).sumOf { x -> (0 until before.height).count { y -> before[x, y] != after[x, y] } }
+        val word = px(DsSpace.stackXs) * px(DsSpace.stackXs) // far less than a word, far more than a caret
+        assertTrue("the selection is drawn ($tinted pixels changed)", tinted > word)
+    }
+
     @Test
     fun thePrimaryMovesToItsPressedSize() {
         val source = MutableInteractionSource()
@@ -348,3 +405,10 @@ private infix fun Color.near(other: Color): Boolean = within(other, 0.06f)
 private fun Color.exactly(other: Color): Boolean = within(other, 0.002f)
 private fun Color.within(other: Color, limit: Float): Boolean =
     abs(red - other.red) < limit && abs(green - other.green) < limit && abs(blue - other.blue) < limit
+
+/** The magnifier over a touch selection draws on a Surface of its own, which Robolectric lacks: without this, taking it away crashes. */
+@Implements(Magnifier::class)
+class NoMagnifier {
+    @Implementation
+    fun dismiss() = Unit
+}
