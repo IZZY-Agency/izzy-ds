@@ -1,13 +1,17 @@
 # Releasing izzy-ds
 
 The owner's checklist for publishing izzy-ds to npm (spec §12). The release workflow is
-`.github/workflows/release.yml`. It starts on a pushed `v*` tag and runs four jobs, each needing the one before it:
+`.github/workflows/release.yml`. It starts on a pushed `v*` tag and runs five jobs, of which none starts
+unless `verify` passed:
 
 - `verify` does nothing unless the tag is protected (`github.ref_protected`). It checks the version, that the tagged
   commit is on `main`, and that `ci.yml` passed on `main` for that exact commit.
 - `native-android` builds what the package ships for Android (the two detekt rules JARs; the Gradle kit, as source; the
   pinned tool list) and hands it on as one archive. It can only read the repository. `pack` waits for it.
-- `pack` builds, typechecks and tests the tagged commit, unpacks and checks the Android archive (a missing or
+- `native-ios` does the same on a Mac for iOS (the Swift checker for both architectures, its rules, and the test kit, as
+  source), and verifies there what only a Mac can: that the checker's signature holds and that both halves run. `pack`
+  waits for it too, and takes only the checker with the digest it gave.
+- `pack` builds, typechecks and tests the tagged commit, unpacks and checks the two native archives (a missing or
   incomplete one fails the release), writes and checks the native manifest, packs one tarball, checks what is in it,
   installs it into a scratch project and smoke-tests it, then hands the tarball and its sha256 to `publish`. It has
   no `id-token` and no environment.
@@ -38,9 +42,9 @@ These are still open. Each must be settled before the first tag is pushed.
   more unseen. The owner decides which ships before the hook calls it on every edit.
 - **The plugin hook's trust model** (issue #72). The plugin ships the skill only, and `izzy-ds hook` is still a stub.
   The owner rules on who verifies before project-installed code is loaded, and Task 21 then builds the hook.
-- **GitHub Actions' billing block.** No job has run since the block began, so `release.yml` has never run. `verify`
-  fails closed while `ci.yml` has no successful run on `main` for the tagged commit, which is the case for every commit
-  while the block lasts. The block must be lifted first.
+- **`release.yml` has never run.** GitHub Actions runs for this repository: on 2026-12-23 the jobs of `ci.yml` ran on
+  every push and pull request, on Linux and on GitHub's Mac. But no `v*` tag has been pushed, so nothing of the release
+  workflow itself has run yet; "What the first release proves" below lists what that leaves open.
 
 ## Once, before the first release
 
@@ -61,7 +65,7 @@ These are still open. Each must be settled before the first tag is pushed.
    - "Allow administrators to bypass configured protection rules" off.
 3. **The first release by hand.** A trusted publisher can only be configured for a package that already exists on npm,
    so the first version is published by hand, from the tarball the release workflow's `pack` job built and tested. It
-   needs steps 1 and 2 done and GitHub Actions running (see "GitHub Actions' billing block" above). In this order; each
+   needs steps 1 and 2 done. In this order; each
    step must pass before the next, and where this list says "not confirmed", GitHub's documentation does not settle
    the step: if it fails, stop and do not publish anything else instead.
    1. Pick the commit on `main` and check that `ci.yml` passed on `main` for exactly that commit, with the query
@@ -77,10 +81,13 @@ These are still open. Each must be settled before the first tag is pushed.
       `publish` is waiting for the `npm-release` deployment. **Do not approve it**: no trusted publisher exists yet.
       Note the run's id (`gh run list --workflow release.yml --limit 1`).
    3. Download the tarball `pack` uploaded:
-      `gh run download <run id> -n izzy-ds-<version>.tgz -D <dir>`. The artifact is the tarball itself, uploaded with
-      `archive: false`, so its name is the file's name. Not confirmed: that an artifact can be downloaded while its run
-      is still waiting on an environment, and that `gh run download` handles an artifact uploaded with
-      `archive: false` (GitHub's REST download endpoint is documented for zip archives only). If the download fails
+      find its id with
+      `gh api "repos/IZZY-Agency/izzy-ds/actions/runs/<run id>/artifacts" --jq '.artifacts[] | select(.name == "izzy-ds-<version>.tgz") | .id'`,
+      then `gh api repos/IZZY-Agency/izzy-ds/actions/artifacts/<id>/zip > <dir>/izzy-ds-<version>.tgz`. The artifact is
+      the tarball itself, uploaded with `archive: false`, so its name is the file's name, and the endpoint gives the file
+      and no zip, whatever its address says. `gh run download` can't fetch it: it expects a zip and stops with "not a
+      valid zip file" (both observed on 2026-12-23 with a `native-ios.tar` of `ci.yml`). Not confirmed: that an artifact
+      can be downloaded while its run is still waiting on an environment. If the download fails
       while the run waits, cancel the run first (step 6) and download it then: GitHub keeps a run's artifacts for the
       repository's retention period (90 days by default); that this holds for an artifact uploaded before the run was
       cancelled is not confirmed either.
@@ -90,9 +97,9 @@ These are still open. Each must be settled before the first tag is pushed.
       also prints:
       `gh api "repos/IZZY-Agency/izzy-ds/actions/runs/<run id>/artifacts" --jq '.artifacts[] | select(.name == "izzy-ds-<version>.tgz") | .digest'`
       prints `sha256:<hex>`; `shasum -a 256 <dir>/izzy-ds-<version>.tgz` must print the same `<hex>`. `pack` checked,
-      just before that upload, that the file still had the sha256 it took right after `npm pack`. Not confirmed: that
-      the digest of an artifact uploaded with `archive: false` is the file's own sha256 (the documentation calls it
-      "the SHA256 digest of the artifact"); if the two differ, stop.
+      just before that upload, that the file still had the sha256 it took right after `npm pack`. The digest of an
+      artifact uploaded with `archive: false` is the file's own sha256 (observed on 2026-12-23 with the same
+      `native-ios.tar`); if the two differ, stop.
    5. Inspect the tarball (`tar -tzf <dir>/izzy-ds-<version>.tgz`): `package/native-dist/manifest.json` is there and
       nothing outside `package.json`'s `files`.
    6. Cancel the run, so nobody can approve its `publish` later: `gh run cancel <run id>` (if step 3 did not already).
@@ -126,8 +133,11 @@ These are still open. Each must be settled before the first tag is pushed.
    `node scripts/check-release-version.mjs v<version>` exits 1, naming each place left behind, unless all four agree
    with the tag.
 2. Merge it to `main` and wait for that commit's `ci.yml` run to pass. The rendered and end-to-end tests run only in
-   `ci.yml`'s `web` and `example-web` jobs; `pack` runs the default suite (`npm test`, which leaves out
-   `*.slow.test.ts`).
+   `ci.yml`: its `web` and `example-web` jobs, `android-native` for Android, and `ios-checker`, `ios-testkit` and
+   `macos-suites` for iOS, on GitHub's Mac. No job runs the iOS example's own rendered check yet. A Mac job that GitHub
+   never starts ("The job was not acquired by Runner") ends the run without success, and `verify` then refuses the
+   commit: run that job again (`gh run rerun <run id> --failed`), which is the same run with a newer attempt. `pack`
+   runs the default suite (`npm test`, which leaves out `*.slow.test.ts`).
 3. Push the tag `v<version>` on that commit.
 4. **Before approving the `npm-release` deployment**, the reviewer checks, for the run's commit:
    - it is on `main`: `git merge-base --is-ancestor <sha> origin/main` exits 0;
@@ -150,7 +160,7 @@ query in "Once, before the first release", step 3.1). It passes only on `complet
 the three other cases it met: no run, a run not finished (with its status), or a run that ended otherwise (with its
 conclusion).
 
-**Native jobs** (`native-android`; Plan 5 adds `native-ios`). Each one `needs: verify`, has
+**Native jobs** (`native-android`, `native-ios`). Each one `needs: verify`, has
 `permissions: { contents: read }` and no `id-token`, environment or `npm publish`, and never writes
 `native-dist/manifest.json`. It fills `native-dist/<platform>/`, packs it with
 `tar --format=ustar -cf native-<platform>.tar native-dist/<platform>` (`COPYFILE_DISABLE=1` before it on macOS, so
@@ -174,6 +184,26 @@ SHA-256 of each file it verified as a job output. `pack` compares those with the
 so what ships is what was verified. `native-android` has nothing only another system could verify: `pack` compares its
 copied files with the checkout and checks that both JARs are there and not empty; `ci.yml`'s `android-native` job runs
 the JARs of the same commit in detekt.
+
+For iOS the two halves prove different things:
+
+- `native-ios`, on GitHub's Mac, proves of the checker it built that macOS accepts the signature of the arm64 half
+  (`codesign --verify --architecture arm64`; the linker signs only that half, the one macOS refuses to run unsigned) and
+  that each half starts and prints its version. The Mac is arm64, so the x86_64 half runs under Rosetta there, not on an
+  Intel Mac. It gives the SHA-256 of that file as `checker_sha256`.
+- `pack`, on Ubuntu, proves with `scripts/build-native-ios.sh --check` that the unpacked folder holds exactly the files
+  a build writes, that the rules and the kit are the checkout's own bytes, and that the checker is executable, holds
+  exactly the two architectures, a program for each, and has a signature block in its arm64 half. It can't tell whether
+  that signature holds or whether the checker runs. So it then compares the checker's SHA-256 with `checker_sha256`,
+  and a difference, or an output that is empty, fails the release.
+
+`ci.yml`'s `ios-checker` job runs the same build, archive, unpack and check for every commit, and runs the checker once
+more after npm has packed and installed it.
+
+**What the first release proves.** No native job and no `pack` has run on a tag yet. What no other run stands in for:
+that the archives the native jobs upload reach `pack` through `actions/download-artifact` (`pattern: native-*.tar`,
+`merge-multiple`) as the files they were, and that `native-ios`'s output reaches `pack`. Both fail closed: a missing
+archive stops the unpacking, and an empty output stops the comparison.
 
 **`pack`** (permissions `contents: read`): checks out the tag, `npm ci`, typecheck, build, `npm test`; downloads
 every `native-*.tar`, unpacks each through `scripts/unpack-native.mjs` (exactly the archives of the platforms named,
